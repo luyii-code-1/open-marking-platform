@@ -321,10 +321,18 @@ def draft_in_group(db, group_id, current):
     return group
 
 
+def _calibration_source(image, rotation=0):
+    # Preview dimensions are the same coordinate space accepted by the corner transform.
+    factor = min(1, 1800 / max(image.shape))
+    image = np.ascontiguousarray(np.rot90(image, rotation))
+    return cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA) if factor < 1 else image
+
+
 @router.post('/groups/{group_id}/compatible/reference')
 def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form(),
               rotation: int = Form(0), corners: str = Form(''), combine: bool = Form(False),
-              already_corrected: bool = Form(False), apply_grayscale: bool = Form(True), current=Depends(admin)):
+              already_corrected: bool = Form(False), apply_grayscale: bool = Form(True),
+              source_only: bool = Form(False), corner_sets: str = Form(''), current=Depends(admin)):
     with connect() as db:
         group = draft_in_group(db, group_id, current)
         from .statistics_projects import is_statistics_group
@@ -334,20 +342,32 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
     if not _slots.acquire(blocking=False):
         raise HTTPException(503, '题卡导入较繁忙，请稍后重试')
     try:
+        if ((source_only and (corners or corner_sets or already_corrected))
+                or (corner_sets and (corners or already_corrected or rotation))):
+            raise ValueError('请选择一种纸面校正方式')
         width, height = prep_dimensions(paper)
         images = [image for file in files for image in input_pages(read_file(file), width, height)]
         if len(images) > (5 if combine else 2) or (corners or already_corrected) and len(images) != 1:
             raise ValueError('每次最多导入两面，手动校正或引用校正图请逐面处理')
+        per_image_corners = None
+        if corner_sets:
+            per_image_corners = json.loads(corner_sets)
+            if not isinstance(per_image_corners, list) or len(per_image_corners) != len(images):
+                raise ValueError('每张样张都需要一组四角坐标')
+        if source_only:
+            sources = [_calibration_source(image, rotation) for image in images]
+            return JSONResponse({'pages': [
+                {'source': picture(image, '.jpg'), 'width': image.shape[1], 'height': image.shape[0]}
+                for image in sources
+            ]}, headers={'Cache-Control': 'private, no-store'})
         result, pages = {}, []
         anonymous = bool(group.get('statistics_group'))
         for index, image in enumerate(images):
-            # Return the exact preview coordinate space for subsequent manual corner placement.
-            factor = min(1, 1800 / max(image.shape))
-            image = np.ascontiguousarray(np.rot90(image, rotation))
-            if factor < 1:
-                image = cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+            image = _calibration_source(image, rotation)
             if already_corrected:
                 page = image if image.shape == (height, width) else cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA if image.shape[1] > width else cv2.INTER_CUBIC)
+            elif per_image_corners is not None:
+                page = omr.warp(image, per_image_corners[index], width, height)
             elif corners:
                 page = omr.warp(image, json.loads(corners), width, height)
             else:
@@ -359,6 +379,7 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
                     result[index] = {'source': picture(image, '.jpg'), 'error': str(error)}
                     continue
             pages.append((index, page, image))
+        combined_count = 1
         if combine and len(pages) > 1:
             reference_page = omr.grayscale(pages[0][1])
             regions = suggest_regions(reference_page, anonymous, statistics)
@@ -368,6 +389,7 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
                 match = omr.registration(omr.grayscale(page), anchors)
                 if match and match[0] >= .54:
                     aligned.append(omr.warp_match(page, match[1], width, height))
+            combined_count = len(aligned)
             pages = [(pages[0][0], np.quantile(aligned, .70, axis=0).astype(np.uint8), pages[0][2])]
         if combine:
             if not pages:
@@ -382,8 +404,10 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
             result[index] = {'source': picture(source, '.jpg'), 'image': picture(rendered),
                              'anchors': suggest_anchors(normalized, _anchor_exclusions(regions, normalized)),
                              **regions}
+            if combine:
+                result[index]['combined_count'] = combined_count
         return JSONResponse({'pages': [result[index] for index in sorted(result)]}, headers={'Cache-Control': 'private, no-store'})
-    except (ValueError, OSError, cv2.error, subprocess.SubprocessError) as error:
+    except (ValueError, TypeError, OSError, cv2.error, subprocess.SubprocessError) as error:
         raise HTTPException(422, f'无法导入题卡：{error}') from error
     finally:
         _slots.release()
@@ -483,10 +507,7 @@ def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
             images = input_pages(raw_content, width, height)
             if len(images) != 1:
                 raise ValueError('四角校正请逐面处理')
-            image = images[0]
-            factor = min(1, 1800 / max(image.shape))
-            if factor < 1:
-                image = cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+            image = _calibration_source(images[0])
             warped = omr.warp(image, json.loads(corners), width, height)
             cleaned = omr.grayscale(warped) if apply_grayscale else warped
             normalized = cleaned if apply_grayscale else omr.grayscale(warped)

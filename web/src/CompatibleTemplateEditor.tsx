@@ -5,6 +5,7 @@ import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
 import { importCompatibleSubjective } from './compatibleSubjectiveImport'
 import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJson, type ParsedAiLayout } from './compatibleAiJson'
+import { buildCompatibleCornersPrompt, cornerPixels, cornersForWarp, parseCompatibleCornersJson } from './compatibleCorners'
 import { compatibleSourceOptions } from './TemplateCreationField'
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
 import './compatible-template.css'
@@ -17,7 +18,26 @@ type Reference = {
   error?: string
   anchors: ExternalAnchor[]
   rectified?: boolean
+  combined_count?: number
 }
+type CornerSource = {source: string; width: number; height: number}
+type CornerRotation = 0 | 90 | 180 | 270
+type CornerSample = CornerSource & {
+  json: string
+  error?: string
+  points: Point[]
+  rotation: CornerRotation | null
+  editPoint?: number
+  confirmed: boolean
+}
+type Calibration = {current: number; samples: CornerSample[]}
+const cornerLabels = ['左上', '右上', '右下', '左下']
+const cornerRotations: {value: CornerRotation; label: string}[] = [
+  {value: 0, label: '保持方向'},
+  {value: 90, label: '顺时针 90°'},
+  {value: 180, label: '旋转 180°'},
+  {value: 270, label: '逆时针 90°'},
+]
 type Trial = { image: string; candidate: string | null; selections: Record<string, string[]>; absent: boolean }
 type ActiveMark =
   | { kind: 'anchor'; index: number }
@@ -106,9 +126,10 @@ type Props = {
   change: (patch: Partial<Template>) => void
   flush: () => Promise<Template>
   settings: (id: string) => void
+  onCalibrationPendingChange?: (pending: boolean) => void
 }
 
-export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings }: Props) {
+export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange }: Props) {
   const profile = value.external_sheet!
   const legacyStatistics = value.statistics_sheet === true
   const statistics = legacyStatistics || value.statistics_mode === true
@@ -122,6 +143,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const [pickingCorners, setPickingCorners] = useState(false)
   const [applyGrayscale, setApplyGrayscale] = useState(true)
   const [refs, setRefs] = useState<Record<number, Reference>>({})
+  const [calibrations, setCalibrations] = useState<Partial<Record<number, Calibration>>>({})
   const [savedArt, setSavedArt] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -145,21 +167,32 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const [aiJsonText, setAiJsonText] = useState('')
   const [aiImportMode, setAiImportMode] = useState<'replace' | 'append'>('replace')
   const [aiScopes, setAiScopes] = useState<string[]>(['anchors', 'candidate', 'absent', 'choices', 'subjective'])
-  const [promptPreviewOpen, setPromptPreviewOpen] = useState(false)
+  const [promptPreviewOpen, setPromptPreviewOpen] = useState<'layout' | 'corners'>()
   const imgRef = useRef<HTMLImageElement | null>(null)
   const { message } = App.useApp()
 
   const face = profile.pages[String(page)] ?? { anchors: [] }
   const reference = refs[page]
-  const correctingSource = reference?.source || savedArt
-  const correcting = pickingCorners && !!correctingSource
+  const hasPendingCalibration = Object.values(calibrations).some(Boolean)
+  const calibration = calibrations[page]
+  const sample = calibration?.samples[calibration.current]
+  const cornerContext = {paper: value.paper, page, sample: (calibration?.current ?? 0) + 1, samples: calibration?.samples.length ?? 1}
+  const correctingSource = sample?.source || reference?.source || savedArt
+  const correcting = !!sample || (pickingCorners && !!correctingSource)
+  const displayedCorners = sample?.points ?? corners
   const dimensions: Point = value.paper === 'A3' ? [420, 297] : [210, 297]
-  const [width, height] = correcting ? rawSize : dimensions
+  const [width, height] = sample ? [sample.width, sample.height] : correcting ? rawSize : dimensions
   const image = correcting ? correctingSource : trial?.image || reference?.image || savedArt
   const asset = value.background_assets?.[String(page)]
   const blocked = disabled || readOnly || busy
   const endpoint = `/groups/${value.group_id}/compatible`
   const canEditOnCanvas = !blocked && !trial && !correcting && step === 1
+
+  const calibrationInProgress = hasPendingCalibration || (!statistics && step === 0 && busy)
+  useEffect(() => {
+    onCalibrationPendingChange?.(calibrationInProgress)
+    return () => onCalibrationPendingChange?.(false)
+  }, [calibrationInProgress, onCalibrationPendingChange])
 
   useEffect(() => {
     let active = true
@@ -175,10 +208,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }, [asset])
 
   useEffect(() => {
-    if (correcting && imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+    if (pickingCorners && imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
       setRawSize([imgRef.current.naturalWidth, imgRef.current.naturalHeight])
     }
-  }, [correcting, correctingSource])
+  }, [pickingCorners, correctingSource])
 
   useEffect(() => {
     if (currentGeometryKey === prevGeometryKeyRef.current) return
@@ -310,6 +343,128 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     }
   }
 
+  async function prepareCalibration(files: File[], merge = combine) {
+    const body = new FormData()
+    files.forEach(file => body.append('files', file))
+    body.append('paper', value.paper)
+    body.append('source_only', 'true')
+    if (merge) body.append('combine', 'true')
+    const { pages } = await request<{ pages: CornerSource[] }>(endpoint + '/reference', { method: 'POST', body })
+    if (!pages.length) throw new Error('未读到可用于校准的纸样')
+    if (!merge && pages.length > value.sides - page + 1) throw new Error('请先选择双面题卡，并从正面导入两页原稿')
+    const sources = merge ? [pages] : pages.map(item => [item])
+    setCalibrations(prev => {
+      const next = { ...prev }
+      sources.forEach((items, i) => {
+        next[page + i] = {
+          current: 0,
+          samples: items.map(item => ({ ...item, json: '', points: [], rotation: 0, confirmed: false })),
+        }
+      })
+      return next
+    })
+    setStep(0)
+    setTrial(undefined)
+    setPickingCorners(false)
+    setCorners([])
+    setActiveMark(undefined)
+    setAiJsonText('')
+    setAiImportError('')
+    setPromptPreviewOpen(undefined)
+  }
+
+  function updateCornerSample(patch: Partial<CornerSample>) {
+    setCalibrations(prev => {
+      const current = prev[page]
+      if (!current) return prev
+      const samples = current.samples.map((item, index) => index === current.current ? { ...item, ...patch } : item)
+      return { ...prev, [page]: { ...current, samples } }
+    })
+  }
+
+  function readCornerJson(json: string) {
+    if (!sample) return
+    const clean = { json, points: [], rotation: 0 as const, confirmed: false, editPoint: undefined }
+    if (!json.trim()) { updateCornerSample({ ...clean, error: undefined }); return }
+    try {
+      const parsed = parseCompatibleCornersJson(json, cornerContext)
+      updateCornerSample({
+        ...clean,
+        points: cornerPixels(parsed, sample),
+        rotation: parsed.rotationNeedsReview ? null : parsed.rotation,
+        error: undefined,
+      })
+    } catch (e) {
+      updateCornerSample({ ...clean, error: (e as Error).message })
+    }
+  }
+
+  function markCalibrationCorner(position: Point) {
+    if (!sample) return
+    const index = sample.editPoint ?? sample.points.length
+    if (index >= 4) return
+    const points = [...sample.points]
+    points[index] = position
+    updateCornerSample({ points, ...(sample.error ? { json: '' } : {}), editPoint: undefined, confirmed: false, error: undefined })
+  }
+
+  function clearCalibration() {
+    setCalibrations(prev => {
+      const next = { ...prev }
+      delete next[page]
+      return next
+    })
+    setPickingCorners(false)
+    setCorners([])
+    setError('')
+    setPromptPreviewOpen(undefined)
+  }
+
+  async function acceptCalibrationResult(result: Reference | undefined, source: string) {
+    if (!result?.image) throw new Error('校正图未生成，请检查纸角后重试')
+    const nextAssets = await saveBlankAsset(result.image, page)
+    const nextAnchors = face.anchors.length ? face.anchors : result.anchors
+    applyTemplateChange({
+      ...(nextAssets ? { background_assets: nextAssets } : {}),
+      external_sheet: { ...profile, pages: { ...profile.pages, [page]: { ...face, anchors: nextAnchors } } },
+    }, true)
+    setRefs(prev => ({ ...prev, [page]: { ...result, source, rectified: true } }))
+    clearCalibration()
+    setActiveMark(undefined)
+    setAiPanelOpen(!value.questions.some(q => q.regions.some(r => r.page === page)))
+    setStep(1)
+    const combinedNote = calibration && calibration.samples.length > 1 && result.combined_count !== undefined
+      ? '，合用 ' + result.combined_count + '/' + calibration.samples.length + ' 张样张'
+      : ''
+    const existingMarks = face.anchors.length || face.candidate?.length || face.absent || value.questions.some(q => q.regions.some(r => r.page === page))
+    setNotice('本面校正完成' + combinedNote + (existingMarks ? '。请核对现有定位块和题区，再重新试扫。' : '。可下载校正图进行 AI 题区识别。'))
+  }
+
+  async function confirmCalibration() {
+    if (!calibration || !sample || sample.points.length !== 4 || sample.rotation === null) return
+    cornersForWarp(sample.points, sample.rotation)
+    const samples = calibration.samples.map((item, index) => index === calibration.current ? { ...item, confirmed: true } : item)
+    const next = samples.findIndex(item => !item.confirmed)
+    if (next >= 0) {
+      setCalibrations(prev => ({ ...prev, [page]: { current: next, samples } }))
+      return
+    }
+    const body = new FormData()
+    for (let i = 0; i < samples.length; i++) {
+      const response = await fetch(samples[i].source)
+      body.append('files', await response.blob(), 'sample-' + (i + 1) + '.jpg')
+    }
+    body.append('paper', value.paper)
+    body.append('apply_grayscale', String(applyGrayscale))
+    if (samples.length > 1) body.append('combine', 'true')
+    body.append('corner_sets', JSON.stringify(samples.map(item => {
+      if (item.rotation === null) throw new Error('请确认每张样张的纸面方向')
+      return cornersForWarp(item.points, item.rotation)
+    })))
+    const { pages } = await request<{ pages: Reference[] }>(endpoint + '/reference', { method: 'POST', body })
+    await acceptCalibrationResult(pages[0], samples[0].source)
+  }
+
   async function adoptCorrectedImage(sourceImage: string, successText: string) {
     const blob = await (await fetch(sourceImage)).blob()
     const file = new File([blob], 'corrected.png', { type: blob.type || 'image/png' })
@@ -323,7 +478,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   async function rectifyPage(kind: 'auto' | 'corners' | 'anchors') {
-    const sourceUrl = kind === 'anchors' ? (reference?.image || savedArt) : (reference?.source || savedArt)
+    const sourceUrl = kind === 'anchors' ? (reference?.image || savedArt) : correctingSource
     if (!sourceUrl) return
     const blob = await (await fetch(sourceUrl)).blob()
     const body = new FormData()
@@ -337,6 +492,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       body.append('anchors', JSON.stringify(face.anchors.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))))
     }
     const result = await request<{ image: string; anchors: ExternalAnchor[] }>(endpoint + '/rectify', { method: 'POST', body })
+    if (sample && kind === 'auto') {
+      await acceptCalibrationResult({ ...result, source: sourceUrl }, sourceUrl)
+      return
+    }
     const updatedRef: Reference = {
       source: reference?.source || sourceUrl,
       image: result.image,
@@ -471,7 +630,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   function goStep(nextStep: number) {
-    if (busy || disabled) return
+    if (busy || disabled || (calibration && nextStep !== 0)) return
     setTrial(undefined)
     setPickingCorners(false)
     setCorners([])
@@ -484,6 +643,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     if (busy || disabled) return
     const { targetStep, preserveAiJson = false } = options || {}
     setPage(next)
+    setPromptPreviewOpen(undefined)
     setTrial(undefined)
     setCorners([])
     setError('')
@@ -492,10 +652,15 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     setAiImportError('')
     setActiveMark(undefined)
     const nextRef = refs[next]
+    const nextCalibration = calibrations[next]
     const nextNeedsCorners = Boolean(nextRef?.error && nextRef.source && !nextRef.image)
-    setPickingCorners(targetStep === undefined && nextNeedsCorners)
+    setPickingCorners(!nextCalibration && targetStep === undefined && nextNeedsCorners)
     const nextHasQuestions = value.questions.some(q => q.regions.some(r => r.page === next))
     setAiPanelOpen(preserveAiJson || !nextHasQuestions)
+    if (nextCalibration) {
+      setStep(0)
+      return
+    }
     if (targetStep !== undefined) {
       setStep(targetStep)
       return
@@ -509,6 +674,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   async function tryScan(file: Blob) {
+    if (hasPendingCalibration) throw new Error('请先完成待校准纸面的四角校正')
     if (image && !readOnly && face.anchors.length >= 4) {
       const avoid: ImageBox[] = [
         ...(face.candidate?.length ? [enclosing(face.candidate.flat())] : []),
@@ -560,7 +726,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const candidateEnvelope = !anonymous && face.candidate?.length ? enclosing(face.candidate.flat()) : undefined
   const activeBox = editDrag ? editDrag.currentBox : (activeMark ? getMarkBox(activeMark) : undefined)
   const canAutoCorrect = !!(reference?.source || savedArt)
-  const hasRectifiedPage = !!(reference?.image || savedArt)
+  const hasRectifiedPage = !calibration && !!(reference?.image || savedArt)
 
   const nextQuestionNumber = Math.max(0, ...value.questions.map(q => q.number)) + 1
   const otherSideSubjectiveNumbers = useMemo(() => value.questions
@@ -587,14 +753,24 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     }
   }, [aiJsonText, aiContext])
 
-  async function copyTextToClipboard(text: string, okMsg: string) {
+  async function copyTextToClipboard(text: string, okMsg: string, kind: 'layout' | 'corners' = 'layout') {
     try {
       await navigator.clipboard.writeText(text)
       message.success(okMsg)
     } catch {
-      setPromptPreviewOpen(true)
+      setPromptPreviewOpen(kind)
       message.info('请直接全选复制弹窗中的内容')
     }
+  }
+
+  function downloadCalibrationSource() {
+    if (!sample) return
+    const link = document.createElement('a')
+    link.href = sample.source
+    link.download = (value.name.trim() || '题卡') + '-第' + page + '面-样张' + cornerContext.sample + '-校准原图.jpg'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
   }
 
   function downloadRectifiedImage() {
@@ -815,34 +991,45 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
 
   const showCanvas = !!image || marks.length > 0
   const facePages = Array.from({ length: value.sides }, (_, idx) => idx + 1)
-  const faceStatuses = facePages.map(p => compatibleFaceStatus({
-    template: value,
-    page: p,
-    ref: refs[p],
-    sessionTrialPassed: !!sessionTrialPassed[p],
-    geometryEditedSinceLoad: geometryEdited,
-  }))
+  const faceStatuses = facePages.map(p => {
+    const status = compatibleFaceStatus({
+      template: value,
+      page: p,
+      ref: refs[p],
+      sessionTrialPassed: !!sessionTrialPassed[p],
+      geometryEditedSinceLoad: geometryEdited,
+    })
+    return calibrations[p]
+      ? { ...status, hasSource: true, hasRectified: false, hasError: false, calibrated: false, trialState: 'pending' as const, badgeText: '待校准四角', badgeColor: 'processing' }
+      : status
+  })
   const currentFaceStatus = faceStatuses.find(item => item.page === page) || faceStatuses[0]
   const otherPage = value.sides === 2 ? (page === 1 ? 2 : 1) : undefined
   const otherFaceStatus = otherPage ? faceStatuses.find(item => item.page === otherPage) : undefined
-  const trialBlockers = compatibleTrialBlockers(value, refs)
+  const trialBlockers = compatibleTrialBlockers(value, refs).filter(item => !calibrations[item.page])
+  for (const status of faceStatuses) {
+    if (calibrations[status.page]) trialBlockers.push({ page: status.page, label: status.label, reason: status.label + '尚未完成四角校准' })
+  }
   const allSidesTrialPassed = faceStatuses.every(item => item.trialState === 'passed')
   const unconfirmedOnPage = pageQuestions.filter(q => unconfirmedIds.includes(q.id))
-  const canChangeSourceMode = !readOnly && !legacyStatistics && !Object.keys(refs).length && !Object.keys(profile.pages).length && !value.questions.length && !Object.keys(value.background_assets || {}).length
+  const canChangeSourceMode = !readOnly && !legacyStatistics && !Object.keys(refs).length && !hasPendingCalibration && !Object.keys(profile.pages).length && !value.questions.length && !Object.keys(value.background_assets || {}).length
   const pageMismatchTarget = aiParsed.error?.includes('第 1 面') ? 1 : aiParsed.error?.includes('第 2 面') ? 2 : undefined
   const showAiImportBox = !readOnly && (aiPanelOpen || pageQuestions.length === 0 || !!aiJsonText.trim() || !!aiImportError)
 
+  const cornerPrompt = sample ? buildCompatibleCornersPrompt(cornerContext) : ''
   const stepItems = [
     {
-      title: '导入与校正底图',
-      description: currentFaceStatus.hasError ? '需手动校正' : currentFaceStatus.hasRectified ? '底图已就绪' : '待导入纸样',
+      title: statistics ? '导入与校正底图' : 'AI 四角校准',
+      description: sample ? '核对原图纸角' : currentFaceStatus.hasError ? '需手动校正' : currentFaceStatus.hasRectified ? '底图已就绪' : '待导入纸样',
     },
     {
-      title: 'AI 识别与画布微调',
+      title: 'AI 题区识别与微调',
+      disabled: !!calibration,
       description: `${pageQuestions.length} 题${face.anchors.length < 4 ? ' · 缺定位块' : ''}`,
     },
     {
       title: '试扫核验',
+      disabled: !!calibration,
       description: currentFaceStatus.trialState === 'passed' ? '本次已通过' : currentFaceStatus.trialState === 'recorded' ? '已有记录' : '待核验',
     },
   ]
@@ -893,14 +1080,14 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
         </Space>
       </div>
       <Steps size="small" current={step} onChange={goStep} items={stepItems} />
-      {(error || reference?.error) && (
+      {(error || (!calibration && reference?.error)) && (
         <Alert
           showIcon
           type="warning"
           message={error || reference?.error}
-          closable={!!error && !reference?.error}
+          closable={!!error && (!!calibration || !reference?.error)}
           onClose={() => setError('')}
-          action={reference?.error && reference?.source && !pickingCorners ? (
+          action={!calibration && reference?.error && reference?.source && !pickingCorners ? (
             <Space wrap size={6}>
               <Button size="small" type="primary" disabled={blocked} onClick={() => { setStep(0); setTrial(undefined); setCorners([]); setPickingCorners(true) }}>
                 手动标定四角
@@ -936,13 +1123,13 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
                   options={compatibleSourceOptions}
                   onChange={mode => applyTemplateChange({ external_sheet: { ...profile, mode } }, true)} />
               )}
-              <Select aria-label="纸型" disabled={blocked || !!value.questions.length || !!Object.keys(refs).length || !!Object.keys(profile.pages).length}
+              <Select aria-label="纸型" disabled={blocked || !!value.questions.length || !!Object.keys(refs).length || hasPendingCalibration || !!Object.keys(profile.pages).length}
                 value={value.paper} onChange={paper => applyTemplateChange({ paper }, true)} options={[{ value: 'A4', label: 'A4 纵向' }, { value: 'A3', label: 'A3 横向' }]} />
               <Select aria-label="面数" disabled={blocked}
                 value={value.sides}
                 onChange={sides => {
                   if (sides === 1) {
-                    const hasBack = !!refs[2] || !!value.background_assets?.['2'] || (profile.pages['2']?.anchors?.length ?? 0) > 0 || !!profile.pages['2']?.candidate?.length || !!profile.pages['2']?.absent || value.questions.some(q => q.regions.some(r => r.page === 2))
+                    const hasBack = !!refs[2] || !!calibrations[2] || !!value.background_assets?.['2'] || (profile.pages['2']?.anchors?.length ?? 0) > 0 || !!profile.pages['2']?.candidate?.length || !!profile.pages['2']?.absent || value.questions.some(q => q.regions.some(r => r.page === 2))
                     if (hasBack) {
                       message.warning('背面已有标定或题目，请先清理背面后再改为单面')
                       return
@@ -957,27 +1144,91 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
             </Space>
           </Form>
           {!readOnly && <>
-            <Typography.Paragraph type="secondary" className="compatible-tools">
-              {profile.mode === 'blank'
-                ? `导入${currentFaceStatus.label}空白原稿并完成矩形与灰度校正。`
-                : `导入${currentFaceStatus.label}已填样张并校正纸面，可合用同一面的多张样张。`}
-            </Typography.Paragraph>
+            {!calibration && <Typography.Paragraph type="secondary" className="compatible-tools">
+              {!statistics
+                ? '上传纸样，下载校准原图给 AI 找出纸张四角。'
+                : profile.mode === 'blank'
+                  ? '导入空白原稿并完成矩形与灰度校正。'
+                  : '导入已填样张并校正纸面，可合用同一面的多张样张。'}
+            </Typography.Paragraph>}
             <Space wrap className="compatible-tools">
               <Upload accept={formats} multiple showUploadList={false} disabled={blocked}
-                beforeUpload={(file, files) => { if (file.uid === files[0].uid) void run(() => importFiles(files)); return false }}>
-                <Button type="primary" icon={<UploadOutlined />} disabled={blocked}>
-                  {profile.mode === 'blank' ? `导入${currentFaceStatus.label}空白原稿` : combine ? `导入${currentFaceStatus.label}同面样张` : `导入${currentFaceStatus.label}样张`}
+                beforeUpload={(file, files) => {
+                  if (file.uid === files[0].uid) void run(() => statistics ? importFiles(files) : prepareCalibration(files))
+                  return false
+                }}>
+                <Button type={calibration ? 'default' : 'primary'} icon={<UploadOutlined />} disabled={blocked}>
+                  {calibration ? '重新导入纸样' : profile.mode === 'blank' ? `导入${currentFaceStatus.label}空白原稿` : combine ? `导入${currentFaceStatus.label}同面样张` : `导入${currentFaceStatus.label}样张`}
                 </Button>
               </Upload>
               <Checkbox disabled={blocked} checked={applyGrayscale} onChange={e => setApplyGrayscale(e.target.checked)}>灰度光照校正</Checkbox>
               {profile.mode === 'completed' && <Checkbox disabled={blocked} checked={combine} onChange={e => setCombine(e.target.checked)}>合用同面样张</Checkbox>}
             </Space>
-            {canAutoCorrect && <Space wrap className="compatible-tools">
+            {!calibration && canAutoCorrect && <Space wrap className="compatible-tools">
+              {!statistics && <Button disabled={blocked} onClick={() => void run(async () => {
+                const blob = await (await fetch(correctingSource)).blob()
+                await prepareCalibration([new File([blob], 'sample.jpg', {type: blob.type})], false)
+              })}>AI 校准四角</Button>}
               <Button disabled={blocked} onClick={() => void run(() => rectifyPage('auto'))}>自动灰度与矩形校正</Button>
               <Button type={reference?.error ? 'primary' : 'default'} disabled={blocked} onClick={() => { setTrial(undefined); setCorners([]); setPickingCorners(true) }}>手动标定四角</Button>
               <Button disabled={blocked} onClick={() => void run(async () => importFiles([new File([await (await fetch(correctingSource)).blob()], 'sample.jpg')], 2))}>旋转 180°</Button>
             </Space>}
-            {correcting && <div className="compatible-panel-box">
+            {calibration && sample && <div className="compatible-panel-box">
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <Typography.Text strong>核对纸张四角</Typography.Text>
+                {calibration.samples.length > 1 && <Space wrap>
+                  <Select<number> aria-label="当前校准样张" value={calibration.current} disabled={blocked}
+                    options={calibration.samples.map((item, index) => ({
+                      value: index,
+                      label: '样张 ' + (index + 1) + (item.confirmed ? ' · 已确认' : ''),
+                    }))}
+                    onChange={current => {
+                      setError('')
+                      setPromptPreviewOpen(undefined)
+                      setCalibrations(prev => ({ ...prev, [page]: { ...calibration, current } }))
+                    }} />
+                  <Typography.Text type="secondary">已确认 {calibration.samples.filter(item => item.confirmed).length} / {calibration.samples.length} 张</Typography.Text>
+                </Space>}
+                <Typography.Text type="secondary">把下载的原图和提示词一起发给外部 AI，再粘贴返回的 JSON。请使用空白或已脱敏样张。</Typography.Text>
+                <Space wrap>
+                  <Button icon={<DownloadOutlined />} disabled={blocked} onClick={downloadCalibrationSource}>下载校准原图</Button>
+                  <Button type="primary" icon={<CopyOutlined />} disabled={blocked}
+                    onClick={() => void copyTextToClipboard(cornerPrompt, '已复制四角校准提示词', 'corners')}>复制校准提示词</Button>
+                  <Button size="small" type="link" onClick={() => setPromptPreviewOpen('corners')}>查看提示词</Button>
+                </Space>
+                <Input.TextArea rows={4} value={sample.json} aria-label="纸角坐标 JSON" placeholder="粘贴 AI 返回的纸角坐标 JSON"
+                  disabled={blocked} onChange={e => readCornerJson(e.target.value)} />
+                {sample.error && <Alert type="error" showIcon message={sample.error} />}
+                {sample.points.length === 4 ? <>
+                  <Typography.Text type="secondary">核对原图上的四角。选中一角后，可点击原图调整该点。</Typography.Text>
+                  <Space wrap size={4}>
+                    {cornerLabels.map((label, index) => (
+                      <Button key={label} size="small" disabled={blocked} type={sample.editPoint === index ? 'primary' : 'default'}
+                        aria-pressed={sample.editPoint === index} onClick={() => updateCornerSample({ editPoint: sample.editPoint === index ? undefined : index })}>
+                        {index + 1} {label}
+                      </Button>
+                    ))}
+                  </Space>
+                </> : <Typography.Text type="secondary">也可按左上、右上、右下、左下的顺序，在原图上手动标点（{sample.points.length} / 4）。</Typography.Text>}
+                {sample.rotation === null && <Alert type="info" showIcon message="AI 无法确定纸面方向，请选择旋转角度。" />}
+                <Select<CornerRotation> aria-label="校正后的旋转方向" disabled={blocked} options={cornerRotations}
+                  value={sample.rotation ?? undefined} placeholder="请选择纸面方向"
+                  onChange={rotation => updateCornerSample({ rotation, confirmed: false })} />
+                <Space wrap>
+                  <Button type="primary" disabled={blocked || sample.points.length !== 4 || sample.rotation === null}
+                    onClick={() => void run(confirmCalibration)}>
+                    {calibration.samples.some((item, index) => index !== calibration.current && !item.confirmed) ? '确认此张，继续下一张' : '确认四角并校正'}
+                  </Button>
+                  <Button disabled={blocked || (!sample.points.length && !sample.json)}
+                    onClick={() => readCornerJson('')}>重选四角</Button>
+                </Space>
+                <Space wrap>
+                  {calibration.samples.length === 1 && <Button size="small" disabled={blocked} onClick={() => void run(() => rectifyPage('auto'))}>自动校正</Button>}
+                  <Button size="small" disabled={blocked} onClick={clearCalibration}>取消本次校准</Button>
+                </Space>
+              </Space>
+            </div>}
+            {!calibration && correcting && <div className="compatible-panel-box">
               <Typography.Text strong>手动四角校正（{corners.length} / 4）</Typography.Text>
               <Typography.Paragraph type="secondary" style={{ margin: '4px 0 8px' }}>
                 请按「1. 左上、2. 右上、3. 右下、4. 左下」顺序点击右侧原图纸角。
@@ -990,9 +1241,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               </Space>
             </div>}
           </>}
-          <div className="compatible-step-footer">
-            <Button type="primary" disabled={!hasRectifiedPage || pickingCorners} onClick={() => goStep(1)}>下一步：AI 识别与 JSON 导入</Button>
-          </div>
+          {!calibration && <div className="compatible-step-footer">
+            <Button type="primary" disabled={!hasRectifiedPage || pickingCorners} onClick={() => goStep(1)}>下一步：AI 题区识别</Button>
+          </div>}
           {!hasRectifiedPage && !pickingCorners && (
             <Typography.Text type="secondary" className="compatible-step-hint">完成{currentFaceStatus.label}纸样导入并校正后，即可进入 AI 识别与区域微调。</Typography.Text>
           )}
@@ -1036,7 +1287,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
                   <Button type="primary" icon={<CopyOutlined />} disabled={blocked} onClick={() => void copyTextToClipboard(aiPromptText, '已复制 AI 识别提示词')}>
                     复制 AI 提示词
                   </Button>
-                  <Button size="small" type="link" onClick={() => setPromptPreviewOpen(true)}>查看提示词</Button>
+                  <Button size="small" type="link" onClick={() => setPromptPreviewOpen('layout')}>查看提示词</Button>
                   <Button size="small" type="link" disabled={!marks.length} onClick={() => void copyTextToClipboard(exportCompatibleToAiJson(value, page), '已复制当前面 JSON，可发给 AI 微调')}>
                     导出当前 JSON
                   </Button>
@@ -1304,11 +1555,12 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           </Space>} />}
         {showCanvas ? <div className="compatible-canvas-viewport"><div className="compatible-canvas" style={{ aspectRatio: `${width}/${height}`, width: `${zoom}%`, maxWidth: zoom > 100 ? 'none' : 920 }}>
           {image && <img ref={imgRef} src={image} alt={correcting ? '待校正原图' : '当前纸面'} draggable={false}
-            onLoad={event => { if (correcting) setRawSize([event.currentTarget.naturalWidth, event.currentTarget.naturalHeight]) }} />}
+            onLoad={event => { if (correcting && !sample) setRawSize([event.currentTarget.naturalWidth, event.currentTarget.naturalHeight]) }} />}
           <svg role="img" aria-label="题卡标定区域" viewBox={`0 0 ${width} ${height}`}
             className={correcting ? 'compatible-draw' : canEditOnCanvas ? 'compatible-edit' : ''}
             onPointerDown={event => {
               if (blocked || trial) return
+              if (sample) { markCalibrationCorner(point(event)); return }
               if (correcting) { if (corners.length < 4) setCorners([...corners, point(event)]); return }
               if (canEditOnCanvas) setActiveMark(undefined)
             }}
@@ -1329,8 +1581,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               }
             }}>
             {correcting ? <>
-              {corners.length > 1 && <polyline points={(corners.length === 4 ? [...corners, corners[0]] : corners).map(([cx, cy]) => `${cx},${cy}`).join(' ')} className="compatible-corners-poly" />}
-              {corners.map(([cx, cy], index) => <g key={index}><circle cx={cx} cy={cy} r={Math.max(width, height) / 120} />
+              {displayedCorners.length > 1 && <polyline points={(displayedCorners.length === 4 ? [...displayedCorners, displayedCorners[0]] : displayedCorners).map(([cx, cy]) => `${cx},${cy}`).join(' ')} className="compatible-corners-poly" />}
+              {displayedCorners.map(([cx, cy], index) => <g key={index}><circle cx={cx} cy={cy} r={Math.max(width, height) / 120}
+                style={sample?.editPoint === index ? { fill: '#e35d03' } : undefined} />
                 <text x={cx + Math.max(width, height) / 100} y={cy} fontSize={Math.max(width, height) / 45}>{index + 1}</text></g>)}
             </> : <>
               {marks.map(({ key, box, kind, label, mark }) => <g key={key}>
@@ -1352,16 +1605,19 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       </Card>
     </div>
     <Modal
-      title="外部 AI 识别提示词"
-      open={promptPreviewOpen}
+      title={promptPreviewOpen === 'corners' ? 'AI 四角校准提示词' : 'AI 题区识别提示词'}
+      open={!!promptPreviewOpen}
       width={680}
-      onCancel={() => setPromptPreviewOpen(false)}
+      onCancel={() => setPromptPreviewOpen(undefined)}
       footer={<Space>
-        <Button onClick={() => setPromptPreviewOpen(false)}>关闭</Button>
-        <Button type="primary" icon={<CopyOutlined />} onClick={() => void copyTextToClipboard(aiPromptText, '已复制 AI 识别提示词')}>复制全部提示词</Button>
+        <Button onClick={() => setPromptPreviewOpen(undefined)}>关闭</Button>
+        <Button type="primary" icon={<CopyOutlined />} onClick={() => void copyTextToClipboard(
+          promptPreviewOpen === 'corners' ? cornerPrompt : aiPromptText, '已复制提示词', promptPreviewOpen,
+        )}>复制全部提示词</Button>
       </Space>}
     >
-      <Input.TextArea rows={18} readOnly value={aiPromptText} style={{ fontFamily: 'monospace' }} />
+      <Input.TextArea rows={promptPreviewOpen === 'corners' ? 12 : 18} readOnly
+        value={promptPreviewOpen === 'corners' ? cornerPrompt : aiPromptText} style={{ fontFamily: 'monospace' }} />
     </Modal>
   </div>
 }

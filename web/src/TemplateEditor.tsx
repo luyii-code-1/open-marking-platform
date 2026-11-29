@@ -45,6 +45,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const [mergeIds,setMergeIds]=useState<string[]>([]),[subBatchPoints,setSubBatchPoints]=useState<number|null>(10)
   const [hasVersion, setHasVersion] = useState(!groupId)
   const [sourceOpen, setSourceOpen] = useState(false)
+  const [calibrationPending, setCalibrationPending] = useState(false)
   const [source, setSource] = useState<ExternalMode>('blank')
   const [editing,setEditing]=useState<TextTarget|null>(null)
   useEffect(()=>setEditing(null),[value.id])
@@ -112,7 +113,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     const timer=setTimeout(()=>{void arrange(saver.value,controller.signal).catch(error=>{if(!controller.signal.aborted)setLayoutError((error as Error).message)})},500)
     return()=>{clearTimeout(timer);controller.abort()}
   },[layoutKey,value.id,readOnly,saving])
-  useUnsavedChanges(dirty)
+  useUnsavedChanges(dirty || calibrationPending)
   useEffect(() => {
     if (!groupId || initialized.current === groupId || !templates.loaded || !groups.loaded || templates.error || groups.error) return
     const group = groups.data.find(g => g.id === groupId)
@@ -196,7 +197,10 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   function load(template: Template) {
     if (saver.saving) return
     const apply = () => showVersion(template)
-    if (dirty) modal.confirm({ title: '切换版式前放弃未保存修改？', onOk: apply })
+    if (dirty || calibrationPending) modal.confirm({
+      title: calibrationPending ? '切换版式前放弃待校准纸样和未保存修改？' : '切换版式前放弃未保存修改？',
+      onOk: apply,
+    })
     else apply()
   }
   function chooseCompatibleSource() {
@@ -236,7 +240,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     finally { setSaveAction('') }
   }
   async function save(publish = false) {
-    if (readOnly || saving) return
+    if (readOnly || saving || (publish && calibrationPending)) return
     if (!value.group_id || (groupId && value.group_id !== groupId)) { message.warning('请确认所属题卡'); return }
     setSaveAction(publish ? 'publish' : 'save')
     try {
@@ -334,12 +338,13 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
             {readOnly ? statusMeta.label : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + new Date(saver.savedAt).toLocaleTimeString() : '草稿'}
           </Tag>
           {templateLocked && <Tag>正式版已锁定</Tag>}
+          {calibrationPending && <Tag color="processing">有纸面待校准</Tag>}
           <Text type="secondary">{value.questions.length} 题{!statistics && ` · ${total} 分`}</Text>
         </Space>
         <Space wrap size={8}>
           {!readOnly && <>
             <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
-            <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen} loading={saveAction === 'publish'}
+            <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen || calibrationPending} loading={saveAction === 'publish'}
               onClick={() => modal.confirm({
                 title: official ? '替换当前发布版本？' : '发布这张题卡？',
                 content: official ? '将用「' + value.name + '」替换「' + (saved.find(t => t.id === official)?.name || '当前版本') + '」。请用新版本重新创建扫描批次。' : statistics ? '发布后即可扫描并按填涂选项统计。' : '发布后即可扫描，客观题答案可在扫描后补录。',
@@ -420,7 +425,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving}
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? saver.flush() : Promise.reject(new Error('版式已切换'))}
-      settings={id => select(id, true)} /> : <div className="template-workbench">
+      settings={id => select(id, true)} onCalibrationPendingChange={setCalibrationPending} /> : <div className="template-workbench">
       <Card className="template-config"><Tabs activeKey={pane} onChange={key=>{setEditing(null);setPane(key);setForbiddenMode(false);setAnswerMode(false);setDraw(false);if(key==='subjective'&&question?.type!=='subjective')setQuestionId(subjective[0]?.id||'')}} items={[
         { key: 'setup', label: '底版', children: setup },
         { key: 'objective', label: '选择题', children: <ObjectiveEditor value={value} page={page} readOnly={readOnly || saving} selected={questionId} onChange={questions => change({ questions, layout_version:3 })} onSelect={id => select(id)} onEdit={id => select(id, true)} /> },

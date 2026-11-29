@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 from uuid import uuid4
 
 import cv2
@@ -228,11 +230,32 @@ def test_compatible_adopt_auto_corrected_and_reextract_anchors(tmp_path, monkeyp
             subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '物理'})
             group = db.put(connection, 'groups', {'subject_id': subject['id'], 'name': '兼容卡'})
         group_url = f"/api/v1/groups/{group['id']}"
+        endpoint = group_url + '/compatible/reference'
+        uploads = [('files', ('sample.png', sample)), ('files', ('another.png', sample))]
+        prepared = client.post(endpoint, data={'paper': 'A4', 'source_only': 'true', 'combine': 'true'},
+                               files=uploads, headers=headers)
+        assert prepared.is_success, prepared.text[:400]
+        assert prepared.headers['Cache-Control'] == 'private, no-store'
+        sources = prepared.json()['pages']
+        assert len(sources) == 2 and all('image' not in source for source in sources)
+        files, corners = [], []
+        for source in sources:
+            width, height = source['width'], source['height']
+            image_bytes = base64.b64decode(source['source'].split(',', 1)[1])
+            files.append(('files', ('original.jpg', image_bytes)))
+            corners.append([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+        data = {'paper': 'A4', 'combine': 'true', 'corner_sets': json.dumps(corners)}
+        calibrated = client.post(endpoint, data=data, files=files, headers=headers)
+        assert calibrated.is_success, calibrated.text[:400]
+        pages = calibrated.json()['pages']
+        assert len(pages) == 1 and pages[0].get('image') and pages[0]['combined_count'] == 2
+        invalid = client.post(endpoint, data={**data, 'corner_sets': json.dumps(corners[:1])},
+                              files=files, headers=headers)
+        assert invalid.status_code == 422
         adopted = client.post(group_url + '/compatible/reference', data={'paper': 'A4', 'already_corrected': 'true'},
                               files={'files': ('corrected.png', sample)}, headers=headers)
         assert adopted.is_success and adopted.json()['pages'][0].get('image'), adopted.text
         boxes = [{k: a[k] for k in ('x', 'y', 'width', 'height')} for a in template['external_sheet']['pages']['1']['anchors']]
-        import json
         refreshed = client.post(group_url + '/compatible/reextract-anchors', data={'paper': 'A4', 'boxes': json.dumps(boxes)},
                                 files={'file': ('corrected.png', sample)}, headers=headers)
         assert refreshed.is_success and len(refreshed.json()['anchors']) == len(boxes), refreshed.text

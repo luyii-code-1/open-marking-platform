@@ -18,13 +18,13 @@ assert.match(examPrompt, /客观题/)
 assert.match(examPrompt, /主观题/)
 assert.match(examPrompt, /norm1000/)
 assert.match(examPrompt, /识别概要/)
-assert.match(examPrompt, /回复确认前，不要直接发送最终 JSON/)
-assert.match(examPrompt, /每块实际作答空间分别取框/)
+assert.match(examPrompt, /收到确认后再输出 JSON/)
+assert.match(examPrompt, /按作答顺序分别取框/)
 assert.match(examPrompt, /待核对时用 `null`/)
 
 const examBackCtx = { ...examCtx, page: 2, otherSideSubjectiveNumbers: [16, 17] }
 const examBackPrompt = buildCompatibleAiPrompt(examBackCtx)
-assert.match(examBackPrompt, /沿用原题号，只输出本面实际可见的作答框/)
+assert.match(examBackPrompt, /沿用原题号，只输出本面框/)
 assert.match(examBackPrompt, /另一面已录入的主观题题号为 16、17/)
 
 const statsCtx = { paper: 'A4', page: 1, sides: 1, statistics: true, anonymous: true, candidateLength: 0, nextQuestionNumber: 1 }
@@ -153,4 +153,46 @@ const needsNumber = parseCompatibleAiJson(JSON.stringify({
 assert.equal(needsNumber.subjective.length, 0)
 assert.match(needsNumber.warnings.join(' '), /尚未确认题号/)
 
-console.log('Compatible AI prompt, JSON parser and subjective continuation import passed')
+const { buildCompatibleCornersPrompt, parseCompatibleCornersJson, cornerPixels, cornersForWarp } = await loadTs('compatibleCorners.ts')
+const cornerCtx = { paper: 'A3', page: 2, sample: 2, samples: 3 }
+const cornerPrompt = buildCompatibleCornersPrompt(cornerCtx)
+assert.match(cornerPrompt, /A3 横版/)
+assert.match(cornerPrompt, /第 2 面，样张 2\/3/)
+assert.match(cornerPrompt, /印刷内框/)
+assert.match(cornerPrompt, /needs_review/)
+
+const cornersReady = {
+  coord_unit: 'norm1000', page: 2, sample: 2, status: 'ready', rotation: 90,
+  corners: [[0, 100], [940, 80], [1000, 970], [24, 1000]],
+}
+const cornerPatch = patch => JSON.stringify({ ...cornersReady, ...patch })
+const cornersResult = parseCompatibleCornersJson(
+  '已识别\n```json\n' + cornerPatch({}) + '\n```', cornerCtx,
+)
+assert.equal(cornersResult.rotation, 90)
+assert.equal(cornersResult.rotationNeedsReview, false)
+const pixelCorners = cornerPixels(cornersResult, { width: 1001, height: 1801 })
+assert.deepEqual(pixelCorners, [[0, 180], [940, 144], [1000, 1746], [24, 1800]])
+assert.deepEqual(cornersForWarp(pixelCorners, 0), pixelCorners)
+assert.deepEqual(cornersForWarp(pixelCorners, 90), [pixelCorners[3], ...pixelCorners.slice(0, 3)])
+assert.deepEqual(cornersForWarp(pixelCorners, 180), [...pixelCorners.slice(2), ...pixelCorners.slice(0, 2)])
+assert.deepEqual(cornersForWarp(pixelCorners, 270), [...pixelCorners.slice(1), pixelCorners[0]])
+assert.throws(() => cornersForWarp([pixelCorners[0], pixelCorners[2], pixelCorners[1], pixelCorners[3]], 0), /完整四边形/)
+assert.throws(() => cornerPixels(cornersResult, { width: 1, height: 100 }), /原图尺寸/)
+
+const withUnknownOrientation = parseCompatibleCornersJson(cornerPatch({ rotation: null }), cornerCtx)
+assert.equal(withUnknownOrientation.rotation, 0)
+assert.equal(withUnknownOrientation.rotationNeedsReview, true)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ status: 'needs_review', reason: '右下角被裁掉' }), cornerCtx), /右下角被裁掉/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ page: 1 }), cornerCtx), /当前第 2 面/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ sample: 1 }), cornerCtx), /样张 2/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ sample: undefined }), cornerCtx), /样张 2/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ coord_unit: 'px' }), cornerCtx), /norm1000/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ rotation: 45 }), cornerCtx), /顺时针旋转角度/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ corners: [[0, 0], [900, 0], [900, 0], [0, 1000]] }), cornerCtx), /完整四边形/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ corners: [[0, 0], [900, 0], [1001, 1000], [0, 1000]] }), cornerCtx), /0–1000/)
+assert.throws(() => parseCompatibleCornersJson(cornerPatch({ corners: [[0, 0], [300, 0], [300, 400], [0, 400]] }), cornerCtx), /范围过小/)
+assert.throws(() => parseCompatibleCornersJson('```json\n{"page":2', cornerCtx), /完整四角 JSON/)
+assert.deepEqual(parseCompatibleCornersJson(cornerPatch({ sample: undefined }), { page: 2 }).corners, cornersResult.corners)
+
+console.log('Compatible AI prompts, corner calibration, JSON parser and subjective continuation import passed')
