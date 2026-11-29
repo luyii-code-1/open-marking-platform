@@ -3,7 +3,7 @@ import { Alert, App, Descriptions, Empty, Form, Input, Modal, Radio, Select, Spa
 import { Button } from './Button'
 import { request, send, useResource, type Row, type Template } from './api'
 
-export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false}:{value:Template;dirty:boolean;onCreated:(template:Template)=>void|Promise<void>;groupId?:string;disabled?:boolean}) {
+export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,hasVersion=true}:{value:Template;dirty:boolean;onCreated:(template:Template)=>void|Promise<void>;groupId?:string;disabled?:boolean;hasVersion?:boolean}) {
   const library=useResource<Row[]>('/template-library',[]),groups=useResource<Row[]>('/groups',[]),subjects=useResource<Row[]>('/subjects',[]),projects=useResource<Row[]>('/projects',[])
   const teacherList=useResource<Row[]>('/teacher-templates',[])
   const users=useResource<Row[]>('/users',[])
@@ -67,7 +67,7 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false}:{
     <Button disabled={disabled||groupLocked} onClick={()=>{setUseOpen(true);void library.reload();void groups.reload();void subjects.reload();void projects.reload()}}>从题卡库创建</Button>
     {!statistics && <Button disabled={disabled||groupLocked} onClick={()=>{setTeacherOpen(true);setLinkText('');setLinkEntry(null);setSelectedTeacherId('');setAdoptName('');void teacherList.reload();void groups.reload();void subjects.reload();void projects.reload()}}>导入教师题卡 / 链接</Button>}
     {!statistics&&(groupId||value.group_id)&&<Button disabled={disabled||groupLocked} onClick={()=>{assignForm.setFieldsValue({name:value.name||'',description:''});setAssignOpen(true);void users.reload()}}>创建任务题卡</Button>}
-    <Button disabled={disabled||!value.id||dirty} onClick={()=>{saveForm.setFieldsValue({name:value.name,description:''});setSaveOpen(true)}}>存入题卡库</Button>
+    {hasVersion && <Button disabled={disabled||!value.id||dirty} onClick={()=>{saveForm.setFieldsValue({name:value.name,description:''});setSaveOpen(true)}}>存入题卡库</Button>}
     <Modal title="创建任务题卡（分配给教师）" open={assignOpen} onCancel={()=>!busy&&setAssignOpen(false)} onOk={()=>assignForm.submit()} confirmLoading={pending==='assign'} okText="创建并分配">
       <Alert type="info" showIcon style={{marginBottom:14}} message="创建后将分配到指定教师账号，对方教师端通知中心会显示一键进入制卡入口；制作完成后可保存、复制内部链接或推送给管理员审核。"/>
       <Form form={assignForm} layout="vertical" onFinish={assignTask}>

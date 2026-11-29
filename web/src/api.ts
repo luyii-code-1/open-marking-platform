@@ -9,11 +9,6 @@ export type User = { id: string; username: string; name: string; role: string }
 export type Region = { page: number; x: number; y: number; width: number; height: number; part_number?:number;min_height?:number;anchor_page?:number;anchor_x?:number;anchor_y?:number }
 export type ImageBox = { x: number; y: number; width: number; height: number }
 export type ExternalMode = 'blank' | 'completed'
-export const templateCreationOptions = [
-  { value: 'native', label: '系统制卡' },
-  { value: 'blank', label: '已有题卡兼容导入（AI + JSON）' },
-  { value: 'completed', label: '已完成答卷兼容导入（AI + JSON）' },
-]
 export type ExternalAnchor = ImageBox & { pattern: string }
 export type ExternalPage = { anchors: ExternalAnchor[]; candidate?: ImageBox[][]; absent?: ImageBox }
 export type ExternalSheet = { version: 1; mode: ExternalMode; pages: Record<string, ExternalPage> }

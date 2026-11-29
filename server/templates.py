@@ -25,6 +25,30 @@ _PREVIEW_CACHE_MAX=64
 DEFINITION_FIELDS=('name','subtitle','font_size','leading','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','print_notes','forbidden_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','questions')
 
 
+@router.get('/templates/versions')
+def template_versions(group_id: str, current=Depends(admin)):
+    with connect() as db:
+        require(db, group_id, 'groups')
+        # Trial scans update the audit log while retaining the same draft version.
+        rows = db.execute("""
+            SELECT template.body
+            FROM objects AS template
+            WHERE template.kind='templates' AND template.deleted=0
+              AND json_extract(template.body,'$.group_id')=?
+            ORDER BY (
+                SELECT CASE WHEN json_extract(template.body,'$.status')='draft' THEN
+                    COALESCE(MIN(entry.rowid) FILTER (WHERE
+                        COALESCE(json_extract(entry.body,'$.draft_version'),'0')=
+                        COALESCE(json_extract(template.body,'$.draft_version'),'0')
+                    ), MAX(entry.rowid))
+                    ELSE MAX(entry.rowid) END
+                FROM audit AS entry
+                WHERE entry.object_id=template.id AND entry.action IN ('create', 'update')
+            ) DESC NULLS LAST, template.rowid DESC
+        """, (group_id,))
+        return [json.loads(row['body']) for row in rows]
+
+
 @router.put('/groups/{group_id}/drafts/{identifier}')
 def save_draft(group_id:str,identifier:str,body:dict,current=Depends(admin)):
     import hashlib,json

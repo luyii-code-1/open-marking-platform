@@ -1,12 +1,13 @@
 import { DraftSaver } from './draftSaver'
 import {ScoringChanges} from './ScoringChanges'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
-import { CopyOutlined, DownloadOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { CopyOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { request, download, newQuestion, send, useResource, type Question, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
+import { defaultTemplateVersion } from './examNavigation'
 import { Paper, type TextTarget } from './PrintPaper'
 import { TemplateLibrary } from './TemplateLibrary'
 import { HierarchyPicker } from './HierarchyPicker'
@@ -15,6 +16,7 @@ import { ObjectiveEditor } from './ObjectiveEditor'
 import { QuestionSettings } from './QuestionSettings'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import type { ExternalMode } from './api'
+import { compatibleSourceOptions } from './TemplateCreationField'
 import { TagPicker } from './TagPicker'
 
 import { mergeQuestions, splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
@@ -36,13 +38,15 @@ const editableCopy=(t:Template):Template=>lockedVersion(t)?structuredClone(t):t.
   print_style:'standard-v2',forbidden_regions:t.forbidden_regions||[],
 })
 export function TemplateEditor({ groupId, statistics = false }: { groupId?: string; statistics?: boolean }) {
-  const templates = useResource<Template[]>('/templates', []), groups = useResource<Row[]>('/groups', [])
+  const versionsPath = groupId ? `/templates/versions?group_id=${encodeURIComponent(groupId)}` : '/templates'
+  const templates = useResource<Template[]>(versionsPath, []), groups = useResource<Row[]>('/groups', [])
   const [value, setValue] = useState<Template>(() => emptyTemplate(groupId, statistics)), [questionId, setQuestionId] = useState(''), [page, setPage] = useState(1), [draw, setDraw] = useState(false)
   const [saveAction, setSaveAction] = useState(''), [dirty, setDirty] = useState(false), [pane, setPane] = useState('setup'), [settingsOpen, setSettingsOpen] = useState(false)
   const [answerMode,setAnswerMode]=useState(false),[forbiddenMode,setForbiddenMode]=useState(false)
   const [mergeIds,setMergeIds]=useState<string[]>([]),[subBatchPoints,setSubBatchPoints]=useState<number|null>(10)
-  const [taskModalOpen,setTaskModalOpen]=useState(false),[taskBusy,setTaskBusy]=useState(false),[taskForm]=Form.useForm()
-  const users=useResource<Row[]>(taskModalOpen?'/users':null,[])
+  const [hasVersion, setHasVersion] = useState(!groupId)
+  const [sourceOpen, setSourceOpen] = useState(false)
+  const [source, setSource] = useState<ExternalMode>('blank')
   const [editing,setEditing]=useState<TextTarget|null>(null)
   useEffect(()=>setEditing(null),[value.id])
   function editText(target:TextTarget|null){
@@ -75,7 +79,9 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const saved = templates.data.filter(t => !groupId || t.group_id === groupId), readOnly = lockedVersion(value)
   const group=groups.data.find(g=>g.id===(groupId||value.group_id))
   const official=group?.template_id, templateLocked=!!group?.template_locked
-  const saving = !!saveAction || (!!groupId && initialized.current !== groupId)
+  const waitingForVersions = !!groupId && initialized.current !== groupId
+  const saving = !!saveAction || waitingForVersions
+  const canStartCompatible = !!(groupId || value.group_id) && !group?.frozen && !templateLocked
   const question = value.questions.find(q => q.id === questionId), total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
   const [layoutBusy,setLayoutBusy]=useState(false),[layoutError,setLayoutError]=useState('')
   const layoutSequence=useRef(0),lastLayout=useRef(''),editingRef=useRef(editing);editingRef.current=editing
@@ -107,16 +113,15 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   },[layoutKey,value.id,readOnly,saving])
   useUnsavedChanges(dirty)
   useEffect(() => {
-    if (!groupId || initialized.current === groupId || !templates.loaded || !groups.loaded) return
+    if (!groupId || initialized.current === groupId || !templates.loaded || !groups.loaded || templates.error || groups.error) return
     const group = groups.data.find(g => g.id === groupId)
     if (!group) return
     initialized.current = groupId
-    const existing = saved.find(t => t.id === group.template_id) || saved.find(t => t.status === 'draft')
-    const mode = group.template_creation
-    saver.load(existing ? editableCopy(existing) : mode === 'blank' || mode === 'completed'
-      ? externalTemplate(groupId, mode, group.name, statistics) : emptyTemplate(groupId, statistics))
-    if(existing&&!lockedVersion(existing)&&JSON.stringify(existing)!==JSON.stringify(saver.value))saver.edit(saver.value)
-  }, [groupId, templates.loaded, groups.loaded, templates.data, groups.data])
+    const existing = defaultTemplateVersion(saved, group.template_id)
+    setHasVersion(!!existing)
+    saver.load(existing ? editableCopy(existing) : emptyTemplate(groupId, statistics))
+    if (existing && !lockedVersion(existing) && JSON.stringify(existing) !== JSON.stringify(saver.value)) saver.edit(saver.value)
+  }, [groupId, templates.loaded, groups.loaded, templates.error, groups.error, templates.data, groups.data])
   function change(update: Partial<Template>) {
     if (readOnly || saving) return
     const next = { ...saver.value, ...update }
@@ -161,10 +166,22 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     change({ questions: value.questions.map(q => q.id === question.id ? { ...q, ...patch } : q) })
     if (patch.type) setPane(patch.type === 'subjective' ? 'subjective' : 'objective')
   }
+  function showVersion(template: Template) {
+    saver.load(editableCopy(template))
+    if (!lockedVersion(template) && JSON.stringify(template) !== JSON.stringify(saver.value)) saver.edit(saver.value)
+    setHasVersion(true)
+    setQuestionId(''); setNoteId(''); setMergeIds([]); setPage(1); setSettingsOpen(false)
+    setDraw(false); setForbiddenMode(false); setAnswerMode(false); setPane('setup')
+  }
   function load(template: Template) {
-    if(saver.saving)return
-    const apply = () => { setDraw(false);saver.load(editableCopy(template)); if(!lockedVersion(template)&&JSON.stringify(template)!==JSON.stringify(saver.value))saver.edit(saver.value); setQuestionId(''); setNoteId('');setMergeIds([]); setPage(1); setSettingsOpen(false); setForbiddenMode(false); setAnswerMode(false); setPane('setup') }
-    if (dirty) modal.confirm({ title: '切换题卡前放弃未保存修改？', onOk: apply }); else apply()
+    if (saver.saving) return
+    const apply = () => showVersion(template)
+    if (dirty) modal.confirm({ title: '切换版式前放弃未保存修改？', onOk: apply })
+    else apply()
+  }
+  function chooseCompatibleSource() {
+    setSource(group?.template_creation === 'completed' ? 'completed' : 'blank')
+    setSourceOpen(true)
   }
   function removeVersion(){
     const target=value
@@ -177,8 +194,12 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
           await request(`/templates/${target.id}?draft_version=${version.draft_version||0}&expected_status=${version.status||'draft'}`,{method:'DELETE'})
         }
         const remaining=saved.filter(t=>t.id!==target.id&&t.group_id===target.group_id)
-        saver.load(editableCopy(remaining.find(t=>t.id===official)||remaining.find(t=>t.status==='draft')||emptyTemplate(target.group_id, statistics)))
-        setQuestionId('');setMergeIds([]);setPage(1);setNoteId('');setSettingsOpen(false)
+        const next = defaultTemplateVersion(remaining, official)
+        if (next) showVersion(next)
+        else {
+          saver.load(emptyTemplate(target.group_id, statistics))
+          setHasVersion(!groupId)
+        }
         await Promise.all([templates.reload(),groups.reload()]);message.success('版式已删除')
       }catch(e){message.error((e as Error).message);throw e}finally{setSaveAction('')}
     }})
@@ -241,7 +262,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       )}
     </Space>
     {value.background_assets?.[String(page)] && !readOnly && <Text type="secondary">在「底版」视图下可直接拖动底图位置，拖动右下角控制点自由缩放。</Text>}
-  </Form><div className="library-actions"><TemplateLibrary disabled={saving||saver.saving} value={value} dirty={dirty||(!saved.some(t=>t.id===value.id)&&!saver.savedAt)} groupId={groupId} onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }} /></div></div>
+  </Form></div>
   function combine(){
     const targets=mergeIds.filter(id=>{const q=value.questions.find(item=>item.id===id);return q&&q.type==='subjective'&&!q.parts})
     try{
@@ -262,43 +283,83 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     change({ questions: [...value.questions, q] })
     setEditing(null); setQuestionId(q.id); setDraw(false); setAnswerMode(false); setForbiddenMode(false)
   }
-  async function createTaskCard(values: { teacher_id: string; name?: string; description?: string }) {
-    const targetGroup = groupId || value.group_id
-    if (!targetGroup || taskBusy) return
-    setTaskBusy(true)
-    try {
-      const created = await send<Row>('/teacher-templates/assign', {
-        group_id: targetGroup,
-        teacher_id: values.teacher_id,
-        name: values.name?.trim() || undefined,
-        description: values.description?.trim() || '',
-      })
-      setTaskModalOpen(false)
-      taskForm.resetFields()
-      message.success(`已向 ${created.owner_name} 创建并分配任务题卡`)
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setTaskBusy(false)
-    }
-  }
+  const versionOptions = hasVersion && !saved.some(t => t.id === value.id) ? [value, ...saved] : saved
+  const switchBusy = saving || saver.saving
+  const ready = !waitingForVersions && hasVersion
+  const versionPicker = <Select aria-label="版式版本" disabled={switchBusy} className="template-select"
+    showSearch optionFilterProp="label" placeholder="查看历史版本" value={hasVersion ? value.id : undefined}
+    options={versionOptions.map(t => ({ label: `${t.name} · ${versionLabel(t)}`, value: t.id }))}
+    onChange={id => { const item = saved.find(t => t.id === id); if (item && id !== value.id) load(item) }} />
   return <div className="template-workspace">
     <ErrorNotice error={templates.error || groups.error} retry={() => { void templates.reload(); void groups.reload() }} />
-    <Card className="template-action-bar"><div className="template-actions">
-      <Space wrap><Select disabled={saving||saver.saving} className="template-select" showSearch optionFilterProp="label" placeholder="选择版式草稿" value={value.id || undefined} options={[...saved.filter(t=>t.id!==value.id),value].map(t => ({ label: `${t.name} · ${versionLabel(t)}`, value: t.id }))} onChange={id => { const item = saved.find(t => t.id === id); if (item) load(item) }} /><Dropdown menu={{ items: [
-        { key: 'new', label: '新建版式草稿', icon: <PlusOutlined />, onClick: () => load(emptyTemplate(groupId, statistics)) },
-        { key: 'external-blank', label: '已有题卡兼容导入（AI + JSON）', disabled: templateLocked || !value.group_id, onClick: () => load(externalTemplate(value.group_id, 'blank', group?.name, statistics)) },
-        { key: 'external-completed', label: '已完成答卷兼容导入（AI + JSON）', disabled: templateLocked || !value.group_id, onClick: () => load(externalTemplate(value.group_id, 'completed', group?.name, statistics)) },
-        ...(!statistics && (groupId||value.group_id) ? [{ key: 'task', label: '创建任务题卡（分配给教师）', disabled: !!group?.frozen, onClick: () => { taskForm.setFieldsValue({ name: value.name || '', description: '' }); setTaskModalOpen(true) } }] : []),
-        { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !value.id, onClick: () => load({ ...structuredClone(value), id: crypto.randomUUID(), draft_version:0, name: `${value.name}（副本）`, status: 'draft', revision: 0, layout_version:3, sheet_columns:value.paper==='A3'?(value.sheet_columns||2):1, notice_template:value.notice_template||(statistics?'none':'standard-v1'), print_style:'standard-v2', forbidden_regions:value.forbidden_regions||[], group_id: groupId || value.group_id, questions: value.questions.map(q => ({ ...q, id: crypto.randomUUID() })) }) },
-        {key:'delete',label:'删除当前版式',danger:true,disabled:templateLocked&&value.id===official,onClick:removeVersion},
-      ] }}><Button disabled={saving||saver.saving}>题卡操作</Button></Dropdown>{(groupId||value.group_id)&&<Button disabled={saving||saver.saving||!!group?.frozen} onClick={()=>{taskForm.setFieldsValue({name:value.name||'',description:''});setTaskModalOpen(true)}}>创建任务题卡</Button>}</Space>
-      <Space wrap><Text type="secondary">{value.questions.length} 题{!statistics && ' · '+total+' 分'}</Text><Tag color={readOnly ? 'green' : dirty ? 'orange' : 'default'}>{readOnly ? versionLabel(value) : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 '+new Date(saver.savedAt).toLocaleTimeString() : '草稿'}</Tag><Button icon={<SaveOutlined />} disabled={readOnly || saving} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button><Button type="primary" disabled={readOnly || saving || templateLocked} loading={saveAction === 'publish'} onClick={() => modal.confirm({ title: official?'替换当前发布版本？':'发布这张题卡？', content: official?'将用「'+value.name+'」替换「'+(saved.find(t=>t.id===official)?.name||'当前版本')+'」。请用新版本重新创建扫描批次。':statistics?'发布后即可扫描并按填涂选项统计。':'发布后即可扫描，客观题答案可在扫描后补录。', onOk: () => save(true) })}>{templateLocked?'扫描已开始，正式题卡已锁定':'审查发布'}</Button>{readOnly&&!statistics&&<ScoringChanges template={value} onSaved={async()=>{const next=await request<Template[]>('/templates');const t=next.find(t=>t.id===value.id);if(t)load(t);await templates.reload();await groups.reload()}}/>}<Button icon={<DownloadOutlined />} disabled={saving || !value.group_id} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button></Space>
-    </div></Card>
+    {waitingForVersions && !templates.error && !groups.error && <Card><Spin /></Card>}
+    {!waitingForVersions && <Card className="template-action-bar" size="small">
+      {ready ? <div className="template-actions">
+        <Space wrap>
+          {versionPicker}
+          <Button icon={<ImportOutlined />} disabled={switchBusy || !canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
+          <Dropdown trigger={['click']} menu={{ items: [
+            { key: 'new', label: '新建版式草稿', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => load(emptyTemplate(groupId, statistics)) },
+            { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load({ ...structuredClone(value), id: crypto.randomUUID(), draft_version: 0, name: `${value.name}（副本）`, status: 'draft', revision: 0, layout_version: 3, sheet_columns: value.paper === 'A3' ? (value.sheet_columns || 2) : 1, notice_template: value.notice_template || (statistics ? 'none' : 'standard-v1'), print_style: 'standard-v2', forbidden_regions: value.forbidden_regions || [], group_id: groupId || value.group_id, questions: value.questions.map(q => ({ ...q, id: crypto.randomUUID() })) }) },
+            { key: 'delete', label: '删除当前版式', danger: true, disabled: !!group?.frozen || (templateLocked && value.id === official), onClick: removeVersion },
+          ] }}><Button disabled={switchBusy}>版式操作</Button></Dropdown>
+        </Space>
+        <Space wrap>
+          <Text type="secondary">{value.questions.length} 题{!statistics && ` · ${total} 分`}</Text>
+          <Tag color={readOnly ? 'green' : dirty ? 'orange' : 'default'}>
+            {readOnly ? versionLabel(value) : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + new Date(saver.savedAt).toLocaleTimeString() : '草稿'}
+          </Tag>
+          {!readOnly && <>
+            <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
+            <Button type="primary" disabled={saving || templateLocked || !!group?.frozen} loading={saveAction === 'publish'}
+              onClick={() => modal.confirm({
+                title: official ? '替换当前发布版本？' : '发布这张题卡？',
+                content: official ? '将用「' + value.name + '」替换「' + (saved.find(t => t.id === official)?.name || '当前版本') + '」。请用新版本重新创建扫描批次。' : statistics ? '发布后即可扫描并按填涂选项统计。' : '发布后即可扫描，客观题答案可在扫描后补录。',
+                onOk: () => save(true),
+              })}>审查发布</Button>
+          </>}
+          {templateLocked && <Tag>正式版已锁定</Tag>}
+          {readOnly && !statistics && <ScoringChanges template={value} onSaved={async () => {
+            const next = await request<Template[]>(versionsPath)
+            const t = next.find(t => t.id === value.id)
+            if (t) load(t)
+            await Promise.all([templates.reload(), groups.reload()])
+          }} />}
+          <Button icon={<DownloadOutlined />} disabled={saving || !value.group_id} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
+        </Space>
+      </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前题卡组还没有版式">
+        <Space wrap>
+          <Button type={group?.template_creation && group.template_creation !== 'native' ? 'default' : 'primary'}
+            icon={<PlusOutlined />} disabled={!!group?.frozen} onClick={() => load(emptyTemplate(groupId, statistics))}>新建版式草稿</Button>
+          <Button type={group?.template_creation && group.template_creation !== 'native' ? 'primary' : 'default'}
+            icon={<ImportOutlined />} disabled={!canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
+          {saved.length > 0 && versionPicker}
+        </Space>
+      </Empty>}
+      <div className="template-library-tools">
+        <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value}
+          dirty={dirty || (!saved.some(t => t.id === value.id) && !saver.savedAt)} groupId={groupId}
+          onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }} />
+      </div>
+    </Card>}
+    <Modal title="已有题卡兼容制版" open={sourceOpen} okText="开始制版" onCancel={() => setSourceOpen(false)}
+      okButtonProps={{ disabled: switchBusy || !canStartCompatible }}
+      onOk={() => { setSourceOpen(false); load(externalTemplate(groupId || value.group_id, source, group?.name, statistics)) }}>
+      <Radio.Group aria-label="样张来源" value={source} onChange={e => setSource(e.target.value)}>
+        <Space direction="vertical" size={12}>
+          {compatibleSourceOptions.map(option => <Radio key={option.value} value={option.value}>
+            {option.label} <Text type="secondary">{option.value === 'blank' ? '未填写的 PDF 或扫描件' : '可合用多张同面扫描件'}</Text>
+          </Radio>)}
+        </Space>
+      </Radio.Group>
+    </Modal>
+    {ready && <>
     {layoutError&&<Alert type="error" showIcon message="题区需要调整" description={layoutError} action={<Button disabled={readOnly||layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>重新排版</Button>}/>}
-    {saver.error&&<Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space><Button onClick={()=>void saver.flush().catch(()=>{})}>重试保存</Button><Button onClick={()=>modal.confirm({title:"重新载入服务器草稿？",content:"当前未保存的修改将被替换。",onOk:async()=>{const rows=await request<Template[]>('/templates');const latest=rows.find(t=>t.id===value.id);if(!latest)throw new Error("服务器尚无该草稿，请重试保存");saver.load(editableCopy(latest));await templates.reload()}})}>重新载入</Button></Space>}/>}
+    {saver.error&&<Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space><Button onClick={()=>void saver.flush().catch(()=>{})}>重试保存</Button><Button onClick={()=>modal.confirm({title:"重新载入服务器草稿？",content:"当前未保存的修改将被替换。",onOk:async()=>{const rows=await request<Template[]>(versionsPath);const latest=rows.find(t=>t.id===value.id);if(!latest)throw new Error("服务器尚无该草稿，请重试保存");saver.load(editableCopy(latest));await templates.reload()}})}>重新载入</Button></Space>}/>}
     {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + versionLabel(value)} value={value} disabled={saving}
-      readOnly={readOnly} change={change} flush={() => saver.flush()} settings={id => select(id, true)} /> : <div className="template-workbench">
+      readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
+      flush={() => saver.value.id === value.id ? saver.flush() : Promise.reject(new Error('版式已切换'))}
+      settings={id => select(id, true)} /> : <div className="template-workbench">
       <Card className="template-config"><Tabs activeKey={pane} onChange={key=>{setEditing(null);setPane(key);setForbiddenMode(false);setAnswerMode(false);setDraw(false);if(key==='subjective'&&question?.type!=='subjective')setQuestionId(subjective[0]?.id||'')}} items={[
         { key: 'setup', label: '底版', children: setup },
         { key: 'objective', label: '选择题', children: <ObjectiveEditor value={value} page={page} readOnly={readOnly || saving} selected={questionId} onChange={questions => change({ questions, layout_version:3 })} onSelect={id => select(id)} onEdit={id => select(id, true)} /> },
@@ -319,15 +380,6 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       </Card>
     </div>}
     <QuestionSettings template={value} onText={()=>{if(!question?.regions.length)return;const index=Math.max(0,question.regions.findIndex(r=>r.page===page));setPage(question.regions[index].page);editText({kind:'question',id:question.id,index})}} onSplit={()=>{if(!question?.parts)return;change({questions:value.questions.flatMap(q=>q.id===question.id?splitQuestions(q):[q])});setSettingsOpen(false);setMergeIds([])}} question={question} open={settingsOpen} readOnly={readOnly || saving} onClose={() => setSettingsOpen(false)} onChange={patchQuestion} onDraw={() => { setForbiddenMode(false); setDraw(true); setAnswerMode(false); setSettingsOpen(false) }} onDelete={() => { if (!question) return; change({ questions: value.questions.filter(q => q.id !== question.id) }); setQuestionId(''); setSettingsOpen(false) }} />
-    <Modal title="创建任务题卡（分配给教师）" open={taskModalOpen} onCancel={()=>!taskBusy&&setTaskModalOpen(false)} onOk={()=>taskForm.submit()} confirmLoading={taskBusy} okText="创建并分配">
-      <Alert type="info" showIcon style={{marginBottom:14}} message="创建后将分配到指定教师账号，对方教师端通知中心会显示一键进入制卡入口；制作完成后可保存、复制内部链接或推送给管理员审核。"/>
-      <Form form={taskForm} layout="vertical" onFinish={createTaskCard}>
-        <Form.Item name="teacher_id" label="分配给教师" rules={[{required:true,message:'请选择接收教师'}]}>
-          <Select showSearch optionFilterProp="label" placeholder="搜索教师姓名或账号" options={users.data.map(u=>({value:u.id,label:`${u.name}（${u.username}）`}))}/>
-        </Form.Item>
-        <Form.Item name="name" label="任务题卡标题（选填）"><Input maxLength={100} placeholder="留空自动按考试科目命名"/></Form.Item>
-        <Form.Item name="description" label="制卡要求说明（选填）"><Input.TextArea rows={3} maxLength={2000} placeholder="可注明题量、分值、纸张大小或截稿时间"/></Form.Item>
-      </Form>
-    </Modal>
+    </>}
   </div>
 }

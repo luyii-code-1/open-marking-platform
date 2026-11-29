@@ -231,8 +231,8 @@ export function TeacherTemplates({
       const targetProjectId = targetSubject?.project_id
       modal.success({
         title: '已导入为考试题卡草稿',
-        content: `已将「${res.template.name}」导入目标题卡分组，可在题卡设计中继续微调或审查发布。`,
-        okText: targetProjectId && targetSubject && onNavigate ? '前往题卡设计' : '完成',
+        content: `已将「${res.template.name}」导入目标题卡分组，可在制版工作台中继续微调或审查发布。`,
+        okText: targetProjectId && targetSubject && onNavigate ? '前往制版工作台' : '完成',
         onOk: () => {
           if (targetProjectId && targetSubject && onNavigate) {
             onNavigate(

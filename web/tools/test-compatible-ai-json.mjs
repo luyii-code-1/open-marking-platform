@@ -19,6 +19,13 @@ assert.match(examPrompt, /主观题/)
 assert.match(examPrompt, /norm1000/)
 assert.match(examPrompt, /识别概要/)
 assert.match(examPrompt, /回复确认前，不要直接发送最终 JSON/)
+assert.match(examPrompt, /每块实际作答空间分别取框/)
+assert.match(examPrompt, /待核对时用 `null`/)
+
+const examBackCtx = { ...examCtx, page: 2, otherSideSubjectiveNumbers: [16, 17] }
+const examBackPrompt = buildCompatibleAiPrompt(examBackCtx)
+assert.match(examBackPrompt, /沿用原题号，只输出本面实际可见的作答框/)
+assert.match(examBackPrompt, /另一面已录入的主观题题号为 16、17/)
 
 const statsCtx = { paper: 'A4', page: 1, sides: 1, statistics: true, anonymous: true, candidateLength: 0, nextQuestionNumber: 1 }
 const statsPrompt = buildCompatibleAiPrompt(statsCtx)
@@ -65,6 +72,21 @@ assert.deepEqual(parsed.choices.map(c => c.number), [1, 2, 3, 4])
 assert.equal(parsed.choices[3].type, 'multiple')
 assert.equal(parsed.subjective.length, 1)
 assert.equal(parsed.subjective[0].regions.length, 2)
+assert.equal(parsed.subjective[0].points, 12)
+assert.equal(parsed.subjective[0].pointsConfirmed, true)
+assert.deepEqual(parsed.warnings, [])
+
+const pendingScoreReply = JSON.stringify({
+  coord_unit: 'norm1000',
+  page: 2,
+  subjective: [{ number: 16, points: null, regions: [{ x: 30, y: 60, width: 420, height: 280 }] }],
+})
+const pendingScore = parseCompatibleAiJson(pendingScoreReply, examBackCtx)
+assert.equal(pendingScore.subjective[0].number, 16)
+assert.equal(pendingScore.subjective[0].points, 10)
+assert.equal(pendingScore.subjective[0].pointsConfirmed, false)
+assert.deepEqual(pendingScore.warnings, ['主观题 16 分值待核对，新题暂按 10 分导入'])
+assert.throws(() => parseCompatibleAiJson(pendingScoreReply, examCtx), /第 2 面/)
 
 // Statistics mode ignores subjective and supports up to 26 options across multiple rows
 const statsReply = JSON.stringify({
@@ -98,4 +120,37 @@ const roundtrip = parseCompatibleAiJson(exported, examCtx)
 assert.equal(roundtrip.choices.length, 1)
 assert.equal(roundtrip.subjective.length, 1)
 assert.equal(roundtrip.candidate.length, 8)
-console.log('Compatible AI prompt and JSON parser passed: exam/statistics prompts, norm1000/box_2d parsing, batch choices, multi-region subjective and roundtrip export')
+
+
+const { importCompatibleSubjective } = await loadTs('compatibleSubjectiveImport.ts')
+const createQuestion = number => ({ id: 'new-' + number, number, type: 'subjective', points: 10, regions: [] })
+const front = { page: 1, x: 10, y: 30, width: 80, height: 40 }
+const back = { x: 20, y: 50, width: 70, height: 55 }
+const priorBack = { ...front, page: 2 }
+const original = { ...createQuestion(23), id: 'stable-id', points: 20, review_mode: 'double', regions: [front, priorBack] }
+const replaced = importCompatibleSubjective([original], [
+  { number: 23, points: 12, pointsConfirmed: true, regions: [back] },
+  { number: 23, points: 10, pointsConfirmed: false, regions: [back] },
+], 2, 'replace', createQuestion)
+assert.equal(replaced.count, 1)
+assert.deepEqual(replaced.questions, [{ ...original, regions: [front, { ...back, page: 2 }] }])
+assert.deepEqual(replaced.continued, [23])
+assert.deepEqual(replaced.scoreConflicts, [23])
+const appended = importCompatibleSubjective(replaced.questions, [
+  { number: 23, points: 20, pointsConfirmed: true, regions: [back] },
+  { number: 24, points: 10, pointsConfirmed: false, regions: [priorBack] },
+], 2, 'append', createQuestion)
+assert.deepEqual(appended.questions[0], replaced.questions[0])
+assert.deepEqual(appended.unconfirmed, [24])
+assert.throws(() => importCompatibleSubjective([{ ...original, type: 'single' }], [
+  { number: 23, points: 12, regions: [back] },
+], 2, 'append', createQuestion), /已有其他题型/)
+const needsNumber = parseCompatibleAiJson(JSON.stringify({
+  anchors: [{ x: 20, y: 10, width: 15, height: 12 }],
+  coord_unit: 'mm',
+  subjective: [{ points: 10, regions: [back] }],
+}), examCtx)
+assert.equal(needsNumber.subjective.length, 0)
+assert.match(needsNumber.warnings.join(' '), /尚未确认题号/)
+
+console.log('Compatible AI prompt, JSON parser and subjective continuation import passed')

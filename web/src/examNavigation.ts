@@ -1,9 +1,13 @@
-import type { Row } from './api'
+import type { Row, Template } from './api'
 
 export const groupSections = [
-  ['overview', '工作台'], ['template', '题卡设计'], ['roster', '应考名单'],
+  ['overview', '工作台'], ['template', '制版工作台'], ['roster', '应考名单'],
   ['scans', '扫描与补扫'], ['sheets','答题卡查询'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
+export function defaultTemplateVersion(versions: Template[], publishedId?: string) {
+  return versions.find(version => version.id === publishedId && version.status === 'published')
+    ?? versions.find(version => version.status === 'draft')
+}
 export type GroupSection = typeof groupSections[number][0]
 export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; scanTab?:'correct'; correction?:CorrectionTarget }
 export const unassignedGrade='unassigned'

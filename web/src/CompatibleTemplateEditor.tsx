@@ -3,6 +3,7 @@ import { CopyOutlined, DownloadOutlined, ZoomInOutlined, ZoomOutOutlined } from 
 import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Radio, Select, Space, Steps, Switch, Tag, Typography, Upload } from 'antd'
 import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
+import { importCompatibleSubjective } from './compatibleSubjectiveImport'
 import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJson, type ParsedAiLayout } from './compatibleAiJson'
 import './compatible-template.css'
 
@@ -511,6 +512,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const hasRectifiedPage = !!(reference?.image || savedArt)
 
   const nextQuestionNumber = Math.max(0, ...value.questions.map(q => q.number)) + 1
+  const otherSideSubjectiveNumbers = useMemo(() => value.questions
+    .filter(q => q.type === 'subjective' && q.regions.some(r => r.page !== page))
+    .map(q => q.number), [value.questions, page])
   const aiContext = useMemo(() => ({
     paper: value.paper,
     page,
@@ -519,8 +523,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     anonymous,
     candidateLength: value.candidate_length || 9,
     nextQuestionNumber,
+    otherSideSubjectiveNumbers,
     sheetName: value.name,
-  }), [value.paper, page, value.sides, statistics, anonymous, value.candidate_length, nextQuestionNumber, value.name])
+  }), [value.paper, page, value.sides, statistics, anonymous, value.candidate_length, nextQuestionNumber, otherSideSubjectiveNumbers, value.name])
   const aiPromptText = useMemo(() => buildCompatibleAiPrompt(aiContext), [aiContext])
   const aiParsed = useMemo<{ layout?: ParsedAiLayout; error?: string }>(() => {
     if (!aiJsonText.trim()) return {}
@@ -560,6 +565,55 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     let nextCandidateLength = value.candidate_length
     const summary: string[] = []
     const extraNotes: string[] = []
+
+    const importingChoices = scopeSet.has('choices') && layout.choices.length > 0
+    const importingSubjective = !statistics && scopeSet.has('subjective') && layout.subjective.length > 0
+    const replacing = aiImportMode === 'replace'
+    let nextQuestions = value.questions
+    if (replacing && importingChoices) {
+      nextQuestions = nextQuestions.flatMap(q => {
+        if (q.type === 'subjective') return [q]
+        const regions = q.regions.filter(r => r.page !== page)
+        return regions.length ? [{ ...q, regions }] : []
+      })
+    }
+    if (importingSubjective) {
+      const numbers = new Set(layout.subjective.map(q => q.number))
+      const conflict = importingChoices && layout.choices.find(q => numbers.has(q.number))
+      if (conflict) throw new Error(`第 ${conflict.number} 题同时出现在客观题和主观题中，请核对 JSON 后重试`)
+      const result = importCompatibleSubjective(nextQuestions, layout.subjective, page, aiImportMode, newQuestion)
+      nextQuestions = result.questions
+      summary.push(`主观题 ${result.count} 题`)
+      if (result.continued.length) extraNotes.push(`第 ${result.continued.join('、')} 题已关联两面作答区`)
+      if (result.unconfirmed.length) extraNotes.push(`第 ${result.unconfirmed.join('、')} 题暂按 10 分，发布前请核对`)
+      if (result.scoreConflicts.length) extraNotes.push(`第 ${result.scoreConflicts.join('、')} 题保留草稿中的分值，请核对`)
+    }
+
+    const usedNumbers = new Set(nextQuestions.flatMap(q => q.parts?.map(part => part.number) ?? [q.number]))
+    const takeNumber = (preferred: number) => {
+      let n = Math.max(1, preferred)
+      while (usedNumbers.has(n)) n++
+      usedNumbers.add(n)
+      return n
+    }
+
+    if (importingChoices) {
+      const additions: Question[] = layout.choices.map(item => {
+        const num = takeNumber(item.number)
+        return {
+          ...newQuestion(num),
+          type: item.type,
+          options: item.options,
+          points: statistics ? 0 : item.points,
+          title: item.title,
+          answer: [],
+          external_options: item.cells,
+          regions: [{ page, ...item.region }],
+        }
+      })
+      nextQuestions = [...nextQuestions, ...additions]
+      summary.push(`${statistics ? '选择题' : '客观题'} ${additions.length} 题`)
+    }
 
     const avoidBoxes: ImageBox[] = [
       ...(layout.candidate?.length ? [enclosing(layout.candidate.flat())] : (face.candidate?.length ? [enclosing(face.candidate.flat())] : [])),
@@ -605,59 +659,6 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     if (scopeSet.has('absent') && !statistics && page === 1 && layout.absent) {
       nextFace = { ...nextFace, absent: layout.absent }
       summary.push('缺考格')
-    }
-
-    let nextQuestions = [...value.questions]
-    const importingChoices = scopeSet.has('choices') && layout.choices.length > 0
-    const importingSubjective = !statistics && scopeSet.has('subjective') && layout.subjective.length > 0
-
-    if (aiImportMode === 'replace' && (importingChoices || importingSubjective)) {
-      nextQuestions = nextQuestions.flatMap(q => {
-        const isSub = q.type === 'subjective'
-        if ((isSub && !importingSubjective) || (!isSub && !importingChoices)) return [q]
-        const remaining = q.regions.filter(r => r.page !== page)
-        return remaining.length ? [{ ...q, regions: remaining }] : []
-      })
-    }
-
-    const usedNumbers = new Set(nextQuestions.map(q => q.number))
-    const takeNumber = (preferred: number) => {
-      let n = Math.max(1, preferred)
-      while (usedNumbers.has(n)) n++
-      usedNumbers.add(n)
-      return n
-    }
-
-    if (importingChoices) {
-      const additions: Question[] = layout.choices.map(item => {
-        const num = takeNumber(item.number)
-        return {
-          ...newQuestion(num),
-          type: item.type,
-          options: item.options,
-          points: statistics ? 0 : item.points,
-          title: item.title,
-          answer: [],
-          external_options: item.cells,
-          regions: [{ page, ...item.region }],
-        }
-      })
-      nextQuestions = [...nextQuestions, ...additions]
-      summary.push(`${statistics ? '选择题' : '客观题'} ${additions.length} 题`)
-    }
-
-    if (importingSubjective) {
-      const additions: Question[] = layout.subjective.map(item => {
-        const num = takeNumber(item.number)
-        return {
-          ...newQuestion(num),
-          type: 'subjective',
-          points: item.points,
-          regions: item.regions.map(r => ({ page, ...r })),
-        }
-      })
-      nextQuestions = [...nextQuestions, ...additions]
-      summary.push(`主观题 ${additions.length} 题`)
     }
 
     change({
@@ -777,7 +778,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           </Form>
           {!readOnly && <>
             <Typography.Paragraph type="secondary" className="compatible-tools">
-              先导入空白原稿或样张并完成灰度与矩形校正，再进入下一步复制提示词给外部 AI 生成 JSON。
+              {profile.mode === 'blank' ? '导入空白原稿并校正纸面。' : '导入已填样张并校正纸面，可合用同一面的多张样张。'}
             </Typography.Paragraph>
             <Space wrap className="compatible-tools">
               <Upload accept={formats} multiple showUploadList={false} disabled={blocked}
@@ -815,7 +816,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
             <div className="compatible-panel-box">
               <Typography.Text strong>1. 发送校正图与提示词给外部 AI</Typography.Text>
               <Typography.Paragraph type="secondary" style={{ margin: '4px 0 8px' }}>
-                AI 会先发给您一份「识别概要」供核对，确认无误后再输出 JSON，确保题号、选项和区域完整准确。
+                {statistics ? '核对 AI 返回的识别概要后，再让它输出 JSON。' : '先核对 AI 返回的题号、印刷分值和续答区，再让它输出当前面的 JSON。发送前请使用空白或已脱敏的图。'}
               </Typography.Paragraph>
               <Space wrap>
                 <Button icon={<DownloadOutlined />} disabled={blocked || !image} onClick={downloadRectifiedImage}>
@@ -858,6 +859,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
                   <Radio value="replace">替换本面同类区域</Radio>
                   <Radio value="append">保留现有并追加</Radio>
                 </Radio.Group>
+                {!statistics && aiParsed.layout.subjective.length > 0 && <Typography.Text type="secondary">
+                  同题号的主观题沿用已录入的评分设置，正反面续答区归入同一题。
+                </Typography.Text>}
                 <Checkbox.Group
                   value={aiScopes}
                   onChange={vals => setAiScopes(vals.map(String))}

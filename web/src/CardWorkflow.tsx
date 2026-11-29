@@ -62,7 +62,7 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
               <span>前往更正：</span>
               <a href={examPath({...cardLocation,section:'scans',scanTab:'correct'})}>纠正与补扫</a>
               <a href={examPath({...cardLocation,section:'exceptions'})}>异常核查</a>
-              <a href={examPath({...cardLocation,section:'template'})}>题卡设计（答案与评分）</a>
+              <a href={examPath({...cardLocation,section:'template'})}>制版工作台（答案与评分）</a>
               <a href={examPath({...cardLocation,section:'marking'})}>阅卷分配</a>
               <a href={examPath({...cardLocation,section:'roster'})}>应考名单</a>
             </Space>}

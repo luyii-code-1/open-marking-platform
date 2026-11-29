@@ -2,13 +2,14 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { PlusOutlined, RightOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Dropdown, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
+import { TemplateCreationField } from './TemplateCreationField'
 import { CardConversionFields, ConversionWorkspace, ScopeConversionPanel, readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { HierarchyDelete } from './HierarchyDelete'
 import { gradeColor } from './SchoolTags'
 import { GRADE_PRESETS, TagPicker } from './TagPicker'
-import { announceChanges, send, templateCreationOptions, useResource, type Row, type Template } from './api'
+import { announceChanges, send, useResource, type Row, type Template } from './api'
 import { examPath, subjectGrades, unassignedGrade } from './examNavigation'
 import { loadPage } from './loadPage'
 import { rowNavigation } from './rowNavigation'
@@ -330,7 +331,7 @@ export function SubjectGrades({
             <TagPicker options={available.map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))} />
           </Form.Item>
           <Form.Item name="template_creation" label="制卡方式" initialValue="native">
-            <Select options={templateCreationOptions} />
+            <TemplateCreationField />
           </Form.Item>
           <CardConversionFields projectId={subject.project_id} />
         </Form>
@@ -449,7 +450,7 @@ function GroupOverview({ group, projectId, onSection, statistics, anonymous }: {
   const entries = [
     {
       key: 'template',
-      label: '题卡设计',
+      label: '制版工作台',
       detail: template ? `${template.name} · 已发布` : drafts.length ? `${drafts.length} 份草稿待发布` : '创建或从题卡库选用版式',
     },
     {
@@ -703,7 +704,7 @@ export function GroupWorkspace({
       <Tabs
         activeKey={visibleSections.some(([key]) => key === section) ? section : 'overview'}
         onChange={onSection}
-        tabBarExtraContent={<Button onClick={() => onSection('template')}>题卡设计</Button>}
+        tabBarExtraContent={<Button onClick={() => onSection('template')}>制版工作台</Button>}
         items={visibleSections
           .map(([key, label]) => ({
             key,
@@ -717,7 +718,7 @@ export function GroupWorkspace({
                 <Card>
                   <Empty description={key === 'scans' ? '发布题卡后即可开始扫描与导入' : '发布题卡后即可分配教师与阅卷'}>
                     <Button type="primary" onClick={() => onSection('template')}>
-                      设计题卡
+                      前往制版工作台
                     </Button>
                   </Empty>
                 </Card>

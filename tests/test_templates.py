@@ -21,6 +21,41 @@ def definition(group_id,paper_size='A4',sides=1):
                      {'id':str(uuid4()),'number':9,'type':'subjective','points':10,'review_mode':'single','threshold':2,'style':'grid','cell_size':8,'content_html':'<p>填写过程与结论</p>','regions':[{'page':sides,'x':15,'y':150,'width':160,'height':60}]}]}
 
 
+def test_template_versions_are_scoped_and_ordered_by_latest_edit(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        headers = setup(client)
+        with db.connect() as connection:
+            group = db.put(connection, 'groups', {'name': '本组'})
+            other = db.put(connection, 'groups', {'name': '另一组'})
+
+        def save(value, version=0):
+            response = client.put(f"/api/v1/groups/{value['group_id']}/drafts/{value['id']}", headers=headers,
+                json={'value': value, 'request_id': str(uuid4()), 'base_version': version})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        old = save({**definition(group['id']), 'id': str(uuid4()), 'name': '先建草稿'})
+        recent = save({**definition(group['id']), 'id': str(uuid4()), 'name': '后建草稿',
+            'external_sheet': {'version': 1, 'mode': 'blank', 'pages': {}}})
+        updated = save({**old, 'name': '最近编辑'}, old['draft_version'])
+        save({**definition(other['id']), 'id': str(uuid4())})
+        with db.connect() as connection:
+            trialed = db.put(connection, 'templates', {**recent, 'external_trials': {'front': 'sample-trial'}})
+
+        route = '/api/v1/templates/versions'
+        params = {'group_id': group['id']}
+        versions = client.get(route, params=params, headers=headers)
+        assert versions.status_code == 200, versions.text
+        assert versions.json() == [updated, trialed]
+        assert client.get(route, params={'group_id': str(uuid4())}, headers=headers).status_code == 404
+
+        credentials = {'username': 'teacher', 'password': 'teacher-password'}
+        assert client.post('/api/v1/users', json={**credentials, 'name': '教师'}, headers=headers).status_code == 200
+        token = client.post('/api/v1/auth/login', json=credentials).json()['token']
+        assert client.get(route, params=params, headers={'Authorization': 'Bearer ' + token}).status_code == 403
+
+
 @pytest.mark.parametrize('paper_size,sides',[('A4',1),('A4',2),('A3',2)])
 def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp_path,monkeypatch,paper_size,sides):
     renderer=shutil.which('pdftoppm')

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowLeftOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { Alert, App, Breadcrumb, Card, Collapse, Empty, Form, Input, Modal, Popconfirm, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
+import { TemplateCreationField } from './TemplateCreationField'
 import { Table } from './DataTable'
 import { CatalogPicker } from './Electives'
 import { EntityTable, ErrorNotice } from './EntityTable'
@@ -23,7 +24,7 @@ import { HierarchyDelete } from './HierarchyDelete'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
-import { send, templateCreationOptions, useResource, type Row } from './api'
+import { send, useResource, type Row } from './api'
 import {
   cardName,
   examPath,
@@ -378,7 +379,7 @@ function ProjectCollapsibleTree({
                                     进入工作台
                                   </Button>
                                   <Button type="link" size="small" onClick={() => go({ ...cardLoc, section: 'template' })}>
-                                    题卡设计
+                                    制版工作台
                                   </Button>
                                   <Rename kind="groups" row={row} refresh={refresh} />
                                   <CardGrade group={row} grades={grades} onSaved={refresh} />
@@ -439,7 +440,7 @@ function ProjectCollapsibleTree({
             />
           </Form.Item>
           <Form.Item name="template_creation" label="制卡方式">
-            <Select options={templateCreationOptions} />
+            <TemplateCreationField />
           </Form.Item>
           {!statistics && <CardConversionFields projectId={project.id} />}
         </Form>
@@ -608,7 +609,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           >
             返回工作台
           </Button>
-          <Breadcrumb items={[...crumbs, { title: '题卡设计' }]} />
+          <Breadcrumb items={[...crumbs, { title: '制版工作台' }]} />
           <Space style={{ marginInlineStart: 'auto' }}>
             {group.frozen && !statistics && !project?.scans_purged && (
               <a href={examPath({ ...base, section: 'results' })} target="_blank" rel="noopener noreferrer">
@@ -897,7 +898,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           scanTab={location.scanTab || 'capture'}
           onScanTab={tab => go({ ...base, section: 'scans', scanTab: tab === 'correct' ? 'correct' : undefined })}
           sections={groupSections}
-          renderTemplateEditor={id => <TemplateEditor groupId={id} statistics={statistics} />}
+          renderTemplateEditor={id => <TemplateEditor key={id} groupId={id} statistics={statistics} />}
         />
       ) : grade ? (
         <ScopedWorkspace

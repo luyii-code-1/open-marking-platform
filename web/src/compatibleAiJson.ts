@@ -8,6 +8,7 @@ export type AiPromptContext = {
   anonymous: boolean
   candidateLength: number
   nextQuestionNumber: number
+  otherSideSubjectiveNumbers?: readonly number[]
   sheetName?: string
 }
 
@@ -24,6 +25,7 @@ export type ParsedAiChoice = {
 export type ParsedAiSubjective = {
   number: number
   points: number
+  pointsConfirmed?: boolean
   regions: ImageBox[]
 }
 
@@ -172,10 +174,12 @@ export function buildCompatibleAiPrompt(ctx: AiPromptContext): string {
       { numbers: '2-5', type: 'single', options: 4, points: 3, direction: 'horizontal', box: { x: 80, y: 372, width: 165, height: 74 } },
     ],
     subjective: [
-      { number: 16, points: 10, regions: [{ x: 65, y: 470, width: 870, height: 180 }] },
-      { number: 17, points: 12, regions: [{ x: 65, y: 665, width: 870, height: 240 }] },
+      { number: 16, points: 12, regions: [{ x: 65, y: 470, width: 415, height: 280 }, { x: 520, y: 470, width: 415, height: 180 }] },
+      { number: 17, points: null, regions: [{ x: 520, y: 665, width: 415, height: 240 }] },
     ],
   }
+
+  const otherSideNumbers = ctx.otherSideSubjectiveNumbers?.join('、')
 
   return [
     `你是一个专业的考试答题卡版面识别助手。请根据我发给你的这张已校正【${ctx.paper} ${sideText}】答题卡图片，完整识别所有客观题、主观题及定位/考号区，并严格按“先发识别概要 → 等待用户确认 → 再发送最终 JSON”的两步流程执行。`,
@@ -187,22 +191,32 @@ export function buildCompatibleAiPrompt(ctx: AiPromptContext): string {
       ? `2. 准考证号与缺考标记：准考证号位数（默认 ${ctx.candidateLength} 位）与排列方向、是否检测到缺考填涂格。`
       : '2. 当前为背面（第 2 面）：不含准考证号与缺考标记。',
     '3. 客观题清单：总题数、题号范围（如 1–12 题）、单选/多选分布、选项数（3–7）及卷面分值。',
-    '4. 主观题清单：总题数、全部题号、每题卷面分值，以及哪些题包含多块续答区域。',
-    '5. 定位块与待核对项：四角定位块是否清晰、是否存在未标分值或模糊题号等需要我确认的地方。',
+    '4. 主观题逐题列出「题号｜卷面满分或待核对｜当前面作答区块数和位置｜续答情况」。位置可写成“左栏下部、右栏上部”，便于逐块核对。',
+    '5. 定位块与待核对项：标出看不清的题号、分值、区域边界和归属不明的续答区，请我确认。',
+    '',
+    '【主观题识别规则】',
+    '- 按纸面阅读顺序逐栏检查填空、解答、作文、画图和表格填空等实际作答区。使用印刷题号，跳号照录。大题标题、分区序号、行号、作文格计数不作为题号。同一道题里的 (1)、(2) 等小问归到该题，只有卷面明确独立编号的题才另立题目。题号缺失或模糊时列出位置，由我确认题号；未确认的题号不写入 JSON。',
+    '- 一个连续作答区沿印刷框内缘取一个矩形。没有外框时，按答题线、网格或留白确定可作答范围。覆盖完整书写空间，包括空白行、作图区和格线，避开分值栏、阅卷栏、定位块、页边距、禁答区及相邻题。已填样张用印刷边界定位，不能只框住手写内容。',
+    '- 同题跨栏、跨块、分隔小问或标有「续答」时，每块实际作答空间分别取框，按答题顺序放入同一题的 `regions`。跨栏框不包含中缝。续答区须有明确的印刷标记或经我确认。',
+    ...(ctx.sides > 1 ? [
+      '- 双面逐面识别。本面有跨面续答时，沿用原题号，只输出本面实际可见的作答框。题号不清的续答区先核对归属。',
+      ...(otherSideNumbers ? [`- 另一面已录入的主观题题号为 ${otherSideNumbers}，可作为核对续答归属的参考。`] : []),
+    ] : []),
+    '- 分值取该题印刷满分或我确认的数值。只有同题各小问分值齐全时才相加。不能把大题组总分平均分配，也不能把样张上的手写得分作为满分。未标明、缺项或看不清的分值列为待核对。',
     '发送完【识别概要】后，请明确询问我“请核对以上识别概要，回复「确认」后我将发送最终 JSON，或请指出需要补充/修改的地方”。**在我回复确认前，不要直接发送最终 JSON**（除非我明确要求跳过确认直接输出）。',
     '',
     '【第二步：用户确认后再输出最终 JSON】',
     '收到我的确认或修正意见后，只输出一个严格合法的 JSON 对象（用 ```json 代码块包裹），必须满足：',
-    `1. 坐标系统一使用 \`coord_unit: "norm1000"\`：整张图片左上角为 (0, 0)，右下角为 (1000, 1000)。所有框使用 \`{ "x": 左上角X, "y": 左上角Y, "width": 宽度, "height": 高度 }\`。`,
-    '2. **必须完整输出当前面的所有客观题（`choices`）和所有主观题（`subjective`）**，与已确认的概要完全一致，不得遗漏任何题号或跨栏续区：',
+    `1. 使用 \`page: ${ctx.page}\` 和 \`coord_unit: "norm1000"\`。以整张校正图为坐标基准，左上角为 (0, 0)，右下角为 (1000, 1000)。框使用 \`{ "x": 左上角X, "y": 左上角Y, "width": 宽度, "height": 高度 }\`，宽高为正，\`x + width\` 和 \`y + height\` 不超过 1000。`,
+    '2. 按已确认的概要完整输出本面的客观题（`choices`）与主观题（`subjective`），逐项检查题号和作答区。',
     '   - 客观题 `choices`：每题提供 `number`（或连续同列矩阵用 `numbers: "1-5"`）、`type`（`"single"` / `"multiple"`）、`options`（3–7）、`points`（未标出填 2）、`direction`（`"horizontal"` / `"vertical"`），以及紧贴选项填涂格的 `box`（或逐项坐标数组 `cells`）。',
-    '   - 主观题 `subjective`：每题提供 `number`、`points`（未标出填 10）、`regions` 数组（包住作答框内部区域；同一题若有多块续答区请全部放入 `regions`）。',
+    '   - 主观题 `subjective`：每个确认的题号只写一项。`number` 是正整数，`points` 是确认的满分数字，待核对时用 `null`。`regions` 按答题顺序列出该题在本面的作答框。复核各题作答框没有重叠。',
     ctx.page === 1
       ? `3. 第 1 面一并输出准考证号填涂区 \`candidate\`（\`length\` 为位数，\`direction\` 为 \`"vertical"\` 或 \`"horizontal"\`，\`box\` 紧贴填涂格矩阵）与缺考填涂格 \`absent\`（如有）。`
       : '3. 当前为背面（第 2 面），无需输出 `candidate` 与 `absent`。',
     '4. `anchors`：识别纸面四周的 4 个黑色定位块（紧贴黑块本身，避免框入旁边虚线或边框），若四角对称请额外加 1 个标题/固定文字块作为方向辨识参照。',
     '',
-    '【最终 JSON 输出格式示例】',
+    '【最终 JSON 输出格式示例】仅示范结构，请根据当前校正图填写题号、分值和坐标。',
     '```json',
     JSON.stringify(example, null, 2),
     '```',
@@ -346,6 +360,9 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     throw new Error('顶层必须是 JSON 对象')
   }
   const data = parsed as Record<string, unknown>
+  if ((data.page === 1 || data.page === 2) && data.page !== ctx.page) {
+    throw new Error(`JSON 标注为第 ${data.page} 面，请切换到对应纸面再导入`)
+  }
   const [pageW, pageH] = pageDimensions(ctx.paper)
   const unit = detectCoordUnit(data, pageW, pageH)
   const imgW = typeof data.image_width === 'number' && data.image_width > 0 ? data.image_width : pageW * 4
@@ -469,16 +486,22 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     for (const entry of rawSub) {
       if (!entry || typeof entry !== 'object') continue
       const item = entry as Record<string, unknown>
-      const points = typeof item.points === 'number' && item.points > 0 ? round2(item.points) : 10
+      const reportedPoints = typeof item.points === 'number' && Number.isFinite(item.points) ? round2(item.points) : 0
       const rawRegions = Array.isArray(item.regions) ? item.regions : (item.box ? [item.box] : [item])
       const regions = rawRegions.map(r => convertBox(r, unit, pageW, pageH, imgW, imgH, 2)).filter((r): r is ImageBox => !!r)
       if (!regions.length) {
         warnings.push(`主观题 ${item.number ?? '?'} 区域坐标无效，已跳过`)
         continue
       }
-      const num = typeof item.number === 'number' && Number.isInteger(item.number) && item.number > 0 ? item.number : autoNum
-      autoNum = Math.max(autoNum, num + 1)
-      subjective.push({ number: num, points, regions })
+      const num = item.number
+      if (typeof num !== 'number' || !Number.isSafeInteger(num) || num < 1) {
+        warnings.push('有主观题尚未确认题号，请补齐 JSON 中的题号再导入该题')
+        continue
+      }
+      const pointsConfirmed = reportedPoints > 0
+      const points = pointsConfirmed ? reportedPoints : 10
+      if (!pointsConfirmed) warnings.push(`主观题 ${num} 分值待核对，新题暂按 ${points} 分导入`)
+      subjective.push({ number: num, points, pointsConfirmed, regions })
     }
   } else if (rawSub.length > 0) {
     warnings.push(`统计模式已自动忽略 ${rawSub.length} 道主观题`)
