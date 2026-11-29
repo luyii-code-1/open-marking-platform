@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import ts from 'typescript'
+
+const source = await readFile(new URL('../src/templateWorkflow.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+})
+const {
+  versionStatusMeta,
+  formatVersionOption,
+  workbenchBanner,
+  canExportTemplatePdf,
+  compatibleGeometryKey,
+  compatibleFaceStatus,
+  compatibleTrialBlockers,
+} = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+
+const publishedNative = {
+  id: 'tpl-pub',
+  group_id: 'g1',
+  name: '高一数学答题卡',
+  paper: 'A4',
+  sides: 2,
+  candidate_length: 9,
+  revision: 2,
+  status: 'published',
+  questions: [{ id: 'q1', number: 1, type: 'single', options: 4, points: 5, answer: ['A'], regions: [{ page: 1, x: 10, y: 20, width: 30, height: 10 }] }],
+}
+const draftCompat = {
+  id: 'tpl-draft',
+  group_id: 'g1',
+  name: '兼容草稿',
+  paper: 'A4',
+  sides: 2,
+  candidate_length: 9,
+  revision: 0,
+  status: 'draft',
+  external_sheet: {
+    version: 1,
+    mode: 'completed',
+    pages: {
+      '1': {
+        anchors: [{ x: 10, y: 10, width: 8, height: 8, pattern: 'a' }, { x: 180, y: 10, width: 8, height: 8, pattern: 'b' }, { x: 180, y: 270, width: 8, height: 8, pattern: 'c' }, { x: 10, y: 270, width: 8, height: 8, pattern: 'd' }],
+        candidate: [[{ x: 50, y: 30, width: 4, height: 4 }]],
+      },
+    },
+  },
+  external_trials: { front: 'hash-1' },
+  questions: [{ id: 'q1', number: 1, type: 'subjective', options: 0, points: 10, answer: [], regions: [{ page: 1, x: 15, y: 80, width: 170, height: 60 }] }],
+}
+const superseded = { ...publishedNative, id: 'tpl-old', status: 'superseded', revision: 1 }
+
+assert.deepEqual(versionStatusMeta(publishedNative, 'tpl-pub'), { kind: 'published', label: '当前发布版', color: 'green', readOnly: true })
+assert.deepEqual(versionStatusMeta(superseded, 'tpl-pub'), { kind: 'superseded', label: '历史版本 r1', color: 'default', readOnly: true })
+assert.deepEqual(versionStatusMeta(draftCompat, 'tpl-pub'), { kind: 'draft', label: '草稿', color: 'blue', readOnly: false })
+
+assert.equal(formatVersionOption(publishedNative, 'tpl-pub'), '高一数学答题卡 · 当前发布版 · 系统 · 1题')
+assert.equal(formatVersionOption(draftCompat, 'tpl-pub'), '兼容草稿 · 草稿 · 兼容 · 1题')
+
+const saved = [publishedNative, draftCompat, superseded]
+const pubBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: false, groupFrozen: false })
+assert.equal(pubBanner?.type, 'info')
+assert.equal(pubBanner?.canCopyDraft, true)
+assert.equal(pubBanner?.switchDraft?.id, 'tpl-draft')
+
+const lockedBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: false })
+assert.equal(lockedBanner?.canCopyDraft, false)
+
+const draftLockedBanner = workbenchBanner({ value: draftCompat, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: false })
+assert.equal(draftLockedBanner?.type, 'warning')
+assert.equal(draftLockedBanner?.switchOfficial?.id, 'tpl-pub')
+
+const activeDraftBanner = workbenchBanner({ value: draftCompat, saved, officialId: 'tpl-pub', templateLocked: false, groupFrozen: false })
+assert.equal(activeDraftBanner, null)
+
+const frozenPublishedBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: true })
+assert.match(frozenPublishedBanner?.message || '', /调整答案与评分/)
+assert.equal(frozenPublishedBanner?.switchOfficial, undefined)
+
+const frozenDraftBanner = workbenchBanner({ value: draftCompat, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: true })
+assert.match(frozenDraftBanner?.message || '', /切回当前发布版/)
+assert.equal(frozenDraftBanner?.switchOfficial?.id, 'tpl-pub')
+
+const baseKey = compatibleGeometryKey(draftCompat)
+assert.equal(
+  compatibleGeometryKey({
+    ...draftCompat,
+    name: '只改名称和分值',
+    questions: [{ ...draftCompat.questions[0], points: 12, answer: ['A'], rule: { mode: 'partial' } }],
+  }),
+  baseKey,
+  'Scoring-only or name edits must keep compatible trial fingerprint stable',
+)
+assert.notEqual(
+  compatibleGeometryKey({
+    ...draftCompat,
+    questions: [{ ...draftCompat.questions[0], number: 2 }],
+  }),
+  baseKey,
+  'Changing question number in settings drawer must invalidate trial fingerprint',
+)
+assert.notEqual(
+  compatibleGeometryKey({
+    ...draftCompat,
+    questions: [{ ...draftCompat.questions[0], type: 'single' }],
+  }),
+  baseKey,
+  'Changing question type in settings drawer must invalidate trial fingerprint',
+)
+assert.notEqual(
+  compatibleGeometryKey({
+    ...draftCompat,
+    questions: [{ ...draftCompat.questions[0], regions: [{ page: 1, x: 20, y: 80, width: 170, height: 60 }] }],
+  }),
+  baseKey,
+  'Changing question regions in settings drawer must invalidate trial fingerprint',
+)
+
+assert.equal(canExportTemplatePdf(publishedNative), true)
+assert.equal(canExportTemplatePdf(draftCompat), false)
+assert.equal(canExportTemplatePdf({ ...draftCompat, external_sheet: { ...draftCompat.external_sheet, mode: 'blank' } }), true)
+
+const frontStatus = compatibleFaceStatus({ template: draftCompat, page: 1, ref: { image: 'blob:1' }, sessionTrialPassed: false, geometryEditedSinceLoad: false })
+assert.equal(frontStatus.trialState, 'recorded')
+assert.equal(frontStatus.calibrated, true)
+assert.equal(frontStatus.badgeText, '已有试扫 · 1题')
+
+const frontEdited = compatibleFaceStatus({ template: draftCompat, page: 1, ref: { image: 'blob:1' }, sessionTrialPassed: false, geometryEditedSinceLoad: true })
+assert.equal(frontEdited.trialState, 'pending')
+
+const backError = compatibleFaceStatus({ template: draftCompat, page: 2, ref: { source: 'blob:src', error: '四角识别失败' }, sessionTrialPassed: false, geometryEditedSinceLoad: false })
+assert.equal(backError.hasError, true)
+assert.equal(backError.badgeText, '需手动校正')
+
+const blockers = compatibleTrialBlockers(draftCompat, { 2: { source: 'blob:src', error: '四角识别失败' } })
+assert.equal(blockers.length, 1)
+assert.equal(blockers[0].page, 2)
+assert.match(blockers[0].reason, /背面/)
+
+console.log('Template workflow passed: version badges, banners, PDF exportability, face statuses and cross-side trial blockers')

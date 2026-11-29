@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
-import { CopyOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { request, download, newQuestion, send, useResource, type Question, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
 import { defaultTemplateVersion } from './examNavigation'
+import { canExportTemplatePdf, formatVersionOption, versionStatusMeta, workbenchBanner } from './templateWorkflow'
 import { Paper, type TextTarget } from './PrintPaper'
 import { TemplateLibrary } from './TemplateLibrary'
 import { HierarchyPicker } from './HierarchyPicker'
@@ -29,9 +30,7 @@ const externalTemplate = (groupId: string, mode: ExternalMode, name?: string, st
   ...emptyTemplate(groupId, statistics), name: name || '新兼容题卡', sides: 1, notice_template: 'none',
   auto_subjective_layout: false, uniform_subjective: false, external_sheet: { version: 1, mode, pages: {} },
 })
-const lockedVersion=(t:Template)=>t.status==='published'||t.status==='superseded'
-const versionLabel=(t:Template)=>t.status==='superseded'?'历史版本':t.status==='published'?'已发布':'草稿'
-const editableCopy=(t:Template):Template=>lockedVersion(t)?structuredClone(t):t.statistics_mode
+const editableCopy=(t:Template):Template=>versionStatusMeta(t).readOnly?structuredClone(t):t.statistics_mode
   ? {...structuredClone(t),statistics_layout:1,candidate_enabled:t.candidate_enabled??true}
   : t.external_sheet?structuredClone(t):uniformSubjectiveWidths({
   ...structuredClone(t),layout_version:3,uniform_subjective:true,auto_subjective_layout:t.auto_subjective_layout??false,column_frame:t.column_frame??true,notice_layout:2,notice_template:t.notice_template||'standard-v1',
@@ -76,9 +75,11 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const saver=saverRef.current
   useEffect(()=>{if(saver.savedAt)void templates.reload()},[saver.savedAt])
   useEffect(()=>{if(!dirty||saver.error||saveAction||!value.group_id)return;const timer=setTimeout(()=>{void saver.flush().catch(()=>{})},2000);return()=>clearTimeout(timer)},[value,dirty,saveAction,saver.error])
-  const saved = templates.data.filter(t => !groupId || t.group_id === groupId), readOnly = lockedVersion(value)
+  const saved = templates.data.filter(t => !groupId || t.group_id === groupId)
   const group=groups.data.find(g=>g.id===(groupId||value.group_id))
   const official=group?.template_id, templateLocked=!!group?.template_locked
+  const statusMeta = versionStatusMeta(value, official)
+  const readOnly = statusMeta.readOnly
   const waitingForVersions = !!groupId && initialized.current !== groupId
   const saving = !!saveAction || waitingForVersions
   const canStartCompatible = !!(groupId || value.group_id) && !group?.frozen && !templateLocked
@@ -120,7 +121,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     const existing = defaultTemplateVersion(saved, group.template_id)
     setHasVersion(!!existing)
     saver.load(existing ? editableCopy(existing) : emptyTemplate(groupId, statistics))
-    if (existing && !lockedVersion(existing) && JSON.stringify(existing) !== JSON.stringify(saver.value)) saver.edit(saver.value)
+    if (existing && !versionStatusMeta(existing).readOnly && JSON.stringify(existing) !== JSON.stringify(saver.value)) saver.edit(saver.value)
   }, [groupId, templates.loaded, groups.loaded, templates.error, groups.error, templates.data, groups.data])
   function change(update: Partial<Template>) {
     if (readOnly || saving) return
@@ -168,10 +169,29 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   }
   function showVersion(template: Template) {
     saver.load(editableCopy(template))
-    if (!lockedVersion(template) && JSON.stringify(template) !== JSON.stringify(saver.value)) saver.edit(saver.value)
+    if (!versionStatusMeta(template).readOnly && JSON.stringify(template) !== JSON.stringify(saver.value)) saver.edit(saver.value)
     setHasVersion(true)
     setQuestionId(''); setNoteId(''); setMergeIds([]); setPage(1); setSettingsOpen(false)
     setDraw(false); setForbiddenMode(false); setAnswerMode(false); setPane('setup')
+  }
+  function duplicateAsDraft(sourceTemplate: Template): Template {
+    const cloned = structuredClone(sourceTemplate)
+    return {
+      ...cloned,
+      id: crypto.randomUUID(),
+      draft_version: 0,
+      name: `${sourceTemplate.name}（副本）`,
+      status: 'draft',
+      revision: 0,
+      external_trials: undefined,
+      layout_version: 3,
+      sheet_columns: sourceTemplate.paper === 'A3' ? (sourceTemplate.sheet_columns || 2) : 1,
+      notice_template: sourceTemplate.external_sheet ? 'none' : (sourceTemplate.notice_template || (statistics ? 'none' : 'standard-v1')),
+      print_style: 'standard-v2',
+      forbidden_regions: sourceTemplate.forbidden_regions || [],
+      group_id: groupId || sourceTemplate.group_id,
+      questions: sourceTemplate.questions.map(q => ({ ...q, id: crypto.randomUUID() })),
+    }
   }
   function load(template: Template) {
     if (saver.saving) return
@@ -227,10 +247,20 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       }
       if(!dirty&&!saved.some(t=>t.id===value.id))saver.edit(value)
       const stored = await saver.flush()
-      if (publish) { saver.load(await send<Template>(`/templates/${stored.id}/publish`,{replace_id:official??null})); message.success('题卡已发布') }
-      else message.success('草稿已保存')
+      if (publish) {
+        saver.load(await send<Template>(`/templates/${stored.id}/publish`,{replace_id:official??null}))
+        message.success('题卡已发布')
+      } else {
+        message.success('草稿已保存')
+      }
       await Promise.all([templates.reload(), groups.reload()])
-    } catch (e) { message.error((e as Error).message) }
+    } catch (e) {
+      if (publish) {
+        modal.warning({ title: '暂无法发布题卡', content: (e as Error).message })
+      } else {
+        message.error((e as Error).message)
+      }
+    }
     finally { setSaveAction('') }
   }
   const setup = <div className="editor-section"><Form layout="vertical" disabled={readOnly || saving}>
@@ -286,61 +316,87 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const versionOptions = hasVersion && !saved.some(t => t.id === value.id) ? [value, ...saved] : saved
   const switchBusy = saving || saver.saving
   const ready = !waitingForVersions && hasVersion
+  const hasMissingObjectiveAnswers = !statistics && value.questions.some(q => q.type !== 'subjective' && !q.answer?.length)
+  const banner = ready ? workbenchBanner({ value, saved, officialId: official, templateLocked, groupFrozen: !!group?.frozen }) : null
   const versionPicker = <Select aria-label="版式版本" disabled={switchBusy} className="template-select"
-    showSearch optionFilterProp="label" placeholder="查看历史版本" value={hasVersion ? value.id : undefined}
-    options={versionOptions.map(t => ({ label: `${t.name} · ${versionLabel(t)}`, value: t.id }))}
+    showSearch optionFilterProp="label" placeholder="选择或查看版本" value={hasVersion ? value.id : undefined}
+    options={versionOptions.map(t => ({ label: formatVersionOption(t, official), value: t.id }))}
     onChange={id => { const item = saved.find(t => t.id === id); if (item && id !== value.id) load(item) }} />
+  const libraryDirty = dirty || (!saved.some(t => t.id === value.id) && !saver.savedAt)
   return <div className="template-workspace">
     <ErrorNotice error={templates.error || groups.error} retry={() => { void templates.reload(); void groups.reload() }} />
     {waitingForVersions && !templates.error && !groups.error && <Card><Spin /></Card>}
     {!waitingForVersions && <Card className="template-action-bar" size="small">
       {ready ? <div className="template-actions">
-        <Space wrap>
+        <Space wrap size={8}>
           {versionPicker}
-          <Button icon={<ImportOutlined />} disabled={switchBusy || !canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
-          <Dropdown trigger={['click']} menu={{ items: [
-            { key: 'new', label: '新建版式草稿', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => load(emptyTemplate(groupId, statistics)) },
-            { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load({ ...structuredClone(value), id: crypto.randomUUID(), draft_version: 0, name: `${value.name}（副本）`, status: 'draft', revision: 0, layout_version: 3, sheet_columns: value.paper === 'A3' ? (value.sheet_columns || 2) : 1, notice_template: value.notice_template || (statistics ? 'none' : 'standard-v1'), print_style: 'standard-v2', forbidden_regions: value.forbidden_regions || [], group_id: groupId || value.group_id, questions: value.questions.map(q => ({ ...q, id: crypto.randomUUID() })) }) },
-            { key: 'delete', label: '删除当前版式', danger: true, disabled: !!group?.frozen || (templateLocked && value.id === official), onClick: removeVersion },
-          ] }}><Button disabled={switchBusy}>版式操作</Button></Dropdown>
-        </Space>
-        <Space wrap>
-          <Text type="secondary">{value.questions.length} 题{!statistics && ` · ${total} 分`}</Text>
-          <Tag color={readOnly ? 'green' : dirty ? 'orange' : 'default'}>
-            {readOnly ? versionLabel(value) : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + new Date(saver.savedAt).toLocaleTimeString() : '草稿'}
+          <Tag color={readOnly ? statusMeta.color : saver.error ? 'error' : dirty ? 'orange' : 'blue'}>
+            {readOnly ? statusMeta.label : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + new Date(saver.savedAt).toLocaleTimeString() : '草稿'}
           </Tag>
+          {templateLocked && <Tag>正式版已锁定</Tag>}
+          <Text type="secondary">{value.questions.length} 题{!statistics && ` · ${total} 分`}</Text>
+        </Space>
+        <Space wrap size={8}>
           {!readOnly && <>
             <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
-            <Button type="primary" disabled={saving || templateLocked || !!group?.frozen} loading={saveAction === 'publish'}
+            <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen} loading={saveAction === 'publish'}
               onClick={() => modal.confirm({
                 title: official ? '替换当前发布版本？' : '发布这张题卡？',
                 content: official ? '将用「' + value.name + '」替换「' + (saved.find(t => t.id === official)?.name || '当前版本') + '」。请用新版本重新创建扫描批次。' : statistics ? '发布后即可扫描并按填涂选项统计。' : '发布后即可扫描，客观题答案可在扫描后补录。',
                 onOk: () => save(true),
               })}>审查发布</Button>
           </>}
-          {templateLocked && <Tag>正式版已锁定</Tag>}
           {readOnly && !statistics && <ScoringChanges template={value} onSaved={async () => {
             const next = await request<Template[]>(versionsPath)
             const t = next.find(t => t.id === value.id)
             if (t) load(t)
             await Promise.all([templates.reload(), groups.reload()])
           }} />}
-          <Button icon={<DownloadOutlined />} disabled={saving || !value.group_id} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
+          {readOnly && !group?.frozen && !templateLocked && (
+            <Button type={hasMissingObjectiveAnswers ? 'default' : 'primary'} icon={<CopyOutlined />} disabled={switchBusy}
+              onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>
+          )}
+          {canExportTemplatePdf(value, groupId) && (
+            <Button icon={<DownloadOutlined />} disabled={saving} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
+          )}
+          <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
+            onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }}
+            renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{ items: [
+              { type: 'group', label: '新建与版本', children: [
+                { key: 'new', label: '新建系统题卡', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => load(emptyTemplate(groupId, statistics)) },
+                { key: 'compatible', label: '已有题卡兼容制版', icon: <ImportOutlined />, disabled: !canStartCompatible, onClick: chooseCompatibleSource },
+                { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)) },
+              ] },
+              { type: 'divider' },
+              { type: 'group', label: '题卡库与协作', children: [
+                { key: 'lib-use', label: '从题卡库创建', disabled: lib.disabled || lib.groupLocked, onClick: lib.openUse },
+                ...(lib.canTeacher ? [{ key: 'lib-teacher', label: '导入教师题卡 / 链接', disabled: lib.disabled || lib.groupLocked, onClick: lib.openTeacher }] : []),
+                ...(lib.canAssign ? [{ key: 'lib-assign', label: '创建任务题卡', disabled: lib.disabled || lib.groupLocked, onClick: lib.openAssign }] : []),
+                { key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave },
+              ] },
+              { type: 'divider' },
+              { key: 'delete', label: '删除当前版式', icon: <DeleteOutlined />, danger: true, disabled: !!group?.frozen || (templateLocked && value.id === official), onClick: removeVersion },
+            ] }}><Button disabled={switchBusy} icon={<DownOutlined />} iconPosition="end">更多操作</Button></Dropdown>} />
         </Space>
-      </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前题卡组还没有版式">
-        <Space wrap>
-          <Button type={group?.template_creation && group.template_creation !== 'native' ? 'default' : 'primary'}
-            icon={<PlusOutlined />} disabled={!!group?.frozen} onClick={() => load(emptyTemplate(groupId, statistics))}>新建版式草稿</Button>
-          <Button type={group?.template_creation && group.template_creation !== 'native' ? 'primary' : 'default'}
-            icon={<ImportOutlined />} disabled={!canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
-          {saved.length > 0 && versionPicker}
-        </Space>
-      </Empty>}
-      <div className="template-library-tools">
-        <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value}
-          dirty={dirty || (!saved.some(t => t.id === value.id) && !saver.savedAt)} groupId={groupId}
-          onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }} />
-      </div>
+      </div> : <div className="template-empty-card">
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={saved.length > 0 ? '当前没有发布版或进行中的草稿，可新建版式或切换历史版本' : '当前题卡组还没有版式'}>
+          <Space wrap>
+            <Button type={group?.template_creation && group.template_creation !== 'native' ? 'default' : 'primary'}
+              icon={<PlusOutlined />} disabled={!!group?.frozen} onClick={() => load(emptyTemplate(groupId, statistics))}>新建系统题卡</Button>
+            <Button type={group?.template_creation && group.template_creation !== 'native' ? 'primary' : 'default'}
+              icon={<ImportOutlined />} disabled={!canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
+            {saved.length > 0 && versionPicker}
+          </Space>
+        </Empty>
+        {(templateLocked || !!group?.frozen) && (
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={group?.frozen ? '本题卡成绩已发布，版式已锁定，当前不可新建或发布版式。' : '本题卡组已有扫描数据，无法新发布兼容题卡。'} />
+        )}
+        <div className="template-library-tools">
+          <Text type="secondary">其他创建与协作方式：</Text>
+          <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
+            onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }} />
+        </div>
+      </div>}
     </Card>}
     <Modal title="已有题卡兼容制版" open={sourceOpen} okText="开始制版" onCancel={() => setSourceOpen(false)}
       okButtonProps={{ disabled: switchBusy || !canStartCompatible }}
@@ -348,15 +404,20 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       <Radio.Group aria-label="样张来源" value={source} onChange={e => setSource(e.target.value)}>
         <Space direction="vertical" size={12}>
           {compatibleSourceOptions.map(option => <Radio key={option.value} value={option.value}>
-            {option.label} <Text type="secondary">{option.value === 'blank' ? '未填写的 PDF 或扫描件' : '可合用多张同面扫描件'}</Text>
+            {option.label} <Text type="secondary">{option.value === 'blank' ? '未填写的 PDF 或扫描件，支持导出同版打印稿' : '已填写的扫描件，可合用多张同面样张识读'}</Text>
           </Radio>)}
         </Space>
       </Radio.Group>
     </Modal>
     {ready && <>
+    {banner && <Alert className="template-state-banner" type={banner.type} showIcon message={banner.message} action={<Space wrap size={6}>
+      {banner.switchDraft && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchDraft!)}>编辑草稿</Button>}
+      {banner.switchOfficial && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchOfficial!)}>切回当前发布版</Button>}
+      {banner.canCopyDraft && !banner.switchDraft && !group?.frozen && <Button size="small" disabled={switchBusy} onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>}
+    </Space>} />}
     {layoutError&&<Alert type="error" showIcon message="题区需要调整" description={layoutError} action={<Button disabled={readOnly||layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>重新排版</Button>}/>}
     {saver.error&&<Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space><Button onClick={()=>void saver.flush().catch(()=>{})}>重试保存</Button><Button onClick={()=>modal.confirm({title:"重新载入服务器草稿？",content:"当前未保存的修改将被替换。",onOk:async()=>{const rows=await request<Template[]>(versionsPath);const latest=rows.find(t=>t.id===value.id);if(!latest)throw new Error("服务器尚无该草稿，请重试保存");saver.load(editableCopy(latest));await templates.reload()}})}>重新载入</Button></Space>}/>}
-    {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + versionLabel(value)} value={value} disabled={saving}
+    {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving}
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? saver.flush() : Promise.reject(new Error('版式已切换'))}
       settings={id => select(id, true)} /> : <div className="template-workbench">

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { CopyOutlined, DownloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
-import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Radio, Select, Space, Steps, Switch, Tag, Typography, Upload } from 'antd'
+import { CopyOutlined, DownOutlined, DownloadOutlined, UploadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Steps, Switch, Tag, Typography, Upload } from 'antd'
 import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
 import { importCompatibleSubjective } from './compatibleSubjectiveImport'
 import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJson, type ParsedAiLayout } from './compatibleAiJson'
+import { compatibleSourceOptions } from './TemplateCreationField'
+import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
 import './compatible-template.css'
 
 type Point = [number, number]
@@ -110,7 +112,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const profile = value.external_sheet!
   const legacyStatistics = value.statistics_sheet === true
   const statistics = legacyStatistics || value.statistics_mode === true
-  const anonymous = legacyStatistics || (statistics && value.candidate_enabled === false)
+  const anonymous = isAnonymousCompatible(value)
 
   const [page, setPage] = useState(1)
   const [step, setStep] = useState(() => {
@@ -128,6 +130,14 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const [activeMark, setActiveMark] = useState<ActiveMark>()
   const [editGranularCell, setEditGranularCell] = useState(false)
   const [trial, setTrial] = useState<Trial>()
+  const [sessionTrialPassed, setSessionTrialPassed] = useState<Record<number, boolean>>({})
+  const [geometryEdited, setGeometryEdited] = useState(false)
+  const initialGeometryKeyRef = useRef(compatibleGeometryKey(value))
+  const prevGeometryKeyRef = useRef(initialGeometryKeyRef.current)
+  const currentGeometryKey = useMemo(() => compatibleGeometryKey(value), [value])
+  const [unconfirmedIds, setUnconfirmedIds] = useState<string[]>([])
+  const [aiPanelOpen, setAiPanelOpen] = useState(() => value.questions.length === 0)
+  const [aiImportError, setAiImportError] = useState('')
   const [rawSize, setRawSize] = useState<Point>([1, 1])
   const [corners, setCorners] = useState<Point[]>([])
   const [zoom, setZoom] = useState(100)
@@ -170,6 +180,14 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     }
   }, [correcting, correctingSource])
 
+  useEffect(() => {
+    if (currentGeometryKey === prevGeometryKeyRef.current) return
+    prevGeometryKeyRef.current = currentGeometryKey
+    setTrial(undefined)
+    setSessionTrialPassed({})
+    setGeometryEdited(currentGeometryKey !== initialGeometryKeyRef.current)
+  }, [currentGeometryKey])
+
   function getMarkBox(mark: ActiveMark): ImageBox | undefined {
     if (mark.kind === 'anchor') {
       const a = face.anchors[mark.index]
@@ -206,14 +224,25 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     return q ? `第 ${q.number} 题 · 选项 ${String.fromCharCode(65 + mark.optionIndex)}` : '选项格'
   }
 
+  function applyTemplateChange(patch: Partial<Template>, invalidateTrial = true) {
+    change(patch)
+    if (invalidateTrial) {
+      setTrial(undefined)
+      setSessionTrialPassed({})
+      setGeometryEdited(true)
+    }
+  }
+
   function setFace(next: ExternalPage) {
-    change({ external_sheet: { ...profile, pages: { ...profile.pages, [page]: next } } })
-    setTrial(undefined)
+    applyTemplateChange({ external_sheet: { ...profile, pages: { ...profile.pages, [page]: next } } }, true)
   }
 
   function questionUpdate(id: string, patch: Partial<Question>) {
-    change({ questions: value.questions.map(q => q.id === id ? { ...q, ...patch } : q) })
-    setTrial(undefined)
+    if (patch.points !== undefined) {
+      setUnconfirmedIds(prev => prev.filter(item => item !== id))
+    }
+    const touchesGeometry = patch.number !== undefined || patch.type !== undefined || patch.options !== undefined || patch.regions !== undefined || patch.external_options !== undefined
+    applyTemplateChange({ questions: value.questions.map(q => q.id === id ? { ...q, ...patch } : q) }, touchesGeometry)
   }
 
   async function run(work: () => Promise<void>) {
@@ -270,12 +299,13 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     setActiveMark(undefined)
     const hasErr = !!next[page]?.error
     setPickingCorners(hasErr)
-    change({
+    applyTemplateChange({
       ...(profile.mode === 'blank' ? { background_assets: assets } : {}),
       external_sheet: { ...profile, pages: nextPages },
-    })
+    }, true)
     if (!hasErr) {
       setStep(opts?.targetStep ?? 1)
+      setAiPanelOpen(value.questions.filter(q => q.regions.some(r => r.page === page)).length === 0)
       setNotice('已完成灰度与矩形校正，可直接下载校正图并复制 AI 提示词发给外部 AI。')
     }
   }
@@ -320,10 +350,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     setActiveMark(undefined)
     const nextAssets = profile.mode === 'blank' ? await saveBlankAsset(result.image, page) : undefined
     const nextAnchors = kind === 'anchors' || !face.anchors.length ? result.anchors : face.anchors
-    change({
+    applyTemplateChange({
       ...(nextAssets ? { background_assets: nextAssets } : {}),
       external_sheet: { ...profile, pages: { ...profile.pages, [page]: { ...face, anchors: nextAnchors } } },
-    })
+    }, true)
     setStep(1)
     setNotice('已完成灰度与矩形校正，可下载当前校正图发给外部 AI 或直接粘贴 JSON 导入。')
   }
@@ -395,8 +425,8 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       if (q.type === 'subjective' && q.regions.length > 1) {
         questionUpdate(q.id, { regions: q.regions.filter((_, idx) => idx !== mark.regionIndex) })
       } else {
-        change({ questions: value.questions.filter(other => other.id !== q.id) })
-        setTrial(undefined)
+        setUnconfirmedIds(prev => prev.filter(id => id !== q.id))
+        applyTemplateChange({ questions: value.questions.filter(other => other.id !== q.id) }, true)
       }
     }
     setActiveMark(undefined)
@@ -441,22 +471,41 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   function goStep(nextStep: number) {
+    if (busy || disabled) return
     setTrial(undefined)
     setPickingCorners(false)
     setCorners([])
     setActiveMark(undefined)
+    setAiImportError('')
     setStep(nextStep)
   }
 
-  function switchPage(next: number) {
+  function switchPage(next: number, options?: { targetStep?: number; preserveAiJson?: boolean }) {
+    if (busy || disabled) return
+    const { targetStep, preserveAiJson = false } = options || {}
     setPage(next)
     setTrial(undefined)
     setCorners([])
-    setPickingCorners(false)
-    setActiveMark(undefined)
+    setError('')
     setNotice('')
-    setAiJsonText('')
-    setStep(refs[next]?.image || value.background_assets?.[String(next)] ? 1 : 0)
+    if (!preserveAiJson) setAiJsonText('')
+    setAiImportError('')
+    setActiveMark(undefined)
+    const nextRef = refs[next]
+    const nextNeedsCorners = Boolean(nextRef?.error && nextRef.source && !nextRef.image)
+    setPickingCorners(targetStep === undefined && nextNeedsCorners)
+    const nextHasQuestions = value.questions.some(q => q.regions.some(r => r.page === next))
+    setAiPanelOpen(preserveAiJson || !nextHasQuestions)
+    if (targetStep !== undefined) {
+      setStep(targetStep)
+      return
+    }
+    if (nextNeedsCorners) {
+      setStep(0)
+      return
+    }
+    const nextHasAnchors = (profile.pages[String(next)]?.anchors?.length ?? 0) >= 4
+    setStep(nextRef?.image || value.background_assets?.[String(next)] || nextHasAnchors || nextHasQuestions ? 1 : 0)
   }
 
   async function tryScan(file: Blob) {
@@ -477,7 +526,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       checkBody.append('boxes', JSON.stringify(face.anchors.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))))
       const ensured = await request<{ anchors: ExternalAnchor[]; distinctive_added?: boolean }>(endpoint + '/reextract-anchors', { method: 'POST', body: checkBody })
       if (ensured.distinctive_added) {
-        change({ external_sheet: { ...profile, pages: { ...profile.pages, [page]: { ...face, anchors: ensured.anchors } } } })
+        applyTemplateChange({ external_sheet: { ...profile, pages: { ...profile.pages, [page]: { ...face, anchors: ensured.anchors } } } }, true)
         setNotice('已自动补充 1 处辨别版式与方向的固定印刷参照')
       }
     }
@@ -485,7 +534,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     const body = new FormData()
     body.append('file', file, file instanceof File ? file.name : 'sample.jpg')
     body.append('side', page === 1 ? 'front' : 'back')
-    setTrial(await request<Trial>(`/templates/${saved.id}/compatible/trial`, { method: 'POST', body }))
+    const result = await request<Trial>(`/templates/${saved.id}/compatible/trial`, { method: 'POST', body })
+    setTrial(result)
+    setSessionTrialPassed(prev => ({ ...prev, [page]: true }))
   }
 
   function startEditDrag(event: PointerEvent<SVGElement>, mark: ActiveMark, action: 'move' | ResizeHandle) {
@@ -560,11 +611,13 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   async function applyAiJsonImport() {
     const layout = aiParsed.layout
     if (!layout) return
+    setAiImportError('')
     const scopeSet = new Set(aiScopes)
     let nextFace: ExternalPage = { ...face }
     let nextCandidateLength = value.candidate_length
     const summary: string[] = []
     const extraNotes: string[] = []
+    let nextUnconfirmedIds = unconfirmedIds.filter(id => value.questions.some(q => q.id === id))
 
     const importingChoices = scopeSet.has('choices') && layout.choices.length > 0
     const importingSubjective = !statistics && scopeSet.has('subjective') && layout.subjective.length > 0
@@ -585,7 +638,15 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       nextQuestions = result.questions
       summary.push(`主观题 ${result.count} 题`)
       if (result.continued.length) extraNotes.push(`第 ${result.continued.join('、')} 题已关联两面作答区`)
-      if (result.unconfirmed.length) extraNotes.push(`第 ${result.unconfirmed.join('、')} 题暂按 10 分，发布前请核对`)
+      if (result.unconfirmed.length) {
+        extraNotes.push(`第 ${result.unconfirmed.join('、')} 题暂按 10 分，发布前请核对`)
+        const pendingSet = new Set(result.unconfirmed)
+        for (const q of nextQuestions) {
+          if (q.type === 'subjective' && pendingSet.has(q.number) && !nextUnconfirmedIds.includes(q.id)) {
+            nextUnconfirmedIds.push(q.id)
+          }
+        }
+      }
       if (result.scoreConflicts.length) extraNotes.push(`第 ${result.scoreConflicts.join('、')} 题保留草稿中的分值，请核对`)
     }
 
@@ -622,32 +683,40 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       ...layout.subjective.flatMap(s => s.regions),
     ]
 
-    if (image) {
-      const candidateAnchors = scopeSet.has('anchors') && layout.anchors.length > 0
+    if (image && scopeSet.has('anchors')) {
+      const candidateAnchors = layout.anchors.length > 0
         ? (aiImportMode === 'replace' ? layout.anchors : [...face.anchors.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h })), ...layout.anchors].slice(0, 8))
         : face.anchors.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))
-      const blob = await (await fetch(image)).blob()
-      const body = new FormData()
-      body.append('file', blob, 'page.png')
-      body.append('paper', value.paper)
-      body.append('tighten', String(scopeSet.has('anchors') && layout.anchors.length > 0))
-      body.append('lenient', 'true')
-      body.append('ensure_distinctive', 'true')
-      body.append('avoid_boxes', JSON.stringify(avoidBoxes))
-      body.append('boxes', JSON.stringify(candidateAnchors))
-      const sampled = await request<{ anchors: ExternalAnchor[]; skipped?: number; distinctive_added?: boolean }>(endpoint + '/reextract-anchors', { method: 'POST', body })
-      if (sampled.anchors.length > 0) {
-        nextFace = { ...nextFace, anchors: sampled.anchors }
-        summary.push(`定位块 ${sampled.anchors.length} 个`)
-      }
-      if (sampled.distinctive_added) {
-        extraNotes.push('已自动添加 1 处辨别版式与方向的固定印刷参照')
-      }
-      if (sampled.skipped) {
-        extraNotes.push(`${sampled.skipped} 个空白或重复定位框已自动忽略`)
+      try {
+        const blob = await (await fetch(image)).blob()
+        const body = new FormData()
+        body.append('file', blob, 'page.png')
+        body.append('paper', value.paper)
+        body.append('tighten', String(layout.anchors.length > 0))
+        body.append('lenient', 'true')
+        body.append('ensure_distinctive', 'true')
+        body.append('avoid_boxes', JSON.stringify(avoidBoxes))
+        body.append('boxes', JSON.stringify(candidateAnchors))
+        const sampled = await request<{ anchors: ExternalAnchor[]; skipped?: number; distinctive_added?: boolean }>(endpoint + '/reextract-anchors', { method: 'POST', body })
+        if (sampled.anchors.length > 0) {
+          nextFace = { ...nextFace, anchors: sampled.anchors }
+          summary.push(`定位块 ${sampled.anchors.length} 个`)
+        }
+        if (sampled.distinctive_added) {
+          extraNotes.push('已自动添加 1 处辨别版式与方向的固定印刷参照')
+        }
+        if (sampled.skipped) {
+          extraNotes.push(`${sampled.skipped} 个空白或重复定位框已自动忽略`)
+        }
+      } catch (err) {
+        if (face.anchors.length >= 4) {
+          extraNotes.push(`AI 定位块未通过图案验证（${(err as Error).message}），已保留当前底图定位块`)
+        } else {
+          throw new Error(`定位块自动提取失败：${(err as Error).message}。可先取消勾选「定位块」导入题目，或检查校正底图后重试`)
+        }
       }
     } else if (scopeSet.has('anchors') && layout.anchors.length > 0) {
-      extraNotes.push('尚未导入校正底图，已先导入题目与考号，定位块将在导入底图后自动补齐')
+      extraNotes.push('尚未导入校正底图，已先导入题目与考号，请回步骤 1 补导本面纸样以采样定位块')
     }
 
     if (scopeSet.has('candidate') && !anonymous && page === 1 && layout.candidate?.length) {
@@ -661,13 +730,17 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       summary.push('缺考格')
     }
 
-    change({
+    setUnconfirmedIds(nextUnconfirmedIds)
+    applyTemplateChange({
       candidate_length: nextCandidateLength,
       external_sheet: { ...profile, pages: { ...profile.pages, [page]: nextFace } },
       questions: nextQuestions,
-    })
-    setTrial(undefined)
+    }, true)
     setActiveMark(undefined)
+    setAiJsonText('')
+    if (nextQuestions.some(q => q.regions.some(r => r.page === page))) {
+      setAiPanelOpen(false)
+    }
     setNotice(
       `已导入：${summary.join('、') || '无新增区域'}${extraNotes.length ? `（${extraNotes.join('；')}）` : ''}。可在右侧画布点击任意标记微调位置。`,
     )
@@ -741,62 +814,173 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   ]
 
   const showCanvas = !!image || marks.length > 0
+  const facePages = Array.from({ length: value.sides }, (_, idx) => idx + 1)
+  const faceStatuses = facePages.map(p => compatibleFaceStatus({
+    template: value,
+    page: p,
+    ref: refs[p],
+    sessionTrialPassed: !!sessionTrialPassed[p],
+    geometryEditedSinceLoad: geometryEdited,
+  }))
+  const currentFaceStatus = faceStatuses.find(item => item.page === page) || faceStatuses[0]
+  const otherPage = value.sides === 2 ? (page === 1 ? 2 : 1) : undefined
+  const otherFaceStatus = otherPage ? faceStatuses.find(item => item.page === otherPage) : undefined
+  const trialBlockers = compatibleTrialBlockers(value, refs)
+  const allSidesTrialPassed = faceStatuses.every(item => item.trialState === 'passed')
+  const unconfirmedOnPage = pageQuestions.filter(q => unconfirmedIds.includes(q.id))
+  const canChangeSourceMode = !readOnly && !legacyStatistics && !Object.keys(refs).length && !Object.keys(profile.pages).length && !value.questions.length && !Object.keys(value.background_assets || {}).length
+  const pageMismatchTarget = aiParsed.error?.includes('第 1 面') ? 1 : aiParsed.error?.includes('第 2 面') ? 2 : undefined
+  const showAiImportBox = !readOnly && (aiPanelOpen || pageQuestions.length === 0 || !!aiJsonText.trim() || !!aiImportError)
+
   const stepItems = [
-    { title: '导入与校正底图', description: hasRectifiedPage ? '已就绪' : '待导入' },
-    { title: 'AI 识别与 JSON 导入', description: `${pageQuestions.length} 题` },
-    { title: '试扫核验', description: trial ? '已试扫' : '待核验' },
+    {
+      title: '导入与校正底图',
+      description: currentFaceStatus.hasError ? '需手动校正' : currentFaceStatus.hasRectified ? '底图已就绪' : '待导入纸样',
+    },
+    {
+      title: 'AI 识别与画布微调',
+      description: `${pageQuestions.length} 题${face.anchors.length < 4 ? ' · 缺定位块' : ''}`,
+    },
+    {
+      title: '试扫核验',
+      description: currentFaceStatus.trialState === 'passed' ? '本次已通过' : currentFaceStatus.trialState === 'recorded' ? '已有记录' : '待核验',
+    },
   ]
+
+  function handleDuplicateNumberWarning(nextNum: number | null, currentId: string) {
+    if (!nextNum) return
+    if (value.questions.some(other => other.id !== currentId && (other.number === nextNum || other.parts?.some(part => part.number === nextNum)))) {
+      message.warning(`第 ${nextNum} 题已存在，请换一个题号`)
+      return
+    }
+    questionUpdate(currentId, { number: nextNum })
+  }
+
+  function removeQuestion(q: Question) {
+    if (activeMark && (activeMark.kind === 'question' || activeMark.kind === 'choice-cell') && activeMark.id === q.id) {
+      setActiveMark(undefined)
+    }
+    setUnconfirmedIds(prev => prev.filter(id => id !== q.id))
+    applyTemplateChange({ questions: value.questions.filter(other => other.id !== q.id) }, true)
+  }
 
   return <div className="compatible-layout">
     <Card size="small" className="compatible-steps-card">
+      <div className="compatible-face-bar">
+        <div className="compatible-face-tabs">
+          {faceStatuses.map(item => (
+            <Button
+              key={item.page}
+              size="small"
+              type={item.page === page ? 'primary' : 'default'}
+              className="compatible-face-btn"
+              disabled={busy}
+              onClick={() => switchPage(item.page)}
+            >
+              <span>{item.label}</span>
+              <Tag color={item.badgeColor} style={{ marginInlineEnd: 0 }}>{item.badgeText}</Tag>
+            </Button>
+          ))}
+        </div>
+        <Space wrap size={6}>
+          <Tag>{profile.mode === 'blank' ? '空白原稿' : '已填样张'}</Tag>
+          <Tag>{value.paper} · {value.sides === 2 ? '双面' : '单面'}</Tag>
+          {!readOnly && value.sides === 2 && otherFaceStatus && !otherFaceStatus.calibrated && (
+            <Button size="small" type="link" onClick={() => switchPage(otherFaceStatus.page)}>
+              去处理{otherFaceStatus.label}
+            </Button>
+          )}
+        </Space>
+      </div>
       <Steps size="small" current={step} onChange={goStep} items={stepItems} />
+      {(error || reference?.error) && (
+        <Alert
+          showIcon
+          type="warning"
+          message={error || reference?.error}
+          closable={!!error && !reference?.error}
+          onClose={() => setError('')}
+          action={reference?.error && reference?.source && !pickingCorners ? (
+            <Space wrap size={6}>
+              <Button size="small" type="primary" disabled={blocked} onClick={() => { setStep(0); setTrial(undefined); setCorners([]); setPickingCorners(true) }}>
+                手动标定四角
+              </Button>
+              <Button size="small" disabled={blocked} onClick={() => void run(async () => importFiles([new File([await (await fetch(reference.source)).blob()], 'sample.jpg')], 2))}>
+                旋转 180°
+              </Button>
+            </Space>
+          ) : undefined}
+        />
+      )}
+      {notice && <Alert showIcon type="info" message={notice} closable onClose={() => setNotice('')} />}
     </Card>
     <div className="compatible-workbench">
       <Card
         title={`步骤 ${step + 1} · ${stepItems[step].title}`}
         className="compatible-controls"
-        extra={<Tag color={hasRectifiedPage ? 'green' : 'default'}>{page === 1 ? '正面' : '背面'}</Tag>}
+        extra={<Tag color={currentFaceStatus.badgeColor}>{currentFaceStatus.label} · {currentFaceStatus.badgeText}</Tag>}
       >
         {step === 0 && <>
           <Form layout="vertical">
-            <Form.Item label="题卡名称"><Input disabled={blocked} value={value.name} onChange={e => change({ name: e.target.value })} /></Form.Item>
+            <Form.Item label="题卡名称"><Input disabled={blocked} value={value.name} onChange={e => applyTemplateChange({ name: e.target.value }, false)} /></Form.Item>
             {statistics && !legacyStatistics && <Form.Item label="准考证号">
               <Space>
                 <Switch checked={!anonymous} disabled={blocked} aria-label="启用准考证号"
-                  onChange={candidate_enabled => { change({ candidate_enabled }); setActiveMark(undefined); setTrial(undefined) }} />
+                  onChange={candidate_enabled => { applyTemplateChange({ candidate_enabled }, true); setActiveMark(undefined) }} />
                 <Typography.Text type="secondary">{anonymous ? '每张入库题卡计一份' : '扫描时按考号匹配应考名单'}</Typography.Text>
               </Space>
             </Form.Item>}
             <Space wrap>
+              {canChangeSourceMode && (
+                <Select aria-label="样张模式" disabled={blocked} value={profile.mode}
+                  options={compatibleSourceOptions}
+                  onChange={mode => applyTemplateChange({ external_sheet: { ...profile, mode } }, true)} />
+              )}
               <Select aria-label="纸型" disabled={blocked || !!value.questions.length || !!Object.keys(refs).length || !!Object.keys(profile.pages).length}
-                value={value.paper} onChange={paper => change({ paper })} options={[{ value: 'A4', label: 'A4 纵向' }, { value: 'A3', label: 'A3 横向' }]} />
-              <Select aria-label="面数" disabled={blocked || !!Object.keys(refs).length || !!Object.keys(profile.pages).length}
-                value={value.sides} onChange={sides => { change({ sides }); switchPage(1) }} options={[{ value: 1, label: '单面' }, { value: 2, label: '双面' }]} />
+                value={value.paper} onChange={paper => applyTemplateChange({ paper }, true)} options={[{ value: 'A4', label: 'A4 纵向' }, { value: 'A3', label: 'A3 横向' }]} />
+              <Select aria-label="面数" disabled={blocked}
+                value={value.sides}
+                onChange={sides => {
+                  if (sides === 1) {
+                    const hasBack = !!refs[2] || !!value.background_assets?.['2'] || (profile.pages['2']?.anchors?.length ?? 0) > 0 || !!profile.pages['2']?.candidate?.length || !!profile.pages['2']?.absent || value.questions.some(q => q.regions.some(r => r.page === 2))
+                    if (hasBack) {
+                      message.warning('背面已有标定或题目，请先清理背面后再改为单面')
+                      return
+                    }
+                  }
+                  applyTemplateChange({ sides }, true)
+                  if (sides === 1 && page === 2) switchPage(1, { targetStep: 0 })
+                }}
+                options={[{ value: 1, label: '单面' }, { value: 2, label: '双面' }]} />
               {!anonymous && <InputNumber aria-label="考号位数" min={1} max={20} value={value.candidate_length} disabled={blocked} addonBefore="考号位数" style={{ width: 136 }}
-                onChange={length => { if (length) change({ candidate_length: length }) }} />}
+                onChange={length => { if (length) applyTemplateChange({ candidate_length: length }, true) }} />}
             </Space>
           </Form>
           {!readOnly && <>
             <Typography.Paragraph type="secondary" className="compatible-tools">
-              {profile.mode === 'blank' ? '导入空白原稿并校正纸面。' : '导入已填样张并校正纸面，可合用同一面的多张样张。'}
+              {profile.mode === 'blank'
+                ? `导入${currentFaceStatus.label}空白原稿并完成矩形与灰度校正。`
+                : `导入${currentFaceStatus.label}已填样张并校正纸面，可合用同一面的多张样张。`}
             </Typography.Paragraph>
             <Space wrap className="compatible-tools">
               <Upload accept={formats} multiple showUploadList={false} disabled={blocked}
                 beforeUpload={(file, files) => { if (file.uid === files[0].uid) void run(() => importFiles(files)); return false }}>
-                <Button type="primary" disabled={blocked}>{profile.mode === 'blank' ? '导入空白原稿' : combine ? '导入同面样张' : '导入样张'}</Button>
+                <Button type="primary" icon={<UploadOutlined />} disabled={blocked}>
+                  {profile.mode === 'blank' ? `导入${currentFaceStatus.label}空白原稿` : combine ? `导入${currentFaceStatus.label}同面样张` : `导入${currentFaceStatus.label}样张`}
+                </Button>
               </Upload>
               <Checkbox disabled={blocked} checked={applyGrayscale} onChange={e => setApplyGrayscale(e.target.checked)}>灰度光照校正</Checkbox>
               {profile.mode === 'completed' && <Checkbox disabled={blocked} checked={combine} onChange={e => setCombine(e.target.checked)}>合用同面样张</Checkbox>}
             </Space>
             {canAutoCorrect && <Space wrap className="compatible-tools">
               <Button disabled={blocked} onClick={() => void run(() => rectifyPage('auto'))}>自动灰度与矩形校正</Button>
-              <Button disabled={blocked} onClick={() => { setTrial(undefined); setCorners([]); setPickingCorners(true) }}>手动标定四角</Button>
+              <Button type={reference?.error ? 'primary' : 'default'} disabled={blocked} onClick={() => { setTrial(undefined); setCorners([]); setPickingCorners(true) }}>手动标定四角</Button>
               <Button disabled={blocked} onClick={() => void run(async () => importFiles([new File([await (await fetch(correctingSource)).blob()], 'sample.jpg')], 2))}>旋转 180°</Button>
             </Space>}
             {correcting && <div className="compatible-panel-box">
               <Typography.Text strong>手动四角校正（{corners.length} / 4）</Typography.Text>
               <Typography.Paragraph type="secondary" style={{ margin: '4px 0 8px' }}>
-                请按左上、右上、右下、左下顺序点击右侧原图纸角。
+                请按「1. 左上、2. 右上、3. 右下、4. 左下」顺序点击右侧原图纸角。
               </Typography.Paragraph>
               <Space wrap>
                 <Button type="primary" disabled={blocked || corners.length !== 4} onClick={() => void run(() => rectifyPage('corners'))}>执行灰度与矩形校正</Button>
@@ -809,76 +993,124 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           <div className="compatible-step-footer">
             <Button type="primary" disabled={!hasRectifiedPage || pickingCorners} onClick={() => goStep(1)}>下一步：AI 识别与 JSON 导入</Button>
           </div>
+          {!hasRectifiedPage && !pickingCorners && (
+            <Typography.Text type="secondary" className="compatible-step-hint">完成{currentFaceStatus.label}纸样导入并校正后，即可进入 AI 识别与区域微调。</Typography.Text>
+          )}
         </>}
 
         {step === 1 && <>
-          {!readOnly && <>
-            <div className="compatible-panel-box">
-              <Typography.Text strong>1. 发送校正图与提示词给外部 AI</Typography.Text>
-              <Typography.Paragraph type="secondary" style={{ margin: '4px 0 8px' }}>
-                {statistics ? '核对 AI 返回的识别概要后，再让它输出 JSON。' : '先核对 AI 返回的题号、印刷分值和续答区，再让它输出当前面的 JSON。发送前请使用空白或已脱敏的图。'}
-              </Typography.Paragraph>
-              <Space wrap>
-                <Button icon={<DownloadOutlined />} disabled={blocked || !image} onClick={downloadRectifiedImage}>
-                  下载当前校正图
-                </Button>
-                <Button type="primary" icon={<CopyOutlined />} disabled={blocked} onClick={() => void copyTextToClipboard(aiPromptText, '已复制 AI 识别提示词')}>
-                  复制 AI 提示词
-                </Button>
-                <Button size="small" type="link" onClick={() => setPromptPreviewOpen(true)}>查看提示词</Button>
-                <Button size="small" type="link" disabled={!marks.length} onClick={() => void copyTextToClipboard(exportCompatibleToAiJson(value, page), '已复制当前面 JSON，可发给 AI 微调')}>
-                  导出当前 JSON
-                </Button>
-              </Space>
-            </div>
+          {!readOnly && !image && (
+            <Alert
+              className="compatible-tools"
+              type="info"
+              showIcon
+              message={`当前${currentFaceStatus.label}尚未载入校正底图`}
+              description={profile.mode === 'completed'
+                ? '已填样张刷新后不保留原图；如需对照底图微调、下载校正图或自动提取定位块，请先载入本面样张。'
+                : '请先导入并校正本面原稿，再下载校正图或自动提取定位块。'}
+              action={<Button size="small" onClick={() => goStep(0)}>去导入纸样</Button>}
+            />
+          )}
 
+          {!readOnly && (
             <div className="compatible-panel-box">
-              <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Typography.Text strong>2. 粘贴 AI 返回的 JSON</Typography.Text>
-                {aiJsonText && <Button size="small" type="link" onClick={() => setAiJsonText('')}>清空</Button>}
+              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                <Typography.Text strong>外部 AI 识别与 JSON 导入</Typography.Text>
+                {pageQuestions.length > 0 && (
+                  <Button size="small" type="link" icon={<DownOutlined rotate={showAiImportBox ? 180 : 0} />}
+                    onClick={() => setAiPanelOpen(!showAiImportBox)}>
+                    {showAiImportBox ? '收起' : '重新识别 / 追加导入'}
+                  </Button>
+                )}
               </Space>
-              <Input.TextArea
-                rows={7}
-                disabled={blocked}
-                value={aiJsonText}
-                onChange={e => setAiJsonText(e.target.value)}
-                placeholder='将 AI 确认后返回的 JSON（支持直接粘贴整段带 ```json 代码块的回复）粘贴到此处…'
-                style={{ fontFamily: 'monospace' }}
-              />
-              {aiParsed.error && <Alert style={{ marginTop: 8 }} type="error" showIcon message={aiParsed.error} />}
-              {aiParsed.layout && <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 8 }}>
-                <Space wrap size={[6, 6]}>
-                  <Tag color="purple">定位块 {aiParsed.layout.anchors.length}</Tag>
-                  {!anonymous && page === 1 && <Tag color="green">考号 {aiParsed.layout.candidate ? `${aiParsed.layout.candidate.length}位` : '无'}</Tag>}
-                  {!statistics && page === 1 && <Tag color="green">缺考 {aiParsed.layout.absent ? '有' : '无'}</Tag>}
-                  <Tag color="blue">{statistics ? '选择题' : '客观题'} {aiParsed.layout.choices.length} 题</Tag>
-                  {!statistics && <Tag color="blue">主观题 {aiParsed.layout.subjective.length} 题</Tag>}
+              {showAiImportBox && <>
+                <Typography.Paragraph type="secondary" style={{ margin: '6px 0 8px' }}>
+                  {statistics
+                    ? '1. 下载当前校正图并复制提示词发给外部 AI；2. 核对识别概要后，粘贴返回的 JSON 生成区域。'
+                    : '1. 发送空白或已脱敏校正图与提示词；2. 先与 AI 核对题号、印刷分值和续答区，再粘贴最终 JSON。'}
+                </Typography.Paragraph>
+                <Space wrap style={{ marginBottom: 10 }}>
+                  <Button icon={<DownloadOutlined />} disabled={blocked || !image} onClick={downloadRectifiedImage}>
+                    下载当前校正图
+                  </Button>
+                  <Button type="primary" icon={<CopyOutlined />} disabled={blocked} onClick={() => void copyTextToClipboard(aiPromptText, '已复制 AI 识别提示词')}>
+                    复制 AI 提示词
+                  </Button>
+                  <Button size="small" type="link" onClick={() => setPromptPreviewOpen(true)}>查看提示词</Button>
+                  <Button size="small" type="link" disabled={!marks.length} onClick={() => void copyTextToClipboard(exportCompatibleToAiJson(value, page), '已复制当前面 JSON，可发给 AI 微调')}>
+                    导出当前 JSON
+                  </Button>
                 </Space>
-                {aiParsed.layout.warnings.length > 0 && <Alert type="warning" showIcon message={aiParsed.layout.warnings.join('；')} />}
-                <Radio.Group size="small" value={aiImportMode} onChange={e => setAiImportMode(e.target.value)}>
-                  <Radio value="replace">替换本面同类区域</Radio>
-                  <Radio value="append">保留现有并追加</Radio>
-                </Radio.Group>
-                {!statistics && aiParsed.layout.subjective.length > 0 && <Typography.Text type="secondary">
-                  同题号的主观题沿用已录入的评分设置，正反面续答区归入同一题。
-                </Typography.Text>}
-                <Checkbox.Group
-                  value={aiScopes}
-                  onChange={vals => setAiScopes(vals.map(String))}
-                  options={[
-                    { label: `定位块(${aiParsed.layout.anchors.length})`, value: 'anchors', disabled: !aiParsed.layout.anchors.length },
-                    ...(!anonymous && page === 1 ? [{ label: `考号(${aiParsed.layout.candidate?.length || 0}位)`, value: 'candidate', disabled: !aiParsed.layout.candidate?.length }] : []),
-                    ...(!statistics && page === 1 ? [{ label: '缺考', value: 'absent', disabled: !aiParsed.layout.absent }] : []),
-                    { label: `${statistics ? '选择题' : '客观题'}(${aiParsed.layout.choices.length})`, value: 'choices', disabled: !aiParsed.layout.choices.length },
-                    ...(!statistics ? [{ label: `主观题(${aiParsed.layout.subjective.length})`, value: 'subjective', disabled: !aiParsed.layout.subjective.length }] : []),
-                  ]}
+
+                <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Typography.Text strong>粘贴 AI 返回的 JSON</Typography.Text>
+                  {aiJsonText && <Button size="small" type="link" onClick={() => { setAiJsonText(''); setAiImportError('') }}>清空</Button>}
+                </Space>
+                <Input.TextArea
+                  rows={6}
+                  disabled={blocked}
+                  value={aiJsonText}
+                  onChange={e => { setAiJsonText(e.target.value); setAiImportError('') }}
+                  placeholder='将 AI 确认后返回的 JSON（支持直接粘贴整段带 ```json 代码块的回复）粘贴到此处…'
+                  style={{ fontFamily: 'monospace' }}
                 />
-                <Button type="primary" block loading={busy} onClick={() => void run(applyAiJsonImport)}>
-                  导入并生成题卡区域
-                </Button>
-              </Space>}
+                {aiParsed.error && (
+                  <Alert
+                    style={{ marginTop: 8 }}
+                    type="error"
+                    showIcon
+                    message={aiParsed.error}
+                    action={value.sides === 2 && pageMismatchTarget && pageMismatchTarget !== page ? (
+                      <Button size="small" type="primary" onClick={() => switchPage(pageMismatchTarget, { targetStep: 1, preserveAiJson: true })}>
+                        切换到第 {pageMismatchTarget} 面
+                      </Button>
+                    ) : undefined}
+                  />
+                )}
+                {aiImportError && <Alert style={{ marginTop: 8 }} type="error" showIcon message={aiImportError} closable onClose={() => setAiImportError('')} />}
+                {aiParsed.layout && <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 8 }}>
+                  <Space wrap size={[6, 6]}>
+                    <Tag color="purple">定位块 {aiParsed.layout.anchors.length}</Tag>
+                    {!anonymous && page === 1 && <Tag color="green">考号 {aiParsed.layout.candidate ? `${aiParsed.layout.candidate.length}位` : '无'}</Tag>}
+                    {!statistics && page === 1 && <Tag color="green">缺考 {aiParsed.layout.absent ? '有' : '无'}</Tag>}
+                    <Tag color="blue">{statistics ? '选择题' : '客观题'} {aiParsed.layout.choices.length} 题</Tag>
+                    {!statistics && <Tag color="blue">主观题 {aiParsed.layout.subjective.length} 题</Tag>}
+                  </Space>
+                  {aiParsed.layout.warnings.length > 0 && <Alert type="warning" showIcon message={aiParsed.layout.warnings.join('；')} />}
+                  <Radio.Group size="small" value={aiImportMode} onChange={e => setAiImportMode(e.target.value)}>
+                    <Radio value="replace">替换本面同类区域</Radio>
+                    <Radio value="append">保留现有并追加</Radio>
+                  </Radio.Group>
+                  {!statistics && aiParsed.layout.subjective.length > 0 && <Typography.Text type="secondary">
+                    同题号的主观题沿用已录入的评分设置，正反面续答区归入同一题。
+                  </Typography.Text>}
+                  <Checkbox.Group
+                    value={aiScopes}
+                    onChange={vals => setAiScopes(vals.map(String))}
+                    options={[
+                      { label: `定位块(${aiParsed.layout.anchors.length})`, value: 'anchors', disabled: !aiParsed.layout.anchors.length },
+                      ...(!anonymous && page === 1 ? [{ label: `考号(${aiParsed.layout.candidate?.length || 0}位)`, value: 'candidate', disabled: !aiParsed.layout.candidate?.length }] : []),
+                      ...(!statistics && page === 1 ? [{ label: '缺考', value: 'absent', disabled: !aiParsed.layout.absent }] : []),
+                      { label: `${statistics ? '选择题' : '客观题'}(${aiParsed.layout.choices.length})`, value: 'choices', disabled: !aiParsed.layout.choices.length },
+                      ...(!statistics ? [{ label: `主观题(${aiParsed.layout.subjective.length})`, value: 'subjective', disabled: !aiParsed.layout.subjective.length }] : []),
+                    ]}
+                  />
+                  <Button type="primary" block loading={busy} onClick={() => {
+                    void run(async () => {
+                      try {
+                        await applyAiJsonImport()
+                      } catch (err) {
+                        setAiImportError((err as Error).message)
+                        throw err
+                      }
+                    })
+                  }}>
+                    导入并生成题卡区域
+                  </Button>
+                </Space>}
+              </>}
             </div>
-          </>}
+          )}
 
           <div className="compatible-tools">
             <Space wrap size={[6, 6]}>
@@ -886,64 +1118,155 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               {!anonymous && page === 1 && <Tag color={face.candidate?.length === value.candidate_length ? 'green' : 'orange'}>
                 考号 {face.candidate?.length || 0} / {value.candidate_length} 位
               </Tag>}
+              {!statistics && page === 1 && <Tag color={face.absent ? 'green' : 'default'}>缺考 {face.absent ? '已标定' : '未标定'}</Tag>}
               <Tag color="blue">本面 {pageQuestions.length} 题</Tag>
               {!readOnly && face.anchors.length >= 4 && !!image && <Button size="small" disabled={blocked} onClick={() => void run(() => rectifyPage('anchors'))}>按定位块再拉正</Button>}
             </Space>
           </div>
 
+          {unconfirmedOnPage.length > 0 && (
+            <Alert
+              className="compatible-tools"
+              type="warning"
+              showIcon
+              message={`第 ${unconfirmedOnPage.map(q => q.number).join('、')} 题分值待核对（暂按 10 分）`}
+              description="请在下方确认印刷满分，修改后将自动消除待核对提示。"
+            />
+          )}
+
           <div className="compatible-questions">
-            {pageQuestions.map(q => <div key={q.id} className="compatible-question">
-              <Button type={activeMark?.kind === 'question' && activeMark.id === q.id ? 'primary' : 'default'} onClick={() => {
-                const regionIndex = q.regions.findIndex(r => r.page === page)
-                if (regionIndex >= 0) setActiveMark({ kind: 'question', id: q.id, regionIndex })
-              }}>第 {q.number} 题</Button>
-              <InputNumber aria-label={`第 ${q.number} 题题号`} disabled={blocked} min={1} value={q.number}
-                onChange={number => { if (number && !value.questions.some(other => other.id !== q.id && other.number === number)) questionUpdate(q.id, { number }) }} />
-              {statistics ? <>
-                <Select size="small" aria-label={`第 ${q.number} 题题型`} disabled={blocked} value={q.type}
-                  options={[{ value: 'single', label: '单选' }, { value: 'multiple', label: '多选' }]}
-                  onChange={type => questionUpdate(q.id, { type })} />
-                <Input size="small" aria-label={`第 ${q.number} 题说明`} disabled={blocked} maxLength={64}
-                  placeholder="题目说明" value={q.title || ''} onChange={e => questionUpdate(q.id, { title: e.target.value })} />
-              </> : <>
-                <InputNumber aria-label={`第 ${q.number} 题分值`} disabled={blocked} value={q.points} min={.01} precision={2}
-                  onChange={points => { if (points) questionUpdate(q.id, { points }) }} />
-                <Button disabled={blocked} onClick={() => settings(q.id)}>设置</Button>
-              </>}
-              <Button disabled={blocked} danger onClick={() => {
-                if (activeMark && (activeMark.kind === 'question' || activeMark.kind === 'choice-cell') && activeMark.id === q.id) setActiveMark(undefined)
-                change({ questions: value.questions.filter(other => other.id !== q.id) })
-                setTrial(undefined)
-              }}>删除</Button>
-            </div>)}
+            {pageQuestions.map(q => {
+              const samePageRegions = q.regions.filter(r => r.page === page)
+              const crossFace = q.regions.some(r => r.page !== page)
+              const isSelected = activeMark?.kind === 'question' && activeMark.id === q.id
+              const needsPoints = unconfirmedIds.includes(q.id)
+              return (
+                <div key={q.id} className={`compatible-question-row${isSelected ? ' active' : ''}`}>
+                  <div className="compatible-question-meta">
+                    <Button size="small" type={isSelected ? 'primary' : 'default'} onClick={() => {
+                      const regionIndex = q.regions.findIndex(r => r.page === page)
+                      if (regionIndex >= 0) setActiveMark({ kind: 'question', id: q.id, regionIndex })
+                    }}>第 {q.number} 题</Button>
+                    <Space size={4} wrap>
+                      <Tag style={{ marginInlineEnd: 0 }}>
+                        {q.type === 'subjective' ? '主观' : q.type === 'multiple' ? `多选 ${q.options}项` : `单选 ${q.options}项`}
+                      </Tag>
+                      {samePageRegions.length > 1 && <Tag style={{ marginInlineEnd: 0 }}>{samePageRegions.length}块</Tag>}
+                      {crossFace && <Tag color="blue" style={{ marginInlineEnd: 0 }}>跨面</Tag>}
+                      {needsPoints && <Tag color="orange" style={{ marginInlineEnd: 0 }}>待核分</Tag>}
+                    </Space>
+                  </div>
+                  <div className="compatible-question">
+                    <InputNumber size="small" aria-label={`第 ${q.number} 题题号`} disabled={blocked} min={1} value={q.number}
+                      onChange={number => handleDuplicateNumberWarning(number, q.id)} />
+                    {statistics ? <>
+                      <Select size="small" aria-label={`第 ${q.number} 题题型`} disabled={blocked} value={q.type}
+                        options={[{ value: 'single', label: '单选' }, { value: 'multiple', label: '多选' }]}
+                        onChange={type => questionUpdate(q.id, { type })} />
+                      <Input size="small" aria-label={`第 ${q.number} 题说明`} disabled={blocked} maxLength={64}
+                        placeholder="题目说明" value={q.title || ''} onChange={e => questionUpdate(q.id, { title: e.target.value })} />
+                    </> : <>
+                      <InputNumber size="small" aria-label={`第 ${q.number} 题分值`} disabled={blocked} value={q.points} min={.01} precision={2}
+                        onChange={points => { if (points) questionUpdate(q.id, { points }) }} />
+                      <Button size="small" disabled={blocked} onClick={() => settings(q.id)}>设置</Button>
+                    </>}
+                    {crossFace ? (
+                      <Popconfirm
+                        title={`删除跨面题第 ${q.number} 题？`}
+                        description="此操作将删除整道题（含正反面区域）；若仅删除本面区域，请在右侧画布选中后删除。"
+                        onConfirm={() => removeQuestion(q)}
+                      >
+                        <Button size="small" disabled={blocked} danger>删除</Button>
+                      </Popconfirm>
+                    ) : (
+                      <Button size="small" disabled={blocked} danger onClick={() => removeQuestion(q)}>删除</Button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
           </div>
 
           <div className="compatible-step-footer">
             <Button onClick={() => goStep(0)}>上一步</Button>
-            <Button type="primary" disabled={face.anchors.length < 4 || !pageQuestions.length} onClick={() => goStep(2)}>下一步：试扫核验</Button>
+            {otherFaceStatus && !otherFaceStatus.calibrated && (
+              <Button onClick={() => switchPage(otherFaceStatus.page)}>前往{otherFaceStatus.label}标定</Button>
+            )}
+            <Button type="primary" disabled={busy || disabled || face.anchors.length < 4 || !value.questions.length} onClick={() => goStep(2)}>下一步：试扫核验</Button>
           </div>
+          {(face.anchors.length < 4 || !value.questions.length) && (
+            <Typography.Text type="secondary" className="compatible-step-hint">
+              {face.anchors.length < 4 ? '本面至少需要 4 个有效定位块才能进入试扫。' : '请先通过 AI JSON 导入题目，再进入试扫核验。'}
+            </Typography.Text>
+          )}
         </>}
 
         {step === 2 && <>
           <Typography.Paragraph type="secondary">
-            上传一张实扫答卷或使用当前样张进行试扫，确认定位和{anonymous ? '选项' : '考号及选项'}识读准确后即可发布题卡。
+            上传一张实扫答卷或使用当前样张进行试扫，确认定位和{anonymous ? '选项' : '考号及选项'}识读准确后即可在顶栏点击「审查发布」。
           </Typography.Paragraph>
+          {trialBlockers.length > 0 && (
+            <Alert
+              className="compatible-tools"
+              type="warning"
+              showIcon
+              message="试扫前需先补全以下标定"
+              description={<ul style={{ margin: '4px 0 0', paddingInlineStart: 18 }}>
+                {trialBlockers.map((item, idx) => (
+                  <li key={idx}>
+                    {item.reason}{' '}
+                    {item.page !== page && (
+                      <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => switchPage(item.page)}>
+                        去{item.label}处理
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>}
+            />
+          )}
           {!readOnly && <Space wrap className="compatible-tools">
-            <Upload accept={formats} showUploadList={false} disabled={blocked}
+            <Upload accept={formats} showUploadList={false} disabled={blocked || trialBlockers.length > 0}
               beforeUpload={file => { void run(() => tryScan(file)); return false }}>
-              <Button type="primary" disabled={blocked}>上传本面试扫件</Button>
+              <Button type="primary" icon={<UploadOutlined />} disabled={blocked || trialBlockers.length > 0}>上传本面试扫件</Button>
             </Upload>
-            {canAutoCorrect && <Button disabled={blocked} onClick={() => void run(async () => tryScan(await (await fetch(reference?.source || savedArt)).blob()))}>
+            {canAutoCorrect && <Button disabled={blocked || trialBlockers.length > 0} onClick={() => void run(async () => tryScan(await (await fetch(reference?.source || savedArt)).blob()))}>
               使用当前样张试扫
             </Button>}
           </Space>}
           <div className="compatible-tools">
-            <Tag color={face.anchors.length >= 4 ? 'green' : 'orange'}>定位块 {face.anchors.length}</Tag>
-            {!anonymous && page === 1 && <Tag color={face.candidate?.length === value.candidate_length ? 'green' : 'orange'}>考号 {face.candidate?.length || 0}/{value.candidate_length} 位</Tag>}
-            <Tag>本面 {pageQuestions.length} 题</Tag>
+            <Space wrap size={[6, 6]}>
+              <Tag color={currentFaceStatus.trialState === 'passed' ? 'green' : currentFaceStatus.trialState === 'recorded' ? 'blue' : 'orange'}>
+                {currentFaceStatus.label}：{currentFaceStatus.trialState === 'passed' ? '本次试扫已通过' : currentFaceStatus.trialState === 'recorded' ? '已有试扫记录' : '待试扫'}
+              </Tag>
+              {otherFaceStatus && (
+                <Tag color={otherFaceStatus.trialState === 'passed' ? 'green' : otherFaceStatus.trialState === 'recorded' ? 'blue' : 'orange'}>
+                  {otherFaceStatus.label}：{otherFaceStatus.trialState === 'passed' ? '本次试扫已通过' : otherFaceStatus.trialState === 'recorded' ? '已有试扫记录' : '待试扫'}
+                </Tag>
+              )}
+            </Space>
           </div>
+          {trial && otherFaceStatus && otherFaceStatus.trialState === 'pending' && (
+            <Alert
+              className="compatible-tools"
+              type="info"
+              showIcon
+              message={`${currentFaceStatus.label}试扫已记录，下一步请完成${otherFaceStatus.label}试扫`}
+              action={<Button size="small" type="primary" onClick={() => switchPage(otherFaceStatus.page, { targetStep: 2 })}>去{otherFaceStatus.label}试扫</Button>}
+            />
+          )}
+          {allSidesTrialPassed && !readOnly && (
+            <Alert
+              className="compatible-tools"
+              type="success"
+              showIcon
+              message={value.sides === 2 ? '正反两面试扫均已通过' : '试扫已通过'}
+              description="请核对右侧识读结果无误后，点击页面顶部「审查发布」启用正式题卡。"
+            />
+          )}
           <div className="compatible-step-footer">
             <Button onClick={() => goStep(1)}>返回微调 / 重导 JSON</Button>
+            {otherFaceStatus && <Button onClick={() => switchPage(otherFaceStatus.page, { targetStep: 2 })}>切换到{otherFaceStatus.label}试扫</Button>}
           </div>
         </>}
       </Card>
@@ -955,18 +1278,19 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           <Button size="small" icon={<ZoomOutOutlined />} aria-label="缩小画布" disabled={!showCanvas || zoom <= 50} onClick={() => setZoom(z => Math.max(50, z - 25))} />
           <Button size="small" disabled={!showCanvas} onClick={() => setZoom(100)}>{zoom}%</Button>
           <Button size="small" icon={<ZoomInOutlined />} aria-label="放大画布" disabled={!showCanvas || zoom >= 250} onClick={() => setZoom(z => Math.min(250, z + 25))} />
-          <Select aria-label="纸面" value={page} disabled={busy} onChange={switchPage}
+          <Select aria-label="纸面" value={page} disabled={busy} onChange={nextPage => switchPage(nextPage)}
             options={[{ value: 1, label: '正面' }, ...(value.sides === 2 ? [{ value: 2, label: '背面' }] : [])]} />
         </Space>}
       >
-        {(error || reference?.error) && <Alert className="compatible-tools" showIcon type="warning" message={error || reference?.error} />}
-        {notice && <Alert className="compatible-tools" showIcon type="info" message={notice} closable onClose={() => setNotice('')} />}
         {canEditOnCanvas && activeMark && activeBox && <div className="compatible-selection-bar">
           <Space wrap size={8}>
             <Tag color="orange">{markLabel(activeMark)}</Tag>
             <Typography.Text type="secondary">
               X {activeBox.x} · Y {activeBox.y} · {activeBox.width} × {activeBox.height} mm（可拖动或用方向键微调）
             </Typography.Text>
+            {!statistics && (activeMark.kind === 'question' || activeMark.kind === 'choice-cell') && (
+              <Button size="small" onClick={() => settings(activeMark.id)}>题目设置</Button>
+            )}
             {activeMark.kind !== 'candidate-cell' && activeMark.kind !== 'choice-cell' && <Button size="small" danger onClick={() => deleteActiveMark(activeMark)}>删除此标记</Button>}
             <Button size="small" onClick={() => setActiveMark(undefined)}>取消选中</Button>
           </Space>
