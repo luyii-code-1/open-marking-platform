@@ -158,9 +158,12 @@ export function ScanDesk(p:Props){
   const rows=items.flatMap(({paper})=>[paper.front,paper.back].filter((r):r is Row=>!!r))
   const current=p.rows.findIndex(r=>r.id===p.selected?.id)
   function choose(row:Row){setFollow(false);last.current=row.id;p.onSelect(row)}
+  const liveLabel=p.capturing?(p.total?'正在接收扫描图像':'等待扫描仪返回图像'):p.processing?'正在识别答卷 · 剩余 '+p.processingRemaining+' 面':p.syncing?'正在上传':p.needsReview?'需要核对':p.uploaded?'已扫答卷均已上传确认':p.total?'扫描完成，请核对并上传':'准备扫描'
   return <section className="scan-workspace">
-    <div className="scan-workspace-context">{p.context}<span className={'scan-live '+(p.capturing?'is-active':'')}>{p.capturing?(p.total?'正在接收扫描图像':'等待扫描仪返回图像'):p.processing?'正在识别答卷 · 剩余 '+p.processingRemaining+' 面':p.syncing?'正在上传':p.needsReview?'需要核对':p.uploaded?'已扫答卷均已上传确认':p.total?'扫描完成，请核对并上传':'准备扫描'}</span></div>
-    <div className="scan-stats">{p.stats.map(s=><div key={s.label}><span>{s.label}</span><strong>{s.value}</strong></div>)}</div>
+    <div className="scan-workspace-header">
+      <div className="scan-workspace-context">{p.context}<span className={'scan-live '+(p.capturing?'is-active':'')} title={liveLabel}>{liveLabel}</span></div>
+      <div className="scan-stats" role="region" aria-label="本批统计">{p.stats.map(s=><div key={s.label} className="scan-stat-item"><span>{s.label}</span><strong>{s.value}</strong></div>)}</div>
+    </div>
     <div className="scan-desk">
       <aside className="scan-paper-panel" aria-label="扫描纸张列表">
         <div className="scan-panel-heading"><h3>扫描记录</h3>{p.scope}</div>

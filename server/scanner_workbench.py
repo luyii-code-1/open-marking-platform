@@ -6,14 +6,14 @@ import secrets
 import time
 from pathlib import Path
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.exceptions import UnsupportedAlgorithm
 from . import db as database
 from .db import connect, find, get, put
-from .dependencies import admin, is_manager, require
+from .dependencies import admin, is_manager, require, scan_admin
 from .scanner_auth import active, decode, encode, public
 
 router=APIRouter(prefix='/api/v1/scanner')
@@ -45,11 +45,15 @@ def distribution(variant='webview2'):
     if variant=='electron':root=root/'electron'
     try:
         value=json.loads((root/'release.json').read_text(encoding='utf-8'))
-        name=value['file']
+        if not isinstance(value,dict):raise ValueError()
+        name=value.get('file')
+        size=value.get('size')
+        sha256=value.get('sha256')
         if not isinstance(name,str) or Path(name).name!=name or '/' in name or '\\' in name or not name.lower().endswith('.exe'):raise ValueError()
         path=(root/name).resolve()
-        if path.parent!=root or not path.is_file() or path.stat().st_size!=value['size']:raise ValueError()
-        if len(value['sha256'])!=64:raise ValueError()
+        if path.parent!=root or not path.is_file():raise ValueError()
+        if not isinstance(size,int) or isinstance(size,bool) or path.stat().st_size!=size:raise ValueError()
+        if not isinstance(sha256,str) or len(sha256)!=64:raise ValueError()
         return value,path
     except (OSError,ValueError,KeyError,TypeError):raise HTTPException(404,'扫描端安装包尚未发布，请联系系统管理员')
 
@@ -58,7 +62,19 @@ def distribution(variant='webview2'):
 def package_info(variant:Literal['webview2','electron']='webview2',current=Depends(admin)):
     try:value,_=distribution(variant)
     except HTTPException:return {'available':False}
-    return {**{k:value[k] for k in ('file','size','sha256','version')},'available':True}
+    return {**{k:value.get(k) for k in ('file','size','sha256','version')},'available':True}
+
+
+@router.get('/release')
+def release_info(response:Response,variant:Literal['webview2','electron']='webview2',current=Depends(scan_admin)):
+    response.headers['Cache-Control']='private, no-store'
+    try:value,_=distribution(variant)
+    except HTTPException as error:
+        if error.status_code!=404:raise
+        return {'available':False,'variant':variant,'version':None}
+    version=value.get('version')
+    version=version.strip() if isinstance(version,str) and len(version)<=80 else None
+    return {'available':True,'variant':variant,'version':version or None}
 
 
 @router.post('/download-link')

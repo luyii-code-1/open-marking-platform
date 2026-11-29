@@ -9,11 +9,13 @@ namespace OMP.Scanner;
 
 public sealed partial class ApiClient : IDisposable
 {
+    private static readonly HttpClient ReleaseHttp = new(new HttpClientHandler { AllowAutoRedirect = false });
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _identityLock = new(1, 1);
     private readonly string? _deviceRoot;
     private readonly bool _selfTest;
     private DeviceIdentity? _identity;
+    private string? _accessToken;
     private long _renewAt;
     public string ServerUrl { get; }
     public bool LoggedIn { get; private set; }
@@ -70,24 +72,41 @@ public sealed partial class ApiClient : IDisposable
         await AuthenticateDevice(cancel);return result.GetProperty("owner_name").GetString()??"";
     }
 
-    private async Task<string> AuthenticateDevice(CancellationToken cancel)
+    private async Task<string> AuthenticateDevice(CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         if (_identity is null) throw new InvalidOperationException("设备密钥未初始化。");
-        var challenge = await PostCore("scanner/challenge", new { device_id = _identity.DeviceId }, cancel);
-        var session = await PostCore("scanner/authenticate", new { challenge_id = challenge.GetProperty("id").GetString(), signature = _identity.Sign(challenge) }, cancel);
-        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.GetProperty("token").GetString());
+        var challenge = await PostCore("scanner/challenge", new { device_id = _identity.DeviceId }, cancel, updateLoginOnFailure);
+        var session = await PostCore("scanner/authenticate", new { challenge_id = challenge.GetProperty("id").GetString(), signature = _identity.Sign(challenge) }, cancel, updateLoginOnFailure);
+        var token = session.GetProperty("token").GetString();
+        _accessToken = token;
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         _renewAt = Environment.TickCount64 + Math.Max(1, session.GetProperty("expires_in").GetInt64() - 60) * 1000;
         LoggedIn = true;
         return session.GetProperty("device").GetProperty("label").GetString() ?? "扫描设备";
     }
 
-    private async Task EnsureIdentity(CancellationToken cancel)
+    private async Task EnsureIdentity(CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         if (!LoggedIn || _identity is null) throw new InvalidOperationException("请先连接已注册设备。");
-        if (Environment.TickCount64 < _renewAt) return;
+        if (Environment.TickCount64 < _renewAt && !string.IsNullOrEmpty(_accessToken)) return;
         await _identityLock.WaitAsync(cancel);
-        try { if (Environment.TickCount64 >= _renewAt) await AuthenticateDevice(cancel); }
+        try { if (Environment.TickCount64 >= _renewAt || string.IsNullOrEmpty(_accessToken)) await AuthenticateDevice(cancel, updateLoginOnFailure); }
         finally { _identityLock.Release(); }
+    }
+
+    internal async Task<(int StatusCode, JsonElement? Body)> GetScannerRelease(string variant, CancellationToken cancel)
+    {
+        await EnsureIdentity(cancel, updateLoginOnFailure: false);
+        var uri = new Uri(new Uri(ServerUrl), "scanner/release?variant=" + Uri.EscapeDataString(variant));
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+        using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        var status = (int)response.StatusCode;
+        if (!response.IsSuccessStatusCode) return (status, null);
+
+        await response.Content.LoadIntoBufferAsync(4096, cancel);
+        using var manifest = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancel));
+        return (status, manifest.RootElement.Clone());
     }
 
     public async Task<JsonElement> Get(string route, CancellationToken cancel = default)
@@ -103,10 +122,10 @@ public sealed partial class ApiClient : IDisposable
         return await PostCore(route, value ?? new { }, cancel);
     }
 
-    private async Task<JsonElement> PostCore(string route, object value, CancellationToken cancel)
+    private async Task<JsonElement> PostCore(string route, object value, CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         using var response = await _http.PostAsJsonAsync(route, value ?? new { }, cancel);
-        return await Read(response, cancel);
+        return await Read(response, cancel, updateLoginOnFailure);
     }
 
     private static async Task<Stream> VerifiedJpeg(PageRow page,CancellationToken cancel)
@@ -148,7 +167,7 @@ public sealed partial class ApiClient : IDisposable
         return await Read(response, cancel);
     }
 
-    private async Task<JsonElement> Read(HttpResponseMessage response, CancellationToken cancel)
+    private async Task<JsonElement> Read(HttpResponseMessage response, CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         var text = await response.Content.ReadAsStringAsync(cancel);
         JsonElement body;
@@ -156,8 +175,8 @@ public sealed partial class ApiClient : IDisposable
         catch (JsonException) { throw new ApiException((int)response.StatusCode, $"服务器返回无法解析的响应（HTTP {(int)response.StatusCode}）。"); }
         if (!response.IsSuccessStatusCode)
         {
-            if (response.StatusCode == HttpStatusCode.Unauthorized) _renewAt = 0;
-            if (response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
+            if (updateLoginOnFailure && response.StatusCode == HttpStatusCode.Unauthorized) _renewAt = 0;
+            if (updateLoginOnFailure && response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
             var message = body.TryGetProperty("detail", out var detail) ? detail.ToString() : $"HTTP {(int)response.StatusCode}";
             throw new ApiException((int)response.StatusCode, message);
         }

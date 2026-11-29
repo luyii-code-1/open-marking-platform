@@ -18,6 +18,13 @@ public sealed class DesktopController : IDisposable
     private readonly RecognitionWorker _worker;
     private readonly PluginMarket _market;
     private readonly bool _selfTest;
+    private readonly string _clientVariant;
+    private readonly string _clientVersion;
+    private readonly object _updateLock=new();
+    private long _updateEpoch;
+    private CancellationTokenSource? _updateCts;
+    private Task? _updateTask;
+    private UpdateSnapshot _updateState;
     private sealed record Plugin(string Id,string Path);
     private sealed record Preferences(string Driver,string? PluginId,List<Plugin> Plugins,JsonElement? Device);
     private Preferences _prefs = new("Twain",null,[],null);
@@ -84,6 +91,9 @@ public sealed class DesktopController : IDisposable
             _driver=_prefs.Driver;
             if(_prefs.Device is JsonElement device)_devices=[device];
         }
+        _clientVariant=ClientUpdate.InstalledVariant;
+        _clientVersion=ClientUpdate.InstalledVersion;
+        _updateState=ClientUpdate.Initial(_clientVariant,_clientVersion);
         LoadPackages();
         _recognitionTask=Task.Run(ProcessRecognition);
     }
@@ -161,7 +171,7 @@ public sealed class DesktopController : IDisposable
             return names;
         }
         var rosterByGroup=new Dictionary<string,Dictionary<string,string>>();
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             projects,catalog=File.Exists(catalogPath)?Json(File.ReadAllText(catalogPath)):Json("{\"projects\":[]}"),
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
             batches=batches.Select(b=>{
@@ -244,6 +254,7 @@ public sealed class DesktopController : IDisposable
                 {
                     if(Capturing||Processing||_tickRunning||_uploadGate.CurrentCount==0)throw new InvalidOperationException("请等待当前扫描和上传结束后再切换服务器。");
                     using var offlineServer=new ApiClient(Text(args,"server_url"));
+                    _ = CancelUpdateTask();
                     _server=offlineServer.ServerUrl;_online=false;_api?.Dispose();_api=null;LoadPackages();SaveSettings();
                 }
                 if(_packages.IsEmpty)throw new InvalidOperationException("请先连接服务器并下载项目。");
@@ -257,6 +268,7 @@ public sealed class DesktopController : IDisposable
                 using(var validate=new ApiClient(Text(args,"server_url")))
                 {
                 if(_server.Length>0&&!_servers.Contains(_server))_servers.Add(_server);
+                _ = CancelUpdateTask();
                 _api?.Dispose();_api=Api(validate.ServerUrl);_server=validate.ServerUrl;_online=false;_revoked=false;LoadPackages();SaveSettings();
                 }
                 using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
@@ -269,7 +281,7 @@ public sealed class DesktopController : IDisposable
                 }
                 if(_defaultServer.Length==0||args.TryGetProperty("set_default",out var defaultServer)&&defaultServer.ValueKind==JsonValueKind.True)_defaultServer=_server;
                 SaveSettings();
-                _online=true;_sessionOpen=true;ResumeRecognition();Notify("设备已连接。选择考试项目并下载配置。");return new{page_url=PageUrl()};
+                _online=true;_sessionOpen=true;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接。选择考试项目并下载配置。");return new{page_url=PageUrl()};
                 }
                 finally{_connecting=false;}
             case "refreshCatalog":
@@ -493,6 +505,7 @@ public sealed class DesktopController : IDisposable
                 return new{url=$"data:{mime};base64,"+Convert.ToBase64String(await File.ReadAllBytesAsync(path)),corrected};
             case "preview":return Preview(Text(args,"batch_id"),Text(args,"page_id"),Text(args,"question_id"));
             case "onlinePage":return new{page_url=PageUrl()};
+            case "checkUpdate":return TriggerUpdateCheck();
             default:throw new InvalidOperationException("不支持的客户端命令。");
         }
     }
@@ -707,10 +720,11 @@ public sealed class DesktopController : IDisposable
         if(_connecting||_tickRunning||_disposed||string.IsNullOrEmpty(_server)||requested is null&&!_sessionOpen)return;_tickRunning=true;
         try
         {
+            var wasOnline=_online;
             if(_api?.LoggedIn!=true||!_online)
             {
                 _api??=Api(_server);using var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(6));
-                try{await _api.ConnectDevice(timeout.Token);_online=true;_revoked=false;}
+                try{await _api.ConnectDevice(timeout.Token);_online=true;_revoked=false;if(!wasOnline)TriggerUpdateCheck();}
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();if(requested is not null)throw;return;}
                 catch(Exception error)when(error is not OutOfMemoryException){_online=false;if(requested is not null)throw new InvalidOperationException("暂时无法连接服务器，本地数据保留。",error);return;}
             }
@@ -841,10 +855,107 @@ public sealed class DesktopController : IDisposable
         var scale=Math.Min(1,1000d/Math.Max(image.Width,image.Height));using var thumbnail=new Bitmap(Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale)));using(var graphics=Graphics.FromImage(thumbnail))graphics.DrawImage(image,0,0,thumbnail.Width,thumbnail.Height);
         using var buffer=new MemoryStream();thumbnail.Save(buffer,ImageFormat.Jpeg);return new{url="data:image/jpeg;base64,"+Convert.ToBase64String(buffer.ToArray())};
     }
+    private UpdateSnapshot SnapshotUpdateState(){lock(_updateLock)return _updateState;}
+
+    private Task? CancelUpdateTask()
+    {
+        CancellationTokenSource? cancellation;
+        Task? running;
+        lock (_updateLock)
+        {
+            _updateEpoch++;
+            cancellation = _updateCts;
+            _updateCts = null;
+            running = _updateTask;
+            _updateTask = null;
+            _updateState = ClientUpdate.Initial(_clientVariant, _clientVersion);
+        }
+        cancellation?.Cancel();
+        cancellation?.Dispose();
+        return running;
+    }
+
+    private object TriggerUpdateCheck()
+    {
+        UpdateSnapshot snapshot;
+        lock (_updateLock)
+        {
+            if (_disposed || _lifetime.IsCancellationRequested || !_sessionOpen || !_online || _api is not { LoggedIn: true } api)
+                return new { started = false, coalesced = false, offline = true };
+
+            if (_updateTask is { IsCompleted: false })
+                return new { started = false, coalesced = true, offline = false };
+
+            var epoch = ++_updateEpoch;
+            var server = _server;
+            _updateCts?.Dispose();
+            _updateCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            var cancel = _updateCts.Token;
+            _updateState = _updateState with { Status = "checking", Error = "" };
+            snapshot = _updateState;
+            _updateTask = Task.Run(() => RunUpdateCheckAsync(epoch, server, api, cancel));
+        }
+        Changed?.Invoke();
+        return new { started = true, coalesced = false, offline = false, client_update = snapshot };
+    }
+
+    private async Task RunUpdateCheckAsync(long epoch, string server, ApiClient api, CancellationToken cancel)
+    {
+        var status = "error";
+        var available = false;
+        string? latest = null;
+        var comparison = "unconfirmed";
+        var detail = "暂时无法获取版本信息，请稍后重试。";
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var response = await api.GetScannerRelease(_clientVariant, timeout.Token);
+            if (response.Body is { ValueKind: JsonValueKind.Object } body &&
+                Text(body, "variant") == _clientVariant &&
+                body.TryGetProperty("available", out var flag) &&
+                flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                status = "checked";
+                available = flag.GetBoolean();
+                if (available && body.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.String)
+                    latest = version.GetString()?.Trim();
+                (comparison, detail) = ClientUpdate.CompareVersions(_clientVersion, available, latest);
+            }
+            else if (response.StatusCode is 404 or 405 or 501)
+            {
+                status = "unsupported";
+                detail = "当前服务器暂不支持版本检查。";
+            }
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+        {
+            detail = "检查更新超时，请稍后重试。";
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (cancel.IsCancellationRequested) return;
+        }
+
+        lock (_updateLock)
+        {
+            if (_disposed || epoch != _updateEpoch || cancel.IsCancellationRequested ||
+                server != _server || !ReferenceEquals(_api, api)) return;
+            _updateState = _updateState with
+            {
+                Status = status, Available = available, LatestVersion = latest,
+                Comparison = comparison, CheckedAt = DateTimeOffset.UtcNow.ToString("O"), Error = detail
+            };
+        }
+        if (!cancel.IsCancellationRequested) Changed?.Invoke();
+    }
+
     public async Task Close()
     {
+        var updateTask=CancelUpdateTask();
         _captureCancel?.Cancel();if(_capture is not null)await _capture;_lifetime.Cancel();_recognitionJobs.Writer.TryComplete();await _recognitionTask;
+        if(updateTask is not null)await Task.WhenAny(updateTask,Task.Delay(500));
         while(_tickRunning)await Task.Delay(50);Dispose();
     }
-    public void Dispose(){if(_disposed)return;_disposed=true;_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
+    public void Dispose(){if(_disposed)return;_disposed=true;CancelUpdateTask();_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
 }

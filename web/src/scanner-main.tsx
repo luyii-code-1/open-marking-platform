@@ -1,7 +1,7 @@
 import { DownOutlined } from '@ant-design/icons'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Alert, App, Breadcrumb, Card, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Radio, Select, Space, Steps, Tag, Typography } from 'antd'
+import { Alert, App, Breadcrumb, Card, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import zhCN from 'antd/locale/zh_CN'
@@ -12,6 +12,7 @@ import { cardName,subjectGrades,unassignedGrade } from './examNavigation'
 import { rowNavigation } from './rowNavigation'
 import {scannerRoomCounts,scannerScopeKey} from './scannerRoomCounts'
 import {scannerRoomState,type Paper,type ScanRun} from './scannerRoomPages'
+import {summarizeScannerUpdate} from './scannerUpdate'
 import {ScanDesk} from './ScanDesk'
 import {ScanChoices} from './ScanChoices'
 import {ScanConnection} from './ScanConnection'
@@ -38,6 +39,8 @@ function Scanner() {
   const [editBatchOpen,setEditBatchOpen]=useState(false)
   const [editBatchName,setEditBatchName]=useState('')
   const [editBatchCount,setEditBatchCount]=useState<number|null>(null)
+  const [updateOpen,setUpdateOpen]=useState(false)
+  const [updateRequesting,setUpdateRequesting]=useState(false)
   const [batchCounts,setBatchCounts]=useState<Record<string,number>>(()=>{try{return JSON.parse(localStorage.getItem('omp-scan-batch-counts')||'{}')}catch{return {}}})
   function rememberBatchCount(key:string,count:number|null){
     setBatchCounts(prev=>{
@@ -271,26 +274,57 @@ function Scanner() {
   function exclude(row: Row) {
     modal.confirm({ title: batch.capture_mode === 'duplex' ? `排除第${row.sheet_number??row.sequence}张纸并整张重扫？` : `排除此${row.side === 'front' ? '正' : '背'}面？`, content: '已采集原图保留，已上传页面会在同步时排除。', okText: '排除并保留原图', okButtonProps: { danger: true }, onOk: () => action('exclude', { batch_id: row.batch_id||batchId, page_id: row.id }) })
   }
+  const updateInfo=summarizeScannerUpdate(state)
+  async function checkClientUpdate(){
+    setUpdateOpen(true)
+    if(!hasScannerHost||!updateInfo.supported||!sessionOpen||!state?.online)return
+    setUpdateRequesting(true)
+    try{
+      await scannerCall('checkUpdate')
+      await reload()
+    }catch(e){
+      message.error((e as Error).message)
+    }finally{
+      if(mounted.current)setUpdateRequesting(false)
+    }
+  }
+  const crumbText=(label:string,extraClass='')=><span className={`scan-crumb-label ${extraClass}`.trim()} title={label}>{label}</span>
+  const batchLabel=batch?(batch.name||`批次 ${batch.id.slice(0,8)}`):''
   const crumbs = [
-    { title: <Button type="link" disabled={locked} onClick={() => setInProject(false)}>考试项目</Button> },
-    ...(inProject && pack ? [{ title: <Button type="link" disabled={locked} onClick={() => enterProject({ id: pack.project.id, package: pack })}>{pack.project.name}</Button> }] : []),
-    ...(inProject && subject ? [{ title: <Button type="link" disabled={locked} onClick={() => { setGrade('');setGroup(''); setBatch('') }}>{subject.name}</Button> }] : []),
-    ...(inProject&&grade?[{title:<Button type="link" disabled={locked} onClick={()=>{setGroup('');setBatch('')}}>{grade.name}</Button>}]:[]),
-    ...(inProject && group ? [{ title: <Button type="link" disabled={locked} onClick={() => setBatch('')}>{cardName(group,subject)}</Button> }] : []),
-    ...(inProject && batch ? [{ title: batch.name || `批次 ${batch.id.slice(0,8)}` }] : []),
+    { title: <Button type="link" disabled={locked} onClick={() => setInProject(false)} aria-label="返回考试项目列表">{crumbText('考试项目')}</Button> },
+    ...(inProject && pack ? [{ title: <Button type="link" disabled={locked} onClick={() => enterProject({ id: pack.project.id, package: pack })} aria-label={`项目：${pack.project.name}`}>{crumbText(pack.project.name)}</Button> }] : []),
+    ...(inProject && subject ? [{ title: <Button type="link" disabled={locked} onClick={() => { setGrade('');setGroup(''); setBatch('') }} aria-label={`科目：${subject.name}`}>{crumbText(subject.name)}</Button> }] : []),
+    ...(inProject&&grade?[{title:<Button type="link" disabled={locked} onClick={()=>{setGroup('');setBatch('')}} aria-label={`年级：${grade.name}`}>{crumbText(grade.name)}</Button>}]:[]),
+    ...(inProject && group ? [{ title: <Button type="link" disabled={locked} onClick={() => setBatch('')} aria-label={`题卡：${cardName(group,subject)}`}>{crumbText(cardName(group,subject))}</Button> }] : []),
+    ...(inProject && batch ? [{ title: crumbText(batchLabel,'is-current') }] : []),
   ]
+  const workflowStep=!batch?0:state?.capturing||state?.processing||!roomSheets.some(r=>r.total>0)?1:roomSheets.every(r=>r.status==='paired'||!r.total)?3:2
+  const workflowStages=['选择考试与批次','开始扫描','核对并上传']
   if(state&&(!state.device_preferences||typeof state.session_open!=='boolean'||state.local_batch_groups!==true))return <main className="scanner-unavailable"><Typography.Title level={3}>请更新扫描客户端</Typography.Title><p>从管理后台的扫描台下载安装包后重新打开。</p><Button onClick={()=>action('offlinePage')}>打开已安装版本的本地页面</Button></main>
   if (!hasScannerHost) return <main className="scanner-unavailable"><Typography.Title level={3}>OMP 扫描台</Typography.Title><Typography.Paragraph>请在扫描客户端打开此页面。可在管理后台的「扫描台」下载安装包，并连接本机扫描端。</Typography.Paragraph><a href="/#/scanner">打开管理后台扫描台</a></main>
   const currentBatchExpected=expectedForBatch(batch)
   const currentBatchFront=sumVisible('front_count')
   return <div className="scanner-app">
-    <header className="scanner-header"><Space size={16}><Brand compact /><Typography.Title level={4}>OMP 扫描台</Typography.Title></Space><Space size={12}>{sessionOpen&&<Button onClick={()=>setDeviceOpen(true)} disabled={locked}>扫描设置</Button>}<Tag color={state?.online ? 'green' : undefined}>{!sessionOpen?'待连接':state?.online?'已连接':'离线'}</Tag>{sessionOpen&&<Dropdown menu={{ items: [
-      { key: 'connect', label: '切换服务器', disabled: locked, onClick: () => { setConnection(true) } },
-      { key: 'online', label: '打开管理网页', disabled: !state?.server_url || locked, onClick: () => action('onlinePage') },
-      { key: 'offline', label: '打开离线页面', disabled: locked, onClick: () => action('offlinePage') },
-    ] }}><Button icon={<DownOutlined />} iconPosition="end">连接设置</Button></Dropdown>}</Space></header>
-    <main className="scanner-content">{sessionOpen&&<><Breadcrumb items={crumbs} /><Steps className="scan-workflow-steps" size="small" current={!batch?0:state.capturing||state.processing||!roomSheets.some(r=>r.total>0)?1:roomSheets.every(r=>r.status==='paired'||!r.total)?3:2}
-        items={[{title:'选择考试与批次'},{title:'放好答题卡，开始扫描'},{title:'核对并上传'}]}/></>}
+    <header className="scanner-header">
+      <Space size={10} className="scanner-header-brand"><Brand compact /><Typography.Title level={4}>OMP 扫描台</Typography.Title></Space>
+      <div className="scanner-header-actions">
+        {state&&(updateInfo.showCompactBadge
+          ?<Button size="small" className="scanner-update-pill" onClick={()=>setUpdateOpen(true)}>发现新版 {updateInfo.latestVersion}</Button>
+          :<Button size="small" className="scanner-version-btn" onClick={()=>setUpdateOpen(true)} title="查看客户端版本与检查更新">{updateInfo.localVersion?`v${updateInfo.localVersion}`:'版本信息'}</Button>)}
+        {sessionOpen&&<Button size="small" onClick={()=>setDeviceOpen(true)} disabled={locked}>扫描设置</Button>}
+        <Tag className="scanner-conn-tag" color={state?.online ? 'green' : undefined}>{!sessionOpen?'待连接':state?.online?'已连接':'离线'}</Tag>
+        {sessionOpen&&<Dropdown menu={{ items: [
+          { key: 'connect', label: '切换服务器', disabled: locked, onClick: () => { setConnection(true) } },
+          { key: 'checkUpdate', label: '检查更新', onClick: () => { void checkClientUpdate() } },
+          { key: 'online', label: '打开管理网页', disabled: !state?.server_url || locked, onClick: () => action('onlinePage') },
+          { key: 'offline', label: '打开离线页面', disabled: locked, onClick: () => action('offlinePage') },
+        ] }}><Button size="small" icon={<DownOutlined />} iconPosition="end">连接设置</Button></Dropdown>}
+      </div>
+    </header>
+    <main className="scanner-content">{sessionOpen&&<div className="scan-nav-bar">
+      <Breadcrumb className="scan-breadcrumb" items={crumbs} />
+      <ol className="scan-stage-strip" aria-label="当前操作步骤">{workflowStages.map((title,idx)=>{const stageState=workflowStep>idx?'done':workflowStep===idx?'active':'pending';return <li key={title} className={`scan-stage-item is-${stageState}`} aria-current={workflowStep===idx?'step':undefined}><span className="scan-stage-num">{workflowStep>idx?'✓':idx+1}</span><span>{title}</span></li>})}</ol>
+    </div>}
       {sessionOpen&&!state?.online && <Typography.Paragraph className="scanner-offline" type="secondary">已下载的项目可继续扫描，答卷保存在本机。</Typography.Paragraph>}
       {error && <Alert type="error" message={error} />}
       {!state ? <Card loading /> : !sessionOpen ? <ScanConnection servers={state.servers||[state.server_url].filter(Boolean)} server={state.server_url} busy={busy} defaultServer={state.default_server_url} cachedServers={state.cached_servers||(state.projects.length?[state.server_url]:[])} onDefault={server_url=>{void action('setDefaultServer',{server_url})}} onConnect={values=>{void action('connect',values,()=>setInProject(false))}} onOffline={server_url=>{void action('enterOffline',{server_url},()=>setInProject(false))}}/> : !inProject || !pack ? <ScanChoices title="选择考试项目" description="选择本次考试，然后依次选择科目、年级和题卡开始分批扫描。" extra={<Space wrap><Radio.Group value={projectStatus} onChange={e=>setProjectStatus(e.target.value)} optionType="button" options={[{value:'in_progress',label:'进行中'},{value:'completed',label:'已完成'},{value:'all',label:'全部'}]}/><Button loading={busyKey===actionKey('refreshCatalog')} disabled={locked||!state.online} onClick={()=>action('refreshCatalog')}>刷新项目</Button></Space>} items={filteredProjects.map(row=>({
@@ -331,7 +365,7 @@ function Scanner() {
                 selected={state.pages.find((r:Row)=>r.id===deskPage?.id)||deskPage}
                 onSelect={selectDeskPage} capturing={state.capturing} syncing={state.syncing} processing={state.processing} processingRemaining={state.processing_remaining||0} needsReview={needsReview} uploaded={roomSheets.some(r=>r.total>0)&&roomSheets.every(r=>r.status==='paired'||!r.total)}
                 online={!!state.online} openRoster={openRoster}
-                context={<div><h2>{batch.name||`批次 ${batch.id.slice(0,8)}`}<Tag style={{marginLeft:8}}>本地分组</Tag>{currentBatchExpected?<Tag color={currentBatchFront===currentBatchExpected?'green':'blue'}>计数 {currentBatchFront} / {currentBatchExpected} 张</Tag>:null}</h2><span>{pack.project.name} · {subject.name} · {group.grade_name} · {cardName(group,subject)} · {batch.paper} {batch.sides===2?'双面':'单面'}</span></div>}
+                context={<div className="scan-batch-heading"><h2 className="scan-batch-title" title={batchLabel}>{batchLabel}</h2><span className="scan-batch-meta"><Tag className="scan-compact-tag">本地分组</Tag><span className="scan-batch-spec">{batch.paper} · {batch.sides===2?'双面':'单面'}</span></span></div>}
                 stats={[{label:'本批计数',value:currentBatchExpected?`${currentBatchFront} / ${currentBatchExpected} 张`:`${currentBatchFront} 张`},{label:'正面',value:sumVisible('front_count')+' 面'},{label:'背面',value:sumVisible('back_count')+' 面'},{label:'待核对',value:sumVisible('blocked')+' 面'},{label:'待上传',value:sumVisible('pending')+' 面'},{label:'已上传',value:sumVisible('uploaded')+' 面'}]}
                 scope={<Radio.Group value={scanView} onChange={e=>{clearSelection();setScanView(e.target.value);setPage(1)}} optionType="button" options={[{label:'本次扫描',value:'run',disabled:!scanRun},{label:'本批全部',value:'room'}]}/>}
                 actions={<>
@@ -412,7 +446,24 @@ function Scanner() {
     </Drawer>
     <Drawer title={preview ? `第${preview.sheet_number??preview.sequence}张 · ${preview.side === 'front' ? '正面' : '背面'}` : '页面核查'} open={!!preview} onClose={() => { setPreview(null); setImage('') }} width="min(880px,90vw)">
       {preview && <><Descriptions column={2} items={[...(!anonymous?[{ label: '考号', children: preview.candidate || '—' }]:[]), { label: '状态', children: <Status value={preview.status} /> }]} /><Select aria-label="查看整页或切题" value={question} style={{ width: '100%', margin: '20px 0' }} onChange={value => showPreview(preview, value)} options={[{ value: '', label: '整页原图' }, ...(preview.local_cut_available ? (group?.template.questions || []) : []).filter((q: Row) => q.regions.some((r: any) => r.page === (preview.side === 'front' ? 1 : 2))).map((q: Row) => ({ value: q.id, label: `第${q.number}题 · 本地切题` }))]} />{preview.error && <Alert type="warning" message={preview.error} />}{previewBusy ? <Card loading /> : image && <img className="scanner-preview" src={image} alt={question ? '本地切题预览' : '扫描原图预览'} />}</>}
-    </Drawer></>}
+    </Drawer>
+    <Modal title="客户端版本与更新" open={updateOpen} onCancel={()=>setUpdateOpen(false)} footer={[
+      ...(sessionOpen&&state?.server_url?[<Button key="portal" disabled={locked} onClick={()=>{setUpdateOpen(false);void action('onlinePage')}}>打开管理网页</Button>]:[]),
+      ...(updateInfo.supported?[<Button key="check" type="primary" loading={updateRequesting||updateInfo.checking} disabled={!sessionOpen||!state?.online} onClick={()=>void checkClientUpdate()}>检查更新</Button>]:[]),
+      <Button key="close" onClick={()=>setUpdateOpen(false)}>关闭</Button>,
+    ]}>
+      <Space direction="vertical" size={12} style={{width:'100%'}}>
+        <Descriptions column={1} size="small" bordered items={[
+          {key:'variant',label:'客户端类型',children:updateInfo.variantLabel},
+          {key:'local',label:'本机版本',children:updateInfo.localVersion||'未知'},
+          {key:'latest',label:'服务器最新版本',children:updateInfo.latestVersion},
+          {key:'status',label:'检查状态',children:<Tag color={updateInfo.kind==='update_available'?'blue':updateInfo.kind==='up_to_date'?'green':updateInfo.kind==='error'||updateInfo.kind==='unsupported_server'||updateInfo.kind==='unconfirmed'?'orange':'default'}>{updateInfo.statusText}</Tag>},
+          ...(updateInfo.checkedAt?[{key:'time',label:'检查时间',children:new Date(updateInfo.checkedAt).toLocaleString()}]:[]),
+        ]}/>
+        {updateInfo.detail&&<Alert type={updateInfo.kind==='error'?'warning':'info'} showIcon message={updateInfo.detail}/>}
+        {updateInfo.nextStep&&<Typography.Paragraph type="secondary" style={{marginBottom:0}}>{updateInfo.nextStep}</Typography.Paragraph>}
+      </Space>
+    </Modal></>}
   </div>
 }
 

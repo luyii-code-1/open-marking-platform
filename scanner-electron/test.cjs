@@ -18,6 +18,7 @@ test('Renderer requests cannot invoke host lifecycle methods', () => {
   assert.equal(validateRequest(request),request)
   assert.equal(validateRequest({...request,method:'jpegEstimate',args:{quality:80,paper:'A3'}}).method,'jpegEstimate')
   assert.equal(validateRequest({...request,method:'setDefaultServer',args:{server_url:'https://school.example'}}).method,'setDefaultServer')
+  assert.equal(validateRequest({...request,method:'checkUpdate',args:{manual:true}}).method,'checkUpdate')
   for(const method of ['close','parseActivation','exec','readFile']) assert.throws(()=>validateRequest({...request,method}))
   assert.throws(()=>validateRequest({...request,protocol:'old'}))
   assert.throws(()=>validateRequest({...request,args:[]}))

@@ -66,11 +66,23 @@ internal static class ScannerBridgeSelfTest
             System.IO.File.WriteAllText(System.IO.Path.Combine(settingsRoot,"scan-capture-settings.json"),JsonSerializer.Serialize(new { Dpi=200, Color="gray" }));
             using(var controller=new DesktopController(new LocalQueue(settingsRoot),selfTest:true))
             {
+                Check(ClientUpdate.CompareVersions("0.1.18",true,"0.1.19").Comparison=="update_available","Numeric minor/patch bump was not detected.");
+                Check(ClientUpdate.CompareVersions("0.1.9",true,"0.1.10").Comparison=="update_available","Multi-digit patch comparison failed.");
+                Check(ClientUpdate.CompareVersions("0.1.18",true,"v0.1.18.0+abc").Comparison=="up_to_date","Equivalent version normalization failed.");
+                Check(ClientUpdate.CompareVersions("0.1.19",true,"0.1.18").Comparison=="local_newer","Older server release was not distinguished.");
+                Check(ClientUpdate.CompareVersions("0.1.18",true,"test").Comparison=="unconfirmed","Non-numeric manifest version was not marked unconfirmed.");
+                Check(ClientUpdate.CompareVersions("0.1.18",false,null).Comparison=="unconfirmed","Unpublished release was not marked unconfirmed.");
                 Check(controller.ScanSettings.Dpi==300,"Legacy resolution was not migrated to standard quality.");
                 Check(controller.ScanSettings.JpegQuality==80,"Legacy scan settings must use JPEG quality 80.");
                 await controller.Invoke("scanSettings",JsonSerializer.SerializeToElement(new{jpeg_quality=90}));
                 await controller.Invoke("setDefaultServer",JsonSerializer.SerializeToElement(new{server_url=second}));
                 var state=JsonSerializer.SerializeToElement(await controller.Invoke("state",JsonSerializer.SerializeToElement(new{})));
+                Check(state.GetProperty("capabilities").GetProperty("update_check").GetBoolean(),"Update check capability flag was missing.");
+                Check(state.GetProperty("client_update").GetProperty("variant").GetString() is "webview2" or "electron","Client variant was not reported.");
+                Check(state.GetProperty("client_update").GetProperty("local_version").GetString()?.Length>0,"Client version was not reported.");
+                Check(state.GetProperty("client_update").GetProperty("comparison").GetString()=="not_checked","Initial update comparison was unexpected.");
+                var checkResult=JsonSerializer.SerializeToElement(await controller.Invoke("checkUpdate",JsonSerializer.SerializeToElement(new{manual=true})));
+                Check(!checkResult.GetProperty("started").GetBoolean()&&checkResult.GetProperty("offline").GetBoolean(),"Disconnected checkUpdate did not immediately return offline status.");
                 Check(state.GetProperty("default_server_url").GetString()==second,"Default server was not saved.");
                 Check(controller.Server==first&&!state.GetProperty("session_open").GetBoolean(),"Saving a default server changed the active connection.");
                 await controller.Invoke("scanSettings",JsonSerializer.SerializeToElement(new{dpi=600,color="gray"}));
