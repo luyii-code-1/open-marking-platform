@@ -31,6 +31,8 @@ public sealed class BatchRow
     public bool ManualBinding { get { using var document=System.Text.Json.JsonDocument.Parse(TemplateJson);return document.RootElement.TryGetProperty("layout_version",out var version)&&version.GetInt32()>=3; } }
     public bool ExternalSheet { get { using var document=System.Text.Json.JsonDocument.Parse(TemplateJson);return document.RootElement.TryGetProperty("external_sheet",out _); } }
     public bool StatisticsSheet { get { using var document=System.Text.Json.JsonDocument.Parse(TemplateJson);return document.RootElement.TryGetProperty("statistics_sheet",out var value)&&value.ValueKind==System.Text.Json.JsonValueKind.True; } }
+    public string RosterMode { get; set; } = "";
+    public bool OpenRoster => RosterMode == "open";
     public string RosterJson { get; set; } = "null";
     public string LocalPairsJson { get; set; } = "[]";
     public string Status { get; set; } = "open";
@@ -56,6 +58,7 @@ public sealed class PageRow
     public bool LegacyJpeg { get; set; }
     public string UploadSha256 { get; set; } = "";
     public string UploadNormalizedSha256 { get; set; } = "";
+    public string CreatedAt { get; set; } = "";
     public string QualitySummary
     {
         get

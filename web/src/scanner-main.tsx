@@ -107,12 +107,22 @@ function Scanner() {
   const [corrected,setCorrected]=useState(false)
   const [original,setOriginal]=useState(''),[sideIndex,setSideIndex]=useState(0),[originalError,setOriginalError]=useState('')
   const [number,setNumber]=useState(''),[absent,setAbsent]=useState<boolean|null>(null)
+  const openRoster=group?.roster_mode==='open'
+  const expectedCandidateLen=group?.template?.candidate_length||0
   const matchedName=(group?.roster||[]).find((r:Row)=>r.candidate_number===number)?.name
+  const validOpenNumber=openRoster&&expectedCandidateLen>0&&number.length===expectedCandidateLen&&/^\d+$/.test(number)
+  const canSaveAnswer=!!matchedName||validOpenNumber
   const imageRequest=useRef(0)
+  const displayRosterName=(candidate:string,names:Map<string,string>)=>{
+    const found=names.get(candidate)
+    if(found)return found
+    if(openRoster&&candidate&&!candidate.includes('?'))return '待服务端匹配纳入'
+    return '未匹配'
+  }
   async function reviewRoom(){
     await action('roomReview',{batch_id:batchId},(rows:Row[])=>{
       const names=new Map<string,string>((group?.roster||[]).map((r:Row)=>[r.candidate_number,r.name]))
-      setReview(rows.map(r=>({...r,name:names.get(r.candidate)||'未匹配'})))
+      setReview(rows.map(r=>({...r,name:displayRosterName(r.candidate,names)})))
     })
   }
   async function openOriginal(row:Row,index:number,view="corrected"){
@@ -125,15 +135,15 @@ function Scanner() {
     }catch(e){if(request===imageRequest.current)setOriginalError((e as Error).message)}
   }
   async function saveAnswer(){
-    if(!answer||!matchedName||attendance&&absent===null)return
+    if(!answer||!canSaveAnswer||attendance&&absent===null)return
     const rows=await action('correctAnswer',{batch_id:answer.batch_id,page_id:answer.id,candidate_number:number,absent:attendance?absent:false})
     if(!rows)return
-    const names=new Map((group?.roster||[]).map((r:Row)=>[r.candidate_number,r.name]))
-    if(review!==null)setReview(rows.map((r:Row)=>({...r,name:names.get(r.candidate)||'未匹配'})))
+    const names=new Map<string,string>((group?.roster||[]).map((r:Row)=>[r.candidate_number,r.name]))
+    if(review!==null)setReview(rows.map((r:Row)=>({...r,name:displayRosterName(r.candidate,names)})))
     const updated=rows.find((r:Row)=>r.id===answer.id)
     if(updated)setAnswer(current=>{
       if(!current||current.id!==updated.id||current.batch_id!==updated.batch_id)return current
-      return {...updated,sides:current.sides.map((side:Row)=>updated.sides.find((r:Row)=>r.id===side.id)||side),name:names.get(updated.candidate)||'未匹配'}
+      return {...updated,sides:current.sides.map((side:Row)=>updated.sides.find((r:Row)=>r.id===side.id)||side),name:displayRosterName(updated.candidate,names)}
     })
   }
   const locked = busy || !!state?.capturing || !!state?.syncing
@@ -320,6 +330,7 @@ function Scanner() {
             : <ScanDesk rows={state.pages} papers={state.papers||[]} total={state.paper_total||0} page={page} onPage={changePage}
                 selected={state.pages.find((r:Row)=>r.id===deskPage?.id)||deskPage}
                 onSelect={selectDeskPage} capturing={state.capturing} syncing={state.syncing} processing={state.processing} processingRemaining={state.processing_remaining||0} needsReview={needsReview} uploaded={roomSheets.some(r=>r.total>0)&&roomSheets.every(r=>r.status==='paired'||!r.total)}
+                online={!!state.online} openRoster={openRoster}
                 context={<div><h2>{batch.name||`批次 ${batch.id.slice(0,8)}`}<Tag style={{marginLeft:8}}>本地分组</Tag>{currentBatchExpected?<Tag color={currentBatchFront===currentBatchExpected?'green':'blue'}>计数 {currentBatchFront} / {currentBatchExpected} 张</Tag>:null}</h2><span>{pack.project.name} · {subject.name} · {group.grade_name} · {cardName(group,subject)} · {batch.paper} {batch.sides===2?'双面':'单面'}</span></div>}
                 stats={[{label:'本批计数',value:currentBatchExpected?`${currentBatchFront} / ${currentBatchExpected} 张`:`${currentBatchFront} 张`},{label:'正面',value:sumVisible('front_count')+' 面'},{label:'背面',value:sumVisible('back_count')+' 面'},{label:'待核对',value:sumVisible('blocked')+' 面'},{label:'待上传',value:sumVisible('pending')+' 面'},{label:'已上传',value:sumVisible('uploaded')+' 面'}]}
                 scope={<Radio.Group value={scanView} onChange={e=>{clearSelection();setScanView(e.target.value);setPage(1)}} optionType="button" options={[{label:'本次扫描',value:'run',disabled:!scanRun},{label:'本批全部',value:'room'}]}/>}
@@ -347,8 +358,8 @@ function Scanner() {
                 upload={<><Typography.Paragraph>本批待上传 <strong>{currentCounts.pending??pendingSheets.length}</strong> 份</Typography.Paragraph><Typography.Text type="secondary">{needsReview?'请先处理待核对答卷，或重传同步失败的答卷':'答卷先保存在本机分组中，核对后按批上传或重传'}</Typography.Text><Space direction="vertical" style={{width:'100%'}}><Button type="primary" block disabled={locked||!roomSheets.some(r=>r.total>0)} onClick={reviewRoom}>{anonymous?'核对答卷并上传':'查看本批名单并上传'}</Button>{(pendingSheets.length>0||retryableUploadSheets.length>0)&&<Button block disabled={locked||!state.online||state.processing} onClick={()=>void action('upload',{batch_id:batchId,retry_failed:retryableUploadSheets.length>0})}>{retryableUploadSheets.length>0?'重传本批失败/未上传答卷':'直接上传本批待传答卷'}</Button>}</Space>{state.syncing&&<Typography.Paragraph role="status">正在上传 · 已上传 {roomSheets.reduce((n,r)=>n+r.uploaded,0)} 面</Typography.Paragraph>}{!state.syncing&&roomSheets.some(r=>r.total>0)&&roomSheets.every(r=>r.status==='paired'||!r.total)&&<Alert type="success" message="本批已扫答卷均已上传确认"/>}</>}
                 imageTools={answer?<Space wrap>{answer.sides.map((r:Row,index:number)=><Button key={r.id} type={index===sideIndex?'primary':'default'} onClick={()=>{setDeskPage(state.pages.find((p:Row)=>p.id===r.id)||{...deskPage,...r});void openOriginal(answer,index)}}>{r.side==='front'?'正面':'背面'}</Button>)}<Button onClick={()=>openOriginal(answer,sideIndex,corrected?'original':'corrected')}>{corrected?'查看扫描原图':'查看校正图'}</Button></Space>:null}
                 image={originalError?<Alert type="error" message={originalError}/>:original?<img src={original} alt={corrected?'自动校正图':'扫描原图'}/>:<Card loading/>}
-                editor={answer&&!anonymous?<div className="scan-identity-editor"><label>准考证号<Input value={number} inputMode="numeric" disabled={!answer.editable||locked||state.processing||state.batches.find((r:Row)=>r.id===answer.batch_id)?.status==='paired'} onChange={e=>setNumber(e.target.value.trim())}/></label><div><span>姓名</span><strong>{matchedName||'未匹配'}</strong></div>{attendance&&<label>缺考标记<Select aria-label="核对缺考标记" disabled={!answer.editable||locked||state.processing} value={absent===null?undefined:String(absent)} placeholder="待核对" options={[{value:'false',label:'未标缺考'},{value:'true',label:'缺考'}]} onChange={v=>setAbsent(v==='true')}/></label>}{answer.editable&&<Button type="primary" disabled={locked||state.processing||!matchedName||attendance&&absent===null||state.batches.find((r:Row)=>r.id===answer.batch_id)?.status==='paired'} onClick={saveAnswer}>保存更正</Button>}</div>:null}
-                pageActions={deskPage?<div className="scan-operation-buttons">{deskPage.error&&<Alert type="warning" message={deskPage.error}/>}<Status value={deskPage.status}/>{deskPage.local_cut_available&&<Button onClick={()=>showPreview(deskPage)}>查看切题</Button>}<Button disabled={locked||state.processing||deskPage.status==='uploaded'||deskPage.status==='excluded'} onClick={()=>action('retryPage',{batch_id:deskPage.batch_id||batchId,page_id:deskPage.id})}>重新识别</Button><Button danger disabled={locked||state.processing||deskPage.status==='uploaded'||deskPage.status==='excluded'} onClick={()=>exclude(deskPage)}>排除并重扫</Button>{deskPage.status==='blocked'&&<Button disabled={locked||!state.online} onClick={()=>modal.confirm({title:'上传这张原图供核查？',onOk:()=>action('sendForReview',{batch_id:deskPage.batch_id||batchId,page_id:deskPage.id})})}>上传原图供核查</Button>}</div>:null}
+                editor={answer&&!anonymous?<div className="scan-identity-editor"><label>准考证号<Input value={number} inputMode="numeric" disabled={!answer.editable||locked||state.processing||state.batches.find((r:Row)=>r.id===answer.batch_id)?.status==='paired'} onChange={e=>setNumber(e.target.value.trim())}/></label><div><span>姓名</span><strong>{matchedName||(validOpenNumber?'待服务端匹配纳入':'未匹配')}</strong></div>{attendance&&<label>缺考标记<Select aria-label="核对缺考标记" disabled={!answer.editable||locked||state.processing} value={absent===null?undefined:String(absent)} placeholder="待核对" options={[{value:'false',label:'未标缺考'},{value:'true',label:'缺考'}]} onChange={v=>setAbsent(v==='true')}/></label>}{answer.editable&&<Button type="primary" disabled={locked||state.processing||!canSaveAnswer||attendance&&absent===null||state.batches.find((r:Row)=>r.id===answer.batch_id)?.status==='paired'} onClick={saveAnswer}>保存更正</Button>}</div>:null}
+                pageActions={deskPage?<div className="scan-operation-buttons">{(deskPage.error||(deskPage.batch_status==='frozen'&&deskPage.batch_error))&&<Alert type="warning" message={deskPage.error||deskPage.batch_error}/>}<Status value={deskPage.batch_status==='paired'&&deskPage.status==='uploaded'?'paired':deskPage.batch_status==='frozen'?'frozen':deskPage.status}/>{deskPage.local_cut_available&&<Button onClick={()=>showPreview(deskPage)}>查看切题</Button>}<Button disabled={locked||state.processing||deskPage.status==='uploaded'||deskPage.status==='excluded'} onClick={()=>action('retryPage',{batch_id:deskPage.batch_id||batchId,page_id:deskPage.id})}>重新识别</Button><Button danger disabled={locked||state.processing||deskPage.status==='uploaded'||deskPage.status==='excluded'} onClick={()=>exclude(deskPage)}>排除并重扫</Button>{deskPage.status==='blocked'&&<Button disabled={locked||!state.online} onClick={()=>modal.confirm({title:'上传这张原图供核查？',onOk:()=>action('sendForReview',{batch_id:deskPage.batch_id||batchId,page_id:deskPage.id})})}>上传原图供核查</Button>}</div>:null}
               />}
     </main>
     {state&&<><Modal title="新建本地扫描批次" open={newBatchOpen} onCancel={()=>setNewBatchOpen(false)} onOk={()=>void createCountedBatch(newBatchName,newBatchCount)} okText="新建并进入">
@@ -379,9 +390,9 @@ function Scanner() {
       {answer&&<Space direction="vertical" style={{width:'100%'}}><Space>{answer.sides.map((s:Row,i:number)=><Button key={s.id} type={i===sideIndex?'primary':'default'} onClick={()=>openOriginal(answer,i)}>{s.side==='front'?'正面':'背面'}</Button>)}</Space>
       {answer.editable&&!anonymous&&<Space wrap align="end">
         <label>准考证号<Input value={number} inputMode="numeric" onChange={e=>setNumber(e.target.value.trim())}/></label>
-        <div>姓名<div>{matchedName||'未匹配'}</div></div>
+        <div>姓名<div>{matchedName||(validOpenNumber?'待服务端匹配纳入':'未匹配')}</div></div>
         {attendance&&<label>缺考标记<Select aria-label="缺考标记" value={absent===null?undefined:String(absent)} placeholder="请核对" options={[{value:'true',label:'缺考'},{value:'false',label:'未标缺考'}]} onChange={v=>setAbsent(v==='true')}/></label>}
-        <Button type="primary" disabled={locked||state.processing||!matchedName||attendance&&absent===null} onClick={saveAnswer}>确认更正</Button>
+        <Button type="primary" disabled={locked||state.processing||!canSaveAnswer||attendance&&absent===null} onClick={saveAnswer}>确认更正</Button>
       </Space>}
       {original&&<Space><Tag>{corrected?'自动校正图':'扫描原图'}</Tag><Button onClick={()=>openOriginal(answer,sideIndex,corrected?'original':'corrected')}>{corrected?'查看扫描原图':'查看校正图'}</Button></Space>}
       {originalError?<Alert type="error" message={originalError}/>:original?<img className="scanner-preview" src={original} alt={corrected?"自动校正图":"扫描原图"}/>:<Card loading/>}</Space>}

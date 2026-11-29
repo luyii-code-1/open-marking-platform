@@ -587,7 +587,8 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             students=by_number(roster_students)
         else:
             students=by_number([*objects(db,'students'),*roster_students])
-        if any(number not in students for number in numbers): raise HTTPException(409,'考号不在学生名单中')
+        if any(number not in students for number in numbers):
+            raise HTTPException(409,'准考证号未在全校学生库中匹配到，请核对考号或先维护学生档案' if is_open_roster else '考号不在学生名单中')
         if any(students[number] is None for number in numbers):raise HTTPException(409,'准考证号对应多个学生，请先核对学生资料和应考名单')
         scanned_student_objs=[]
         for index,front in enumerate(fronts):

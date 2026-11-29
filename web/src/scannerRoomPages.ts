@@ -31,7 +31,7 @@ export async function scannerRoomState(call:Call,batchId:string,page:number,run?
       }
       const row=chunks.get(key)?.[pos-start]
       if(!row||(row.batch_id&&row.batch_id!==batch.id))return undefined
-      return {...row,batch_id:batch.id,batch_status:batch.status}
+      return {...row,batch_id:batch.id,batch_status:batch.status,batch_error:row.batch_error??batch.error??'',roster_mode:row.roster_mode||batch.roster_mode||'',created_at:row.created_at||batch.created_at||''}
     }
     // Separate passes can exclude and re-pair different sequence numbers.
     // Use the saved capture IDs for these papers, including after re-opening the room.

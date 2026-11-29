@@ -264,10 +264,16 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
                     raise HTTPException(409,'页面已上传，请在管理后台核查')
                 if not existing:
                     from .school import group_students
+                    from .candidate_numbers import by_number
                     roster_members = group_students(db,group) or []
                     is_open_roster = group.get('roster_mode') == 'open' or not roster_members
-                    allowed_students = objects(db, 'students') if is_open_roster else roster_members
-                    if not any(s['candidate_number']==result['candidate_number'] for s in allowed_students):
+                    if is_open_roster:
+                        school_index = by_number(objects(db, 'students'))
+                        if result['candidate_number'] not in school_index:
+                            raise HTTPException(422, '更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')
+                        if school_index[result['candidate_number']] is None:
+                            raise HTTPException(409, '准考证号对应多个学生，请先核对学生资料')
+                    elif not any(s['candidate_number']==result['candidate_number'] for s in roster_members):
                         raise HTTPException(422,'更正的准考证号不在当前题卡名单中')
                     if any(s.get('pages') or s.get('status')=='absent' for s in find(db,'submissions',group_id=group['id'],candidate_number=result['candidate_number'])):
                         raise HTTPException(409,'此考生已有答卷')
