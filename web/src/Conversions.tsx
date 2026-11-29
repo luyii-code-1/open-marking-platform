@@ -1,9 +1,41 @@
-import { useState } from 'react'
-import { Alert, App, Card, Form, Input, InputNumber, Modal, Select, Space, Tabs, Tag, Typography, Upload } from 'antd'
+import { useEffect, useRef, useState } from 'react'
+import { Alert, App, Card, Descriptions, Form, Input, InputNumber, List, Modal, Select, Space, Spin, Tabs, Tag, Typography, Upload } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
-import { request, send, useResource, type Row } from './api'
+import { readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
+import { examPath, unassignedGrade } from './examNavigation'
+import { ApiError, announceChanges, request, send, useResource, type Row } from './api'
+
+type ConversionRef = {
+  kind: string
+  scope: string
+  binding_kind?: 'direct' | 'inherited' | 'frozen' | 'snapshot' | string
+  target_kind?: 'project' | 'subject' | 'grade' | 'group' | string
+  target_section?: 'conversions' | 'results' | string
+  project_id?: string
+  subject_id?: string
+  grade_id?: string | null
+  group_id?: string
+  label: string
+  reason: string
+  frozen?: boolean
+}
+
+type ConversionRefsResponse = {
+  id: string
+  name: string
+  revision: number
+  in_use: boolean
+  deletable: boolean
+  references: ConversionRef[]
+}
+
+const modeLabels: Record<string, string> = {
+  table: '对照表',
+  segments: '原始分分段',
+  percentile: '百分位分段',
+}
 
 const initial = {
   name: '',
@@ -13,13 +45,19 @@ const initial = {
   segments: [{ min: 0, max: 100, target_min: 40, target_max: 100 }],
 }
 
-export function Conversions({ projectId }: { projectId?: string }) {
+export function Conversions({ projectId, systemAdmin = false }: { projectId?: string; systemAdmin?: boolean }) {
   const schemes = useResource<Row[]>('/score-conversions', [])
   const groups = useResource<Row[]>('/groups', [])
   const projects = useResource<Row[]>('/projects', [])
   const [form] = Form.useForm()
   const [open, setOpen] = useState(false)
   const [source, setSource] = useState<Row | null>(null)
+  const [viewing, setViewing] = useState<Row | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Row | null>(null)
+  const [refsLoading, setRefsLoading] = useState(false)
+  const [refsError, setRefsError] = useState('')
+  const [refsData, setRefsData] = useState<ConversionRefsResponse | null>(null)
+  const refsRequest = useRef(0)
   const [pending, setPending] = useState('')
   const [table, setTable] = useState<Record<string, string | number>>({})
   const [paste, setPaste] = useState('')
@@ -31,6 +69,7 @@ export function Conversions({ projectId }: { projectId?: string }) {
   const { message } = App.useApp()
 
   function load(row?: Row, copy = false) {
+    if (!systemAdmin) return
     const value: Record<string, any> = row ? structuredClone(row) : structuredClone(initial)
     setSource(row && !copy ? row : null)
     form.resetFields()
@@ -40,6 +79,149 @@ export function Conversions({ projectId }: { projectId?: string }) {
     setPaste('')
     setAdvanced(false)
     setOpen(true)
+  }
+
+  async function loadReferences(row: Row) {
+    const req = ++refsRequest.current
+    setRefsLoading(true)
+    setRefsError('')
+    try {
+      const result = await request<ConversionRefsResponse>(`/score-conversions/${row.id}/references`)
+      if (req === refsRequest.current) setRefsData(result)
+    } catch (e) {
+      if (req === refsRequest.current) {
+        setRefsData(null)
+        setRefsError((e as Error).message)
+      }
+    } finally {
+      if (req === refsRequest.current) setRefsLoading(false)
+    }
+  }
+
+  function closeDeleteModal() {
+    refsRequest.current++
+    writeConversionDeleteReturn(null)
+    setDeleteTarget(null)
+    setRefsData(null)
+    setRefsError('')
+  }
+
+  function openDelete(row: Row) {
+    if (!systemAdmin || busy) return
+    setDeleteTarget(row)
+    setRefsData(null)
+    void loadReferences(row)
+  }
+
+  function referenceTargetHash(ref: ConversionRef): string {
+    if (!ref.project_id) return '#/exams'
+    const targetKind = ref.target_kind || ref.kind
+    const section = ref.target_section || (ref.frozen ? 'results' : 'conversions')
+    if (targetKind === 'project') return examPath({ projectId: ref.project_id, section: 'conversions' })
+    if (targetKind === 'subject' && ref.subject_id) {
+      return examPath({ projectId: ref.project_id, subjectId: ref.subject_id, section: 'conversions' })
+    }
+    if (targetKind === 'grade' && ref.subject_id && ref.grade_id) {
+      return examPath({ projectId: ref.project_id, subjectId: ref.subject_id, gradeId: ref.grade_id, section: 'conversions' })
+    }
+    if (ref.subject_id && ref.group_id) {
+      return examPath({
+        projectId: ref.project_id,
+        subjectId: ref.subject_id,
+        gradeId: ref.grade_id || unassignedGrade,
+        groupId: ref.group_id,
+        section,
+      })
+    }
+    return examPath({ projectId: ref.project_id, section: 'conversions' })
+  }
+
+  function referenceActionLabel(ref: ConversionRef): string {
+    if (ref.frozen || ref.binding_kind === 'frozen' || ref.binding_kind === 'snapshot') return '前往成绩复核'
+    if (ref.binding_kind === 'inherited') return '去上级解绑'
+    return '去解绑'
+  }
+
+  function navigateToReference(ref: ConversionRef) {
+    if (!deleteTarget) return
+    const currentHash = window.location.hash || (projectId ? examPath({ projectId, section: 'conversions' }) : '#/conversions')
+    const targetHash = referenceTargetHash(ref)
+    const samePage = targetHash === currentHash
+    writeConversionDeleteReturn({
+      schemeId: deleteTarget.id,
+      schemeName: refsData?.name || deleteTarget.name,
+      returnHash: currentHash,
+      targetHash,
+      refLabel: ref.label,
+      samePage,
+    })
+    refsRequest.current++
+    setDeleteTarget(null)
+    setRefsData(null)
+    setRefsError('')
+    window.dispatchEvent(new CustomEvent('omp:conversion-delete-start'))
+    if (samePage) {
+      document.getElementById('scope-conversion-binding')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    window.location.hash = targetHash
+  }
+
+  useEffect(() => {
+    if (!systemAdmin) return
+    const checkPendingReturn = (explicit = false) => {
+      const pendingReturn = readConversionDeleteReturn()
+      if (!pendingReturn) return
+      const currentHash = window.location.hash || (projectId ? examPath({ projectId, section: 'conversions' }) : '#/conversions')
+      if (currentHash !== pendingReturn.returnHash) return
+      if (pendingReturn.samePage && !explicit) return
+      const match = schemes.data.find(s => s.id === pendingReturn.schemeId)
+      if (!match) {
+        if (schemes.loaded) writeConversionDeleteReturn(null)
+        return
+      }
+      if (pendingReturn.samePage) writeConversionDeleteReturn({ ...pendingReturn, samePage: false })
+      setDeleteTarget(match)
+      setRefsData(null)
+      void loadReferences(match)
+    }
+    if (schemes.loaded) checkPendingReturn(false)
+    const onExplicitReturn = () => checkPendingReturn(true)
+    const onHashChange = () => checkPendingReturn(false)
+    window.addEventListener('omp:conversion-delete-return', onExplicitReturn)
+    window.addEventListener('hashchange', onHashChange)
+    return () => {
+      window.removeEventListener('omp:conversion-delete-return', onExplicitReturn)
+      window.removeEventListener('hashchange', onHashChange)
+    }
+  }, [systemAdmin, projectId, schemes.loaded, schemes.data])
+
+  async function confirmDelete() {
+    if (!systemAdmin || !deleteTarget || busy || refsLoading || !refsData || refsData.in_use) return
+    const target = deleteTarget
+    setPending(`delete:${target.id}`)
+    try {
+      await send(`/score-conversions/${target.id}?base_revision=${refsData.revision}`, undefined, 'DELETE')
+      writeConversionDeleteReturn(null)
+      setDeleteTarget(null)
+      setRefsData(null)
+      announceChanges(['score-conversions', 'groups', 'conversion-bindings', 'projects', 'subjects'])
+      await Promise.all([schemes.reload(), groups.reload(), projects.reload()])
+      message.success('赋分方案已删除')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '删除失败'
+      message.error(msg)
+      if (e instanceof ApiError && e.status === 404) {
+        setDeleteTarget(null)
+        setRefsData(null)
+        announceChanges(['score-conversions', 'groups', 'conversion-bindings', 'projects'])
+        await Promise.all([schemes.reload(), groups.reload(), projects.reload()])
+      } else {
+        await Promise.all([loadReferences(target), schemes.reload(), groups.reload(), projects.reload()])
+      }
+    } finally {
+      setPending('')
+    }
   }
 
   async function importCsv(file: File, origin = 'csv') {
@@ -88,6 +270,7 @@ export function Conversions({ projectId }: { projectId?: string }) {
         source ? 'PUT' : 'POST',
       )
       setOpen(false)
+      announceChanges(['score-conversions', 'groups', 'conversion-bindings'])
       await Promise.all([schemes.reload(), groups.reload()])
       message.success('赋分方案已保存')
     } catch (e) {
@@ -115,6 +298,14 @@ export function Conversions({ projectId }: { projectId?: string }) {
   return (
     <Card>
       <ErrorNotice error={schemes.error || groups.error || projects.error} retry={reloadAll} />
+      {!systemAdmin && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="赋分方案由系统管理员维护；当前可查看已有方案并在新建题卡时选择使用。"
+        />
+      )}
       <Table
         rowKey="id"
         dataSource={schemes.data}
@@ -124,9 +315,11 @@ export function Conversions({ projectId }: { projectId?: string }) {
             <Button onClick={reloadAll} loading={schemes.loading}>
               刷新
             </Button>
-            <Button type="primary" onClick={() => load()}>
-              新建方案
-            </Button>
+            {systemAdmin && (
+              <Button type="primary" disabled={busy} onClick={() => load()}>
+                新建方案
+              </Button>
+            )}
           </Space>
         }
         filterFields={[
@@ -147,7 +340,7 @@ export function Conversions({ projectId }: { projectId?: string }) {
           {
             title: '方式',
             dataIndex: 'mode',
-            render: v => ({ table: '对照表', segments: '原始分分段', percentile: '百分位分段' } as Record<string, string>)[v] || '原始分分段',
+            render: v => modeLabels[v] || '原始分分段',
           },
           {
             title: '定义',
@@ -160,13 +353,25 @@ export function Conversions({ projectId }: { projectId?: string }) {
           {
             title: '操作',
             render: (_, r) => {
+              if (!systemAdmin) {
+                return (
+                  <Button onClick={() => setViewing(r)}>
+                    查看详情
+                  </Button>
+                )
+              }
               const locked = groups.data.some(g => g.frozen && g.conversion_id === r.id)
               return (
                 <Space>
-                  <Button disabled={locked} onClick={() => load(r)}>
+                  <Button disabled={locked || busy} onClick={() => load(r)}>
                     编辑
                   </Button>
-                  <Button onClick={() => load(r, true)}>另存副本</Button>
+                  <Button disabled={busy} onClick={() => load(r, true)}>
+                    另存副本
+                  </Button>
+                  <Button danger disabled={busy} loading={pending === `delete:${r.id}`} onClick={() => openDelete(r)}>
+                    删除
+                  </Button>
                 </Space>
               )
             },
@@ -380,6 +585,166 @@ export function Conversions({ projectId }: { projectId?: string }) {
             </Form.Item>
           )}
         </Form>
+      </Modal>
+      <Modal
+        width={680}
+        title={viewing ? `赋分方案详情 · ${viewing.name}` : '赋分方案详情'}
+        open={!!viewing}
+        onCancel={() => setViewing(null)}
+        footer={<Button onClick={() => setViewing(null)}>关闭</Button>}
+      >
+        {viewing && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Descriptions
+              size="small"
+              bordered
+              column={2}
+              items={[
+                { key: 'name', label: '方案名称', children: viewing.name },
+                { key: 'version', label: '版本', children: `v${viewing.revision || 1}` },
+                { key: 'mode', label: '赋分方式', children: modeLabels[viewing.mode] || '原始分分段' },
+                { key: 'precision', label: '小数位数', children: `${viewing.precision ?? 2} 位` },
+                { key: 'source', label: '来源考试', children: projects.data.find(p => p.id === viewing.project_id)?.name || '通用模板' },
+              ]}
+            />
+            {viewing.mode === 'table' ? (
+              <Table
+                size="small"
+                pagination={{ defaultPageSize: 20 }}
+                rowKey="raw"
+                dataSource={Object.entries(viewing.table || {}).map(([raw, converted]) => ({ raw, converted }))}
+                columns={[
+                  { title: '原始分', dataIndex: 'raw' },
+                  { title: '赋分', dataIndex: 'converted' },
+                ]}
+              />
+            ) : (
+              <Table
+                size="small"
+                pagination={false}
+                rowKey={(_, i) => String(i)}
+                dataSource={viewing.segments || []}
+                columns={[
+                  { title: '区间起点', dataIndex: 'min' },
+                  { title: '区间终点', dataIndex: 'max' },
+                  { title: '起点赋分', dataIndex: 'target_min' },
+                  { title: '终点赋分', dataIndex: 'target_max' },
+                ]}
+              />
+            )}
+          </Space>
+        )}
+      </Modal>
+      <Modal
+        width={680}
+        title="删除赋分方案"
+        open={!!deleteTarget}
+        onCancel={() => {
+          if (!busy) closeDeleteModal()
+        }}
+        maskClosable={!busy}
+        footer={[
+          <Button
+            key="refresh"
+            disabled={busy || refsLoading}
+            onClick={() => {
+              if (deleteTarget) void loadReferences(deleteTarget)
+            }}
+          >
+            刷新引用
+          </Button>,
+          <Button
+            key="cancel"
+            disabled={busy}
+            onClick={closeDeleteModal}
+          >
+            取消
+          </Button>,
+          <Button
+            key="confirm"
+            type="primary"
+            danger
+            loading={!!deleteTarget && pending === `delete:${deleteTarget.id}`}
+            disabled={busy || refsLoading || !refsData || refsData.in_use}
+            onClick={() => void confirmDelete()}
+          >
+            确认删除
+          </Button>,
+        ]}
+      >
+        {deleteTarget && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Descriptions
+              size="small"
+              bordered
+              column={2}
+              items={[
+                { key: 'name', label: '方案名称', children: refsData?.name || deleteTarget.name },
+                { key: 'rev', label: '当前版本', children: `v${refsData?.revision ?? deleteTarget.revision ?? 1}` },
+                { key: 'mode', label: '赋分方式', children: modeLabels[deleteTarget.mode] || '原始分分段' },
+                {
+                  key: 'origin',
+                  label: '来源考试',
+                  children: projects.data.find(p => p.id === deleteTarget.project_id)?.name || '通用模板',
+                },
+              ]}
+            />
+            {refsLoading ? (
+              <div style={{ padding: '16px 0', textAlign: 'center' }}>
+                <Spin tip="正在检查考试项目、科目、年级与题卡引用…" />
+              </div>
+            ) : refsError ? (
+              <Alert type="error" showIcon message={refsError} />
+            ) : refsData?.in_use ? (
+              <>
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`该赋分方案正在被 ${refsData.references.length} 处使用，请先解除绑定后再删除`}
+                  description="点击每条引用右侧操作可直接进入对应绑定作用域或成绩复核页面；解除后返回此弹窗并刷新引用。"
+                />
+                <List
+                  size="small"
+                  bordered
+                  dataSource={refsData.references}
+                  renderItem={item => (
+                    <List.Item
+                      actions={[
+                        <Button
+                          key="nav"
+                          size="small"
+                          type={item.frozen ? 'default' : 'link'}
+                          onClick={() => navigateToReference(item)}
+                        >
+                          {referenceActionLabel(item)}
+                        </Button>,
+                      ]}
+                    >
+                      <List.Item.Meta
+                        title={
+                          <Space wrap size={6}>
+                            <Tag color={item.frozen ? 'green' : item.binding_kind === 'inherited' ? 'purple' : 'blue'}>
+                              {item.frozen ? '已发布锁定' : item.binding_kind === 'inherited' ? '继承生效' : item.scope}
+                            </Tag>
+                            <Typography.Text strong>{item.label}</Typography.Text>
+                          </Space>
+                        }
+                        description={item.reason}
+                      />
+                    </List.Item>
+                  )}
+                />
+              </>
+            ) : refsData ? (
+              <Alert
+                type="info"
+                showIcon
+                message="当前未被任何考试项目、科目、年级或题卡引用"
+                description="删除后该方案将从列表与选择器中移除且原编号不可复用，已保存的历史归档不受影响。"
+              />
+            ) : null}
+          </Space>
+        )}
       </Modal>
     </Card>
   )

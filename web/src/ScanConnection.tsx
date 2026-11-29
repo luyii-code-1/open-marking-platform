@@ -5,13 +5,13 @@ import {Brand} from './Brand'
 
 type ConnectionValues={server_url:string;pairing_code?:string;set_default?:boolean}
 type Props={
-  servers:string[];server:string;defaultServer?:string;cachedServers:string[];busy:boolean
-  onConnect:(values:ConnectionValues)=>void;onOffline:(server:string)=>void;onDefault:(server:string)=>void
+  servers:string[];server:string;defaultServer?:string;recoveryServers?:string[];busy:boolean
+  onConnect:(values:ConnectionValues)=>void;onRecovery?:(server:string)=>void;onDefault:(server:string)=>void
 }
 function serverName(value:string){
   try{return new URL(value).host}catch{return value}
 }
-export function ScanConnection({servers,server,defaultServer,cachedServers,busy,onConnect,onOffline,onDefault}:Props){
+export function ScanConnection({servers,server,defaultServer,recoveryServers=[],busy,onConnect,onRecovery,onDefault}:Props){
   const [form]=Form.useForm<ConnectionValues>()
   const [adding,setAdding]=useState(!servers.length)
   const selected=Form.useWatch('server_url',form)??defaultServer??server
@@ -22,7 +22,7 @@ export function ScanConnection({servers,server,defaultServer,cachedServers,busy,
     setAdding(false);form.setFieldsValue({server_url:value,pairing_code:'',set_default:false})
   }
   return <section className="scan-connection"><div className="scan-connection-card">
-    <Brand/><h1>选择服务器</h1><Typography.Paragraph type="secondary">连接学校的服务器，再选择要扫描的考试。</Typography.Paragraph>
+    <Brand/><h1>连接扫描服务器</h1><Typography.Paragraph type="secondary">连接服务器后直接读取最新考试、题卡与名单；本机仅保存待核对及待上传原图。</Typography.Paragraph>
     <Form form={form} layout="vertical" initialValues={{server_url:defaultServer||server,set_default:!defaultServer}} onFinish={onConnect}>
       {!!servers.length&&<div className="scan-server-list">
         <Radio.Group value={adding?undefined:selected} disabled={busy} onChange={e=>choose(e.target.value)} aria-label="已保存的服务器">
@@ -42,7 +42,7 @@ export function ScanConnection({servers,server,defaultServer,cachedServers,busy,
         <Form.Item name="pairing_code" label="配对码"><Input disabled={busy} autoComplete="one-time-code" placeholder="输入管理员提供的配对码" maxLength={14}/></Form.Item>
       </>}]} />
       <Button size="large" type="primary" htmlType="submit" block loading={busy} disabled={!selected}>连接服务器</Button>
-      {cachedServers.includes(selected)&&<Button block disabled={busy} onClick={()=>onOffline(selected)}>离线使用已下载的考试</Button>}
+      {onRecovery&&recoveryServers.includes(selected)&&<Button block disabled={busy} onClick={()=>onRecovery(selected)}>查看本机历史待传记录（只读恢复）</Button>}
     </Form>
   </div></section>
 }

@@ -207,6 +207,24 @@ public sealed partial class LocalQueue
         Execute("UPDATE pages SET quality_report=$report WHERE capture_id=$id AND status='blocked'",
             ("$id", id), ("$report", System.Text.Json.JsonSerializer.Serialize(report, System.Text.Json.JsonSerializerOptions.Web)));
     public void PageExcluded(string id) => Execute("UPDATE pages SET status='excluded',error='管理员已排除该页，原始文件保留' WHERE capture_id=$id", ("$id", id));
+    public void ExcludePages(IEnumerable<string> ids, string reason = "操作员已排除该页，原始文件保留")
+    {
+        var list = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
+        if (list.Length == 0) return;
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE pages SET status='excluded',error=$reason WHERE capture_id=$id";
+        foreach (var id in list)
+        {
+            cmd.Parameters.Clear();
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$reason", reason);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
     public void PageError(string id, string error, bool blocked = false) => Execute("UPDATE pages SET error=$error,status=$status WHERE capture_id=$id", ("$id", id), ("$error", error), ("$status", blocked ? "blocked" : "pending"));
     public void RetryBlocked(string batchId) => Execute("UPDATE pages SET status='pending',error='' WHERE batch_id=$batch AND status='blocked'", ("$batch", batchId));
     public void BatchStatus(string id, string status, string error = "") => Execute("UPDATE batches SET status=$status,error=$error WHERE id=$id", ("$id", id), ("$status", status), ("$error", error));

@@ -18,7 +18,7 @@ import {
   ScopedWorkspace,
   SubjectGrades,
 } from './ExamWorkspaces'
-import { CardConversionFields } from './ConversionWorkspace'
+import { CardConversionFields, ScopeConversionPanel } from './ConversionWorkspace'
 import { HierarchyDelete } from './HierarchyDelete'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
@@ -474,17 +474,12 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const grades = useResource<Row[]>('/grades', [])
   const backgroundJobs = useResource<Row[]>('/jobs', [])
   const [statusFilter, setStatusFilter] = useState<ProjectFilter>('in_progress')
-  const [scopedSection, setScopedSection] = useState<string | undefined>(undefined)
 
   const ready = projects.loaded && subjects.loaded && groups.loaded && grades.loaded
   const { project, subject, group, invalid } = resolveExam(location, projects.data, subjects.data, groups.data)
   const { user } = useReviewWorkspace()
   const recentKey = `omp-recent-exams:${user.id}`
   const [recent, setRecent] = useState<string[]>([])
-
-  useEffect(() => {
-    setScopedSection(undefined)
-  }, [project?.id, subject?.id, location.gradeId, group?.id])
 
   useEffect(() => {
     if (!ready || invalid) return
@@ -905,7 +900,14 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           renderTemplateEditor={id => <TemplateEditor groupId={id} statistics={statistics} />}
         />
       ) : grade ? (
-        <ScopedWorkspace project={project} subject={subject!} gradeId={gradeId} section={scopedSection} onSection={setScopedSection} onReload={refresh}>
+        <ScopedWorkspace
+          project={project}
+          subject={subject!}
+          gradeId={gradeId}
+          section={statistics && location.section === 'conversions' ? undefined : location.section}
+          onSection={section => go({ projectId: project.id, subjectId: subject!.id, gradeId, section })}
+          onReload={refresh}
+        >
           {grade.id === unassignedGrade ? (
             <Card title="待设置年级的题卡">
               <Table
@@ -936,7 +938,13 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           )}
         </ScopedWorkspace>
       ) : subject ? (
-        <ScopedWorkspace project={project} subject={subject} section={scopedSection} onSection={setScopedSection} onReload={refresh}>
+        <ScopedWorkspace
+          project={project}
+          subject={subject}
+          section={statistics && location.section === 'conversions' ? undefined : location.section}
+          onSection={section => go({ projectId: project.id, subjectId: subject.id, section })}
+          onReload={refresh}
+        >
           <SubjectGrades
             subject={subject}
             groups={groups.data}
@@ -969,7 +977,24 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
             ...(statistics ? [{ key: 'summary', label: '统计总览', children: <ProjectStatistics key={project.id} project={project}
               go={go} reload={refresh} /> }]
               : [{ key: 'summary', label: '成绩总览', children: <Results key={project.id} admin projectId={project.id} /> },
-            { key: 'conversions', label: '赋分方案', children: <Conversions projectId={project.id} /> }]),
+            {
+              key: 'conversions',
+              label: '赋分方案',
+              children: (
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  {user.role === 'admin' && (
+                    <ScopeConversionPanel
+                      projectId={project.id}
+                      kind="projects"
+                      targetId={project.id}
+                      scopeTitle="项目默认赋分设置"
+                      onChanged={refresh}
+                    />
+                  )}
+                  <Conversions projectId={project.id} systemAdmin={user.role === 'admin'} />
+                </Space>
+              ),
+            }]),
             { key: 'storage', label: '存储设置', children: <ProjectStorage project={project} onSaved={refresh} /> },
             { key: 'archives', label: '文件管理', children: <ArchiveManager projectId={project.id} /> },
           ]}

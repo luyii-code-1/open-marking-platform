@@ -107,6 +107,28 @@ def test_local_pipeline_rejects_changed_config_and_malformed_result(pipeline):
     response=f['upload'](page);assert response.status_code==200,response.text
 
 
+def test_normal_upload_rejects_a_student_already_confirmed_on_another_card(pipeline):
+    f = pipeline
+    for page in f['pages']:
+        response = f['upload'](page)
+        assert response.status_code == 200, response.text
+    with db.connect() as connection:
+        sibling = db.put(connection, 'groups', {'subject_id': f['subject']['id'], 'name': '备用题卡'})
+        db.put(connection, 'submissions', {
+            'group_id': sibling['id'], 'student_id': f['student']['id'],
+            'candidate_number': '123', 'pages': [], 'status': 'absent',
+        })
+
+    local_pairs = [{'candidate_number': '123', 'pages': [page['id'] for page in f['pages']]}]
+    error = f['post']('scan-batches/' + f['batch_id'] + '/pair', {
+        'local_pairs': local_pairs, 'normal_only': True,
+    }, status=409)
+    assert '本科目已有答卷' in error['detail']
+    with db.connect() as connection:
+        assert not db.find(connection, 'submissions', group_id=f['group_id'])
+        assert len(db.find(connection, 'pages', batch_id=f['batch_id'])) == 2
+
+
 def test_replacing_template_before_first_capture_rejects_old_batch_uploads(pipeline):
     f=pipeline;old=f['template'];post=f['post']
     new=post('templates',{'name':'新版','group_id':f['group_id'],'paper':'A4','sides':2,

@@ -78,7 +78,7 @@ internal static class DesktopSelfTest
                 using(var thumbnail=System.Drawing.Image.FromStream(imageStream))Check(thumbnail.Width==360&&thumbnail.Height==172,"Local question preview did not merge all regions.");
                 if(args.Length==12)
                 {
-                    var bulk=Json(await offline.Invoke("createBatch",Json(new{group_id=group.GetProperty("id").GetString(),name="连续缓冲采集验证",capture_mode="duplex",first_side=firstSide,room_tag_ids=Array.Empty<string>()}))!);
+                    var bulk=Json(await offline.Invoke("createBatch",Json(new{group_id=group.GetProperty("id").GetString(),name="连续缓冲采集验证",capture_mode="duplex",first_side=firstSide,local_group_id=Guid.NewGuid().ToString(),room_tag_ids=Array.Empty<string>()}))!);
                     bulkId=bulk.GetProperty("id").GetString()!;
                     var bulkBatch=queue.Batches().Single(b=>b.Id==bulkId);
                     await offline.Capture(bulkBatch,async receive=>{
@@ -127,7 +127,30 @@ internal static class DesktopSelfTest
                 await resumed.Invoke("upload",Json(new{batch_id=batchId}));
                 for(var i=0;i<300&&queue.Batches().Single(b=>b.Id==batchId).Status=="local_paired";i++)await Task.Delay(100);
                 Check(queue.Batches().Single(b=>b.Id==batchId).Status=="paired","Resumed batch was not committed: "+queue.Batches().Single(b=>b.Id==batchId).Error);
-                Check(queue.Pages(batchId).All(p=>p.Status=="uploaded"),"Upload acknowledgement was lost.");await resumed.Close();
+                Check(queue.Pages(batchId).All(p=>p.Status=="uploaded"),"Upload acknowledgement was lost.");
+                if(bulkId.Length>0)
+                {
+                    var bulk=queue.Batches().Single(b=>b.Id==bulkId);
+                    var scopeKey=OnlineWorkspace.ScopeKeyForLocal(bulk);
+                    var scope=Json(new{group_id=bulk.GroupId,scope_key=scopeKey,batch_id=bulkId});
+                    var snapshot=Json(await resumed.Invoke("state",scope));
+                    var plan=snapshot.GetProperty("normal_upload_summary");
+                    Check(plan.GetProperty("uploadable_sheets").GetInt32()==2,"Normal upload did not find both complete papers: "+plan.GetRawText());
+                    Check(plan.GetProperty("remaining_pending_sheets").GetInt32()==1,"Normal upload did not retain the invalid paper: "+plan.GetRawText());
+                    await resumed.Invoke("uploadNormal",scope);
+                    JsonElement job=default;
+                    for(var i=0;i<300;i++)
+                    {
+                        job=Json(await resumed.Invoke("state",scope)).GetProperty("batch_job");
+                        if(job.ValueKind==JsonValueKind.Object&&job.GetProperty("completed").GetBoolean())break;
+                        await Task.Delay(100);
+                    }
+                    Check(job.ValueKind==JsonValueKind.Object&&job.GetProperty("succeeded_count").GetInt32()==2,"Normal upload did not confirm both eligible papers: "+job.GetRawText());
+                    var bulkSheets=queue.Batches().Where(b=>OnlineWorkspace.ScopeKeyForLocal(b)==scopeKey).ToArray();
+                    Check(bulkSheets.Length==3&&bulkSheets.Count(b=>b.Status=="paired")==2,"Normal upload changed the logical batch or its eligible count.");
+                    Check(bulkSheets.Any(b=>b.Status=="frozen"&&queue.Pages(b.Id).All(p=>File.Exists(p.Path))),"The invalid paper and its original files should remain in the queue.");
+                }
+                await resumed.Close();
             }
             Checkpoint("passed",new{batch_id=batchId,continuous_pages=bulkId.Length>0?6:0,invalid_sheet_continued=bulkId.Length>0,scope="offline restart, continuous capture, queued recognition and explicit signed upload"});
         }

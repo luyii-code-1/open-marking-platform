@@ -73,7 +73,9 @@ def test_device_scope_ownership_revocation_and_challenge_replay(tmp_path,monkeyp
             group=db.put(connection,'groups',{'name':'组','subject_id':subject['id'],'reopen_reason':'私有核查记录'})
             template=db.put(connection,'templates',{'name':'卡','group_id':group['id'],'status':'published','revision':1,'paper':'A4','sides':1,'questions':[{'id':str(uuid4()),'answer':['A']} ]})
             group['template_id']=template['id'];db.put(connection,'groups',group)
-        assert client.get('/api/v1/projects',headers=headers).json()[0]=={'id':project['id'],'name':'考试',
+        project_view=client.get('/api/v1/projects',headers=headers).json()[0]
+        assert isinstance(project_view.pop('created_at'), (int,float))
+        assert project_view=={'id':project['id'],'name':'考试','completed_at':None,'recently_completed':False,
             'exam_status':'in_progress','exam_status_mode':'auto','auto_exam_status':'in_progress'}
         assert 'questions' not in client.get('/api/v1/templates',headers=headers).json()[0]
         assert 'reopen_reason' not in client.get('/api/v1/groups',headers=headers).json()[0]
@@ -83,6 +85,11 @@ def test_device_scope_ownership_revocation_and_challenge_replay(tmp_path,monkeyp
         batch=client.post('/api/v1/scan-batches',json={'group_id':group['id'],'scanner_device_id':'spoof','project_id':'spoof'},headers=headers).json()
         assert batch['scanner_device_id']==device['id'] and 'project_id' not in batch
         key2,device2,_=enroll(client,admin);other,_=connect(client,key2,device2)
+        listing=client.get('/api/v1/scan-batches',params={'group_id':group['id']},headers=headers)
+        assert [item['id'] for item in listing.json()]==[batch['id']]
+        assert listing.headers['Cache-Control']=='private, no-store'
+        assert client.get('/api/v1/scan-batches',params={'group_id':group['id']},headers=other).json()==[]
+        assert client.get('/api/v1/scan-batches',params={'group_id':str(uuid4())},headers=headers).json()==[]
         for route in (f"scan-batches/{batch['id']}",f"scan-batches/{batch['id']}/pages"):
             assert client.get('/api/v1/'+route,headers=other).status_code==403
         assert client.post(f"/api/v1/scan-batches/{batch['id']}/pair",headers=other).status_code==403

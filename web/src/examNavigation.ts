@@ -50,7 +50,8 @@ export function readExamContext():{projectId:string;groupId:string}{
 export type CorrectionTarget={batchId?:string;submissionId?:string;pageId?:string}
 export function subjectGrades(subject:Row,groups:Row[],grades:Row[]=[]):Row[]{
   const children=groups.filter(g=>g.subject_id===subject.id)
-  const ids=[...new Set([...(subject.grade_ids||[]),...children.map(g=>g.grade_id||unassignedGrade)])] as string[]
+  const bindingGrades=Object.keys(subject.grade_conversions||{})
+  const ids=[...new Set([...(subject.grade_ids||[]),...children.map(g=>g.grade_id||unassignedGrade),...bindingGrades])] as string[]
   return ids.map(id=>({id,name:id===unassignedGrade?'待设置年级':grades.find(g=>g.id===id)?.name||children.find(g=>g.grade_id===id)?.grade_name||'年级',count:children.filter(g=>(g.grade_id||unassignedGrade)===id).length}))
 }
 const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
@@ -142,14 +143,20 @@ export function readLocation(hash: string): Location {
     if (parts[2] !== 'subjects') return { ...location, section: ['archives', 'summary', 'conversions', 'storage', 'sheets'].includes(parts[2]) ? parts[2] : undefined }
     if (!parts[3]) return location
     location.subjectId = parts[3]
-    if(parts[4]==='grades'&&parts[5]){
-      location.gradeId=parts[5]
-      if(parts[6]==='cards'&&parts[7]){
-        location.groupId=parts[7];location.section=groupSections.some(([key])=>key===parts[8])?parts[8]:'overview'
+    const scopedSections = new Set(['results', 'conversions'])
+    if (parts[4] === 'grades' && parts[5]) {
+      location.gradeId = parts[5]
+      if (parts[6] === 'cards' && parts[7]) {
+        location.groupId = parts[7]
+        location.section = groupSections.some(([key]) => key === parts[8]) ? parts[8] : 'overview'
+      } else if (parts[6] && scopedSections.has(parts[6])) {
+        location.section = parts[6]
       }
-    }else if (parts[4] === 'groups' && parts[5]) {
+    } else if (parts[4] === 'groups' && parts[5]) {
       location.groupId = parts[5]
       location.section = groupSections.some(([key]) => key === parts[6]) ? parts[6] : 'overview'
+    } else if (parts[4] && scopedSections.has(parts[4])) {
+      location.section = parts[4]
     }
     if (location.groupId && location.section==='scans' && parts[location.gradeId?9:7]==='correct') {
       location.scanTab='correct'

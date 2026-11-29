@@ -87,3 +87,105 @@ def test_conversion_import_edit_coverage_publish_snapshot_and_revision_guard(tmp
         client.post('/api/v1/users',json=teacher,headers=headers)
         token=client.post('/api/v1/auth/login',json=teacher).json()['token']
         assert client.post('/api/v1/score-conversions/import-preview',files={'file':('table.csv',csv.encode())},headers={'Authorization':'Bearer '+token}).status_code==403
+
+
+def test_conversion_references_and_safe_soft_deletion(tmp_path, monkeypatch):
+    from server.dependencies import require
+
+    monkeypatch.setattr(db, 'ROOT', tmp_path / 'data')
+    with TestClient(app) as client:
+        account = {'username': 'admin', 'name': '管理员', 'password': 'admin-password'}
+        client.post('/api/v1/auth/bootstrap', json=account)
+        headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/login', json=account).json()['token']}
+        manager = {'username': 'manager1', 'name': '管理教师', 'role': 'manager', 'password': 'manager-password'}
+        client.post('/api/v1/users', json=manager, headers=headers)
+        manager_headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/login', json=manager).json()['token']}
+
+        scheme_body = {'name': '可删分段方案', 'mode': 'segments', 'precision': 2, 'boundary': 'lower',
+                       'segments': [{'min': 0, 'max': 100, 'target_min': 40, 'target_max': 100}]}
+        scheme = client.post('/api/v1/score-conversions', json=scheme_body, headers=headers).json()
+        sid = scheme['id']
+
+        # Manager can list score-conversions, but cannot query references or delete.
+        assert client.get('/api/v1/score-conversions', headers=manager_headers).status_code == 200
+        assert client.get(f'/api/v1/score-conversions/{sid}/references', headers=manager_headers).status_code == 403
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=manager_headers).status_code == 403
+
+        project = client.post('/api/v1/projects', json={'name': '月考'}, headers=headers).json()
+        subject = client.post('/api/v1/subjects', json={'project_id': project['id'], 'name': '数学'}, headers=headers).json()
+        grade = client.post('/api/v1/grades', json={'name': '高一'}, headers=headers).json()
+        group = client.post('/api/v1/groups', json={'subject_id': subject['id'], 'name': 'A卷', 'grade_id': grade['id']}, headers=headers).json()
+
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'groups', 'id': group['id'], 'mode': 'inherit'}, headers=headers).status_code == 200
+
+        # 1. Project-level binding (inherited by group) blocks deletion and reports project + group.
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'projects', 'id': project['id'], 'mode': 'override', 'conversion_id': sid}, headers=headers).status_code == 200
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        assert refs['in_use'] and not refs['deletable']
+        assert {r['kind'] for r in refs['references']} >= {'project', 'group'}
+        inherited = next(r for r in refs['references'] if r.get('group_id') == group['id'])
+        assert (inherited['target_kind'], inherited['target_section'], inherited['project_id']) == ('project', 'conversions', project['id'])
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=headers).status_code == 409
+
+        # 2. Unbind project, bind subject.grade_conversions -> still blocked.
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'projects', 'id': project['id'], 'mode': 'none'}, headers=headers).status_code == 200
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'subjects', 'id': subject['id'], 'grade_id': grade['id'], 'mode': 'override', 'conversion_id': sid}, headers=headers).status_code == 200
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        grade_ref = next(r for r in refs['references'] if r['kind'] == 'grade')
+        assert (grade_ref['target_kind'], grade_ref['target_section'], grade_ref['subject_id'], grade_ref['grade_id']) == ('grade', 'conversions', subject['id'], grade['id'])
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=headers).status_code == 409
+        from uuid import uuid4
+        removed_grade_id = str(uuid4())
+        with db.connect() as conn:
+            saved_subject = require(conn, subject['id'], 'subjects')
+            saved_subject['grade_conversions'][removed_grade_id] = sid
+            db.put(conn, 'subjects', saved_subject)
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        assert any(r.get('grade_id') == removed_grade_id and r['target_kind'] == 'grade' for r in refs['references'])
+        assert client.put('/api/v1/conversion-bindings', json={
+            'kind': 'subjects', 'id': subject['id'], 'grade_id': removed_grade_id, 'mode': 'inherit',
+        }, headers=headers).status_code == 200
+
+        # 3. Unbind grade, bind legacy group directly (conversion_mode=None, conversion_id=sid) -> still blocked.
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'subjects', 'id': subject['id'], 'grade_id': grade['id'], 'mode': 'inherit'}, headers=headers).status_code == 200
+        with db.connect() as conn:
+            legacy_group = require(conn, group['id'], 'groups')
+            legacy_group['conversion_mode'] = None
+            legacy_group['conversion_id'] = sid
+            db.put(conn, 'groups', legacy_group)
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        assert any(r['kind'] == 'group' for r in refs['references'])
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=headers).status_code == 409
+
+        # 4. Frozen group with anomalous conversion_mode='none' but conversion_id=sid -> still blocked!
+        with db.connect() as conn:
+            frozen_group = require(conn, group['id'], 'groups')
+            frozen_group['frozen'] = True
+            frozen_group['conversion_mode'] = 'none'
+            frozen_group['conversion_id'] = sid
+            db.put(conn, 'groups', frozen_group)
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        frozen_ref = next(r for r in refs['references'] if r.get('group_id') == group['id'])
+        assert frozen_ref['frozen'] and (frozen_ref['target_kind'], frozen_ref['target_section']) == ('group', 'results')
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=headers).status_code == 409
+
+        # 5. Unfreeze and unbind group -> now unreferenced; missing/stale revision rejected, current revision soft-deletes.
+        with db.connect() as conn:
+            clean_group = require(conn, group['id'], 'groups')
+            clean_group['frozen'] = False
+            db.put(conn, 'groups', clean_group)
+        assert client.put('/api/v1/conversion-bindings', json={'kind': 'groups', 'id': group['id'], 'mode': 'none'}, headers=headers).status_code == 200
+        refs = client.get(f'/api/v1/score-conversions/{sid}/references', headers=headers).json()
+        assert not refs['in_use'] and refs['deletable']
+        assert client.delete(f'/api/v1/score-conversions/{sid}', headers=headers).status_code == 422
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=999', headers=headers).status_code == 409
+        deleted = client.delete(f"/api/v1/score-conversions/{sid}?base_revision={refs['revision']}", headers=headers)
+        assert deleted.status_code == 200 and deleted.json()['status'] == 'deleted'
+        assert all(item['id'] != sid for item in client.get('/api/v1/score-conversions', headers=headers).json())
+        assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=headers).status_code == 404
+        with db.connect() as conn:
+            audit_row = conn.execute("SELECT action FROM audit WHERE object_id=? ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
+            assert audit_row and audit_row['action'] == 'delete'
+            from server.identifiers import IdentifierConflict
+            with pytest.raises(IdentifierConflict):
+                db.put(conn, 'score-conversions', {'id': sid, 'name': '复用编号'})

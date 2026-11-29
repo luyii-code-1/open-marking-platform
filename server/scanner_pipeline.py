@@ -127,6 +127,24 @@ def batch_context(db, identifier, current):
 def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
     try: identifier = str(UUID(identifier))
     except ValueError: raise HTTPException(422, '批次编号无效')
+    local_batch_name = body.get('local_batch_name')
+    if local_batch_name is not None:
+        if not isinstance(local_batch_name, str) or len(local_batch_name.strip()) > 100:
+            raise HTTPException(422, '批次名称最多100字')
+        local_batch_name = local_batch_name.strip()
+    local_group_id = body.get('local_group_id')
+    if local_group_id is not None:
+        if not isinstance(local_group_id, str) or len(local_group_id.strip()) > 64:
+            raise HTTPException(422, '本地批次分组标识无效')
+        local_group_id = local_group_id.strip()
+    expected_count = body.get('expected_count')
+    if expected_count is not None:
+        if type(expected_count) is not int or not 0 <= expected_count <= 10000:
+            raise HTTPException(422, '预计张数应为0至10000的整数')
+    meta_fields = {}
+    if local_batch_name: meta_fields['local_batch_name'] = local_batch_name
+    if local_group_id: meta_fields['local_group_id'] = local_group_id
+    if expected_count is not None and expected_count > 0: meta_fields['expected_count'] = expected_count
     with connect() as db:
         db.execute('BEGIN IMMEDIATE'); existing = get(db, identifier, 'scan-batches')
         if existing:
@@ -134,6 +152,9 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
             if any(body.get(k) != batch.get(k) for k in ('group_id', 'template_id', 'template_revision', 'config_sha256', 'back_order', 'capture_mode')): raise HTTPException(409, '本地批次与服务器记录不一致')
             if statistics_sheet.uses_absence_mark(template) and sorted(body.get('room_tag_ids',[]))!=sorted(t['id'] for t in batch.get('room_tags',[])):
                 raise HTTPException(409,'本地考场标签与批次记录不一致')
+            missing_meta = {k: v for k, v in meta_fields.items() if not batch.get(k)}
+            if missing_meta:
+                return put(db, 'scan-batches', {**batch, **missing_meta}, current['id'])
             return batch
         group = require(db, body.get('group_id'), 'groups'); writable(db, 'groups', group)
         if group.get('frozen'): raise HTTPException(409, RESULTS_REVIEW_GUIDE)
@@ -146,6 +167,7 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
         return put(db, 'scan-batches', {'id': identifier, 'group_id': group['id'], 'template_id': template['id'], 'template_revision': template['revision'],
                                       'config_sha256': body['config_sha256'], 'grade_id':group.get('grade_id'), 'room_tags':labels, 'room': room if statistics_sheet.uses_absence_mark(template) else '',
                                       'capture_mode': mode, 'back_order': order,
+                                      **meta_fields,
                                       'status': 'front', **({'scanner_device_id': current['id']} if current['role'] == 'scanner' else {})}, current['id'])
 
 

@@ -45,8 +45,9 @@ def bind(body:dict, current=Depends(system_admin)):
         grade_id = body.get('grade_id')
         if grade_id:
             if kind!='subjects':raise HTTPException(422,'年级规则需指定科目')
-            require(db,grade_id,'grades')
             mapping = dict(target.get('grade_conversions',{}))
+            if mode != 'inherit' or grade_id not in mapping:
+                require(db,grade_id,'grades')
             if mode=='inherit':mapping.pop(grade_id,None)
             else:mapping[grade_id] = cid if mode=='override' else None
             target['grade_conversions'] = mapping

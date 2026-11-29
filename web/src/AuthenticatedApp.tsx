@@ -96,7 +96,9 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'exceptions' && <Exceptions />}
         {page === 'results' && <Results admin={management} navigation={{location, navigate}} />}
         {page === 'lesson' && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
-        {page === 'conversions' && management && user.role==='admin' && <Conversions/>}
+        {page === 'conversions' && management && (user.role === 'admin'
+          ? <Conversions systemAdmin />
+          : <Alert type="warning" showIcon message="仅系统管理员可访问全局赋分方案管理" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} />)}
         {page === 'archives' && <ArchiveManager/>}
         {page === 'people' && <Personnel systemAdmin={user.role==='admin'} tab={location.section||'users'} onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} onTab={key=>navigate('#/settings/'+key)} />}

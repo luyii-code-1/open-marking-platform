@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { PlusOutlined, RightOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Dropdown, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
-import { CardConversionFields, ConversionWorkspace } from './ConversionWorkspace'
+import { CardConversionFields, ConversionWorkspace, ScopeConversionPanel, readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { HierarchyDelete } from './HierarchyDelete'
@@ -357,13 +357,33 @@ export function ScopedWorkspace({
   children: ReactNode
 }) {
   const statistics = project.category === 'statistics'
-  const activeKey = section === 'results' ? 'results' : 'cards'
+  const canBindConversion = !statistics && gradeId !== unassignedGrade
+  const activeKey = section === 'results' ? 'results' : section === 'conversions' && canBindConversion ? 'conversions' : 'cards'
   return (
     <Tabs
       activeKey={activeKey}
       onChange={key => onSection(key === 'cards' ? undefined : key)}
       items={[
         { key: 'cards', label: gradeId ? '题卡' : '年级', children },
+        ...(canBindConversion
+          ? [
+              {
+                key: 'conversions',
+                label: '赋分设置',
+                children: (
+                  <ScopeConversionPanel
+                    projectId={project.id}
+                    kind="subjects"
+                    targetId={subject.id}
+                    gradeId={gradeId}
+                    subjectId={subject.id}
+                    scopeTitle={gradeId ? '年级赋分绑定设置' : '科目默认赋分设置'}
+                    onChanged={onReload}
+                  />
+                ),
+              },
+            ]
+          : []),
         {
           key: 'results',
           label: statistics ? '统计结果' : '成绩',
@@ -619,6 +639,8 @@ export function GroupWorkspace({
   sections: readonly (readonly [string, string])[]
   renderTemplateEditor: (groupId: string) => ReactNode
 }) {
+  const [dismissReturnBanner, setDismissReturnBanner] = useState(false)
+  const deleteReturn = !dismissReturnBanner ? readConversionDeleteReturn() : null
   const statistics = project.category === 'statistics'
   const groups = useResource<Row[]>(statistics ? '/groups' : null, [])
   const closed = groups.data.find(item => item.id === group.id)?.frozen ?? group.frozen
@@ -629,6 +651,45 @@ export function GroupWorkspace({
     (!statistics || !['marking','conversions'].includes(key)) && (!anonymous || !['roster','sheets'].includes(key)))
   return (
     <>
+      {deleteReturn && !statistics && section === 'results' && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`正在处理待删方案「${deleteReturn.schemeName}」关联题卡的复核/快照`}
+          description={
+            group.frozen
+              ? '若需调整或解绑本题卡赋分，请先在下方发起「成绩复核」，随后前往「赋分」页签解除绑定。'
+              : '本题卡当前未锁定；请点击右侧「前往题卡赋分」调整绑定，或返回方案页重新核查引用。'
+          }
+          action={
+            <Space wrap>
+              <Button size="small" onClick={() => onSection('conversions')}>
+                前往题卡赋分
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => {
+                  window.location.hash = deleteReturn.returnHash
+                }}
+              >
+                返回方案页并重新核查
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => {
+                  writeConversionDeleteReturn(null)
+                  setDismissReturnBanner(true)
+                }}
+              >
+                忽略
+              </Button>
+            </Space>
+          }
+        />
+      )}
       {group.frozen && !statistics && section !== 'results' && (
         <Alert
           type="info"
@@ -677,7 +738,12 @@ export function GroupWorkspace({
               ) : key === 'exceptions' ? (
                 <Exceptions groupId={group.id} />
               ) : key === 'conversions' ? (
-                <ConversionWorkspace projectId={project.id} groupId={group.id} />
+                <ConversionWorkspace
+                  projectId={project.id}
+                  groupId={group.id}
+                  subjectId={group.subject_id}
+                  gradeId={group.grade_id || unassignedGrade}
+                />
               ) : statistics ? (
                 <StatisticsResults endpoint={'/projects/'+project.id+'/statistics'} groupId={group.id} name={group.name}
                   closed={!!closed} canChange={!project.scans_purged} onCollectionChange={groups.reload} />

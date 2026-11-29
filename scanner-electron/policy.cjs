@@ -1,5 +1,5 @@
 const { pathToFileURL } = require('node:url')
-const methods = new Set(['state','connect','setDefaultServer','enterOffline','downloadProject','refreshCatalog','openProject','createBatch','updateLocalBatch','clearRoom','marketRefresh','marketInstall','marketRemove','choosePlugin','selectDriver','forgetPlugin','selectDevice','scanSettings','jpegEstimate','devices','start','stop','import','pair','upload','refreshBatch','sendForReview','retryPage','exclude','preview','roomReview','pageReview','correctAnswer','originalPage','onlinePage','offlinePage','checkUpdate'])
+const methods = new Set(['state','connect','setDefaultServer','enterOffline','enterRecovery','downloadProject','refreshCatalog','openProject','syncGroup','createBatch','updateLocalBatch','clearRoom','marketRefresh','marketInstall','marketRemove','choosePlugin','selectDriver','forgetPlugin','selectDevice','scanSettings','jpegEstimate','devices','start','stop','import','pair','upload','uploadNormal','refreshBatch','sendForReview','retryPage','exclude','batchOperation','preview','roomReview','pageReview','correctAnswer','originalPage','onlinePage','offlinePage','checkUpdate'])
 const protocol = 'omp-scanner-4'
 function serverUrl(value) {
   const url = new URL(value)

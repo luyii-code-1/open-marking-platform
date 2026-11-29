@@ -44,6 +44,16 @@ for (const section of ['overview', 'template', 'roster', 'scans', 'marking', 'ex
 }
 assert.deepEqual(readLocation(examPath({ projectId: 'p2', section: 'archives' })), { page: 'exams', projectId: 'p2', section: 'archives' })
 assert.deepEqual(readLocation(examPath({ projectId: 'p2', section: 'summary' })), { page: 'exams', projectId: 'p2', section: 'summary' })
+assert.deepEqual(readLocation('#/conversions'), { page: 'conversions' })
+for (const scope of [
+  { projectId: '期中 / A' },
+  { projectId: '期中 / A', subjectId: '数学' },
+  { projectId: '期中 / A', subjectId: '数学', gradeId: '高一 #1' },
+  { projectId: '期中 / A', subjectId: '数学', gradeId: '高一 #1', groupId: 'A / B 卷' },
+]) {
+  const binding = { ...scope, section: 'conversions' }
+  assert.deepEqual(readLocation(examPath(binding)), { page: 'exams', ...binding })
+}
 assert.equal(resolveExam({ projectId: 'p1', subjectId: 's2', groupId: 'g2' }, projects, subjects, groups).invalid, true)
 assert.equal(resolveExam({ projectId: 'p1', subjectId: 's1', groupId: 'g2' }, projects, subjects, groups).invalid, true)
 assert.equal(resolveExam({ projectId: 'p2', subjectId: 's2', groupId: 'g2' }, projects, subjects, groups).invalid, false)
@@ -104,6 +114,8 @@ assert.equal(resolveExam({projectId:'p1',subjectId:'s1',gradeId:'year-a',groupId
 assert.equal(resolveExam({projectId:'p1',subjectId:'s1',gradeId:'missing'},projects,subjects,graded).invalid,true)
 const emptyGradeSubjects=[{...subjects[0],grade_ids:['new-year']}]
 assert.equal(resolveExam({projectId:'p1',subjectId:'s1',gradeId:'new-year'},projects,emptyGradeSubjects,[]).invalid,false)
+const subjectsWithLegacyBinding = [{ ...subjects[0], grade_conversions: { 'legacy-grade': 'scheme' } }]
+assert.equal(resolveExam({ projectId: 'p1', subjectId: 's1', gradeId: 'legacy-grade', section: 'conversions' }, projects, subjectsWithLegacyBinding, []).invalid, false)
 const fourLevels=groupOptions(projects,subjects,graded)
 assert.equal(fourLevels[0].children[0].children[0].label,'高一')
 assert.equal(fourLevels[0].children[0].children[1].children[0].value,'card-b')

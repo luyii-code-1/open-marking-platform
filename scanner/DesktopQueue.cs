@@ -70,6 +70,10 @@ public sealed partial class LocalQueue
         UPDATE batches SET project_id=$project,subject_id=$subject,config_sha256=$hash,template_json=$template,roster_json=$roster,roster_mode=$roster_mode,local_pairs_json=$pairs,room_tags_json=$tags,local_group_id=$local_group,expected_count=$expected WHERE id=$id
         """,("$id",batch.Id),("$project",batch.ProjectId),("$subject",batch.SubjectId),("$hash",batch.ConfigSha256),("$template",batch.TemplateJson),("$roster",batch.RosterJson),("$roster_mode",batch.RosterMode),("$pairs",batch.LocalPairsJson),("$tags",batch.RoomTagsJson),("$local_group",batch.LocalGroupId),("$expected",batch.ExpectedCount));
 
+    public void UpdateBatchRoster(string batchId, string rosterJson, string rosterMode) => Execute(
+        "UPDATE batches SET roster_json=$roster,roster_mode=$mode WHERE id=$id",
+        ("$id", batchId), ("$roster", rosterJson), ("$mode", rosterMode));
+
     public void UpdateLocalGroupMetadata(BatchRow[] sheets,string label,int expectedCount)
     {
         using var db=Open();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();

@@ -1,0 +1,1117 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace OMP.Scanner;
+
+internal sealed record RemoteBatchData(
+    JsonElement Batch,
+    IReadOnlyList<JsonElement> Pages
+);
+
+internal sealed record RemoteGroupSnapshot(
+    string GroupId,
+    long SyncedAtTick,
+    IReadOnlyDictionary<string, RemoteBatchData> Batches,
+    string Error = ""
+);
+
+public sealed record BatchJobItem(
+    [property: JsonPropertyName("paper_key")] string PaperKey,
+    [property: JsonPropertyName("batch_id")] string BatchId,
+    [property: JsonPropertyName("sheet_number")] int SheetNumber,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("reason")] string Reason
+);
+
+public sealed record BatchJobSnapshot(
+    [property: JsonPropertyName("job_id")] string JobId,
+    [property: JsonPropertyName("job_key")] string JobKey,
+    [property: JsonPropertyName("operation")] string Operation,
+    [property: JsonPropertyName("group_id")] string GroupId,
+    [property: JsonPropertyName("running")] bool Running,
+    [property: JsonPropertyName("completed")] bool Completed,
+    [property: JsonPropertyName("total")] int Total,
+    [property: JsonPropertyName("done")] int Done,
+    [property: JsonPropertyName("succeeded_count")] int SucceededCount,
+    [property: JsonPropertyName("skipped_count")] int SkippedCount,
+    [property: JsonPropertyName("failed_count")] int FailedCount,
+    [property: JsonPropertyName("items")] IReadOnlyList<BatchJobItem> Items,
+    [property: JsonPropertyName("paused_reason")] string PausedReason = "",
+    [property: JsonPropertyName("scope_key")] string ScopeKey = "",
+    [property: JsonPropertyName("remaining_pending_count")] int RemainingPendingCount = 0
+);
+
+internal sealed record NormalUploadUnit(
+    string BatchId,
+    string PaperKey,
+    int SheetNumber,
+    int SheetCount,
+    int PendingFaceCount,
+    string ModeLabel
+);
+
+internal sealed record NormalUploadSkippedItem(
+    [property: JsonPropertyName("paper_key")] string PaperKey,
+    [property: JsonPropertyName("batch_id")] string BatchId,
+    [property: JsonPropertyName("sheet_number")] int SheetNumber,
+    [property: JsonPropertyName("reason")] string Reason
+);
+
+internal sealed record NormalUploadPlan(
+    string ScopeKey,
+    bool GroupFrozen,
+    int UploadableSheets,
+    int UploadableBatches,
+    int RemainingPendingSheets,
+    int ConfirmedSheets,
+    IReadOnlyList<NormalUploadUnit> Units,
+    IReadOnlyList<NormalUploadSkippedItem> Skipped
+);
+
+internal sealed record SubjectCandidateIndex(
+    HashSet<string> ServerConfirmedCandidates,
+    Dictionary<string, HashSet<string>> LocalUnpairedOccurrences
+);
+
+internal static class OnlineWorkspace
+{
+    private static string Text(JsonElement obj, string key, string fallback = "") =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var val) && val.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+            ? (val.ValueKind == JsonValueKind.String ? val.GetString() ?? fallback : val.ToString())
+            : fallback;
+
+    private static bool Bool(JsonElement obj, string key, bool fallback = false) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var val) && val.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? val.GetBoolean()
+            : fallback;
+
+    private static int Int(JsonElement obj, string key, int fallback = 0) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var num)
+            ? num
+            : fallback;
+
+    private static JsonElement ParseJson(string raw)
+    {
+        try { return JsonSerializer.Deserialize<JsonElement>(raw); }
+        catch (JsonException) { return JsonSerializer.Deserialize<JsonElement>("{}"); }
+    }
+
+    public static string ScopeKeyForLocal(BatchRow b) =>
+        b.LocalGroupId.Length > 0 ? "group:" + b.LocalGroupId : "batch:" + b.Id;
+
+    public static string ScopeKeyForRemote(JsonElement rb)
+    {
+        var lgid = Text(rb, "local_group_id");
+        return lgid.Length > 0 ? "group:" + lgid : "batch:" + Text(rb, "id");
+    }
+
+    public static string BatchDisplayName(BatchRow? local, JsonElement? remote)
+    {
+        if (local is not null && !string.IsNullOrWhiteSpace(local.Label)) return local.Label.Trim();
+        if (remote is JsonElement rb)
+        {
+            var name = Text(rb, "local_batch_name").Trim();
+            if (name.Length > 0) return name;
+            var room = Text(rb, "room").Trim();
+            if (room.Length > 0) return room;
+            var id = Text(rb, "id");
+            return id.Length >= 8 ? $"历史批次 {id[..8]}" : "历史批次";
+        }
+        return local is not null && local.Id.Length >= 8 ? $"批次 {local.Id[..8]}" : "扫描批次";
+    }
+
+    public static IReadOnlyList<object> BuildLocalRecovery(
+        IEnumerable<BatchRow> serverBatches,
+        Dictionary<string, (int Total, int Front, int Back, int Pending, int Blocked, int Uploaded, int Scanned)> counts,
+        HashSet<string> catalogProjectIds)
+    {
+        var result = new List<object>();
+        foreach (var b in serverBatches)
+        {
+            if (b.Status == "paired") continue;
+            var c = counts.GetValueOrDefault(b.Id);
+            if (c.Pending == 0 && c.Blocked == 0 && c.Scanned == 0) continue;
+            result.Add(new
+            {
+                batch_id = b.Id,
+                project_id = b.ProjectId,
+                subject_id = b.SubjectId,
+                group_id = b.GroupId,
+                label = b.Label,
+                status = b.Status,
+                error = b.Error,
+                pending = c.Pending,
+                blocked = c.Blocked,
+                uploaded = c.Uploaded,
+                scanned_sheets = c.Scanned,
+                in_catalog = catalogProjectIds.Contains(b.ProjectId),
+                created_at = b.CreatedAt,
+            });
+        }
+        return result;
+    }
+
+    public static SubjectCandidateIndex BuildSubjectCandidateIndex(
+        string subjectId,
+        BatchRow[] allServerProjectBatches,
+        Func<string, List<PageRow>> getLocalPages,
+        JsonElement? activeProjectPackage,
+        IReadOnlyDictionary<string, RemoteGroupSnapshot> remoteGroups,
+        HashSet<string> deletedServerBatchIds)
+    {
+        var serverConfirmed = new HashSet<string>(StringComparer.Ordinal);
+        if (activeProjectPackage is JsonElement pkg && pkg.ValueKind == JsonValueKind.Object && pkg.TryGetProperty("groups", out var pkgGroups) && pkgGroups.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var g in pkgGroups.EnumerateArray())
+            {
+                if (subjectId.Length > 0 && Text(g, "subject_id") != subjectId) continue;
+                if (g.TryGetProperty("confirmed_candidates", out var conf) && conf.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var c in conf.EnumerateArray())
+                    {
+                        var val = c.GetString() ?? "";
+                        if (val.Length > 0) serverConfirmed.Add(val);
+                    }
+                }
+            }
+        }
+
+        var localUnpaired = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var b in allServerProjectBatches)
+        {
+            if (subjectId.Length > 0 && b.SubjectId != subjectId) continue;
+            if (deletedServerBatchIds.Contains(b.Id)) continue;
+            var snap = remoteGroups.TryGetValue(b.GroupId, out var rg) ? rg : null;
+            RemoteBatchData? remote = null;
+            snap?.Batches.TryGetValue(b.Id, out remote);
+            if (b.Status == "paired" || (remote is not null && Text(remote.Batch, "status") == "paired")) continue;
+
+            var remotePageMap = remote?.Pages.ToDictionary(p => Text(p, "id"), StringComparer.Ordinal);
+            foreach (var p in getLocalPages(b.Id))
+            {
+                if (p.Side != "front" || p.Status == "excluded" || p.RecognitionJson == "{}") continue;
+                if (remotePageMap is not null && remotePageMap.TryGetValue(p.CaptureId, out var rp))
+                {
+                    if (Bool(rp, "excluded") || Text(rp, "linked_submission_id").Length > 0) continue;
+                }
+                var cand = Text(ParseJson(p.RecognitionJson), "candidate_number");
+                if (cand.Length == 0 || cand.Contains('?')) continue;
+                if (!localUnpaired.TryGetValue(cand, out var occ))
+                {
+                    occ = new HashSet<string>(StringComparer.Ordinal);
+                    localUnpaired[cand] = occ;
+                }
+                occ.Add($"{b.Id}:{p.CaptureId}");
+            }
+        }
+
+        return new SubjectCandidateIndex(serverConfirmed, localUnpaired);
+    }
+
+    public static IReadOnlyList<object> BuildMergedGroupBatches(
+        string groupId,
+        BatchRow[] localBatches,
+        RemoteGroupSnapshot? remoteSnapshot,
+        Func<string, List<PageRow>> getLocalPages,
+        JsonElement? activeGroupPackage,
+        HashSet<string> deletedServerBatchIds,
+        SubjectCandidateIndex? subjectIndex = null,
+        bool anonymous = false)
+    {
+        var groupFrozen = activeGroupPackage is JsonElement ag && Bool(ag, "frozen");
+        var activeTemplate = activeGroupPackage is JsonElement ag2 && ag2.TryGetProperty("template", out var tplEl) ? tplEl : default;
+        var activeTemplateId = activeTemplate.ValueKind == JsonValueKind.Object ? Text(activeTemplate, "id") : "";
+        var activeTemplateRev = activeTemplate.ValueKind == JsonValueKind.Object ? Int(activeTemplate, "revision") : 0;
+
+        var localById = localBatches.ToDictionary(b => b.Id);
+        var remoteById = remoteSnapshot?.Batches ?? new Dictionary<string, RemoteBatchData>();
+        var allIds = localById.Keys.Union(remoteById.Keys).ToArray();
+
+        var scopeBuckets = new Dictionary<string, List<(string BatchId, BatchRow? Local, RemoteBatchData? Remote)>>();
+        foreach (var bid in allIds)
+        {
+            localById.TryGetValue(bid, out var local);
+            remoteById.TryGetValue(bid, out var remote);
+            var key = local is not null ? ScopeKeyForLocal(local) : ScopeKeyForRemote(remote!.Batch);
+            if (!scopeBuckets.TryGetValue(key, out var list))
+            {
+                list = new List<(string, BatchRow?, RemoteBatchData?)>();
+                scopeBuckets[key] = list;
+            }
+            list.Add((bid, local, remote));
+        }
+
+        var merged = new List<(string CreatedAt, object Item)>();
+        foreach (var (scopeKey, entries) in scopeBuckets)
+        {
+            var anchorLocal = entries.Select(e => e.Local).Where(b => b is not null).OrderByDescending(b => b!.CreatedAt).FirstOrDefault();
+            var anchorRemote = entries.Select(e => e.Remote).Where(r => r is not null).FirstOrDefault();
+            var anchorId = anchorLocal?.Id ?? entries[0].BatchId;
+            var displayName = BatchDisplayName(anchorLocal, anchorRemote?.Batch);
+            var expected = anchorLocal?.ExpectedCount > 0 ? anchorLocal.ExpectedCount : (anchorRemote is not null ? Int(anchorRemote.Batch, "expected_count") : 0);
+            var createdAt = anchorLocal?.CreatedAt ?? (anchorRemote is not null ? Text(anchorRemote.Batch, "created_at") : "");
+            var hasConflict = false;
+            var conflictReasons = new List<string>();
+
+            var scannedSheets = 0;
+            var blockedSheets = 0;
+            var pendingUploadSheets = 0;
+            var confirmedSheets = 0;
+            var excludedSheets = 0;
+            var hasRemote = false;
+            var hasLocalOnly = false;
+            var retryableReject = false;
+
+            foreach (var (bid, local, remote) in entries)
+            {
+                if (remote is not null) hasRemote = true;
+                else hasLocalOnly = true;
+
+                var batchConflict = "";
+                if (local is not null)
+                {
+                    if (activeTemplateId.Length > 0 && (local.TemplateId != activeTemplateId || local.TemplateRevision != activeTemplateRev))
+                    {
+                        hasConflict = true;
+                        batchConflict = "题卡版式已更新，部分历史待传记录与当前版本不一致";
+                        conflictReasons.Add(batchConflict);
+                    }
+                    else if (deletedServerBatchIds.Contains(bid))
+                    {
+                        hasConflict = true;
+                        batchConflict = "服务器批次已不存在，本地原图保留";
+                        conflictReasons.Add(batchConflict);
+                    }
+                    else if (groupFrozen && local.Status != "paired")
+                    {
+                        hasConflict = true;
+                        batchConflict = "本题卡成绩已发布，尚未上传的本地记录需先发起成绩复核后才可处理";
+                        conflictReasons.Add(batchConflict);
+                    }
+                    if (local.Status == "frozen" && local.Error.StartsWith("同步被服务器拒绝"))
+                    {
+                        retryableReject = true;
+                    }
+                }
+
+                var localPages = local is not null ? getLocalPages(bid) : new List<PageRow>();
+                var remotePages = remote?.Pages ?? Array.Empty<JsonElement>();
+                var remoteStatus = remote is not null ? Text(remote.Batch, "status") : "";
+
+                if (remote is not null && remotePages.Count == 0 && Int(remote.Batch, "received_pages") > 0 && localPages.Count == 0)
+                {
+                    // Summary-only remote batch (pages are loaded on demand when entering this scope).
+                    var sidesCount = Math.Max(1, Int(remote.Batch, "sides", 2));
+                    var frontCount = Int(remote.Batch, "front_pages");
+                    var backCount = Int(remote.Batch, "back_pages");
+                    var totalSheets = Math.Max(frontCount, backCount);
+                    if (totalSheets == 0)
+                    {
+                        var rec = Int(remote.Batch, "received_pages");
+                        totalSheets = sidesCount == 2 ? (rec + 1) / 2 : rec;
+                    }
+                    var linkedPages = Int(remote.Batch, "linked_pages");
+                    var excPages = Int(remote.Batch, "exception_pages");
+                    var confirmedEst = remoteStatus == "paired" ? totalSheets : (sidesCount == 2 ? linkedPages / 2 : linkedPages);
+                    var blockedEst = remoteStatus == "frozen" ? Math.Max(1, excPages) : excPages;
+                    scannedSheets += totalSheets;
+                    confirmedSheets += confirmedEst;
+                    blockedSheets += blockedEst;
+                    pendingUploadSheets += Math.Max(0, totalSheets - confirmedEst - blockedEst);
+                }
+                else
+                {
+                    var sheets = BuildBatchPapers(bid, local, remote, localPages, remotePages, null, null, null, false, batchConflict, groupFrozen, anonymous, subjectIndex);
+                    foreach (var sheet in sheets)
+                    {
+                        if (sheet.StageGroup == "excluded") excludedSheets++;
+                        else
+                        {
+                            scannedSheets++;
+                            if (sheet.StageGroup == "blocked") blockedSheets++;
+                            else if (sheet.StageGroup == "uploaded") confirmedSheets++;
+                            else pendingUploadSheets++;
+                        }
+                    }
+                    if (remoteStatus == "frozen" && remotePages.Count == 0 && localPages.Count == 0)
+                    {
+                        blockedSheets++;
+                    }
+                }
+            }
+
+            if (groupFrozen && pendingUploadSheets > 0)
+            {
+                hasConflict = true;
+                conflictReasons.Add("本题卡成绩已发布，尚未上传的本地记录需先发起成绩复核后才可处理");
+            }
+
+            var tagStatus = blockedSheets > 0 || hasConflict ? "blocked"
+                : pendingUploadSheets > 0 ? "local_paired"
+                : confirmedSheets > 0 ? "paired"
+                : "open";
+
+            merged.Add((createdAt, new
+            {
+                id = anchorId,
+                scope_key = scopeKey,
+                group_id = groupId,
+                name = displayName,
+                local_group_id = anchorLocal?.LocalGroupId ?? (anchorRemote is not null ? Text(anchorRemote.Batch, "local_group_id") : ""),
+                expected_count = expected,
+                created_at = createdAt,
+                status = tagStatus,
+                scanned_sheets = scannedSheets,
+                blocked_sheets = blockedSheets,
+                pending_sheets = pendingUploadSheets,
+                confirmed_sheets = confirmedSheets,
+                excluded_sheets = excludedSheets,
+                has_remote = hasRemote,
+                has_local = entries.Any(e => e.Local is not null),
+                has_local_only = hasLocalOnly,
+                retryable = retryableReject,
+                conflict = hasConflict,
+                conflict_reason = string.Join("；", conflictReasons.Distinct()),
+                batch_ids = entries.Select(e => e.BatchId).ToArray(),
+            }));
+        }
+
+        return merged.OrderByDescending(x => x.CreatedAt).Select(x => x.Item).ToArray();
+    }
+
+    internal sealed record MergedFace(
+        string CaptureId,
+        string BatchId,
+        string Side,
+        int Sequence,
+        string Status,
+        string ServerStatus,
+        string Error,
+        string Candidate,
+        bool? Absent,
+        bool Excluded,
+        string ExclusionReason,
+        string LinkedSubmissionId,
+        bool Synced,
+        bool LocalFileAvailable,
+        bool Recognized,
+        bool LocalCutAvailable,
+        bool RosterMatched,
+        string StudentName,
+        string CreatedAt,
+        string BatchStatus,
+        string BatchError,
+        string RosterMode,
+        bool Editable
+    );
+
+    internal sealed record MergedPaperInternal(
+        string Key,
+        string BatchId,
+        int Number,
+        bool Duplex,
+        string StageGroup,
+        string StageLabel,
+        string StageColor,
+        string IssueDetail,
+        string ActionHint,
+        bool Conflict,
+        string ConflictReason,
+        string Source,
+        string CreatedAt,
+        MergedFace? Front,
+        MergedFace? Back
+    );
+
+    public static IReadOnlyList<object> BuildMergedScopePapers(
+        string groupId,
+        string scopeKey,
+        BatchRow[] localBatches,
+        RemoteGroupSnapshot? remoteSnapshot,
+        Func<string, List<PageRow>> getLocalPages,
+        string queueRoot,
+        Dictionary<string, string> rosterNames,
+        string groupRosterMode,
+        bool openRoster,
+        bool anonymous,
+        bool groupFrozen,
+        string activeTemplateId,
+        int activeTemplateRev,
+        string activeConfigSha256,
+        HashSet<string> deletedServerBatchIds,
+        HashSet<string>? runFilterIds = null,
+        SubjectCandidateIndex? subjectIndex = null)
+    {
+        var localById = localBatches.ToDictionary(b => b.Id);
+        var remoteById = remoteSnapshot?.Batches ?? new Dictionary<string, RemoteBatchData>();
+        var matchingIds = localById.Keys.Union(remoteById.Keys).Where(bid =>
+        {
+            localById.TryGetValue(bid, out var local);
+            remoteById.TryGetValue(bid, out var remote);
+            if (runFilterIds is not null && !runFilterIds.Contains(bid)) return false;
+            var key = local is not null ? ScopeKeyForLocal(local) : ScopeKeyForRemote(remote!.Batch);
+            return key == scopeKey;
+        }).ToArray();
+
+        // Order chronologically so sheet numbers remain stable within the logical scope.
+        var ordered = matchingIds.Select(bid =>
+        {
+            localById.TryGetValue(bid, out var local);
+            remoteById.TryGetValue(bid, out var remote);
+            var created = local?.CreatedAt ?? (remote is not null ? Text(remote.Batch, "created_at") : "");
+            return (Bid: bid, Local: local, Remote: remote, CreatedAt: created);
+        }).OrderBy(x => x.CreatedAt, StringComparer.Ordinal).ThenBy(x => x.Bid, StringComparer.Ordinal).ToArray();
+
+        var allPapers = new List<object>();
+        var nextSheetNumber = 1;
+        foreach (var entry in ordered)
+        {
+            var conflictReason = "";
+            if (entry.Local is not null)
+            {
+                if (activeTemplateId.Length > 0 && (entry.Local.TemplateId != activeTemplateId || entry.Local.TemplateRevision != activeTemplateRev || (activeConfigSha256.Length > 0 && entry.Local.ConfigSha256.Length > 0 && entry.Local.ConfigSha256 != activeConfigSha256)))
+                {
+                    conflictReason = "所属批次题卡版式已更新，此记录不能上传到当前版式";
+                }
+                else if (deletedServerBatchIds.Contains(entry.Bid))
+                {
+                    conflictReason = "服务器上已不存在该批次（可能已被删除），本地原图保留";
+                }
+                else if (groupFrozen && entry.Local.Status != "paired")
+                {
+                    conflictReason = "本题卡成绩已发布，尚未确认记录需在管理后台发起复核后处理";
+                }
+            }
+
+            var localPages = entry.Local is not null ? getLocalPages(entry.Bid) : new List<PageRow>();
+            var remotePages = entry.Remote?.Pages ?? Array.Empty<JsonElement>();
+            var papers = BuildBatchPapers(
+                entry.Bid,
+                entry.Local,
+                entry.Remote,
+                localPages,
+                remotePages,
+                queueRoot,
+                rosterNames,
+                groupRosterMode,
+                openRoster,
+                conflictReason,
+                groupFrozen,
+                anonymous,
+                subjectIndex);
+
+            foreach (var p in papers)
+            {
+                var number = nextSheetNumber++;
+                allPapers.Add(new
+                {
+                    id = p.Key,
+                    batch_id = p.BatchId,
+                    number,
+                    duplex = p.Duplex,
+                    stage_group = p.StageGroup,
+                    stage_label = p.StageLabel,
+                    stage_color = p.StageColor,
+                    issue_detail = p.IssueDetail,
+                    action_hint = p.ActionHint,
+                    conflict = p.Conflict,
+                    conflict_reason = p.ConflictReason,
+                    source = p.Source,
+                    created_at = p.CreatedAt,
+                    front = p.Front is null ? null : FaceDto(p.Front, number),
+                    back = p.Back is null ? null : FaceDto(p.Back, number),
+                });
+            }
+        }
+        return allPapers;
+    }
+
+    private static object FaceDto(MergedFace f, int sheetNumber) => new
+    {
+        id = f.CaptureId,
+        batch_id = f.BatchId,
+        sheet_number = sheetNumber,
+        side = f.Side,
+        sequence = f.Sequence,
+        status = f.Status,
+        server_status = f.ServerStatus,
+        error = f.Error,
+        candidate = f.Candidate,
+        absent = f.Absent,
+        excluded = f.Excluded,
+        exclusion_reason = f.ExclusionReason,
+        linked_submission_id = f.LinkedSubmissionId,
+        synced = f.Synced,
+        local_file_available = f.LocalFileAvailable,
+        recognized = f.Recognized,
+        local_cut_available = f.LocalCutAvailable,
+        roster_matched = f.RosterMatched,
+        student_name = f.StudentName,
+        created_at = f.CreatedAt,
+        batch_status = f.BatchStatus,
+        batch_error = f.BatchError,
+        roster_mode = f.RosterMode,
+        editable = f.Editable,
+    };
+
+    private static List<MergedPaperInternal> BuildBatchPapers(
+        string batchId,
+        BatchRow? local,
+        RemoteBatchData? remote,
+        List<PageRow> localPages,
+        IReadOnlyList<JsonElement> remotePages,
+        string? queueRoot,
+        Dictionary<string, string>? rosterNames,
+        string? groupRosterMode,
+        bool openRoster,
+        string conflictReason,
+        bool groupFrozen = false,
+        bool anonymous = false,
+        SubjectCandidateIndex? subjectIndex = null)
+    {
+        var remoteStatus = remote is not null ? Text(remote.Batch, "status") : "";
+        var batchStatus = remoteStatus.Length > 0 ? remoteStatus : (local?.Status ?? "open");
+        var batchError = local?.Error ?? "";
+        var rosterMode = local?.RosterMode is { Length: > 0 } ? local.RosterMode : (groupRosterMode ?? "");
+        var duplex = (local?.Sides ?? (remote is not null && remotePages.Any(p => Text(p, "side") == "back") ? 2 : 1)) == 2;
+        var captureMode = local?.CaptureMode ?? (remote is not null ? Text(remote.Batch, "capture_mode", "duplex") : "duplex");
+        var backOrder = local?.BackOrder ?? (remote is not null ? Text(remote.Batch, "back_order", "same") : "same");
+
+        var localByCapture = localPages.ToDictionary(p => p.CaptureId);
+        var remoteByCapture = remotePages.ToDictionary(p => Text(p, "id"));
+        var allCaptures = localByCapture.Keys.Union(remoteByCapture.Keys).ToArray();
+        var mergedFaces = new Dictionary<string, MergedFace>(StringComparer.Ordinal);
+
+        foreach (var cid in allCaptures)
+        {
+            localByCapture.TryGetValue(cid, out var lp);
+            var hasRemote = remoteByCapture.TryGetValue(cid, out var rp);
+
+            var side = hasRemote ? Text(rp, "side", lp?.Side ?? "front") : (lp?.Side ?? "front");
+            var sequence = hasRemote ? Int(rp, "sequence", lp?.Sequence ?? 1) : (lp?.Sequence ?? 1);
+            var localRec = lp is not null && lp.RecognitionJson != "{}" ? ParseJson(lp.RecognitionJson) : default;
+            var localRecognized = lp is not null && lp.RecognitionJson != "{}";
+            var localCandidate = localRecognized ? Text(localRec, "candidate_number") : "";
+            bool? localAbsent = localRecognized && localRec.TryGetProperty("absence_layout_known", out var ak) && ak.ValueKind == JsonValueKind.True
+                && localRec.TryGetProperty("absent_mark", out var am) && am.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? am.GetBoolean()
+                : null;
+
+            var excluded = hasRemote ? Bool(rp, "excluded") : (lp?.Status == "excluded");
+            var exclusionReason = hasRemote ? Text(rp, "exclusion_reason") : (excluded ? (lp?.Error ?? "已排除") : "");
+            var serverStatus = hasRemote ? Text(rp, "status") : "";
+            var linkedSubId = hasRemote ? Text(rp, "linked_submission_id") : "";
+            var remoteCandidate = hasRemote ? Text(rp, "candidate_number") : "";
+            var candidate = remoteCandidate.Length > 0 ? remoteCandidate : localCandidate;
+
+            bool? absent = localAbsent;
+            if (hasRemote && rp.TryGetProperty("absent_mark", out var rAbsent) && rAbsent.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                absent = rAbsent.GetBoolean();
+            }
+
+            var exceptionReason = hasRemote ? Text(rp, "exception_reason") : "";
+            var status = lp?.Status ?? "pending";
+            var error = lp?.Error ?? "";
+            if (hasRemote)
+            {
+                if (excluded)
+                {
+                    status = "excluded";
+                    error = exclusionReason.Length > 0 ? exclusionReason : "已排除，原图保留";
+                }
+                else if (serverStatus == "quarantined" || exceptionReason.Length > 0)
+                {
+                    status = "blocked";
+                    error = exceptionReason.Length > 0 ? exceptionReason : "页面已隔离，请人工核查";
+                }
+                else
+                {
+                    status = "uploaded";
+                    error = batchStatus == "frozen" ? batchError : "";
+                }
+            }
+
+            var matched = false;
+            var studentName = "";
+            if (candidate.Length > 0 && rosterNames is not null && rosterNames.TryGetValue(candidate, out var found))
+            {
+                matched = true;
+                studentName = found;
+            }
+
+            var localFileAvailable = lp is not null && File.Exists(lp.Path);
+            var localCutAvailable = lp is not null && !string.IsNullOrEmpty(queueRoot) && File.Exists(Path.Combine(queueRoot, "processed", lp.CaptureId, "cuts.zip"));
+            var editable = !anonymous && !groupFrozen && !hasRemote && lp is not null && side == "front" && localRecognized && status is "pending" or "blocked" && batchStatus != "paired"
+                && !batchError.StartsWith("同步被服务器拒绝") && !batchError.StartsWith("原图已送交");
+
+            mergedFaces[cid] = new MergedFace(
+                CaptureId: cid,
+                BatchId: batchId,
+                Side: side,
+                Sequence: sequence,
+                Status: status,
+                ServerStatus: serverStatus,
+                Error: error,
+                Candidate: candidate,
+                Absent: absent,
+                Excluded: excluded,
+                ExclusionReason: exclusionReason,
+                LinkedSubmissionId: linkedSubId,
+                Synced: hasRemote,
+                LocalFileAvailable: localFileAvailable,
+                Recognized: hasRemote ? serverStatus != "received" : localRecognized,
+                LocalCutAvailable: localCutAvailable,
+                RosterMatched: matched,
+                StudentName: studentName,
+                CreatedAt: lp?.CreatedAt is { Length: > 0 } ? lp.CreatedAt : (local?.CreatedAt ?? ""),
+                BatchStatus: batchStatus,
+                BatchError: batchError,
+                RosterMode: rosterMode,
+                Editable: editable
+            );
+        }
+
+        // Pair faces strictly within this batchId
+        var pairedGroups = new List<List<MergedFace>>();
+        var remaining = new Dictionary<string, MergedFace>(mergedFaces, StringComparer.Ordinal);
+        if (local is not null && local.LocalPairsJson != "[]" && local.LocalPairsJson.Length > 2)
+        {
+            var localPairs = ParseJson(local.LocalPairsJson);
+            if (localPairs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var pair in localPairs.EnumerateArray())
+                {
+                    if (!pair.TryGetProperty("pages", out var pageIds) || pageIds.ValueKind != JsonValueKind.Array) continue;
+                    var group = new List<MergedFace>();
+                    foreach (var pid in pageIds.EnumerateArray())
+                    {
+                        var cid = pid.GetString() ?? "";
+                        if (remaining.Remove(cid, out var face)) group.Add(face);
+                    }
+                    if (group.Count > 0) pairedGroups.Add(group);
+                }
+            }
+        }
+
+        if (remaining.Count > 0)
+        {
+            if (captureMode == "separate" && duplex)
+            {
+                var excludedList = remaining.Values.Where(f => f.Excluded).OrderBy(f => f.Sequence).ThenBy(f => f.Side).ToList();
+                var activeFronts = remaining.Values.Where(f => !f.Excluded && f.Side == "front").OrderBy(f => f.Sequence).ToList();
+                var activeBacks = remaining.Values.Where(f => !f.Excluded && f.Side == "back").OrderBy(f => f.Sequence).ToList();
+                if (backOrder == "reverse") activeBacks.Reverse();
+                var len = Math.Max(activeFronts.Count, activeBacks.Count);
+                for (var i = 0; i < len; i++)
+                {
+                    var group = new List<MergedFace>();
+                    if (i < activeFronts.Count) group.Add(activeFronts[i]);
+                    if (i < activeBacks.Count) group.Add(activeBacks[i]);
+                    if (group.Count > 0) pairedGroups.Add(group);
+                }
+                foreach (var ex in excludedList) pairedGroups.Add([ex]);
+            }
+            else
+            {
+                foreach (var seqGroup in remaining.Values.GroupBy(f => f.Sequence).OrderBy(g => g.Key))
+                {
+                    pairedGroups.Add(seqGroup.OrderByDescending(f => f.Side == "front").ToList());
+                }
+            }
+        }
+
+        var result = new List<MergedPaperInternal>(pairedGroups.Count);
+        foreach (var faces in pairedGroups)
+        {
+            var front = faces.FirstOrDefault(f => f.Side == "front");
+            var back = faces.FirstOrDefault(f => f.Side == "back");
+            var primary = front ?? back!;
+            var key = $"{batchId}:{primary.CaptureId}";
+            var source = faces.All(f => f.Synced) ? "server" : faces.Any(f => f.Synced) ? "mixed" : "local";
+
+            var (stageGroup, stageLabel, stageColor, issueDetail, actionHint) = ClassifyPaper(
+                faces, front, back, duplex, batchStatus, batchError, openRoster, conflictReason, anonymous, subjectIndex);
+
+            result.Add(new MergedPaperInternal(
+                Key: key,
+                BatchId: batchId,
+                Number: 0,
+                Duplex: duplex,
+                StageGroup: stageGroup,
+                StageLabel: stageLabel,
+                StageColor: stageColor,
+                IssueDetail: issueDetail,
+                ActionHint: actionHint,
+                Conflict: conflictReason.Length > 0,
+                ConflictReason: conflictReason,
+                Source: source,
+                CreatedAt: primary.CreatedAt,
+                Front: front,
+                Back: back
+            ));
+        }
+        return result;
+    }
+
+    private static (string Group, string Label, string Color, string IssueDetail, string ActionHint) ClassifyPaper(
+        List<MergedFace> faces,
+        MergedFace? front,
+        MergedFace? back,
+        bool duplex,
+        string batchStatus,
+        string batchError,
+        bool openRoster,
+        string conflictReason,
+        bool anonymous = false,
+        SubjectCandidateIndex? subjectIndex = null)
+    {
+        var active = faces.Where(f => !f.Excluded).ToList();
+        if (faces.Count > 0 && active.Count == 0)
+        {
+            var reason = faces.Select(f => f.ExclusionReason).FirstOrDefault(s => s.Length > 0) ?? "原图已保留，可整张重扫";
+            return ("excluded", "已排除", "default", reason, "原图已保留，不计入配页");
+        }
+
+        if (conflictReason.Length > 0)
+        {
+            return ("blocked", "版本/状态冲突", "orange", conflictReason, "不可直接上传，请核对或清理");
+        }
+
+        var errors = faces.Select(f => f.Error).Where(s => s.Length > 0).Distinct().ToList();
+        if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
+        {
+            var detail = errors.Count > 0 ? string.Join(" · ", errors) : (batchError.Length > 0 ? batchError : "请核对原图与考号");
+            var rejected = detail.StartsWith("同步被服务器拒绝");
+            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫");
+        }
+
+        if (active.All(f => f.Synced && (batchStatus == "paired" || f.LinkedSubmissionId.Length > 0)))
+        {
+            return ("uploaded", "服务端已确认", "green", "", "已入库确认，无需操作");
+        }
+
+        if (duplex && (front is null || back is null || front.Excluded != back.Excluded))
+        {
+            return ("pending", front is not null ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫");
+        }
+
+        if (active.Any(f => !f.Recognized))
+        {
+            var serverProc = active.Any(f => f.Synced && f.ServerStatus == "received");
+            return ("pending", serverProc ? "服务端识别中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候");
+        }
+
+        var candidate = front?.Candidate ?? "";
+        if (!anonymous && subjectIndex is not null && candidate.Length > 0 && !candidate.Contains('?'))
+        {
+            if (subjectIndex.ServerConfirmedCandidates.Contains(candidate))
+            {
+                return ("blocked", "需人工核对", "orange", "同科服务端已有该考生已确认答卷，按异常卷保留", "请核对是否重复扫描并处理");
+            }
+            if (subjectIndex.LocalUnpairedOccurrences.TryGetValue(candidate, out var occ) && occ.Count > 1)
+            {
+                return ("blocked", "需人工核对", "orange", "同科或同批存在重复考号，按异常卷保留", "请核对重号原图后更正或排除重扫");
+            }
+        }
+
+        var openPendingMatch = openRoster && candidate.Length > 0 && !candidate.Contains('?') && !(front?.RosterMatched ?? false);
+
+        if (active.All(f => f.Synced))
+        {
+            return ("pending", openPendingMatch ? "已传待匹配确认" : "已传待确认", "blue", "", "等待确认配页入库");
+        }
+
+        if (openPendingMatch)
+        {
+            return ("pending", "待上传匹配纳入", "blue", "", "本地快照未收录，确认上传后按全校库匹配");
+        }
+
+        return ("pending", "待上传", "blue", "", "核对无误后点击确认上传");
+    }
+
+    public static NormalUploadPlan EvaluateNormalUploadScope(
+        string groupId,
+        string scopeKey,
+        BatchRow[] allProjectBatches,
+        Func<string, List<PageRow>> getLocalPages,
+        RemoteGroupSnapshot? remoteSnapshot,
+        JsonElement? activeGroupPackage,
+        JsonElement? activeProjectPackage,
+        IReadOnlyDictionary<string, RemoteGroupSnapshot> remoteGroups,
+        HashSet<string> deletedServerBatchIds,
+        HashSet<string>? retryRejectedBatchIds = null)
+    {
+        if (string.IsNullOrEmpty(groupId) || string.IsNullOrEmpty(scopeKey))
+        {
+            return new NormalUploadPlan(scopeKey, false, 0, 0, 0, 0, Array.Empty<NormalUploadUnit>(), Array.Empty<NormalUploadSkippedItem>());
+        }
+
+        var groupFrozen = activeGroupPackage is JsonElement ag && Bool(ag, "frozen");
+        var subjectId = activeGroupPackage is JsonElement agSubj ? Text(agSubj, "subject_id") : "";
+        var tpl = activeGroupPackage is JsonElement agTpl && agTpl.TryGetProperty("template", out var tplEl) ? tplEl : default;
+        var activeTplId = tpl.ValueKind == JsonValueKind.Object ? Text(tpl, "id") : "";
+        var activeTplRev = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "revision") : 0;
+        var activeConfigSha = activeGroupPackage is JsonElement agHash ? Text(agHash, "config_sha256") : "";
+        var rosterMode = activeGroupPackage is JsonElement agMode ? Text(agMode, "roster_mode") : "";
+        var openRoster = rosterMode == "open";
+        var anonymous = tpl.ValueKind == JsonValueKind.Object && Bool(tpl, "statistics_sheet");
+        var expectedCandLen = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "candidate_length") : 0;
+
+        var rosterNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (activeGroupPackage is JsonElement agRos && agRos.TryGetProperty("roster", out var rosterEl) && rosterEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var s in rosterEl.EnumerateArray())
+            {
+                var num = Text(s, "candidate_number");
+                if (num.Length > 0 && !rosterNames.ContainsKey(num)) rosterNames[num] = Text(s, "name");
+            }
+        }
+
+        var subjectIndex = BuildSubjectCandidateIndex(subjectId, allProjectBatches, getLocalPages, activeProjectPackage, remoteGroups, deletedServerBatchIds);
+
+        var scopeLocal = allProjectBatches.Where(b => b.GroupId == groupId && ScopeKeyForLocal(b) == scopeKey).ToArray();
+        var localById = scopeLocal.ToDictionary(b => b.Id);
+        var remoteById = remoteSnapshot?.Batches ?? new Dictionary<string, RemoteBatchData>();
+        var orderedIds = localById.Keys.Union(remoteById.Keys).Where(bid =>
+        {
+            localById.TryGetValue(bid, out var local);
+            remoteById.TryGetValue(bid, out var remote);
+            var key = local is not null ? ScopeKeyForLocal(local) : ScopeKeyForRemote(remote!.Batch);
+            return key == scopeKey;
+        }).Select(bid =>
+        {
+            localById.TryGetValue(bid, out var local);
+            remoteById.TryGetValue(bid, out var remote);
+            var created = local?.CreatedAt ?? (remote is not null ? Text(remote.Batch, "created_at") : "");
+            return (Bid: bid, Local: local, Remote: remote, CreatedAt: created);
+        }).OrderBy(x => x.CreatedAt, StringComparer.Ordinal).ThenBy(x => x.Bid, StringComparer.Ordinal).ToArray();
+
+        var units = new List<NormalUploadUnit>();
+        var skipped = new List<NormalUploadSkippedItem>();
+        int uploadableSheets = 0, remainingPending = 0, confirmedSheets = 0;
+        var nextSheetNumber = 1;
+
+        foreach (var entry in orderedIds)
+        {
+            var lp = entry.Local is not null ? getLocalPages(entry.Bid) : new List<PageRow>();
+            var rp = entry.Remote?.Pages ?? Array.Empty<JsonElement>();
+            var papers = BuildBatchPapers(
+                entry.Bid, entry.Local, entry.Remote, lp, rp, null, rosterNames, rosterMode, openRoster, "", groupFrozen, anonymous, subjectIndex);
+            var sheetNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var p in papers)
+            {
+                if (p.StageGroup != "excluded") sheetNumbers[p.Key] = nextSheetNumber;
+                nextSheetNumber++;
+            }
+
+            if (entry.Local is null)
+            {
+                var remoteStatus = entry.Remote is not null ? Text(entry.Remote.Batch, "status") : "";
+                foreach (var p in papers)
+                {
+                    if (p.StageGroup == "excluded") continue;
+                    if (p.StageGroup == "uploaded" || remoteStatus == "paired") confirmedSheets++;
+                    else
+                    {
+                        remainingPending++;
+                        skipped.Add(new NormalUploadSkippedItem(p.Key, entry.Bid, sheetNumbers.GetValueOrDefault(p.Key), p.IssueDetail.Length > 0 ? p.IssueDetail : "本机无此批次原图记录"));
+                    }
+                }
+                continue;
+            }
+
+            var b = entry.Local;
+            var rStatus = entry.Remote is not null ? Text(entry.Remote.Batch, "status") : "";
+            var remotePageMap = rp.ToDictionary(x => Text(x, "id"), StringComparer.Ordinal);
+            var activePages = lp.Where(p => p.Status != "excluded").ToList();
+            if (activePages.Count == 0) continue;
+
+            if (b.Status == "paired" || rStatus == "paired" || papers.Where(p => p.StageGroup != "excluded").All(p => p.StageGroup == "uploaded"))
+            {
+                confirmedSheets += Math.Max(1, papers.Count(p => p.StageGroup != "excluded"));
+                continue;
+            }
+
+            var fronts = activePages.Where(p => p.Side == "front").OrderBy(p => p.Sequence).ToArray();
+            var backs = activePages.Where(p => p.Side == "back").OrderBy(p => p.Sequence).ToArray();
+            var paperCount = Math.Max(1, Math.Max(fronts.Length, backs.Length));
+            var primaryKey = fronts.Length > 0 ? $"{b.Id}:{fronts[0].CaptureId}" : $"{b.Id}:{activePages[0].CaptureId}";
+            var firstNumber = sheetNumbers.TryGetValue(primaryKey, out var sn) ? sn : Math.Max(1, nextSheetNumber - paperCount);
+            var isSplitOrReverseOrMulti = activePages.Count > (b.Sides == 2 ? 2 : 1) || (b.Sides == 2 && (b.CaptureMode != "duplex" || b.BackOrder != "same"));
+            var modeLabel = b.Sides == 1 ? "单面" : b.CaptureMode == "duplex" ? "自动双面" : (b.BackOrder == "reverse" ? "历史分面反序" : "历史分面同序");
+
+            var batchBlocker = "";
+            if (deletedServerBatchIds.Contains(b.Id)) batchBlocker = "服务器批次已不存在，本地原图保留";
+            else if (groupFrozen) batchBlocker = "当前题卡成绩已发布锁定，需先发起成绩复核";
+            else if (activeGroupPackage is null || activeTplId.Length == 0) batchBlocker = "当前题卡未发布或配置不可用";
+            else if (b.TemplateId != activeTplId || b.TemplateRevision != activeTplRev || (activeConfigSha.Length > 0 && b.ConfigSha256.Length > 0 && b.ConfigSha256 != activeConfigSha))
+                batchBlocker = "题卡版式或配置已更新，当前记录不可上传到新版本";
+            else if (b.Status == "frozen")
+            {
+                var allowRejectedRetry = retryRejectedBatchIds is not null
+                    && retryRejectedBatchIds.Contains(b.Id)
+                    && b.Error.StartsWith("同步被服务器拒绝");
+                if (!allowRejectedRetry)
+                    batchBlocker = b.Error.Length > 0 ? b.Error : "该子批次处于冻结/待核对状态";
+            }
+
+            var unitReasons = new List<string>();
+            if (batchBlocker.Length > 0) unitReasons.Add(batchBlocker);
+
+            if (batchBlocker.Length == 0)
+            {
+                if (b.Sides == 1 && (fronts.Length == 0 || backs.Length > 0)) unitReasons.Add("单面答卷页面不完整");
+                else if (b.Sides == 2 && (fronts.Length == 0 || fronts.Length != backs.Length)) unitReasons.Add("双面缺页，正反面数量不匹配");
+                else if (b.Sides == 2 && b.CaptureMode == "duplex" && fronts.Any(f => !backs.Any(bk => bk.Sequence == f.Sequence)))
+                    unitReasons.Add("自动双面正反页序号不一致");
+
+                var batchSeenCandidates = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var p in activePages)
+                {
+                    if (remotePageMap.TryGetValue(p.CaptureId, out var rPage) && (Text(rPage, "status") == "quarantined" || Text(rPage, "exception_reason").Length > 0))
+                    {
+                        unitReasons.Add(Text(rPage, "exception_reason", "服务端已隔离该页，请人工核查"));
+                        continue;
+                    }
+                    if (p.Status == "blocked")
+                    {
+                        unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在异常页面，需核对原图");
+                        continue;
+                    }
+                    if (p.RecognitionJson == "{}")
+                    {
+                        unitReasons.Add("存在尚未完成本地识读的页面");
+                        continue;
+                    }
+                    if (p.Status != "uploaded" && !File.Exists(p.Path))
+                    {
+                        unitReasons.Add("本机原图文件缺失");
+                        continue;
+                    }
+                    var rec = ParseJson(p.RecognitionJson);
+                    if (p.Status != "uploaded" && Text(rec, "normalized_sha256").Length != 64)
+                    {
+                        unitReasons.Add("缺少有效校正图校验值");
+                        continue;
+                    }
+                    if (p.Status == "pending" && p.QualityJson != "{}" && !rec.TryGetProperty("operator_correction", out _))
+                    {
+                        var qEl = ParseJson(p.QualityJson);
+                        if (qEl.TryGetProperty("passed", out var passedEl) && passedEl.ValueKind == JsonValueKind.False)
+                        {
+                            unitReasons.Add(Text(qEl, "summary", "未通过采集质量检查"));
+                            continue;
+                        }
+                    }
+                    if (p.Side == "front" && !anonymous)
+                    {
+                        var cand = Text(rec, "candidate_number");
+                        if (cand.Length == 0 || cand.Contains('?') || (expectedCandLen > 0 && cand.Length != expectedCandLen) || cand.Any(c => c < '0' || c > '9'))
+                        {
+                            unitReasons.Add("准考证号未填清或位数不符");
+                            continue;
+                        }
+                        if (!batchSeenCandidates.Add(cand))
+                        {
+                            unitReasons.Add("同子批次内存在重复准考证号");
+                            continue;
+                        }
+                        if (!openRoster && !rosterNames.ContainsKey(cand))
+                        {
+                            unitReasons.Add("准考证号不在当前最新应考名单中");
+                            continue;
+                        }
+                        if (subjectIndex.ServerConfirmedCandidates.Contains(cand))
+                        {
+                            unitReasons.Add("同科服务端已有该考生已确认答卷，按异常保留");
+                            continue;
+                        }
+                        if (subjectIndex.LocalUnpairedOccurrences.TryGetValue(cand, out var occ) && occ.Count > 1)
+                        {
+                            unitReasons.Add("同科或同批本机记录存在重复考号，按异常保留");
+                            continue;
+                        }
+                    }
+                }
+
+                // Check deterministic pairing mapping when no lower-level error prevented pairing.
+                if (unitReasons.Count == 0)
+                {
+                    var orderedBacks = b.Sides == 2 ? (b.BackOrder == "reverse" ? backs.Reverse().ToArray() : backs) : Array.Empty<PageRow>();
+                    var hasLocalPairs = b.LocalPairsJson != "[]" && b.LocalPairsJson.Length > 2;
+                    if (!hasLocalPairs)
+                    {
+                        if (b.Sides == 2 && b.CaptureMode != "duplex")
+                            unitReasons.Add("历史分面/反序批次尚未形成确定配页映射，暂不拆分上传");
+                    }
+                    else
+                    {
+                        var pairsJson = ParseJson(b.LocalPairsJson);
+                        if (pairsJson.ValueKind != JsonValueKind.Array || pairsJson.GetArrayLength() != fronts.Length)
+                        {
+                            unitReasons.Add("本地配页映射数量与当前页面不一致");
+                        }
+                        else
+                        {
+                            var idx = 0;
+                            foreach (var pair in pairsJson.EnumerateArray())
+                            {
+                                var pids = pair.TryGetProperty("pages", out var pe) && pe.ValueKind == JsonValueKind.Array
+                                    ? pe.EnumerateArray().Select(x => x.GetString() ?? "").ToArray()
+                                    : Array.Empty<string>();
+                                var expectedPids = b.Sides == 2
+                                    ? new[] { fronts[idx].CaptureId, orderedBacks[idx].CaptureId }
+                                    : new[] { fronts[idx].CaptureId };
+                                if (!pids.SequenceEqual(expectedPids))
+                                {
+                                    unitReasons.Add("配页顺序或反序映射与服务端配对规则不一致");
+                                    break;
+                                }
+                                idx++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unitReasons.Count > 0)
+            {
+                remainingPending += paperCount;
+                var summaryReason = string.Join("；", unitReasons.Distinct());
+                if (isSplitOrReverseOrMulti && papers.Count(p => p.StageGroup != "excluded") > 1)
+                    summaryReason = $"[{modeLabel}整批] {summaryReason}（保留原图与批次号，暂不拆分上传）";
+                foreach (var p in papers.Where(x => x.StageGroup != "excluded" && x.StageGroup != "uploaded"))
+                {
+                    skipped.Add(new NormalUploadSkippedItem(
+                        p.Key,
+                        b.Id,
+                        sheetNumbers.GetValueOrDefault(p.Key, firstNumber),
+                        p.IssueDetail.Length > 0 ? p.IssueDetail : summaryReason));
+                }
+                if (!papers.Any(x => x.StageGroup != "excluded" && x.StageGroup != "uploaded"))
+                {
+                    skipped.Add(new NormalUploadSkippedItem(primaryKey, b.Id, firstNumber, summaryReason));
+                }
+            }
+            else
+            {
+                var pendingFaceCount = activePages.Count(p => p.Status != "uploaded");
+                units.Add(new NormalUploadUnit(b.Id, primaryKey, firstNumber, paperCount, pendingFaceCount, modeLabel));
+                uploadableSheets += paperCount;
+            }
+        }
+
+        return new NormalUploadPlan(
+            ScopeKey: scopeKey,
+            GroupFrozen: groupFrozen,
+            UploadableSheets: uploadableSheets,
+            UploadableBatches: units.Count,
+            RemainingPendingSheets: remainingPending,
+            ConfirmedSheets: confirmedSheets,
+            Units: units,
+            Skipped: skipped
+        );
+    }
+}

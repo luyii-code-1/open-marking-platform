@@ -175,7 +175,20 @@ from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_
 
 
 def list_route(kind):
-    def endpoint(current=Depends(scan_user if kind in ('projects','subjects','groups','templates','scan-batches') else user)):
+    if kind=='scan-batches':
+        def batches_endpoint(response:Response,group_id:str|None=None,current=Depends(scan_admin)):
+            filters={}
+            if group_id:filters['group_id']=group_id
+            if current['role']=='scanner':filters['scanner_device_id']=current['id']
+            response.headers['Cache-Control']='private, no-store'
+            from .room_tags import view as room_view
+            from .workflow import batch_progress
+            with connect() as db:
+                batches=find(db,kind,**filters) if filters else objects(db,kind)
+                return [{**b,'room_tags':room_view(db,b.get('room_tags',[])),**batch_progress(db,b)} for b in batches]
+        return batches_endpoint
+
+    def endpoint(current=Depends(scan_user if kind in ('projects','subjects','groups','templates') else user)):
         with connect() as db:
             if kind=='projects':db.execute('BEGIN')
             values=objects(db,kind)
@@ -187,14 +200,9 @@ def list_route(kind):
                 statistics_subjects={s['id'] for s in objects(db,'subjects') if s.get('project_id') in statistics_projects}
                 values=[{**v,'grade_name':grades.get(v.get('grade_id'),''),'template_locked':v['id'] in scanned,
                          'statistics_mode':v.get('subject_id') in statistics_subjects} for v in values]
-            if kind=='scan-batches':
-                from .room_tags import view as room_view
-                from .workflow import batch_progress
-                values=[{**v,'room_tags':room_view(db,v.get('room_tags',[])),**batch_progress(db,v)} for v in values]
             if current['role'] in ('admin','manager'):
                 return values
             if current['role']=='scanner':
-                if kind=='scan-batches':return [v for v in values if v.get('scanner_device_id')==current['id']]
                 if kind=='templates':return [{k:v[k] for k in ('id','name','group_id','paper','sides','status','revision','layout_version') if k in v} for v in values]
                 fields={'projects':('id','name','status',*STATUS_FIELDS),'subjects':('id','name','project_id'),'groups':('id','name','subject_id','template_id','frozen','grade_id','grade_name')}
                 return [{k:v[k] for k in fields[kind] if k in v} for v in values]
@@ -466,10 +474,18 @@ def print_template(identifier:str,current=Depends(admin)):
 
 
 @app.get('/api/v1/scan-batches/{identifier}/pages')
-def pages(identifier:str,current=Depends(scan_admin)):
+def pages(identifier:str,response:Response,current=Depends(scan_admin)):
+    response.headers['Cache-Control']='private, no-store'
     with connect() as db:
         scan_batch(db,identifier,current)
-        return sorted([p for p in objects(db,'pages') if p['batch_id']==identifier],key=lambda p:(p['side'],p['sequence']))
+        open_reasons={}
+        for exc in find(db,'exceptions',batch_id=identifier,status='open'):
+            if exc.get('kind')=='excellent':continue
+            pid=exc.get('page_id')
+            if pid and exc.get('reason'):open_reasons.setdefault(pid,exc['reason'])
+        rows=find(db,'pages',batch_id=identifier)
+        rows.sort(key=lambda p:(p['side'],p['sequence']))
+        return [{**p,**({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {})} for p in rows]
 
 
 @app.post('/api/v1/scan-batches/{identifier}/pages')
@@ -552,7 +568,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if batch['status']=='paired': return batch
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         template=require(db,batch['template_id'],'templates')
-        all_pages=[p for p in objects(db,'pages') if p['batch_id']==identifier and not p.get('excluded')]
+        all_pages=[p for p in find(db,'pages',batch_id=identifier) if not p.get('excluded')]
         page_list=[p for p in all_pages if not p.get('linked_submission_id')]
         if all_pages and not page_list:
             batch['status']='paired';return put(db,'scan-batches',batch,current['id'])
@@ -590,6 +606,8 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if any(number not in students for number in numbers):
             raise HTTPException(409,'准考证号未在全校学生库中匹配到，请核对考号或先维护学生档案' if is_open_roster else '考号不在学生名单中')
         if any(students[number] is None for number in numbers):raise HTTPException(409,'准考证号对应多个学生，请先核对学生资料和应考名单')
+        normal_only = (body or {}).get('normal_only') is True
+        sibling_ids = {item['id'] for item in find(db,'groups',subject_id=group['subject_id'])} if normal_only or template.get('statistics_mode') else set()
         scanned_student_objs=[]
         for index,front in enumerate(fronts):
             student=students[front['candidate_number']]
@@ -598,10 +616,8 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             student=snapshot(db,student)
             existing=find(db,'submissions',student_id=student['id'])
             if any(s['group_id']==group['id'] for s in existing):raise HTTPException(409,'已有该学生答卷，请明确执行补扫替换')
-            if template.get('statistics_mode'):
-                sibling_ids={item['id'] for item in find(db,'groups',subject_id=group['subject_id'])}
-                if any(s['group_id'] in sibling_ids and s.get('pages') for s in existing):
-                    raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
+            if any(s['group_id'] in sibling_ids and (s.get('pages') or normal_only and s.get('status')=='absent') for s in existing):
+                raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
             absent=statistics_sheet.uses_absence_mark(template) and front.get('absent_mark')
             submission=put(db,'submissions',{'group_id':batch['group_id'],'template_id':template['id'],'student_id':student['id'],'student_snapshot':student,'room_tags':batch.get('room_tags',[]),'grade_id':batch.get('grade_id'),'candidate_number':front['candidate_number'],'pages':[front['id']]+([backs[index]['id']] if template['sides']==2 else []),'status':'absent' if absent else 'ready','attendance_source':'scan_mark' if absent else 'scan'},current['id'])
             from .answer_slices import sync

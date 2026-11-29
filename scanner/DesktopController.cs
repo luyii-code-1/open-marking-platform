@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using System.Collections.Concurrent;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -66,7 +67,14 @@ public sealed class DesktopController : IDisposable
     private CancellationTokenSource? _captureCancel;
     private Task? _capture;
     private string _server="",_defaultServer="",_project="",_message="";
-    private bool _online,_tickRunning,_revoked,_disposed,_connecting;
+    private bool _online,_tickRunning,_revoked,_disposed,_connecting,_recoveryOnly;
+    private long _projectEpoch,_lastOnlineProbeAt;
+    private readonly ConcurrentDictionary<string,RemoteGroupSnapshot> _remoteGroups=new();
+    private readonly ConcurrentDictionary<string,byte> _deletedServerBatches=new();
+    private readonly object _batchJobLock=new();
+    private CancellationTokenSource? _batchJobCts;
+    private Task? _batchJobTask;
+    private BatchJobSnapshot? _batchJob;
     public Action<string>? NavigateRequested {get;set;}
     public Action? Changed {get;set;}
     public bool Capturing=>_capture is {IsCompleted:false};
@@ -128,8 +136,8 @@ public sealed class DesktopController : IDisposable
     }
     private BatchRow Batch(string id)
     {
-        var batch=_queue.Batches().FirstOrDefault(b=>b.Id==id&&b.ServerUrl==_server)??throw new InvalidOperationException("批次不存在或属于其他服务器。");
-        if(batch.TemplateJson=="{}")throw new InvalidOperationException("请先下载所属项目的题卡配置。");
+        var batch=_queue.Batches().FirstOrDefault(b=>b.Id==id&&b.ServerUrl==_server)??throw new InvalidOperationException("该批次在本机不存在（若为服务器历史批次，请仅核对结果或新建本地扫描批次）。");
+        if(batch.TemplateJson=="{}")throw new InvalidOperationException("请先读取所属项目的最新题卡配置。");
         return batch;
     }
     private void Notify(string message=""){if(message.Length>0)_message=message;Changed?.Invoke();}
@@ -139,15 +147,18 @@ public sealed class DesktopController : IDisposable
     {
         var selected=Text(args,"batch_id");var batches=_queue.Batches().Where(b=>b.ServerUrl==_server&&b.ProjectId==_project).ToArray();
         var batch=batches.FirstOrDefault(b=>b.Id==selected);
+        var selectedGroupId=Text(args,"group_id",batch?.GroupId??"");
         var counts=_queue.Counts();
         var offset=args.TryGetProperty("offset",out var start)?Math.Max(0,start.GetInt32()):0;
         var roomScope=Text(args,"page_scope")=="room";
         var visible=batch is null?[]:roomScope?batches.Where(b=>b.GroupId==batch.GroupId&&ScopeKey(b)==ScopeKey(batch)).OrderBy(b=>b.CreatedAt).ToArray():[batch];
+        HashSet<string>? runFilterIds=null;
         if(roomScope&&args.TryGetProperty("run",out var run)&&run.ValueKind==JsonValueKind.Object)
         {
             var anchor=Text(run,"anchorId");
             var prior=run.GetProperty("previousIds").EnumerateArray().Select(v=>v.GetString()).ToHashSet();
             visible=visible.Where(b=>b.Id==anchor||!prior.Contains(b.Id)).ToArray();
+            runFilterIds=visible.Select(b=>b.Id).ToHashSet();
         }
         var displayed=new List<(BatchRow Batch,PageRow Page,int Number)>();
         var total=0;var sheetOffset=0;
@@ -160,6 +171,10 @@ public sealed class DesktopController : IDisposable
         }
         var projects=_packages.Values.Select(p=>new{id=Text(p.GetProperty("project"),"id"),name=Text(p.GetProperty("project"),"name"),exam_status=Text(p.GetProperty("project"),"exam_status","in_progress"),downloaded_at=Text(p,"downloaded_at")}).ToArray();
         var catalogPath=Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json");
+        var catalogJson=File.Exists(catalogPath)?Json(File.ReadAllText(catalogPath)):Json("{\"projects\":[]}");
+        var catalogProjectIds=new HashSet<string>();
+        if(catalogJson.ValueKind==JsonValueKind.Object&&catalogJson.TryGetProperty("projects",out var catProjects)&&catProjects.ValueKind==JsonValueKind.Array)
+            foreach(var cp in catProjects.EnumerateArray())catalogProjectIds.Add(Text(cp,"id"));
         var groupLookup=_packages.TryGetValue(_project,out var activePkg)&&activePkg.TryGetProperty("groups",out var pkgGroups)
             ?pkgGroups.EnumerateArray().ToDictionary(g=>Text(g,"id"))
             :new Dictionary<string,JsonElement>();
@@ -171,9 +186,59 @@ public sealed class DesktopController : IDisposable
             return names;
         }
         var rosterByGroup=new Dictionary<string,Dictionary<string,string>>();
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
-            projects,catalog=File.Exists(catalogPath)?Json(File.ReadAllText(catalogPath)):Json("{\"projects\":[]}"),
+        var serverBatches=_queue.Batches().Where(b=>b.ServerUrl==_server).ToArray();
+        var localRecovery=OnlineWorkspace.BuildLocalRecovery(serverBatches,counts,catalogProjectIds);
+        RemoteGroupSnapshot? remoteSnapshot=selectedGroupId.Length>0&&_remoteGroups.TryGetValue(selectedGroupId,out var rg)?rg:null;
+        JsonElement? activeGroupPkg=selectedGroupId.Length>0&&groupLookup.TryGetValue(selectedGroupId,out var agp)?agp:null;
+        var deletedIds=new HashSet<string>(_deletedServerBatches.Keys);
+        var activeSubjectId=activeGroupPkg is JsonElement agSubj?Text(agSubj,"subject_id"):"";
+        var isGroupAnon=activeGroupPkg is JsonElement agAnonRoot&&agAnonRoot.TryGetProperty("template",out var tAnonRoot)&&tAnonRoot.TryGetProperty("statistics_sheet",out var ssRoot)&&ssRoot.ValueKind==JsonValueKind.True;
+        var activePkgNullable=_packages.TryGetValue(_project,out var activePkgVal)?activePkgVal:(JsonElement?)null;
+        var subjectIndex=selectedGroupId.Length>0
+            ?OnlineWorkspace.BuildSubjectCandidateIndex(activeSubjectId,batches,_queue.Pages,activePkgNullable,_remoteGroups,deletedIds)
+            :null;
+        var groupLocalBatches=selectedGroupId.Length>0?batches.Where(b=>b.GroupId==selectedGroupId).ToArray():[];
+        var mergedGroupBatches=selectedGroupId.Length>0
+            ?OnlineWorkspace.BuildMergedGroupBatches(selectedGroupId,groupLocalBatches,remoteSnapshot,_queue.Pages,activeGroupPkg,deletedIds,subjectIndex,isGroupAnon)
+            :Array.Empty<object>();
+        var selectedScopeKey=Text(args,"scope_key");
+        if(selectedScopeKey.Length==0&&batch is not null)selectedScopeKey=OnlineWorkspace.ScopeKeyForLocal(batch);
+        else if(selectedScopeKey.Length==0&&selected.Length>0&&remoteSnapshot is not null&&remoteSnapshot.Batches.TryGetValue(selected,out var selRemote))selectedScopeKey=OnlineWorkspace.ScopeKeyForRemote(selRemote.Batch);
+        IReadOnlyList<object> mergedPapers=Array.Empty<object>();
+        NormalUploadPlan? normalPlan=null;
+        if(selectedGroupId.Length>0&&selectedScopeKey.Length>0)
+        {
+            var groupRoster=RosterNames(selectedGroupId);
+            var groupRosterMode=activeGroupPkg is JsonElement ag&&ag.ValueKind==JsonValueKind.Object?Text(ag,"roster_mode"):"";
+            var isOpenRoster=groupRosterMode=="open";
+            var isAnon=isGroupAnon;
+            var groupFrozen=activeGroupPkg is JsonElement agFr&&agFr.TryGetProperty("frozen",out var fr)&&fr.ValueKind==JsonValueKind.True;
+            var activeTplId=activeGroupPkg is JsonElement agT&&agT.TryGetProperty("template",out var tEl)?Text(tEl,"id"):"";
+            var activeTplRev=activeGroupPkg is JsonElement agR&&agR.TryGetProperty("template",out var tRev)&&tRev.TryGetProperty("revision",out var rEl)?rEl.GetInt32():0;
+            var activeCfgHash=activeGroupPkg is JsonElement agH?Text(agH,"config_sha256"):"";
+            mergedPapers=OnlineWorkspace.BuildMergedScopePapers(
+                selectedGroupId,selectedScopeKey,groupLocalBatches,remoteSnapshot,_queue.Pages,_queue.Root,
+                groupRoster,groupRosterMode,isOpenRoster,isAnon,groupFrozen,activeTplId,activeTplRev,activeCfgHash,deletedIds,runFilterIds,subjectIndex);
+            normalPlan=OnlineWorkspace.EvaluateNormalUploadScope(
+                selectedGroupId,selectedScopeKey,batches,_queue.Pages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds);
+        }
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+            projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
+            local_recovery=localRecovery,
+            group_batches_merged=mergedGroupBatches,
+            merged_papers=mergedPapers,
+            normal_upload_summary=normalPlan is null?null:new{
+                scope_key=normalPlan.ScopeKey,
+                group_frozen=normalPlan.GroupFrozen,
+                uploadable_sheets=normalPlan.UploadableSheets,
+                uploadable_batches=normalPlan.UploadableBatches,
+                remaining_pending_sheets=normalPlan.RemainingPendingSheets,
+                confirmed_sheets=normalPlan.ConfirmedSheets,
+                skipped=normalPlan.Skipped,
+            },
+            group_sync_error=remoteSnapshot?.Error??"",
+            batch_job=SnapshotBatchJob(),
             batches=batches.Select(b=>{
                 var captured=counts.GetValueOrDefault(b.Id);
                 var mode=b.RosterMode.Length>0?b.RosterMode:(groupLookup.TryGetValue(b.GroupId,out var g)?Text(g,"roster_mode"):"");
@@ -211,7 +276,7 @@ public sealed class DesktopController : IDisposable
 
     public async Task<object?> Invoke(string method,JsonElement args)
     {
-        if(Processing&&method is "clearRoom" or "correctAnswer" or "retryPage" or "exclude" or "upload" or "sendForReview" or "downloadProject")
+        if(Processing&&method is "clearRoom" or "correctAnswer" or "retryPage" or "exclude" or "upload" or "uploadNormal" or "sendForReview" or "downloadProject")
             throw new InvalidOperationException("后台正在识读已采集的页面，请等待识读完成。");
         switch(method)
         {
@@ -255,20 +320,38 @@ public sealed class DesktopController : IDisposable
                     if(Capturing||Processing||_tickRunning||_uploadGate.CurrentCount==0)throw new InvalidOperationException("请等待当前扫描和上传结束后再切换服务器。");
                     using var offlineServer=new ApiClient(Text(args,"server_url"));
                     _ = CancelUpdateTask();
+                    ResetOnlineSessionState(resetRecovery:false);
                     _server=offlineServer.ServerUrl;_online=false;_api?.Dispose();_api=null;LoadPackages();SaveSettings();
+                }
+                if(!_selfTest)
+                {
+                    var pendingBatches=_queue.Batches().Where(b=>b.ServerUrl==_server&&b.Status!="paired"&&_queue.Pages(b.Id).Any(p=>p.Status!="excluded")).ToArray();
+                    if(pendingBatches.Length==0)throw new InvalidOperationException("请连接服务器后直接打开考试项目；当前本机无待上传的历史记录。");
+                    _recoveryOnly=true;_sessionOpen=true;ResumeRecognition();return State(args);
                 }
                 if(_packages.IsEmpty)throw new InvalidOperationException("请先连接服务器并下载项目。");
                 _sessionOpen=true;ResumeRecognition();return State(args);
+            case "enterRecovery":
+                if(Text(args,"server_url").Length>0&&Text(args,"server_url")!=_server)
+                {
+                    if(Capturing||Processing||_tickRunning||_uploadGate.CurrentCount==0)throw new InvalidOperationException("请等待当前扫描和上传结束后再切换服务器。");
+                    using var recServer=new ApiClient(Text(args,"server_url"));
+                    _ = CancelUpdateTask();
+                    ResetOnlineSessionState(resetRecovery:false);
+                    _server=recServer.ServerUrl;_online=false;_api?.Dispose();_api=null;LoadPackages();SaveSettings();
+                }
+                _recoveryOnly=true;_sessionOpen=true;ResumeRecognition();return State(args);
             case "connect":
                 if(_connecting)throw new InvalidOperationException("正在连接服务器，请稍后重试。");
                 _connecting=true;
                 try
                 {
-                if(Capturing||Processing||_tickRunning)throw new InvalidOperationException("正在采集、识读或同步，请完成后再切换连接。");
+                if(Capturing||Processing||_tickRunning||_uploadGate.CurrentCount==0)throw new InvalidOperationException("正在采集、识读或同步，请完成后再切换连接。");
                 using(var validate=new ApiClient(Text(args,"server_url")))
                 {
                 if(_server.Length>0&&!_servers.Contains(_server))_servers.Add(_server);
                 _ = CancelUpdateTask();
+                ResetOnlineSessionState(resetRecovery:true);
                 _api?.Dispose();_api=Api(validate.ServerUrl);_server=validate.ServerUrl;_online=false;_revoked=false;LoadPackages();SaveSettings();
                 }
                 using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
@@ -281,33 +364,68 @@ public sealed class DesktopController : IDisposable
                 }
                 if(_defaultServer.Length==0||args.TryGetProperty("set_default",out var defaultServer)&&defaultServer.ValueKind==JsonValueKind.True)_defaultServer=_server;
                 SaveSettings();
-                _online=true;_sessionOpen=true;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接。选择考试项目并下载配置。");return new{page_url=PageUrl()};
+                _online=true;_sessionOpen=true;_recoveryOnly=false;_lastOnlineProbeAt=Environment.TickCount64;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接，请直接选择考试项目。");return new{page_url=PageUrl()};
                 }
                 finally{_connecting=false;}
             case "refreshCatalog":
-                if(!_online||_api is null)throw new InvalidOperationException("请先连接服务器。");
-                var refreshed=await _api.Get("scanner/catalog",_lifetime.Token);
-                Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),refreshed.GetRawText());
-                Notify("项目状态已更新。");return State(args);
-            case "downloadProject":
-                if(!_online||_api is null)throw new InvalidOperationException("下载项目需要连接服务器。");
-                var id=Guid.Parse(Text(args,"project_id")).ToString();var data=await _api.Get($"scanner/projects/{id}/package?capability=external-sheet-1,statistics-sheet-1,statistics-external-1",_lifetime.Token);
-                var packageFields=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(data.GetRawText())!;packageFields["downloaded_at"]=JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.ToString("O"));
-                data=JsonSerializer.SerializeToElement(packageFields);Save(ProjectPath(id),data.GetRawText());_packages[id]=data;
-                foreach(var batch in _queue.Batches().Where(b=>b.ServerUrl==_server))
+                if(!_online||_api is null||_revoked)throw new InvalidOperationException("请先连接服务器。");
+                try
                 {
-                    var group=data.GetProperty("groups").EnumerateArray().FirstOrDefault(g=>Text(g,"id")==batch.GroupId&&Text(g.GetProperty("template"),"id")==batch.TemplateId&&g.GetProperty("template").GetProperty("revision").GetInt32()==batch.TemplateRevision);
-                    if(group.ValueKind==JsonValueKind.Undefined)continue;Bind(batch,id,group);_queue.SaveDesktopBatch(batch);
+                    var refreshed=await _api.Get("scanner/catalog",_lifetime.Token);
+                    Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),refreshed.GetRawText());
+                    _lastOnlineProbeAt=Environment.TickCount64;
+                    Notify("项目目录已更新。");return State(args);
                 }
-                _project=id;SaveSettings();Notify("项目配置已下载，可离线扫描。");return State(Json("{}"));
+                catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();throw new InvalidOperationException("设备授权已停用，请先核查设备授权。");}
+                catch(Exception error)when(error is not (OutOfMemoryException or InvalidOperationException)){_online=false;throw new InvalidOperationException("刷新项目目录失败，当前已转为断网保护。",error);}
+            case "downloadProject":
             case "openProject":
                 if(Capturing)throw new InvalidOperationException("请先停止扫描再切换项目。");
-                id=Text(args,"project_id");if(!_packages.ContainsKey(id))throw new InvalidOperationException("请先联网下载项目配置。");_project=id;SaveSettings();return State(Json("{}"));
+                var targetProjectId=Guid.Parse(Text(args,"project_id")).ToString();
+                if(_recoveryOnly&&!_selfTest)
+                {
+                    if(!_packages.ContainsKey(targetProjectId))throw new InvalidOperationException("当前处于离线待传恢复视图，无法打开未在本地的服务器项目。");
+                    Interlocked.Increment(ref _projectEpoch);_remoteGroups.Clear();_project=targetProjectId;SaveSettings();return State(args);
+                }
+                if(!_online||_api is null||_revoked)
+                {
+                    if(_selfTest&&method=="openProject"&&_packages.ContainsKey(targetProjectId)){_project=targetProjectId;SaveSettings();return State(args);}
+                    throw new InvalidOperationException(_revoked?"设备授权已失效，请核查授权。":"打开项目需要连接服务器以读取最新授权配置。");
+                }
+                Interlocked.Increment(ref _projectEpoch);
+                _remoteGroups.Clear();
+                var openedPackage=await FetchProjectPackageAsync(targetProjectId);
+                if(openedPackage is null)return State(args);
+                _project=targetProjectId;SaveSettings();
+                var initialGroup=Text(args,"group_id");
+                var initialScope=Text(args,"scope_key");
+                if(initialGroup.Length>0)await SyncGroupAsync(initialGroup,force:true,targetScopeKey:initialScope.Length>0?initialScope:null);
+                Notify("已读取服务器最新项目配置。");return State(args);
+            case "syncGroup":
+                var syncGroupId=Text(args,"group_id");
+                if(syncGroupId.Length==0)throw new ArgumentException("请指定题卡组编号。");
+                var forceSync=args.TryGetProperty("force",out var forceEl)&&forceEl.ValueKind==JsonValueKind.True;
+                var reqScopeKey=Text(args,"scope_key");
+                if(reqScopeKey.Length==0)
+                {
+                    var reqBatchId=Text(args,"batch_id");
+                    if(reqBatchId.Length>0)
+                    {
+                        var localScope=_queue.Batches().FirstOrDefault(b=>b.Id==reqBatchId&&b.ServerUrl==_server);
+                        if(localScope is not null)reqScopeKey=OnlineWorkspace.ScopeKeyForLocal(localScope);
+                        else if(_remoteGroups.TryGetValue(syncGroupId,out var rgSnap)&&rgSnap.Batches.TryGetValue(reqBatchId,out var rbd))
+                            reqScopeKey=OnlineWorkspace.ScopeKeyForRemote(rbd.Batch);
+                    }
+                }
+                await SyncGroupAsync(syncGroupId,forceSync,reqScopeKey.Length>0?reqScopeKey:null);
+                return State(args);
             case "createBatch":
                 if(_revoked)throw new InvalidOperationException("设备授权已失效，请重新连接并核查授权。");
-                if(!_packages.TryGetValue(_project,out var project))throw new InvalidOperationException("请先打开已下载的考试项目。");
-                var selected=project.GetProperty("groups").EnumerateArray().First(g=>Text(g,"id")==Text(args,"group_id"));
-                if(selected.GetProperty("frozen").GetBoolean())throw new InvalidOperationException("该题卡组已发布，请联网刷新项目并核查。");
+                var targetGroupId=Text(args,"group_id");
+                await EnsureGroupWritableOnlineAsync(targetGroupId);
+                if(!_packages.TryGetValue(_project,out var project))throw new InvalidOperationException("请先打开考试项目。");
+                var selected=project.GetProperty("groups").EnumerateArray().First(g=>Text(g,"id")==targetGroupId);
+                if(selected.GetProperty("frozen").GetBoolean())throw new InvalidOperationException("该题卡组已发布，请刷新项目并核查。");
                 var template=selected.GetProperty("template");var sides=template.GetProperty("sides").GetInt32();
                 var mode=sides==2?Text(args,"capture_mode","duplex"):"separate";var order=mode=="duplex"?"same":Text(args,"back_order","same");
                 if(mode is not ("duplex" or "separate")||order is not ("same" or "reverse"))throw new InvalidOperationException("扫描模式无效。");
@@ -324,7 +442,7 @@ public sealed class DesktopController : IDisposable
                     if(created.DuplexFirstSide is not ("front" or "back"))throw new InvalidOperationException("请先校准并选择扫描仪正面或背面先出图。");
                 }
                 var tags=isLocalGroup?Array.Empty<JsonElement>():(project.TryGetProperty("room_tags",out var availableTags)?availableTags.EnumerateArray().Where(t=>tagIds.Contains(Text(t,"id"))).ToArray():[]);
-                if(!isLocalGroup&&(tagIds.Distinct().Count()!=tagIds.Length||tags.Length!=tagIds.Length))throw new InvalidOperationException("考场标签不在已下载的项目配置中，请刷新项目。");
+                if(!isLocalGroup&&(tagIds.Distinct().Count()!=tagIds.Length||tags.Length!=tagIds.Length))throw new InvalidOperationException("考场标签不在项目配置中，请刷新项目。");
                 var gradeId=Text(selected,"grade_id");
                 if(!isLocalGroup&&gradeId.Length>0&&tags.Length>0&&(tags.Length!=1||Text(tags[0],"group_id")!=created.GroupId||Text(tags[0],"grade_id")!=gradeId||tags[0].TryGetProperty("archived",out var stopped)&&stopped.GetBoolean()))
                     throw new InvalidOperationException("请选择当前题卡组年级下的一个有效考场，并刷新项目配置。");
@@ -401,6 +519,7 @@ public sealed class DesktopController : IDisposable
                 var scanBatch=Batch(Text(args,"batch_id"));CheckCapture(scanBatch);
                 var deviceId=Text(args,"device_id");
                 if(!_devices.Any(d=>Text(d,"id")==deviceId))throw new InvalidOperationException("请先发现并选择扫描仪。");
+                await EnsureGroupWritableOnlineAsync(scanBatch.GroupId,scanBatch);
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
                 _captureCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _capture=Capture(scanBatch,async receive=>await DevicePlugin.Acquire(Executable(),_driver,deviceId,scanBatch.Paper,scanBatch.CaptureMode=="duplex",ScanSettings,receive,_captureCancel.Token),side);Notify();return new{started=true};
@@ -408,6 +527,7 @@ public sealed class DesktopController : IDisposable
             case "import":
                 if(Capturing)throw new InvalidOperationException("请先停止扫描。");
                 var importBatch=Batch(Text(args,"batch_id"));CheckCapture(importBatch);
+                await EnsureGroupWritableOnlineAsync(importBatch.GroupId,importBatch);
                 var dialog=new FileDialog{Multiselect=true,Filter="扫描图像|*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp"};if(dialog.ShowDialog()!=true)return null;
                 var importSide=importBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");var files=dialog.FileNames.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToArray();
                 _captureCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -424,10 +544,27 @@ public sealed class DesktopController : IDisposable
             case "pageReview":return RoomReview(Batch(Text(args,"batch_id")),single:true);
             case "roomReview":return RoomReview(Batch(Text(args,"batch_id")));
             case "upload":
-                var scope=Batch(Text(args,"batch_id"));
                 if(Capturing||_connecting||_tickRunning)throw new InvalidOperationException("请等待当前操作完成。");
+                var uploadBatchId=Text(args,"batch_id");
+                var uploadGroupId=Text(args,"group_id");
+                var uploadScopeKey=Text(args,"scope_key");
+                BatchRow[] roomSheets;
+                if(uploadBatchId.Length>0&&_queue.Batches().Any(b=>b.Id==uploadBatchId&&b.ServerUrl==_server))
+                {
+                    var scope=Batch(uploadBatchId);
+                    uploadGroupId=scope.GroupId;
+                    roomSheets=RoomSheets(scope);
+                }
+                else if(uploadGroupId.Length>0&&uploadScopeKey.Length>0)
+                {
+                    roomSheets=_queue.Batches().Where(b=>b.ServerUrl==_server&&b.GroupId==uploadGroupId&&OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey).ToArray();
+                }
+                else
+                {
+                    throw new InvalidOperationException("本批次暂无待上传的本地答卷。");
+                }
+                if(!_selfTest&&uploadGroupId.Length>0)await EnsureGroupWritableOnlineAsync(uploadGroupId);
                 var retryFailed=args.TryGetProperty("retry_failed",out var retryEl)&&retryEl.ValueKind==JsonValueKind.True;
-                var roomSheets=RoomSheets(scope);
                 if(retryFailed)
                 {
                     foreach(var item in roomSheets.Where(b=>b.Status=="frozen"&&b.Error.StartsWith("同步被服务器拒绝")))
@@ -439,16 +576,26 @@ public sealed class DesktopController : IDisposable
                             catch(InvalidOperationException error){Freeze(item,error.Message);}
                         }
                     }
-                    roomSheets=RoomSheets(scope);
+                    roomSheets=uploadBatchId.Length>0&&_queue.Batches().Any(b=>b.Id==uploadBatchId&&b.ServerUrl==_server)
+                        ?RoomSheets(Batch(uploadBatchId))
+                        :_queue.Batches().Where(b=>b.ServerUrl==_server&&b.GroupId==uploadGroupId&&OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey).ToArray();
                 }
                 if(roomSheets.Any(b=>b.Status=="frozen"||b.Status=="open"&&_queue.Pages(b.Id).Any(p=>p.Status!="excluded")))
                     throw new InvalidOperationException("请先核对本批次的异常或未完成答卷。");
                 var ready=roomSheets.Where(b=>b.Status=="local_paired").ToArray();
                 if(ready.Length==0)throw new InvalidOperationException("本批次暂无待上传答卷。");
+                if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId,ready[0]);
                 _ = UploadRoom(ready);return new{started=true};
+            case "uploadNormal":
+                return await StartNormalUploadAsync(args);
             case "refreshBatch":
                 if(Capturing)throw new InvalidOperationException("请先停止采集再核查批次状态。");
-                var refresh=Batch(Text(args,"batch_id"));await RefreshBatch(refresh);return State(args);
+                var refreshId=Text(args,"batch_id");
+                var localRefresh=_queue.Batches().FirstOrDefault(b=>b.Id==refreshId&&b.ServerUrl==_server);
+                if(localRefresh is not null)await RefreshBatch(localRefresh);
+                var refreshGid=Text(args,"group_id",localRefresh?.GroupId??"");
+                if(refreshGid.Length>0)await SyncGroupAsync(refreshGid,force:true);
+                return State(args);
             case "sendForReview":
                 if(Capturing||_api?.LoggedIn!=true)throw new InvalidOperationException("请停止采集并连接服务器。");
                 var reviewBatch=Batch(Text(args,"batch_id"));var reviewPage=_queue.Pages(reviewBatch.Id).First(p=>p.CaptureId==Text(args,"page_id"));
@@ -494,8 +641,15 @@ public sealed class DesktopController : IDisposable
                 if(Capturing)throw new InvalidOperationException("请先停止采集。");
                 var excludeBatch=Batch(Text(args,"batch_id"));if(excludeBatch.Status=="paired")throw new InvalidOperationException("批次已提交，请在管理端处理补扫。");
                 var excludePage=_queue.Pages(excludeBatch.Id).First(p=>p.CaptureId==Text(args,"page_id"));
-                foreach(var page in _queue.Pages(excludeBatch.Id).Where(p=>excludeBatch.CaptureMode=="duplex"?p.Sequence==excludePage.Sequence:p.CaptureId==excludePage.CaptureId))_queue.PageExcluded(page.CaptureId);
+                var linkedExclude=_queue.Pages(excludeBatch.Id).Where(p=>excludeBatch.CaptureMode=="duplex"?p.Sequence==excludePage.Sequence:p.CaptureId==excludePage.CaptureId).Select(p=>p.CaptureId).ToArray();
+                if(_online&&_api?.LoggedIn==true&&_remoteGroups.TryGetValue(excludeBatch.GroupId,out var exSnap)&&exSnap.Batches.ContainsKey(excludeBatch.Id))
+                {
+                    await _api.Post($"scanner/batches/{excludeBatch.Id}/exclude",new{page_ids=linkedExclude,reason="操作员在扫描台排除并保留原图"},_lifetime.Token);
+                }
+                _queue.ExcludePages(linkedExclude);
                 _queue.BatchStatus(excludeBatch.Id,"open");Notify("原图已保留，请整张重扫。");return State(args);
+            case "batchOperation":
+                return StartBatchOperation(args);
             case "originalPage":
                 var original=_queue.Pages(Batch(Text(args,"batch_id")).Id).Single(p=>p.CaptureId==Text(args,"page_id"));
                 var correctedPath=Path.Combine(_queue.Root,"processed",original.CaptureId,"normalized.png");
@@ -528,7 +682,7 @@ public sealed class DesktopController : IDisposable
         var group=_packages[batch.ProjectId].GetProperty("groups").EnumerateArray().First(g=>Text(g,"id")==batch.GroupId);
         var isOpen=IsOpenRoster(group);
         if(!isOpen&&group.TryGetProperty("roster",out var roster)&&roster.ValueKind==JsonValueKind.Array){
-            if(roster.GetArrayLength()==0)return "题卡应考名单为空，请在后台设置名单后重新下载项目，再重试本地识读。";
+            if(roster.GetArrayLength()==0)return "题卡应考名单为空，请在后台设置名单，刷新项目后再重试识读。";
             if(!roster.EnumerateArray().Any(s=>Text(s,"candidate_number")==candidate))return "准考证号不在当前题卡应考名单中，请核对名单或原图。";
         }
         if((group.TryGetProperty("confirmed_candidates",out var known)&&known.EnumerateArray().Any(s=>s.GetString()==candidate))||
@@ -650,7 +804,13 @@ public sealed class DesktopController : IDisposable
 
     private async Task UploadRoom(BatchRow[] sheets)
     {
-        try{await Tick(sheets);}
+        try
+        {
+            await Tick(sheets);
+            var first=sheets.FirstOrDefault();
+            var gid=first?.GroupId??"";
+            if(gid.Length>0&&_online&&!_recoveryOnly&&!_disposed)await SyncGroupAsync(gid,force:true,targetScopeKey:first is not null?OnlineWorkspace.ScopeKeyForLocal(first):"");
+        }
         catch(Exception error)when(error is not OutOfMemoryException){Notify("上传暂停："+error.Message);}
     }
 
@@ -723,10 +883,24 @@ public sealed class DesktopController : IDisposable
             var wasOnline=_online;
             if(_api?.LoggedIn!=true||!_online)
             {
+                if(_recoveryOnly&&requested is null)return;
                 _api??=Api(_server);using var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(6));
-                try{await _api.ConnectDevice(timeout.Token);_online=true;_revoked=false;if(!wasOnline)TriggerUpdateCheck();}
+                try{await _api.ConnectDevice(timeout.Token);_online=true;_revoked=false;_lastOnlineProbeAt=Environment.TickCount64;if(!wasOnline){TriggerUpdateCheck();_ = ReconcileOnReconnectAsync();}}
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();if(requested is not null)throw;return;}
                 catch(Exception error)when(error is not OutOfMemoryException){_online=false;if(requested is not null)throw new InvalidOperationException("暂时无法连接服务器，本地数据保留。",error);return;}
+            }
+            else if(requested is null&&!Capturing&&Environment.TickCount64-_lastOnlineProbeAt>=15_000)
+            {
+                using var probeTimeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                probeTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    var probeCatalog=await _api.Get("scanner/catalog",probeTimeout.Token);
+                    Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),probeCatalog.GetRawText());
+                    _lastOnlineProbeAt=Environment.TickCount64;
+                }
+                catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();return;}
+                catch(Exception)when(!_lifetime.IsCancellationRequested){_online=false;return;}
             }
             if(requested is null)return;
             if(!await _uploadGate.WaitAsync(0,_lifetime.Token))return;
@@ -739,28 +913,8 @@ public sealed class DesktopController : IDisposable
                     if(!pages.Any(p=>p.Status=="pending"&&p.RecognitionJson!="{}")&&batch.Status!="local_paired")continue;
                     try
                     {
-                        var registered=await _api.RegisterBatch(batch,_lifetime.Token);
-                        if(Text(registered,"status")=="paired"){_queue.BatchStatus(batch.Id,"paired");continue;}
-                        var excluded=pages.Where(p=>p.Status=="excluded").ToArray();
-                        foreach(var page in excluded)await _api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=new[]{page.CaptureId},reason="操作员排除页面并保留本地原图"},_lifetime.Token);
-                        Dictionary<string,JsonElement>? previousUploads = null;
-                        foreach(var page in pages.Where(p=>p.Status=="pending"&&p.RecognitionJson!="{}"))
-                        {
-                            JsonElement? legacyRemote = null;
-                            if (page.LegacyJpeg && page.UploadSha256.Length == 0 && File.Exists(SheetPath(page)))
-                            {
-                                // An older client may have lost the HTTP response after its Q80 file was accepted.
-                                previousUploads ??= (await _api.Get($"scan-batches/{batch.Id}/pages", _lifetime.Token))
-                                    .EnumerateArray().ToDictionary(row => Text(row, "id"));
-                                if (previousUploads.TryGetValue(page.CaptureId, out var remote)) legacyRemote = remote;
-                            }
-                            var sheet=await PrepareSheet(page, legacyRemote);
-                            var accepted=await _api.UploadProcessed(page,_queue.Root,sheet,_lifetime.Token);ApplyRemote(page,accepted);Notify();
-                        }
-                        if(batch.Status=="local_paired"&&_queue.Pages(batch.Id).All(p=>p.Status is "uploaded" or "excluded"))
-                        {
-                            await _api.Post($"scan-batches/{batch.Id}/pair",new{local_pairs=Json(batch.LocalPairsJson)},_lifetime.Token);_queue.BatchStatus(batch.Id,"paired");Notify("批次已同步并由服务器确认。");
-                        }
+                        if(await UploadReadyBatchAsync(_api,batch,pages,false,_lifetime.Token))
+                            Notify("批次已同步并由服务器确认。");
                     }
                     catch(ApiException error)when(error.StatusCode is 403 or 404 or 409 or 422){if(error.StatusCode==403){_revoked=true;_captureCancel?.Cancel();}Freeze(batch,"同步被服务器拒绝："+error.Message);throw;}
                 }
@@ -770,6 +924,40 @@ public sealed class DesktopController : IDisposable
         catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){ }
         catch(Exception error)when(error is not OutOfMemoryException){_online=false;Notify("上传暂停，本地队列保留："+error.Message);if(requested is not null)throw;}
         finally{_tickRunning=false;Changed?.Invoke();}
+    }
+
+    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel)
+    {
+        var registered=await api.RegisterBatch(batch,cancel);
+        if(Text(registered,"status")!="paired")
+        {
+            foreach(var page in pages.Where(p=>p.Status=="excluded"))
+                await api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=new[]{page.CaptureId},reason="操作员排除页面并保留本地原图"},cancel);
+
+            Dictionary<string,JsonElement>? previousUploads=null;
+            foreach(var page in pages.Where(p=>p.Status=="pending"&&p.RecognitionJson!="{}"))
+            {
+                JsonElement? legacyRemote=null;
+                if(page.LegacyJpeg&&page.UploadSha256.Length==0&&File.Exists(SheetPath(page)))
+                {
+                    // A previous attempt may have sent the old JPEG before losing the server response.
+                    previousUploads??=(await api.Get($"scan-batches/{batch.Id}/pages",cancel))
+                        .EnumerateArray().ToDictionary(row=>Text(row,"id"));
+                    if(previousUploads.TryGetValue(page.CaptureId,out var remote))legacyRemote=remote;
+                }
+                var sheet=await PrepareSheet(page,legacyRemote);
+                var accepted=await api.UploadProcessed(page,_queue.Root,sheet,cancel);
+                ApplyRemote(page,accepted);
+                if(!normalOnly)Notify();
+            }
+
+            if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
+                return false;
+            var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",new{local_pairs=Json(batch.LocalPairsJson),normal_only=normalOnly},cancel);
+            if(Text(confirmed,"status")!="paired")return false;
+        }
+        _queue.BatchStatus(batch.Id,"paired");
+        return true;
     }
 
     private string SheetPath(PageRow page) => Path.Combine(_queue.Root, "processed", page.CaptureId, "sheet.jpg");
@@ -952,10 +1140,822 @@ public sealed class DesktopController : IDisposable
 
     public async Task Close()
     {
+        lock(_batchJobLock)
+        {
+            _batchJobCts?.Cancel();_batchJobCts?.Dispose();_batchJobCts=null;
+        }
         var updateTask=CancelUpdateTask();
         _captureCancel?.Cancel();if(_capture is not null)await _capture;_lifetime.Cancel();_recognitionJobs.Writer.TryComplete();await _recognitionTask;
         if(updateTask is not null)await Task.WhenAny(updateTask,Task.Delay(500));
+        if(_batchJobTask is {IsCompleted:false})await Task.WhenAny(_batchJobTask,Task.Delay(500));
         while(_tickRunning)await Task.Delay(50);Dispose();
     }
-    public void Dispose(){if(_disposed)return;_disposed=true;CancelUpdateTask();_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
+    public void Dispose(){if(_disposed)return;_disposed=true;CancelUpdateTask();lock(_batchJobLock){_batchJobCts?.Cancel();_batchJobCts?.Dispose();_batchJobCts=null;}_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
+
+    private void ResetOnlineSessionState(bool resetRecovery)
+    {
+        Interlocked.Increment(ref _projectEpoch);
+        _remoteGroups.Clear();
+        _deletedServerBatches.Clear();
+        _lastOnlineProbeAt=0;
+        if(resetRecovery)_recoveryOnly=false;
+        lock(_batchJobLock)
+        {
+            _batchJobCts?.Cancel();_batchJobCts?.Dispose();_batchJobCts=null;
+            _batchJob=null;
+        }
+    }
+
+    private void ReconcileLocalBatchesWithPackage(string projectId,JsonElement data)
+    {
+        if(!data.TryGetProperty("groups",out var groupsEl)||groupsEl.ValueKind!=JsonValueKind.Array)return;
+        var groups=groupsEl.EnumerateArray().ToArray();
+        foreach(var batch in _queue.Batches().Where(b=>b.ServerUrl==_server&&b.ProjectId==projectId))
+        {
+            var group=groups.FirstOrDefault(g=>Text(g,"id")==batch.GroupId);
+            if(group.ValueKind==JsonValueKind.Undefined)continue;
+            var tpl=group.TryGetProperty("template",out var tEl)?tEl:default;
+            if(tpl.ValueKind!=JsonValueKind.Object)continue;
+            if(Text(tpl,"id")!=batch.TemplateId||tpl.GetProperty("revision").GetInt32()!=batch.TemplateRevision)continue;
+            var remoteHash=Text(group,"config_sha256");
+            if(batch.ConfigSha256.Length>0&&remoteHash.Length>0&&batch.ConfigSha256!=remoteHash)continue;
+            // Preserve the batch's original template layout and capture UUIDs; only refresh roster metadata.
+            if(group.TryGetProperty("roster",out var roster))
+                _queue.UpdateBatchRoster(batch.Id,roster.GetRawText(),Text(group,"roster_mode"));
+        }
+    }
+
+    private async Task<JsonElement?> FetchProjectPackageAsync(string projectId)
+    {
+        var api=_api;
+        if(!_online||api is not {LoggedIn:true}||_revoked)throw new InvalidOperationException("请先连接服务器。");
+        var epoch=Interlocked.Read(ref _projectEpoch);
+        var server=_server;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        JsonElement data;
+        try
+        {
+            data=await api.Get($"scanner/projects/{projectId}/package?capability=external-sheet-1,statistics-sheet-1,statistics-external-1",timeout.Token);
+        }
+        catch(ApiException error)when(error.StatusCode==403)
+        {
+            _revoked=true;_online=false;_captureCancel?.Cancel();
+            throw new InvalidOperationException("设备授权已停用，请先核查授权状态。");
+        }
+        catch(ApiException error)when(error.StatusCode==404)
+        {
+            if(!_disposed&&epoch==Interlocked.Read(ref _projectEpoch)&&server==_server&&_project==projectId){_project="";SaveSettings();}
+            throw new InvalidOperationException("该项目在服务器上已不存在或已删除，本地未上传记录已保留在待恢复区。");
+        }
+        catch(ApiException error)when(error.StatusCode==409)
+        {
+            throw new InvalidOperationException(error.Message);
+        }
+        catch(Exception error)when(error is not OutOfMemoryException)
+        {
+            _online=false;
+            throw new InvalidOperationException("无法连接服务器获取最新项目配置，请检查网络后重试。",error);
+        }
+        if(_disposed||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server||!ReferenceEquals(_api,api))return null;
+        var packageFields=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(data.GetRawText())!;
+        packageFields["downloaded_at"]=JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.ToString("O"));
+        data=JsonSerializer.SerializeToElement(packageFields);
+        Save(ProjectPath(projectId),data.GetRawText());
+        _packages[projectId]=data;
+        _lastOnlineProbeAt=Environment.TickCount64;
+        ReconcileLocalBatchesWithPackage(projectId,data);
+        return data;
+    }
+
+    private async Task SyncGroupAsync(string groupId,bool force,string? targetScopeKey=null)
+    {
+        var api=_api;
+        if(!_online||api is not {LoggedIn:true}||_revoked||_recoveryOnly)
+        {
+            if(force)throw new InvalidOperationException("当前未在线连接，无法刷新服务端记录。");
+            return;
+        }
+        _remoteGroups.TryGetValue(groupId,out var prior);
+        if(!force&&prior is not null&&Environment.TickCount64-prior.SyncedAtTick<3000)
+        {
+            if(string.IsNullOrEmpty(targetScopeKey)||prior.Batches.Values.Where(b=>OnlineWorkspace.ScopeKeyForRemote(b.Batch)==targetScopeKey).All(b=>b.Pages.Count>0||IntCount(b.Batch,"received_pages")==0))
+                return;
+        }
+        var epoch=Interlocked.Read(ref _projectEpoch);
+        var server=_server;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var list=await api.Get($"scan-batches?group_id={Uri.EscapeDataString(groupId)}",timeout.Token);
+            if(_disposed||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server||!ReferenceEquals(_api,api))return;
+            var batches=new Dictionary<string,RemoteBatchData>(StringComparer.Ordinal);
+            var localMap=_queue.Batches().Where(b=>b.ServerUrl==server&&b.GroupId==groupId).ToDictionary(b=>b.Id);
+            foreach(var rb in list.EnumerateArray())
+            {
+                var bid=Text(rb,"id");
+                if(bid.Length==0)continue;
+                _deletedServerBatches.TryRemove(bid,out _);
+                var rbStatus=Text(rb,"status");
+                var rbReceived=IntCount(rb,"received_pages");
+                var rbScope=OnlineWorkspace.ScopeKeyForRemote(rb);
+                var inTargetScope=!string.IsNullOrEmpty(targetScopeKey)&&rbScope==targetScopeKey;
+                RemoteBatchData? cached=null;
+                prior?.Batches.TryGetValue(bid,out cached);
+                IReadOnlyList<JsonElement> pages;
+                if(!inTargetScope)
+                {
+                    // Avoid fetching /pages for every historical batch in the group unless its scope is active.
+                    pages=cached is not null&&cached.Pages.Count==rbReceived?cached.Pages:Array.Empty<JsonElement>();
+                }
+                else if(!force&&cached is not null&&Text(cached.Batch,"status")=="paired"&&rbStatus=="paired"&&cached.Pages.Count==rbReceived&&cached.Pages.Count>0)
+                {
+                    pages=cached.Pages;
+                }
+                else
+                {
+                    try
+                    {
+                        var pageArray=await api.Get($"scan-batches/{bid}/pages",timeout.Token);
+                        pages=pageArray.EnumerateArray().Select(p=>p.Clone()).ToArray();
+                    }
+                    catch(ApiException err)when(err.StatusCode==404)
+                    {
+                        _deletedServerBatches[bid]=1;
+                        continue;
+                    }
+                }
+                batches[bid]=new RemoteBatchData(rb.Clone(),pages);
+                if(pages.Count>0&&localMap.TryGetValue(bid,out var localBatch))
+                {
+                    var localPages=_queue.Pages(bid).ToDictionary(p=>p.CaptureId);
+                    foreach(var p in pages)
+                        if(localPages.TryGetValue(Text(p,"id"),out var lp))ApplyRemote(lp,p);
+                    if(rbStatus=="paired"&&_queue.Pages(bid).All(p=>p.Status is "uploaded" or "excluded"))
+                        _queue.BatchStatus(bid,"paired");
+                }
+            }
+            foreach(var localBatch in localMap.Values)
+            {
+                if(batches.ContainsKey(localBatch.Id))continue;
+                var hadRemote=_queue.Pages(localBatch.Id).Any(p=>p.Status=="uploaded")||localBatch.Status=="paired";
+                if(hadRemote)_deletedServerBatches[localBatch.Id]=1;
+            }
+            if(_disposed||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server)return;
+            _remoteGroups[groupId]=new RemoteGroupSnapshot(groupId,Environment.TickCount64,batches);
+            _lastOnlineProbeAt=Environment.TickCount64;
+        }
+        catch(ApiException error)when(error.StatusCode==403)
+        {
+            _revoked=true;_online=false;_captureCancel?.Cancel();
+            if(force)throw new InvalidOperationException("设备授权已停用，请先核查设备授权。");
+        }
+        catch(Exception error)when(error is not OutOfMemoryException)
+        {
+            _online=false;
+            if(force)throw new InvalidOperationException("同步服务端记录失败，当前已转为断网保护。",error);
+        }
+    }
+
+    private static int IntCount(JsonElement obj,string key)=>obj.ValueKind==JsonValueKind.Object&&obj.TryGetProperty(key,out var val)&&val.ValueKind==JsonValueKind.Number&&val.TryGetInt32(out var n)?n:0;
+
+    private async Task EnsureGroupWritableOnlineAsync(string groupId,BatchRow? existingBatch=null)
+    {
+        if(_selfTest&&(!_online||_recoveryOnly))return;
+        if(_revoked)throw new InvalidOperationException("设备授权已失效，请重新连接并核查授权。");
+        if(_recoveryOnly)throw new InvalidOperationException("当前处于历史待传恢复模式，请先连接服务器后再新建批次、扫描或导入。");
+        if(!_online||_api is not {LoggedIn:true})throw new InvalidOperationException("当前已断网，已停止开启新批次、新扫描或导入；已接收页面安全保存在本机。");
+        if(string.IsNullOrEmpty(_project))throw new InvalidOperationException("请先从服务器选择并打开考试项目。");
+        var packageData=await FetchProjectPackageAsync(_project)??throw new InvalidOperationException("项目已切换，请重新操作。");
+        var group=packageData.TryGetProperty("groups",out var groupsEl)?groupsEl.EnumerateArray().FirstOrDefault(g=>Text(g,"id")==groupId):default;
+        if(group.ValueKind==JsonValueKind.Undefined)throw new InvalidOperationException("当前题卡组在服务器上不存在或未发布，请返回重选。");
+        if(group.TryGetProperty("frozen",out var frozenEl)&&frozenEl.GetBoolean())throw new InvalidOperationException("该题卡成绩已发布锁定，不能继续新建批次、扫描或导入。");
+        var tpl=group.TryGetProperty("template",out var tProp)?tProp:default;
+        if(tpl.ValueKind!=JsonValueKind.Object||Text(tpl,"id").Length==0)throw new InvalidOperationException("当前题卡配置无效，请刷新项目配置。");
+        if(existingBatch is not null)
+        {
+            var latestTplId=Text(tpl,"id");
+            var latestTplRev=tpl.GetProperty("revision").GetInt32();
+            var latestHash=Text(group,"config_sha256");
+            if(existingBatch.TemplateId!=latestTplId||existingBatch.TemplateRevision!=latestTplRev||(existingBatch.ConfigSha256.Length>0&&latestHash.Length>0&&existingBatch.ConfigSha256!=latestHash))
+                throw new InvalidOperationException("题卡版式或配置已更新，当前批次不可继续采集，请使用最新题卡新建批次。");
+            var hasSyncedPages=_queue.Pages(existingBatch.Id).Any(p=>p.Status=="uploaded")||(_remoteGroups.TryGetValue(groupId,out var snap)&&snap.Batches.ContainsKey(existingBatch.Id));
+            if(hasSyncedPages)
+            {
+                try
+                {
+                    var remoteBatch=await _api.Get($"scan-batches/{existingBatch.Id}",_lifetime.Token);
+                    if(remoteBatch.TryGetProperty("group_frozen",out var gf)&&gf.GetBoolean())throw new InvalidOperationException("该题卡成绩已发布，请先在后台发起复核。");
+                    var rStatus=Text(remoteBatch,"status");
+                    if(rStatus is "paired" or "frozen")throw new InvalidOperationException(rStatus=="paired"?"该批次已在服务器确认配页，请新建批次。":"该批次在服务器已被冻结，请先核查处理。");
+                }
+                catch(ApiException err)when(err.StatusCode==404)
+                {
+                    _deletedServerBatches[existingBatch.Id]=1;
+                    Freeze(existingBatch,"该批次在服务器上已不存在，本地原图保留。");
+                    throw new InvalidOperationException("该批次在服务器上已不存在，已停止继续采集。");
+                }
+                catch(ApiException err)when(err.StatusCode==403)
+                {
+                    _revoked=true;_online=false;_captureCancel?.Cancel();
+                    throw new InvalidOperationException("设备授权已失效。");
+                }
+            }
+        }
+    }
+
+    private async Task ReconcileOnReconnectAsync()
+    {
+        try
+        {
+            if(_disposed||_lifetime.IsCancellationRequested||_recoveryOnly||string.IsNullOrEmpty(_project))return;
+            await FetchProjectPackageAsync(_project);
+            foreach(var gid in _remoteGroups.Keys.ToArray())
+            {
+                if(_disposed||_lifetime.IsCancellationRequested)return;
+                await SyncGroupAsync(gid,force:true);
+            }
+            Changed?.Invoke();
+        }
+        catch(Exception)when(!_disposed){}
+    }
+
+    private BatchJobSnapshot? SnapshotBatchJob(){lock(_batchJobLock)return _batchJob;}
+
+    private object StartBatchOperation(JsonElement args)
+    {
+        var operation=Text(args,"operation");
+        if(operation is not ("retry" or "sendForReview" or "exclude"))throw new ArgumentException("不支持的批量操作类型。");
+        var groupId=Text(args,"group_id");
+        var jobKey=Text(args,"job_key");
+        if(!args.TryGetProperty("papers",out var papersEl)||papersEl.ValueKind!=JsonValueKind.Array||papersEl.GetArrayLength()==0)
+            throw new ArgumentException("请先选择要处理的纸张。");
+        var requestedPapers=new List<(string PaperKey,string BatchId,int SheetNumber,string[] CaptureIds,string ExpectedTplId,int ExpectedTplRev,string ExpectedHash)>();
+        foreach(var item in papersEl.EnumerateArray())
+        {
+            var pKey=Text(item,"paper_key");
+            var bId=Text(item,"batch_id");
+            var sNum=item.TryGetProperty("sheet_number",out var sn)&&sn.ValueKind==JsonValueKind.Number?sn.GetInt32():0;
+            var cIds=item.TryGetProperty("capture_ids",out var cidArr)&&cidArr.ValueKind==JsonValueKind.Array
+                ?cidArr.EnumerateArray().Select(c=>c.GetString()??"").Where(c=>c.Length>0).Distinct().ToArray()
+                :Array.Empty<string>();
+            var expTpl=Text(item,"expected_template_id");
+            var expRev=item.TryGetProperty("expected_template_revision",out var er)&&er.ValueKind==JsonValueKind.Number?er.GetInt32():0;
+            var expHash=Text(item,"expected_config_sha256");
+            if(bId.Length>0&&cIds.Length>0)requestedPapers.Add((pKey.Length>0?pKey:$"{bId}:{cIds[0]}",bId,sNum,cIds,expTpl,expRev,expHash));
+        }
+        if(requestedPapers.Count==0)throw new ArgumentException("所选纸张缺少有效捕获标识。");
+
+        BatchJobSnapshot snapshot;
+        lock(_batchJobLock)
+        {
+            if(_batchJob is {Running:true} active)
+            {
+                if(jobKey.Length>0&&active.JobKey==jobKey)return new{started=false,duplicate=true,job=active};
+                throw new InvalidOperationException("已有批量处理任务正在进行，请等待当前任务完成。");
+            }
+            if(jobKey.Length>0&&_batchJob is {Completed:true} finished&&finished.JobKey==jobKey)
+                return new{started=false,duplicate=true,job=finished};
+
+            _batchJobCts?.Dispose();
+            _batchJobCts=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            var token=_batchJobCts.Token;
+            var epoch=Interlocked.Read(ref _projectEpoch);
+            var server=_server;
+            snapshot=new BatchJobSnapshot(Guid.NewGuid().ToString(),jobKey,operation,groupId,true,false,requestedPapers.Count,0,0,0,0,Array.Empty<BatchJobItem>());
+            _batchJob=snapshot;
+            _batchJobTask=Task.Run(()=>RunBatchOperationAsync(snapshot.JobId,operation,groupId,requestedPapers,epoch,server,token));
+        }
+        Changed?.Invoke();
+        return new{started=true,duplicate=false,job=snapshot};
+    }
+
+    private async Task RunBatchOperationAsync(
+        string jobId,
+        string operation,
+        string groupId,
+        List<(string PaperKey,string BatchId,int SheetNumber,string[] CaptureIds,string ExpectedTplId,int ExpectedTplRev,string ExpectedHash)> papers,
+        long epoch,
+        string server,
+        CancellationToken cancel)
+    {
+        var items=new List<BatchJobItem>(papers.Count);
+        int succeeded=0,skipped=0,failed=0;
+        var remoteSnap=_remoteGroups.TryGetValue(groupId,out var rg)?rg:null;
+        JsonElement? activeGroup=null;
+        if(_packages.TryGetValue(_project,out var pkg)&&pkg.TryGetProperty("groups",out var gArr))
+            activeGroup=gArr.EnumerateArray().FirstOrDefault(g=>Text(g,"id")==groupId);
+        var groupFrozen=activeGroup is JsonElement ag&&ag.ValueKind==JsonValueKind.Object&&ag.TryGetProperty("frozen",out var fr)&&fr.ValueKind==JsonValueKind.True;
+        var activeTpl=activeGroup is JsonElement ag2&&ag2.ValueKind==JsonValueKind.Object&&ag2.TryGetProperty("template",out var tEl)?tEl:default;
+        var activeTplId=activeTpl.ValueKind==JsonValueKind.Object?Text(activeTpl,"id"):"";
+        var activeTplRev=activeTpl.ValueKind==JsonValueKind.Object&&activeTpl.TryGetProperty("revision",out var rEl)?rEl.GetInt32():0;
+        var activeHash=activeGroup is JsonElement ag3&&ag3.ValueKind==JsonValueKind.Object?Text(ag3,"config_sha256"):"";
+
+        foreach(var target in papers)
+        {
+            if(_disposed||cancel.IsCancellationRequested||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server)break;
+            string itemStatus,itemReason;
+            try
+            {
+                if(Capturing||_uploadGate.CurrentCount==0)
+                {
+                    itemStatus="skipped";itemReason=Capturing?"正在采集进纸，已跳过本张":"正在上传同步，已跳过本张";
+                }
+                else
+                {
+                    var batch=_queue.Batches().FirstOrDefault(b=>b.Id==target.BatchId&&b.ServerUrl==server&&(groupId.Length==0||b.GroupId==groupId));
+                    if(batch is null)
+                    {
+                        itemStatus="skipped";itemReason="本机队列中无此纸张原图记录";
+                    }
+                    else if(target.ExpectedTplId.Length>0&&(batch.TemplateId!=target.ExpectedTplId||(target.ExpectedTplRev>0&&batch.TemplateRevision!=target.ExpectedTplRev)||(target.ExpectedHash.Length>0&&batch.ConfigSha256.Length>0&&batch.ConfigSha256!=target.ExpectedHash)))
+                    {
+                        itemStatus="skipped";itemReason="所属批次题卡版本与操作前不一致";
+                    }
+                    else if(groupFrozen)
+                    {
+                        itemStatus="skipped";itemReason="当前题卡成绩已发布锁定";
+                    }
+                    else if(batch.Status=="paired"||(remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out var rb)&&Text(rb.Batch,"status")=="paired"))
+                    {
+                        itemStatus="skipped";itemReason="该批次已在服务器确认配页";
+                    }
+                    else if(operation!="exclude"&&activeTplId.Length>0&&(batch.TemplateId!=activeTplId||batch.TemplateRevision!=activeTplRev||(activeHash.Length>0&&batch.ConfigSha256.Length>0&&batch.ConfigSha256!=activeHash)))
+                    {
+                        itemStatus="skipped";itemReason="所属批次题卡版式已过期，不可提交";
+                    }
+                    else
+                    {
+                        var allBatchPages=_queue.Pages(batch.Id);
+                        var selectedPages=allBatchPages.Where(p=>target.CaptureIds.Contains(p.CaptureId)).ToArray();
+                        if(selectedPages.Length==0)
+                        {
+                            itemStatus="skipped";itemReason="未找到对应的本机捕获页";
+                        }
+                        else if(operation=="exclude")
+                        {
+                            if(selectedPages.All(p=>p.Status=="excluded"))
+                            {
+                                itemStatus="skipped";itemReason="该纸张已处于排除状态";
+                            }
+                            else
+                            {
+                                var relatedIds=allBatchPages.Where(p=>batch.CaptureMode=="duplex"
+                                    ?selectedPages.Any(s=>s.Sequence==p.Sequence)
+                                    :selectedPages.Any(s=>s.CaptureId==p.CaptureId))
+                                    .Where(p=>p.Status!="excluded")
+                                    .Select(p=>p.CaptureId).Distinct().ToArray();
+                                if(relatedIds.Length==0)
+                                {
+                                    itemStatus="skipped";itemReason="该纸张无可排除页面";
+                                }
+                                else if(remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out _))
+                                {
+                                    if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("需要在线连接以同步服务端排除记录。");
+                                    await _api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=relatedIds,reason="操作员在扫描台批量排除并保留原图"},cancel);
+                                    _queue.ExcludePages(relatedIds);
+                                    _queue.BatchStatus(batch.Id,"open");
+                                    itemStatus="succeeded";itemReason=$"已一次排除 {relatedIds.Length} 面并保留原图";
+                                }
+                                else
+                                {
+                                    _queue.ExcludePages(relatedIds);
+                                    _queue.BatchStatus(batch.Id,"open");
+                                    itemStatus="succeeded";itemReason=$"已本地排除 {relatedIds.Length} 面并保留原图";
+                                }
+                            }
+                        }
+                        else if(operation=="sendForReview")
+                        {
+                            if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("送人工核查需要在线连接服务器。");
+                            if(selectedPages.All(p=>p.Status=="excluded"))
+                            {
+                                itemStatus="skipped";itemReason="已排除页不送人工核查";
+                            }
+                            else if(selectedPages.All(p=>p.Status=="uploaded"))
+                            {
+                                itemStatus="skipped";itemReason="该纸张页面已上传服务器";
+                            }
+                            else if(selectedPages.All(p=>p.Status!="blocked")&&batch.Status!="frozen")
+                            {
+                                itemStatus="skipped";itemReason="仅异常或待核查原图需要送人工核查";
+                            }
+                            else
+                            {
+                                var reviewCandidates=selectedPages.Where(p=>p.Status!="excluded"&&p.Status!="uploaded").ToArray();
+                                await _api.RegisterBatch(batch,cancel);
+                                foreach(var rp in reviewCandidates)
+                                {
+                                    try{await _api.Upload(rp,cancel);}
+                                    catch(ApiException err)when(err.StatusCode==409)
+                                    {
+                                        var received=await _api.Get($"scan-batches/{batch.Id}/pages",cancel);
+                                        if(!received.EnumerateArray().Any(x=>Text(x,"id")==rp.CaptureId))throw;
+                                    }
+                                }
+                                Freeze(batch,"原图已送交管理员核查，处理后刷新服务端状态。");
+                                itemStatus="succeeded";itemReason=$"已送交 {reviewCandidates.Length} 面原图供核查";
+                            }
+                        }
+                        else // retry
+                        {
+                            if(batch.Error.StartsWith("原图已送交")||batch.Error.StartsWith("同步被服务器拒绝"))
+                            {
+                                itemStatus="skipped";itemReason="服务端核查或拒收批次请先刷新状态或核对考号";
+                            }
+                            else if(selectedPages.Any(p=>p.Status is "uploaded" or "excluded"))
+                            {
+                                itemStatus="skipped";itemReason="已上传或已排除页面不可重新识别";
+                            }
+                            else if(selectedPages.Any(p=>p.RecognitionJson!="{}"&&Json(p.RecognitionJson).TryGetProperty("operator_correction",out _)))
+                            {
+                                itemStatus="skipped";itemReason="已人工更正考号的答卷保留人工结果";
+                            }
+                            else
+                            {
+                                var retried=0;
+                                foreach(var rp in selectedPages)
+                                {
+                                    var quality=JsonSerializer.Deserialize<QualityReport>(rp.QualityJson,new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
+                                    if(quality?.Issues is ["missing_markers"]&&rp.Status=="blocked")
+                                    {
+                                        quality=await Task.Run(()=>{using var img=Image.FromFile(rp.Path);return QualityInspector.Inspect(img,batch,rp.Side,quality.Options);},cancel);
+                                        _queue.UpdateQualityReport(rp.CaptureId,quality);
+                                        if(!quality.Passed){_queue.PageError(rp.CaptureId,quality.Summary,true);Freeze(batch,quality.Summary);throw new InvalidOperationException(quality.Summary);}
+                                    }
+                                    if(quality?.Passed!=true)throw new InvalidOperationException("未通过质量检查，请排除重扫或送核查");
+                                    await Recognize(batch,rp);
+                                    retried++;
+                                }
+                                if(!_queue.Pages(batch.Id).Any(p=>p.Status=="blocked"))
+                                {
+                                    try{_queue.PairLocally(batch);}
+                                    catch(InvalidOperationException err){Freeze(batch,err.Message);}
+                                }
+                                itemStatus="succeeded";itemReason=$"已重新识别 {retried} 面";
+                            }
+                        }
+                    }
+                }
+            }
+            catch(ApiException err)when(err.StatusCode==403)
+            {
+                _revoked=true;_online=false;_captureCancel?.Cancel();
+                itemStatus="failed";itemReason="设备授权已失效";
+            }
+            catch(Exception err)when(err is not OutOfMemoryException)
+            {
+                itemStatus="failed";itemReason=err.Message;
+            }
+
+            if(itemStatus=="succeeded")succeeded++;
+            else if(itemStatus=="skipped")skipped++;
+            else failed++;
+            items.Add(new BatchJobItem(target.PaperKey,target.BatchId,target.SheetNumber,itemStatus,itemReason));
+
+            lock(_batchJobLock)
+            {
+                if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
+                _batchJob=_batchJob with{Done=items.Count,SucceededCount=succeeded,SkippedCount=skipped,FailedCount=failed,Items=items.ToArray()};
+            }
+            if(!cancel.IsCancellationRequested)Changed?.Invoke();
+        }
+
+        if(groupId.Length>0&&_online&&!cancel.IsCancellationRequested)
+        {
+            var scopeHint=papers.FirstOrDefault().BatchId is {Length:>0} bid&&_queue.Batches().FirstOrDefault(b=>b.Id==bid) is { } lb
+                ?OnlineWorkspace.ScopeKeyForLocal(lb)
+                :null;
+            try{await SyncGroupAsync(groupId,force:true,targetScopeKey:scopeHint);}catch{}
+        }
+
+        lock(_batchJobLock)
+        {
+            if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
+            _batchJob=_batchJob with{Running=false,Completed=true,Done=items.Count,SucceededCount=succeeded,SkippedCount=skipped,FailedCount=failed,Items=items.ToArray()};
+        }
+        if(!_disposed&&!cancel.IsCancellationRequested)Changed?.Invoke();
+    }
+
+    private async Task<object> StartNormalUploadAsync(JsonElement args)
+    {
+        if(Capturing||_connecting||_tickRunning||_uploadGate.CurrentCount==0)
+            throw new InvalidOperationException("请等待当前采集或上传操作完成。");
+
+        var uploadBatchId=Text(args,"batch_id");
+        var uploadGroupId=Text(args,"group_id");
+        var uploadScopeKey=Text(args,"scope_key");
+        var jobKey=Text(args,"job_key");
+
+        if(uploadGroupId.Length==0&&uploadBatchId.Length>0)
+        {
+            var anchor=_queue.Batches().FirstOrDefault(b=>b.Id==uploadBatchId&&b.ServerUrl==_server&&b.ProjectId==_project);
+            if(anchor is not null){uploadGroupId=anchor.GroupId;if(uploadScopeKey.Length==0)uploadScopeKey=OnlineWorkspace.ScopeKeyForLocal(anchor);}
+        }
+        if(uploadGroupId.Length==0||uploadScopeKey.Length==0)
+            throw new InvalidOperationException("请先进入要上传的扫描批次。");
+
+        HashSet<string>? retryBatchIds=null;
+        if(args.TryGetProperty("retry_batch_ids",out var rbi)&&rbi.ValueKind==JsonValueKind.Array)
+        {
+            var ids=rbi.EnumerateArray().Select(x=>x.GetString()??"").Where(s=>s.Length>0).ToHashSet(StringComparer.Ordinal);
+            if(ids.Count>0)retryBatchIds=ids;
+        }
+
+        if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId);
+        if(_online&&!_recoveryOnly&&!_revoked)
+            await SyncGroupAsync(uploadGroupId,force:false,targetScopeKey:uploadScopeKey);
+        if(!_online||_revoked||_api is not {LoggedIn:true})
+            throw new InvalidOperationException("请重新连接服务器并刷新批次后，再上传正常卷。");
+
+        var projectBatches=_queue.Batches().Where(b=>b.ServerUrl==_server&&b.ProjectId==_project).ToArray();
+        foreach(var ob in projectBatches.Where(b=>b.GroupId==uploadGroupId&&OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey&&b.Status=="open"))
+            TryPairRecognized(ob);
+        projectBatches=_queue.Batches().Where(b=>b.ServerUrl==_server&&b.ProjectId==_project).ToArray();
+
+        var activePkgNullable=_packages.TryGetValue(_project,out var pkgVal)?pkgVal:(JsonElement?)null;
+        JsonElement? activeGroupPkg=null;
+        if(activePkgNullable is JsonElement ap&&ap.TryGetProperty("groups",out var gpArr))
+        {
+            var found=gpArr.EnumerateArray().FirstOrDefault(g=>Text(g,"id")==uploadGroupId);
+            if(found.ValueKind==JsonValueKind.Object)activeGroupPkg=found;
+        }
+        var remoteSnap=_remoteGroups.TryGetValue(uploadGroupId,out var rg)?rg:null;
+        var deletedIds=new HashSet<string>(_deletedServerBatches.Keys);
+
+        var plan=OnlineWorkspace.EvaluateNormalUploadScope(
+            uploadGroupId,uploadScopeKey,projectBatches,_queue.Pages,remoteSnap,
+            activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,retryBatchIds);
+
+        var selectedUnits=retryBatchIds is null
+            ?plan.Units
+            :plan.Units.Where(u=>retryBatchIds.Contains(u.BatchId)).ToArray();
+
+        if(selectedUnits.Count==0)
+        {
+            if(plan.Skipped.Count>0)
+                throw new InvalidOperationException($"当前批次暂无可上传的正常卷，其余 {plan.RemainingPendingSheets} 张仍需核对：{plan.Skipped[0].Reason}");
+            throw new InvalidOperationException("当前批次暂无待上传的正常答卷。");
+        }
+
+        BatchJobSnapshot snapshot;
+        lock(_batchJobLock)
+        {
+            if(_batchJob is {Running:true} active)
+            {
+                if(jobKey.Length>0&&active.JobKey==jobKey)return new{started=false,duplicate=true,job=active};
+                throw new InvalidOperationException("已有批量处理任务正在进行，请等待当前任务完成。");
+            }
+            if(jobKey.Length>0&&_batchJob is {Completed:true} finished&&finished.JobKey==jobKey)
+                return new{started=false,duplicate=true,job=finished};
+
+            _batchJobCts?.Dispose();
+            _batchJobCts=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            var token=_batchJobCts.Token;
+            var epoch=Interlocked.Read(ref _projectEpoch);
+            var server=_server;
+            snapshot=new BatchJobSnapshot(
+                Guid.NewGuid().ToString(),
+                jobKey,
+                "uploadNormal",
+                uploadGroupId,
+                true,
+                false,
+                selectedUnits.Count,
+                0,
+                0,
+                0,
+                0,
+                Array.Empty<BatchJobItem>(),
+                "",
+                uploadScopeKey,
+                plan.RemainingPendingSheets);
+            _batchJob=snapshot;
+            _batchJobTask=Task.Run(()=>RunNormalUploadAsync(snapshot.JobId,uploadGroupId,uploadScopeKey,selectedUnits,plan.RemainingPendingSheets,epoch,server,token));
+        }
+        Changed?.Invoke();
+        return new{started=true,duplicate=false,job=snapshot,uploadable_sheets=selectedUnits.Sum(u=>u.SheetCount),remaining_pending_sheets=plan.RemainingPendingSheets};
+    }
+
+    private async Task RunNormalUploadAsync(
+        string jobId,
+        string groupId,
+        string scopeKey,
+        IReadOnlyList<NormalUploadUnit> units,
+        int initialRemainingPending,
+        long epoch,
+        string server,
+        CancellationToken cancel)
+    {
+        var items=new List<BatchJobItem>(units.Count);
+        int succeeded=0,skipped=0,failed=0;
+        var pausedReason="";
+
+        if(!await _uploadGate.WaitAsync(0,cancel))
+        {
+            lock(_batchJobLock)
+            {
+                if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
+                _batchJob=_batchJob with{Running=false,Completed=true,PausedReason="当前已有上传通道占用，请稍后重试。"};
+            }
+            Changed?.Invoke();
+            return;
+        }
+
+        try
+        {
+            Notify("正在上传可独立确认的正常答卷。");
+            for(var idx=0;idx<units.Count;idx++)
+            {
+                var unit=units[idx];
+                if(_disposed||cancel.IsCancellationRequested||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server)
+                {
+                    pausedReason="操作已取消或已切换项目";
+                    for(var rem=idx;rem<units.Count;rem++)
+                    {
+                        failed++;
+                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
+                    }
+                    break;
+                }
+                if(_revoked)
+                {
+                    pausedReason="设备授权已失效，任务已暂停";
+                    for(var rem=idx;rem<units.Count;rem++)
+                    {
+                        failed++;
+                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
+                    }
+                    break;
+                }
+                if(!_online||_api is not {LoggedIn:true})
+                {
+                    pausedReason="网络连接已断开，待重连后重试";
+                    for(var rem=idx;rem<units.Count;rem++)
+                    {
+                        failed++;
+                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
+                    }
+                    break;
+                }
+
+                string itemStatus,itemReason;
+                var pauseWholeJob=false;
+                var unitBatch=_queue.Batches().FirstOrDefault(b=>b.Id==unit.BatchId&&b.ServerUrl==server&&b.GroupId==groupId);
+                try
+                {
+                    if(unitBatch is null)
+                    {
+                        itemStatus="skipped";itemReason="本机队列中已无该子批次记录";
+                    }
+                    else if(unitBatch.Status=="paired")
+                    {
+                        itemStatus="skipped";itemReason="该单元已在服务器确认入库";
+                    }
+                    else
+                    {
+                        if(unitBatch.Status is "open" or "frozen")
+                        {
+                            _queue.PairLocally(unitBatch);
+                            unitBatch=_queue.Batches().First(b=>b.Id==unit.BatchId);
+                        }
+                        var pages=_queue.Pages(unitBatch.Id);
+                        if(pages.All(p=>p.Status=="excluded"))
+                        {
+                            itemStatus="skipped";itemReason="该单元页面已全部排除";
+                        }
+                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel))
+                        {
+                            itemStatus="succeeded";itemReason=$"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
+                        }
+                        else
+                        {
+                            itemStatus="failed";itemReason="服务端尚未确认配页，请刷新后重试";
+                        }
+                    }
+                }
+                catch(ApiException error)when(error.StatusCode==403)
+                {
+                    _revoked=true;_online=false;_captureCancel?.Cancel();
+                    itemStatus="failed";itemReason="设备授权已失效，任务已暂停";
+                    pausedReason="设备授权已失效，任务已暂停";
+                    pauseWholeJob=true;
+                }
+                catch(ApiException error)when(error.StatusCode is 404 or 409 or 422)
+                {
+                    if(error.StatusCode==404)_deletedServerBatches[unit.BatchId]=1;
+                    if(unitBatch is not null)Freeze(unitBatch,"同步被服务器拒绝："+error.Message);
+                    itemStatus="failed";itemReason="同步被服务器拒绝："+error.Message;
+                }
+                catch(ApiException error)when(error.StatusCode==425)
+                {
+                    itemStatus="failed";itemReason="服务端正在识别该卷，请稍后重试："+error.Message;
+                }
+                catch(HttpRequestException error)
+                {
+                    _online=false;
+                    itemStatus="failed";itemReason="网络连接中断，任务已暂停："+error.Message;
+                    pausedReason="网络连接中断，任务已暂停："+error.Message;
+                    pauseWholeJob=true;
+                }
+                catch(OperationCanceledException error)when(!cancel.IsCancellationRequested)
+                {
+                    _online=false;
+                    itemStatus="failed";itemReason="网络请求超时，任务已暂停："+error.Message;
+                    pausedReason="网络请求超时，任务已暂停";
+                    pauseWholeJob=true;
+                }
+                catch(Exception error)when(error is not OutOfMemoryException)
+                {
+                    if(unitBatch is not null)Freeze(unitBatch,error.Message);
+                    itemStatus="failed";itemReason=error.Message;
+                }
+
+                if(itemStatus=="succeeded")succeeded++;
+                else if(itemStatus=="skipped")skipped++;
+                else failed++;
+                items.Add(new BatchJobItem(unit.PaperKey,unit.BatchId,unit.SheetNumber,itemStatus,itemReason));
+
+                if(pauseWholeJob)
+                {
+                    for(var rem=idx+1;rem<units.Count;rem++)
+                    {
+                        failed++;
+                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
+                    }
+                }
+
+                lock(_batchJobLock)
+                {
+                    if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
+                    _batchJob=_batchJob with{Done=items.Count,SucceededCount=succeeded,SkippedCount=skipped,FailedCount=failed,Items=items.ToArray(),PausedReason=pausedReason};
+                }
+                if(!cancel.IsCancellationRequested)Changed?.Invoke();
+                if(pauseWholeJob)break;
+            }
+        }
+        finally
+        {
+            _uploadGate.Release();
+        }
+
+        // First persist all sub-batch outcomes above, then refresh package/remote scope BEFORE marking Completed.
+        if(!_disposed&&!cancel.IsCancellationRequested&&epoch==Interlocked.Read(ref _projectEpoch)&&server==_server&&_online&&!_revoked)
+        {
+            try
+            {
+                if(string.IsNullOrEmpty(pausedReason))await FetchProjectPackageAsync(_project);
+                await SyncGroupAsync(groupId,force:true,targetScopeKey:scopeKey);
+            }
+            catch(Exception)when(!_disposed){}
+        }
+
+        var finalRemainingPending=initialRemainingPending;
+        if(!_disposed&&epoch==Interlocked.Read(ref _projectEpoch)&&server==_server)
+        {
+            try
+            {
+                var updatedBatches=_queue.Batches().Where(b=>b.ServerUrl==server&&b.ProjectId==_project).ToArray();
+                var activePkgNullable=_packages.TryGetValue(_project,out var pkgVal)?pkgVal:(JsonElement?)null;
+                JsonElement? activeGroupPkg=null;
+                if(activePkgNullable is JsonElement ap&&ap.TryGetProperty("groups",out var gpArr))
+                {
+                    var found=gpArr.EnumerateArray().FirstOrDefault(g=>Text(g,"id")==groupId);
+                    if(found.ValueKind==JsonValueKind.Object)activeGroupPkg=found;
+                }
+                var remoteSnap=_remoteGroups.TryGetValue(groupId,out var rg)?rg:null;
+                var deletedIds=new HashSet<string>(_deletedServerBatches.Keys);
+                finalRemainingPending=OnlineWorkspace.EvaluateNormalUploadScope(
+                    groupId,scopeKey,updatedBatches,_queue.Pages,remoteSnap,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds).RemainingPendingSheets;
+            }
+            catch(Exception)when(!_disposed){}
+        }
+
+        lock(_batchJobLock)
+        {
+            if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
+            _batchJob=_batchJob with
+            {
+                Running=false,
+                Completed=true,
+                Done=items.Count,
+                SucceededCount=succeeded,
+                SkippedCount=skipped,
+                FailedCount=failed,
+                Items=items.ToArray(),
+                PausedReason=pausedReason,
+                RemainingPendingCount=finalRemainingPending,
+            };
+        }
+        if(!_disposed&&!cancel.IsCancellationRequested)
+        {
+            Notify(pausedReason.Length>0
+                ?pausedReason
+                :failed>0
+                    ?$"正常卷上传完成：成功 {succeeded} 个单元，失败 {failed} 个单元（其余 {finalRemainingPending} 张待核对）"
+                    :$"正常卷已上传并确认 {succeeded} 个单元");
+            Changed?.Invoke();
+        }
+    }
 }
