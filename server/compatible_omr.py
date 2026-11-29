@@ -235,6 +235,114 @@ def rectangular_page(image, width, height):
     return cv2.resize(deskewed, (width, height), interpolation=cv2.INTER_AREA if iw > width else cv2.INTER_CUBIC)
 
 
+def _reference_edge_contrast(page, corners):
+    """Measure the brightness step across multiple points on each paper edge."""
+    vectors = np.roll(corners, -1, axis=0) - corners
+    inward = vectors[:, [1, 0]] * np.float32([-1, 1])
+    inward /= np.maximum(1, np.linalg.norm(inward, axis=1, keepdims=True))
+    positions = corners[:, None, :] + vectors[:, None, :] * np.linspace(.10, .90, 13)[None, :, None]
+    offsets = np.array([.006, .014, .025]) * min(page.shape)
+    offsets = np.maximum(offsets, [3, 6, 10])
+    normals = inward[:, None, None, :] * offsets[None, None, :, None]
+    inside = np.rint(positions[:, :, None, :] + normals).astype(np.intp)
+    outside = np.rint(positions[:, :, None, :] - normals).astype(np.intp)
+    limit = np.array(page.shape[::-1]) - 1
+    valid = ((outside >= 0) & (outside <= limit) & (inside >= 0) & (inside <= limit)).all(axis=(2, 3))
+    near = np.clip(inside, 0, limit)
+    far = np.clip(outside, 0, limit)
+    # Comparing across a band prevents a dark printed frame from looking like a paper edge.
+    inner_level = page[near[..., 1], near[..., 0]].min(axis=2).astype(np.int16)
+    outer_level = page[far[..., 1], far[..., 0]].max(axis=2).astype(np.int16)
+    extra = np.rint(positions - inward[:, None, :] * max(13, .040 * min(page.shape))).astype(np.intp)
+    extra_valid = ((extra >= 0) & (extra <= limit)).all(axis=2)
+    extra = np.clip(extra, 0, limit)
+    # A bright rebound farther outside identifies even a thick printed frame.
+    outer_level = np.maximum(outer_level, np.where(extra_valid, page[extra[..., 1], extra[..., 0]], 0))
+    return np.where(valid, inner_level - outer_level, 0)
+
+
+def _reference_has_outer_margin(probe):
+    """Recognize substantial background strips that make full-frame fallback unreliable."""
+    edge = max(3, round(min(probe.shape) * .025))
+    inset = max(edge + 2, round(min(probe.shape) * .28))
+    wide = max(edge + 1, round(min(probe.shape) * .055))
+    margin_sides = 0
+    for side in range(4):
+        oriented = np.rot90(probe, side)
+        columns = np.linspace(.12, .88, 21) * (oriented.shape[1] - 1)
+        columns = columns.astype(np.intp)
+        border = np.median(oriented[1:edge, columns], axis=0)
+        interior = np.percentile(oriented[inset:inset + edge, columns], 75, axis=0)
+        darker = interior - border >= 28
+        margin_sides += np.count_nonzero(darker) >= 12
+        if np.count_nonzero(darker) >= 18:
+            outer_band = np.percentile(oriented[edge:wide, columns], 75, axis=0)
+            if np.count_nonzero(darker & (interior - outer_band >= 28)) >= 18:
+                return True
+    return margin_sides >= 2
+
+
+def reference_page(image, width, height):
+    """Return the corrected calibration page and its input in the selected orientation."""
+    ih, iw = image.shape
+    factor = min(1.0, 1100.0 / max(image.shape))
+    probe = cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA) if factor < 1 else image
+    if min(probe.shape) < 32:
+        raise ValueError('无法可靠识别纸张四角，请核对纸型或手动标定四角')
+    blurred = cv2.GaussianBlur(probe, (5, 5), 0)
+    edges = cv2.Canny(blurred, 18, 52)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    _, brightness = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    paper_ratio = width / height
+    best = None
+    for candidates in (edges, brightness):
+        contours, _ = cv2.findContours(candidates, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:16]:
+            if cv2.contourArea(contour) < .32 * probe.size:
+                break
+            perimeter = cv2.arcLength(contour, True)
+            for tolerance in (.014, .025):
+                quad = cv2.approxPolyDP(contour, tolerance * perimeter, True)
+                if len(quad) != 4 or not cv2.isContourConvex(quad):
+                    continue
+                points = quad.reshape(4, 2).astype(np.float32)
+                if cv2.contourArea(points, oriented=True) < 0:
+                    points = points[::-1]
+                points = np.roll(points, -int(points.sum(axis=1).argmin()), axis=0)
+                lengths = np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1)
+                aspect = (lengths[0] + lengths[2]) / max(1, lengths[1] + lengths[3])
+                quarter_turn = (aspect > 1) != (paper_ratio > 1)
+                ratio = (1 / max(aspect, .001) if quarter_turn else aspect) / paper_ratio
+                if not .78 <= ratio <= 1.28:
+                    continue
+                area = cv2.contourArea(points) / probe.size
+                if area < .31:
+                    continue
+                contrast = _reference_edge_contrast(blurred, points)
+                strong = (contrast >= 11).sum(axis=1)
+                if strong.min() < 4 or np.count_nonzero(strong >= 8) < 3:
+                    continue
+                score = area + .45 * (strong.sum() / contrast.size) - .15 * abs(1 - ratio)
+                if best is None or score > best[0]:
+                    best = (score, points, quarter_turn)
+    if best is not None:
+        _, paper_corners, quarter_turn = best
+        # Use the actual resized axes: the rounded probe can have slightly different scale per axis.
+        scale = np.array([iw / probe.shape[1], ih / probe.shape[0]], dtype=np.float32)
+        corners = np.minimum(paper_corners * scale, (iw - 1, ih - 1))
+        if quarter_turn:
+            corrected = warp(image, np.roll(corners, -1, axis=0), width, height)
+            return corrected, np.ascontiguousarray(np.rot90(image))
+        return warp(image, corners, width, height), image
+    source = np.ascontiguousarray(np.rot90(image)) if (iw > ih) != (width > height) else image
+    sh, sw = source.shape
+    if not .88 < (sw / sh) / paper_ratio < 1.14 or _reference_has_outer_margin(blurred):
+        raise ValueError('无法可靠识别纸张四角，请核对纸型或手动标定四角')
+    deskewed = deskew_full_frame(source)
+    interpolation = cv2.INTER_AREA if sw > width else cv2.INTER_CUBIC
+    return cv2.resize(deskewed, (width, height), interpolation=interpolation), source
+
+
 def _find_solid_anchor_in_roi(image, x, y, r, b, target_cx, target_cy):
     ih, iw = image.shape
     x, y = max(0, x), max(0, y)

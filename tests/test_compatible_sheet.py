@@ -136,6 +136,10 @@ def test_publish_trial_and_wire_compatibility(tmp_path, monkeypatch):
         reference = client.post(group_url + '/compatible/reference', data={'paper': 'A4'},
                                 files={'files': ('reference.png', sample)}, headers=headers)
         assert reference.is_success and len(reference.json()['pages']) == 1, reference.text[:400]
+        assert reference.json()['pages'][0].get('image'), reference.text[:400]
+        auto_rectified = client.post(group_url + '/compatible/rectify', data={'paper': 'A4', 'detect_regions': 'false'},
+                                     files={'file': ('reference.png', sample)}, headers=headers)
+        assert auto_rectified.is_success and auto_rectified.json().get('image'), auto_rectified.text[:400]
         url = f"/api/v1/templates/{template['id']}"
         saved = client.put(group_url + f"/drafts/{template['id']}", headers=headers,
                            json={'value': template, 'base_version': 0, 'request_id': str(uuid4())})
@@ -308,3 +312,43 @@ def test_external_tight_anchor_excludes_dashed_line_and_rectifies_by_anchors():
     assert float(np.median(rectified[200:260, 10:40])) > 220
     regions = suggest_regions(rectified)
     assert len(regions['candidate']) == 3 and len(regions['choices']) >= 1, regions
+
+
+def test_automatic_anchor_selection_prefers_repeated_printed_markers():
+    from server.compatible_templates import suggest_anchors
+
+    width, height = prep_dimensions('A4')
+    page = np.full((height, width), 240, np.uint8)
+    corners = [(41, 45), (width - 53, 45), (width - 53, height - 57), (41, height - 57)]
+    for x, y in corners:
+        page[y:y + 12, x:x + 12] = 26
+    # Fold line touching the bottom-left mark and a darker, nearer filled patch at top left.
+    cv2.line(page, (13, height - 52), (41, height - 52), 18, 2)
+    page[78:100, 55:77] = 10
+    cv2.putText(page, 'EXAM 04', (140, 85), cv2.FONT_HERSHEY_SIMPLEX, .9, 22, 2)
+    cv2.line(page, (70, height - 88), (101, height - 45), 25, 3)
+
+    anchors = suggest_anchors(external.grayscale(page))
+    assert len(anchors) == 5
+    centers = [((a['x'] + a['width'] / 2) * external.SCALE,
+                (a['y'] + a['height'] / 2) * external.SCALE) for a in anchors[:4]]
+    np.testing.assert_allclose(centers, [(x + 6, y + 6) for x, y in corners], atol=2)
+    assert anchors[3]['width'] <= 5.5
+    assert external.distinctive(external.patch_data(anchors[4]))
+
+
+def test_automatic_printed_fallback_avoids_known_response_areas():
+    from server.compatible_templates import _anchor_exclusions, suggest_anchors, suggest_regions
+
+    _, (page,) = sheet('A4', 1)
+    normalized = external.grayscale(page)
+    regions = _anchor_exclusions(suggest_regions(normalized), normalized)
+    assert regions  # the filled candidate grid and choice row are enclosed
+    anchors = suggest_anchors(normalized, regions)
+    assert len(anchors) == 4
+    assert all(a['y'] < 21 or a['y'] > 270 for a in anchors)
+    assert all(external.distinctive(external.patch_data(a)) for a in anchors)
+    # An explicitly excluded corner also stays clear during the fallback search.
+    anchors = suggest_anchors(normalized, [*regions, box(3, 3, 41, 21)])
+    assert len(anchors) == 3
+    assert all(a['x'] >= 44 or a['y'] >= 24 for a in anchors)
