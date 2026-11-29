@@ -270,11 +270,11 @@ function Scanner() {
     ...(inProject && batch ? [{ title: batch.name || `批次 ${batch.id.slice(0,8)}` }] : []),
   ]
   if(state&&(!state.device_preferences||typeof state.session_open!=='boolean'||state.local_batch_groups!==true))return <main className="scanner-unavailable"><Typography.Title level={3}>请更新扫描客户端</Typography.Title><p>从管理后台的扫描台下载安装包后重新打开。</p><Button onClick={()=>action('offlinePage')}>打开已安装版本的本地页面</Button></main>
-  if (!hasScannerHost) return <main className="scanner-unavailable"><Typography.Title level={3}>扫描工作台</Typography.Title><Typography.Paragraph>请在扫描客户端打开此页面。可在管理后台的「扫描台」下载安装包，并连接本机扫描端。</Typography.Paragraph><a href="/#/scanner">打开管理后台扫描台</a></main>
+  if (!hasScannerHost) return <main className="scanner-unavailable"><Typography.Title level={3}>OMP 扫描台</Typography.Title><Typography.Paragraph>请在扫描客户端打开此页面。可在管理后台的「扫描台」下载安装包，并连接本机扫描端。</Typography.Paragraph><a href="/#/scanner">打开管理后台扫描台</a></main>
   const currentBatchExpected=expectedForBatch(batch)
   const currentBatchFront=sumVisible('front_count')
   return <div className="scanner-app">
-    <header className="scanner-header"><Space size={16}><Brand /><Typography.Title level={4}>扫描工作台</Typography.Title></Space><Space size={12}>{sessionOpen&&<Button onClick={()=>setDeviceOpen(true)} disabled={locked}>扫描设置</Button>}<Tag color={state?.online ? 'green' : undefined}>{!sessionOpen?'待连接':state?.online?'已连接':'离线'}</Tag>{sessionOpen&&<Dropdown menu={{ items: [
+    <header className="scanner-header"><Space size={16}><Brand compact /><Typography.Title level={4}>OMP 扫描台</Typography.Title></Space><Space size={12}>{sessionOpen&&<Button onClick={()=>setDeviceOpen(true)} disabled={locked}>扫描设置</Button>}<Tag color={state?.online ? 'green' : undefined}>{!sessionOpen?'待连接':state?.online?'已连接':'离线'}</Tag>{sessionOpen&&<Dropdown menu={{ items: [
       { key: 'connect', label: '切换服务器', disabled: locked, onClick: () => { setConnection(true) } },
       { key: 'online', label: '打开管理网页', disabled: !state?.server_url || locked, onClick: () => action('onlinePage') },
       { key: 'offline', label: '打开离线页面', disabled: locked, onClick: () => action('offlinePage') },

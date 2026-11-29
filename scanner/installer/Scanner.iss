@@ -1,4 +1,4 @@
-#ifndef PublishDir
+﻿#ifndef PublishDir
   #error PublishDir is required
 #endif
 #ifndef OutputDir
@@ -8,10 +8,15 @@
   #define OutputName "OpenMarkingPlatform-Scanner-Setup"
 #endif
 
+#define ScannerName "OMP 扫描台"
+
 [Setup]
 AppId={{91DE2170-7F7E-4ED0-A384-E0956AEB5E8F}
-AppName=Open Marking Platform Scanner
-AppVersion=0.1.16
+AppName={#ScannerName}
+AppVersion=0.1.17
+VersionInfoVersion=0.1.17.0
+VersionInfoProductName={#ScannerName}
+SetupIconFile=..\omp.ico
 AppPublisher=Open Marking Platform
 DefaultDirName={localappdata}\Programs\OpenMarkingPlatform\Scanner
 DefaultGroupName=Open Marking Platform
@@ -30,14 +35,18 @@ SetupLogging=no
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{group}\Scanner.lnk"
+
 [Icons]
-Name: "{group}\Scanner"; Filename: "{app}\OMP.Scanner.exe"
+Name: "{group}\{#ScannerName}"; Filename: "{app}\OMP.Scanner.exe"
+Name: "{autodesktop}\{#ScannerName}"; Filename: "{app}\OMP.Scanner.exe"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\omp-scanner"; ValueType: string; ValueData: "URL:Open Marking Platform Scanner"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\omp-scanner"; ValueType: string; ValueData: "URL:{#ScannerName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\omp-scanner"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\omp-scanner\DefaultIcon"; ValueType: string; ValueData: "{app}\OMP.Scanner.exe,0"
 Root: HKCU; Subkey: "Software\Classes\omp-scanner\shell\open\command"; ValueType: string; ValueData: """{app}\OMP.Scanner.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\OMP.Scanner.exe"; Description: "Open Scanner"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\OMP.Scanner.exe"; Description: "打开 {#ScannerName}"; Flags: nowait postinstall skipifsilent

@@ -41,6 +41,6 @@ public static class Program
             });
             _=instance.Listen();return app.Run();
         }
-        catch(Exception error){System.Windows.MessageBox.Show(error.Message,"扫描客户端");return 1;}
+        catch(Exception error){System.Windows.MessageBox.Show(error.Message,"OMP 扫描台");return 1;}
     }
 }
