@@ -92,7 +92,7 @@ export async function request<T = any>(path: string, init: RequestInit = {}): Pr
   }finally{finish()}
 }
 export const send = <T = any>(path: string, value?: unknown, method = 'POST') => request<T>(path, { method, body: value === undefined ? undefined : JSON.stringify(value) })
-export async function requestBlob(path:string,init:RequestInit={}):Promise<Blob> {
+export async function requestBlobWithHeaders(path:string,init:RequestInit={}):Promise<{blob:Blob;headers:Headers}> {
   const finish=beginMutation(init.method)
   try{
     const headers=new Headers(init.headers)
@@ -102,8 +102,12 @@ export async function requestBlob(path:string,init:RequestInit={}):Promise<Blob>
     const response=await resilientFetch(`/api/v1${path}`,{...init,headers,cache:'no-store'})
     expired(response,path,headers.get('Authorization'))
     if(!response.ok){const data=await response.json().catch(()=>({}));throw new ApiError(typeof data.detail==='string'?data.detail:`请求失败（${response.status}）`,response.status)}
-    return await response.blob()
+    return {blob:await response.blob(),headers:response.headers}
   }finally{finish()}
+}
+
+export async function requestBlob(path:string,init:RequestInit={}):Promise<Blob> {
+  return (await requestBlobWithHeaders(path,init)).blob
 }
 export async function download(path: string, filename: string) {
   const token=currentToken()

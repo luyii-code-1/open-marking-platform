@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Button,
   CapsuleTabs,
@@ -21,6 +21,7 @@ import { useResource, type Row } from './api'
 import { cardName, classResultsPath } from './examNavigation'
 import MobilePaperLesson from './MobilePaperLesson'
 import { MobileResultExport } from './MobileResultExport'
+import { MobileStudentSheet } from './MobileStudentSheet'
 import type { LessonScope } from './PaperLesson'
 import { resultState } from './resultFilterParams'
 import type { useNavigation } from './useNavigation'
@@ -167,6 +168,11 @@ function MobileClassCardReport({
   const [limits, setLimits] = useState('10,30,50,100,200')
   const [applied, setApplied] = useState({ step: 10, limits: '10,30,50,100,200' })
   const [search, setSearch] = useState('')
+  const [sheetStudent, setSheetStudent] = useState<Row | null>(null)
+
+  useEffect(() => {
+    setSheetStudent(null)
+  }, [card.id, cls.id])
 
   const query = new URLSearchParams({
     group_id: card.id,
@@ -278,6 +284,18 @@ function MobileClassCardReport({
                       </div>
                     </div>
                   }
+                  extra={
+                    card.published && stu.student_id ? (
+                      <Button
+                        size="mini"
+                        color="primary"
+                        fill="outline"
+                        onClick={() => setSheetStudent(stu)}
+                      >
+                        查看答题卡
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ))}
             </List>
@@ -306,6 +324,14 @@ function MobileClassCardReport({
           )}
         </>
       )}
+      <MobileStudentSheet
+        open={!!sheetStudent}
+        groupId={card.id}
+        student={sheetStudent}
+        cardName={cardTitle(card)}
+        subjectName={card.subject}
+        onClose={() => setSheetStudent(null)}
+      />
     </>
   )
 }
