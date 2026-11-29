@@ -175,6 +175,117 @@ def test_local_pipeline_batch_ownership_and_project_freeze(pipeline):
     with db.connect() as connection:assert not db.objects(connection,'pages')
 
 
+
+@pytest.mark.parametrize('mode', ['open', 'grade', 'selected'])
+@pytest.mark.parametrize('operator_corrected', [False, True])
+def test_schoolwide_scan_enrollment(pipeline, mode, operator_corrected):
+    f = pipeline
+    client, headers, post = f['client'], f['headers'], f['post']
+    group_id = f['group_id']
+    outside_class = post('classes', {'name': '跨年级班', 'grade': '11'})
+    numbers = ['456', '654', '789']
+    outside = [post('students', {'name': '学生' + n, 'candidate_number': n, 'class_id': outside_class['id']}) for n in numbers]
+    with db.connect() as conn:
+        group = db.get(conn, group_id, 'groups')
+        roster = db.get(conn, group['roster_id'], 'rosters')
+        db.put(conn, 'rosters', {**roster, 'source': 'manual', 'student_ids': [f['student']['id']]})
+        db.put(conn, 'groups', {**group, 'grade_id': f['cls']['grade_id'], 'roster_mode': mode})
+
+    def package():
+        response = client.get('/api/v1/scanner/projects/' + f['project']['id'] + '/package', headers=headers)
+        response.raise_for_status()
+        return next(g for g in response.json()['groups'] if g['id'] == group_id)
+
+    config = package()
+    flags = {s['candidate_number']: s['in_roster'] for s in config['roster']}
+    assert config['roster_mode'] == mode and flags == {'123': True, **dict.fromkeys(numbers, False)}
+    assert config['confirmed_candidates'] == [] and config['confirmed_sheets'] == 0
+
+    front, back = f['pages']
+    def corrected_upload(number):
+        return f['upload'](front, {**front['result'], 'candidate_number': number,
+            'operator_correction': {'original_number': '?23', 'original_absent': False}})
+
+    unknown = corrected_upload('999')
+    assert unknown.status_code == 422 and '全校学生库' in unknown.json()['detail']
+    def set_legacy_duplicate(enabled):
+        # Recreate a historical number collision in this test's private database schema.
+        with db.connect() as conn:
+            conn.execute('ALTER TABLE objects DISABLE TRIGGER student_candidate_update')
+            db.put(conn, 'students', {**outside[2], 'candidate_number': '456' if enabled else '789'})
+            conn.execute('ALTER TABLE objects ENABLE TRIGGER student_candidate_update')
+
+    set_legacy_duplicate(True)
+    ambiguous = corrected_upload('456')
+    assert ambiguous.status_code == 409 and '多个学生' in ambiguous.json()['detail']
+    set_legacy_duplicate(False)
+    with db.connect() as conn:
+        assert not db.find(conn, 'pages', batch_id=f['batch_id'])
+
+    uploaded = corrected_upload('456') if operator_corrected else f['upload'](front, {**front['result'], 'candidate_number': '456'})
+    assert uploaded.status_code == 200, uploaded.text
+    after_upload = package()
+    assert next(s for s in after_upload['roster'] if s['candidate_number'] == '456')['in_roster']
+    assert after_upload['confirmed_students'] == 0
+    f['upload'](back).raise_for_status()
+
+    correction_url = '/api/v1/pages/' + front['id']
+    def correct(number):
+        return client.put(correction_url, headers=headers, json={'candidate_number': number, 'reason': '核对纸面考号'})
+
+    set_legacy_duplicate(True)
+    assert correct('456').status_code == 409
+    set_legacy_duplicate(False)
+    assert correct('999').status_code == 422
+    assert correct('45').status_code == 422
+    correct('654').raise_for_status()
+    assert next(s for s in package()['roster'] if s['candidate_number'] == '654')['in_roster']
+
+    # Pairing can receive pages captured before the package or membership was refreshed.
+    def set_pending_number(number):
+        with db.connect() as conn:
+            page = db.get(conn, front['id'], 'pages')
+            db.put(conn, 'pages', {**page, 'candidate_number': number})
+
+    pair_path = 'scan-batches/' + f['batch_id'] + '/pair'
+    set_pending_number('999')
+    assert '全校学生库' in post(pair_path, status=409)['detail']
+    set_legacy_duplicate(True)
+    set_pending_number('456')
+    assert '多个学生' in post(pair_path, status=409)['detail']
+    set_legacy_duplicate(False)
+    set_pending_number('789')
+    post(pair_path)
+    post(pair_path)  # idempotent receipt
+    confirmed = package()
+    assert confirmed['confirmed_students'] == confirmed['confirmed_sheets'] == 1
+    assert confirmed['confirmed_candidates'] == ['789'] and all(s['in_roster'] for s in confirmed['roster'])
+    roster_response = client.get('/api/v1/groups/' + group_id + '/roster', headers=headers).json()
+    assert roster_response['mode'] == mode
+    assert {s['candidate_number']: s['status'] for s in roster_response['students']} == {
+        '123': 'unscanned', '456': 'unscanned', '654': 'unscanned', '789': 'scanned'}
+    with db.connect() as conn:
+        assert len(db.objects(conn, 'students')) == 4
+        assert db.get(conn, group_id, 'groups')['expected_students'] == 4
+
+
+def test_server_recognition_enrolls_before_pairing(pipeline):
+    f = pipeline
+    grade = f['post']('grades', {'name': '其他年级'})
+    with db.connect() as conn:
+        group = db.get(conn, f['group_id'], 'groups')
+        db.put(conn, 'groups', {**group, 'grade_id': grade['id'], 'roster_mode': 'grade', 'roster_id': None})
+    page = f['pages'][0]
+    response = f['client'].post('/api/v1/scan-batches/' + f['batch_id'] + '/pages', headers=f['headers'],
+        data={'capture_id': page['id'], 'sequence': 1, 'side': 'front'},
+        files={'file': ('sheet.jpg', page['original'], 'image/jpeg')})
+    response.raise_for_status()
+    jobs.process_page(page['id'])
+    roster = f['client'].get('/api/v1/groups/' + f['group_id'] + '/roster', headers=f['headers']).json()
+    assert roster['mode'] == 'grade'
+    assert [(s['id'], s['status']) for s in roster['students']] == [(f['student']['id'], 'unscanned')]
+
+
 def test_reviewed_absence_and_replayed_upload(pipeline):
     f=pipeline
     page=f['pages'][0]

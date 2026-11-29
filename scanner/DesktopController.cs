@@ -178,14 +178,13 @@ public sealed class DesktopController : IDisposable
         var groupLookup=_packages.TryGetValue(_project,out var activePkg)&&activePkg.TryGetProperty("groups",out var pkgGroups)
             ?pkgGroups.EnumerateArray().ToDictionary(g=>Text(g,"id"))
             :new Dictionary<string,JsonElement>();
-        Dictionary<string,string> RosterNames(string gid)
+        var rosterByGroup=new Dictionary<string,Dictionary<string,OnlineWorkspace.RosterEntry>>();
+        Dictionary<string,OnlineWorkspace.RosterEntry> RosterNames(string gid)
         {
-            var names=new Dictionary<string,string>();
-            if(groupLookup.TryGetValue(gid,out var g)&&g.TryGetProperty("roster",out var roster)&&roster.ValueKind==JsonValueKind.Array)
-                foreach(var s in roster.EnumerateArray()){var num=Text(s,"candidate_number");if(num.Length>0&&!names.ContainsKey(num))names[num]=Text(s,"name");}
-            return names;
+            if(!rosterByGroup.TryGetValue(gid,out var entries))
+                rosterByGroup[gid]=entries=OnlineWorkspace.ReadRoster(groupLookup.GetValueOrDefault(gid));
+            return entries;
         }
-        var rosterByGroup=new Dictionary<string,Dictionary<string,string>>();
         var serverBatches=_queue.Batches().Where(b=>b.ServerUrl==_server).ToArray();
         var localRecovery=OnlineWorkspace.BuildLocalRecovery(serverBatches,counts,catalogProjectIds);
         RemoteGroupSnapshot? remoteSnapshot=selectedGroupId.Length>0&&_remoteGroups.TryGetValue(selectedGroupId,out var rg)?rg:null;
@@ -210,15 +209,16 @@ public sealed class DesktopController : IDisposable
         {
             var groupRoster=RosterNames(selectedGroupId);
             var groupRosterMode=activeGroupPkg is JsonElement ag&&ag.ValueKind==JsonValueKind.Object?Text(ag,"roster_mode"):"";
-            var isOpenRoster=groupRosterMode=="open";
             var isAnon=isGroupAnon;
             var groupFrozen=activeGroupPkg is JsonElement agFr&&agFr.TryGetProperty("frozen",out var fr)&&fr.ValueKind==JsonValueKind.True;
-            var activeTplId=activeGroupPkg is JsonElement agT&&agT.TryGetProperty("template",out var tEl)?Text(tEl,"id"):"";
-            var activeTplRev=activeGroupPkg is JsonElement agR&&agR.TryGetProperty("template",out var tRev)&&tRev.TryGetProperty("revision",out var rEl)?rEl.GetInt32():0;
+            var template=activeGroupPkg is JsonElement agT&&agT.TryGetProperty("template",out var tEl)?tEl:default;
+            var activeTplId=template.ValueKind==JsonValueKind.Object?Text(template,"id"):"";
+            var activeTplRev=template.ValueKind==JsonValueKind.Object&&template.TryGetProperty("revision",out var rev)?rev.GetInt32():0;
+            var candidateLength=template.ValueKind==JsonValueKind.Object&&template.TryGetProperty("candidate_length",out var len)?len.GetInt32():0;
             var activeCfgHash=activeGroupPkg is JsonElement agH?Text(agH,"config_sha256"):"";
             mergedPapers=OnlineWorkspace.BuildMergedScopePapers(
                 selectedGroupId,selectedScopeKey,groupLocalBatches,remoteSnapshot,_queue.Pages,_queue.Root,
-                groupRoster,groupRosterMode,isOpenRoster,isAnon,groupFrozen,activeTplId,activeTplRev,activeCfgHash,deletedIds,runFilterIds,subjectIndex);
+                groupRoster,groupRosterMode,candidateLength,isAnon,groupFrozen,activeTplId,activeTplRev,activeCfgHash,deletedIds,runFilterIds,subjectIndex);
             normalPlan=OnlineWorkspace.EvaluateNormalUploadScope(
                 selectedGroupId,selectedScopeKey,batches,_queue.Pages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds);
         }
@@ -247,13 +247,13 @@ public sealed class DesktopController : IDisposable
                     total=captured.Total,front_count=captured.Front,back_count=captured.Back,pending=captured.Pending,blocked=captured.Blocked,uploaded=captured.Uploaded};
             }),
             room_pages=roomScope,page_total=total,pages=displayed.Select(v=>{
-                if(!rosterByGroup.TryGetValue(v.Batch.GroupId,out var names))rosterByGroup[v.Batch.GroupId]=names=RosterNames(v.Batch.GroupId);
+                var names=RosterNames(v.Batch.GroupId);
                 var candidate=v.Page.RecognitionJson=="{}"?"":Text(Json(v.Page.RecognitionJson),"candidate_number");
                 var mode=v.Batch.RosterMode.Length>0?v.Batch.RosterMode:(groupLookup.TryGetValue(v.Batch.GroupId,out var g)?Text(g,"roster_mode"):"");
                 var stuName="";
                 var matched=false;
-                if(candidate.Length>0&&names.TryGetValue(candidate,out var foundName)){matched=true;stuName=foundName;}
-                return new{id=v.Page.CaptureId,batch_id=v.Batch.Id,batch_status=v.Batch.Status,batch_error=v.Batch.Error,roster_mode=mode,roster_matched=matched,student_name=stuName,created_at=v.Page.CreatedAt.Length>0?v.Page.CreatedAt:v.Batch.CreatedAt,sheet_number=v.Number,sequence=v.Page.Sequence,side=v.Page.Side,status=v.Page.Status,error=v.Page.Error,candidate,quality=v.Page.QualitySummary,recognized=v.Page.RecognitionJson!="{}",local_cut_available=File.Exists(Path.Combine(_queue.Root,"processed",v.Page.CaptureId,"cuts.zip"))};
+                if(names.TryGetValue(candidate,out var entry)){matched=entry.InRoster;stuName=entry.Name;}
+                return new{id=v.Page.CaptureId,batch_id=v.Batch.Id,batch_status=v.Batch.Status,batch_error=v.Batch.Error,roster_mode=mode,roster_matched=matched,in_roster=matched,student_name=stuName,created_at=v.Page.CreatedAt.Length>0?v.Page.CreatedAt:v.Batch.CreatedAt,sheet_number=v.Number,sequence=v.Page.Sequence,side=v.Page.Side,status=v.Page.Status,error=v.Page.Error,candidate,quality=v.Page.QualitySummary,recognized=v.Page.RecognitionJson!="{}",local_cut_available=File.Exists(Path.Combine(_queue.Root,"processed",v.Page.CaptureId,"cuts.zip"))};
             })};
     }
 
@@ -665,7 +665,6 @@ public sealed class DesktopController : IDisposable
     }
 
     public string PageUrl()=>new Uri(new Uri(_server),"../../scanner.html").AbsoluteUri;
-    private static bool IsOpenRoster(JsonElement group)=>Text(group,"roster_mode")=="open";
     private static void Bind(BatchRow batch,string projectId,JsonElement group)
     {
         batch.ProjectId=projectId;batch.SubjectId=Text(group,"subject_id");batch.TemplateJson=group.GetProperty("template").GetRawText();batch.ConfigSha256=Text(group,"config_sha256");batch.RosterJson=group.GetProperty("roster").GetRawText();batch.RosterMode=Text(group,"roster_mode");
@@ -678,13 +677,8 @@ public sealed class DesktopController : IDisposable
     }
     private string? CandidateIssue(BatchRow batch,string candidate)
     {
-        if(candidate.Length==0||candidate.Contains('?'))return "准考证号未填清，请核对原图。";
+        if(!OnlineWorkspace.ValidCandidateNumber(candidate,OnlineWorkspace.CandidateLength(batch.TemplateJson)))return "准考证号未填清或位数不符，请核对原图。";
         var group=_packages[batch.ProjectId].GetProperty("groups").EnumerateArray().First(g=>Text(g,"id")==batch.GroupId);
-        var isOpen=IsOpenRoster(group);
-        if(!isOpen&&group.TryGetProperty("roster",out var roster)&&roster.ValueKind==JsonValueKind.Array){
-            if(roster.GetArrayLength()==0)return "题卡应考名单为空，请在后台设置名单，刷新项目后再重试识读。";
-            if(!roster.EnumerateArray().Any(s=>Text(s,"candidate_number")==candidate))return "准考证号不在当前题卡应考名单中，请核对名单或原图。";
-        }
         if((group.TryGetProperty("confirmed_candidates",out var known)&&known.EnumerateArray().Any(s=>s.GetString()==candidate))||
             _queue.Batches().Where(b=>b.Id!=batch.Id&&b.ServerUrl==batch.ServerUrl&&b.GroupId==batch.GroupId&&(b.Status=="local_paired"||b.Status=="paired")).Any(b=>Json(b.LocalPairsJson).EnumerateArray().Any(pair=>Text(pair,"candidate_number")==candidate)))
             return "已扫描此准考证号，请核对原图";
@@ -825,14 +819,11 @@ public sealed class DesktopController : IDisposable
             sheet.Status=="frozen"&&(sheet.Error.StartsWith("同步被服务器拒绝")||sheet.Error.StartsWith("原图已送交")))
             throw new InvalidOperationException("此页请通过异常核查处理。");
         var group=_packages[sheet.ProjectId].GetProperty("groups").EnumerateArray().Single(g=>Text(g,"id")==sheet.GroupId);
-        var isOpen=IsOpenRoster(group);
         var number=Text(args,"candidate_number").Trim();
-        var expectedLen=Json(sheet.TemplateJson).GetProperty("candidate_length").GetInt32();
-        if(group.GetProperty("frozen").GetBoolean()||number.Length!=expectedLen||number.Any(c=>c<'0'||c>'9'))
-            throw new InvalidOperationException($"请填写 {expectedLen} 位数字准考证号。");
-        if(!isOpen&&(group.GetProperty("roster").ValueKind!=JsonValueKind.Array||
-            !group.GetProperty("roster").EnumerateArray().Any(s=>Text(s,"candidate_number")==number)))
-            throw new InvalidOperationException("请填写当前题卡应考名单中的准考证号。");
+        var expectedLen=OnlineWorkspace.CandidateLength(sheet.TemplateJson);
+        if(group.GetProperty("frozen").GetBoolean())throw new InvalidOperationException("题卡成绩已发布，请先发起成绩复核。");
+        if(!OnlineWorkspace.ValidCandidateNumber(number,expectedLen))
+            throw new InvalidOperationException(expectedLen>0?$"请填写 {expectedLen} 位数字准考证号。":"请核对准考证号的位数和数字。");
         if(group.GetProperty("confirmed_candidates").EnumerateArray().Any(n=>n.GetString()==number)||
             _queue.Batches().Where(b=>b.ServerUrl==sheet.ServerUrl&&b.GroupId==sheet.GroupId).Any(b=>_queue.Pages(b.Id).Any(p=>p.Side=="front"&&p.Status!="excluded"&&p.CaptureId!=page.CaptureId&&Text(Json(p.RecognitionJson),"candidate_number")==number)))
             throw new InvalidOperationException("本题卡已有相同准考证号的答卷。");

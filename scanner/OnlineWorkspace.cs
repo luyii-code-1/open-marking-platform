@@ -97,6 +97,33 @@ internal static class OnlineWorkspace
         catch (JsonException) { return JsonSerializer.Deserialize<JsonElement>("{}"); }
     }
 
+    public static bool ValidCandidateNumber(string? number, int expectedLength) =>
+        !string.IsNullOrEmpty(number) && (expectedLength > 0 ? number.Length == expectedLength : number.Length <= 20) &&
+        number.All(c => c is >= '0' and <= '9');
+
+    public static int CandidateLength(string templateJson) => Int(ParseJson(templateJson), "candidate_length");
+
+    internal sealed record RosterEntry(string Name, bool InRoster);
+
+    internal static Dictionary<string, RosterEntry> ReadRoster(JsonElement group)
+    {
+        var entries = new Dictionary<string, RosterEntry>(StringComparer.Ordinal);
+        if (group.ValueKind != JsonValueKind.Object || !group.TryGetProperty("roster", out var roster) ||
+            roster.ValueKind != JsonValueKind.Array) return entries;
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in roster.EnumerateArray())
+        {
+            var number = Text(row, "candidate_number");
+            if (number.Length == 0 || ambiguous.Contains(number)) continue;
+            if (!entries.TryAdd(number, new(Text(row, "name"), Bool(row, "in_roster", true))))
+            {
+                entries.Remove(number);
+                ambiguous.Add(number);
+            }
+        }
+        return entries;
+    }
+
     public static string ScopeKeyForLocal(BatchRow b) =>
         b.LocalGroupId.Length > 0 ? "group:" + b.LocalGroupId : "batch:" + b.Id;
 
@@ -322,7 +349,7 @@ internal static class OnlineWorkspace
                 }
                 else
                 {
-                    var sheets = BuildBatchPapers(bid, local, remote, localPages, remotePages, null, null, null, false, batchConflict, groupFrozen, anonymous, subjectIndex);
+                    var sheets = BuildBatchPapers(bid, local, remote, localPages, remotePages, null, null, null, Int(activeTemplate, "candidate_length"), batchConflict, groupFrozen, anonymous, subjectIndex);
                     foreach (var sheet in sheets)
                     {
                         if (sheet.StageGroup == "excluded") excludedSheets++;
@@ -431,9 +458,9 @@ internal static class OnlineWorkspace
         RemoteGroupSnapshot? remoteSnapshot,
         Func<string, List<PageRow>> getLocalPages,
         string queueRoot,
-        Dictionary<string, string> rosterNames,
+        Dictionary<string, RosterEntry> rosterNames,
         string groupRosterMode,
-        bool openRoster,
+        int candidateLength,
         bool anonymous,
         bool groupFrozen,
         string activeTemplateId,
@@ -495,7 +522,7 @@ internal static class OnlineWorkspace
                 queueRoot,
                 rosterNames,
                 groupRosterMode,
-                openRoster,
+                candidateLength,
                 conflictReason,
                 groupFrozen,
                 anonymous,
@@ -547,6 +574,7 @@ internal static class OnlineWorkspace
         recognized = f.Recognized,
         local_cut_available = f.LocalCutAvailable,
         roster_matched = f.RosterMatched,
+        in_roster = f.RosterMatched,
         student_name = f.StudentName,
         created_at = f.CreatedAt,
         batch_status = f.BatchStatus,
@@ -562,9 +590,9 @@ internal static class OnlineWorkspace
         List<PageRow> localPages,
         IReadOnlyList<JsonElement> remotePages,
         string? queueRoot,
-        Dictionary<string, string>? rosterNames,
+        Dictionary<string, RosterEntry>? rosterNames,
         string? groupRosterMode,
-        bool openRoster,
+        int candidateLength,
         string conflictReason,
         bool groupFrozen = false,
         bool anonymous = false,
@@ -637,8 +665,8 @@ internal static class OnlineWorkspace
             var studentName = "";
             if (candidate.Length > 0 && rosterNames is not null && rosterNames.TryGetValue(candidate, out var found))
             {
-                matched = true;
-                studentName = found;
+                matched = found.InRoster;
+                studentName = found.Name;
             }
 
             var localFileAvailable = lp is not null && File.Exists(lp.Path);
@@ -732,7 +760,7 @@ internal static class OnlineWorkspace
             var source = faces.All(f => f.Synced) ? "server" : faces.Any(f => f.Synced) ? "mixed" : "local";
 
             var (stageGroup, stageLabel, stageColor, issueDetail, actionHint) = ClassifyPaper(
-                faces, front, back, duplex, batchStatus, batchError, openRoster, conflictReason, anonymous, subjectIndex);
+                faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, anonymous, subjectIndex);
 
             result.Add(new MergedPaperInternal(
                 Key: key,
@@ -762,7 +790,7 @@ internal static class OnlineWorkspace
         bool duplex,
         string batchStatus,
         string batchError,
-        bool openRoster,
+        int candidateLength,
         string conflictReason,
         bool anonymous = false,
         SubjectCandidateIndex? subjectIndex = null)
@@ -804,7 +832,11 @@ internal static class OnlineWorkspace
         }
 
         var candidate = front?.Candidate ?? "";
-        if (!anonymous && subjectIndex is not null && candidate.Length > 0 && !candidate.Contains('?'))
+        if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
+        {
+            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号");
+        }
+        if (!anonymous && subjectIndex is not null)
         {
             if (subjectIndex.ServerConfirmedCandidates.Contains(candidate))
             {
@@ -816,16 +848,16 @@ internal static class OnlineWorkspace
             }
         }
 
-        var openPendingMatch = openRoster && candidate.Length > 0 && !candidate.Contains('?') && !(front?.RosterMatched ?? false);
+        var pendingRosterMatch = !anonymous && !(front?.RosterMatched ?? false);
 
         if (active.All(f => f.Synced))
         {
-            return ("pending", openPendingMatch ? "已传待匹配确认" : "已传待确认", "blue", "", "等待确认配页入库");
+            return ("pending", pendingRosterMatch ? "已传待匹配确认" : "已传待确认", "blue", "", "等待确认配页入库");
         }
 
-        if (openPendingMatch)
+        if (pendingRosterMatch)
         {
-            return ("pending", "待上传匹配纳入", "blue", "", "本地快照未收录，确认上传后按全校库匹配");
+            return ("pending", "待上传匹配纳入", "blue", "", "确认上传后按全校学生库匹配并纳入本题卡名单");
         }
 
         return ("pending", "待上传", "blue", "", "核对无误后点击确认上传");
@@ -855,19 +887,8 @@ internal static class OnlineWorkspace
         var activeTplRev = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "revision") : 0;
         var activeConfigSha = activeGroupPackage is JsonElement agHash ? Text(agHash, "config_sha256") : "";
         var rosterMode = activeGroupPackage is JsonElement agMode ? Text(agMode, "roster_mode") : "";
-        var openRoster = rosterMode == "open";
         var anonymous = tpl.ValueKind == JsonValueKind.Object && Bool(tpl, "statistics_sheet");
         var expectedCandLen = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "candidate_length") : 0;
-
-        var rosterNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (activeGroupPackage is JsonElement agRos && agRos.TryGetProperty("roster", out var rosterEl) && rosterEl.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var s in rosterEl.EnumerateArray())
-            {
-                var num = Text(s, "candidate_number");
-                if (num.Length > 0 && !rosterNames.ContainsKey(num)) rosterNames[num] = Text(s, "name");
-            }
-        }
 
         var subjectIndex = BuildSubjectCandidateIndex(subjectId, allProjectBatches, getLocalPages, activeProjectPackage, remoteGroups, deletedServerBatchIds);
 
@@ -898,7 +919,7 @@ internal static class OnlineWorkspace
             var lp = entry.Local is not null ? getLocalPages(entry.Bid) : new List<PageRow>();
             var rp = entry.Remote?.Pages ?? Array.Empty<JsonElement>();
             var papers = BuildBatchPapers(
-                entry.Bid, entry.Local, entry.Remote, lp, rp, null, rosterNames, rosterMode, openRoster, "", groupFrozen, anonymous, subjectIndex);
+                entry.Bid, entry.Local, entry.Remote, lp, rp, null, null, rosterMode, expectedCandLen, "", groupFrozen, anonymous, subjectIndex);
             var sheetNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var p in papers)
             {
@@ -1008,7 +1029,7 @@ internal static class OnlineWorkspace
                     if (p.Side == "front" && !anonymous)
                     {
                         var cand = Text(rec, "candidate_number");
-                        if (cand.Length == 0 || cand.Contains('?') || (expectedCandLen > 0 && cand.Length != expectedCandLen) || cand.Any(c => c < '0' || c > '9'))
+                        if (!ValidCandidateNumber(cand, expectedCandLen))
                         {
                             unitReasons.Add("准考证号未填清或位数不符");
                             continue;
@@ -1016,11 +1037,6 @@ internal static class OnlineWorkspace
                         if (!batchSeenCandidates.Add(cand))
                         {
                             unitReasons.Add("同子批次内存在重复准考证号");
-                            continue;
-                        }
-                        if (!openRoster && !rosterNames.ContainsKey(cand))
-                        {
-                            unitReasons.Add("准考证号不在当前最新应考名单中");
                             continue;
                         }
                         if (subjectIndex.ServerConfirmedCandidates.Contains(cand))

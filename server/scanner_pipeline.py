@@ -12,6 +12,8 @@ from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect, find, get, objects, put
 from .dependencies import require, scan_admin, scan_batch
 from .lifecycle import writable
+from .candidate_numbers import resolve_scanned_students, scanner_student_index
+from .school import enroll_students_in_group, group_students
 from .omr import ENGINE_VERSION, dimensions
 from . import compatible_omr, statistics_sheet
 from .storage import local_path
@@ -73,6 +75,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
         subjects = find(db, 'subjects', project_id=identifier); subject_ids = {s['id'] for s in subjects}
         groups = [g for g in objects(db, 'groups') if g.get('subject_id') in subject_ids]
         packaged = []
+        school_directory = {s['id']: s for s in objects(db, 'students')}
         for group in groups:
             template = get(db, group.get('template_id'), 'templates')
             if not template or template['status'] != 'published': continue
@@ -92,20 +95,23 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                                  'confirmed_candidates': [], 'confirmed_students': 0, 'confirmed_sheets': len(confirmed),
                                  'unassigned_sheets': sum(not response.get('room_tags') for response in confirmed)})
                 continue
-            from .school import group_students
-            roster = group_students(db,group)
-            is_open_roster = group.get('roster_mode') == 'open' or not roster
-            scanner_roster = objects(db, 'students') if is_open_roster else roster
+            roster = group_students(db, group) or []
+            current_ids = {s['id'] for s in roster}
+            mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else 'selected' if group.get('roster_id') else 'open')
+            directory = school_directory
+            if not group.get('grade_id') and not group.get('roster_mode') and group.get('roster_id'):
+                directory = {**{s['id']: s for s in roster}, **school_directory}
             confirmed=find(db,'submissions',group_id=group['id'])
             valid=[s for s in confirmed if s.get('pages') or s.get('status')=='absent']
             packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'], 'frozen': bool(group.get('frozen')), 'grade_id':group.get('grade_id'), 'grade_name':(get(db,group.get('grade_id'),'grades') or {}).get('name',''),
-                             'statistics_mode': statistics, 'roster_mode': 'open' if is_open_roster else (group.get('roster_mode') or ('grade' if group.get('grade_id') else 'selected')),
+                             'statistics_mode': statistics, 'roster_mode': mode,
                              'template': {**configuration(template), 'notice_layout':template.get('notice_layout',1), 'notice_template':template.get('notice_template')}, 'config_sha256': config_hash(template),
                              'confirmed_candidates':sorted({s['candidate_number'] for s in valid}),
                              'confirmed_students':len({s['student_id'] for s in valid}),
                              'confirmed_sheets':sum(bool(s.get('pages')) for s in valid),
                              'unassigned_sheets':sum(bool(s.get('pages')) and not s.get('room_tags') for s in valid),
-                             'roster': [{'id':s['id'],'candidate_number': s['candidate_number'], 'name': s['name']} for s in scanner_roster] if scanner_roster is not None else None})
+                             'roster': [{'id': s['id'], 'candidate_number': s['candidate_number'], 'name': s['name'],
+                                         'in_roster': s['id'] in current_ids} for s in directory.values()]})
         from .room_tags import view,progress
         rooms=[] if statistics else [{**view(db,[t])[0],**progress(db,t)} for t in find(db,'room-tags',project_id=identifier)]
         return {'protocol': 'omp-scanner-4', 'engine_version': ENGINE_VERSION,
@@ -277,26 +283,18 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
             except (TypeError, KeyError, cv2.error): raise HTTPException(422, '本地识读清单结构无效')
             existing = get(db, capture_id, 'pages')
             correction=result.get('operator_correction')
+            matched_student = None
             if 'operator_correction' in result:
                 if not statistics_sheet.uses_candidate_number(template):raise HTTPException(422,'统计答卷按扫描页确认')
-                if side!='front' or not isinstance(correction,dict) or not isinstance(correction.get('original_number'),str) or len(correction['original_number'])>11 or type(correction.get('original_absent')) is not bool:
+                if side!='front' or not isinstance(correction,dict) or not isinstance(correction.get('original_number'),str) or len(correction['original_number'])>max(11, template.get('candidate_length', 20)) or type(correction.get('original_absent')) is not bool:
                     raise HTTPException(422,'人工更正记录无效')
                 correction={k:correction[k] for k in ('original_number','original_absent')}
                 if existing and (existing.get('candidate_number')!=result['candidate_number'] or existing.get('absent_mark')!=verified_absence(template,side,result,corrected) or existing.get('operator_correction')!=correction):
                     raise HTTPException(409,'页面已上传，请在管理后台核查')
                 if not existing:
-                    from .school import group_students
-                    from .candidate_numbers import by_number
-                    roster_members = group_students(db,group) or []
-                    is_open_roster = group.get('roster_mode') == 'open' or not roster_members
-                    if is_open_roster:
-                        school_index = by_number(objects(db, 'students'))
-                        if result['candidate_number'] not in school_index:
-                            raise HTTPException(422, '更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')
-                        if school_index[result['candidate_number']] is None:
-                            raise HTTPException(409, '准考证号对应多个学生，请先核对学生资料')
-                    elif not any(s['candidate_number']==result['candidate_number'] for s in roster_members):
-                        raise HTTPException(422,'更正的准考证号不在当前题卡名单中')
+                    number = result['candidate_number']
+                    matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
+                        missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
                     if any(s.get('pages') or s.get('status')=='absent' for s in find(db,'submissions',group_id=group['id'],candidate_number=result['candidate_number'])):
                         raise HTTPException(409,'此考生已有答卷')
             if existing:
@@ -321,32 +319,12 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
                                    'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
             from .anomalies import check_candidate
             check_candidate(db, page, current['id'])
-            # Auto-enroll matched school students into the group's open roster on scan upload.
-            if side == 'front' and result.get('candidate_number') and '?' not in result['candidate_number']:
-                from .school import group_students, student_view
-                from .candidate_numbers import by_number
-                roster_members = group_students(db, group) or []
-                is_open_roster = group.get('roster_mode') == 'open' or not roster_members
-                if is_open_roster:
-                    matched_student = by_number(objects(db, 'students')).get(result['candidate_number'])
-                    if matched_student is not None:
-                        existing_map = {s['id']: s for s in roster_members}
-                        if matched_student['id'] not in existing_map:
-                            existing_map[matched_student['id']] = student_view(db, matched_student)
-                            merged_ids = list(existing_map.keys())
-                            old_roster = get(db, group.get('roster_id'), 'rosters') or {}
-                            roster_body = {
-                                'group_id': group['id'],
-                                'source': old_roster.get('source', 'scan'),
-                                'class_ids': [],
-                                'students': list(existing_map.values()),
-                                'student_ids': merged_ids,
-                                'supplemental_ids': old_roster.get('supplemental_ids', []),
-                            }
-                            if group.get('roster_id'):
-                                roster_body['id'] = group['roster_id']
-                            saved_roster = put(db, 'rosters', roster_body, current['id'])
-                            group = put(db, 'groups', {**group, 'roster_mode': 'open', 'roster_id': saved_roster['id'], 'expected_students': len(merged_ids)}, current['id'])
+            number = page.get('candidate_number')
+            if side == 'front' and number and number.isascii() and number.isdigit():
+                if matched_student is None:
+                    matched_student = scanner_student_index(db, group).get(number)
+                if matched_student:
+                    enroll_students_in_group(db, group, [matched_student], current['id'])
             from .jobs import create_job
             from .storage import Storage
             subject = require(db, group['subject_id'], 'subjects')

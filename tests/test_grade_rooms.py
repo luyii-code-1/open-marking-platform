@@ -39,11 +39,12 @@ def school(tmp_path,monkeypatch):
 
 def test_current_grade_membership_and_id_mapped_results(school):
     f=school;r=f['request'];group=f['groups'][0];s=f['students'][0]
+    r('PUT','groups/'+group['id']+'/roster',{'mode':'grade'})
     roster=lambda:r('GET','groups/'+group['id']+'/roster')['students']
     assert len(roster())==3
     f['pair'](s)
     r('PUT','students/'+s['id'],{'class_id':f['other_cls']['id'],'name':'新姓名','candidate_number':'000000011'})
-    assert len(roster())==2 and s['id'] not in {v['id'] for v in roster()}
+    assert len(roster())==3 and s['id'] in {v['id'] for v in roster()}
     rows=r('GET','results?group_id='+group['id']);saved=next(v for v in rows if v['student_id']==s['id'])
     assert saved['candidate_number']=='000000011' and saved['scanned_candidate_number']==s['candidate_number']
     assert saved['name']=='新姓名' and saved['grade']=='高二' and saved['class_name']=='二班' and saved['total']==2

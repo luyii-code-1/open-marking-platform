@@ -68,30 +68,82 @@ def student_view(db,student):
     student=get(db,student['id'],'students') or student
     cls=get(db,student.get('class_id'),'classes') or {}
     grade=get(db,cls.get('grade_id'),'grades') or {}
+    return _student_with_class(student,cls,grade)
+
+
+def _student_with_class(student,cls,grade):
     return {**student,'class_name':cls.get('name',student.get('class_name','')),
             'class_tags':cls.get('tags',[]),
             'grade_id':grade.get('id'),'grade':grade.get('name',cls.get('grade',student.get('grade')))}
 
 
 def group_students(db,group):
-    mode=group.get('roster_mode')
-    if mode=='open':
-        roster=get(db,group.get('roster_id'),'rosters') or {}
-        students={s['id']:s for s in objects(db,'students')}
-        ids=list(roster.get('student_ids',[]))
-        for sub in find(db,'submissions',group_id=group['id']):
-            if sub.get('student_id') and sub['student_id'] not in ids:
-                ids.append(sub['student_id'])
-        return [student_view(db,students[sid]) for sid in ids if sid in students]
-    if mode=='selected':
-        roster=get(db,group.get('roster_id'),'rosters') or {}
-        students={s['id']:s for s in objects(db,'students')}
-        return [student_view(db,students[sid]) for sid in roster.get('student_ids',[]) if sid in students]
-    if group.get('grade_id'):
-        classes={c['id'] for c in objects(db,'classes') if c.get('grade_id')==group['grade_id']}
-        return [student_view(db,s) for s in objects(db,'students') if s.get('class_id') in classes]
-    roster=get(db,group.get('roster_id'),'rosters')
-    return roster.get('students',[]) if roster else None
+    mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
+    roster = get(db, group.get('roster_id'), 'rosters')
+    if mode not in ('open', 'grade', 'selected'):
+        return roster.get('students', []) if roster else None
+
+    roster = roster or {}
+    students = {s['id']: s for s in objects(db, 'students')}
+    classes = {c['id']: c for c in objects(db, 'classes')}
+    grades = {g['id']: g for g in objects(db, 'grades')}
+    if mode == 'grade':
+        grade_classes = {cid for cid, cls in classes.items() if cls.get('grade_id') == group.get('grade_id')}
+        ids = [sid for sid, student in students.items() if student.get('class_id') in grade_classes]
+        ids.extend(roster.get('supplemental_ids', []))
+    else:
+        ids = list(roster.get('student_ids', []))
+        if roster.get('class_ids'):
+            ids.extend(s.get('id') for s in roster.get('students', []))
+    if mode in ('open', 'grade'):
+        ids.extend(s.get('student_id') for s in find(db, 'submissions', group_id=group['id']))
+
+    members = []
+    for sid in dict.fromkeys(ids):
+        if sid not in students:
+            continue
+        student = students[sid]
+        cls = classes.get(student.get('class_id'), {})
+        grade = grades.get(cls.get('grade_id'), {})
+        members.append(_student_with_class(student, cls, grade))
+    return members
+
+
+def enroll_students_in_group(db, group, students_to_add, actor):
+    """Record matched scan identities in the same transaction as the scan or correction."""
+    db.execute('BEGIN IMMEDIATE')
+    group = require(db, group['id'], 'groups')
+    if group.get('frozen'):
+        raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+    old = get(db, group.get('roster_id'), 'rosters') or {}
+    mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
+    if not mode and not old.get('students'):
+        mode = 'open'
+    members = {s['id']: s for s in group_students(db, {**group, 'roster_mode': mode}) or []}
+    supplemental = set(old.get('supplemental_ids', []))
+    added = []
+    for student in students_to_add:
+        sid = student['id']
+        if sid not in members:
+            members[sid] = student_view(db, student)
+            added.append(sid)
+        if mode == 'grade' and members[sid].get('grade_id') != group.get('grade_id'):
+            supplemental.add(sid)
+    if mode == 'selected':
+        supplemental.update(added)
+
+    # Old custom rosters distinguish explicit student selections from class selections.
+    member_ids = sorted(members) if mode == 'grade' else list(members)
+    ids = member_ids if mode else list(dict.fromkeys([*old.get('student_ids', []), *added]))
+    roster = {**old, 'group_id': group['id'], 'source': old.get('source', 'scan'),
+              'class_ids': old.get('class_ids', []), 'students': [members[sid] for sid in member_ids],
+              'student_ids': ids, 'supplemental_ids': sorted(supplemental)}
+    if roster != old:
+        roster = put(db, 'rosters', roster, actor)
+    updated = {**group, 'roster_id': roster['id'], 'expected_students': len(members)}
+    if mode:
+        updated['roster_mode'] = mode
+    return put(db, 'groups', updated, actor) if updated != group else group
 
 
 @router.post('/subjects/{identifier}/grades')

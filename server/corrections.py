@@ -8,6 +8,8 @@ from fastapi import APIRouter,Depends,HTTPException,File,UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image
 from .lifecycle import RESULTS_REVIEW_GUIDE
+from .candidate_numbers import resolve_scanned_students, valid_scan_number
+from .school import enroll_students_in_group
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
 from .db import connect,objects,put,find
@@ -96,16 +98,12 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             page['sequence']=number
         if 'candidate_number' in body:
             candidate=body['candidate_number']
-            if not isinstance(candidate,str) or not candidate.isdigit(): raise HTTPException(422,'考号需为数字字符串')
-            known={s['candidate_number'] for s in objects(db,'students')}
-            group=require(db,batch['group_id'],'groups')
-            if group.get('roster_mode')!='open' and (group.get('grade_id') or group.get('roster_mode')=='selected'):
-                from .school import group_students
-                members=group_students(db,group) or []
-                if members:
-                    known={s['candidate_number'] for s in members}
-            elif group.get('roster_id'):known.update(s['candidate_number'] for s in require(db,group['roster_id'],'rosters')['students'])
-            if candidate not in known: raise HTTPException(422,'考号不在学生名单中')
+            if not valid_scan_number(candidate, template):
+                raise HTTPException(422,'请填写符合题卡位数的数字准考证号')
+            group = require(db,batch['group_id'],'groups')
+            student = resolve_scanned_students(db, group, [candidate], missing_status=422)[candidate]
+            if page['side'] == 'front' and not page.get('excluded'):
+                enroll_students_in_group(db, group, [student], current['id'])
             page['candidate_number']=candidate
         if 'selections' in body:
             by_id={q['id']:q for q in template['questions'] if q['type']!='subjective'
@@ -168,6 +166,16 @@ def reopen(identifier:str,body:dict,current=Depends(admin)):
         return put(db,'groups',group,current['id'])
 
 
+def enroll_replacement_student(db, group, submission, template, actor):
+    if not uses_candidate_number(template):
+        return
+    number = submission['candidate_number']
+    student = resolve_scanned_students(db, group, [number], missing_status=422)[number]
+    if student['id'] != submission['student_id']:
+        raise HTTPException(409, '考号对应的学生与原答卷不一致，请核对学生资料')
+    enroll_students_in_group(db, group, [student], actor)
+
+
 @router.post('/submissions/{identifier}/replace-page')
 def replace_page(identifier:str,body:dict,current=Depends(admin)):
     reason(body)
@@ -183,6 +191,8 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
         if index==0 and page.get('candidate_number')!=submission['candidate_number']: raise HTTPException(409,'替换页考号不符')
         if any(page['id'] in s['pages'] for s in objects(db,'submissions')): raise HTTPException(409,'替换页面已被其他答卷使用')
         template=require(db,submission['template_id'],'templates')
+        if index == 0:
+            enroll_replacement_student(db, group, submission, template, current['id'])
         affected={q['id'] for q in template['questions'] if any(int(r['page'])==index+1 for r in q['regions'])}
         invalidate(db,submission,affected,current['id'])
         submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':body['reason'],'at':time.time()})
@@ -205,12 +215,6 @@ def mark_absent(identifier:str,body:dict,current=Depends(admin)):
         if not uses_absence_mark(template):
             raise HTTPException(422,'统计题卡按实扫答卷入库')
         student=require(db,body.get('student_id'),'students')
-        from .school import group_students
-        members=group_students(db,group)
-        if group.get('roster_mode')!='open' and (group.get('grade_id') or group.get('roster_mode')=='selected') and not any(s['id']==student['id'] for s in members):raise HTTPException(422,'学生不在本题卡应考名单中')
-        if not group.get('grade_id') and members is not None:student=next((s for s in members if s['id']==student['id']),student)
-        from .student_history import snapshot
-        student=snapshot(db,student)
         if any(s['group_id']==identifier and s['student_id']==student['id'] for s in objects(db,'submissions')): raise HTTPException(409,'该考生已有答卷记录')
         raise HTTPException(409,'未扫描学生保留未扫描状态，请扫描已填涂缺考标记的题卡')
 
@@ -231,6 +235,7 @@ def attach_pages(identifier:str,body:dict,current=Depends(admin)):
             if pid in used or batch['template_id']!=template['id'] or page['status']!='recognized' or page.get('excluded') or page['side']!=('front' if index==0 else 'back'):raise HTTPException(409,'补齐页面的题卡、面、状态或归属不符')
             if index==0 and page.get('candidate_number')!=submission['candidate_number']:raise HTTPException(409,'补齐页面考号不符')
             page['linked_submission_id']=identifier;put(db,'pages',page,current['id'])
+        enroll_replacement_student(db, group, submission, template, current['id'])
         invalidate(db,submission,{q['id'] for q in template['questions']},current['id'])
         submission.setdefault('page_history',[]).append({'old_pages':submission['pages'],'new_pages':ids,'reason':body['reason'],'at':time.time()})
         from .room_tags import from_pages

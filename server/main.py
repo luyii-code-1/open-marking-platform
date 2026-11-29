@@ -586,32 +586,22 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             confirm(db,batch,template,page_sets,current['id'])
             return put(db,'scan-batches',{**batch,'status':'paired'},current['id'])
         numbers=[p['candidate_number'] for p in fronts]
-        if any(not number or '?' in number for number in numbers) or len(set(numbers))!=len(numbers): raise HTTPException(409,'考号缺失或重复，请处理后配对')
+        from .candidate_numbers import valid_scan_number, resolve_scanned_students
+        if any(not valid_scan_number(n, template) for n in numbers):
+            raise HTTPException(409,'准考证号缺失、未识清或位数不符，请核对后配页')
+        if len(set(numbers)) != len(numbers):
+            raise HTTPException(409,'考号重复，请处理后配对')
         if body and 'local_pairs' in body:
             local=[{'candidate_number':front['candidate_number'],'pages':[front['id']]+([backs[i]['id']] if template['sides']==2 else [])} for i,front in enumerate(fronts)]
             if body['local_pairs']!=local:raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
         group=require(db,batch['group_id'],'groups')
-        from .candidate_numbers import by_number,check_scanned_numbers
-        from .school import group_students
-        roster_students=group_students(db,group) or []
-        is_open_roster=group.get('roster_mode')=='open' or not roster_students
-        if is_open_roster:
-            check_scanned_numbers(db,numbers)
-            students=by_number(objects(db,'students'))
-        elif group.get('grade_id') or group.get('roster_mode')=='selected':
-            check_scanned_numbers(db,numbers)
-            students=by_number(roster_students)
-        else:
-            students=by_number([*objects(db,'students'),*roster_students])
-        if any(number not in students for number in numbers):
-            raise HTTPException(409,'准考证号未在全校学生库中匹配到，请核对考号或先维护学生档案' if is_open_roster else '考号不在学生名单中')
-        if any(students[number] is None for number in numbers):raise HTTPException(409,'准考证号对应多个学生，请先核对学生资料和应考名单')
+        from .school import enroll_students_in_group
+        students = resolve_scanned_students(db, group, numbers)
+        enroll_students_in_group(db, group, students.values(), current['id'])
         normal_only = (body or {}).get('normal_only') is True
         sibling_ids = {item['id'] for item in find(db,'groups',subject_id=group['subject_id'])} if normal_only or template.get('statistics_mode') else set()
-        scanned_student_objs=[]
         for index,front in enumerate(fronts):
             student=students[front['candidate_number']]
-            scanned_student_objs.append(student)
             from .student_history import snapshot
             student=snapshot(db,student)
             existing=find(db,'submissions',student_id=student['id'])
@@ -624,16 +614,6 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             submission=sync(db,submission,template,current['id'])
             from .anomalies import check_submission
             check_submission(db,submission,current['id'])
-        if is_open_roster and scanned_student_objs:
-            existing_map={s['id']:s for s in roster_students}
-            for stu in scanned_student_objs:
-                existing_map.setdefault(stu['id'],stu)
-            merged_ids=list(existing_map.keys())
-            old_roster=get(db,group.get('roster_id'),'rosters') or {}
-            roster_body={'group_id':group['id'],'source':old_roster.get('source','scan'),'class_ids':[],'students':list(existing_map.values()),'student_ids':merged_ids,'supplemental_ids':old_roster.get('supplemental_ids',[])}
-            if group.get('roster_id'):roster_body['id']=group['roster_id']
-            saved_roster=put(db,'rosters',roster_body,current['id'])
-            put(db,'groups',{**group,'roster_mode':'open','roster_id':saved_roster['id'],'expected_students':len(merged_ids)},current['id'])
         batch['status']='paired'
         return put(db,'scan-batches',batch,current['id'])
 

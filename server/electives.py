@@ -115,7 +115,9 @@ def use_elective(identifier:str,current=Depends(admin)):
         old=get(db,group.get('roster_id'),'rosters') or {}
         supplemental=set(old.get('supplemental_ids',[])) if old.get('source')=='elective' else set()
         ids=set(entry['student_ids']) if entry.get('kind_of_subject','elective')=='elective' else {s['id'] for s in objects(db,'students')}
-        students=members(db,group['grade_id'],ids|supplemental)
+        students=members(db,group['grade_id'],ids)
+        included={s['id'] for s in students}
+        students.extend(s for s in objects(db,'students') if s['id'] in supplemental and s['id'] not in included)
         return save_members(db,group,students,'elective',supplemental,current['id'])
 
 

@@ -18,14 +18,16 @@ def roster_candidates(identifier:str,current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups')
         all_classes=objects(db,'classes')
-        classes=[c for c in all_classes if not group.get('grade_id') or c.get('grade_id')==group['grade_id']]
-        class_ids={c['id'] for c in classes}
-        selected={s['id'] for s in group_students(db,group) or []}
+        members=group_students(db,group) or []
+        member_classes={s.get('class_id') for s in members}
+        classes=[c for c in all_classes if not group.get('grade_id') or c.get('grade_id')==group['grade_id'] or c['id'] in member_classes]
+        selected={s['id'] for s in members}
+        grade_classes={c['id'] for c in classes if c.get('grade_id')==group.get('grade_id')}
         catalog, by_student, colors = student_tag_index(db)
         students=[
             {**student_view(db,s),'in_roster':s['id'] in selected,'tags':by_student.get(s['id'],[])}
             for s in objects(db,'students')
-            if not group.get('grade_id') or s.get('class_id') in class_ids
+            if not group.get('grade_id') or s.get('class_id') in grade_classes or s['id'] in selected
         ]
         tag_names=sorted({t for s in students for t in s.get('tags',[])})
         return {
@@ -51,16 +53,25 @@ def remove_roster_students(identifier:str,body:dict,current=Depends(admin)):
         selected=set(ids)
         members=group_students(db,group) or []
         if not selected.issubset({s['id'] for s in members}):raise HTTPException(409,'应考名单已变化，请刷新后重新选择')
-        retained=sum(s['student_id'] in selected for s in find(db,'submissions',group_id=identifier))
+        submissions=find(db,'submissions',group_id=identifier)
+        retained=sum(s.get('student_id') in selected for s in submissions)
         if retained and body.get('confirm_retained') is not True:raise HTTPException(409,'所选学生已有答卷记录，请确认仅移出应考名单并保留已有答卷、评分和成绩')
         remaining=[s for s in members if s['id'] not in selected]
         old=get(db,group.get('roster_id'),'rosters') or {}
         if group.get('grade_id') or group.get('roster_mode') in ('selected','open'):
             from .electives import save_members
-            save_members(db,group,remaining,old.get('source','manual'),set(old.get('supplemental_ids',[]))-selected,current['id'])
-            if not remaining:
-                updated_group=require(db,identifier,'groups')
-                put(db,'groups',{**updated_group,'roster_mode':'open','expected_students':0},current['id'])
+            mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
+            extra=set(old.get('supplemental_ids',[]))-selected
+            removed_grade_member=mode=='grade' and any(s['id'] in selected and s.get('grade_id')==group.get('grade_id') for s in members)
+            if mode in ('open','grade') and not retained and not removed_grade_member:
+                saved=put(db,'rosters',{**old,'group_id':identifier,'students':remaining,'student_ids':[s['id'] for s in remaining],
+                                        'supplemental_ids':sorted(extra)},current['id'])
+                put(db,'groups',{**group,'roster_mode':mode,'roster_id':saved['id'],'expected_students':len(remaining)},current['id'])
+            else:
+                save_members(db,group,remaining,old.get('source','manual'),extra,current['id'])
+                if mode=='selected' and not remaining and not submissions:
+                    updated_group=require(db,identifier,'groups')
+                    put(db,'groups',{**updated_group,'roster_mode':'open','expected_students':0},current['id'])
         else:
             roster={**old,'group_id':identifier,'class_ids':[],'student_ids':[s['id'] for s in remaining],'students':remaining}
             saved=put(db,'rosters',roster,current['id'])
@@ -79,7 +90,7 @@ def roster(identifier:str,current=Depends(admin)):
         if group.get('grade_id') or group.get('roster_mode') in ('selected','open'):
             from .school import group_students
             students=group_students(db,group) or [];submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
-            mode=group.get('roster_mode','open')
+            mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
             return {'group_id':identifier,'configured':bool(students),'dynamic':mode!='selected','mode':mode,'grade_id':group.get('grade_id'),'class_ids':[],'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,
                     'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in students]}
         submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
@@ -96,9 +107,11 @@ def set_roster(identifier:str,body:dict,current=Depends(admin)):
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if body.get('mode')=='grade':
             if not group.get('grade_id'):raise HTTPException(422,'请先设置题卡所属年级')
-            group['roster_mode']='grade';put(db,'groups',group,current['id'])
+            group['roster_mode']='grade'
             from .school import group_students
-            return {'expected_students':len(group_students(db,group))}
+            group['expected_students']=len(group_students(db,group))
+            put(db,'groups',group,current['id'])
+            return {'expected_students':group['expected_students']}
         if group.get('grade_id'):raise HTTPException(409,'请通过表格导入设置指定名单，或选择使用年级全体学生')
         classes={c:require(db,c,'classes') for c in set(class_ids)}
         for sid in set(student_ids):require(db,sid,'students')

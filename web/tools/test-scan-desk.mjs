@@ -98,4 +98,47 @@ const excluded = mod.describeScanPaper(
 assert.equal(excluded.group, 'excluded')
 assert.equal(excluded.label, '已排除')
 
-console.log('ScanDesk status classification passed: open-scan pending match (online/offline), server confirmed, server pair rejection, local blocked, ready, and excluded')
+// Expanded snapshots distinguish an expected candidate, another known student, and a cache miss.
+for (const roster_mode of ['grade', 'selected']) {
+  const front = { id: 'local', status: 'pending', recognized: true, candidate: '003456', roster_mode, batch_status: 'local_paired' }
+  const options = { online: true, candidateLength: 6 }
+  const classify = fields => mod.describeScanPaper({ id: 'paper', number: 1, duplex: false, front: { ...front, ...fields } }, options)
+  assert.equal(classify({ in_roster: true, student_name: '甲' }).label, '待上传')
+  const known = classify({ in_roster: false, student_name: '乙' })
+  assert.equal(known.group, 'pending')
+  assert.match(known.actionHint, /上传后自动加入应考名单/)
+  assert.equal(classify({ roster_matched: false }).label, '待上传匹配纳入')
+  assert.equal(classify({ in_roster: false, candidate: '12?456', status: 'blocked' }).group, 'blocked')
+  assert.equal(classify({ in_roster: false, batch_status: 'frozen', batch_error: '同步被服务器拒绝' }).group, 'blocked')
+}
+assert.equal(mod.describeCandidateMatch('003456', 6, '甲').kind, 'roster')
+assert.equal(mod.describeCandidateMatch('003456', 6, '乙', false).kind, 'school')
+assert.equal(mod.describeCandidateMatch('003456', 6).kind, 'unknown')
+for (const candidate of ['', '00345', '0034567', '00345?', '00345A']) {
+  assert.equal(mod.describeCandidateMatch(candidate, 6).kind, 'invalid')
+}
+assert.equal(mod.describeCandidateMatch('7', undefined, '甲').kind, 'roster')
+assert.equal(mod.describeCandidateMatch('9'.repeat(20)).kind, 'unknown')
+for (const candidate of ['', '9'.repeat(21), '12A4', '１２３']) {
+  assert.equal(mod.describeCandidateMatch(candidate).kind, 'invalid')
+}
+const archivedDuplicates = [
+  { candidate_number: '007890', name: '甲', in_roster: true },
+  { candidate_number: '007890', name: '乙', in_roster: false },
+  { candidate_number: '007890', name: '丙' },
+]
+for (const records of [archivedDuplicates, [...archivedDuplicates].reverse()]) {
+  const index = mod.indexScannerRoster(records)
+  assert.equal(index.get('007890'), null)
+  assert.equal(index.get('012345'), undefined)
+  const oldFace = { id: 'dup', candidate: '007890', student_name: '甲', in_roster: true, roster_matched: true, recognized: true, status: 'pending' }
+  const face = mod.resolveSnapshotFace(oldFace, index)
+  assert.equal(face.student_name, '')
+  assert.equal(face.in_roster, false)
+  assert.equal(face.ambiguous_number, true)
+  assert.equal(mod.describeCandidateMatch('007890', 6, oldFace.student_name, true, index.get('007890') === null).kind, 'ambiguous')
+  const ambiguous = mod.describeScanPaper({ number: 1, front: face }, { candidateLength: 6 })
+  assert.equal(ambiguous.group, 'pending')
+  assert.equal(ambiguous.actionHint, '准考证号对应多个学生，请先核对学生资料')
+}
+console.log('ScanDesk passed: existing paper states, all roster modes, expected and whole-school students, snapshot misses, candidate validation')

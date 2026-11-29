@@ -69,7 +69,46 @@
 .anticon-caret-right { --fluent-glyph: url("@fluentui/svg-icons/icons/caret_right_20_regular.svg"); }
 .anticon-caret-left { --fluent-glyph: url("@fluentui/svg-icons/icons/caret_left_20_regular.svg"); }
 
+:where(.omp-scanner) .anticon-api { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_connected_20_regular.svg"); }
+:where(.omp-scanner) .anticon-cloud-download { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_down_20_regular.svg"); }
+:where(.omp-scanner) .anticon-cloud-server { --fluent-glyph: url("@fluentui/svg-icons/icons/server_20_regular.svg"); }
+:where(.omp-scanner) .anticon-desktop { --fluent-glyph: url("@fluentui/svg-icons/icons/desktop_20_regular.svg"); }
+:where(.omp-scanner) .anticon-disconnect { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_disconnected_20_regular.svg"); }
+:where(.omp-scanner) .anticon-global { --fluent-glyph: url("@fluentui/svg-icons/icons/globe_20_regular.svg"); }
+:where(.omp-scanner) .anticon-safety-certificate { --fluent-glyph: url("@fluentui/svg-icons/icons/shield_checkmark_20_regular.svg"); }
+:where(.omp-scanner) .anticon-warning { --fluent-glyph: url("@fluentui/svg-icons/icons/warning_20_regular.svg"); }
+:where(.omp-scanner) .anticon-wifi { --fluent-glyph: url("@fluentui/svg-icons/icons/wifi_1_20_regular.svg"); }
+:where(.omp-scanner) .anticon-appstore { --fluent-glyph: url("@fluentui/svg-icons/icons/apps_20_regular.svg"); }
+:where(.omp-scanner) .anticon-radar-chart { --fluent-glyph: url("@fluentui/svg-icons/icons/radar_20_regular.svg"); }
+:where(.omp-scanner) .anticon-picture { --fluent-glyph: url("@fluentui/svg-icons/icons/image_20_regular.svg"); }
+:where(.omp-scanner) .anticon-scissor { --fluent-glyph: url("@fluentui/svg-icons/icons/crop_20_regular.svg"); }
+:where(.omp-scanner) .anticon-expand { --fluent-glyph: url("@fluentui/svg-icons/icons/zoom_fit_20_regular.svg"); }
+:where(.omp-scanner) .anticon-idcard { --fluent-glyph: url("@fluentui/svg-icons/icons/contact_card_20_regular.svg"); }
+:where(.omp-scanner) .anticon-play-circle { --fluent-glyph: url("@fluentui/svg-icons/icons/play_20_regular.svg"); }
+:where(.omp-scanner) .anticon-stop { --fluent-glyph: url("@fluentui/svg-icons/icons/stop_20_regular.svg"); }
+:where(.omp-scanner) .anticon-file-image { --fluent-glyph: url("@fluentui/svg-icons/icons/image_add_20_regular.svg"); }
+:where(.omp-scanner) .anticon-cloud-upload { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_up_20_regular.svg"); }
+
 :is(
+  :where(.omp-scanner) .anticon-api,
+  :where(.omp-scanner) .anticon-cloud-download,
+  :where(.omp-scanner) .anticon-cloud-server,
+  :where(.omp-scanner) .anticon-desktop,
+  :where(.omp-scanner) .anticon-disconnect,
+  :where(.omp-scanner) .anticon-global,
+  :where(.omp-scanner) .anticon-safety-certificate,
+  :where(.omp-scanner) .anticon-warning,
+  :where(.omp-scanner) .anticon-wifi,
+  :where(.omp-scanner) .anticon-appstore,
+  :where(.omp-scanner) .anticon-radar-chart,
+  :where(.omp-scanner) .anticon-picture,
+  :where(.omp-scanner) .anticon-scissor,
+  :where(.omp-scanner) .anticon-expand,
+  :where(.omp-scanner) .anticon-idcard,
+  :where(.omp-scanner) .anticon-play-circle,
+  :where(.omp-scanner) .anticon-stop,
+  :where(.omp-scanner) .anticon-file-image,
+  :where(.omp-scanner) .anticon-cloud-upload,
   .anticon-undo,
   .anticon-redo,
   .anticon-strikethrough,

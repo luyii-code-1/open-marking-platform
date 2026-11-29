@@ -117,6 +117,14 @@ def process_page(identifier,ownership=None):
             put(db,'pages',page)
             from .anomalies import check_candidate
             check_candidate(db,page)
+            from .candidate_numbers import scanner_student_index, valid_scan_number
+            if page['side'] == 'front' and not page.get('excluded') and valid_scan_number(candidate, template):
+                group = get(db, batch['group_id'], 'groups')
+                if group and not group.get('frozen') and group.get('template_id') == template['id']:
+                    from .school import enroll_students_in_group
+                    student = scanner_student_index(db, group).get(candidate)
+                    if student:
+                        enroll_students_in_group(db, group, [student], None)
     mirror('pages/'+identifier+'.image',project_id);mirror('pages/'+identifier+'.png',project_id)
 
 

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Alert, Drawer, Empty, Input, Modal, Pagination, Segmented, Space, Tag, Typography } from 'antd'
-import { Table } from './DataTable'
+import {
+  AuditOutlined, CheckCircleOutlined, CheckOutlined, CloseCircleOutlined, CloseOutlined,
+  CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
+  FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
+} from '@ant-design/icons'
+import { Alert, Badge, Card, Dropdown, Empty, Input, Modal, Pagination, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
 import {
@@ -36,13 +40,45 @@ export function formatScanTime(raw?: string) {
   return match ? match[1] : text.slice(-8)
 }
 
-export function describeScanPaper(paper: Paper, options: { online?: boolean; openRoster?: boolean } = {}): PaperStageInfo {
+type SnapshotStudent = { candidate_number: string; name: string; in_roster?: boolean }
+export type SnapshotIndex = ReadonlyMap<string, SnapshotStudent | null>
+
+export function indexScannerRoster(roster: SnapshotStudent[]): SnapshotIndex {
+  const index = new Map<string, SnapshotStudent | null>()
+  for (const student of roster) {
+    const number = student.candidate_number
+    if (number) index.set(number, index.has(number) ? null : student)
+  }
+  return index
+}
+
+export function resolveSnapshotFace<T extends { id: string; candidate?: string; in_roster?: boolean }>(
+  face: T | null | undefined, index: SnapshotIndex,
+) {
+  if (!face?.candidate) return face
+  const student = index.get(face.candidate)
+  if (student === null) return { ...face, student_name: '', roster_matched: false, in_roster: false, ambiguous_number: true }
+  if (student && face.in_roster === undefined) return { ...face, student_name: student.name, in_roster: student.in_roster !== false }
+  return face
+}
+
+export function describeCandidateMatch(candidate: string, candidateLength?: number, name?: string, inRoster?: boolean, ambiguous = false) {
+  const validWidth = candidateLength == null ? candidate.length <= 20 : candidate.length === candidateLength
+  if (!/^\d+$/.test(candidate) || !validWidth) {
+    return { kind: 'invalid' as const, label: '考号待核对', detail: candidateLength ? `请填写 ${candidateLength} 位数字准考证号` : '请核对准考证号' }
+  }
+  if (ambiguous) return { kind: 'ambiguous' as const, label: '准考证号对应多个学生', detail: '请先核对学生资料' }
+  if (name && inRoster !== false) return { kind: 'roster' as const, label: '已匹配 · ' + name, detail: '' }
+  if (name) return { kind: 'school' as const, label: '全校学生 · ' + name, detail: '上传后自动加入应考名单' }
+  return { kind: 'unknown' as const, label: '本地快照未收录', detail: '上传后按全校学生库核验纳入' }
+}
+
+export function describeScanPaper(paper: Paper, options: { online?: boolean; candidateLength?: number; openRoster?: boolean } = {}): PaperStageInfo {
   const sides = [paper.front, paper.back].filter((r): r is Row => !!r)
   const activeSides = sides.filter(s => s.status !== 'excluded')
   const pageErrors = sides.map(s => String(s.error || '').trim()).filter(Boolean)
   const batchFrozen = sides.some(s => s.batch_status === 'frozen')
   const batchError = sides.map(s => String(s.batch_error || '').trim()).find(Boolean) || ''
-  const isOpen = options.openRoster ?? sides.some(s => s.roster_mode === 'open')
   const online = options.online !== false
 
   if (sides.some(s => s.status === 'blocked') || batchFrozen) {
@@ -78,22 +114,29 @@ export function describeScanPaper(paper: Paper, options: { online?: boolean; ope
   }
   const front = paper.front
   const candidate = String(front?.candidate || '')
-  const openPendingMatch = !!isOpen && candidate.length > 0 && !candidate.includes('?') && front?.roster_matched === false
+  const membership = front?.in_roster ?? front?.roster_matched
+  const identity = describeCandidateMatch(candidate, options.candidateLength, front?.student_name, membership, front?.ambiguous_number)
+  if (identity.kind === 'ambiguous') {
+    return { group: 'pending', color: 'orange', label: '考号待核验', actionHint: `${identity.label}，${identity.detail}` }
+  }
+  const pendingMatch = identity.kind !== 'invalid' && membership === false
   if (activeSides.every(s => s.status === 'uploaded')) {
     return {
       group: 'pending',
-      label: openPendingMatch ? '已传待匹配确认' : '已传待确认',
+      label: pendingMatch ? '已传待匹配确认' : '已传待确认',
       color: 'blue',
       actionHint: '等待服务端完成配页确认',
-      openPendingMatch,
+      openPendingMatch: pendingMatch,
     }
   }
-  if (openPendingMatch) {
+  if (pendingMatch) {
     return {
       group: 'pending',
       label: '待上传匹配纳入',
       color: 'blue',
-      actionHint: online ? '本地快照未收录，上传后由服务端按全校库匹配纳入' : '离线暂待联网匹配，联网上传后自动收敛',
+      actionHint: online
+        ? identity.kind === 'school' ? `${identity.label}，上传后自动加入应考名单` : '本地快照未收录，上传后由服务端按全校库匹配纳入'
+        : '已离线，联网后上传并按全校学生库核验纳入',
       openPendingMatch: true,
     }
   }
@@ -137,7 +180,14 @@ type Props = {
   scopeKey: string
   batchTitle: string
   batchSpec: string
-  statsSummary: string
+  counts: { scanned: number; expected: number | null; blocked: number; pending: number; confirmed: number }
+  needsReview: boolean
+  uploadCount: number
+  busy: boolean
+  batchJobRunning: boolean
+  onConfirmUpload: () => void
+  onSelectBatchScope: () => void
+  viewingBatch: boolean
   liveLabel: string
   capturing: boolean
   syncing: boolean
@@ -145,19 +195,16 @@ type Props = {
   online: boolean
   groupFrozen: boolean
   anonymous: boolean
-  openRoster: boolean
+  candidateLength?: number
   papers: DeskPaper[]
   batchJob?: BatchJobState | null
   normalUpload?: NormalUploadSummary | null
   hostCaps: ReturnType<typeof describeHostCapabilities>
   scopeControl: ReactNode
-  primaryActions: ReactNode
+  captureActions: ReactNode
+  moreActions: ReactNode
   feedbackBanner?: ReactNode
-  drawerOpen: boolean
-  drawerTitle: string
-  onCloseDrawer: () => void
-  drawerContent: ReactNode
-  onOpenPaper: (paper: DeskPaper) => void
+  onOpenPaper: (paper: DeskPaper, list: DeskPaper[]) => void
   onStartBatchOp: (operation: BatchOperationKind, items: BatchPreflightItem[], jobKey: string) => Promise<void>
   onStartNormalUpload?: (retryBatchIds?: string[]) => Promise<void>
 }
@@ -169,23 +216,26 @@ const opLabels: Record<BatchOperationKind | 'uploadNormal', string> = {
   uploadNormal: '上传正常卷',
 }
 
-function faceLabel(face?: DeskFace | null, expected = true): string {
-  if (!expected) return '—'
-  if (!face) return '缺面'
-  if (face.excluded || face.status === 'excluded') return '已排除'
-  if (face.status === 'blocked' || face.server_status === 'quarantined') return '异常'
-  if (!face.recognized) return face.synced ? '服务端识别中' : '识读中'
-  if (face.synced && face.linked_submission_id) return '已确认'
-  if (face.synced) return '已上传'
-  return '待上传'
-}
-
-function faceBadgeClass(face?: DeskFace | null): string {
-  if (!face) return 'is-missing'
-  if (face.excluded || face.status === 'excluded') return 'is-excluded'
-  if (face.status === 'blocked' || face.server_status === 'quarantined') return 'is-blocked'
-  if (face.synced && face.linked_submission_id) return 'is-done'
-  return 'is-ready'
+function faceTag(side: string, face?: DeskFace | null) {
+  let label = '待上传'
+  let color = 'blue'
+  if (!face) {
+    label = '缺面'
+    color = 'orange'
+  } else if (face.excluded || face.status === 'excluded') {
+    label = '已排除'
+    color = 'default'
+  } else if (face.status === 'blocked' || face.server_status === 'quarantined') {
+    label = '异常'
+    color = 'volcano'
+  }
+  else if (!face.recognized) label = face.synced ? '服务端识别中' : '识读中'
+  else if (face.synced) {
+    const confirmed = !!face.linked_submission_id || face.batch_status === 'paired'
+    label = confirmed ? '已确认' : '已上传'
+    color = confirmed ? 'green' : 'blue'
+  }
+  return <Tag color={color}>{side} · {label}</Tag>
 }
 
 export function ScanDesk(p: Props) {
@@ -199,6 +249,14 @@ export function ScanDesk(p: Props) {
   const [normalConfirmOpen, setNormalConfirmOpen] = useState(false)
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [jobModalOpen, setJobModalOpen] = useState(false)
+
+  useEffect(() => {
+    if (p.capturing) {
+      setConfirmOpen(false)
+      setNormalConfirmOpen(false)
+      setJobModalOpen(false)
+    }
+  }, [p.capturing])
 
   useEffect(() => {
     setSelectedKeys([])
@@ -244,7 +302,7 @@ export function ScanDesk(p: Props) {
   }
 
   async function executeBatchConfirm() {
-    if (!preflight || preflight.eligibleItems.length === 0 || submittingBatch) return
+    if (!preflight || preflight.eligibleItems.length === 0 || submittingBatch || !canOperateBatch || (preflight.operation === 'sendForReview' && !p.online)) return
     setSubmittingBatch(true)
     const key = `${preflight.operation}:${p.scopeKey}:${Date.now()}:${preflight.eligibleItems.map(i => i.paperKey).join(',')}`
     try {
@@ -252,7 +310,7 @@ export function ScanDesk(p: Props) {
       setConfirmOpen(false)
       setPreflight(null)
       setSelectedKeys([])
-      setJobModalOpen(true)
+      setJobModalOpen(false)
     } finally {
       setSubmittingBatch(false)
     }
@@ -273,6 +331,10 @@ export function ScanDesk(p: Props) {
       }
       return
     }
+    if (!p.viewingBatch) {
+      p.onSelectBatchScope()
+      return
+    }
     const failedKeys = new Set(p.batchJob.items.filter(i => i.status === 'failed').map(i => i.paper_key))
     const failedPapers = p.papers.filter(item => failedKeys.has(item.id))
     if (!failedPapers.length) return
@@ -289,7 +351,7 @@ export function ScanDesk(p: Props) {
     }
     setSubmittingBatch(true)
     try {
-      const key = `${p.batchJob.operation}:retry:${Date.now()}`
+      const key = `${p.batchJob.operation}:${p.scopeKey}:retry:${Date.now()}`
       await p.onStartBatchOp(p.batchJob.operation, summary.eligibleItems, key)
     } finally {
       setSubmittingBatch(false)
@@ -297,12 +359,12 @@ export function ScanDesk(p: Props) {
   }
 
   async function executeNormalUploadConfirm() {
-    if (!p.onStartNormalUpload || submittingBatch || !p.normalUpload || p.normalUpload.uploadable_sheets === 0) return
+    if (!p.onStartNormalUpload || !useNormalUpload || uploadDisabledReason || submittingBatch) return
     setSubmittingBatch(true)
     try {
       await p.onStartNormalUpload()
       setNormalConfirmOpen(false)
-      setJobModalOpen(true)
+      setJobModalOpen(false)
     } finally {
       setSubmittingBatch(false)
     }
@@ -310,140 +372,122 @@ export function ScanDesk(p: Props) {
 
   const pageItemKeys = view.pageItems.map(item => item.id)
   const pageAllSelected = pageItemKeys.length > 0 && pageItemKeys.every(k => selectedSet.has(k))
-  const batchBusy = !!p.batchJob?.running
-  const canOperateBatch = p.hostCaps.paperBatchActions && !p.capturing && !p.syncing && !batchBusy
+  const canOperateBatch = p.hostCaps.paperBatchActions && !p.groupFrozen && !p.busy && !p.capturing && !p.syncing && !p.batchJobRunning
   const uploadableNormalCount = p.normalUpload?.uploadable_sheets ?? 0
   const remainingNormalCount = p.normalUpload?.remaining_pending_sheets ?? 0
-  const canNormalUploadClick =
-    !!p.onStartNormalUpload &&
-    p.hostCaps.normalUpload &&
-    p.online &&
-    !p.groupFrozen &&
-    !p.capturing &&
-    !p.processing &&
-    !p.syncing &&
-    !batchBusy &&
-    (uploadableNormalCount > 0 || remainingNormalCount > 0)
+  const useNormalUpload = p.needsReview && p.hostCaps.normalUpload && !!p.onStartNormalUpload && uploadableNormalCount > 0
+  const uploadDisabledReason =
+    !p.online ? '请连接服务器后上传' :
+    p.groupFrozen ? '题卡成绩已发布，需先发起成绩复核' :
+    p.capturing ? '请先停止扫描' :
+    p.processing ? '正在识读，请稍候' :
+    p.syncing || p.batchJobRunning || p.busy || submittingBatch ? '请等待当前操作完成' :
+    p.needsReview && !useNormalUpload ? '请先处理本批需核对的答卷' :
+    !useNormalUpload && !p.uploadCount ? '本批没有可上传的答卷' : ''
+  const uploadLabel = useNormalUpload ? `先上传正常卷 (${uploadableNormalCount})`
+    : !p.hostCaps.normalUpload ? '确认上传'
+    : p.uploadCount ? `确认并上传 (${p.uploadCount})` : '确认并上传'
+  const { batchJob: job } = p
+  const metrics = [
+    { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
+    { key: 'blocked', label: '需核对', value: p.counts.blocked, icon: <ExclamationCircleOutlined /> },
+    { key: 'upload', label: '待上传', value: p.counts.pending, icon: <CloudUploadOutlined /> },
+    { key: 'uploaded', label: '已确认', value: p.counts.confirmed, icon: <CheckCircleOutlined /> },
+  ] as const
+  const chooseTab = (next: DeskFilterTab) => {
+    setTab(next)
+    setPage(1)
+  }
 
   return (
     <section className="scan-workspace">
-      <div className="scan-workspace-header">
-        <div className="scan-workspace-top">
-          <div className="scan-batch-heading">
-            <h2 className="scan-batch-title" title={p.batchTitle}>{p.batchTitle}</h2>
-            <span className="scan-batch-meta">
-              <Tag className="scan-compact-tag">{p.batchSpec}</Tag>
-              <span className="scan-stats-inline" title={p.statsSummary}>{p.statsSummary}</span>
-            </span>
-          </div>
-          <div className="scan-workspace-actions">
-            <span className={'scan-live ' + (p.capturing ? 'is-active' : '')} title={p.liveLabel}>{p.liveLabel}</span>
-            <div className="scan-action-row">{p.primaryActions}</div>
-          </div>
+      <Card size="small" className="scan-cockpit">
+        <div className="scan-cockpit-top">
+          <Space wrap size={8}>
+            <Typography.Title level={4} style={{ margin: 0 }}>{p.batchTitle}</Typography.Title>
+            <Tag>{p.batchSpec}</Tag>
+            <Badge status={!p.online ? 'error' : p.capturing || p.processing || p.syncing ? 'processing' : p.needsReview ? 'warning' : 'success'} text={p.liveLabel} />
+          </Space>
+          <Space wrap size={6}>
+            {p.captureActions}
+            <Space.Compact>
+              <Tooltip title={uploadDisabledReason || undefined}>
+                <Button type="primary" icon={<CloudUploadOutlined />} disabled={!!uploadDisabledReason}
+                  onClick={useNormalUpload ? () => setNormalConfirmOpen(true) : p.onConfirmUpload}>{uploadLabel}</Button>
+              </Tooltip>
+              {useNormalUpload && (
+                <Dropdown trigger={['click']} menu={{ items: [
+                  { key: 'batch', label: '整批确认上传（尚有异常待核对）', icon: <CloudUploadOutlined />, disabled: true },
+                ] }}>
+                  <Button type="primary" icon={<DownOutlined />} aria-label="更多上传方式" />
+                </Dropdown>
+              )}
+            </Space.Compact>
+            {p.moreActions}
+          </Space>
         </div>
-        {p.feedbackBanner && <div className="scan-feedback-strip">{p.feedbackBanner}</div>}
-      </div>
-
-      <div className="scan-desk-main">
+        <div className="scan-metrics">
+          {metrics.map(metric => (
+            <Button key={metric.key} className="scan-metric" aria-pressed={p.viewingBatch && tab === metric.key}
+              onClick={() => {
+                p.onSelectBatchScope()
+                setSearch('')
+                chooseTab(metric.key)
+              }}>
+              <span>{metric.icon} {metric.label}</span>
+              <strong>{metric.value}</strong>
+            </Button>
+          ))}
+        </div>
+        {job && <Alert className="scan-job-summary" type={job.failed_count || job.paused_reason ? 'warning' : job.running ? 'info' : 'success'} showIcon
+          message={<Space wrap size={12}>
+            <Typography.Text>{opLabels[job.operation]}</Typography.Text>
+            {job.running
+              ? <><Progress size="small" style={{ width: 96 }} percent={Math.round(100 * job.done / Math.max(1, job.total))} showInfo={false} /><span>{job.done} / {job.total}</span></>
+              : <span>{job.paused_reason && `${job.paused_reason} · `}成功 {job.succeeded_count} · 跳过 {job.skipped_count} · 失败 {job.failed_count}</span>}
+          </Space>}
+          action={<Button size="small" type="link" icon={<InfoCircleOutlined />} disabled={p.capturing} onClick={() => setJobModalOpen(true)}>查看明细</Button>} />}
+        {p.feedbackBanner}
+      </Card>
+      <Card size="small" className="scan-data-card">
         <div className="scan-desk-toolbar">
           <div className="scan-toolbar-left">
-            <Segmented
-              size="small"
-              value={tab}
-              onChange={v => {
-                setTab(v as DeskFilterTab)
-                setPage(1)
-              }}
-              options={[
-                { value: 'todo', label: `待处理 (${view.counts.todo})` },
-                { value: 'upload', label: `待传 (${view.counts.upload})` },
-                { value: 'blocked', label: `需核对 (${view.counts.blocked})` },
-                { value: 'uploaded', label: `已确认 (${view.counts.uploaded})` },
-                { value: 'excluded', label: `已排除 (${view.counts.excluded})` },
-                { value: 'all', label: `全部 (${view.counts.all})` },
-              ]}
-            />
+            <Segmented<DeskFilterTab> size="small" aria-label="答卷状态" value={tab} onChange={v => chooseTab(v)} options={[
+              { value: 'todo', label: `待处理 (${view.counts.todo})` },
+              { value: 'blocked', label: `需核对 (${view.counts.blocked})` },
+              { value: 'upload', label: `待上传 (${view.counts.upload})` },
+              { value: 'uploaded', label: `已确认 (${view.counts.uploaded})` },
+              { value: 'excluded', label: `已排除 (${view.counts.excluded})` },
+              { value: 'all', label: `全部 (${view.counts.all})` },
+            ]} />
           </div>
           <div className="scan-toolbar-right">
             {p.scopeControl}
-            <Input.Search
-              size="small"
-              value={search}
-              allowClear
-              className="scan-table-search"
-              placeholder="搜张号、考号、姓名或问题"
-              onChange={e => {
-                setSearch(e.target.value)
-                setPage(1)
-              }}
-            />
+            <Input size="small" value={search} allowClear prefix={<SearchOutlined />} className="scan-table-search"
+              placeholder="搜张号、考号、姓名或问题" aria-label="搜索答卷" onChange={e => { setSearch(e.target.value); setPage(1) }} />
           </div>
         </div>
 
-        <div className="scan-batch-bar">
-          <Space wrap size={8}>
-            <Button
-              size="small"
-              disabled={!pageItemKeys.length}
-              onClick={() => {
-                if (pageAllSelected) {
-                  setSelectedKeys(prev => prev.filter(k => !pageItemKeys.includes(k)))
-                } else {
-                  setSelectedKeys(prev => [...new Set([...prev, ...pageItemKeys])])
-                }
-              }}
-            >
+        {selectedPapers.length > 0 && <div className="scan-batch-bar">
+          <Space wrap size={6}>
+            <Typography.Text>已选 <strong>{selectedPapers.length}</strong> 张（{selectedFacesCount} 面）</Typography.Text>
+            <Button size="small" type="link" icon={<CheckOutlined />} disabled={!pageItemKeys.length} onClick={() =>
+              setSelectedKeys(prev => pageAllSelected
+                ? prev.filter(k => !pageItemKeys.includes(k))
+                : [...new Set([...prev, ...pageItemKeys])])}>
               {pageAllSelected ? '取消本页全选' : '本页全选'}
             </Button>
-            {selectedKeys.length > 0 && (
-              <Button size="small" type="text" onClick={() => setSelectedKeys([])}>
-                清空选择
-              </Button>
-            )}
-            <Typography.Text type="secondary" className="scan-selected-count">
-              已选 <strong>{selectedKeys.length}</strong> 张（{selectedFacesCount} 面）
-            </Typography.Text>
+            <Button size="small" type="text" icon={<CloseOutlined />} onClick={() => setSelectedKeys([])}>清空选择</Button>
           </Space>
-          <Space wrap size={8}>
-            <Button
-              size="small"
-              type={uploadableNormalCount > 0 ? 'primary' : 'default'}
-              disabled={!canNormalUploadClick}
-              onClick={() => setNormalConfirmOpen(true)}
-            >
-              上传正常卷{uploadableNormalCount > 0 ? ` (${uploadableNormalCount})` : ''}
-            </Button>
-            <Button
-              size="small"
-              disabled={!canOperateBatch || selectedPapers.length === 0}
-              onClick={() => openBatchConfirm('retry', selectedPapers)}
-            >
-              重新识别
-            </Button>
-            <Button
-              size="small"
-              disabled={!canOperateBatch || selectedPapers.length === 0 || !p.online}
-              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}
-            >
-              异常送人工核查
-            </Button>
-            <Button
-              size="small"
-              danger
-              disabled={!canOperateBatch || selectedPapers.length === 0}
-              onClick={() => openBatchConfirm('exclude', selectedPapers)}
-            >
-              排除并保留原图
-            </Button>
-            {p.batchJob && (
-              <Button size="small" type="link" onClick={() => setJobModalOpen(true)}>
-                {p.batchJob.running
-                  ? `批处理中 ${p.batchJob.done}/${p.batchJob.total}`
-                  : `最近批处理：成功 ${p.batchJob.succeeded_count} / 跳过 ${p.batchJob.skipped_count} / 失败 ${p.batchJob.failed_count}`}
-              </Button>
-            )}
+          <Space wrap size={6}>
+            <Button size="small" icon={<ReloadOutlined />} disabled={!canOperateBatch}
+              onClick={() => openBatchConfirm('retry', selectedPapers)}>重新识别</Button>
+            <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
+              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>送人工核查</Button>
+            <Button size="small" danger icon={<CloseCircleOutlined />} disabled={!canOperateBatch}
+              onClick={() => openBatchConfirm('exclude', selectedPapers)}>排除并保留原图</Button>
           </Space>
-        </div>
+        </div>}
 
         <div className="scan-table-wrap">
           {view.pageItems.length ? (
@@ -472,10 +516,10 @@ export function ScanDesk(p: Props) {
                   render: (_, row) => (
                     <div className="scan-cell-sheet">
                       <strong>第 {row.number} 张</strong>
-                      <span>
-                        {formatScanTime(row.created_at) || '—'}
+                      <small>
+                        {formatScanTime(row.created_at) || '时间未知'}
                         {row.source === 'local' ? ' · 仅本机' : row.source === 'mixed' ? ' · 混合' : ''}
-                      </span>
+                      </small>
                     </div>
                   ),
                 },
@@ -493,12 +537,13 @@ export function ScanDesk(p: Props) {
                         width: 185,
                         render: (_: unknown, row: DeskPaper) => {
                           const cand = row.front?.candidate || ''
-                          const stu = row.front?.student_name || ''
-                          const unclear = !cand || cand.includes('?')
+                          const match = describeCandidateMatch(cand, p.candidateLength, row.front?.student_name, row.front?.in_roster ?? row.front?.roster_matched, row.front?.ambiguous_number)
                           return (
                             <div className="scan-cell-identity">
-                              <strong className={unclear ? 'is-unclear' : ''}>{cand || '考号待识读'}</strong>
-                              <span>{stu || (p.openRoster && cand && !cand.includes('?') ? '开放扫入 · 待匹配' : '未匹配')}</span>
+                              <strong className={match.kind === 'invalid' ? 'is-unclear' : ''}>{cand || '考号待识读'}</strong>
+                              <Tooltip title={row.stage_group === 'pending' || match.kind === 'invalid' || match.kind === 'ambiguous' ? match.detail : undefined}>
+                                <Tag color={match.kind === 'roster' ? 'success' : match.kind === 'invalid' || match.kind === 'ambiguous' ? 'warning' : 'processing'}>{match.label}</Tag>
+                              </Tooltip>
                             </div>
                           )
                         },
@@ -508,16 +553,10 @@ export function ScanDesk(p: Props) {
                   title: '正 / 背面状态',
                   width: 170,
                   render: (_, row) => (
-                    <div className="scan-cell-faces">
-                      <span className={`scan-face-pill ${faceBadgeClass(row.front)}`}>
-                        正：{faceLabel(row.front, true)}
-                      </span>
-                      {row.duplex && (
-                        <span className={`scan-face-pill ${faceBadgeClass(row.back)}`}>
-                          背：{faceLabel(row.back, true)}
-                        </span>
-                      )}
-                    </div>
+                    <Space size={[4, 4]} wrap>
+                      {faceTag('正', row.front)}
+                      {row.duplex && faceTag('背', row.back)}
+                    </Space>
                   ),
                 },
                 {
@@ -525,27 +564,31 @@ export function ScanDesk(p: Props) {
                   render: (_, row) => (
                     <div className="scan-cell-status">
                       <Space size={6} wrap>
-                        <Tag color={row.stage_color} className="scan-compact-tag">{row.stage_label}</Tag>
+                        <Tag color={row.stage_color} icon={row.stage_group === 'blocked' ? <ExclamationCircleOutlined /> :
+                          row.stage_group === 'uploaded' ? <CheckCircleOutlined /> : row.stage_group === 'excluded' ? <CloseCircleOutlined /> : <InfoCircleOutlined />}>
+                          {row.stage_label}
+                        </Tag>
                         {row.conflict && <Tag color="red" className="scan-compact-tag">冲突</Tag>}
                       </Space>
                       <span className={row.stage_group === 'blocked' ? 'scan-text-warning' : 'scan-cell-hint'}>
-                        {row.issue_detail || row.action_hint}
+                        {row.issue_detail && row.issue_detail !== row.action_hint && <>{row.issue_detail}<br /></>}{row.action_hint}
                       </span>
                     </div>
                   ),
                 },
                 {
                   title: '操作',
-                  width: 150,
+                  width: 178,
                   fixed: 'right',
                   render: (_, row) => (
                     <Space size={4} className="scan-row-actions">
-                      <Button size="small" type="primary" ghost onClick={() => p.onOpenPaper(row)}>
-                        查看/核对
+                      <Button size="small" type="link" icon={<FileSearchOutlined />} onClick={() => p.onOpenPaper(row, view.filtered)}>
+                        核对原图
                       </Button>
                       <Button
                         size="small"
                         danger
+                        icon={<CloseCircleOutlined />}
                         type="text"
                         disabled={
                           !canOperateBatch ||
@@ -568,15 +611,15 @@ export function ScanDesk(p: Props) {
                 description={
                   search.trim()
                     ? '当前筛选条件下没有匹配的纸张'
-                    : tab === 'todo' && view.counts.all > 0
-                      ? '当前批次待处理记录已清零'
-                      : '将答题卡放入进纸口，点击上方“开始扫描”'
+                    : view.counts.all === 0 ? '当前范围暂无扫描记录'
+                    : tab === 'todo' ? '当前范围的待处理记录已清零'
+                    : '此状态下暂无答卷'
                 }
               >
                 {tab === 'todo' && view.counts.all > 0 && !search.trim() && (
                   <Space>
-                    <Button size="small" onClick={() => setTab('uploaded')}>查看已确认 ({view.counts.uploaded})</Button>
-                    <Button size="small" onClick={() => setTab('all')}>查看全部 ({view.counts.all})</Button>
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('uploaded')}>查看已确认 ({view.counts.uploaded})</Button>
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('all')}>查看全部 ({view.counts.all})</Button>
                   </Space>
                 )}
               </Empty>
@@ -586,7 +629,7 @@ export function ScanDesk(p: Props) {
 
         <div className="scan-desk-footer">
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            共 {view.totalFiltered} 张{view.totalFiltered !== p.papers.length ? `（本批总计 ${p.papers.length} 张）` : ''}
+            共 {view.totalFiltered} 张{view.totalFiltered !== p.papers.length ? `（当前范围共 ${p.papers.length} 张）` : ''}
           </Typography.Text>
           <Pagination
             size="small"
@@ -601,30 +644,21 @@ export function ScanDesk(p: Props) {
             }}
           />
         </div>
-      </div>
-
-      <Drawer
-        title={p.drawerTitle}
-        open={p.drawerOpen}
-        onClose={p.onCloseDrawer}
-        width="min(880px, 95vw)"
-        destroyOnClose={false}
-      >
-        {p.drawerContent}
-      </Drawer>
+      </Card>
 
       <Modal
         title={preflight ? `确认批量${opLabels[preflight.operation]}` : '确认操作'}
         open={confirmOpen}
         onCancel={() => !submittingBatch && setConfirmOpen(false)}
-        onOk={() => void executeBatchConfirm()}
+        onOk={() => void executeBatchConfirm().catch(() => {})}
         confirmLoading={submittingBatch}
         okText={`执行（${preflight?.eligibleItems.length ?? 0} 张 / ${preflight?.eligibleFaces ?? 0} 面）`}
         okButtonProps={{
           danger: preflight?.operation === 'exclude',
-          disabled: !preflight || preflight.eligibleItems.length === 0 || submittingBatch,
+          icon: preflight?.operation === 'exclude' ? <CloseCircleOutlined /> : preflight?.operation === 'sendForReview' ? <AuditOutlined /> : <ReloadOutlined />,
+          disabled: !preflight || preflight.eligibleItems.length === 0 || submittingBatch || !canOperateBatch || (preflight.operation === 'sendForReview' && !p.online),
         }}
-        cancelButtonProps={{ disabled: submittingBatch }}
+        cancelButtonProps={{ disabled: submittingBatch, icon: <CloseOutlined /> }}
       >
         {preflight && (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -659,14 +693,15 @@ export function ScanDesk(p: Props) {
         title={`确认上传正常卷 · ${p.batchTitle}`}
         open={normalConfirmOpen}
         onCancel={() => !submittingBatch && setNormalConfirmOpen(false)}
-        onOk={() => void executeNormalUploadConfirm()}
+        onOk={() => void executeNormalUploadConfirm().catch(() => {})}
         confirmLoading={submittingBatch}
         okText={`先上传正常卷（${uploadableNormalCount} 张）`}
         okButtonProps={{
           type: 'primary',
-          disabled: !p.normalUpload || uploadableNormalCount === 0 || submittingBatch || !p.online || p.groupFrozen,
+          disabled: !useNormalUpload || !!uploadDisabledReason,
+          icon: <CloudUploadOutlined />,
         }}
-        cancelButtonProps={{ disabled: submittingBatch }}
+        cancelButtonProps={{ disabled: submittingBatch, icon: <CloseOutlined /> }}
       >
         {p.normalUpload && (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -699,12 +734,14 @@ export function ScanDesk(p: Props) {
         footer={[
           ...(p.batchJob && !p.batchJob.running && p.batchJob.failed_count > 0
             ? [
-                <Button key="retry-failed" type="primary" loading={submittingBatch} onClick={() => void retryFailedJobItems()}>
-                  仅重试失败项 ({p.batchJob.failed_count})
+                <Button key="retry-failed" type="primary" icon={<ReloadOutlined />} loading={submittingBatch} disabled={p.batchJob.operation === 'uploadNormal'
+                  ? !p.hostCaps.normalUpload || p.busy || p.capturing || p.syncing || p.batchJobRunning || !p.online || p.groupFrozen || p.processing
+                  : !canOperateBatch} onClick={() => void retryFailedJobItems().catch(() => {})}>
+                  {!p.viewingBatch && p.batchJob.operation !== 'uploadNormal' ? '切换至本批全部以重试' : `仅重试失败项 (${p.batchJob.failed_count})`}
                 </Button>,
               ]
             : []),
-          <Button key="close" onClick={() => setJobModalOpen(false)}>关闭</Button>,
+          <Button key="close" icon={<CloseOutlined />} onClick={() => setJobModalOpen(false)}>关闭</Button>,
         ]}
       >
         {p.batchJob && (
@@ -722,7 +759,7 @@ export function ScanDesk(p: Props) {
               showIcon
               message={
                 p.batchJob.running
-                  ? `正在后台执行（${p.batchJob.done} / ${p.batchJob.total}）— 不阻塞停止扫描`
+                  ? `正在后台执行（${p.batchJob.done} / ${p.batchJob.total}）`
                   : p.batchJob.paused_reason
                     ? `${p.batchJob.paused_reason}（已处理成功 ${p.batchJob.succeeded_count} 项，失败 ${p.batchJob.failed_count} 项）`
                     : p.batchJob.operation === 'uploadNormal'

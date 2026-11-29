@@ -72,7 +72,8 @@ def test_candidate_correction_clears_missing_information_flag(tmp_path,monkeypat
         from server.anomalies import check_candidate
         with db.connect() as connection:
             group=db.put(connection,'groups',{'name':'组'})
-            batch=db.put(connection,'scan-batches',{'group_id':group['id'],'status':'front'})
+            template=db.put(connection,'templates',{'group_id':group['id'],'candidate_length':3,'sides':1,'questions':[]})
+            batch=db.put(connection,'scan-batches',{'group_id':group['id'],'template_id':template['id'],'status':'front'})
             db.put(connection,'students',{'name':'学生','class_id':'class','candidate_number':'001'})
             page=db.put(connection,'pages',{'batch_id':batch['id'],'side':'front','sequence':1,'candidate_number':'0?1','status':'recognized'})
             check_candidate(connection,page)

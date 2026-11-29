@@ -17,6 +17,8 @@ export type DeskFace = {
   recognized?: boolean
   local_cut_available?: boolean
   roster_matched?: boolean
+  in_roster?: boolean
+  ambiguous_number?: boolean
   student_name?: string
   created_at?: string
   batch_status?: string
