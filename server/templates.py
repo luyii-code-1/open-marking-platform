@@ -7,7 +7,7 @@ import threading
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi import APIRouter,Depends,HTTPException
 from fastapi.responses import Response
 from .lifecycle import RESULTS_REVIEW_GUIDE
@@ -51,8 +51,11 @@ def template_versions(group_id: str, current=Depends(admin)):
 
 @router.put('/groups/{group_id}/drafts/{identifier}')
 def save_draft(group_id:str,identifier:str,body:dict,current=Depends(admin)):
-    import hashlib,json
-    from uuid import UUID
+    with connect() as db:
+        return save_draft_in_db(db,group_id,identifier,body,current)
+
+
+def save_draft_in_db(db,group_id,identifier,body,current):
     try:
         if str(UUID(identifier))!=identifier:raise ValueError()
         UUID(body.get('request_id',''))
@@ -61,42 +64,41 @@ def save_draft(group_id:str,identifier:str,body:dict,current=Depends(admin)):
     if not isinstance(definition,dict) or type(version) is not int or version<0:raise HTTPException(422,'草稿内容或版本无效')
     if definition.get('group_id')!=group_id:raise HTTPException(422,'草稿所属题卡不符')
     signature=hashlib.sha256(json.dumps(body,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE');group=require(db,group_id,'groups')
-        statistics = bool(group.get('statistics_group'))
-        if statistics:
-            if definition.get('statistics_sheet') is not True or not isinstance(definition.get('external_sheet'), dict):
-                raise HTTPException(422,'请选择从外部兼容导入')
-            from .lifecycle import writable
-            writable(db,'groups',group)
-            require_replaceable(db,group_id)
-            if group.get('statistics_external_draft_id') not in (None, identifier):
-                raise HTTPException(409,'已有兼容草稿，请重新载入后继续')
-        old=get(db,identifier,'templates')
-        if old and old.get('group_id')!=group_id:raise HTTPException(409,'草稿属于另一题卡')
-        if group.get('frozen') or old and old.get('status') in ('published','superseded'):raise HTTPException(409,'题卡已发布，不能保存草稿')
-        if old and old.get('draft_request_id')==body['request_id']:
-            if old.get('draft_signature')!=signature:raise HTTPException(409,'保存请求编号重复')
-            return old
-        if version!=(old or {}).get('draft_version',0):raise HTTPException(409,'草稿已在其他窗口更新，请重新载入服务器草稿后编辑')
-        if definition.get('paper') not in ('A3','A4') or definition.get('sides') not in (1,2) or not isinstance(definition.get('name'),str):raise HTTPException(422,'纸型、面数或标题无效')
-        value={k:deepcopy(definition[k]) for k in DEFINITION_FIELDS if k in definition}
-        value.update(id=identifier,group_id=group_id,status='draft',revision=(old or {}).get('revision',0),draft_version=version+1,draft_request_id=body['request_id'],draft_signature=signature)
-        if 'external_sheet' in value:
-            value.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
-                         external_trials=(old or {}).get('external_trials', {}))
-        value.setdefault('notice_template','standard-v1')
-        from .sheet_style import defaults
-        defaults(value);prepare_questions(value)
-        if statistics:
-            value['statistics_sheet'] = True
-        else:
-            from .statistics_projects import set_template_mode
-            set_template_mode(db,group,value)
-        draft = put(db,'templates',value,current['id'])
-        if statistics and not group.get('statistics_external_draft_id'):
-            put(db,'groups',{**group,'statistics_external_draft_id':identifier},current['id'])
-        return draft
+    db.execute('BEGIN IMMEDIATE');group=require(db,group_id,'groups')
+    statistics = bool(group.get('statistics_group'))
+    if statistics:
+        if definition.get('statistics_sheet') is not True or not isinstance(definition.get('external_sheet'), dict):
+            raise HTTPException(422,'请选择从外部兼容导入')
+        from .lifecycle import writable
+        writable(db,'groups',group)
+        require_replaceable(db,group_id)
+        if group.get('statistics_external_draft_id') not in (None, identifier):
+            raise HTTPException(409,'已有兼容草稿，请重新载入后继续')
+    old=get(db,identifier,'templates')
+    if old and old.get('group_id')!=group_id:raise HTTPException(409,'草稿属于另一题卡')
+    if group.get('frozen') or old and old.get('status') in ('published','superseded'):raise HTTPException(409,'题卡已发布，不能保存草稿')
+    if old and old.get('draft_request_id')==body['request_id']:
+        if old.get('draft_signature')!=signature:raise HTTPException(409,'保存请求编号重复')
+        return old
+    if version!=(old or {}).get('draft_version',0):raise HTTPException(409,'草稿已在其他窗口更新，请重新载入服务器草稿后编辑')
+    if definition.get('paper') not in ('A3','A4') or definition.get('sides') not in (1,2) or not isinstance(definition.get('name'),str):raise HTTPException(422,'纸型、面数或标题无效')
+    value={k:deepcopy(definition[k]) for k in DEFINITION_FIELDS if k in definition}
+    value.update(id=identifier,group_id=group_id,status='draft',revision=(old or {}).get('revision',0),draft_version=version+1,draft_request_id=body['request_id'],draft_signature=signature)
+    if 'external_sheet' in value:
+        value.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
+                     external_trials=(old or {}).get('external_trials', {}))
+    value.setdefault('notice_template','standard-v1')
+    from .sheet_style import defaults
+    defaults(value);prepare_questions(value)
+    if statistics:
+        value['statistics_sheet'] = True
+    else:
+        from .statistics_projects import set_template_mode
+        set_template_mode(db,group,value)
+    draft = put(db,'templates',value,current['id'])
+    if statistics and not group.get('statistics_external_draft_id'):
+        put(db,'groups',{**group,'statistics_external_draft_id':identifier},current['id'])
+    return draft
 
 
 def require_replaceable(db,group_id):

@@ -46,6 +46,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const [hasVersion, setHasVersion] = useState(!groupId)
   const [sourceOpen, setSourceOpen] = useState(false)
   const [calibrationPending, setCalibrationPending] = useState(false)
+  const [aiPending, setAiPending] = useState(false)
   const [source, setSource] = useState<ExternalMode>('blank')
   const [editing,setEditing]=useState<TextTarget|null>(null)
   useEffect(()=>setEditing(null),[value.id])
@@ -75,7 +76,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   if(!saverRef.current)saverRef.current=new DraftSaver(value,({value,request_id,base_version})=>request<Template>(`/groups/${value.group_id}/drafts/${value.id}`,{method:'PUT',body:JSON.stringify({value,request_id,base_version}),signal:AbortSignal.timeout(20000)}),()=>{setValue({...saverRef.current!.value});setDirty(saverRef.current!.dirty);renderSave(n=>n+1)})
   const saver=saverRef.current
   useEffect(()=>{if(saver.savedAt)void templates.reload()},[saver.savedAt])
-  useEffect(()=>{if(!dirty||saver.error||saveAction||!value.group_id)return;const timer=setTimeout(()=>{void saver.flush().catch(()=>{})},2000);return()=>clearTimeout(timer)},[value,dirty,saveAction,saver.error])
+  useEffect(()=>{if(!dirty||saver.error||saveAction||aiPending||!value.group_id)return;const timer=setTimeout(()=>{void saver.flush().catch(()=>{})},2000);return()=>clearTimeout(timer)},[value,dirty,saveAction,saver.error,aiPending])
   const saved = templates.data.filter(t => !groupId || t.group_id === groupId)
   const group=groups.data.find(g=>g.id===(groupId||value.group_id))
   const official=group?.template_id, templateLocked=!!group?.template_locked
@@ -125,7 +126,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     if (existing && !versionStatusMeta(existing).readOnly && JSON.stringify(existing) !== JSON.stringify(saver.value)) saver.edit(saver.value)
   }, [groupId, templates.loaded, groups.loaded, templates.error, groups.error, templates.data, groups.data])
   function change(update: Partial<Template>) {
-    if (readOnly || saving) return
+    if (readOnly || saving || aiPending) return
     const next = { ...saver.value, ...update }
     saver.edit(next.external_sheet || statistics ? next : uniformSubjectiveWidths(next))
   }
@@ -228,6 +229,19 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       }catch(e){message.error((e as Error).message);throw e}finally{setSaveAction('')}
     }})
   }
+  async function persistAiDraft() {
+    if (saver.value.id !== value.id || readOnly || saving) throw new Error('当前版式不可保存')
+    if (!saver.value.draft_version && !saver.dirty) saver.edit(saver.value)
+    return saver.flush()
+  }
+  function acceptAiDraft(result: Template) {
+    if (result.id !== saver.value.id || result.group_id !== value.group_id || result.status !== 'draft') return false
+    if ((result.draft_version ?? 0) <= (saver.value.draft_version ?? 0)) return true
+    if (saver.dirty || saver.saving || saving || readOnly) return false
+    saver.load(editableCopy(result))
+    void templates.reload()
+    return true
+  }
   async function exportPaper() {
     if (saving || !value.group_id) return
     setSaveAction('export')
@@ -240,7 +254,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     finally { setSaveAction('') }
   }
   async function save(publish = false) {
-    if (readOnly || saving || (publish && calibrationPending)) return
+    if (readOnly || saving || aiPending || (publish && calibrationPending)) return
     if (!value.group_id || (groupId && value.group_id !== groupId)) { message.warning('请确认所属题卡'); return }
     setSaveAction(publish ? 'publish' : 'save')
     try {
@@ -318,7 +332,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     setEditing(null); setQuestionId(q.id); setDraw(false); setAnswerMode(false); setForbiddenMode(false)
   }
   const versionOptions = hasVersion && !saved.some(t => t.id === value.id) ? [value, ...saved] : saved
-  const switchBusy = saving || saver.saving
+  const switchBusy = saving || saver.saving || aiPending
   const ready = !waitingForVersions && hasVersion
   const hasMissingObjectiveAnswers = !statistics && value.questions.some(q => q.type !== 'subjective' && !q.answer?.length)
   const banner = ready ? workbenchBanner({ value, saved, officialId: official, templateLocked, groupFrozen: !!group?.frozen }) : null
@@ -343,8 +357,8 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
         </Space>
         <Space wrap size={8}>
           {!readOnly && <>
-            <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
-            <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen || calibrationPending} loading={saveAction === 'publish'}
+            <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen || aiPending} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
+            <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen || calibrationPending || aiPending} loading={saveAction === 'publish'}
               onClick={() => modal.confirm({
                 title: official ? '替换当前发布版本？' : '发布这张题卡？',
                 content: official ? '将用「' + value.name + '」替换「' + (saved.find(t => t.id === official)?.name || '当前版本') + '」。请用新版本重新创建扫描批次。' : statistics ? '发布后即可扫描并按填涂选项统计。' : '发布后即可扫描，客观题答案可在扫描后补录。',
@@ -362,7 +376,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
               onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>
           )}
           {canExportTemplatePdf(value, groupId) && (
-            <Button icon={<DownloadOutlined />} disabled={saving} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
+            <Button icon={<DownloadOutlined />} disabled={saving || aiPending} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
           )}
           <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
             onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }}
@@ -425,7 +439,8 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving}
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? saver.flush() : Promise.reject(new Error('版式已切换'))}
-      settings={id => select(id, true)} onCalibrationPendingChange={setCalibrationPending} /> : <div className="template-workbench">
+      settings={id => select(id, true)} onCalibrationPendingChange={setCalibrationPending}
+      onAiPendingChange={setAiPending} persistAiDraft={persistAiDraft} acceptAiDraft={acceptAiDraft} /> : <div className="template-workbench">
       <Card className="template-config"><Tabs activeKey={pane} onChange={key=>{setEditing(null);setPane(key);setForbiddenMode(false);setAnswerMode(false);setDraw(false);if(key==='subjective'&&question?.type!=='subjective')setQuestionId(subjective[0]?.id||'')}} items={[
         { key: 'setup', label: '底版', children: setup },
         { key: 'objective', label: '选择题', children: <ObjectiveEditor value={value} page={page} readOnly={readOnly || saving} selected={questionId} onChange={questions => change({ questions, layout_version:3 })} onSelect={id => select(id)} onEdit={id => select(id, true)} /> },
@@ -445,7 +460,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
         {!readOnly && !editing && pane!=='notes' && <Text type="secondary" className="preview-selection">{forbiddenMode?'禁答区保存到当前题卡，与打印稿一致。':answerMode?'点选图卡选项，或按1–7/A–G设答案；单选自动下一题，多选按Enter继续。':draw?(question?`当前选择第 ${question.number} 题 · 在预览上拖动可添加答题区`:'请在左侧选择题目后在画布上框选题区'):`${question?`当前选择第 ${question.number} 题 · `:''}在空白处拖动可框选多题整体移动（Shift+点击增减多选），直接拖动题目可移动位置`}</Text>}
       </Card>
     </div>}
-    <QuestionSettings template={value} onText={()=>{if(!question?.regions.length)return;const index=Math.max(0,question.regions.findIndex(r=>r.page===page));setPage(question.regions[index].page);editText({kind:'question',id:question.id,index})}} onSplit={()=>{if(!question?.parts)return;change({questions:value.questions.flatMap(q=>q.id===question.id?splitQuestions(q):[q])});setSettingsOpen(false);setMergeIds([])}} question={question} open={settingsOpen} readOnly={readOnly || saving} onClose={() => setSettingsOpen(false)} onChange={patchQuestion} onDraw={() => { setForbiddenMode(false); setDraw(true); setAnswerMode(false); setSettingsOpen(false) }} onDelete={() => { if (!question) return; change({ questions: value.questions.filter(q => q.id !== question.id) }); setQuestionId(''); setSettingsOpen(false) }} />
+    <QuestionSettings template={value} onText={()=>{if(!question?.regions.length)return;const index=Math.max(0,question.regions.findIndex(r=>r.page===page));setPage(question.regions[index].page);editText({kind:'question',id:question.id,index})}} onSplit={()=>{if(!question?.parts)return;change({questions:value.questions.flatMap(q=>q.id===question.id?splitQuestions(q):[q])});setSettingsOpen(false);setMergeIds([])}} question={question} open={settingsOpen} readOnly={readOnly || saving || aiPending} onClose={() => setSettingsOpen(false)} onChange={patchQuestion} onDraw={() => { setForbiddenMode(false); setDraw(true); setAnswerMode(false); setSettingsOpen(false) }} onDelete={() => { if (!question) return; change({ questions: value.questions.filter(q => q.id !== question.id) }); setQuestionId(''); setSettingsOpen(false) }} />
     </>}
   </div>
 }

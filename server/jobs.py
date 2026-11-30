@@ -11,7 +11,10 @@ from .db import connect,get,objects,put,initialize
 
 logger=logging.getLogger(__name__)
 celery=Celery('omp',broker=os.getenv('OMP_REDIS_URL','redis://127.0.0.1:6379/0'))
-celery.conf.update(task_ignore_result=True,task_acks_late=True,task_reject_on_worker_lost=True,worker_prefetch_multiplier=1,broker_connection_retry_on_startup=True,broker_connection_timeout=2,broker_transport_options={'visibility_timeout':900,'socket_connect_timeout':2,'socket_timeout':2},beat_schedule={'recover-pending':{'task':'omp.recover','schedule':15.0}})
+celery.conf.update(task_ignore_result=True,task_acks_late=True,task_reject_on_worker_lost=True,worker_prefetch_multiplier=1,broker_connection_retry_on_startup=True,broker_connection_timeout=2,broker_transport_options={'visibility_timeout':900,'socket_connect_timeout':2,'socket_timeout':2},beat_schedule={
+    'recover-pending': {'task': 'omp.recover', 'schedule': 15.0},
+    'expire-compatible-ai-sessions': {'task': 'omp.compatible_ai.cleanup', 'schedule': 300.0},
+})
 local_workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='omp-job')
 
 
@@ -233,3 +236,9 @@ def recover():
         enqueue_due(db)
         pending=[j['id'] for j in objects(db,'jobs') if j['status']!='completed' and j['status']!='failed' and j.get('available_at',0)<=time.time() and (j['status']!='running' or j['lease_until']<time.time())]
     for identifier in pending:dispatch(identifier,background=True)
+
+
+@celery.task(name='omp.compatible_ai.cleanup')
+def cleanup_compatible_ai():
+    from .compatible_ai_sessions import cleanup_expired_sessions
+    cleanup_expired_sessions()

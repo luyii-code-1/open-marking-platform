@@ -656,6 +656,8 @@ from .templates import router as templates_router
 app.include_router(templates_router)
 from .compatible_templates import router as compatible_templates_router
 app.include_router(compatible_templates_router)
+from .compatible_ai_sessions import router as compatible_ai_sessions_router
+app.include_router(compatible_ai_sessions_router)
 from .statistics_projects import router as statistics_projects_router
 app.include_router(statistics_projects_router)
 from .teacher_templates import router as teacher_templates_router
