@@ -1,9 +1,12 @@
+from collections import Counter
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from reportlab.lib.units import mm
 
-from server import db, paper
+from server import db, paper, richtext
 from server.main import app
+from server.paper_ai_layout import build_paper_draft
 from test_templates import setup
 
 
@@ -41,6 +44,8 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
 
         proposal = {
             'request_id': str(uuid4()),
+            'paper': 'A3',
+            'sides': 1,
             'questions': [
                 {'number': 1, 'type': 'single', 'points': 3, 'options': 4},
                 {'number': 2, 'type': 'multiple', 'points': 4, 'options': 5},
@@ -60,6 +65,7 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         assert '分值' in state['message']
         first = state['template']
         assert first['status'] == 'draft' and first['id'] == draft_id and 'external_sheet' not in first
+        assert (first['paper'], first['sides']) == ('A3', 1)
         assert [q['number'] for q in first['questions']] == [1, 2, 5, 7]
         assert [(q['options'], q['answer']) for q in first['questions'][:2]] == [(4, []), (5, [])]
         short, long = first['questions'][2:]
@@ -72,6 +78,7 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
 
         existing = client.get(proposal_path, headers=external).json()
         assert 'request_id' not in existing
+        assert (existing['paper'], existing['sides']) == ('A3', 1)
         existing['questions'][-1]['points'] = 16
         revision = {**existing, 'request_id': str(uuid4())}
         changed = client.put(proposal_path, headers=external, json=revision)
@@ -84,6 +91,39 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         assert human.is_success
         assert client.put(proposal_path, headers=external,
                           json={**revision, 'request_id': str(uuid4())}).status_code == 409
+
+
+def test_original_paper_prints_five_row_groups_and_separate_short_blanks(monkeypatch):
+    lengths = [24, 30, 42, 28, 70, 35, 98, 24, 38, 22]
+    base = {'id': str(uuid4()), 'name': '综合卷', 'paper': 'A4', 'sides': 1, 'candidate_length': 9, 'questions': []}
+    spec = {'paper': 'A3', 'sides': 2, 'questions': [
+        *[{'number': i, 'type': 'single', 'points': 3, 'options': 4} for i in range(1, 13)],
+        {'number': 13, 'type': 'subjective', 'points': 15, 'writing': 'blanks', 'blank_widths': lengths},
+        {'number': 14, 'type': 'subjective', 'points': 15, 'writing': 'blank', 'lines': 10},
+        {'number': 15, 'type': 'subjective', 'points': 15, 'writing': 'lines', 'lines': 9},
+        {'number': 16, 'type': 'subjective', 'points': 60, 'writing': 'essay', 'characters': 800},
+    ]}
+    draft, _ = build_paper_draft(base, spec)
+    assert (draft['paper'], draft['sides']) == ('A3', 2)
+    choices = draft['questions'][:12]
+    assert list(Counter(q['choice_group'] for q in choices).values()) == [5, 5, 2]
+    for group in (choices[:5], choices[5:10], choices[10:]):
+        regions = [q['regions'][0] for q in group]
+        assert len({r['x'] for r in regions}) == 1
+        assert [r['y'] for r in regions] == sorted({r['y'] for r in regions})
+    assert [q['style'] for q in draft['questions'][12:]] == ['rich', 'none', 'line', 'grid']
+
+    strokes = []
+
+    class CaptureRules(paper.PaperCanvas):
+        def drawImage(self, bitmap, x, y, width=None, height=None, *args, **kwargs):
+            if bitmap is richtext._RULE_PIXEL:
+                strokes.append(round(width / mm))
+            return super().drawImage(bitmap, x, y, width, height, *args, **kwargs)
+
+    monkeypatch.setattr(paper, 'PaperCanvas', CaptureRules)
+    assert paper.pdf(draft).startswith(b'%PDF')
+    assert strokes == lengths
 
 
 def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, monkeypatch):

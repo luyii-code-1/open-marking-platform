@@ -7,7 +7,7 @@ import { AnswerEntry } from './AnswerEntry'
 import { questionNumbers } from './mergeQuestions'
 import { TagPicker } from './TagPicker'
 import type { Question, Template } from './api'
-import { addObjective, arrangeObjective, parseAnswer } from './objectiveLayout'
+import { addObjective, arrangeObjective, defaultObjectiveOrder, parseAnswer } from './objectiveLayout'
 
 const { Text } = Typography
 export function ObjectiveEditor({ value, page, readOnly, selected, onChange, onEdit, onSelect }: { value: Template; page: number; readOnly: boolean; selected?: string; onChange: (questions: Question[]) => void; onEdit: (id: string) => void; onSelect: (id: string) => void }) {
@@ -19,7 +19,7 @@ export function ObjectiveEditor({ value, page, readOnly, selected, onChange, onE
   const [batchForm] = Form.useForm(), [layoutForm] = Form.useForm(), { message } = App.useApp()
   const active = rows.find(q => q.id === selected) || rows[0]
   const nextNumber = Math.max(0, ...value.questions.flatMap(questionNumbers)) + 1
-  const defaults = { columns: 0, order: 'row', startPage: page }
+  const defaults = { columns: 0, order: defaultObjectiveOrder, startPage: page }
 
   useEffect(() => {
     setSelectedIds(prev => prev.filter(id => rows.some(r => r.id === id)))
@@ -69,7 +69,7 @@ export function ObjectiveEditor({ value, page, readOnly, selected, onChange, onE
           <Select options={[{ label: '自动适配栏宽', value: 0 }, ...Array.from({ length: 10 }, (_, i) => ({ label: `${i + 1} 列`, value: i + 1 }))]} />
         </Form.Item>
         <Form.Item name="order" label="题号顺序">
-          <Select options={[{ label: '从左到右，逐行排列', value: 'row' }, { label: '每组五行，逐列排列', value: 'column' }]} />
+          <Select options={[{ label: '每组五行，逐列排列', value: 'column' }, { label: '从左到右，逐行排列', value: 'row' }]} />
         </Form.Item>
       </div>
       <Form.Item name="startPage" label="从哪一面开始" rules={[{ required: true }]}>

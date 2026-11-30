@@ -53,6 +53,7 @@ export function applyAnswers(questions: Question[], input: string) {
 }
 
 type Layout = { columns: number; startPage: number; order?: 'row'|'column' }
+export const defaultObjectiveOrder = 'column'
 export const compactChoice = { width: 4, height: 2.3, pitch: 4.8, rowHeight: 4.6, optionPitch: 5 }
 export function choiceCenters(question: Question, region: Region) {
   if (question.choice_style === 'compact') return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, question.options)].map((letter,index)=>({letter,x:region.x+9+index*5,y:region.y+2.4}))
@@ -60,7 +61,7 @@ export function choiceCenters(question: Question, region: Region) {
   return [...answerLetters.slice(0, question.options)].map((letter, index) => ({ letter, x: region.x + (compact ? 14 + index * 9.5 : 12 + index * Math.min(12, (region.width - 12) / question.options)), y: region.y + (compact ? 3 : 7) }))
 }
 const overlaps = (a: Region, b: Region) => a.page === b.page && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-export function arrangeObjective(template: Template, ids: string[], { columns, startPage, order }: Layout) {
+export function arrangeObjective(template: Template, ids: string[], { columns, startPage, order = defaultObjectiveOrder }: Layout) {
   const selected = new Set(ids), target = template.questions.filter(q => selected.has(q.id)).sort((a, b) => a.number - b.number)
   if (!target.length || target.some(q => q.type === 'subjective')) throw new Error('请选择需要排布的客观题')
   if (!Number.isInteger(columns) || columns < 0 || columns > 10 || !Number.isInteger(startPage) || startPage < 1 || startPage > template.sides) throw new Error('排布列数或起始面无效')
@@ -73,26 +74,34 @@ export function arrangeObjective(template: Template, ids: string[], { columns, s
   const width = Math.floor(((panelWidth - (columns - 1) * gap) / columns) * 10) / 10
   if (target.some(q => width < 12 + (q.options - 1) * 5)) throw new Error('当前题卡栏内放不下选项，请减少客观题列数')
   const occupied = [...template.questions.filter(q => !selected.has(q.id)).flatMap(q => q.regions),...(template.forbidden_regions||[]),...(template.print_notes||[])]
-  const slots: Region[] = []
+  const positions = new Map<string, { region: Region; group: string }>()
   const rowsPerBlock = order === 'row' ? 1 : 5
   const blockPitch = order === 'row' ? compactChoice.pitch : 27
   const blockHeight = (rowsPerBlock - 1) * compactChoice.pitch + compactChoice.rowHeight
-  for (let page = startPage; page <= template.sides && slots.length < target.length; page++) {
-    for(let panel=0;panel<panels&&slots.length<target.length;panel++) {
-      const top=sheetBodyTop(template,page,panel)
-      for(let block=0;top+block*blockPitch+blockHeight<=255&&slots.length<target.length;block++)
-        for(let i=0;i<columns*rowsPerBlock&&slots.length<target.length;i++) {
-            const row=i%rowsPerBlock
-            const col=Math.floor(i/rowsPerBlock)
-            const y=top+block*blockPitch+row*compactChoice.pitch
-            const slot={page,x:Math.round((12+panel*(panelWidth+8)+col*(width+gap))*1000)/1000,y:Math.round(y*1000)/1000,width,height:compactChoice.rowHeight}
-            if(!occupied.some(region=>overlaps(region,slot)))slots.push(slot)
+  for (let page = startPage; page <= template.sides && positions.size < target.length; page++) {
+    for (let panel = 0; panel < panels && positions.size < target.length; panel++) {
+      const top = sheetBodyTop(template, page, panel)
+      for (let blockIndex = 0; top + blockIndex * blockPitch + blockHeight <= 255 && positions.size < target.length; blockIndex++) {
+        const y = Math.round((top + blockIndex * blockPitch) * 1000) / 1000
+        for (let column = 0; column < columns && positions.size < target.length; column++) {
+          const count = Math.min(rowsPerBlock, target.length - positions.size)
+          const x = Math.round((12 + panel * (panelWidth + 8) + column * (width + gap)) * 1000) / 1000
+          const block = { page, x, y, width, height: (count - 1) * compactChoice.pitch + compactChoice.rowHeight }
+          if (occupied.some(region => overlaps(region, block))) continue
+          const group = order === 'row' ? target[0].id : `rows-${target[positions.size].id}`
+          for (let row = 0; row < count; row++) {
+            const rowY = Math.round((y + row * compactChoice.pitch) * 1000) / 1000
+            positions.set(target[positions.size].id, { region: { page, x, y: rowY, width, height: compactChoice.rowHeight }, group })
           }
+        }
+      }
     }
   }
-  if (slots.length < target.length) throw new Error(`剩余空间可放${slots.length}题，需要${target.length}题；请增加列数、启用背面或调整已有区域`)
-  const positions = new Map(target.map((q, index) => [q.id, slots[index]]))
-  return template.questions.map(q => positions.has(q.id) ? { ...q, choice_style: 'compact' as const, regions: [positions.get(q.id)!] } : q)
+  if (positions.size < target.length) throw new Error(`剩余空间可放${positions.size}题，需要${target.length}题；请增加列数、启用背面或调整已有区域`)
+  return template.questions.map(question => {
+    const placement = positions.get(question.id)
+    return placement ? { ...question, choice_style: 'compact' as const, choice_group: placement.group, regions: [placement.region] } : question
+  })
 }
 
 export function addObjective(template: Template, config: Layout & { numbers: string; type: 'single' | 'multiple'; options: number; points: number }, uuid = () => crypto.randomUUID()) {
@@ -108,6 +117,5 @@ export function addObjective(template: Template, config: Layout & { numbers: str
     throw new Error('分值须为最多两位小数的正数')
   }
   const created: Question[] = numbers.map(number => ({ id: uuid(), number, type: config.type, options: config.options, points: statistics ? 0 : config.points, answer: [], rule: { mode: 'exact' }, regions: [], review_mode: 'single', threshold: 0 }))
-  if(config.order==='row')for(const question of created)question.choice_group=created[0].id
   return arrangeObjective({ ...template, questions: [...template.questions, ...created].sort((a, b) => a.number - b.number) }, created.map(q => q.id), config)
 }

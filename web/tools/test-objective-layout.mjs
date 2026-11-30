@@ -3,8 +3,13 @@ import { readFile, writeFile } from 'node:fs/promises'
 import ts from 'typescript'
 
 const source = await readFile(new URL('../src/objectiveLayout.ts', import.meta.url), 'utf8')
-const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { parseQuestionNumbers, parseAnswer, applyAnswers, arrangeObjective, addObjective } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const geometrySource = await readFile(new URL('../src/sheetRegions.ts', import.meta.url), 'utf8')
+const compile = value => ts.transpileModule(value, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
+const moduleUrl = value => 'data:text/javascript;base64,' + Buffer.from(value).toString('base64')
+const geometryUrl = moduleUrl(compile(geometrySource))
+const { subjectiveRegion, uniformSubjectiveWidths } = await import(geometryUrl)
+const { parseQuestionNumbers, parseAnswer, applyAnswers, arrangeObjective, addObjective, defaultObjectiveOrder } = await import(
+  moduleUrl(compile(source).replace("'./sheetRegions'", JSON.stringify(geometryUrl))))
 let sequence = 0
 const uuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`
 const template = { id: uuid(), name: '批量客观题', group_id: uuid(), paper: 'A4', sides: 2, candidate_length: 3, revision: 1, layout_version: 3, questions: [] }
@@ -12,6 +17,7 @@ const config = { numbers: '1-60', type: 'single', options: 4, points: 2, columns
 assert.deepEqual(parseQuestionNumbers('1-3，7、10～11'), [1, 2, 3, 7, 10, 11])
 for (const invalid of ['0', '3-1', '1,1', '1-501', 'abc', '']) assert.throws(() => parseQuestionNumbers(invalid))
 const questions = addObjective(template, config, uuid)
+assert.equal(defaultObjectiveOrder, 'column')
 assert.equal(questions.length, 60)
 assert.equal(questions[0].regions[0].page, 1)
 assert.equal(questions[50].regions[0].page, 2)
@@ -21,6 +27,13 @@ assert.equal(questions[1].regions[0].x,questions[0].regions[0].x)
 assert.equal(questions[1].regions[0].y,104.8)
 assert.equal(questions[5].regions[0].y,100)
 assert.ok(questions[5].regions[0].x>questions[0].regions[0].x)
+const stacks = Map.groupBy(questions, q => q.choice_group)
+assert.equal(stacks.size, 12)
+for (const group of stacks.values()) {
+  assert.equal(group.length, 5)
+  assert.equal(new Set(group.map(q => q.regions[0].x)).size, 1)
+  assert.deepEqual(group.map(q => Math.round((q.regions[0].y - group[0].regions[0].y) * 10)), [0, 48, 96, 144, 192])
+}
 assert.throws(() => addObjective({ ...template, sides: 1 }, config, uuid), /剩余空间/)
 assert.throws(() => addObjective(template, { ...config, columns: 8 }, uuid), /减少客观题列数/)
 assert.throws(() => addObjective({ ...template, questions }, config, uuid), /题号已存在/)
@@ -29,6 +42,14 @@ const subjective = { ...questions[0], id: uuid(), number: 100, type: 'subjective
 const mixed = addObjective({ ...template, questions: [subjective] }, { ...config, numbers: '1-6' }, uuid)
 assert.ok(mixed[0].regions[0].y>=134)
 assert.equal(mixed.find(q => q.id === subjective.id), subjective)
+const blockedThirdRow = { ...subjective, regions: [{ ...area, y: 109, height: 3 }] }
+const afterObstacle = addObjective({ ...template, questions: [blockedThirdRow] }, { ...config, numbers: '1-6' }, uuid)
+assert.equal(afterObstacle[0].regions[0].y, 127)
+assert.deepEqual([...Map.groupBy(afterObstacle.slice(0, 6), q => q.choice_group).values()].map(group => group.length), [5, 1])
+const anonymous = addObjective({ ...template, statistics_mode: true, statistics_layout: 1, candidate_enabled: false },
+  { ...config, numbers: '1-6', columns: 0, options: 26 }, uuid)
+assert.equal(anonymous[0].regions[0].y, 44)
+assert.deepEqual([...Map.groupBy(anonymous, q => q.choice_group).values()].map(group => group.length), [5, 1])
 const answers = applyAnswers(questions, 'ABCD'.repeat(15))
 assert.equal(answers[0].answer.join(''), 'A')
 assert.equal(answers[59].answer.join(''), 'D')
@@ -60,9 +81,6 @@ assert.equal(new Set(auto.map(q=>q.choice_group)).size,1)
 const twenty=addObjective({...framed,print_notes:[]},{...config,numbers:'1-20',columns:3,order:'row'},uuid)
 assert.deepEqual(twenty.filter((_,i)=>i%3===0).map(q=>q.regions[0].y),[100,104.8,109.6,114.4,119.2,124,128.8])
 
-const geometrySource=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
-const geometry=ts.transpileModule(geometrySource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText
-const {subjectiveRegion,uniformSubjectiveWidths}=await import('data:text/javascript;base64,'+Buffer.from(geometry).toString('base64'))
 const oldRegions=[20,170,300].map(x=>({page:1,x,y:120,width:35,height:20}))
 const adjusted=uniformSubjectiveWidths({...framed,questions:[{...subjective,regions:oldRegions}]})
 const fixed=adjusted.questions[0].regions

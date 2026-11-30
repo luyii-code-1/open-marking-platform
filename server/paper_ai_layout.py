@@ -13,7 +13,12 @@ _MAX_QUESTIONS = 150
 _BOTTOM = 270
 _GRID_CELL = 8
 _LINE_STEP = 8
-_CHOICE_HEIGHT = 6
+_CHOICE_ROWS = 5
+_CHOICE_HEIGHT = 4.6
+_CHOICE_ROW_PITCH = 4.8
+_CHOICE_GROUP_PITCH = 27
+_CHOICE_COLUMN_GAP = 3
+_BLANK_GAP = 8
 
 
 def _plain(value, maximum, label):
@@ -64,11 +69,16 @@ def validate_paper_spec(body, *, statistics=False):
         item = dict(number=number, type=kind, points=points)
         if kind == 'subjective':
             writing = question.get('writing', 'blank')
-            if writing not in ('blank', 'lines', 'essay'):
-                raise ValueError(f'{label}作答样式应为 blank、lines 或 essay')
+            if writing not in ('blank', 'blanks', 'lines', 'essay'):
+                raise ValueError(f'{label}作答样式应为 blank、blanks、lines 或 essay')
             item['writing'] = writing
             if writing == 'essay':
                 item['characters'] = _integer(question.get('characters', 600), 1, 2000, label + '字数')
+            elif writing == 'blanks':
+                widths = question.get('blank_widths')
+                if not isinstance(widths, list) or not 1 <= len(widths) <= 100:
+                    raise ValueError(f'{label}须提供 1 至 100 段短横线的宽度')
+                item['blank_widths'] = [_integer(width, 12, 100, label + '短横线宽度（毫米）') for width in widths]
             else:
                 item['lines'] = _integer(question.get('lines', 4 if writing == 'lines' else 3), 1, 32, label + '作答行数')
         else:
@@ -80,6 +90,12 @@ def validate_paper_spec(body, *, statistics=False):
         raise ValueError('待核对事项应为不超过 12 项的列表')
     spec = dict(questions=sorted(result, key=lambda q: q['number']),
                 notes=list(dict.fromkeys(_plain(note, 120, '待核对事项') for note in notes)))
+    if 'paper' in body:
+        if body['paper'] not in ('A3', 'A4'):
+            raise ValueError('纸型应为 A3 或 A4')
+        spec['paper'] = body['paper']
+    if 'sides' in body:
+        spec['sides'] = _integer(body['sides'], 1, 2, '题卡面数')
     if body.get('title') is not None:
         spec['title'] = _plain(body['title'], 64, '试卷标题')
     return spec
@@ -112,7 +128,7 @@ def _new_questions(template, spec, statistics):
             question = dict(id=identifier, number=number, type=kind, options=options,
                             title=data.get('title', old.get('title', '')), points=0, answer=[],
                             rule={'mode': 'exact'}, review_mode='single', threshold=0, regions=[],
-                            choice_style='compact', choice_group='paper-ai-choices')
+                            choice_style='compact')
             result.append((question, data))
             continue
         points = data['points']
@@ -135,11 +151,13 @@ def _new_questions(template, spec, statistics):
                 if key in old:
                     question[key] = old[key]
         if kind != 'subjective':
-            question.update(options=options, choice_style='compact', choice_group='paper-ai-choices')
+            question.update(options=options, choice_style='compact')
         elif data.get('writing') == 'essay':
             question.update(style='grid', cell_size=_GRID_CELL)
         elif data.get('writing') == 'lines':
             question.update(style='line', lines=data['lines'])
+        elif data.get('writing') == 'blanks':
+            question['style'] = 'rich'
         else:
             question['style'] = 'none'
         result.append((question, data))
@@ -154,6 +172,55 @@ def _new_questions(template, spec, statistics):
     return result, warnings
 
 
+def _place_choices(choices, slots, panel_width):
+    if not choices:
+        return 0, slots[0][2]
+    gap = _CHOICE_COLUMN_GAP
+    widest = max(12 + (question['options'] - 1) * 5 for question in choices)
+    columns = min(4, max(1, floor((panel_width + gap) / (widest + gap + 6))))
+    width = floor((panel_width - (columns - 1) * gap) / columns * 10) / 10
+    if width < widest:
+        return None
+    per_band = columns * _CHOICE_ROWS
+    slot, y = 0, slots[0][2]
+    for start in range(0, len(choices), per_band):
+        band = choices[start:start+per_band]
+        height = (min(len(band), _CHOICE_ROWS) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT
+        if y + height > _BOTTOM:
+            slot += 1
+            if slot == len(slots):
+                return None
+            y = slots[slot][2]
+        page, left, _ = slots[slot]
+        for index, question in enumerate(band):
+            column, row = divmod(index, _CHOICE_ROWS)
+            question['choice_group'] = band[column * _CHOICE_ROWS]['id']
+            question['regions'] = [dict(page=page, x=round(left + column * (width + gap), 3),
+                                        y=round(y + row * _CHOICE_ROW_PITCH, 3), width=width, height=_CHOICE_HEIGHT)]
+        if start + len(band) == len(choices):
+            return slot, y + height + 4
+        y += _CHOICE_GROUP_PITCH
+
+
+def _blank_content(widths, available):
+    rows, row, used = [], [], 0
+    for width in widths:
+        gap = _BLANK_GAP if row else 0
+        if row and used + gap + width > available:
+            rows.append(row)
+            row, used, gap = [], 0, 0
+        row.append(f'<span data-answer-line="{width}">&nbsp;</span>')
+        used += gap + width
+    rows.append(row)
+    space = '<span style="font-size:12pt">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>'
+    return ''.join(f'<div data-line-leading="22.68">{space.join(row)}</div>' for row in rows)
+
+
+def _subjective_region(page, left, top, width, height):
+    return dict(page=page, x=left, y=top, width=width, height=height, min_height=height,
+                anchor_page=page, anchor_x=left, anchor_y=top)
+
+
 def _place(template, proposed):
     paper_width, _ = dimensions(template)
     count = panels(template)
@@ -162,30 +229,27 @@ def _place(template, proposed):
     slots = [(page, ceil((12 + panel * (panel_width + 8) - 1e-8) * 1000) / 1000,
               sheet_style.body_top(template, page, panel))
              for page in range(1, template['sides'] + 1) for panel in range(count)]
-    choices = [q for q, _ in proposed if q['type'] != 'subjective']
-    subjective = [(q, spec) for q, spec in proposed if q['type'] == 'subjective']
-    slot, offset, y = 0, 0, slots[0][2]
-    for question in choices:
-        choice_width = 16 + (question['options'] - 1) * 5
-        if choice_width > width:
-            return False
-        if offset + choice_width > width:
-            y += _CHOICE_HEIGHT
-            offset = 0
-        if y + _CHOICE_HEIGHT > _BOTTOM:
-            slot += 1
+    position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width)
+    if position is None:
+        return False
+    slot, y = position
+
+    for question, spec in ((q, spec) for q, spec in proposed if q['type'] == 'subjective'):
+        style = question['style']
+        if style == 'rich':
+            # The rich text renderer paints one set of independent answer lines per question.
+            question['content_html'] = _blank_content(spec['blank_widths'], width - 6)
+            height = required_height(question, width, template)
+            while slot < len(slots) and y + height > _BOTTOM:
+                slot += 1
+                if slot < len(slots):
+                    y = slots[slot][2]
             if slot == len(slots):
                 return False
-            y = slots[slot][2]
-            offset = 0
-        page, left, _ = slots[slot]
-        question['regions'] = [dict(page=page, x=left+offset, y=y, width=choice_width, height=_CHOICE_HEIGHT)]
-        offset += choice_width + 2
-    if choices:
-        y += _CHOICE_HEIGHT + 4
-
-    for question, spec in subjective:
-        style = question['style']
+            page, left, _ = slots[slot]
+            question['regions'] = [_subjective_region(page, left, y, width, height)]
+            y += height + 2
+            continue
         if style == 'grid':
             units = ceil(spec['characters'] / floor((width - 6) / _GRID_CELL))
             base = 13
@@ -211,8 +275,7 @@ def _place(template, proposed):
                 placed = min(units, available)
                 page, left, _ = slots[slot]
                 height = base + placed * _LINE_STEP
-                pieces.append(dict(page=page, x=left, y=y, width=width, height=height,
-                                   min_height=height, anchor_page=page, anchor_x=left, anchor_y=y))
+                pieces.append(_subjective_region(page, left, y, width, height))
                 y += height + 2
                 units -= placed
             if units:
@@ -234,10 +297,14 @@ def build_paper_draft(template, spec):
     statistics = bool(template.get('statistics_mode'))
     spec = validate_paper_spec(spec, statistics=statistics)
     proposed, warnings = _new_questions(template, spec, statistics)
-    current = template['paper'], template['sides'], panels(template)
-    fallback = [(current[0], 2, current[2]), ('A3', 2, 2), ('A3', 2, 3)]
+    chosen_paper = spec.get('paper', template['paper'])
+    columns = panels(template) if chosen_paper == template['paper'] else (2 if chosen_paper == 'A3' else 1)
+    preferred = chosen_paper, spec.get('sides', template['sides']), columns
+    fallback = [(chosen_paper, 2, columns), ('A3', 2, 2), ('A3', 2, 3)]
+    if chosen_paper == 'A4' and preferred[1] == 1:
+        fallback.insert(1, ('A3', 1, 2))
     validation = []
-    for size, sides, columns in dict.fromkeys([current, *fallback]):
+    for size, sides, columns in dict.fromkeys([preferred, *fallback]):
         draft = {**template, 'paper': size, 'sides': sides, 'sheet_columns': columns,
                  'print_notes': [], 'forbidden_regions': [], 'uniform_subjective': not statistics,
                  'layout_version': 3, 'auto_subjective_layout': not statistics}
@@ -250,7 +317,7 @@ def build_paper_draft(template, spec):
         validation = issues(draft, complete=True, require_answers=False)
         if validation:
             continue
-        if (size, sides, columns) != current:
+        if (size, sides, columns) != preferred:
             direction = '双面' if sides == 2 else '单面'
             warnings.append(f'已用 {size} {direction}保留完整作答空间')
         draft['auto_subjective_layout'] = False
