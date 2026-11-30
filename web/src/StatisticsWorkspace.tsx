@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, App, Card, Dropdown, Empty, Input, InputNumber, Popconfirm, Progress, Segmented, Select, Space, Spin, Statistic, Tabs, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -35,6 +35,7 @@ type ResultRow = {
   invalid: number
   valid?: number
 }
+type GradeOption = { id: string; name: string }
 type ClassOption = { id: string; name: string; class_name: string; grade_name: string; tags: string[]; count: number }
 type ClassBreakdown = { class_id: string; class_name: string; grade_name: string; tags: string[]; total: number; rows: ResultRow[] }
 type ResponseRecord = {
@@ -54,6 +55,7 @@ type Results = {
   unfiltered_total?: number
   uses_candidate?: boolean
   rows: ResultRow[]
+  grades?: GradeOption[]
   classes?: ClassOption[]
   class_tags?: string[]
   by_class?: ClassBreakdown[]
@@ -66,6 +68,8 @@ type OverviewCard = {
   subject_name: string
   grade_id: string
   grade_name: string
+  grade_ids: string[]
+  grade_names: string[]
   template_id: string | null
   template_name: string
   uses_candidate: boolean
@@ -82,11 +86,12 @@ type OverviewData = {
   published_count: number
   closed_count: number
   total_received: number
+  grades: GradeOption[]
   cards: OverviewCard[]
 }
 
 const defaultQuestion: Question = { type: 'single', options: 4, title: '' }
-const blankResults: Results = { total: 0, rows: [], classes: [], class_tags: [], by_class: [], records: [] }
+const blankResults: Results = { total: 0, rows: [], grades: [], classes: [], class_tags: [], by_class: [], records: [] }
 
 export function StatisticsWorkspace({ project, back }: { project: Row; back: () => void }) {
   const endpoint = `/projects/${project.id}/statistics`
@@ -311,9 +316,12 @@ export function StatisticsOverviewPanel({
   onOpenCard?: (card: OverviewCard) => void
   onReload: () => Promise<unknown>
 }) {
+  const [selectedGradeIds, setSelectedGradeIds] = useState<string[]>([])
+  useEffect(() => setSelectedGradeIds([]), [project.id, subjectId, gradeId])
+  const gradeScope = gradeId ? [gradeId] : selectedGradeIds
   const params = new URLSearchParams()
   if (subjectId) params.set('subject_id', subjectId)
-  if (gradeId) params.set('grade_id', gradeId)
+  if (gradeScope.length) params.set('grade_ids', gradeScope.join(','))
   const qs = params.toString()
   const overview = useResource<OverviewData>(`/projects/${project.id}/statistics/overview${qs ? '?' + qs : ''}`, {
     project_id: project.id,
@@ -322,24 +330,32 @@ export function StatisticsOverviewPanel({
     published_count: 0,
     closed_count: 0,
     total_received: 0,
+    grades: [],
     cards: [],
   })
   const [selectedGroupId, setSelectedGroupId] = useState<string>()
   const publishedCards = overview.data.cards.filter(c => !!c.template_id)
   const activeCard = publishedCards.find(c => c.group_id === selectedGroupId) || publishedCards[0]
+  const resultGradeIds = gradeScope.filter(id => activeCard?.uses_candidate &&
+    (activeCard.grade_ids?.includes(id) || activeCard.grade_id === id))
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <ErrorNotice error={overview.error} retry={overview.reload} />
       <Card
         title="统计总览"
-        extra={<Button loading={overview.loading} onClick={() => void overview.reload()}>刷新</Button>}
+        extra={<Space wrap>
+          {!gradeId && !!overview.data.grades?.length && <MultipleRecordSelect
+            title="筛选年级" records={overview.data.grades} value={selectedGradeIds} onChange={setSelectedGradeIds}
+          />}
+          <Button loading={overview.loading} onClick={() => void overview.reload()}>刷新</Button>
+        </Space>}
       >
         <Space wrap size={32} style={{ marginBottom: 16 }}>
           <Statistic title="统计题卡" value={overview.data.card_count} suffix="份" />
           <Statistic title="已发布版式" value={overview.data.published_count} suffix="份" />
           <Statistic title="已结束收集" value={overview.data.closed_count} suffix="份" />
-          <Statistic title="累计确认入库" value={overview.data.total_received} suffix="份" />
+          <Statistic title="所列题卡入库" value={overview.data.total_received} suffix="份" />
         </Space>
         {!overview.data.cards.length ? (
           <Empty description="当前范围内还没有统计题卡" />
@@ -356,7 +372,12 @@ export function StatisticsOverviewPanel({
             onRow={row => ({ onClick: () => { if (row.template_id) setSelectedGroupId(row.group_id) } })}
             columns={[
               { title: '科目 / 分类', dataIndex: 'subject_name', width: 120 },
-              { title: '年级', dataIndex: 'grade_name', width: 110 },
+              {
+                title: '适用年级',
+                dataIndex: 'grade_name',
+                width: 148,
+                render: (name: string, card: OverviewCard) => card.grade_names?.join('、') || name,
+              },
               {
                 title: '题卡名称',
                 dataIndex: 'group_name',
@@ -410,9 +431,10 @@ export function StatisticsOverviewPanel({
       </Card>
       {activeCard ? (
         <StatisticsResults
-          key={activeCard.group_id}
+          key={activeCard.group_id + ':' + resultGradeIds.join(',')}
           endpoint={`/projects/${project.id}/statistics`}
           groupId={activeCard.group_id}
+          initialGradeIds={resultGradeIds}
           name={`${activeCard.subject_name} · ${activeCard.group_name === 'Default' ? '默认题卡' : activeCard.group_name}`}
           closed={activeCard.closed}
           canChange={!project.scans_purged}
@@ -428,11 +450,13 @@ export function StatisticsOverviewPanel({
   )
 }
 
-export function StatisticsResults({ endpoint, groupId, name, closed, canChange, onCollectionChange }: {
+export function StatisticsResults({ endpoint, groupId, name, closed, canChange, onCollectionChange, initialGradeIds = [] }: {
   endpoint: string; groupId?: string; name: string; closed: boolean; canChange: boolean; onCollectionChange: () => Promise<unknown>
+  initialGradeIds?: string[]
 }) {
   const [view, setView] = useState<'summary' | 'classes' | 'records'>('summary')
   const [selectedQuestion, setSelectedQuestion] = useState<number>()
+  const [gradeIds, setGradeIds] = useState(initialGradeIds)
   const [classIds, setClassIds] = useState<string[]>([])
   const [classTags, setClassTags] = useState<string[]>([])
   const [searchInput, setSearchInput] = useState('')
@@ -441,10 +465,16 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
   const [filterOption, setFilterOption] = useState<string>()
   const [busy, setBusy] = useState(false)
   const { message } = App.useApp()
+  const changeGrades = useCallback((ids: string[]) => {
+    setGradeIds(ids)
+    setClassIds([])
+    setClassTags([])
+  }, [])
 
   const queryString = useMemo(() => {
     const params = new URLSearchParams()
     if (groupId) params.set('group_id', groupId)
+    if (gradeIds.length) params.set('grade_ids', gradeIds.join(','))
     if (classIds.length) params.set('class_ids', classIds.join(','))
     if (classTags.length) params.set('class_tags', classTags.join(','))
     if (q.trim()) params.set('q', q.trim())
@@ -453,11 +483,12 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
       params.set('option', filterOption)
     }
     return params.toString()
-  }, [groupId, classIds, classTags, q, filterQuestion, filterOption])
+  }, [groupId, gradeIds, classIds, classTags, q, filterQuestion, filterOption])
 
   const data = useResource<Results>(`${endpoint}/results${queryString ? '?' + queryString : ''}`, blankResults)
   const rows = data.data.rows || []
   const usesCandidate = !!data.data.uses_candidate
+  const availableGrades = data.data.grades || []
   const availableClasses = data.data.classes || []
   const availableTags = data.data.class_tags || []
   const byClass = data.data.by_class || []
@@ -474,6 +505,10 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
 
   const filterChips = useMemo<FilterChip[]>(() => {
     const chips: FilterChip[] = []
+    if (usesCandidate) gradeIds.forEach(id => {
+      const grade = availableGrades.find(item => item.id === id)
+      chips.push({ key: `grade:${id}`, label: `年级：${grade?.name || id}`, onRemove: () => changeGrades(gradeIds.filter(value => value !== id)) })
+    })
     classIds.forEach(id => {
       const cls = availableClasses.find(c => c.id === id)
       chips.push({ key: `cls:${id}`, label: `班级：${cls?.name || id}`, onRemove: () => setClassIds(prev => prev.filter(v => v !== id)) })
@@ -493,11 +528,10 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
       })
     }
     return chips
-  }, [classIds, availableClasses, classTags, q, filterQuestion, filterOption])
+  }, [usesCandidate, gradeIds, availableGrades, changeGrades, classIds, availableClasses, classTags, q, filterQuestion, filterOption])
 
   function resetFilters() {
-    setClassIds([])
-    setClassTags([])
+    changeGrades([])
     setSearchInput('')
     setQ('')
     setFilterQuestion(undefined)
@@ -643,6 +677,14 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
       ) : (
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <Space wrap size={12} align="center">
+            {usesCandidate && availableGrades.length > 0 && (
+              <MultipleRecordSelect
+                title="筛选年级"
+                records={availableGrades}
+                value={gradeIds}
+                onChange={changeGrades}
+              />
+            )}
             {usesCandidate && availableClasses.length > 0 && (
               <MultipleRecordSelect
                 title="筛选班级"

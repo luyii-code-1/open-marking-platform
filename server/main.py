@@ -257,7 +257,11 @@ def create_route(kind):
                 value.setdefault('roster_mode','open')
                 if value.get('template_creation','native') not in ('native','blank','completed'):
                     raise HTTPException(422,'制卡方式无效')
-                if value.get('grade_id'):require(db,value['grade_id'],'grades')
+                if 'grade_ids' in value or (value.get('grade_id') and is_statistics_group(db, value)):
+                    from .school import statistics_grade_assignment
+                    value.update(statistics_grade_assignment(db, value, body))
+                elif value.get('grade_id'):
+                    require(db, value['grade_id'], 'grades')
                 enabled=bool(value.pop('conversion_enabled',False))
                 cid=value.get('conversion_id') or None
                 if enabled or cid:

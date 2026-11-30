@@ -12,11 +12,19 @@ export type GroupSection = typeof groupSections[number][0]
 export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; scanTab?:'correct'; correction?:CorrectionTarget }
 export const unassignedGrade='unassigned'
 export const cardName=(group:Row,subject?:Row)=>group.is_default||group.name==='Default'?`${subject?.name||''}题卡`:group.name
+export function groupGradeIds(group: Row): string[] {
+  return group.grade_ids?.length ? group.grade_ids : group.grade_id ? [group.grade_id] : []
+}
+export function groupInGrade(group: Row, gradeId?: string) {
+  const ids = groupGradeIds(group)
+  return gradeId === unassignedGrade ? !ids.length : !!gradeId && ids.includes(gradeId)
+}
 export function cardScopeLabel(group?:Row,subjects:Row[]=[],projects:Row[]=[],grades:Row[]=[]){
   if(!group)return '—'
   const subject=subjects.find(s=>s.id===group.subject_id)
   const project=projects.find(p=>p.id===subject?.project_id)
-  const grade=grades.find(g=>g.id===group.grade_id)?.name||group.grade_name||(group.grade_id?'':'待设置年级')
+  const grade=groupGradeIds(group).map(id=>grades.find(g=>g.id===id)?.name).filter(Boolean).join('、')
+    ||group.grade_name||(group.grade_id?'':'待设置年级')
   return [project?.name,subject?.name,grade,cardName(group,subject)].filter(Boolean).join(' / ')
 }
 const activeProjectKey='omp-active-project',activeGroupKey='omp-active-group'
@@ -55,8 +63,8 @@ export type CorrectionTarget={batchId?:string;submissionId?:string;pageId?:strin
 export function subjectGrades(subject:Row,groups:Row[],grades:Row[]=[]):Row[]{
   const children=groups.filter(g=>g.subject_id===subject.id)
   const bindingGrades=Object.keys(subject.grade_conversions||{})
-  const ids=[...new Set([...(subject.grade_ids||[]),...children.map(g=>g.grade_id||unassignedGrade),...bindingGrades])] as string[]
-  return ids.map(id=>({id,name:id===unassignedGrade?'待设置年级':grades.find(g=>g.id===id)?.name||children.find(g=>g.grade_id===id)?.grade_name||'年级',count:children.filter(g=>(g.grade_id||unassignedGrade)===id).length}))
+  const ids=[...new Set([...(subject.grade_ids||[]),...children.flatMap(g=>groupGradeIds(g).length?groupGradeIds(g):[unassignedGrade]),...bindingGrades])] as string[]
+  return ids.map(id=>({id,name:id===unassignedGrade?'待设置年级':grades.find(g=>g.id===id)?.name||children.find(g=>g.grade_id===id)?.grade_name||'年级',count:children.filter(g=>groupInGrade(g,id)).length}))
 }
 const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
@@ -181,7 +189,7 @@ export function resolveExam(location: ExamLocation, projects: Row[], subjects: R
   const subject = subjects.find(s => s.id === location.subjectId && s.project_id === project?.id)
   const group = groups.find(g => g.id === location.groupId && g.subject_id === subject?.id)
   const validGrade=!location.gradeId||!!subject&&subjectGrades(subject,groups).some(g=>g.id===location.gradeId)
-  return { project, subject, group, invalid: !!((location.projectId && !project) || (location.subjectId && !subject) || (location.groupId && !group) || !validGrade || (group&&location.gradeId&&(group.grade_id||unassignedGrade)!==location.gradeId)) }
+  return { project, subject, group, invalid: !!((location.projectId && !project) || (location.subjectId && !subject) || (location.groupId && !group) || !validGrade || (group&&location.gradeId&&!groupInGrade(group,location.gradeId))) }
 }
 
 export function defaultGroup(subject: Row, groups: Row[]) {
@@ -194,5 +202,5 @@ export function scopedRecord(value: Record<string, unknown>, scope: Record<strin
 }
 
 export function groupOptions(projects: Row[], subjects: Row[], groups: Row[]) {
-  return projects.map(p=>({value:p.id,label:p.name,children:subjects.filter(s=>s.project_id===p.id).map(s=>({value:s.id,label:s.name,children:subjectGrades(s,groups).map(grade=>({value:grade.id,label:grade.name,children:groups.filter(g=>g.subject_id===s.id&&(g.grade_id||unassignedGrade)===grade.id).map(g=>({value:g.id,label:cardName(g,s)}))})).filter(g=>g.children.length)})).filter(s=>s.children.length)})).filter(p=>p.children.length)
+  return projects.map(p=>({value:p.id,label:p.name,children:subjects.filter(s=>s.project_id===p.id).map(s=>({value:s.id,label:s.name,children:subjectGrades(s,groups).map(grade=>({value:grade.id,label:grade.name,children:groups.filter(g=>g.subject_id===s.id&&groupInGrade(g,grade.id)).map(g=>({value:g.id,label:cardName(g,s)}))})).filter(g=>g.children.length)})).filter(s=>s.children.length)})).filter(p=>p.children.length)
 }

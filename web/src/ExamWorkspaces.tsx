@@ -8,9 +8,9 @@ import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { HierarchyDelete } from './HierarchyDelete'
 import { gradeColor } from './SchoolTags'
-import { GRADE_PRESETS, TagPicker } from './TagPicker'
+import { GRADE_PRESETS, MultiTagPicker, TagPicker } from './TagPicker'
 import { announceChanges, send, useResource, type Row, type Template } from './api'
-import { examPath, subjectGrades, unassignedGrade } from './examNavigation'
+import { examPath, groupGradeIds, subjectGrades, unassignedGrade } from './examNavigation'
 import { loadPage } from './loadPage'
 import { rowNavigation } from './rowNavigation'
 
@@ -129,7 +129,22 @@ export function Rename({ kind, row, refresh }: { kind: string; row: Row; refresh
   )
 }
 
-export function CardGrade({ group, grades, onSaved }: { group: Row; grades: Row[]; onSaved: () => Promise<void> }) {
+export function StatisticsGradeField({ grades, initialValue, retained = [] }: {
+  grades: Row[]; initialValue?: string[]; retained?: string[]
+}) {
+  return (
+    <Form.Item name="grade_ids" label="适用年级" initialValue={initialValue}
+      rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一个年级' }]}>
+      <MultiTagPicker aria-label="适用年级" options={grades.filter(g => !g.archived || retained.includes(g.id))
+        .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
+        emptyText={<a href="#/people/grades">请先创建年级</a>} />
+    </Form.Item>
+  )
+}
+
+export function CardGrade({ group, grades, onSaved, statistics = false }: {
+  group: Row; grades: Row[]; onSaved: () => Promise<void>; statistics?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [form] = Form.useForm()
@@ -154,7 +169,7 @@ export function CardGrade({ group, grades, onSaved }: { group: Row; grades: Row[
         type="link"
         disabled={group.frozen}
         onClick={() => {
-          form.setFieldsValue({ grade_id: group.grade_id })
+          form.setFieldsValue(statistics ? { grade_ids: groupGradeIds(group) } : { grade_id: group.grade_id })
           setOpen(true)
         }}
       >
@@ -168,13 +183,14 @@ export function CardGrade({ group, grades, onSaved }: { group: Row; grades: Row[
         confirmLoading={busy}
       >
         <Form form={form} layout="vertical" onFinish={save}>
-          <Form.Item name="grade_id" label="全局年级" rules={[{ required: true, message: '请选择年级' }]}>
+          {statistics ? <StatisticsGradeField grades={grades} retained={groupGradeIds(group)} />
+            : <Form.Item name="grade_id" label="全局年级" rules={[{ required: true, message: '请选择年级' }]}>
             <TagPicker
               options={grades
                 .filter(g => !g.archived || g.id === group.grade_id)
                 .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
             />
-          </Form.Item>
+          </Form.Item>}
         </Form>
       </Modal>
     </>
@@ -187,12 +203,14 @@ export function SubjectGrades({
   grades,
   onEnter,
   refresh,
+  statistics = false,
 }: {
   subject: Row
   groups: Row[]
   grades: Row[]
   onEnter: (id: string) => void
   refresh: () => Promise<void>
+  statistics?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -327,13 +345,14 @@ export function SubjectGrades({
           <Form.Item name="name" label="题卡名称" rules={[{ required: true, whitespace: true }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="grade_id" label="所属年级" rules={[{ required: true, message: '请选择年级' }]}>
+          {statistics ? <StatisticsGradeField grades={available} />
+            : <Form.Item name="grade_id" label="所属年级" rules={[{ required: true, message: '请选择年级' }]}>
             <TagPicker options={available.map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))} />
-          </Form.Item>
+          </Form.Item>}
           <Form.Item name="template_creation" label="制卡方式" initialValue="native">
             <TemplateCreationField />
           </Form.Item>
-          <CardConversionFields projectId={subject.project_id} />
+          {!statistics && <CardConversionFields projectId={subject.project_id} />}
         </Form>
       </Modal>
     </Card>

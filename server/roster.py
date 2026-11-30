@@ -12,27 +12,29 @@ router=APIRouter(prefix='/api/v1')
 
 @router.get('/groups/{identifier}/roster/candidates')
 def roster_candidates(identifier:str,current=Depends(admin)):
-    from .school import group_students,student_view
+    from .school import group_grade_ids,group_students,student_view
     from .tags import student_tag_index
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups')
+        grade_ids=set(group_grade_ids(group))
         all_classes=objects(db,'classes')
         members=group_students(db,group) or []
         member_classes={s.get('class_id') for s in members}
-        classes=[c for c in all_classes if not group.get('grade_id') or c.get('grade_id')==group['grade_id'] or c['id'] in member_classes]
+        classes=[c for c in all_classes if not grade_ids or c.get('grade_id') in grade_ids or c['id'] in member_classes]
         selected={s['id'] for s in members}
-        grade_classes={c['id'] for c in classes if c.get('grade_id')==group.get('grade_id')}
+        grade_classes={c['id'] for c in classes if c.get('grade_id') in grade_ids}
         catalog, by_student, colors = student_tag_index(db)
         students=[
             {**student_view(db,s),'in_roster':s['id'] in selected,'tags':by_student.get(s['id'],[])}
             for s in objects(db,'students')
-            if not group.get('grade_id') or s.get('class_id') in grade_classes or s['id'] in selected
+            if not grade_ids or s.get('class_id') in grade_classes or s['id'] in selected
         ]
         tag_names=sorted({t for s in students for t in s.get('tags',[])})
         return {
             'group_id':identifier,
             'grade_id':group.get('grade_id'),
+            **({'grade_ids':group_grade_ids(group)} if group.get('grade_ids') else {}),
             'classes':classes,
             'students':students,
             'roster_count':len(selected),
@@ -43,7 +45,7 @@ def roster_candidates(identifier:str,current=Depends(admin)):
 
 @router.post('/groups/{identifier}/roster/remove-students')
 def remove_roster_students(identifier:str,body:dict,current=Depends(admin)):
-    from .school import group_students
+    from .school import group_grade_ids,group_students
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups')
@@ -62,7 +64,8 @@ def remove_roster_students(identifier:str,body:dict,current=Depends(admin)):
             from .electives import save_members
             mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
             extra=set(old.get('supplemental_ids',[]))-selected
-            removed_grade_member=mode=='grade' and any(s['id'] in selected and s.get('grade_id')==group.get('grade_id') for s in members)
+            allowed_grades=set(group_grade_ids(group)) or {None}
+            removed_grade_member=mode=='grade' and any(s['id'] in selected and s.get('grade_id') in allowed_grades for s in members)
             if mode in ('open','grade') and not retained and not removed_grade_member:
                 saved=put(db,'rosters',{**old,'group_id':identifier,'students':remaining,'student_ids':[s['id'] for s in remaining],
                                         'supplemental_ids':sorted(extra)},current['id'])
@@ -88,10 +91,11 @@ def roster(identifier:str,current=Depends(admin)):
         saved=require(db,group['roster_id'],'rosters') if group.get('roster_id') else None
         _, by_student, colors = student_tag_index(db)
         if group.get('grade_id') or group.get('roster_mode') in ('selected','open'):
-            from .school import group_students
+            from .school import group_grade_ids,group_students
             students=group_students(db,group) or [];submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
             mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
             return {'group_id':identifier,'configured':bool(students),'dynamic':mode!='selected','mode':mode,'grade_id':group.get('grade_id'),'class_ids':[],'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,
+                    **({'grade_ids':group_grade_ids(group)} if group.get('grade_ids') else {}),
                     'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in students]}
         submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
         return {'group_id':identifier,'configured':bool(saved),'mode':'open','class_ids':(saved or {}).get('class_ids',[]),'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in (saved or {}).get('students',[])]}

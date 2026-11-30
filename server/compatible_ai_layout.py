@@ -1,4 +1,4 @@
-"""Validate external AI proposals and assemble ordinary compatible answer-card drafts."""
+"""Validate external AI proposals and assemble compatible answer-card drafts."""
 from copy import deepcopy
 from math import isfinite
 from uuid import uuid4
@@ -11,6 +11,7 @@ from .compatible_templates import (
     _anchor_exclusions, _boxes_overlap, ensure_distinctive_anchor, prep_dimensions,
     suggest_anchors, suggest_regions,
 )
+from .statistics_sheet import uses_candidate_number
 from .template_checks import issues
 
 BOX_FIELDS = ('x', 'y', 'width', 'height')
@@ -156,7 +157,7 @@ def _dimensions(paper):
     return tuple(size / omr.SCALE for size in prep_dimensions(paper))
 
 
-def validate_page_layout(layout, paper, page):
+def validate_page_layout(layout, paper, page, *, statistics=False, candidate_enabled=True):
     """Return only supported, bounded fields in the normalized public request format."""
     if type(page) is not int or page not in (1, 2):
         raise ValueError('请指定正面或背面')
@@ -168,9 +169,13 @@ def validate_page_layout(layout, paper, page):
     value = {'coord_unit': 'norm1000'}
     if 'anchors' in layout:
         value['anchors'] = _boxes(layout['anchors'], dimensions, '定位区域', maximum=8)
+    if statistics and layout.get('absent') is not None:
+        raise ValueError('统计题卡不设缺考格')
+    if statistics and not candidate_enabled and layout.get('candidate') is not None:
+        raise ValueError('匿名统计题卡不设考号区')
     if page != 1 and (layout.get('candidate') is not None or layout.get('absent') is not None):
         raise ValueError('准考证号和缺考格设在正面')
-    if page == 1:
+    if page == 1 and (not statistics or candidate_enabled):
         if candidate := layout.get('candidate'):
             if (not isinstance(candidate, dict) or type(candidate.get('length')) is not int
                     or not 1 <= candidate['length'] <= 20):
@@ -187,7 +192,7 @@ def validate_page_layout(layout, paper, page):
             if layout['candidate'] is not None:
                 raise ValueError('考号区须提供位数、排列方向和坐标')
             value['candidate'] = None
-        if 'absent' in layout:
+        if 'absent' in layout and not statistics:
             value['absent'] = None if layout['absent'] is None else _norm_box(layout['absent'], '缺考格')
             if value['absent'] is not None:
                 _mm_box(value['absent'], dimensions, '缺考格')
@@ -199,10 +204,14 @@ def validate_page_layout(layout, paper, page):
         regions.append(('缺考格', _mm_box(value['absent'], dimensions, '缺考格')))
     count = 0
     for kind in ('choices', 'subjective'):
-        questions = layout.get(kind)
+        questions = layout.get(kind, [] if statistics and kind == 'subjective' else None)
         if not isinstance(questions, list) or len(questions) > MAX_REGIONS:
             raise ValueError('题目须使用 choices 和 subjective 数组提交')
         value[kind] = []
+        if statistics and kind == 'subjective':
+            if questions:
+                raise ValueError('统计题卡仅设置单选或多选题')
+            continue
         for question in questions:
             number = question.get('number') if isinstance(question, dict) else None
             if type(number) is not int or not 1 <= number <= 999999:
@@ -211,11 +220,20 @@ def validate_page_layout(layout, paper, page):
                 raise ValueError(f'第 {number} 题在同一面重复，请将同一主观题的作答区放在一条记录中')
             seen.add(number)
             label = f'第 {number} 题'
-            row = dict(number=number, points=_points(question.get('points'), label))
+            row = dict(number=number)
+            if not statistics:
+                row['points'] = _points(question.get('points'), label)
             if kind == 'choices':
                 if question.get('type') not in ('single', 'multiple'):
                     raise ValueError(f'{label}须标为单选或多选')
-                cells = _boxes(question.get('cells'), dimensions, label + '填涂格', minimum=3, maximum=7)
+                minimum, maximum = (2, 26) if statistics else (3, 7)
+                cells = _boxes(question.get('cells'), dimensions, label + '填涂格',
+                               minimum=minimum, maximum=maximum)
+                if statistics and question.get('title') is not None:
+                    title = question['title']
+                    if not isinstance(title, str) or len(title) > 64 or any(ord(char) < 32 for char in title):
+                        raise ValueError(f'{label}说明应为 64 字以内的文字')
+                    row['title'] = title.strip()
                 mm_cells = [_mm_box(cell, dimensions, label) for cell in cells]
                 _check_regions([(label + '填涂格', cell) for cell in mm_cells])
                 regions.append((label, _enclosing(mm_cells)))
@@ -271,7 +289,7 @@ def _anchors(page_image, requested, avoid, dimensions):
     return ensure_distinctive_anchor(page, anchors, avoid_boxes=avoid)[0]
 
 
-def _incoming_questions(layouts, dimensions):
+def _incoming_questions(layouts, dimensions, statistics=False):
     proposed = {}
     for page, layout in sorted(layouts.items()):
         for row in layout['choices']:
@@ -279,8 +297,10 @@ def _incoming_questions(layouts, dimensions):
             if number in proposed:
                 raise ValueError(f'第 {number} 题已在另一面出现或题型冲突')
             cells = [_mm_box(cell, dimensions, '填涂格') for cell in row['cells']]
-            proposed[number] = dict(type=row['type'], points=row['points'], external_options=cells,
+            proposed[number] = dict(type=row['type'], points=0 if statistics else row['points'], external_options=cells,
                                     regions=[dict(_enclosing(cells), page=page)], options=len(cells))
+            if statistics and 'title' in row:
+                proposed[number]['title'] = row['title']
         for row in layout['subjective']:
             number = row['number']
             regions = [dict(_mm_box(box, dimensions, '作答区'), page=page) for box in row['regions']]
@@ -300,8 +320,8 @@ def _is_subjective(question):
     return question['type'] == 'subjective'
 
 
-def _assemble_questions(questions, layouts, dimensions, revisable_question_ids):
-    proposed = _incoming_questions(layouts, dimensions)
+def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, statistics=False):
+    proposed = _incoming_questions(layouts, dimensions, statistics)
     existing = {q['number']: q for q in questions}
     result = []
     for number, old in existing.items():
@@ -318,7 +338,7 @@ def _assemble_questions(questions, layouts, dimensions, revisable_question_ids):
         if old is None:
             result.append({
                 'number': number, 'options': 4, 'answer': [], 'review_mode': 'single',
-                'threshold': 2, 'threshold_inclusive': False, 'rule': {'mode': 'exact'},
+                'threshold': 0 if statistics else 2, 'threshold_inclusive': False, 'rule': {'mode': 'exact'},
                 **proposal, 'points': proposal['points'] if proposal['points'] is not None else (
                     10 if _is_subjective(proposal) else 2
                 ),
@@ -335,6 +355,8 @@ def _assemble_questions(questions, layouts, dimensions, revisable_question_ids):
         revised = {**old, **proposal, 'points': points, 'regions': regions}
         if protected:
             revised['type'] = old['type']
+            if statistics and old.get('title'):
+                revised['title'] = old['title']
         if _is_subjective(proposal):
             revised.pop('external_options', None)
         result.append(revised)
@@ -364,7 +386,7 @@ def draft_geometry_warnings(template):
             warnings.append(f'{label}定位参照需要分布到纸面四周')
         elif not any(omr.distinctive(omr.patch_data(anchor)) for anchor in anchors):
             warnings.append(f'{label}需要一处可辨别版式和方向的固定印刷参照')
-        if page == 1 and len(face.get('candidate', [])) != template.get('candidate_length', 9):
+        if page == 1 and uses_candidate_number(template) and len(face.get('candidate', [])) != template.get('candidate_length', 9):
             warnings.append('正面考号区待标定')
         if template['external_sheet']['mode'] == 'blank' and str(page) not in template.get('background_assets', {}):
             warnings.append(f'{label}待保存空白原稿')
@@ -382,13 +404,23 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
     paper = template['paper']
     if any(type(page) is not int or not 1 <= page <= sides for page in layouts):
         raise ValueError('纸面超出题卡面数')
-    validated = {page: validate_page_layout(layout, paper, page) for page, layout in layouts.items()}
+    statistics = bool(template.get('statistics_mode'))
+    with_candidate = uses_candidate_number(template)
+    validated = {page: validate_page_layout(layout, paper, page, statistics=statistics,
+                                            candidate_enabled=with_candidate) for page, layout in layouts.items()}
     dimensions = _dimensions(paper)
     result = deepcopy(template)
     result['notice_template'] = 'none'
     result['auto_subjective_layout'] = False
-    result['questions'] = _assemble_questions(result.get('questions', []), validated, dimensions, revisable_question_ids)
+    result['questions'] = _assemble_questions(
+        result.get('questions', []), validated, dimensions, revisable_question_ids, statistics,
+    )
     pages = result['external_sheet'].setdefault('pages', {})
+    if statistics:
+        for face in pages.values():
+            face.pop('absent', None)
+            if not with_candidate:
+                face.pop('candidate', None)
     for page, layout in validated.items():
         face = pages.setdefault(str(page), {})
         if page == 1:
@@ -431,7 +463,10 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
 
 def draft_review_warnings(template, layouts, *, revisable_question_ids=frozenset()):
     dimensions = _dimensions(template['paper'])
-    proposed = _incoming_questions({p: validate_page_layout(v, template['paper'], p) for p, v in layouts.items()}, dimensions)
+    statistics = bool(template.get('statistics_mode'))
+    validated = {p: validate_page_layout(v, template['paper'], p, statistics=statistics,
+                                         candidate_enabled=uses_candidate_number(template)) for p, v in layouts.items()}
+    proposed = _incoming_questions(validated, dimensions, statistics)
     existing = {q['number']: q for q in template.get('questions', [])}
     warnings = []
     for number, old in sorted(existing.items()):
@@ -441,6 +476,10 @@ def draft_review_warnings(template, layouts, *, revisable_question_ids=frozenset
             warnings.append(f'第 {number} 题本次未识别，请核对原题与题区')
     for number, proposal in sorted(proposed.items()):
         old, points = existing.get(number), proposal['points']
+        if statistics:
+            if old and old.get('id') not in revisable_question_ids and proposal['type'] != old['type']:
+                warnings.append(f'第 {number} 题沿用原有题型')
+            continue
         if old is None and points is None:
             points = 10 if _is_subjective(proposal) else 2
             warnings.append(f'第 {number} 题分值待核对，暂设 {points} 分')

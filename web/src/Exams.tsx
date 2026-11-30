@@ -17,6 +17,7 @@ import {
   StatisticsOverviewPanel,
   Rename,
   ScopedWorkspace,
+  StatisticsGradeField,
   SubjectGrades,
 } from './ExamWorkspaces'
 import { CardConversionFields, ScopeConversionPanel } from './ConversionWorkspace'
@@ -28,6 +29,7 @@ import { send, useResource, type Row } from './api'
 import {
   cardName,
   examPath,
+  groupInGrade,
   groupSections,
   rememberExamContext,
   resolveExam,
@@ -100,7 +102,7 @@ function ProjectCollapsibleTree({
       const gradeRows = subjectGrades(subject, groups, grades)
       const filteredGrades = gradeRows
         .map(grade => {
-          const cards = groups.filter(g => g.subject_id === subject.id && (g.grade_id || unassignedGrade) === grade.id)
+          const cards = groups.filter(g => g.subject_id === subject.id && groupInGrade(g, grade.id))
           const gradeMatch = subjectMatch || String(grade.name || '').toLowerCase().includes(q)
           const matchedCards = gradeMatch
             ? cards
@@ -178,10 +180,9 @@ function ProjectCollapsibleTree({
   function openCreateCard(subject: Row, gradeId?: string) {
     setCreateCardTarget({ subject, gradeId })
     cardForm.resetFields()
-    cardForm.setFieldsValue({
-      grade_id: gradeId && gradeId !== unassignedGrade ? gradeId : availableGrades[0]?.id,
-      template_creation: 'native',
-    })
+    const initialGrade = gradeId && gradeId !== unassignedGrade ? gradeId : availableGrades[0]?.id
+    cardForm.setFieldsValue({ template_creation: 'native',
+      ...(statistics ? { grade_ids: initialGrade ? [initialGrade] : [] } : { grade_id: initialGrade }) })
   }
 
   return (
@@ -335,7 +336,7 @@ function ProjectCollapsibleTree({
                             const cardLoc: ExamLocation = {
                               projectId: project.id,
                               subjectId: subject.id,
-                              gradeId: row.grade_id || unassignedGrade,
+                              gradeId: grade.id,
                               groupId: row.id,
                             }
                             const rosterText =
@@ -382,7 +383,7 @@ function ProjectCollapsibleTree({
                                     制版工作台
                                   </Button>
                                   <Rename kind="groups" row={row} refresh={refresh} />
-                                  <CardGrade group={row} grades={grades} onSaved={refresh} />
+                                  <CardGrade group={row} grades={grades} statistics={statistics} onSaved={refresh} />
                                   <HierarchyDelete kind="groups" target={row} onDeleted={refresh} />
                                 </div>
                               </div>
@@ -433,12 +434,13 @@ function ProjectCollapsibleTree({
           <Form.Item name="name" label="题卡名称" rules={[{ required: true, whitespace: true, message: '请填写题卡名称' }]}>
             <Input maxLength={100} placeholder="如：高一数学答题卡" />
           </Form.Item>
-          <Form.Item name="grade_id" label="所属年级" rules={[{ required: true, message: '请选择所属年级' }]}>
+          {statistics ? <StatisticsGradeField grades={availableGrades} />
+            : <Form.Item name="grade_id" label="所属年级" rules={[{ required: true, message: '请选择所属年级' }]}>
             <TagPicker
               options={availableGrades.map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
               emptyText={<a href="#/people/grades">请先创建年级</a>}
             />
-          </Form.Item>
+          </Form.Item>}
           <Form.Item name="template_creation" label="制卡方式">
             <TemplateCreationField />
           </Form.Item>
@@ -624,7 +626,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
     )
   }
 
-  const children = groups.data.filter(g => g.subject_id === subject?.id && (g.grade_id || unassignedGrade) === gradeId)
+  const children = groups.data.filter(g => g.subject_id === subject?.id && groupInGrade(g, gradeId))
   const enterCard = (row: Row) => go({ ...base, groupId: row.id })
   const cardStatusText = (row: Row) => statistics ? (row.frozen ? '收集已结束' : '收集中') : (row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '成绩复核中' : '成绩未发布')
   const cardColumns = [
@@ -664,6 +666,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           <CardGrade
             group={row}
             grades={grades.data}
+            statistics={statistics}
             onSaved={async () => {
               await refresh()
               go({ projectId: project!.id, subjectId: subject!.id })
@@ -924,15 +927,18 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               path="/groups"
               title="题卡"
               hideTitle
-              resource={groups}
+              resource={statistics ? { ...groups, data: children } : groups}
               allowImport={false}
-              scope={{ subject_id: subject!.id, grade_id: grade.id }}
+              scope={statistics ? { subject_id: subject!.id } : { subject_id: subject!.id, grade_id: grade.id }}
               fields={[{ name: 'name', label: '题卡名称' }]}
-              creationFields={statistics ? undefined : <CardConversionFields projectId={project.id} />}
+              creationFields={statistics ? <>
+                <StatisticsGradeField grades={grades.data} initialValue={[grade.id]} />
+                <Form.Item name="template_creation" label="制卡方式" initialValue="native"><TemplateCreationField /></Form.Item>
+              </> : <CardConversionFields projectId={project.id} />}
               onEnter={enterCard}
               onCreated={async row => {
                 await refresh()
-                if (row) enterCard(row)
+                if (row) go({ ...base, gradeId: groupInGrade(row, grade.id) ? grade.id : row.grade_id || unassignedGrade, groupId: row.id })
               }}
               columns={cardColumns}
             />
@@ -950,6 +956,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
             subject={subject}
             groups={groups.data}
             grades={grades.data}
+            statistics={statistics}
             onEnter={id => go({ ...base, gradeId: id })}
             refresh={refresh}
           />

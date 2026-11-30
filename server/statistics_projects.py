@@ -207,7 +207,7 @@ def has_recorded_answers(submission):
     ))
 
 
-def _detailed_responses(db, group, template):
+def _detailed_responses(db, group, template, grades=None):
     if not template:
         return []
     from .review import objective_selections
@@ -226,6 +226,7 @@ def _detailed_responses(db, group, template):
                 'student_name': '',
                 'class_id': '',
                 'class_name': '',
+                'grade_id': '',
                 'grade_name': '',
                 'tags': [],
                 'selections': selections,
@@ -234,7 +235,8 @@ def _detailed_responses(db, group, template):
 
     students = {s['id']: s for s in objects(db, 'students')}
     classes = {c['id']: c for c in objects(db, 'classes')}
-    grades = {g['id']: g for g in objects(db, 'grades')}
+    if grades is None:
+        grades = {g['id']: g for g in objects(db, 'grades')}
     submissions = [
         sub for sub in find(db, 'submissions', group_id=group['id'])
         if sub['template_id'] == template['id'] and sub['status'] != 'absent' and has_recorded_answers(sub)
@@ -250,6 +252,7 @@ def _detailed_responses(db, group, template):
             'student_name': str(student.get('name') or ''),
             'class_id': str(cls.get('id') or ''),
             'class_name': str(cls.get('name') or '未分班'),
+            'grade_id': str(cls.get('grade_id') or ''),
             'grade_name': str(grade.get('name') or ''),
             'tags': list(cls.get('tags') or []),
             'selections': objective_selections(db, sub),
@@ -268,6 +271,20 @@ def _parse_csv(raw: str | None) -> set[str]:
     if not raw:
         return set()
     return {part.strip() for part in raw.split(',') if part.strip()}
+
+
+def _group_grade_ids(group):
+    configured = group.get('grade_ids')
+    if isinstance(configured, list) and configured:
+        return list(dict.fromkeys(configured))
+    return [group['grade_id']] if group.get('grade_id') else []
+
+
+def _grade_options(identifiers, grades):
+    return sorted(
+        ({'id': identifier, 'name': grades[identifier]['name']} for identifier in set(identifiers) if identifier in grades),
+        key=lambda grade: (grade['name'], grade['id']),
+    )
 
 
 def _classify_answer(question, selected_values):
@@ -311,17 +328,21 @@ def _filter_detailed(items, template, class_ids=None, class_tags=None, q='', que
     return filtered
 
 
-def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q='', question_number=None, option=None):
+def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q='', question_number=None, option=None,
+            *, grade_ids=None, grade_id=None):
     _, group, template = context(db, identifier, group_id)
     uses_candidate = bool(template and statistics_sheet.uses_candidate_number(template))
-    all_items = _detailed_responses(db, group, template)
-    filtered_items = _filter_detailed(all_items, template, class_ids, class_tags, q, question_number, option)
+    grades = {grade['id']: grade for grade in objects(db, 'grades')} if uses_candidate else {}
+    all_items = _detailed_responses(db, group, template, grades)
+    wanted_grades = (_parse_csv(grade_ids) or _parse_csv(grade_id)) if uses_candidate else set()
+    grade_items = [item for item in all_items if item['grade_id'] in wanted_grades] if wanted_grades else all_items
+    filtered_items = _filter_detailed(grade_items, template, class_ids, class_tags, q, question_number, option)
     summary = aggregate(template, filtered_items)
 
     questions = sorted((template or {}).get('questions', []), key=lambda item: item['number'])
     class_options_map = {}
     all_tags = set()
-    for item in all_items:
+    for item in grade_items:
         for tag in item['tags']:
             all_tags.add(tag)
         if uses_candidate:
@@ -330,6 +351,7 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
                 'id': item['class_id'],
                 'name': (f"{item['grade_name']} · {item['class_name']}" if item['grade_name'] else item['class_name']),
                 'class_name': item['class_name'],
+                'grade_id': item['grade_id'],
                 'grade_name': item['grade_name'],
                 'tags': item['tags'],
                 'count': 0,
@@ -375,6 +397,7 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
             'student_name': item['student_name'],
             'class_id': item['class_id'],
             'class_name': item['class_name'],
+            'grade_id': item['grade_id'],
             'grade_name': item['grade_name'],
             'tags': item['tags'],
             'status': '含无效' if has_invalid else ('含空白' if has_blank else '完整有效'),
@@ -385,6 +408,7 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
         **summary,
         'unfiltered_total': len(all_items),
         'uses_candidate': uses_candidate,
+        'grades': _grade_options([*_group_grade_ids(group), *(item['grade_id'] for item in all_items)], grades),
         'classes': sorted(class_options_map.values(), key=lambda c: (c['grade_name'], c['class_name'])),
         'class_tags': sorted(all_tags),
         'by_class': by_class,
@@ -393,7 +417,8 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
 
 
 @router.get('/{identifier}/statistics/overview')
-def statistics_overview(identifier: str, subject_id: str | None = None, grade_id: str | None = None, current=Depends(admin)):
+def statistics_overview(identifier: str, subject_id: str | None = None, grade_id: str | None = None,
+                        grade_ids: str | None = None, current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN')
         project = require(db, identifier, 'projects')
@@ -401,18 +426,21 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
             raise HTTPException(404, '请选择统计项目')
         subjects = {s['id']: s for s in find(db, 'subjects', project_id=identifier) if not subject_id or s['id'] == subject_id}
         grades = {g['id']: g for g in objects(db, 'grades')}
-        groups = [
-            g for g in objects(db, 'groups')
-            if g.get('subject_id') in subjects and (not grade_id or g.get('grade_id') == grade_id)
-        ]
-        groups.sort(key=lambda g: (subjects[g['subject_id']]['name'], grades.get(g.get('grade_id'), {}).get('name', ''), g['name']))
+        memberships = [(group, _group_grade_ids(group)) for group in objects(db, 'groups') if group.get('subject_id') in subjects]
+        available_grades = _grade_options((identifier for _, ids in memberships for identifier in ids), grades)
+        wanted_grades = _parse_csv(grade_ids) or _parse_csv(grade_id)
+        groups = [(group, ids) for group, ids in memberships
+                  if not wanted_grades or wanted_grades.intersection(ids) or (not ids and 'unassigned' in wanted_grades)]
+        groups.sort(key=lambda pair: (subjects[pair[0]['subject_id']]['name'],
+                                    grades.get(pair[1][0], {}).get('name', '') if pair[1] else '', pair[0]['name']))
         from .workflow import overview as group_workflow
         cards = []
         total_received = 0
-        for group in groups:
+        for group, grade_memberships in groups:
+            primary_grade = grade_memberships[0] if grade_memberships else ''
             template = get(db, group.get('template_id'), 'templates')
             uses_candidate = bool(template and statistics_sheet.uses_candidate_number(template))
-            items = _detailed_responses(db, group, template) if template else []
+            items = _detailed_responses(db, group, template, grades) if template else []
             wf = group_workflow(db, group, current) if template else None
             total_received += len(items)
             cards.append({
@@ -420,8 +448,10 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
                 'group_name': group['name'],
                 'subject_id': group['subject_id'],
                 'subject_name': subjects[group['subject_id']]['name'],
-                'grade_id': group.get('grade_id') or '',
-                'grade_name': grades.get(group.get('grade_id'), {}).get('name', '未设年级'),
+                'grade_id': primary_grade,
+                'grade_name': grades.get(primary_grade, {}).get('name', '未设年级'),
+                'grade_ids': grade_memberships,
+                'grade_names': [grades[identifier]['name'] for identifier in grade_memberships if identifier in grades],
                 'template_id': template['id'] if template else None,
                 'template_name': template['name'] if template else '',
                 'uses_candidate': uses_candidate,
@@ -438,6 +468,7 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
             'published_count': sum(1 for c in cards if c['template_id']),
             'closed_count': sum(1 for c in cards if c['closed']),
             'total_received': total_received,
+            'grades': available_grades,
             'cards': cards,
         }
 
@@ -451,11 +482,14 @@ def statistics_results(
     q: str = '',
     question_number: int | None = None,
     option: str | None = None,
+    grade_ids: str | None = None,
+    grade_id: str | None = None,
     current=Depends(admin),
 ):
     with connect() as db:
         db.execute('BEGIN')
-        return results(db, identifier, group_id, class_ids=class_ids, class_tags=class_tags, q=q, question_number=question_number, option=option)
+        return results(db, identifier, group_id, class_ids=class_ids, class_tags=class_tags, q=q,
+                       question_number=question_number, option=option, grade_ids=grade_ids, grade_id=grade_id)
 
 
 @router.get('/{identifier}/statistics/preview')
@@ -511,13 +545,16 @@ def statistics_export(
     q: str = '',
     question_number: int | None = None,
     option: str | None = None,
+    grade_ids: str | None = None,
+    grade_id: str | None = None,
     current=Depends(admin),
 ):
     if view not in ('summary', 'records', 'classes'):
         raise HTTPException(422, '导出视图无效')
     with connect() as db:
         db.execute('BEGIN')
-        data = results(db, identifier, group_id, class_ids=class_ids, class_tags=class_tags, q=q, question_number=question_number, option=option)
+        data = results(db, identifier, group_id, class_ids=class_ids, class_tags=class_tags, q=q,
+                       question_number=question_number, option=option, grade_ids=grade_ids, grade_id=grade_id)
     total = data['total']
     letters = ascii_uppercase[:max((len(row['counts']) for row in data['rows']), default=0)]
     if view == 'records':

@@ -7,7 +7,7 @@ from itertools import islice
 from fastapi import HTTPException
 from .db import objects
 from .candidate_numbers import by_number
-from .school import student_view
+from .school import group_grade_ids, student_view
 
 HEADERS={'准考证号':'candidate_number','考号':'candidate_number','candidate_number':'candidate_number','姓名':'name','name':'name'}
 MAX_ROWS=20000
@@ -63,6 +63,7 @@ def read_rows(content,filename):
 
 def match_rows(db,group,rows):
     students=by_number(student_view(db,s) for s in objects(db,'students'))
+    grade_ids=set(group_grade_ids(group)) or {None}
     errors=[];warnings=[];selected={};duplicates=0
     for row in rows:
         candidate=row['candidate_number'];student=students.get(candidate)
@@ -75,7 +76,7 @@ def match_rows(db,group,rows):
         if student['id'] in selected:duplicates+=1
         selected[student['id']]=student
         reasons=[]
-        if student.get('grade_id')!=group['grade_id']:reasons.append('学生当前年级与题卡年级不同')
+        if student.get('grade_id') not in grade_ids:reasons.append('学生当前年级与题卡年级不同')
         if row['name'] and row['name']!=student['name']:reasons.append('表格姓名与全局姓名不同，将使用全局姓名')
         if reasons:warnings.append({**row,'actual_name':student['name'],'grade':student.get('grade'),'reason':'；'.join(reasons)})
     return {'total_rows':len(rows),'duplicates':duplicates,'matched_count':len(selected),'students':list(selected.values()),'errors':errors,'warnings':warnings}

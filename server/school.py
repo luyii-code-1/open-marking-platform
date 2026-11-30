@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect, find, get, objects, put
 from .dependencies import admin, require
+from .identifiers import InvalidIdentifier, canonical
 
 router=APIRouter(prefix='/api/v1')
 
@@ -77,6 +78,14 @@ def _student_with_class(student,cls,grade):
             'grade_id':grade.get('id'),'grade':grade.get('name',cls.get('grade',student.get('grade')))}
 
 
+def group_grade_ids(group):
+    primary = group.get('grade_id')
+    grades = group.get('grade_ids')
+    if isinstance(grades, list) and grades and grades[0] == primary:
+        return grades
+    return [primary] if primary else []
+
+
 def group_students(db,group):
     mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
     roster = get(db, group.get('roster_id'), 'rosters')
@@ -88,7 +97,8 @@ def group_students(db,group):
     classes = {c['id']: c for c in objects(db, 'classes')}
     grades = {g['id']: g for g in objects(db, 'grades')}
     if mode == 'grade':
-        grade_classes = {cid for cid, cls in classes.items() if cls.get('grade_id') == group.get('grade_id')}
+        allowed_grades = set(group_grade_ids(group)) or {None}
+        grade_classes = {cid for cid, cls in classes.items() if cls.get('grade_id') in allowed_grades}
         ids = [sid for sid, student in students.items() if student.get('class_id') in grade_classes]
         ids.extend(roster.get('supplemental_ids', []))
     else:
@@ -120,6 +130,7 @@ def enroll_students_in_group(db, group, students_to_add, actor):
     if not mode and not old.get('students'):
         mode = 'open'
     members = {s['id']: s for s in group_students(db, {**group, 'roster_mode': mode}) or []}
+    allowed_grades = set(group_grade_ids(group)) or {None}
     supplemental = set(old.get('supplemental_ids', []))
     added = []
     for student in students_to_add:
@@ -127,7 +138,7 @@ def enroll_students_in_group(db, group, students_to_add, actor):
         if sid not in members:
             members[sid] = student_view(db, student)
             added.append(sid)
-        if mode == 'grade' and members[sid].get('grade_id') != group.get('grade_id'):
+        if mode == 'grade' and members[sid].get('grade_id') not in allowed_grades:
             supplemental.add(sid)
     if mode == 'selected':
         supplemental.update(added)
@@ -161,7 +172,7 @@ def remove_subject_grade(identifier:str,grade_id:str,current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         subject=require(db,identifier,'subjects');require(db,grade_id,'grades')
-        if find(db,'groups',subject_id=identifier,grade_id=grade_id):
+        if any(grade_id in group_grade_ids(group) for group in find(db, 'groups', subject_id=identifier)):
             raise HTTPException(409,'该年级下仍有题卡，请先调整题卡年级或删除题卡')
         subject['grade_ids']=[value for value in subject.get('grade_ids',[]) if value!=grade_id]
         return put(db,'subjects',subject,current['id'])
@@ -174,6 +185,27 @@ def bind_group(db,group,grade_id,actor):
         raise HTTPException(409,'本组已有考场或扫描记录，请新建题卡组使用其他年级')
     group['grade_id']=grade_id
     return put(db,'groups',group,actor)
+
+
+def statistics_grade_assignment(db, group, body, *, retain=()):
+    from .statistics_projects import is_statistics_group
+    if group.get('statistics_group') or not is_statistics_group(db, group):
+        raise HTTPException(422, '请在统计项目的题卡组设置多个适用年级')
+    raw = body['grade_ids'] if 'grade_ids' in body else [body.get('grade_id')]
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(422, '请选择至少一个适用年级')
+    try:
+        grades = [canonical(grade_id) for grade_id in raw]
+    except InvalidIdentifier as error:
+        raise HTTPException(422, '适用年级编号无效') from error
+    if len(grades) != len(set(grades)):
+        raise HTTPException(422, '请选择互不重复的适用年级')
+    if body.get('grade_id') not in (None, grades[0]):
+        raise HTTPException(422, '主年级须与适用年级中的第一项一致')
+    for identifier in grades:
+        if require(db, identifier, 'grades').get('archived') and identifier not in retain:
+            raise HTTPException(422, '年级已停用')
+    return {'grade_id': grades[0], 'grade_ids': grades}
 
 
 @router.get('/grades')
@@ -205,8 +237,26 @@ def edit_grade(identifier:str,body:dict,current=Depends(admin)):
 
 @router.put('/groups/{identifier}/grade')
 def group_grade(identifier:str,body:dict,current=Depends(admin)):
+    from .statistics_projects import is_statistics_group
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups')
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
+        if 'grade_ids' in body or (not group.get('statistics_group') and is_statistics_group(db, group)):
+            previous = group_grade_ids(group)
+            if 'grade_ids' not in body and previous and body.get('grade_id') == previous[0]:
+                return group
+            if 'grade_ids' not in body and len(previous) > 1:
+                raise HTTPException(422, '请提交完整的适用年级列表')
+            assignment = statistics_grade_assignment(db, group, body, retain=previous)
+            if assignment['grade_ids'] == previous:
+                return group if group.get('grade_ids') else put(db, 'groups', {**group, **assignment}, current['id'])
+            from .templates import require_replaceable
+            require_replaceable(db, identifier)
+            if any(find(db, kind, group_id=identifier) for kind in ('room-tags', 'scan-batches', 'submissions', 'statistics-responses')):
+                raise HTTPException(409, '本组已有扫描或收集记录，请新建题卡组使用其他适用年级')
+            updated = {**group, **assignment}
+            if updated.get('roster_mode') == 'grade':
+                updated['expected_students'] = len(group_students(db, updated))
+            return put(db, 'groups', updated, current['id'])
         return bind_group(db,group,body.get('grade_id'),current['id'])

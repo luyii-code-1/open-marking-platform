@@ -281,9 +281,19 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
     delete_student_ids = set(ids) if kind == 'students' else set()
     delete_elective_ids = set(ids) if kind == 'electives' else set()
     delete_teacher_ids = {uid for uid in ids if kind == 'users' and target_rows[uid].get('role') == 'teacher'}
+    protected_grade_cards = set()
 
     if kind == 'grades':
         grade_set = set(ids)
+        from .school import group_grade_ids
+        for group in all_groups:
+            subject = ctx['subjects'].get(group.get('subject_id'), {})
+            project = ctx['projects'].get(subject.get('project_id'), {})
+            if (project.get('category') == 'statistics' and not group.get('statistics_group')
+                    and group.get('grade_ids') and grade_set.intersection(group_grade_ids(group))):
+                protected_grade_cards.add(group['id'])
+                add_blocker('groups', group['id'], _describe_object(ctx, 'groups', group),
+                            '该年级仍是统计题卡的适用年级，请先调整题卡的适用年级')
         if mode == 'unlink':
             for cls in all_classes:
                 if cls.get('grade_id') in grade_set:
@@ -388,6 +398,7 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
                 add_blocker('groups', group['id'], _describe_object(ctx, 'groups', group), '选科名单已绑定到考试题卡，需先处理对应题卡')
 
     if delete_student_ids:
+        from .school import group_grade_ids
         student_grade_ids = set()
         for sid in delete_student_ids:
             stu = target_rows.get(sid) if kind == 'students' else cascade_delete_map.get(sid, (None, None))[1]
@@ -396,7 +407,7 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
                 if cls and cls.get('grade_id'):
                     student_grade_ids.add(cls['grade_id'])
         for group in all_groups:
-            if group.get('grade_id') in student_grade_ids and group.get('roster_mode') == 'grade':
+            if group.get('roster_mode') == 'grade' and student_grade_ids.intersection(group_grade_ids(group)):
                 add_blocker('groups', group['id'], _describe_object(ctx, 'groups', group), '学生已纳入该题卡的年级全体应考名单')
         for tag_obj in objects(db, 'tags'):
             if tag_obj['id'] in target_rows or tag_obj['id'] in cascade_delete_map:
@@ -424,7 +435,7 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
     pattern = re.compile('|'.join(re.escape(i) for i in all_deleted_ids))
     rows = db.execute("SELECT id, kind, body FROM objects WHERE deleted=0").fetchall()
     for oid, okind, body_text in rows:
-        if oid in all_deleted_ids or okind in IGNORED_KINDS:
+        if oid in all_deleted_ids or oid in protected_grade_cards or okind in IGNORED_KINDS:
             continue
         if not pattern.search(body_text):
             continue
@@ -472,12 +483,15 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
         'cascade_unlinks': cascade_unlinks,
         'unlink_specs': unlink_specs,
         'blockers': blockers,
+        'force_allowed': not protected_grade_cards,
         'can_delete': len(blockers) == 0,
         'requires_cascade': len(blockers) == 0 and (len(cascade_deletes) > 0 or len(cascade_unlinks) > 0),
     }
 
 
 def _execute_plan(db, plan, current, cascade: bool, force: bool = False):
+    if not plan['force_allowed']:
+        raise HTTPException(409, '该年级仍是统计题卡的适用年级，请先调整题卡的适用年级')
     if plan['blockers'] and not force:
         summary = '；'.join(f"{b['kind_label']}「{b['name']}」（{b['reason']}）" for b in plan['blockers'][:5])
         raise HTTPException(409, f'存在受保护的引用，无法删除：{summary}')
@@ -557,6 +571,7 @@ def _public_plan(plan):
         'cascade_deletes': plan['cascade_deletes'],
         'cascade_unlinks': plan['cascade_unlinks'],
         'blockers': plan['blockers'],
+        **({'force_allowed': False} if not plan['force_allowed'] else {}),
         'can_delete': plan['can_delete'],
         'requires_cascade': plan['requires_cascade'],
     }

@@ -22,6 +22,7 @@ type DeletePlan = {
   blockers: RefItem[]
   can_delete: boolean
   requires_cascade: boolean
+  force_allowed?: boolean
 }
 
 function ReferenceList({ items, tone }: { items: RefItem[]; tone: 'blocker' | 'delete' | 'unlink' }) {
@@ -105,7 +106,7 @@ export function DeleteRecordsModal({
   async function execute() {
     if (!plan || busy) return
     const isForce = plan.blockers.length > 0
-    if (isForce && !forceDelete) return
+    if (isForce && (!forceDelete || plan.force_allowed === false)) return
     if (!isForce && !plan.can_delete) return
     if (!isForce && plan.requires_cascade && !confirmed) return
     setBusy(true)
@@ -141,7 +142,8 @@ export function DeleteRecordsModal({
     : '核对引用与删除'
 
   const hasBlockers = !!plan && plan.blockers.length > 0
-  const okDisabled = loading || !plan || (hasBlockers ? !forceDelete : !plan.can_delete || (plan.requires_cascade && !confirmed))
+  const forceAllowed = plan?.force_allowed !== false
+  const okDisabled = loading || !plan || (hasBlockers ? !forceAllowed || !forceDelete : !plan.can_delete || (plan.requires_cascade && !confirmed))
 
   return (
     <Modal
@@ -201,15 +203,15 @@ export function DeleteRecordsModal({
                 <Alert
                   type="error"
                   showIcon
-                  message={`存在 ${plan.blockers.length} 项受保护的考试业务引用，默认不可删除`}
-                  description="考试题卡、答卷、评分记录及已发布成绩受保护；如确需清理测试账号或强制移除，请勾选下方强制删除确认。"
+                  message={forceAllowed ? `存在 ${plan.blockers.length} 项受保护的考试业务引用，默认不可删除` : '请先处理以下题卡的适用年级'}
+                  description={forceAllowed ? '考试题卡、答卷、评分记录及已发布成绩受保护。如需强制移除，请核对关联记录后确认。' : undefined}
                 />
                 <ReferenceList items={plan.blockers} tone="blocker" />
-                <Checkbox checked={forceDelete} onChange={e => setForceDelete(e.target.checked)}>
+                {forceAllowed && <Checkbox checked={forceDelete} onChange={e => setForceDelete(e.target.checked)}>
                   <Typography.Text type="danger" strong>
                     强制删除：我已核对受保护引用，确认强制删除所选记录并清理其关联任务与绑定
                   </Typography.Text>
-                </Checkbox>
+                </Checkbox>}
               </>
             ) : plan.requires_cascade ? (
               <>

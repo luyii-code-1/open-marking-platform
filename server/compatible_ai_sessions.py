@@ -1,4 +1,4 @@
-"""Scoped sessions for external agents preparing ordinary compatible exam drafts."""
+"""Scoped sessions for external agents preparing answer-sheet drafts."""
 import hashlib
 import json
 import re
@@ -23,6 +23,7 @@ from .compatible_ai_layout import (
 )
 from .compatible_templates import _calibration_source, _slots, draft_in_group, input_pages, prep_dimensions, read_file
 from .dependencies import admin
+from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
 from .storage import local_path
 from .template_checks import issues
@@ -30,6 +31,7 @@ from .templates import save_draft_in_db
 
 router = APIRouter(prefix='/api/v1')
 ADMIN = '/groups/{group_id}/compatible/ai-sessions'
+PAPER_ADMIN = '/groups/{group_id}/paper-ai-sessions'
 EXTERNAL = '/compatible-ai/{session_id}'
 _KIND = 'compatible-ai-sessions'
 _TOKEN_PREFIX = 'omp_ai_'
@@ -160,7 +162,7 @@ def _external_access(db, session_id, authorization):
     if not secrets.compare_digest(state['token_hash'], digest) or min(state['expires_at'], state['retention_until']) <= now or state['cancelled']:
         raise _error(401, '制版会话凭据已失效，请从工作台重新复制提示词')
     current = _manager(db, state['owner_id'])
-    template = _active_draft(db, state['group_id'], state['template_id'], state['template_version'])
+    template = _active_draft(db, state['group_id'], state['template_id'], state['template_version'], mode=_mode(state))
     return state, template, current
 
 
@@ -179,17 +181,29 @@ def _admin_state(db, group_id, session_id, current):
     return state
 
 
-def _active_draft(db, group_id, template_id, version):
+def _mode(state):
+    return state.get('mode', 'compatible')
+
+
+def _require_mode(state, mode):
+    if _mode(state) != mode:
+        raise _error(404, '当前制版会话不支持此操作')
+
+
+def _active_draft(db, group_id, template_id, version, *, mode='compatible'):
     try:
         group = draft_in_group(db, group_id, None)
     except HTTPException as exc:
         raise _error(exc.status_code, exc.detail) from exc
     template = database.get(db, template_id, 'templates')
-    if is_statistics_group(db, group) or not template or template['group_id'] != group_id:
+    if not template or template['group_id'] != group_id or group.get('statistics_group') or template.get('statistics_sheet'):
         raise _error(404, '当前题卡草稿不可用于外部 AI 制版')
+    if is_statistics_group(db, group) != (template.get('statistics_mode') is True):
+        raise _error(409, '题卡类型已变更，请在工作台重新发起 AI 制版')
     profile = template.get('external_sheet')
-    if template.get('status') != 'draft' or not isinstance(profile, dict) or profile.get('mode') not in ('blank', 'completed'):
-        raise _error(409, '请选择可编辑的兼容题卡草稿')
+    compatible = isinstance(profile, dict) and profile.get('mode') in ('blank', 'completed')
+    if template.get('status') != 'draft' or (mode == 'paper' and profile is not None) or (mode == 'compatible' and not compatible):
+        raise _error(409, '请选择可编辑的内置题卡草稿' if mode == 'paper' else '请选择可编辑的兼容题卡草稿')
     if template.get('draft_version', 0) != version:
         raise _error(409, '草稿已有修改，请在工作台重新发起 AI 制版')
     return template
@@ -200,6 +214,8 @@ def _status(state):
         return 'cancelled'
     if state['retention_until'] <= time.time():
         return 'expired'
+    if _mode(state) == 'paper':
+        return 'applied' if state['applied'] else 'awaiting_paper'
     if any(not sample.get('corrected') for sample in state['samples']):
         return 'awaiting_corners'
     if any(entry.get('layout') is None for entry in state['pages'].values()):
@@ -210,6 +226,8 @@ def _status(state):
 def _public(state):
     return {
         'id': state['id'],
+        **({'mode': 'paper'} if _mode(state) == 'paper' else {}),
+        **({'statistics': True, 'candidate_enabled': state['candidate_enabled']} if state.get('statistics') else {}),
         'status': _status(state),
         'samples': [
             {k: sample[k] for k in ('id', 'page', 'width', 'height')}
@@ -233,6 +251,7 @@ def _public(state):
 
 
 def _sample(state, sample_id):
+    _require_mode(state, 'compatible')
     sample = next((item for item in state['samples'] if item['id'] == sample_id), None)
     if sample is None:
         raise _error(404, '样张不属于此制版会话')
@@ -240,6 +259,7 @@ def _sample(state, sample_id):
 
 
 def _page(state, page):
+    _require_mode(state, 'compatible')
     entry = state['pages'].get(str(page))
     if entry is None:
         raise _error(404, '纸面不属于此制版会话')
@@ -267,6 +287,34 @@ def _normalized_uploads(files):
     return output
 
 
+def _session_record(db, group_id, template, owner_id):
+    now = time.time()
+    active = [
+        state for state in database.find(db, _KIND, owner_id=owner_id)
+        if state['retention_until'] > now and not state['cancelled']
+    ]
+    template_id = template['id']
+    if sum(not state['applied'] and state['template_id'] != template_id for state in active) >= _MAX_ACTIVE_SESSIONS:
+        raise _error(409, '待处理的 AI 制版会话过多，请先关闭一个会话')
+    retired = []
+    for state in active:
+        if state['template_id'] == template_id:
+            _cancel(state, now)
+            if _mode(state) == 'compatible':
+                retired.append(state['id'])
+            _save(db, state)
+    state = {
+        'id': str(uuid4()), 'group_id': group_id, 'template_id': template_id, 'owner_id': owner_id,
+        'template_version': template.get('draft_version', 0), 'paper': template['paper'], 'sides': template['sides'],
+        'candidate_length': template.get('candidate_length', 9), 'generation': 0, 'revision': 0,
+        'cancelled': False, 'applied': False, 'message': '', 'retention_until': now + _RETENTION_SECONDS,
+        'samples': [], 'pages': {},
+    }
+    if template.get('statistics_mode') is True:
+        state.update(statistics=True, candidate_enabled=template.get('candidate_enabled', True))
+    return state, _issue_token(state, now), retired
+
+
 @router.post(ADMIN)
 def create_session(
     group_id: str, files: list[UploadFile] = File(), targets: str = Form(),
@@ -292,50 +340,51 @@ def create_session(
         prepared = _normalized_uploads(files)
     finally:
         _slots.release()
-    session_id = str(uuid4())
-    target = _directory(session_id)
+    target = None
     created = []
-    retired = []
     try:
         with database.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             _manager(db, current['id'])
             template = _active_draft(db, group_id, template_id, base_version)
-            now = time.time()
-            owned = database.find(db, _KIND, owner_id=current['id'])
-            active = [state for state in owned if state['retention_until'] > now and not state['cancelled']]
-            replace = [state for state in active if state['template_id'] == template_id]
-            if sum(not state['applied'] and state['template_id'] != template_id for state in active) >= _MAX_ACTIVE_SESSIONS:
-                raise _error(409, '待处理的 AI 制版会话过多，请先关闭一个会话')
-            for state in replace:
-                _cancel(state, now)
-                retired.append(state['id'])
-                _save(db, state)
-            state = {
-                'id': session_id, 'group_id': group_id, 'template_id': template_id, 'owner_id': current['id'],
-                'template_version': base_version, 'paper': template['paper'], 'sides': template['sides'],
-                'candidate_length': template['candidate_length'], 'apply_grayscale': apply_grayscale,
-                'generation': 0, 'revision': 0, 'cancelled': False, 'applied': False, 'message': '',
-                'retention_until': now + _RETENTION_SECONDS,
-                'samples': [], 'pages': {str(page): {} for page in set(pages)},
-                'protected_question_ids': [q['id'] for q in template.get('questions', [])],
-            }
+            state, token, retired = _session_record(db, group_id, template, current['id'])
+            state.update(apply_grayscale=apply_grayscale, pages={str(page): {} for page in set(pages)},
+                         protected_question_ids=[q['id'] for q in template.get('questions', [])])
+            target = _directory(state['id'])
             target.mkdir(parents=True, mode=0o700)
             for page, (data, width, height) in zip(pages, prepared, strict=True):
                 state['samples'].append({
                     'id': str(uuid4()), 'page': page, 'width': width, 'height': height,
                     'source': _write_image(state, data, '.jpg', created),
                 })
-            token = _issue_token(state, now)
             _save(db, state, new=True)
     except Exception:
         _forget_paths(created)
-        if target.is_dir():
+        if target is not None and target.is_dir():
             try:
                 target.rmdir()
             except OSError:
                 pass
         raise
+    for identifier in retired:
+        _forget_session(identifier)
+    return _json({**_public(state), 'token': token})
+
+
+@router.post(PAPER_ADMIN)
+def create_paper_session(group_id: str, body: dict, current=Depends(admin)):
+    template_id, base_version = body.get('template_id'), body.get('base_version')
+    if not _valid_uuid(template_id) or type(base_version) is not int or base_version < 1:
+        raise _error(422, '请提供已保存的空白题卡草稿及版本')
+    with database.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        _manager(db, current['id'])
+        template = _active_draft(db, group_id, template_id, base_version, mode='paper')
+        if template.get('questions'):
+            raise _error(409, '请在工作台新建草稿后发起原卷制卡')
+        state, token, retired = _session_record(db, group_id, template, current['id'])
+        state['mode'] = 'paper'
+        _save(db, state, new=True)
     for identifier in retired:
         _forget_session(identifier)
     return _json({**_public(state), 'token': token})
@@ -366,8 +415,8 @@ def renew_credential(group_id: str, session_id: str, current=Depends(admin)):
         state = _admin_state(db, group_id, session_id, current)
         _manager(db, current['id'])
         if _status(state) in ('cancelled', 'expired'):
-            raise _error(410, '制版会话已结束，请重新上传纸样')
-        _active_draft(db, group_id, state['template_id'], state['template_version'])
+            raise _error(410, '制版会话已结束，请在工作台重新发起')
+        _active_draft(db, group_id, state['template_id'], state['template_version'], mode=_mode(state))
         token = _issue_token(state, time.time())
         _save(db, state)
     return _json({**_public(state), 'token': token})
@@ -382,7 +431,8 @@ def revoke_session(group_id: str, session_id: str, current=Depends(admin)):
         if not state['cancelled']:
             _cancel(state, time.time())
             _save(db, state)
-    _forget_session(session_id)
+    if _mode(state) == 'compatible':
+        _forget_session(session_id)
     return _json(_public(state))
 
 
@@ -392,6 +442,7 @@ def admin_preview(group_id: str, session_id: str, page: int, current=Depends(adm
         state = _admin_state(db, group_id, session_id, current)
         if _status(state) in ('cancelled', 'expired'):
             raise _error(410, '制版会话已结束')
+        _require_mode(state, 'compatible')
         _active_draft(db, group_id, state['template_id'], state['template_version'])
         entry = _page(state, page)
         return _image(state, entry.get('applied_image') or entry.get('corrected'), 'image/png')
@@ -402,6 +453,57 @@ def session_status(session_id: str, authorization: str | None = Header(None)):
     with database.connect() as db:
         state, _, _ = _external_access(db, session_id, authorization)
         return _json(_public(state))
+
+
+@router.get(EXTERNAL + '/paper')
+def paper_proposal(session_id: str, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        state, _, _ = _external_access(db, session_id, authorization)
+        _require_mode(state, 'paper')
+        return _json(state.get('proposal'))
+
+
+@router.put(EXTERNAL + '/paper')
+def apply_paper_proposal(session_id: str, body: dict, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        state, template, _ = _external_access(db, session_id, authorization)
+        _require_mode(state, 'paper')
+    request_id = body.get('request_id')
+    if not _valid_uuid(request_id):
+        raise _error(422, '请提交有效的请求编号')
+    try:
+        encoded = json.dumps(body, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode()) > 64 * 1024:
+            raise ValueError('原卷制卡数据过大，请只提交题目信息')
+        if _TOKEN_RE.search(encoded):
+            raise ValueError('请将凭据放在请求头中，制卡数据只提交题目信息')
+        proposal = validate_paper_spec(body, statistics=bool(state.get('statistics')))
+        signature = hashlib.sha256(json.dumps(
+            proposal, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False,
+        ).encode()).hexdigest()
+        applied_requests = state.get('applied_requests', {})
+        if request_id in applied_requests:
+            if applied_requests[request_id] != signature:
+                raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+            return _json(_public(state))
+        definition, warnings = build_paper_draft(template, proposal)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise _error(422, str(exc)[:500]) from exc
+    with database.connect() as db:
+        state, _, actor = _external_for_write(db, session_id, authorization, state['generation'])
+        try:
+            saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
+                'value': definition, 'base_version': state['template_version'], 'request_id': request_id,
+            }, actor)
+        except HTTPException as exc:
+            raise _error(exc.status_code, exc.detail) from exc
+        applied_requests[request_id] = signature
+        state.update(applied=True, template_version=saved['draft_version'],
+                     paper=saved['paper'], sides=saved['sides'], candidate_length=saved.get('candidate_length', 9),
+                     proposal=proposal, applied_requests=dict(list(applied_requests.items())[-32:]),
+                     revision=state['revision'] + 1, message='；'.join(warnings)[:500])
+        _save(db, state)
+    return _json(_public(state))
 
 
 @router.get(EXTERNAL + '/samples/{sample_id}')
@@ -481,7 +583,10 @@ def update_layout(session_id: str, page: int, body: dict, authorization: str | N
             raise ValueError('题区数据过大，请只提交题区坐标')
         if _TOKEN_RE.search(encoded):
             raise ValueError('请将凭据放在请求头中，题区数据只提交识别结果')
-        layout = validate_page_layout(body, state['paper'], page)
+        layout = validate_page_layout(
+            body, state['paper'], page, statistics=bool(state.get('statistics')),
+            candidate_enabled=state.get('candidate_enabled', True),
+        )
     except (ValueError, TypeError, OverflowError) as exc:
         raise _error(422, str(exc)[:400]) from exc
     with database.connect() as db:
@@ -503,6 +608,7 @@ def finish_session(session_id: str, body: dict, authorization: str | None = Head
         raise _error(422, '请提交有效的请求编号')
     with database.connect() as db:
         state, template, _ = _external_access(db, session_id, authorization)
+        _require_mode(state, 'compatible')
         if state.get('last_finish_id') == request_id or _status(state) == 'applied':
             return _json(_public(state))
         if _status(state) != 'ready':

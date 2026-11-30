@@ -8,7 +8,7 @@ import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJso
 import { buildCompatibleCornersPrompt, cornerPixels, cornersForWarp, parseCompatibleCornersJson } from './compatibleCorners'
 import { compatibleSourceOptions } from './TemplateCreationField'
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
-import { buildWorkBuddyPrompt, useCompatibleWorkBuddy, type CompatibleAiCredential, type CompatibleAiSession } from './compatibleWorkBuddy'
+import { buildCompatibleAiSessionPrompt, useExternalTemplateAi, type ExternalTemplateAiCredential, type ExternalTemplateAiSession } from './externalTemplateAi'
 import './compatible-template.css'
 
 type Point = [number, number]
@@ -180,8 +180,8 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const { message } = App.useApp()
 
   const workPath = '/groups/' + value.group_id + '/compatible/ai-sessions'
-  const workEnabled = !statistics && !readOnly && !!persistAiDraft && !!acceptAiDraft
-  const work = useCompatibleWorkBuddy(workPath, value.id, workEnabled && !!value.draft_version, page)
+  const workEnabled = !legacyStatistics && !readOnly && !!persistAiDraft && !!acceptAiDraft
+  const work = useExternalTemplateAi(workPath, value.id, workEnabled && !!value.draft_version, page)
   const workSession = work.session
   const sessionUsable = !!workSession && workSession.status !== 'cancelled' && workSession.status !== 'expired'
   const staleWork = !!workSession && workSession.template_version < (value.draft_version ?? 0)
@@ -206,7 +206,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const canEditOnCanvas = !blocked && !trial && !correcting && step === 1
 
   const calibrationInProgress = (hasPendingCalibration && !(sessionUsable && preparedSessionId.current === workSession?.id))
-    || (!statistics && step === 0 && busy)
+    || (workEnabled && step === 0 && busy)
   useEffect(() => {
     onAiPendingChange?.(workPending)
     return () => onAiPendingChange?.(false)
@@ -336,7 +336,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     files: File[],
     rotation = 0,
     points?: Point[],
-    opts?: { alreadyCorrected?: boolean; preserveSource?: string; targetStep?: number; grayscale?: boolean },
+    opts?: { alreadyCorrected?: boolean; preserveSource?: string; targetStep?: number; grayscale?: boolean; merge?: boolean },
   ) {
     const body = new FormData()
     files.forEach(file => body.append('files', file))
@@ -344,7 +344,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     body.append('rotation', String(rotation))
     body.append('apply_grayscale', String(opts?.grayscale ?? applyGrayscale))
     if (opts?.alreadyCorrected) body.append('already_corrected', 'true')
-    if (combine && !points && !opts?.alreadyCorrected) body.append('combine', 'true')
+    if ((opts?.merge ?? combine) && !points && !opts?.alreadyCorrected) body.append('combine', 'true')
     if (points) body.append('corners', JSON.stringify(points))
     const result = await request<{ pages: Reference[] }>(endpoint + '/reference', { method: 'POST', body })
     if (result.pages.length > value.sides - page + 1) throw new Error('请先选择双面题卡，并从正面导入两页原稿')
@@ -412,22 +412,36 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     setPromptPreviewOpen(undefined)
   }
 
-  async function copyWorkBuddyPrompt() {
+  async function autoCorrectPreparedStats() {
+    if (!calibration) return
+    const files = await Promise.all(calibration.samples.map(async (item, index) => {
+      const blob = await (await fetch(item.source)).blob()
+      return new File([blob], 'sample-' + (index + 1) + '.jpg', { type: blob.type })
+    }))
+    await importFiles(files, 0, undefined, { merge: files.length > 1 })
+    setCalibrations(previous => {
+      const next = { ...previous }
+      delete next[page]
+      return next
+    })
+  }
+
+  async function copyExternalAiPrompt() {
     const prepared = !!workSession && preparedSessionId.current === workSession.id
     const renew = sessionUsable && !staleWork && (!hasPendingCalibration || prepared)
     const credential = renew
-      ? await work.update(() => request<CompatibleAiCredential>(workPath + '/' + workSession.id + '/credential', { method: 'POST' }))
-      : await startWorkBuddy()
-    const prompt = buildWorkBuddyPrompt(window.location.origin, credential, value.paper)
+      ? await work.update(() => request<ExternalTemplateAiCredential>(workPath + '/' + workSession.id + '/credential', { method: 'POST' }))
+      : await startExternalAi()
+    const prompt = buildCompatibleAiSessionPrompt(window.location.origin, credential, value.paper)
     try {
       await navigator.clipboard.writeText(prompt)
-      message.success('已复制 WorkBuddy 提示词')
+      message.success('已复制外部 AI 提示词')
     } catch {
       setPendingPrompt(prompt)
     }
   }
 
-  async function startWorkBuddy() {
+  async function startExternalAi() {
     if (!persistAiDraft) throw new Error('无法保存当前题卡草稿')
     const entries = Object.entries(calibrations).flatMap(([target, item]) =>
       (item?.samples ?? []).map(source => ({ target: Number(target), source })))
@@ -443,7 +457,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       const image = await (await fetch(item.source.source)).blob()
       body.append('files', image, 'sample-' + (index + 1) + '.jpg')
     }
-    const credential = await work.update(() => request<CompatibleAiCredential>(workPath, { method: 'POST', body }))
+    const credential = await work.update(() => request<ExternalTemplateAiCredential>(workPath, { method: 'POST', body }))
     preparedSessionId.current = credential.id
     setManualCalibration(false)
     return credential
@@ -750,7 +764,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   async function tryScan(file: Blob) {
-    if (workPending) throw new Error('请先完成 WorkBuddy 制版')
+    if (workPending) throw new Error('请先完成外部 AI 制版')
     if (hasPendingCalibration) throw new Error('请先完成待校准纸面的四角校正')
     if (image && !readOnly && face.anchors.length >= 4) {
       const avoid: ImageBox[] = [
@@ -1098,7 +1112,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const cornerPrompt = sample ? buildCompatibleCornersPrompt(cornerContext) : ''
   const stepItems = [
     {
-      title: statistics ? '导入与校正底图' : '导入纸样',
+      title: workEnabled ? '导入纸样' : '导入与校正底图',
       description: sample ? '核对原图纸角' : currentFaceStatus.hasError ? '需手动校正' : currentFaceStatus.hasRectified ? '底图已就绪' : '待导入纸样',
     },
     {
@@ -1161,10 +1175,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       <Steps size="small" current={step} onChange={goStep} items={stepItems} />
       {workEnabled && (hasPendingCalibration || workSession || work.error) && <div className="compatible-panel-box">
         <Space direction="vertical" size={6}>
-          <Typography.Text strong>WorkBuddy 自动制版</Typography.Text>
+          <Typography.Text strong>外部 AI 自动制版</Typography.Text>
           {workSession && <Space wrap size={6}>
             <Tag color={workSession.status === 'applied' ? 'green' : sessionUsable ? 'processing' : 'default'}>
-              {{ awaiting_corners: '待校准', awaiting_layout: '正在识别题区', ready: '等待保存', applied: '草稿已生成',
+              {{ awaiting_corners: '待校准', awaiting_layout: '正在识别题区', awaiting_paper: '等待原卷', ready: '等待保存', applied: '草稿已生成',
                 cancelled: '已结束', expired: '样张已过期' }[workSession.status]}
             </Tag>
             {sessionUsable && !staleWork && workSession.expires_at * 1000 <= Date.now() && <Tag color="warning">临时凭据已到期</Tag>}
@@ -1176,23 +1190,26 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           {work.error && <Alert showIcon type="warning" message={work.error} />}
           {staleWork && !workSession?.message && <Typography.Text type="secondary">请使用当前草稿重新上传纸样并发起制版。</Typography.Text>}
           {workSession?.status === 'applied' && !staleWork
-            ? <Typography.Text type="secondary">请检查画布上的题区和分值。如需修正，可继续在同一 WorkBuddy 对话里提出要求。</Typography.Text>
-            : <Typography.Text type="secondary">复制提示词到 WorkBuddy，它会读取本次样张并把制版结果保存到草稿。请使用空白或已脱敏样张。</Typography.Text>}
+            ? <Typography.Text type="secondary">{statistics ? '请检查画布上的题号和填涂选项。' : '请检查画布上的题区和分值。'}如需修正，可继续在同一外部 AI 对话里提出要求。</Typography.Text>
+            : <Typography.Text type="secondary">复制提示词到外部 AI，它会读取本次样张并把制版结果保存到草稿。请使用空白或已脱敏样张。</Typography.Text>}
           <Space wrap size={6}>
             {((hasPendingCalibration && !workPending) || (sessionUsable && !staleWork)) &&
               <Button type={workPending ? 'default' : 'primary'} icon={<CopyOutlined />} loading={busy} disabled={disabled}
-                onClick={() => void run(copyWorkBuddyPrompt)}>
+                onClick={() => void run(copyExternalAiPrompt)}>
                 {workSession?.status === 'applied' && !hasPendingCalibration ? '复制继续修改提示词'
-                  : workPending ? '更新凭据并复制' : '复制 WorkBuddy 提示词'}
+                  : workPending ? '更新凭据并复制' : '复制外部 AI 提示词'}
               </Button>}
             {sessionUsable && <Popconfirm title="结束此制版会话？" onConfirm={() => run(async () => {
-              await work.update(() => request<CompatibleAiSession>(workPath + '/' + workSession.id, { method: 'DELETE' }))
+              await work.update(() => request<ExternalTemplateAiSession>(workPath + '/' + workSession.id, { method: 'DELETE' }))
               setPendingPrompt('')
             })}>
               <Button disabled={disabled || busy}>结束会话</Button>
             </Popconfirm>}
             {hasPendingCalibration && !workPending && <Button disabled={blocked} type="link" onClick={() => setManualCalibration(item => !item)}>
               {manualCalibration ? '收起手动校准' : '手动校准'}
+            </Button>}
+            {statistics && calibration && !workPending && <Button disabled={blocked} onClick={() => void run(autoCorrectPreparedStats)}>
+              系统自动校正本面
             </Button>}
           </Space>
         </Space>
@@ -1262,8 +1279,8 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           </Form>
           {!readOnly && <>
             {!calibration && <Typography.Paragraph type="secondary" className="compatible-tools">
-              {!statistics
-                ? '上传纸样后复制 WorkBuddy 提示词，完成后可在画布核对制版结果。'
+              {workEnabled
+                ? '上传纸样后复制外部 AI 提示词，完成后可在画布核对制版结果。'
                 : profile.mode === 'blank'
                   ? '导入空白原稿并完成矩形与灰度校正。'
                   : '导入已填样张并校正纸面，可合用同一面的多张样张。'}
@@ -1271,7 +1288,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
             <Space wrap className="compatible-tools">
               <Upload accept={formats} multiple showUploadList={false} disabled={blocked}
                 beforeUpload={(file, files) => {
-                  if (file.uid === files[0].uid) void run(() => statistics ? importFiles(files) : prepareCalibration(files))
+                  if (file.uid === files[0].uid) void run(() => workEnabled ? prepareCalibration(files) : importFiles(files))
                   return false
                 }}>
                 <Button type={calibration ? 'default' : 'primary'} icon={<UploadOutlined />} disabled={blocked}>
@@ -1282,7 +1299,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               {profile.mode === 'completed' && <Checkbox disabled={blocked} checked={combine} onChange={e => setCombine(e.target.checked)}>合用同面样张</Checkbox>}
             </Space>
             {!calibration && canAutoCorrect && <Space wrap className="compatible-tools">
-              {!statistics && <Button disabled={blocked} onClick={() => void run(async () => {
+              {workEnabled && <Button disabled={blocked} onClick={() => void run(async () => {
                 const blob = await (await fetch(correctingSource)).blob()
                 await prepareCalibration([new File([blob], 'sample.jpg', {type: blob.type})], false)
               })}>AI 校准四角</Button>}
@@ -1721,9 +1738,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
         </div></div> : <Empty description={readOnly ? '已保存题区与扫描定位配置' : '请先在左侧步骤 1 导入该面的空白原稿或扫描样张'} />}
       </Card>
     </div>
-    <Modal title="WorkBuddy 提示词" open={!!pendingPrompt} width={680}
+    <Modal title="外部 AI 提示词" open={!!pendingPrompt} width={680}
       footer={null} onCancel={() => setPendingPrompt('')}>
-      <Typography.Paragraph>请全选并复制到 WorkBuddy。</Typography.Paragraph>
+      <Typography.Paragraph>请全选并复制到外部 AI。</Typography.Paragraph>
       <Input.TextArea rows={10} readOnly value={pendingPrompt} />
     </Modal>
     <Modal
