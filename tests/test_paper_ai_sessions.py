@@ -50,6 +50,7 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
             'request_id': str(uuid4()),
             'paper': 'A3',
             'sides': 1,
+            'lock_format': True,
             'questions': [
                 {'number': 1, 'type': 'single', 'points': 3, 'options': 4},
                 {'number': 2, 'type': 'multiple', 'points': 4, 'options': 5},
@@ -83,6 +84,14 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         existing = client.get(proposal_path, headers=external).json()
         assert 'request_id' not in existing
         assert (existing['paper'], existing['sides']) == ('A3', 1)
+        assert existing['lock_format'] is True
+        overfilled = {**existing, 'request_id': str(uuid4()), 'paper': 'A4', 'sides': 1, 'questions': [
+            {'number': 1, 'type': 'subjective', 'points': 20, 'writing': 'lines', 'lines': 16},
+            {'number': 2, 'type': 'subjective', 'points': 20, 'writing': 'lines', 'lines': 16},
+        ]}
+        blocked = client.put(proposal_path, headers=external, json=overfilled)
+        assert blocked.status_code == 422 and 'A4' in blocked.text, blocked.text
+        assert client.get(proposal_path, headers=external).json() == existing
         existing['questions'][-1]['points'] = 16
         revision = {**existing, 'request_id': str(uuid4())}
         changed = client.put(proposal_path, headers=external, json=revision)
@@ -128,6 +137,43 @@ def test_original_paper_prints_five_row_groups_and_separate_short_blanks(monkeyp
     monkeypatch.setattr(paper, 'PaperCanvas', CaptureRules)
     assert paper.pdf(draft).startswith(b'%PDF')
     assert strokes == lengths
+
+
+def test_original_paper_packs_55_mixed_choices_inside_one_frame(monkeypatch):
+    base = {'id': str(uuid4()), 'name': '英语', 'paper': 'A4', 'sides': 1, 'candidate_length': 9,
+            'print_style': 'standard-v2', 'column_frame': True, 'questions': []}
+    option_counts = [3] * 20 + [4] * 15 + [7] * 5 + [4] * 15
+    draft, _ = build_paper_draft(base, {'paper': 'A4', 'sides': 1, 'lock_format': True, 'questions': [
+        *[{'number': number, 'type': 'single', 'options': options, 'points': 2}
+          for number, options in enumerate(option_counts, 1)],
+        {'number': 56, 'type': 'subjective', 'points': 15, 'writing': 'blanks', 'blank_widths': [24] * 10},
+    ]})
+    assert (draft['paper'], draft['sides']) == ('A4', 1)
+    choices = draft['questions'][:55]
+    assert all(q['shared_choice_frame'] for q in choices)
+    assert [q['options'] for q in choices] == option_counts
+    starts = [q['regions'][0] for q in choices[::5]]
+    assert Counter(r['y'] for r in starts) == {starts[0]['y']: 6, starts[6]['y']: 5}
+    assert [r['width'] for r in starts] == [22] * 4 + [27] * 3 + [42] + [27] * 3
+    choice_bottom = max(r['y'] + r['height'] for q in choices for r in q['regions'])
+    assert choice_bottom <= draft['questions'][-1]['regions'][0]['y']
+
+    framed = []
+
+    class CaptureFrames(paper.PaperCanvas):
+        def rect(self, x, y, width, height, *args, **kwargs):
+            if stroke := (args[0] if args else kwargs.get('stroke', 1)):
+                framed.append((x / mm, (self._pagesize[1] - y) / mm, width / mm, height / mm))
+            return super().rect(x, y, width, height, *args, **kwargs)
+
+    monkeypatch.setattr(paper, 'PaperCanvas', CaptureFrames)
+    assert paper.pdf(draft).startswith(b'%PDF')
+    choice_top, left = starts[0]['y'], starts[0]['x']
+    assert len([1 for x, bottom, _, height in framed
+                if abs(x - left) <= 2 and abs(bottom - height - choice_top) <= 2
+                and abs(bottom - choice_bottom) <= 2]) == 1
+    assert not [1 for _, bottom, _, height in framed
+                if choice_top - 2 <= bottom - height < choice_bottom and bottom < choice_bottom - 2 and height > 20]
 
 
 def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tmp_path, monkeypatch):

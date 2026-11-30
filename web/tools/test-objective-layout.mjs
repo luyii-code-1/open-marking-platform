@@ -8,7 +8,7 @@ const compile = value => ts.transpileModule(value, { compilerOptions: { target: 
 const moduleUrl = value => 'data:text/javascript;base64,' + Buffer.from(value).toString('base64')
 const geometryUrl = moduleUrl(compile(geometrySource))
 const { subjectiveRegion, uniformSubjectiveWidths } = await import(geometryUrl)
-const { parseQuestionNumbers, parseAnswer, applyAnswers, arrangeObjective, addObjective, defaultObjectiveOrder } = await import(
+const { parseQuestionNumbers, parseAnswer, applyAnswers, arrangeObjective, addObjective, choiceCenters, defaultObjectiveOrder } = await import(
   moduleUrl(compile(source).replace("'./sheetRegions'", JSON.stringify(geometryUrl))))
 let sequence = 0
 const uuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`
@@ -34,6 +34,26 @@ for (const group of stacks.values()) {
   assert.equal(new Set(group.map(q => q.regions[0].x)).size, 1)
   assert.deepEqual(group.map(q => Math.round((q.regions[0].y - group[0].regions[0].y) * 10)), [0, 48, 96, 144, 192])
 }
+assert.ok(questions.every(q => q.shared_choice_frame === true))
+const mixedOptions = questions.slice(0, 55).map(q => ({ ...q, options: q.number <= 20 ? 3 : q.number === 40 ? 7 : 4 }))
+const compact = arrangeObjective({ ...template, sides: 1, questions: mixedOptions }, mixedOptions.map(q => q.id), { columns: 0, startPage: 1 })
+const compactGroups = [...Map.groupBy(compact, q => q.choice_group).values()]
+assert.deepEqual(compactGroups.map(group => group.map(q => q.number)), Array.from({ length: 11 }, (_, i) => [1, 2, 3, 4, 5].map(n => i * 5 + n)))
+assert.deepEqual(compactGroups.map(group => {
+  const { x, y, width } = group[0].regions[0]
+  assert.ok(group.every(q => q.regions[0].x === x && q.regions[0].width === width && q.regions[0].page === 1))
+  return [x, y, width]
+}), [[12, 100, 22], [37, 100, 22], [62, 100, 22], [87, 100, 22], [112, 100, 27], [142, 100, 27],
+  [12, 127, 27], [42, 127, 42], [87, 127, 27], [117, 127, 27], [147, 127, 27]])
+assert.deepEqual(choiceCenters(compact[39], compact[39].regions[0]).map(bubble => bubble.x), [51, 56, 61, 66, 71, 76, 81])
+
+const partialObstacle = { page: 1, x: 40, y: 109, width: 16, height: 3 }
+const compactWithObstacle = addObjective({ ...template, print_notes: [partialObstacle] },
+  { ...config, numbers: '1-13', columns: 0, options: 3 }, uuid)
+const separatedGroups = [...Map.groupBy(compactWithObstacle, q => q.choice_group).values()]
+assert.deepEqual(separatedGroups.map(group => group.length), [5, 5, 3])
+assert.deepEqual(separatedGroups.map(group => group.map(q => q.regions[0].x)), [[12, 12, 12, 12, 12], [59, 59, 59, 59, 59], [84, 84, 84]])
+assert.deepEqual(separatedGroups.map(group => group[0].regions[0].y), [100, 100, 100])
 assert.throws(() => addObjective({ ...template, sides: 1 }, config, uuid), /剩余空间/)
 assert.throws(() => addObjective(template, { ...config, columns: 8 }, uuid), /减少客观题列数/)
 assert.throws(() => addObjective({ ...template, questions }, config, uuid), /题号已存在/)

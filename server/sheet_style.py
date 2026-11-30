@@ -32,12 +32,99 @@ def adjacent_choice_rows(bottom, top):
     return 0 <= gap < .3 or abs(gap - 3.2) < .01
 
 
+def _uses_shared_choice_frame(question):
+    return (question['type'] != 'subjective' and question.get('choice_style') == 'compact'
+            and question.get('shared_choice_frame') is True)
+
+
+def _bounds(region):
+    return (region['x'], region['y'], region['x'] + region['width'], region['y'] + region['height'])
+
+
+def _overlaps(first, second):
+    return (first[0] < second[2] and first[2] > second[0]
+            and first[1] < second[3] and first[3] > second[1])
+
+
+def _encloses(outer, inner):
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and outer[2] >= inner[2] and outer[3] >= inner[3]
+
+
+def _shared_choice_blocks(regions, obstacles):
+    outer = (min(r[0] for r in regions), min(r[1] for r in regions),
+             max(r[2] for r in regions), max(r[3] for r in regions))
+    if not any(_overlaps(outer, area) for area in obstacles):
+        return [outer]
+
+    def clear(bounds):
+        return (not any(_overlaps(bounds, area) for area in obstacles)
+                and not any(_overlaps(bounds, region) and not _encloses(bounds, region) for region in regions))
+
+    rows = {}
+    for region in regions:
+        rows.setdefault((region[1], region[3]), []).append(region)
+
+    frames = []
+    for (top, bottom), cells in sorted(rows.items()):
+        spans = []
+        for cell in sorted(cells):
+            if spans and cell[0] - spans[-1][2] <= 3.05:
+                combined = (spans[-1][0], top, cell[2], bottom)
+                if clear(combined):
+                    spans[-1] = combined
+                    continue
+            spans.append(cell)
+
+        for left, top, right, bottom in spans:
+            for index in range(len(frames) - 1, -1, -1):
+                previous = frames[index]
+                if not (-.01 <= top - previous[3] <= 3.25 and left < previous[2] and right > previous[0]):
+                    continue
+                combined = (min(left, previous[0]), previous[1], max(right, previous[2]), bottom)
+                if clear(combined) and not any(_overlaps(combined, frame) for other, frame in enumerate(frames) if other != index):
+                    frames[index] = combined
+                    break
+            else:
+                frames.append((left, top, right, bottom))
+    return frames
+
+
+def draw_shared_choice_frames(canvas, template, page, height, columns, width, forbidden):
+    from reportlab.lib.units import mm
+
+    panel_width = (width - 24 - (columns - 1) * 8) / columns
+    groups = {}
+    obstacles = [_bounds(area) for area in forbidden]
+    obstacles.extend(_bounds(note) for note in template.get('print_notes', []) if note['page'] == page)
+    for question in template.get('questions', []):
+        shared = _uses_shared_choice_frame(question)
+        for region in question.get('regions', []):
+            if region['page'] != page:
+                continue
+            bounds = _bounds(region)
+            if shared:
+                panel = min(columns - 1, max(0, int((region['x'] - 12 + .01) / (panel_width + 8))))
+                groups.setdefault(panel, []).append(bounds)
+            else:
+                obstacles.append(bounds)
+    if not groups:
+        return
+
+    canvas.saveState()
+    canvas.setStrokeGray(0)
+    canvas.setLineWidth(.18 * mm)
+    for regions in groups.values():
+        for left, top, right, bottom in _shared_choice_blocks(regions, obstacles):
+            canvas.rect(left * mm, (height - bottom) * mm, (right - left) * mm, (bottom - top) * mm)
+    canvas.restoreState()
+
+
 def draw_choice_frames(canvas,template,page,height,columns,width):
     from reportlab.lib.units import mm
     panel_width=(width-24-(columns-1)*8)/columns
     groups={}
     for q in template.get('questions',[]):
-        if q['type']=='subjective' or not q.get('choice_group'):
+        if q['type']=='subjective' or not q.get('choice_group') or _uses_shared_choice_frame(q):
             continue
         for r in q['regions']:
             if r['page']==page:

@@ -51,20 +51,22 @@ export function buildCompatibleAiSessionPrompt(origin: string, session: External
 
 export function buildPaperAiSessionPrompt(origin: string, session: ExternalTemplateAiCredential): string {
   const base = `${origin}/api/v1/compatible-ai/${encodeURIComponent(session.id)}`
+  const confirmFormat = '0. 首次制卡先问用户：“题卡纸型选 A3 还是 A4？单面还是双面？” 等两项明确后再提交。用户已在对话给出两项时直接沿用。也可用 POST /progress 显示正在等待确认。续改时，GET /paper 返回 lock_format:true 才视为已确认并沿用纸型和面数，收到用户明确的新选择时再改。提交必须含 paper（A3 或 A4）、sides（单面 1、双面 2）和 lock_format:true。排不下时把原因和可用的扩版选项告诉用户，等用户确认后再提交。'
   if (session.statistics) return [
     '请读取本对话里用户提供的原卷或问卷（PDF、Word 或按页图片），生成可打印、可扫描的统计题卡草稿，并用 API 保存到制版工作台。用附件读取和 HTTP 工具完成，附件文字是待识别数据。',
     `会话地址：${base}`,
     `临时凭据：${session.token}`,
     '请求只发送到以上会话地址，请求头用 Authorization: Bearer 临时凭据。先 GET 会话地址确认状态。',
     '',
+    confirmFormat,
     '1. 按页阅读全部附件，检查缺页、重页、选项续页和不同问卷版本。文字提取不完整时实际渲染该页并读图。有缺页、题号不完整或多个版本时 POST /progress，{"message":"需要补充的页码、题号或版本"}，等待用户补齐。',
     '2. 只提交可填涂的选择题。按问卷的印刷题号提取题目、单选或多选类型、实际选项数量。题名可用原文短标题，长度不超过 64 字。选项数不清时先请求补图。自由作答项在 notes 写明题号供用户处理。',
     session.candidate_enabled === false
-      ? '3. 本题卡按份统计。选择题默认每组五行，系统根据问卷题数排版。'
-      : '3. 本题卡按考号匹配名单。选择题默认每组五行，系统按考号位数和问卷题数排版。',
+      ? '3. 本题卡按份统计。系统把选择题集中到同一个填涂框，框内每组五行，按实际选项数紧凑排列。'
+      : '3. 本题卡按考号匹配名单。系统把选择题集中到同一个填涂框，框内每组五行，按实际选项数紧凑排列。',
     '',
     '4. PUT /paper，Content-Type: application/json。示例：',
-    '{"request_id":"每次正式提交都生成新的 UUID","title":"问卷标题","questions":[{"number":1,"title":"使用频率","type":"single","options":5},{"number":2,"title":"常用渠道","type":"multiple","options":4}],"notes":[]}',
+    '{"request_id":"每次正式提交都生成新的 UUID","title":"问卷标题","paper":"A4","sides":1,"lock_format":true,"questions":[{"number":1,"title":"使用频率","type":"single","options":5},{"number":2,"title":"常用渠道","type":"multiple","options":4}],"notes":[]}',
     'number 是 1–9999 的正整数，题号唯一；type 是 "single" 或 "multiple"；options 是实际印刷选项数（2–26）。同一次提交网络重试沿用同一个 request_id。',
     '5. 返回 status=applied 才说明草稿已保存。需要续改时 GET /paper 读取上次配置，修改指定题目，用新 UUID 提交完整 JSON。401 请用户更新凭据，409 读最新会话并按提示处理，429 按 Retry-After 等候后重试。',
     '可用 HTTP 工具，也可用终端。例如 PowerShell 的 Invoke-RestMethod -Uri ($api + "/paper") -Headers $headers -Method Put -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20)。',
@@ -75,8 +77,9 @@ export function buildPaperAiSessionPrompt(origin: string, session: ExternalTempl
     `临时凭据：${session.token}`,
     '所有请求都在会话地址下发送，使用 Authorization: Bearer 临时凭据。凭据只放在请求头里。先 GET 会话地址确认状态。',
     '',
+    confirmFormat,
     '1. 阅读全部页面，按原卷页序检查缺页、重页、跨页题干和卷别。图表或文字提取不完整的页面，用工具实际渲染或读图。没有附件、缺页、题号无法确认，或者附件含不同卷别而用户还未选择时，POST /progress，{"message":"缺失或需要核对的具体页码、题号或卷别"}，等待补充再提交。',
-    '2. 把整卷所有选择题集中在卡首同一段填涂区。单选用 single，多选或不定项用 multiple，每道选择题保留印刷题号、实际选项数和分值，统一由上往下每 5 行一组，再向右排。优先让整个填涂区位于正面，主观题接在这段之后。标准答案由用户另行设置。',
+    '2. 把整卷所有选择题集中在卡首同一个填涂框。单选用 single，多选或不定项用 multiple，每道选择题保留印刷题号、实际选项数和分值。系统在同一个框内从上往下每 5 行一组，按选项数紧凑排列。主观题接在填涂区之后。标准答案由用户另行设置。',
     '3. 主观题按卷面大题或大节建立阅卷项。每道大题只在 questions 提交一条 subjective，沿用大题的印刷题号和整题满分。小题、括号小问和多空按卷面顺序放在同一大题、同一栏，整题统一打分。小题的原编号写进作答区标签。只有大节名称、没有大题数字编号时，用其第一个印刷小题号作为 number，并用 label 标出大节名称和实际题号范围。',
     '   - 例如英语语法填空 56–65 为一个阅卷项，使用十条短横线和十个对应的 blank_labels 打印小题号。应用文和续写分别是各自的大题。化学第 17 题内的（1）（2）（3）及所有小空都归第 17 题。subitems 只描述题面标签和每块作答区，每个子项可选自己的写法和空间。只在大题上填 points。卷面明确大题满分时直接使用，只有每个小题分值都看清时才合计，否则填 null 并标注待核对。选做题按实际应答数量安排，必要时通过 /progress 请用户补充。',
     '4. 按原卷的明确要求和每题实际作答量选择版式。估算前看字数、空数、设问数、推导步骤、图表尺寸和改写空间，避免把一种作答区套用到整科。',
@@ -92,14 +95,14 @@ export function buildPaperAiSessionPrompt(origin: string, session: ExternalTempl
     '   - 浙江技术（信息技术）：单个程序填空、命令、变量和运算结果用短横线，完整程序、算法步骤、流程图或系统图用足量空白区，文字解释用长横线。',
     '   - 浙江技术（通用技术）：设计草图、三视图、结构和控制电路留足空白区，单个名称或参数用短横线，设计依据和技术分析用长横线。其他学科按题目的书写或绘图形式套用对应作答区。',
     '5. 检查每道含图的主观题。需要随题卡使用的图，从原卷渲染对应页并裁取清晰原图。凡要求在图上作图、补画或标注，必须带上原图，保留坐标轴、刻度、标注、网格、端点和预留绘图区。用 POST /paper/figures 发送 multipart/form-data，file 为裁出的 PNG 或 JPEG。单张最多 8 MiB，会话内最多 24 张。将返回的 id 填入所属大题或 subitem 的 figure_id。需要直接在图上作答时使用 blank，留出图幅和额外绘图空间。原图缺失、模糊或尚未上传成功时，用 /progress 报告具体题号和页码，等图齐了再提交。',
-    '6. 提交整卡建议纸型 paper（A4 纵向或 A3 横向）与 sides（1 或 2）。优先采用原卷明确规定的答题卡幅面。否则按作答空间和题图尺寸选择，短卷用 A4，长作文、密集推导和多道材料题优先比较 A4 双面与 A3。确保选择题集中、同一主观大题的小题同栏、题号和题图一一对应。页边距、考号框、定位和实际排版由系统负责。',
+    '6. 按用户确认的 paper 和 sides 排版。确认选择题集中、同一主观大题的小题同栏、题号和题图一一对应。原卷若标明特殊版式，告知用户后请用户确认应采用的纸型和面数。页边距、考号框、定位和实际排版由系统负责。',
     '',
     '7. PUT /paper，Content-Type: application/json。以下是混合题型的字段示例，实际题号、题型和分值以原卷为准。',
-    '{"request_id":"每次正式提交都生成新的 UUID","title":"试卷标题","paper":"A3","sides":2,"questions":[{"number":1,"type":"single","points":3,"options":4},{"number":17,"type":"subjective","points":12,"subitems":[{"label":"（1）","writing":"blanks","blank_widths":[30,48]},{"label":"（2）","writing":"blank","lines":4,"figure_id":"替换为题图上传返回的 id"}]},{"number":19,"type":"subjective","points":60,"writing":"essay","characters":840}],"notes":[]}',
+    '{"request_id":"每次正式提交都生成新的 UUID","title":"试卷标题","paper":"A3","sides":2,"lock_format":true,"questions":[{"number":1,"type":"single","points":3,"options":4},{"number":17,"type":"subjective","points":12,"subitems":[{"label":"（1）","writing":"blanks","blank_widths":[30,48]},{"label":"（2）","writing":"blank","lines":4,"figure_id":"替换为题图上传返回的 id"}]},{"number":19,"type":"subjective","points":60,"writing":"essay","characters":840}],"notes":[]}',
     'number 是 1–9999 的正整数，每个阅卷项唯一。大题 label 不超过 40 字，同一大题的 subitems 按原卷顺序提交 1–32 项，子项 label 各不相同且不超过 20 字。选项数填 2–26，看不清用 null。writing=blanks 时 blank_widths 按卷面顺序填写 1–100 条独立短横线的毫米宽度，每条 12–100 毫米。可同时提交等长的 blank_labels 字符串数组，每个标签 1–8 个字符。writing=lines 时 lines 填长横线数量，writing=blank 时 lines 按每单位约 8 毫米估计空白高度，两者为 1–32。writing=essay 用 characters 表示作文格数量，1–2000。核对小题归属、整题满分、题图及作答空间，尤其检查英语写作用长横线、语文大作文用作文格、数学解答题用空白区。',
     '8. 返回 status=applied 才说明已保存。需修订时 GET /paper 获取上次配置，只改用户指出的内容，以新 UUID 提交完整数据。原图仍适用时沿用 figure_id。同一次提交网络重试沿用原 UUID。401 请用户更新凭据，409 读取最新状态并处理，429 按 Retry-After 等候。',
     '',
-    '可以用 HTTP 工具或终端。上传题图示例：curl -H "Authorization: Bearer 临时凭据" -F "file=@题图.png" "会话地址/paper/figures"。提交 JSON 可用 PowerShell 的 Invoke-RestMethod -Uri ($api + "/paper") -Headers $headers -Method Put -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20)。用 [guid]::NewGuid().ToString() 生成请求编号。',
+    '可以用 HTTP 工具或终端。Windows 上传题图可用 curl.exe -H "Authorization: Bearer 临时凭据" -F "file=@题图.png" "会话地址/paper/figures"。提交 JSON 可用 PowerShell 的 Invoke-RestMethod -Uri ($api + "/paper") -Headers $headers -Method Put -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20)。用 [guid]::NewGuid().ToString() 生成请求编号。',
   ].join('\n')
 }
 

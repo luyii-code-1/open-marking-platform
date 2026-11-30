@@ -330,6 +330,8 @@ def pdf(template, only_page=None):
                             c.drawImage(str(asset),(x+3)*mm,(h-y-rh+3)*mm,width=(rw-6)*mm,height=min(rh-12,question.get('image_height',25))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
         if template.get('column_frame'):
             sheet_style.draw_choice_frames(c,template,page,h,panels(template),w)
+        printed_forbidden = forbidden_regions(template, page)
+        sheet_style.draw_shared_choice_frames(c, template, page, h, panels(template), w, printed_forbidden)
         if sheet_style.enabled(template):
             c.saveState();c.setStrokeGray(.45);c.setLineWidth(.25*mm)
             count=panels(template);pw=(w-24-(count-1)*8)/count
@@ -351,7 +353,7 @@ def pdf(template, only_page=None):
         for note in template.get('print_notes',[]):
             if note['page']==page:
                 rich_layout(note['html'],note['width']*mm,note['height']*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options)
-        for area in forbidden_regions(template,page):
+        for area in printed_forbidden:
             x,y,rw,rh=(area[k] for k in ('x','y','width','height'))
             c.saveState();c.setStrokeGray(.7);c.setLineWidth(.15*mm);c.setDash(2,2)
             c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)

@@ -139,6 +139,12 @@ def validate_paper_spec(body, *, statistics=False):
         spec['paper'] = body['paper']
     if 'sides' in body:
         spec['sides'] = _integer(body['sides'], 1, 2, '题卡面数')
+    if 'lock_format' in body:
+        if type(body['lock_format']) is not bool:
+            raise ValueError('lock_format 应为布尔值')
+        if body['lock_format'] and ('paper' not in spec or 'sides' not in spec):
+            raise ValueError('请先确认 A3 或 A4，以及单面或双面')
+        spec['lock_format'] = body['lock_format']
     if body.get('title') is not None:
         spec['title'] = _plain(body['title'], 64, '试卷标题')
     return spec
@@ -221,33 +227,32 @@ def _new_questions(template, spec, statistics):
 
 
 def _place_choices(choices, slots, panel_width):
-    if not choices:
-        return 0, slots[0][2]
-    gap = _CHOICE_COLUMN_GAP
-    widest = max(12 + (question['options'] - 1) * 5 for question in choices)
-    columns = min(4, max(1, floor((panel_width + gap) / (widest + gap + 6))))
-    width = floor((panel_width - (columns - 1) * gap) / columns * 10) / 10
-    if width < widest:
-        return None
-    per_band = columns * _CHOICE_ROWS
     slot, y = 0, slots[0][2]
-    for start in range(0, len(choices), per_band):
-        band = choices[start:start+per_band]
-        height = (min(len(band), _CHOICE_ROWS) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT
-        if y + height > _BOTTOM:
+    offset, band_height = 0, 0
+    for start in range(0, len(choices), _CHOICE_ROWS):
+        group = choices[start:start + _CHOICE_ROWS]
+        width = 12 + (max(question['options'] for question in group) - 1) * 5
+        if width > panel_width:
+            return None
+        height = (len(group) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT
+        if offset + width > panel_width:
+            y += _CHOICE_GROUP_PITCH
+            offset, band_height = 0, 0
+        while y + height > _BOTTOM:
             slot += 1
             if slot == len(slots):
                 return None
             y = slots[slot][2]
+            offset, band_height = 0, 0
         page, left, _ = slots[slot]
-        for index, question in enumerate(band):
-            column, row = divmod(index, _CHOICE_ROWS)
-            question['choice_group'] = band[column * _CHOICE_ROWS]['id']
-            question['regions'] = [dict(page=page, x=round(left + column * (width + gap), 3),
+        for row, question in enumerate(group):
+            question['choice_group'] = group[0]['id']
+            question['shared_choice_frame'] = True
+            question['regions'] = [dict(page=page, x=round(left + offset, 3),
                                         y=round(y + row * _CHOICE_ROW_PITCH, 3), width=width, height=_CHOICE_HEIGHT)]
-        if start + len(band) == len(choices):
-            return slot, y + height + 4
-        y += _CHOICE_GROUP_PITCH
+        offset += width + _CHOICE_COLUMN_GAP
+        band_height = max(band_height, height)
+    return slot, y + band_height + 4 if choices else y
 
 
 def _blank_content(widths, available, labels=None):
@@ -400,9 +405,12 @@ def build_paper_draft(template, spec, *, figures=None):
     chosen_paper = spec.get('paper', template['paper'])
     columns = panels(template) if chosen_paper == template['paper'] else (2 if chosen_paper == 'A3' else 1)
     preferred = chosen_paper, spec.get('sides', template['sides']), columns
-    fallback = [(chosen_paper, 2, columns), ('A3', 2, 2), ('A3', 2, 3)]
-    if chosen_paper == 'A4' and preferred[1] == 1:
-        fallback.insert(1, ('A3', 1, 2))
+    if spec.get('lock_format'):
+        fallback = [('A3', preferred[1], count) for count in (2, 3)] if chosen_paper == 'A3' else []
+    else:
+        fallback = [(chosen_paper, 2, columns), ('A3', 2, 2), ('A3', 2, 3)]
+        if chosen_paper == 'A4' and preferred[1] == 1:
+            fallback.insert(1, ('A3', 1, 2))
     validation = []
     best = None
     for size, sides, columns in dict.fromkeys([preferred, *fallback]):
@@ -431,6 +439,10 @@ def build_paper_draft(template, spec, *, figures=None):
             direction = '双面' if sides == 2 else '单面'
             warnings.append(f'已用 {size} {direction}集中排布选择题并预留作答空间')
         return draft, [*warnings, *spec['notes']]
+    if spec.get('lock_format'):
+        direction = '双面' if preferred[1] == 2 else '单面'
+        message = f'{chosen_paper} {direction}排不下全部题目，请调整作答空间或确认新的纸型和面数。'
+        raise ValueError(message + '；'.join(validation[:8]))
     if validation:
         raise ValueError('；'.join(validation[:8]))
     raise ValueError('题卡版面不足，请核对题量、插图裁切和作答空间。同一道大题的小题需要排在同一栏。')
