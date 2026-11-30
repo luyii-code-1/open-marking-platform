@@ -4,7 +4,8 @@ import ts from 'typescript'
 
 const compile=source=>ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText
 const url=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64')
-const objectiveUrl=url(compile(await readFile(new URL('../src/objectiveLayout.ts',import.meta.url),'utf8')))
+const geometryUrl=url(compile(await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')))
+const objectiveUrl=url(compile(await readFile(new URL('../src/objectiveLayout.ts',import.meta.url),'utf8')).replace("'./sheetRegions'",JSON.stringify(geometryUrl)))
 const source=compile(await readFile(new URL('../src/answerEntryLogic.ts',import.meta.url),'utf8')).replace("'./objectiveLayout'",JSON.stringify(objectiveUrl))
 const {answerEntryKey,chooseAnswer,completeAnswerMap,answersComplete}=await import(url(source))
 const single={id:'single',number:1,type:'single',options:4,answer:[]}

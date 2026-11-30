@@ -64,6 +64,8 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         assert saved.is_success
 
         images, layouts = zip(*(sample(page) for page in (1, 2)))
+        layouts[0]['choices'].append({'number': 3, 'type': 'multiple', 'points': 3,
+                                      'cells': [norm_box(120 + 38 * i, 505, 20, 14) for i in range(4)]})
         ready = client.post(session_url,
                             data={'template_id': draft_id, 'base_version': saved.json()['draft_version'],
                                   'targets': json.dumps([1, 2])},
@@ -74,6 +76,7 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         key = state['token']
         external = {'Authorization': 'Bearer ' + key}
         ext_url = '/api/v1/compatible-ai/' + state['id']
+        answers_url = ext_url + '/answers'
         assert client.get(ext_url, headers=admin).status_code in (401, 403, 404)
         assert client.get('/api/v1/templates', headers=external).status_code == 401
         other_status = client.get(f"/api/v1/groups/{other['id']}/compatible/ai-sessions",
@@ -119,25 +122,36 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         assert status['status'] == 'applied'
         first = status['template']
         assert first['id'] == draft_id and first['status'] == 'draft'
-        objective, written = sorted(first['questions'], key=lambda q: q['number'])
+        objective, added, written = sorted(first['questions'], key=lambda q: q['number'])
         assert (objective['id'], objective['points'], objective['answer']) == (question_id, 2, ['A'])
         assert written['points'] == 8 and [r['page'] for r in written['regions']] == [1, 2]
         assert set(first['background_assets']) == {'1', '2'}
         repeated = client.post(ext_url + '/finish', json={'request_id': request_id}, headers=external)
         assert repeated.is_success and repeated.json()['template_version'] == first['draft_version']
+        entry = {'request_id': str(uuid4()), 'base_version': first['draft_version'],
+                 'answers': [{'number': 3, 'answer': ['B', 'D']}]}
+        filled = client.put(answers_url, json=entry, headers=external).raise_for_status().json()
+        assert filled['answered_count'] == 2 and filled['missing_numbers'] == []
+        with_answers = client.get(session_url, params={'template_id': draft_id}, headers=admin).json()['template']
+        assert with_answers['questions'] == [objective, {**added, 'answer': ['B', 'D']}, written]
 
         rotated = client.post(session_url + '/' + state['id'] + '/credential', headers=admin)
         assert rotated.is_success
         assert client.get(ext_url, headers=external).status_code in (401, 403, 404, 410)
         external = {'Authorization': 'Bearer ' + rotated.json()['token']}
+        omitted = {**layouts[0], 'image_revision': image_revisions[1], 'choices': layouts[0]['choices'][:1]}
+        assert client.put(ext_url + '/pages/1/layout', json=omitted, headers=external).is_success
+        incomplete = client.post(ext_url + '/finish', json={'request_id': str(uuid4())}, headers=external)
+        assert incomplete.status_code == 422 and '第 3 题' in incomplete.text
         for page, layout in enumerate(layouts, start=1):
             revised = {**layout, 'image_revision': image_revisions[page],
                        'subjective': [{**layout['subjective'][0], 'points': 12}]}
             assert client.put(ext_url + f'/pages/{page}/layout', json=revised, headers=external).is_success
         assert client.post(ext_url + '/finish', json={'request_id': str(uuid4())}, headers=external).is_success
         current = client.get(session_url, params={'template_id': draft_id}, headers=admin).json()['template']
-        assert current['draft_version'] > first['draft_version']
+        assert current['draft_version'] > filled['template_version']
         assert current['background_assets'] == first['background_assets']
+        assert next(q for q in current['questions'] if q['number'] == 3)['answer'] == ['B', 'D']
         revised = next(q for q in current['questions'] if q['number'] == 8)
         assert (revised['id'], revised['points']) == (written['id'], 12)
 
@@ -149,4 +163,5 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
                               json={**layouts[0], 'image_revision': image_revisions[1]}, headers=external)
         assert conflict.status_code == 409
         assert client.delete(session_url + '/' + state['id'], headers=admin).is_success
+        assert client.get(answers_url, headers=external).status_code == 401
         assert client.get(ext_url + '/pages/1', headers=external).status_code in (401, 403, 404, 410)

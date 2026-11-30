@@ -464,6 +464,115 @@ def paper_proposal(session_id: str, authorization: str | None = Header(None)):
         return _json(state.get('proposal'))
 
 
+def _require_answers(state):
+    if state.get('statistics'):
+        raise _error(404, '当前题卡不支持录入标准答案')
+    if _status(state) != 'applied':
+        raise _error(409, '请先将题区保存到草稿，再录入标准答案')
+
+
+def _answer_questions(template):
+    return {q['number']: q for q in sorted(template.get('questions', []), key=lambda q: q['number'])
+            if q['type'] in ('single', 'multiple')}
+
+
+def _answer_progress(state, template):
+    questions = _answer_questions(template)
+    missing = [number for number, question in questions.items() if not question.get('answer')]
+    return _json({**_public(state), 'answered_count': len(questions) - len(missing), 'missing_numbers': missing})
+
+
+def _answer_entries(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+        raise _error(422, '每次请提交 1 至 500 道客观题的标准答案')
+    entries = {}
+    for row in rows:
+        number = row.get('number') if isinstance(row, dict) else None
+        if type(number) is not int or not 1 <= number <= 999999:
+            raise _error(422, '请提交有效的印刷题号')
+        if number in entries:
+            raise _error(422, f'第 {number} 题重复，请每题只提交一次')
+        answer = row.get('answer')
+        if (not isinstance(answer, list) or not 1 <= len(answer) <= 7
+                or any(not isinstance(letter, str) or len(letter) != 1 or letter not in 'ABCDEFG' for letter in answer)
+                or len(set(answer)) != len(answer)):
+            raise _error(422, f'第 {number} 题的标准答案应为不重复的大写选项字母')
+        entries[number] = sorted(answer)
+    return entries
+
+
+@router.get(EXTERNAL + '/answers')
+def get_answers(session_id: str, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        state, template, _ = _external_access(db, session_id, authorization)
+        _require_answers(state)
+        questions = [{'number': q['number'], 'type': q['type'], 'options': q.get('options', 4),
+                      'answer': q.get('answer') or []} for q in _answer_questions(template).values()]
+        return _json({'template_version': state['template_version'], 'questions': questions})
+
+
+@router.put(EXTERNAL + '/answers')
+def put_answers(session_id: str, body: dict, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        state, template, actor = _external_access(db, session_id, authorization)
+        _require_answers(state)
+        request_id, base_version = body.get('request_id'), body.get('base_version')
+        replace_existing = body.get('replace_existing', False)
+        if not _valid_uuid(request_id) or type(base_version) is not int or base_version < 1:
+            raise _error(422, '请提交有效的保存请求编号和草稿版本')
+        if type(replace_existing) is not bool:
+            raise _error(422, 'replace_existing 应为布尔值')
+        entries = _answer_entries(body.get('answers'))
+        signature = hashlib.sha256(json.dumps([base_version, replace_existing, sorted(entries.items())]).encode()).hexdigest()
+        requests = state.get('answer_requests', {})
+        if request_id in requests:
+            if requests[request_id] != signature:
+                raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+            return _answer_progress(state, template)
+        if request_id in state.get('applied_requests', {}) or state.get('last_finish_id') == request_id:
+            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+        if base_version != state['template_version']:
+            raise _error(409, '草稿已有修改，请重新读取客观题及版本后再提交答案')
+
+        questions = _answer_questions(template)
+        updates = {}
+        conflicts = []
+        for number, answer in entries.items():
+            question = questions.get(number)
+            if question is None:
+                raise _error(422, f'第 {number} 题不是当前草稿中的客观题')
+            if (question['type'] == 'single' and len(answer) != 1
+                    or any(letter not in 'ABCDEFG'[:question.get('options', 4)] for letter in answer)):
+                raise _error(422, f'第 {number} 题的答案与单多选类型或可用选项不符')
+            old = question.get('answer') or []
+            if not isinstance(old, list) or any(not isinstance(letter, str) for letter in old):
+                raise _error(422, f'第 {number} 题的已有答案格式无效，请在工作台核对')
+            if sorted(old) != answer:
+                if old and not replace_existing:
+                    conflicts.append(number)
+                updates[number] = answer
+        if conflicts:
+            numbers = '、'.join(map(str, sorted(conflicts)[:15]))
+            suffix = '等' if len(conflicts) > 15 else ''
+            raise _error(409, f'第 {numbers}{suffix} 题已有不同答案，请确认后再替换')
+
+        if updates:
+            for number, answer in updates.items():
+                questions[number]['answer'] = answer
+            try:
+                template = save_draft_in_db(db, state['group_id'], state['template_id'], {
+                    'value': template, 'base_version': base_version, 'request_id': request_id,
+                }, actor)
+            except HTTPException as exc:
+                raise _error(exc.status_code, exc.detail) from exc
+            state.update(template_version=template['draft_version'], revision=state['revision'] + 1)
+        requests[request_id] = signature
+        state['answer_requests'] = dict(list(requests.items())[-32:])
+        _save(db, state)
+        return _answer_progress(state, template)
+
+
 def _allow_paper_figures(state):
     _require_mode(state, 'paper')
     if state.get('statistics'):
@@ -537,6 +646,8 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
     request_id = body.get('request_id')
     if not _valid_uuid(request_id):
         raise _error(422, '请提交有效的请求编号')
+    if request_id in state.get('answer_requests', {}):
+        raise _error(409, '保存请求编号重复，请为修改另建请求编号')
     try:
         encoded = json.dumps(body, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode()) > 64 * 1024:
@@ -686,6 +797,8 @@ def finish_session(session_id: str, body: dict, authorization: str | None = Head
     with database.connect() as db:
         state, template, _ = _external_access(db, session_id, authorization)
         _require_mode(state, 'compatible')
+        if request_id in state.get('answer_requests', {}):
+            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
         if state.get('last_finish_id') == request_id or _status(state) == 'applied':
             return _json(_public(state))
         if _status(state) != 'ready':

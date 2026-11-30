@@ -41,8 +41,11 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         external = {'Authorization': 'Bearer ' + session['token']}
         external_path = '/api/v1/compatible-ai/' + session['id']
         proposal_path = external_path + '/paper'
+        answers_path = external_path + '/answers'
         assert client.get(proposal_path).status_code == 401
         assert client.get(proposal_path, headers=external).json() is None
+        assert client.get(answers_path).status_code == 401
+        assert client.get(answers_path, headers=external).status_code == 409
         assert client.get('/api/v1/templates', headers=external).status_code == 401
         assert not client.get(external_path + '/pages/1', headers=external).is_success
 
@@ -92,6 +95,36 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         blocked = client.put(proposal_path, headers=external, json=overfilled)
         assert blocked.status_code == 422 and 'A4' in blocked.text, blocked.text
         assert client.get(proposal_path, headers=external).json() == existing
+
+        key = client.get(answers_path, headers=external).raise_for_status()
+        assert key.headers['cache-control'] == 'private, no-store'
+        assert key.json()['questions'] == [
+            {'number': 1, 'type': 'single', 'options': 4, 'answer': []},
+            {'number': 2, 'type': 'multiple', 'options': 5, 'answer': []},
+        ]
+        entry = {'request_id': str(uuid4()), 'base_version': key.json()['template_version'],
+                 'answers': [{'number': 2, 'answer': ['C', 'A']}]}
+        for invalid in ((1, ['A', 'B']), (5, ['A']), (99, ['B']), (1, ['E']), (1, []), (2, ['D'])):
+            attempt = {**entry, 'answers': [*entry['answers'], {'number': invalid[0], 'answer': invalid[1]}]}
+            assert client.put(answers_path, headers=external, json=attempt).status_code == 422
+        assert client.put(answers_path, headers=external, json={
+            **entry, 'answers': [{'number': 2, 'answer': ['A', 'A']}],
+        }).status_code == 422
+        assert client.get(answers_path, headers=external).json() == key.json()
+        recorded = client.put(answers_path, headers=external, json=entry).raise_for_status().json()
+        assert recorded['answered_count'] == 1 and recorded['missing_numbers'] == [1]
+        assert client.put(answers_path, headers=external, json=entry).json()['template_version'] == recorded['template_version']
+        assert client.put(answers_path, headers=external, json={**entry, 'request_id': str(uuid4())}).status_code == 409
+        unchanged = client.put(answers_path, headers=external, json={
+            **entry, 'request_id': str(uuid4()), 'base_version': recorded['template_version'],
+        }).raise_for_status().json()
+        assert unchanged['template_version'] == recorded['template_version']
+        correction = {**entry, 'request_id': str(uuid4()), 'base_version': recorded['template_version'],
+                      'answers': [{'number': 2, 'answer': ['B', 'E']}]}
+        assert client.put(answers_path, headers=external, json=correction).status_code == 409
+        fixed = client.put(answers_path, headers=external, json={**correction, 'replace_existing': True})
+        assert fixed.is_success, fixed.text
+
         existing['questions'][-1]['points'] = 16
         revision = {**existing, 'request_id': str(uuid4())}
         changed = client.put(proposal_path, headers=external, json=revision)
@@ -99,11 +132,13 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         assert changed.json()['revision'] > result['revision']
         current = client.get(status, headers=admin, params={'template_id': draft_id}).json()['template']
         assert current['questions'][-1]['id'] == long['id'] and current['questions'][-1]['points'] == 16
+        assert [q['answer'] for q in current['questions'][:2]] == [[], ['B', 'E']]
         human = client.put(draft_path, headers=admin, json={'value': {**current, 'name': '人工核对'},
             'request_id': str(uuid4()), 'base_version': current['draft_version']})
         assert human.is_success
         assert client.put(proposal_path, headers=external,
                           json={**revision, 'request_id': str(uuid4())}).status_code == 409
+        assert client.get(answers_path, headers=external).status_code == 409
 
 
 def test_original_paper_prints_five_row_groups_and_separate_short_blanks(monkeypatch):
@@ -299,6 +334,11 @@ def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, 
                 final = client.put(public + '/paper', headers=token,
                     json={'request_id': str(uuid4()), 'questions': [{'number': 1, 'type': 'multiple', 'options': 10}]})
             assert final.is_success, final.text
+            assert client.get(public + '/answers', headers=token).status_code == 404
+            assert client.put(public + '/answers', headers=token, json={
+                'request_id': str(uuid4()), 'base_version': final.json()['template_version'],
+                'answers': [{'number': 1, 'answer': ['A']}],
+            }).status_code == 404
             result = client.get(f'{base}/compatible/ai-sessions', headers=admin,
                                 params={'template_id': template_id}).json()['template']
             assert result['statistics_mode'] and result['candidate_enabled'] is False

@@ -333,6 +333,8 @@ def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, 
         regions = [r for r in old.get('regions', []) if r['page'] not in layouts]
         if regions:
             result.append({**old, 'regions': regions})
+        elif old.get('answer'):
+            raise ValueError(f'此次识别遗漏了已有标准答案的第 {number} 题，请核对题号')
     for number, proposal in proposed.items():
         old = existing.get(number)
         if old is None:
@@ -348,6 +350,10 @@ def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, 
         protected = old.get('id') not in revisable_question_ids
         if old.get('parts') or (_is_subjective(old) != _is_subjective(proposal) and (protected or prior_regions)):
             raise ValueError(f'第 {number} 题与已有题型或合并评分设置冲突，请核对题号')
+        answer = old.get('answer', [])
+        if answer and (_is_subjective(proposal) or proposal['type'] == 'single' and len(answer) != 1
+                       or any(letter not in 'ABCDEFG'[:proposal['options']] for letter in answer)):
+            raise ValueError(f'第 {number} 题已有标准答案，请先核对题型和选项数')
         regions = sorted(prior_regions + proposal['regions'], key=lambda r: r['page'])
         if not _is_subjective(proposal) and len(regions) != 1:
             raise ValueError(f'第 {number} 题的客观题区已在另一面，请核对题号')
