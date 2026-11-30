@@ -41,7 +41,8 @@ def issues(template,complete=False,*,require_answers=True):
     if any('parts' in q for q in questions):
         from .merged_questions import print_questions
         try:
-            expanded=list(print_questions(template))
+            expanded=[block for q in questions for block in
+                      (print_questions({'questions':[q]}) if 'parts' in q else [q])]
             errors.extend(issues({**template,'questions':expanded},complete,require_answers=require_answers))
         except (ValueError,TypeError,KeyError,InvalidOperation) as error:errors.append(str(error))
     numbers=set()

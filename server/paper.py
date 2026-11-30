@@ -11,6 +11,7 @@ from reportlab.lib.utils import ImageReader
 from . import db as database
 from .richtext import PaperCanvas,layout as rich_layout
 from . import compatible_omr, sheet_notices, sheet_style, statistics_sheet
+from .merged_questions import print_blocks, print_questions
 
 from .omr import ABSENT_X, ABSENT_Y, dimensions, code, bubbles, decode, align, manual_align, absent_mark, recognize, manual_binding, panels, absent_position
 
@@ -44,7 +45,8 @@ def validate(template):
         if notice_width<54:raise ValueError('当前考号位数与须知区域冲突，请选择较宽的分栏、减少考号位数或关闭内置须知')
         sheet_notices.fitted_notices(notice_width)
     occupied=[]
-    for question in template.get('questions',[]):
+    printable=(block for question in template.get('questions',[]) for block in print_blocks(question))
+    for question in printable:
         for region in question.get('regions',[]):
             if not all(isinstance(region[k],(int,float)) and math.isfinite(region[k]) for k in ('x','y','width','height')): raise ValueError('答题区坐标无效')
             if not 1<=int(region['page'])<=template['sides']:
@@ -153,7 +155,6 @@ def forbidden_regions(template,page):
 def pdf(template, only_page=None):
     if statistics_sheet.enabled(template) and not compatible_omr.profile(template):
         return statistics_sheet.pdf(template, only_page)
-    from .merged_questions import print_questions
     template={**template,'questions':list(print_questions(template))}
     validate(template)
     text_options = text_layout_options(template)
@@ -266,9 +267,13 @@ def pdf(template, only_page=None):
                 bracket=question['type']!='subjective' and question.get('choice_style') in ('bracket','compact')
                 if not bracket:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
                 if bracket:c.setFont('Helvetica',2.8*mm)
-                number=str(question['number'])
+                number=question.get('print_label') if question['type']=='subjective' else None
+                number=number or str(question['number'])
                 if question['type']=='subjective' and region_index>0:
                     number='续'+number
+                if question.get('print_label') and question['type']=='subjective':
+                    label_width=pdfmetrics.stringWidth(number,FONT,9)
+                    c.setFont(FONT,min(9,9*(rw-4)*mm/max(1,label_width)))
                 c.drawString((x+1)*mm,(h-y-(3.2 if tight else 3.8 if bracket else 5))*mm,number)
                 if question['type']!='subjective':
                     for label,bx,by in bubbles(question,region):

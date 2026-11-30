@@ -1,12 +1,16 @@
 from collections import Counter
+from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 from reportlab.lib.units import mm
 
 from server import db, paper, richtext
 from server.main import app
 from server.paper_ai_layout import build_paper_draft
+from server.review_layout import display_sources
 from test_templates import setup
 
 
@@ -124,6 +128,78 @@ def test_original_paper_prints_five_row_groups_and_separate_short_blanks(monkeyp
     monkeypatch.setattr(paper, 'PaperCanvas', CaptureRules)
     assert paper.pdf(draft).startswith(b'%PDF')
     assert strokes == lengths
+
+
+def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    figure = Image.new('RGB', (640, 360), 'white')
+    drawing = ImageDraw.Draw(figure)
+    drawing.line([(50, 30), (50, 300), (590, 300)], fill='black', width=7)
+    drawing.line([(80, 260), (340, 170), (570, 85)], fill='black', width=6)
+    source = BytesIO()
+    figure.save(source, format='PNG')
+    with TestClient(app) as client:
+        admin = setup(client)
+        with db.connect() as connection:
+            project = db.put(connection, 'projects', {'name': '普通考试'})
+            subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '综合测试'})
+            group = db.put(connection, 'groups', {'subject_id': subject['id'], 'name': '题卡组'})
+        group_path = f"/api/v1/groups/{group['id']}"
+        admin_path = group_path + '/compatible/ai-sessions'
+        draft_id = str(uuid4())
+        draft = {'id': draft_id, 'group_id': group['id'], 'name': '题卡', 'paper': 'A4', 'sides': 2,
+                 'candidate_length': 9, 'questions': []}
+        created = client.put(f'{group_path}/drafts/{draft_id}', headers=admin,
+            json={'value': draft, 'request_id': str(uuid4()), 'base_version': 0}).raise_for_status().json()
+        session = client.post(group_path + '/paper-ai-sessions', headers=admin, json={
+            'template_id': draft_id, 'base_version': created['draft_version'],
+        }).raise_for_status().json()
+        external = {'Authorization': 'Bearer ' + session['token']}
+        paper_path = '/api/v1/compatible-ai/' + session['id'] + '/paper'
+        figures_path = paper_path + '/figures'
+        upload = {'file': ('diagram.png', source.getvalue(), 'image/png')}
+        assert client.post(figures_path, files=upload).status_code == 401
+        staged = client.post(figures_path, headers=external, files=upload).raise_for_status().json()
+        assert (staged['width'], staged['height']) == (640, 360)
+        assert client.post(figures_path, headers=external, files=upload).json()['id'] == staged['id']
+        proposal = {'request_id': str(uuid4()), 'paper': 'A3', 'sides': 2, 'questions': [
+            *[{'number': i, 'type': 'single', 'points': 2, 'options': 4} for i in range(1, 13)],
+            {'number': 17, 'type': 'subjective', 'points': 12, 'subitems': [
+                {'label': '（1）', 'writing': 'blanks', 'blank_widths': [22, 35]},
+                {'label': '（2）', 'writing': 'blank', 'lines': 2, 'figure_id': str(uuid4())},
+            ]},
+            {'number': 56, 'label': '语法填空（56–58）', 'type': 'subjective', 'points': 6,
+             'writing': 'blanks', 'blank_widths': [24, 26, 28], 'blank_labels': ['56', '57', '58']},
+        ]}
+        unknown = client.put(paper_path, headers=external, json=proposal)
+        assert unknown.status_code in (404, 422), unknown.text
+        proposal['questions'][12]['subitems'][1]['figure_id'] = staged['id']
+        final = client.put(paper_path, headers=external, json=proposal)
+        assert final.is_success, final.text
+        saved = client.get(admin_path, headers=admin, params={'template_id': draft_id}).json()['template']
+        assert all(region['page'] == 1 for question in saved['questions'][:12] for region in question['regions'])
+        subjectives = {q['number']: q for q in saved['questions'] if q['type'] == 'subjective'}
+        assert {n: q['points'] for n, q in subjectives.items()} == {17: 12, 56: 6}
+        grouped = subjectives[17]
+        assert len({(r['page'], r['x']) for r in grouped['regions']}) == 1
+        assert len(grouped['regions']) == 2 and 'parts' not in grouped
+        assert len(display_sources({}, saved, grouped, None)) == 1
+        assert subjectives[56]['print_label'] == '语法填空（56–58）'
+        assert all(number in subjectives[56]['content_html'] for number in ('56', '57', '58'))
+        asset_id = grouped['print_parts'][1]['image_asset_id']
+        printed_figures = []
+
+        class CaptureFigure(paper.PaperCanvas):
+            def drawImage(self, bitmap, *args, **kwargs):
+                if isinstance(bitmap, str) and Path(bitmap).name == f'{asset_id}.png':
+                    printed_figures.append(bitmap)
+                return super().drawImage(bitmap, *args, **kwargs)
+
+        monkeypatch.setattr(paper, 'PaperCanvas', CaptureFigure)
+        assert client.delete(admin_path + '/' + session['id'], headers=admin).is_success
+        printed = client.get(f'/api/v1/templates/{draft_id}/pdf', headers=admin)
+        assert printed.is_success and printed.content.startswith(b'%PDF')
+        assert len(printed_figures) == 1
 
 
 def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, monkeypatch):

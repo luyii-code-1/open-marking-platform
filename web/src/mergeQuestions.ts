@@ -11,7 +11,7 @@ export function questionLabel(q: Pick<Question,'parts'|'number'>) {
 
 export function mergeQuestions(rows:Question[],ids:string[]):Question {
   const selected=rows.filter(q=>ids.includes(q.id)).sort((a,b)=>a.number-b.number)
-  if(selected.length<2||selected.some(q=>q.type!=='subjective'||q.parts))throw Error('请选择至少两道独立主观题')
+  if(selected.length<2||selected.some(q=>q.type!=='subjective'||q.parts||q.print_parts))throw Error('请选择至少两道独立主观题')
   if(selected.some(q=>!q.regions.length))throw Error('请先为每道题框选作答区域')
   const first=selected[0]
   const parts=selected.map(q=>{

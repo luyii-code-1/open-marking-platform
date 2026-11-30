@@ -121,6 +121,7 @@ def main():
                           '/api/v1/groups/{group_id}/compatible/reference','/api/v1/templates/{identifier}/compatible/trial',
                           '/api/v1/groups/{group_id}/compatible/ai-sessions','/api/v1/compatible-ai/{session_id}',
                           '/api/v1/compatible-ai/{session_id}/finish','/api/v1/compatible-ai/{session_id}/paper',
+                          '/api/v1/compatible-ai/{session_id}/paper/figures',
                           '/api/v1/groups/{group_id}/paper-ai-sessions',
                           '/api/v1/projects/{identifier}/statistics','/api/v1/projects/{identifier}/statistics/results',
                           '/api/v1/projects/{identifier}/statistics/paper-preview'):

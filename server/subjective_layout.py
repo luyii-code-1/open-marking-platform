@@ -36,10 +36,11 @@ def reflow(template):
     def slot_for(region):
         column=max(0,min(count-1,int((region.get('anchor_x',region.get('x',12))-12+.01)/(panel_width+8))))
         return (int(region.get('anchor_page',region.get('page',1)))-1)*count+column
-    obstacles=[r for q in value.get('questions',[]) if q['type']!='subjective' for r in q.get('regions',[])]+value.get('print_notes',[])+value.get('forbidden_regions',[])
+    questions=value.get('questions',[])
+    movable=[q for q in questions if q['type']=='subjective' and not q.get('print_parts')]
+    obstacles=[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+value.get('print_notes',[])+value.get('forbidden_regions',[])
     blocks=[]
-    for question in value.get('questions',[]):
-        if question.get('type')!='subjective':continue
+    for question in movable:
         parts=question.get('parts') or [question]
         for part in parts:
             regions=[r for r in question.get('regions',[]) if not question.get('parts') or r.get('part_number')==part['number']]
@@ -50,9 +51,9 @@ def reflow(template):
                 blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(part['number'],region_index),
                                'slot':slot_for(first) if first else len(slots),'y':first.get('anchor_y',first['y']) if first else 0})
     blocks.sort(key=lambda block:(block['slot'],block['y'],block['prompt']['number']))
-    for question in value.get('questions',[]):
-        if question.get('type')=='subjective':question['regions']=[]
-    cursor_slot=0;cursor_y=slots[0]['top'];placed=[];by_question={id(q):[] for q in value.get('questions',[]) if q.get('type')=='subjective'}
+    for question in movable:
+        question['regions']=[]
+    cursor_slot=0;cursor_y=slots[0]['top'];placed=[];by_question={id(q):[] for q in movable}
     for block in blocks:
         preferred=min(block['slot'],len(slots)-1) if block['first'] else cursor_slot
         start=max(cursor_slot,preferred)
@@ -74,8 +75,8 @@ def reflow(template):
         if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
         by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
         cursor_slot=index;cursor_y=y+height+2
-    for question in value.get('questions',[]):
-        if question.get('type')=='subjective':question['regions']=[area for _,area in sorted(by_question[id(question)],key=lambda item:item[0])]
+    for question in movable:
+        question['regions']=[area for _,area in sorted(by_question[id(question)],key=lambda item:item[0])]
     from .template_checks import issues
     errors=issues(value,require_answers=False)
     if errors:raise ValueError('；'.join(errors))

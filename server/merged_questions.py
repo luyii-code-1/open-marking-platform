@@ -1,7 +1,11 @@
 """A single scoring item may print several individually numbered prompts."""
+import math
+
+from .identifiers import canonical
 from .scoring import cents
 
 PRINT_FIELDS=('number','points','style','lines','cell_size','content_html','image_asset_id','image_height','image_box')
+BLOCK_FIELDS=(*PRINT_FIELDS[2:], 'print_label')
 
 
 def label(question):
@@ -12,10 +16,69 @@ def label(question):
     return '、'.join(map(str,numbers))
 
 
+def _validate_print_label(value):
+    if not isinstance(value,str) or not 1<=len(value.strip())<=64 or any(ord(char)<32 for char in value):
+        raise ValueError('印刷题号应为1至64个可见字符')
+
+
+def _validate_block(part):
+    if 'print_label' in part:
+        _validate_print_label(part['print_label'])
+    style=part.get('style','line')
+    if style not in ('line','grid','rich','none'):
+        raise ValueError('大题答题区样式无效')
+    if style=='line' and 'lines' in part and (type(part['lines']) is not int or not 1<=part['lines']<=100):
+        raise ValueError('横线行数应为1至100')
+    if style=='grid' and (type(part.get('cell_size',8)) not in (int,float) or not 4<=part.get('cell_size',8)<=20):
+        raise ValueError('作文格大小应为4至20毫米')
+    if 'content_html' in part and not isinstance(part['content_html'],str):
+        raise ValueError('大题富文本内容应为文字')
+    if part.get('image_asset_id'):
+        canonical(part['image_asset_id'])
+        height=part.get('image_height',25)
+        if type(height) not in (int,float) or not math.isfinite(height) or height<=0:
+            raise ValueError('插图高度应为有限正数')
+        if (box:=part.get('image_box')) is not None:
+            if (not isinstance(box,dict) or any(type(box.get(k)) not in (int,float) or not math.isfinite(box[k])
+                for k in ('x','y','width','height')) or min(box['x'],box['y'])<0 or min(box['width'],box['height'])<=0):
+                raise ValueError('插图位置或尺寸无效')
+
+
+def print_blocks(question):
+    """Expand print-only areas while retaining the original scoring identity."""
+    if 'print_label' in question:
+        _validate_print_label(question['print_label'])
+    if 'print_parts' not in question:
+        yield question
+        return
+    parts=question['print_parts']
+    if question.get('type')!='subjective' or 'parts' in question or not isinstance(parts,list) or not 1<=len(parts)<=64:
+        raise ValueError('大题印刷区应包含1至64项主观作答区')
+    if any(not isinstance(part,dict) or set(part)-set(BLOCK_FIELDS) for part in parts):
+        raise ValueError('大题印刷区只接受印刷字段')
+    regions=question.get('regions',[])
+    if not isinstance(regions,list) or any(not isinstance(r,dict) or type(r.get('print_part')) is not int
+        or not 1<=r['print_part']<=len(parts) for r in regions):
+        raise ValueError('答题区缺少所属大题印刷序号')
+    base={k:v for k,v in question.items() if k not in BLOCK_FIELDS and k not in ('print_parts','regions')}
+    for index,part in enumerate(parts,1):
+        _validate_block(part)
+        matched=[region for region in regions if region['print_part']==index]
+        if not matched:
+            raise ValueError(f'第{question["number"]}题缺少第{index}项印刷作答区')
+        item={**base,**part,'regions':matched}
+        if index==1 and 'print_label' in question:
+            item.setdefault('print_label',question['print_label'])
+        yield item
+
+
 def print_questions(template):
     for q in template.get('questions',[]):
+        if 'print_parts' in q:
+            yield from print_blocks(q)
+            continue
         if 'parts' not in q:
-            yield q
+            yield from print_blocks(q)
             continue
         parts=q['parts']
         if q.get('type')!='subjective' or not isinstance(parts,list) or len(parts)<2:

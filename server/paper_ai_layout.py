@@ -1,10 +1,15 @@
 """Build a printable system card from a structured reading of an exam paper."""
 from copy import deepcopy
+from html import escape
 from math import ceil, floor
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
 
 from . import sheet_style
 from .omr import dimensions, panels
+from .paper_fonts import FONT
 from .subjective_layout import required_height
 from .template_checks import issues
 
@@ -36,6 +41,37 @@ def _integer(value, minimum, maximum, label):
     return value
 
 
+def _answer_format(data, label):
+    writing = data.get('writing', 'blank')
+    if writing not in ('blank', 'blanks', 'lines', 'essay'):
+        raise ValueError(f'{label}作答样式应为 blank、blanks、lines 或 essay')
+    item = {'writing': writing}
+    if writing == 'essay':
+        item['characters'] = _integer(data.get('characters', 600), 1, 2000, label + '字数')
+    elif writing == 'blanks':
+        widths = data.get('blank_widths')
+        if not isinstance(widths, list) or not 1 <= len(widths) <= 100:
+            raise ValueError(f'{label}须提供 1 至 100 段短横线的宽度')
+        item['blank_widths'] = [_integer(width, 12, 100, label + '短横线宽度（毫米）') for width in widths]
+        if 'blank_labels' in data:
+            labels = data['blank_labels']
+            if not isinstance(labels, list) or len(labels) != len(widths):
+                raise ValueError(f'{label}短横线标签数量须与短横线一致')
+            item['blank_labels'] = [_plain(value, 8, label + '短横线标签') for value in labels]
+    else:
+        item['lines'] = _integer(data.get('lines', 4 if writing == 'lines' else 3), 1, 32, label + '作答行数')
+    if 'figure_id' in data:
+        identifier = data['figure_id']
+        try:
+            canonical = str(UUID(identifier)) if isinstance(identifier, str) else None
+        except ValueError:
+            canonical = None
+        if canonical is None or canonical != identifier:
+            raise ValueError(f'{label}请引用已上传的原卷插图')
+        item['figure_id'] = canonical
+    return item
+
+
 def validate_paper_spec(body, *, statistics=False):
     """Keep only recognised exam facts and layout hints from the request."""
     questions = body.get('questions')
@@ -55,6 +91,8 @@ def validate_paper_spec(body, *, statistics=False):
         if statistics:
             if kind not in ('single', 'multiple'):
                 raise ValueError(f'{label}须为单选或多选，请将非选择项写入待核对事项')
+            if 'figure_id' in question or 'subitems' in question:
+                raise ValueError(f'{label}统计题只需提供选项信息')
             item = dict(number=number, type=kind, options=_integer(question.get('options'), 2, 26, label + '选项数'))
             if question.get('title') is not None:
                 item['title'] = _plain(question['title'], 64, label + '题目说明')
@@ -68,19 +106,24 @@ def validate_paper_spec(body, *, statistics=False):
             raise ValueError(f'{label}满分应为 0.01 至 1000 的分值，未知时用 null')
         item = dict(number=number, type=kind, points=points)
         if kind == 'subjective':
-            writing = question.get('writing', 'blank')
-            if writing not in ('blank', 'blanks', 'lines', 'essay'):
-                raise ValueError(f'{label}作答样式应为 blank、blanks、lines 或 essay')
-            item['writing'] = writing
-            if writing == 'essay':
-                item['characters'] = _integer(question.get('characters', 600), 1, 2000, label + '字数')
-            elif writing == 'blanks':
-                widths = question.get('blank_widths')
-                if not isinstance(widths, list) or not 1 <= len(widths) <= 100:
-                    raise ValueError(f'{label}须提供 1 至 100 段短横线的宽度')
-                item['blank_widths'] = [_integer(width, 12, 100, label + '短横线宽度（毫米）') for width in widths]
+            if 'label' in question:
+                item['label'] = _plain(question['label'], 40, label + '印刷题号')
+            if 'subitems' in question:
+                subitems = question['subitems']
+                if (not isinstance(subitems, list) or not 1 <= len(subitems) <= 32
+                        or any(not isinstance(subitem, dict) for subitem in subitems)):
+                    raise ValueError(f'{label}须提供 1 至 32 个作答分项')
+                if 'figure_id' in question:
+                    raise ValueError(f'{label}请把插图关联到对应作答分项')
+                item['subitems'] = []
+                for subitem in subitems:
+                    marker = _plain(subitem.get('label'), 20, label + '小题标记')
+                    item['subitems'].append({'label': marker, **_answer_format(subitem, f'{label} {marker}')})
+                markers = [subitem['label'] for subitem in item['subitems']]
+                if len(set(markers)) != len(markers):
+                    raise ValueError(f'{label}的小题标记请保持唯一')
             else:
-                item['lines'] = _integer(question.get('lines', 4 if writing == 'lines' else 3), 1, 32, label + '作答行数')
+                item.update(_answer_format(question, label))
         else:
             options = question.get('options')
             item['options'] = None if options is None else _integer(options, 2, 26, label + '选项数')
@@ -112,6 +155,15 @@ def _number_text(numbers):
             start = end = number
     groups.append(str(start) if start == end else f'{start}–{end}')
     return '、'.join(groups)
+
+
+def _print_style(data):
+    writing = data.get('writing', 'blank')
+    if writing == 'essay':
+        return {'style': 'grid', 'cell_size': _GRID_CELL}
+    if writing == 'lines':
+        return {'style': 'line', 'lines': data['lines']}
+    return {'style': 'rich' if writing == 'blanks' else 'none'}
 
 
 def _new_questions(template, spec, statistics):
@@ -152,14 +204,10 @@ def _new_questions(template, spec, statistics):
                     question[key] = old[key]
         if kind != 'subjective':
             question.update(options=options, choice_style='compact')
-        elif data.get('writing') == 'essay':
-            question.update(style='grid', cell_size=_GRID_CELL)
-        elif data.get('writing') == 'lines':
-            question.update(style='line', lines=data['lines'])
-        elif data.get('writing') == 'blanks':
-            question['style'] = 'rich'
         else:
-            question['style'] = 'none'
+            question.update(_print_style(data))
+            if 'label' in data:
+                question['print_label'] = data['label']
         result.append((question, data))
     submitted = {item['number'] for item in spec['questions']}
     if any(q.get('answer') and q['number'] not in submitted for q in existing.values()):
@@ -202,15 +250,20 @@ def _place_choices(choices, slots, panel_width):
         y += _CHOICE_GROUP_PITCH
 
 
-def _blank_content(widths, available):
+def _blank_content(widths, available, labels=None):
     rows, row, used = [], [], 0
-    for width in widths:
+    for index, width in enumerate(widths):
+        marker = labels[index] if labels is not None else ''
+        prefix = f'<span style="font-size:9pt">{escape(marker)}&nbsp;</span>' if marker else ''
+        occupied = width + (pdfmetrics.stringWidth(marker + '\u00a0', FONT, 9) / mm if marker else 0)
+        if occupied > available:
+            return None
         gap = _BLANK_GAP if row else 0
-        if row and used + gap + width > available:
+        if row and used + gap + occupied > available:
             rows.append(row)
             row, used, gap = [], 0, 0
-        row.append(f'<span data-answer-line="{width}">&nbsp;</span>')
-        used += gap + width
+        row.append(f'{prefix}<span data-answer-line="{width}">&nbsp;</span>')
+        used += gap + occupied
     rows.append(row)
     space = '<span style="font-size:12pt">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>'
     return ''.join(f'<div data-line-leading="22.68">{space.join(row)}</div>' for row in rows)
@@ -221,7 +274,59 @@ def _subjective_region(page, left, top, width, height):
                 anchor_page=page, anchor_x=left, anchor_y=top)
 
 
-def _place(template, proposed):
+def _measure_block(block, spec, width, template, figures):
+    style = block['style']
+    figure_height = 0
+    if figure_id := spec.get('figure_id'):
+        if figure_id not in figures:
+            raise ValueError('请先上传题目所引用的原卷插图')
+        figure = figures[figure_id]
+        figure_height = round(min(108, (width - 6) * figure['height'] / figure['width']), 3)
+        block.update(image_asset_id=figure['asset_id'], image_height=figure_height)
+    if style == 'rich':
+        content = _blank_content(spec['blank_widths'], width - 6, spec.get('blank_labels'))
+        if content is None:
+            return None
+        block['content_html'] = content
+        return required_height(block, width, template)
+    if style == 'grid':
+        row_count = ceil(spec['characters'] / floor((width - 6) / _GRID_CELL))
+        return 13 + row_count * _LINE_STEP + figure_height
+    line_count = spec.get('lines', 1)
+    height = (14 if style == 'line' else 15) + line_count * _LINE_STEP + figure_height
+    return max(height, required_height(block, width, template)) if style == 'line' else height
+
+
+def _find_column(slots, start, y, height):
+    return next((index for index in range(start, len(slots))
+                 if (y if index == start else slots[index][2]) + height <= _BOTTOM), None)
+
+
+def _place_major(question, spec, slots, start, y, width, template, figures):
+    heading = spec.get('label', str(question['number']))
+    blocks, heights = [], []
+    for index, subitem in enumerate(spec['subitems']):
+        marker = subitem['label']
+        block = {**_print_style(subitem), 'print_label': f'{heading} {marker}' if index == 0 else marker}
+        height = _measure_block(block, subitem, width, template, figures)
+        if height is None:
+            return None
+        blocks.append(block)
+        heights.append(height)
+    slot = _find_column(slots, start, y, sum(heights) + 2 * (len(heights) - 1))
+    if slot is None:
+        return None
+    page, left, top = slots[slot]
+    position = y if slot == start else top
+    regions = []
+    for index, height in enumerate(heights, 1):
+        regions.append({**_subjective_region(page, left, position, width, height), 'print_part': index})
+        position += height + 2
+    question.update(print_parts=blocks, regions=regions, review_layout='paper')
+    return slot, position
+
+
+def _place(template, proposed, figures):
     paper_width, _ = dimensions(template)
     count = panels(template)
     panel_width = (paper_width - 24 - (count - 1) * 8) / count
@@ -235,20 +340,25 @@ def _place(template, proposed):
     slot, y = position
 
     for question, spec in ((q, spec) for q, spec in proposed if q['type'] == 'subjective'):
+        if 'subitems' in spec:
+            position = _place_major(question, spec, slots, slot, y, width, template, figures)
+            if position is None:
+                return False
+            slot, y = position
+            continue
         style = question['style']
-        if style == 'rich':
-            # The rich text renderer paints one set of independent answer lines per question.
-            question['content_html'] = _blank_content(spec['blank_widths'], width - 6)
-            height = required_height(question, width, template)
-            while slot < len(slots) and y + height > _BOTTOM:
-                slot += 1
-                if slot < len(slots):
-                    y = slots[slot][2]
-            if slot == len(slots):
+        whole_height = _measure_block(question, spec, width, template, figures)
+        if whole_height is None:
+            return False
+        position = _find_column(slots, slot, y, whole_height)
+        if position is not None and position != slot:
+            slot, y = position, slots[position][2]
+        if style == 'rich' or 'figure_id' in spec:
+            if position is None:
                 return False
             page, left, _ = slots[slot]
-            question['regions'] = [_subjective_region(page, left, y, width, height)]
-            y += height + 2
+            question['regions'] = [_subjective_region(page, left, y, width, whole_height)]
+            y += whole_height + 2
             continue
         if style == 'grid':
             units = ceil(spec['characters'] / floor((width - 6) / _GRID_CELL))
@@ -256,17 +366,6 @@ def _place(template, proposed):
         else:
             units = spec.get('lines', 1)
             base = 14 if style == 'line' else 15
-        if style == 'line':
-            required = required_height(question, width, template)
-            whole_height = max(required, base + units * _LINE_STEP)
-        else:
-            whole_height = base + units * _LINE_STEP
-        position = next((
-            index for index in range(slot, len(slots))
-            if (y if index == slot else slots[index][2]) + whole_height <= _BOTTOM
-        ), None)
-        if position is not None and position != slot:
-            slot, y = position, slots[position][2]
         pieces = []
         while slot < len(slots) and units:
             # An essay continuation keeps the same scoring item as the first area.
@@ -292,11 +391,12 @@ def _place(template, proposed):
     return True
 
 
-def build_paper_draft(template, spec):
+def build_paper_draft(template, spec, *, figures=None):
     """Create geometry in standard paper coordinates and validate the whole draft."""
     statistics = bool(template.get('statistics_mode'))
     spec = validate_paper_spec(spec, statistics=statistics)
     proposed, warnings = _new_questions(template, spec, statistics)
+    figures = figures or {}
     chosen_paper = spec.get('paper', template['paper'])
     columns = panels(template) if chosen_paper == template['paper'] else (2 if chosen_paper == 'A3' else 1)
     preferred = chosen_paper, spec.get('sides', template['sides']), columns
@@ -304,12 +404,13 @@ def build_paper_draft(template, spec):
     if chosen_paper == 'A4' and preferred[1] == 1:
         fallback.insert(1, ('A3', 1, 2))
     validation = []
+    best = None
     for size, sides, columns in dict.fromkeys([preferred, *fallback]):
         draft = {**template, 'paper': size, 'sides': sides, 'sheet_columns': columns,
                  'print_notes': [], 'forbidden_regions': [], 'uniform_subjective': not statistics,
                  'layout_version': 3, 'auto_subjective_layout': not statistics}
         placed = deepcopy(proposed)
-        if not _place(draft, placed):
+        if not _place(draft, placed, figures):
             continue
         draft['questions'] = [question for question, _ in placed]
         if title := spec.get('title'):
@@ -317,11 +418,19 @@ def build_paper_draft(template, spec):
         validation = issues(draft, complete=True, require_answers=False)
         if validation:
             continue
+        draft['auto_subjective_layout'] = False
+        choices_on_back = sum(question['type'] != 'subjective' and question['regions'][0]['page'] == 2
+                              for question in draft['questions'])
+        if best is None or choices_on_back < best[0]:
+            best = choices_on_back, (size, sides, columns), draft
+        if not choices_on_back:
+            break
+    if best is not None:
+        _, (size, sides, columns), draft = best
         if (size, sides, columns) != preferred:
             direction = '双面' if sides == 2 else '单面'
-            warnings.append(f'已用 {size} {direction}保留完整作答空间')
-        draft['auto_subjective_layout'] = False
+            warnings.append(f'已用 {size} {direction}集中排布选择题并预留作答空间')
         return draft, [*warnings, *spec['notes']]
     if validation:
         raise ValueError('；'.join(validation[:8]))
-    raise ValueError('原卷题量或作答空间超出最大题卡版面，请核对重复题号和作答空间估计')
+    raise ValueError('题卡版面不足，请核对题量、插图裁切和作答空间。同一道大题的小题需要排在同一栏。')

@@ -10,9 +10,10 @@ from uuid import UUID, uuid4
 import cv2
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
+from PIL import Image
 
 from . import db as database
-from .compatible_ai_assets import attach_backgrounds
+from .compatible_ai_assets import FIGURE_UPLOAD_LIMIT, attach_backgrounds, attach_figure, prepare_figure
 from .compatible_ai_layout import (
     build_draft,
     calibrate_sample,
@@ -26,7 +27,7 @@ from .dependencies import admin
 from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
 from .storage import local_path
-from .template_checks import issues
+from .template_checks import asset_ids, issues
 from .templates import save_draft_in_db
 
 router = APIRouter(prefix='/api/v1')
@@ -39,6 +40,8 @@ _TOKEN_RE = re.compile(r'omp_ai_[A-Za-z0-9_-]{43}')
 _TOKEN_SECONDS = 60 * 60
 _RETENTION_SECONDS = 24 * 60 * 60
 _MAX_ACTIVE_SESSIONS = 6
+_MAX_FIGURES = 24
+_MAX_FIGURE_BYTES = 48 * 1024 * 1024
 _PRIVATE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
 
 
@@ -300,8 +303,7 @@ def _session_record(db, group_id, template, owner_id):
     for state in active:
         if state['template_id'] == template_id:
             _cancel(state, now)
-            if _mode(state) == 'compatible':
-                retired.append(state['id'])
+            retired.append(state['id'])
             _save(db, state)
     state = {
         'id': str(uuid4()), 'group_id': group_id, 'template_id': template_id, 'owner_id': owner_id,
@@ -431,8 +433,7 @@ def revoke_session(group_id: str, session_id: str, current=Depends(admin)):
         if not state['cancelled']:
             _cancel(state, time.time())
             _save(db, state)
-    if _mode(state) == 'compatible':
-        _forget_session(session_id)
+    _forget_session(session_id)
     return _json(_public(state))
 
 
@@ -463,6 +464,71 @@ def paper_proposal(session_id: str, authorization: str | None = Header(None)):
         return _json(state.get('proposal'))
 
 
+def _allow_paper_figures(state):
+    _require_mode(state, 'paper')
+    if state.get('statistics'):
+        raise _error(422, '请选择普通考试的原卷制卡会话上传作答底图')
+
+
+@router.post(EXTERNAL + '/paper/figures')
+def upload_paper_figure(session_id: str, file: UploadFile = File(), authorization: str | None = Header(None)):
+    with database.connect() as db:
+        state, _, _ = _external_access(db, session_id, authorization)
+        _allow_paper_figures(state)
+    if not _slots.acquire(blocking=False):
+        raise _error(503, '作答底图处理较繁忙，请稍后重试')
+    try:
+        content = file.file.read(FIGURE_UPLOAD_LIMIT + 1)
+        if len(content) > FIGURE_UPLOAD_LIMIT:
+            raise _error(413, '作答底图不能超过 8 MB，请裁取实际绘图区域')
+        png, width, height = prepare_figure(content)
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise _error(422, '请上传可读取的 PNG 或 JPEG 作答底图') from exc
+    except ValueError as exc:
+        raise _error(422, str(exc)) from exc
+    finally:
+        _slots.release()
+    digest = hashlib.sha256(png).hexdigest()
+    created = []
+    try:
+        with database.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            state, _, _ = _external_access(db, session_id, authorization)
+            _allow_paper_figures(state)
+            figures = state.setdefault('figures', {})
+            existing = next((item for item in figures.values() if item['sha256'] == digest), None)
+            if existing:
+                path = _media_path(session_id, existing['source'])
+                if not path.is_file():
+                    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                    created.append(path)
+                    path.write_bytes(png)
+                return _json({key: existing[key] for key in ('id', 'width', 'height')})
+            if len(figures) >= _MAX_FIGURES or sum(item['bytes'] for item in figures.values()) + len(png) > _MAX_FIGURE_BYTES:
+                raise _error(413, '会话最多保留 24 张且合计 48 MB 的作答底图，请缩小图片或重新发起制卡')
+            _directory(session_id).mkdir(parents=True, mode=0o700, exist_ok=True)
+            identifier = str(uuid4())
+            figures[identifier] = {'id': identifier, 'asset_id': str(uuid4()), 'width': width, 'height': height,
+                                   'sha256': digest, 'bytes': len(png), 'source': _write_image(state, png, '.png', created)}
+            _save(db, state)
+    except Exception:
+        _forget_paths(created)
+        raise
+    return _json({'id': identifier, 'width': width, 'height': height})
+
+
+def _paper_figure_refs(state, proposal):
+    attached = {}
+    available = state.get('figures', {})
+    for question in proposal['questions']:
+        for part in (question, *question.get('subitems', ())):
+            if figure_id := part.get('figure_id'):
+                if figure_id not in available:
+                    raise ValueError(f"第 {question['number']} 题作答底图不属于此会话，请先上传该题的底图")
+                attached[figure_id] = available[figure_id]
+    return attached
+
+
 @router.put(EXTERNAL + '/paper')
 def apply_paper_proposal(session_id: str, body: dict, authorization: str | None = Header(None)):
     with database.connect() as db:
@@ -486,23 +552,34 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
             if applied_requests[request_id] != signature:
                 raise _error(409, '保存请求编号重复，请为修改另建请求编号')
             return _json(_public(state))
-        definition, warnings = build_paper_draft(template, proposal)
+        figures = _paper_figure_refs(state, proposal)
+        definition, warnings = build_paper_draft(template, proposal, figures=figures)
+        if figures and not {figure['asset_id'] for figure in figures.values()}.issubset(asset_ids(definition)):
+            raise ValueError('有作答底图未排入题卡，请检查对应题号')
     except (ValueError, TypeError, OverflowError) as exc:
         raise _error(422, str(exc)[:500]) from exc
-    with database.connect() as db:
-        state, _, actor = _external_for_write(db, session_id, authorization, state['generation'])
-        try:
+    created = []
+    try:
+        with database.connect() as db:
+            state, _, actor = _external_for_write(db, session_id, authorization, state['generation'])
+            for figure in figures.values():
+                attach_figure(db, figure, _media_path(session_id, figure['source']), actor['id'], created)
             saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
                 'value': definition, 'base_version': state['template_version'], 'request_id': request_id,
             }, actor)
-        except HTTPException as exc:
+            applied_requests[request_id] = signature
+            state.update(applied=True, template_version=saved['draft_version'],
+                         paper=saved['paper'], sides=saved['sides'], candidate_length=saved.get('candidate_length', 9),
+                         proposal=proposal, applied_requests=dict(list(applied_requests.items())[-32:]),
+                         revision=state['revision'] + 1, message='；'.join(warnings)[:500])
+            _save(db, state)
+    except Exception as exc:
+        _forget_paths(created)
+        if isinstance(exc, HTTPException):
             raise _error(exc.status_code, exc.detail) from exc
-        applied_requests[request_id] = signature
-        state.update(applied=True, template_version=saved['draft_version'],
-                     paper=saved['paper'], sides=saved['sides'], candidate_length=saved.get('candidate_length', 9),
-                     proposal=proposal, applied_requests=dict(list(applied_requests.items())[-32:]),
-                     revision=state['revision'] + 1, message='；'.join(warnings)[:500])
-        _save(db, state)
+        if isinstance(exc, ValueError):
+            raise _error(422, str(exc)[:500]) from exc
+        raise
     return _json(_public(state))
 
 
