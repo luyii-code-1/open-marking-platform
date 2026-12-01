@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { CopyOutlined, DownOutlined, DownloadOutlined, UploadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
-import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Steps, Switch, Tag, Typography, Upload } from 'antd'
+import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Steps, Tag, Typography, Upload } from 'antd'
 import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
 import { importCompatibleSubjective } from './compatibleSubjectiveImport'
 import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJson, type ParsedAiLayout } from './compatibleAiJson'
 import { buildCompatibleCornersPrompt, cornerPixels, cornersForWarp, parseCompatibleCornersJson } from './compatibleCorners'
-import { compatibleSourceOptions } from './TemplateCreationField'
+import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateCreationField'
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
 import { buildCompatibleAiSessionPrompt, useExternalTemplateAi, type ExternalTemplateAiCredential, type ExternalTemplateAiSession } from './externalTemplateAi'
 import './compatible-template.css'
@@ -1244,13 +1244,8 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
         {step === 0 && <>
           <Form layout="vertical">
             <Form.Item label="题卡名称"><Input disabled={blocked} value={value.name} onChange={e => applyTemplateChange({ name: e.target.value }, false)} /></Form.Item>
-            {statistics && !legacyStatistics && <Form.Item label="准考证号">
-              <Space>
-                <Switch checked={!anonymous} disabled={blocked} aria-label="启用准考证号"
-                  onChange={candidate_enabled => { applyTemplateChange({ candidate_enabled }, true); setActiveMark(undefined) }} />
-                <Typography.Text type="secondary">{anonymous ? '每张入库题卡计一份' : '扫描时按考号匹配应考名单'}</Typography.Text>
-              </Space>
-            </Form.Item>}
+            {statistics && !legacyStatistics && <StatisticsCandidateSetting enabled={!anonymous} disabled={blocked}
+              onChange={candidate_enabled => { applyTemplateChange({ candidate_enabled }, true); setActiveMark(undefined) }} />}
             <Space wrap>
               {canChangeSourceMode && (
                 <Select aria-label="样张模式" disabled={blocked} value={profile.mode}
