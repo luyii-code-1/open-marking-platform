@@ -79,6 +79,122 @@ internal static class ScannerBridgeSelfTest
         }
     }
 
+    private static async Task CheckDeviceOutputTimeout(string settingsRoot)
+    {
+        var idle = TimeSpan.FromSeconds(3);
+        using var testDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var stopMarker = Path.Combine(settingsRoot, "stalled-output-stop");
+        var pages = new List<int>();
+        bool timedOut = false;
+        try
+        {
+            await DevicePlugin.Run(Environment.ProcessPath!, new
+            {
+                protocol = DevicePlugin.Protocol, stop_marker = stopMarker, ignore_stop = false,
+            }, async message =>
+            {
+                if (message.GetProperty("type").GetString() != "page") return;
+                pages.Add(message.GetProperty("page").GetInt32());
+                if (pages.Count == 1) await Task.Delay(idle + TimeSpan.FromMilliseconds(100), testDeadline.Token);
+            }, testDeadline.Token, gracefulStop: true, executableArgument: FixtureArgument, outputTimeout: idle);
+        }
+        catch (IOException error) when (error.Message.StartsWith("长时间未收到新扫描页", StringComparison.Ordinal))
+        { timedOut = true; }
+        Check(timedOut && !testDeadline.IsCancellationRequested, "A silent scan driver did not time out within the test deadline.");
+        Check(File.Exists(stopMarker) && pages.SequenceEqual(Enumerable.Range(1, FixturePageCount)),
+            "The timeout interrupted an in-flight page save or lost an acknowledged page.");
+    }
+
+    private static async Task CheckCaptureResume(string settingsRoot)
+    {
+        const string feederStop = "Simulated feeder skew";
+        var queue = new LocalQueue(Path.Combine(settingsRoot, "resume"));
+        var anchor = new BatchRow
+        {
+            Id = Guid.NewGuid().ToString(), LocalGroupId = Guid.NewGuid().ToString(),
+            StatisticsGradeId = "grade", ProjectId = "project", GroupId = "card",
+            TemplateId = "template", TemplateRevision = 3, ConfigSha256 = "config",
+            ServerUrl = "https://resume.example/api/v1/", Label = "续扫测试", ExpectedCount = 4,
+            Sides = 2, CaptureMode = "duplex", DuplexFirstSide = "back",
+        };
+        queue.AddBatch(anchor);
+        queue.SaveDesktopBatch(anchor);
+        // Small fixture images exercise durable capture while the resolution gate keeps recognition offline.
+        using var back = new System.Drawing.Bitmap(48, 64);
+        using var front = new System.Drawing.Bitmap(48, 64);
+        front.SetPixel(10, 10, System.Drawing.Color.Black);
+        using (var controller = new DesktopController(queue, selfTest: true))
+        {
+            try
+            {
+                var error = await controller.Capture(anchor, async receive =>
+                {
+                    await receive(back);
+                    await receive(front);
+                    await receive(back);
+                    throw new IOException(feederStop);
+                }, "auto", resumeInScope: true);
+                Check(error == feederStop, "Feeder fault was not reported after saving the received pages.");
+            }
+            finally { await controller.Close(); }
+        }
+        var complete = queue.Pages(anchor.Id);
+        var incomplete = queue.Batches().Single(batch => batch.Id != anchor.Id);
+        var partial = queue.Pages(incomplete.Id).Single();
+        Check(complete.Count == 2 && partial.Side == "back" && incomplete.Status == "frozen",
+            "The completed sheet and the interrupted sheet did not retain separate records.");
+        foreach (var page in complete) queue.PageUploaded(page.CaptureId, page.CaptureId);
+        queue.BatchStatus(anchor.Id, "paired");
+        var originalPages = complete.Append(partial).ToDictionary(page => page.CaptureId,
+            page => (Page: page, Bytes: File.ReadAllBytes(page.Path)));
+
+        using (var controller = new DesktopController(queue, selfTest: true))
+        {
+            try
+            {
+                var retryError = await controller.Capture(incomplete, _ => Task.FromException(new IOException(feederStop)),
+                    "auto", resumeInScope: true);
+                Check(retryError == feederStop && queue.Batches().Count == 2,
+                    "A restart that received no image left an empty physical record.");
+                foreach (var previous in queue.Batches().ToArray())
+                {
+                    var error = await controller.Capture(previous, async receive =>
+                    {
+                        await receive(back);
+                        await receive(front);
+                    }, "auto", resumeInScope: true);
+                    Check(error is null, "The same logical batch could not resume from a prior physical record.");
+                }
+            }
+            finally { await controller.Close(); }
+        }
+
+        var batches = queue.Batches();
+        Check(batches.Count == 4 && batches.All(batch =>
+            OnlineWorkspace.ScopeKeyForLocal(batch) == OnlineWorkspace.ScopeKeyForLocal(anchor)
+            && batch.TemplateId == anchor.TemplateId && batch.TemplateRevision == anchor.TemplateRevision
+            && batch.ConfigSha256 == anchor.ConfigSha256 && batch.ExpectedCount == anchor.ExpectedCount
+            && batch.DuplexFirstSide == anchor.DuplexFirstSide),
+            "Resume changed the logical batch, grade, or saved capture configuration.");
+        var pages = batches.SelectMany(batch => queue.Pages(batch.Id)).ToDictionary(page => page.CaptureId);
+        var originalChecksums = complete.ToDictionary(page => page.Side, page => page.Sha256);
+        Check(pages.Count == 7 && batches.Where(batch => batch.Id != anchor.Id && batch.Id != incomplete.Id).All(batch =>
+        {
+            var sheet = queue.Pages(batch.Id);
+            return sheet.Count == 2 && sheet.All(page => page.Sequence == 1 && page.Sha256 == originalChecksums[page.Side]);
+        }), "Rescanned images were discarded, mixed with another sheet, or given duplicate capture IDs.");
+        foreach (var (id, previous) in originalPages)
+        {
+            var saved = pages[id];
+            Check(saved.Path == previous.Page.Path && saved.Sha256 == previous.Page.Sha256
+                && File.ReadAllBytes(saved.Path).SequenceEqual(previous.Bytes), "Resume changed an existing original image.");
+        }
+        Check(queue.Pages(anchor.Id).All(page => page.Status == "uploaded")
+            && batches.Single(batch => batch.Id == anchor.Id).Status == "paired"
+            && batches.Single(batch => batch.Id == incomplete.Id).Status == "frozen"
+            && queue.Pages(incomplete.Id).Count == 1, "Resume changed the uploaded sheet or filled a historical missing face.");
+    }
+
     public static async Task Run(bool discover)
     {
         var path=System.IO.Path.Combine(AppContext.BaseDirectory,"NAPS2.Worker.exe");
@@ -133,6 +249,8 @@ internal static class ScannerBridgeSelfTest
         {
             await CheckDeviceCancellation(settingsRoot, ignoreStop: false);
             await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
+            await CheckDeviceOutputTimeout(settingsRoot);
+            await CheckCaptureResume(settingsRoot);
             var first="https://first.example/api/v1/";
             var second="https://second.example/api/v1/";
             System.IO.File.WriteAllText(System.IO.Path.Combine(settingsRoot,"desktop-settings.json"),JsonSerializer.Serialize(new{server_url=first,servers=new[]{first,second}}));

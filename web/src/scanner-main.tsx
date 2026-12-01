@@ -582,14 +582,19 @@ function Scanner() {
     }
     let id = batchId
     let runScope = scopeKey || scannerBatchScope(batch || { id })
-    if (!batch || batch.status !== 'open' || (batch.total > 0 && (batch.sides === 1 || batch.capture_mode === 'duplex'))) {
+    const hostResumesBatch = state.capabilities?.resume_acquisition === true
+    const closedStandalone = batch && !batch.local_group_id && batch.status !== 'open'
+    const needsLegacySibling = batch && !hostResumesBatch && (
+      batch.status !== 'open' || (batch.total > 0 && (batch.sides === 1 || batch.capture_mode === 'duplex'))
+    )
+    if (!batch || closedStandalone || needsLegacySibling) {
       const anchorName = activeMergedBatch?.name || batch?.name || `第 ${groupBatchesMerged.length + 1} 批`
       const anchorGroupId = activeMergedBatch?.local_group_id || batch?.local_group_id || ''
       const next = await action('createBatch', {
         group_id: group.id,
         ...gradeBatchArgs,
         name: anchorName,
-        local_batch: !!anchorGroupId || true,
+        local_batch: true,
         local_group_id: anchorGroupId || 'new',
         expected_count: expectedForBatch(activeMergedBatch || batch) || 0,
         room_tag_ids: [],
@@ -599,20 +604,22 @@ function Scanner() {
       if (!next) return
       id = next.id
       setBatch(id)
-      if (!scopeKey) {
-        runScope = scannerBatchScope(next)
-        setScopeKey(runScope)
-      }
+      runScope = scannerBatchScope(next)
+      if (runScope !== scopeKey) setScopeKey(runScope)
     }
     const started = await action('start', { batch_id: id, device_id: device, side })
     if (started) {
+      const anchorId = started.batch_id || id
+      const activeScope = started.scope_key || runScope
+      if (anchorId !== id) setBatch(anchorId)
+      if (activeScope !== runScope) setScopeKey(activeScope)
       setScanRun({
-        anchorId: id,
+        anchorId,
         previousIds: state.batches.map((r: Row) => r.id),
         groupId,
-        scopeKey: runScope,
+        scopeKey: activeScope,
       })
-      setScanView('run')
+      setScanView('room')
     }
   }
 
@@ -668,7 +675,7 @@ function Scanner() {
     }
   }
 
-  async function startNormalUpload(retryBatchIds?: string[]) {
+  const startNormalUpload = useCallback(async (retryBatchIds?: string[]) => {
     if (!hostCaps.normalUpload) {
       message.warning('当前客户端宿主暂不支持仅上传正常卷，请更新安装包后使用。')
       return
@@ -687,7 +694,7 @@ function Scanner() {
       await reload()
       throw e
     }
-  }
+  }, [hostCaps.normalUpload, batchId, groupId, scopeKey, message, reload])
 
   function confirmBatchUpload() {
     if (!online) {
@@ -915,6 +922,7 @@ function Scanner() {
             batchJobRunning={!!job?.running}
             onConfirmUpload={confirmBatchUpload}
             viewingBatch={scanView === 'room'}
+            canIgnoreStatisticsProblems={!attendance && state.viewGroup === groupId && state.viewScope === scopeKey}
             onSelectBatchScope={() => setScanView('room')}
             liveLabel={liveLabel}
             capturing={!!state.capturing}
@@ -940,7 +948,7 @@ function Scanner() {
                     onClick={() => void action('stop')}>停止扫描</Button>
                 : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
                     disabled={deskLocked || !!group.frozen || !online || gradeCreationBlocked}
-                    onClick={() => void startScan()}>开始扫描</Button>}
+                    onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
               <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !online || gradeCreationBlocked || (!!batch && batch.status !== 'open')}
                 onClick={() => void action('import', { batch_id: batchId, side })}>导入图像</Button>
             </>}

@@ -90,17 +90,16 @@ const samplePapers = [
   },
 ]
 
-// 1. Default todo tab includes blocked + pending, ordered blocked first, then by number
-const todoPage = mod.filterAndPaginatePapers(samplePapers, { tab: 'todo', query: '', page: 1, pageSize: 1 })
-assert.deepEqual(todoPage.counts, { todo: 2, upload: 1, blocked: 1, uploaded: 1, excluded: 1, all: 4 })
-assert.equal(todoPage.totalFiltered, 2)
-assert.equal(todoPage.pageItems[0].id, 'p3')
-
-// 2. Search operates across entire dataset BEFORE pagination (query matches item on page 2 -> returns on page 1)
-const searchFromPage2 = mod.filterAndPaginatePapers(samplePapers, { tab: 'todo', query: '张三', page: 2, pageSize: 1 })
-assert.equal(searchFromPage2.totalFiltered, 1)
-assert.equal(searchFromPage2.safePage, 1)
-assert.equal(searchFromPage2.pageItems[0].id, 'p1')
+// Queue chronology does not change when a newer sheet is blocked or an earlier sheet is confirmed.
+const todo = mod.filterDeskPapers([...samplePapers].reverse(), { tab: 'todo', query: '' })
+assert.deepEqual(todo.counts, { todo: 2, upload: 1, blocked: 1, uploaded: 1, excluded: 1, all: 4 })
+assert.deepEqual(todo.filtered.map(paper => paper.id), ['p1', 'p3'])
+const all = mod.filterDeskPapers([...samplePapers].reverse(), { tab: 'all', query: '' })
+assert.deepEqual(all.filtered.map(paper => paper.number), [1, 2, 3, 4])
+const search = mod.filterDeskPapers(samplePapers, { tab: 'todo', query: '张三' })
+assert.deepEqual(search.filtered.map(paper => paper.id), ['p1'])
+assert.equal(mod.isAtQueueEnd(180, 200, 385), true)
+assert.equal(mod.isAtQueueEnd(160, 200, 385), false)
 
 // 3. Batch preflight checks eligibility and captureIds (both front + back included for duplex)
 const retryPreflight = mod.preflightBatchOperation([samplePapers[0], samplePapers[1], samplePapers[2], samplePapers[3]], 'retry', {

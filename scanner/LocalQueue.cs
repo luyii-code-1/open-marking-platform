@@ -80,7 +80,7 @@ public sealed partial class LocalQueue
         INSERT INTO batches(id,server_url,group_id,label,room,paper,sides,back_order,status,created_at,template_id,template_revision,capture_mode,duplex_first_side,statistics_grade_id)
         VALUES($id,$server,$group,$label,$room,$paper,$sides,$ordering,'open',$at,$template,$revision,$mode,$first,$statistics_grade)
         """, ("$id", batch.Id), ("$server", batch.ServerUrl), ("$group", batch.GroupId), ("$label", batch.Label),
-        ("$room", batch.Room), ("$paper", batch.Paper), ("$sides", batch.Sides), ("$ordering", batch.BackOrder), ("$at", DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss")), ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$mode", batch.CaptureMode), ("$first", batch.DuplexFirstSide), ("$statistics_grade", batch.StatisticsGradeId));
+        ("$room", batch.Room), ("$paper", batch.Paper), ("$sides", batch.Sides), ("$ordering", batch.BackOrder), ("$at", CaptureTimestamp()), ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$mode", batch.CaptureMode), ("$first", batch.DuplexFirstSide), ("$statistics_grade", batch.StatisticsGradeId));
 
     public void BindTemplate(BatchRow batch) => Execute("UPDATE batches SET template_id=$template,template_revision=$revision WHERE id=$id", ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$id", batch.Id));
 
@@ -88,12 +88,25 @@ public sealed partial class LocalQueue
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT id,server_url,group_id,label,room,paper,sides,back_order,status,error,created_at,template_id,template_revision,capture_mode,duplex_first_side,project_id,subject_id,config_sha256,template_json,roster_json,local_pairs_json FROM batches ORDER BY created_at DESC";
+        cmd.CommandText = """
+            SELECT id,server_url,group_id,label,room,paper,sides,back_order,status,error,created_at,template_id,
+                template_revision,capture_mode,duplex_first_side,project_id,subject_id,config_sha256,
+                template_json,roster_json,local_pairs_json,room_tags_json,local_group_id,expected_count,
+                roster_mode,statistics_grade_id
+            FROM batches ORDER BY created_at DESC
+            """;
         using var row = cmd.ExecuteReader();
         var list = new List<BatchRow>();
-        while (row.Read()) list.Add(new BatchRow { Id = row.GetString(0), ServerUrl = row.GetString(1), GroupId = row.GetString(2), Label = row.GetString(3), Room = row.GetString(4), Paper = row.GetString(5), Sides = row.GetInt32(6), BackOrder = row.GetString(7), Status = row.GetString(8), Error = row.GetString(9), CreatedAt = row.GetString(10), TemplateId = row.GetString(11), TemplateRevision = row.GetInt32(12), CaptureMode = row.GetString(13), DuplexFirstSide = row.GetString(14) });
-        row.Close();
-        foreach (var batch in list) LoadDesktopFields(db,batch);
+        while (row.Read()) list.Add(new BatchRow {
+            Id = row.GetString(0), ServerUrl = row.GetString(1), GroupId = row.GetString(2), Label = row.GetString(3),
+            Room = row.GetString(4), Paper = row.GetString(5), Sides = row.GetInt32(6), BackOrder = row.GetString(7),
+            Status = row.GetString(8), Error = row.GetString(9), CreatedAt = row.GetString(10), TemplateId = row.GetString(11),
+            TemplateRevision = row.GetInt32(12), CaptureMode = row.GetString(13), DuplexFirstSide = row.GetString(14),
+            ProjectId = row.GetString(15), SubjectId = row.GetString(16), ConfigSha256 = row.GetString(17),
+            TemplateJson = row.GetString(18), RosterJson = row.GetString(19), LocalPairsJson = row.GetString(20),
+            RoomTagsJson = row.GetString(21), LocalGroupId = row.GetString(22), ExpectedCount = row.GetInt32(23),
+            RosterMode = row.GetString(24), StatisticsGradeId = row.GetString(25)
+        });
         return list;
     }
 
@@ -170,7 +183,7 @@ public sealed partial class LocalQueue
         cmd.Parameters.AddWithValue("$batch", batch.Id);
         cmd.Parameters.AddWithValue("$side", side);
         var sequence = slot?.Sequence ?? Convert.ToInt32(cmd.ExecuteScalar());
-        var capturedAt = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        var capturedAt = CaptureTimestamp();
         cmd.CommandText = "INSERT INTO pages(capture_id,batch_id,side,sequence,path,sha256,status,error,quality_report,jpeg_quality,created_at) VALUES($id,$batch,$side,$sequence,$path,$sha,$status,$error,$quality,$jpeg,$at)";
         cmd.Parameters.AddWithValue("$id", captureId);
         cmd.Parameters.AddWithValue("$sequence", sequence);
@@ -228,5 +241,7 @@ public sealed partial class LocalQueue
     }
     public void PageError(string id, string error, bool blocked = false) => Execute("UPDATE pages SET error=$error,status=$status WHERE capture_id=$id", ("$id", id), ("$error", error), ("$status", blocked ? "blocked" : "pending"));
     public void RetryBlocked(string batchId) => Execute("UPDATE pages SET status='pending',error='' WHERE batch_id=$batch AND status='blocked'", ("$batch", batchId));
+    private static string CaptureTimestamp() => DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture);
     public void BatchStatus(string id, string status, string error = "") => Execute("UPDATE batches SET status=$status,error=$error WHERE id=$id", ("$id", id), ("$status", status), ("$error", error));
+    public void MarkCaptureIncomplete(string id) => Execute("UPDATE batches SET status='frozen',error='双面缺页，请核对原图' WHERE id=$id AND status='open'", ("$id", id));
 }

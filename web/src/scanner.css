@@ -106,7 +106,8 @@ html, body, #root { height: 100%; margin: 0; }
 .scan-toolbar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .scan-table-search { width: 198px; max-width: 100%; }
 .scan-batch-bar { flex-shrink: 0; padding: 7px 10px; background: #eaf4ff; border: 1px solid #cde5ff; border-radius: 6px; }
-.scan-table-wrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.scan-table-wrap { flex: 1; min-height: 0; overflow: hidden; }
+.scan-table-wrap .ant-table-tbody-virtual-holder { overscroll-behavior: contain; }
 .scan-row-blocked > td { background: #fffbef; }
 .scan-row-confirmed > td { background: #fbfdfb; }
 .scan-cell-sheet, .scan-cell-identity, .scan-cell-status { display: grid; gap: 2px; }

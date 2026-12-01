@@ -61,6 +61,7 @@ export type NormalUploadSummary = {
   group_frozen: boolean
   uploadable_sheets: number
   uploadable_batches: number
+  uploadable_batch_ids?: string[]
   remaining_pending_sheets: number
   confirmed_sheets: number
   skipped: NormalUploadSkippedItem[]
@@ -164,16 +165,10 @@ export function summarizeDeskTabs(papers: DeskPaper[]): Record<DeskFilterTab, nu
   return counts
 }
 
-export function filterAndPaginatePapers(
+export function filterDeskPapers(
   papers: DeskPaper[],
-  options: { tab: DeskFilterTab; query: string; page: number; pageSize: number },
-): {
-  counts: Record<DeskFilterTab, number>
-  filtered: DeskPaper[]
-  pageItems: DeskPaper[]
-  safePage: number
-  totalFiltered: number
-} {
+  options: { tab: DeskFilterTab; query: string },
+) {
   const counts = summarizeDeskTabs(papers)
   const term = options.query.trim().toLocaleLowerCase()
 
@@ -218,28 +213,11 @@ export function filterAndPaginatePapers(
       })
     : byTab
 
-  const ordered = [...filtered].sort((a, b) => {
-    if (options.tab === 'todo') {
-      const aBlocked = a.stage_group === 'blocked' ? 0 : 1
-      const bBlocked = b.stage_group === 'blocked' ? 0 : 1
-      if (aBlocked !== bBlocked) return aBlocked - bBlocked
-    }
-    return a.number - b.number
-  })
+  return { counts, filtered: filtered.sort((a, b) => a.number - b.number) }
+}
 
-  const pageSize = Math.max(1, options.pageSize)
-  const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize))
-  const safePage = Math.min(Math.max(1, options.page), totalPages)
-  const start = (safePage - 1) * pageSize
-  const pageItems = ordered.slice(start, start + pageSize)
-
-  return {
-    counts,
-    filtered: ordered,
-    pageItems,
-    safePage,
-    totalFiltered: ordered.length,
-  }
+export function isAtQueueEnd(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
+  return scrollHeight - clientHeight - scrollTop <= 12
 }
 
 export function preflightBatchOperation(

@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AuditOutlined, CheckCircleOutlined, CheckOutlined, CloseCircleOutlined, CloseOutlined,
   CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
   FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, Badge, Card, Dropdown, Empty, Input, Modal, Pagination, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import type { TableRef } from 'antd/es/table'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
 import {
   describeHostCapabilities,
-  filterAndPaginatePapers,
+  filterDeskPapers,
+  isAtQueueEnd,
   paperFaces,
   preflightBatchOperation,
   type BatchOperationKind,
@@ -188,6 +190,7 @@ type Props = {
   onConfirmUpload: () => void
   onSelectBatchScope: () => void
   viewingBatch: boolean
+  canIgnoreStatisticsProblems: boolean
   liveLabel: string
   capturing: boolean
   syncing: boolean
@@ -241,14 +244,21 @@ function faceTag(side: string, face?: DeskFace | null) {
 export function ScanDesk(p: Props) {
   const [tab, setTab] = useState<DeskFilterTab>('todo')
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [followLatest, setFollowLatest] = useState(true)
+  const [queueHeight, setQueueHeight] = useState(240)
+  const queueWrap = useRef<HTMLDivElement>(null)
+  const queueTable = useRef<TableRef>(null)
+  const lastScrollTop = useRef(0)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [preflight, setPreflight] = useState<BatchPreflightSummary | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [normalConfirmOpen, setNormalConfirmOpen] = useState(false)
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [jobModalOpen, setJobModalOpen] = useState(false)
+  const [autoUpload, setAutoUpload] = useState(() => {
+    try { return localStorage.getItem('omp-auto-upload-normal') === 'true' } catch { return false }
+  })
+  const attemptedAutoUploads = useRef(new Set<string>())
 
   useEffect(() => {
     if (p.capturing) {
@@ -260,7 +270,6 @@ export function ScanDesk(p: Props) {
 
   useEffect(() => {
     setSelectedKeys([])
-    setPage(1)
   }, [p.scopeKey])
 
   useEffect(() => {
@@ -272,13 +281,33 @@ export function ScanDesk(p: Props) {
   }, [p.papers])
 
   const view = useMemo(
-    () => filterAndPaginatePapers(p.papers, { tab, query: search, page, pageSize }),
-    [p.papers, tab, search, page, pageSize],
+    () => filterDeskPapers(p.papers, { tab, query: search }),
+    [p.papers, tab, search],
   )
 
-  useEffect(() => {
-    if (view.safePage !== page) setPage(view.safePage)
-  }, [view.safePage, page])
+  const lastPaper = view.filtered.at(-1)?.id
+  const hasQueue = !!lastPaper
+  const searching = search.trim().length > 0
+
+  useLayoutEffect(() => {
+    const wrap = queueWrap.current
+    if (!wrap) return
+    const header = queueTable.current?.nativeElement.querySelector<HTMLElement>('.ant-table-header')
+    const measure = () => setQueueHeight(Math.max(1, wrap.clientHeight - (header?.offsetHeight || 0)))
+    const observer = new ResizeObserver(measure)
+    observer.observe(wrap)
+    if (header) observer.observe(header)
+    measure()
+    return () => observer.disconnect()
+  }, [hasQueue])
+
+  useLayoutEffect(() => {
+    if (lastPaper && followLatest && !searching) queueTable.current?.scrollTo({ key: lastPaper })
+  }, [followLatest, lastPaper, queueHeight, searching, view.filtered.length])
+
+  useLayoutEffect(() => {
+    if (search.trim()) queueTable.current?.scrollTo({ top: 0 })
+  }, [search])
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys])
   const selectedPapers = useMemo(
@@ -370,9 +399,26 @@ export function ScanDesk(p: Props) {
     }
   }
 
-  const pageItemKeys = view.pageItems.map(item => item.id)
-  const pageAllSelected = pageItemKeys.length > 0 && pageItemKeys.every(k => selectedSet.has(k))
+  const filteredKeys = useMemo(() => new Set(view.filtered.map(item => item.id)), [view.filtered])
+  const filterAllSelected = filteredKeys.size > 0 && view.filtered.every(item => selectedSet.has(item.id))
   const canOperateBatch = p.hostCaps.paperBatchActions && !p.groupFrozen && !p.busy && !p.capturing && !p.syncing && !p.batchJobRunning
+  const statisticsProblems = p.canIgnoreStatisticsProblems && p.viewingBatch
+    ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
+  const ignorableProblems = preflightBatchOperation(statisticsProblems, 'exclude', {
+    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
+  }).eligibleItems
+  const canIgnoreProblems = canOperateBatch && !p.processing && !submittingBatch && ignorableProblems.length > 0
+  async function ignoreStatisticsProblems() {
+    if (!canIgnoreProblems) return
+    setSubmittingBatch(true)
+    try {
+      await p.onStartBatchOp('exclude', ignorableProblems, `exclude-statistics:${p.scopeKey}:${Date.now()}`)
+      const ignoredKeys = new Set(ignorableProblems.map(item => item.paperKey))
+      setSelectedKeys(keys => keys.filter(key => !ignoredKeys.has(key)))
+    } finally {
+      setSubmittingBatch(false)
+    }
+  }
   const uploadableNormalCount = p.normalUpload?.uploadable_sheets ?? 0
   const remainingNormalCount = p.normalUpload?.remaining_pending_sheets ?? 0
   const useNormalUpload = p.needsReview && p.hostCaps.normalUpload && !!p.onStartNormalUpload && uploadableNormalCount > 0
@@ -387,6 +433,24 @@ export function ScanDesk(p: Props) {
   const uploadLabel = useNormalUpload ? `先上传正常卷 (${uploadableNormalCount})`
     : !p.hostCaps.normalUpload ? '确认上传'
     : p.uploadCount ? `确认并上传 (${p.uploadCount})` : '确认并上传'
+  const uploadIds = p.normalUpload?.uploadable_batch_ids
+  const autoUploadIds = autoUpload && canOperateBatch && p.online && !p.processing && !submittingBatch
+    && !confirmOpen && !normalConfirmOpen && !p.normalUpload?.group_frozen ? uploadIds?.join(',') : undefined
+  const startNormalUpload = p.onStartNormalUpload
+  useEffect(() => {
+    if (!p.online) attemptedAutoUploads.current.clear()
+  }, [p.online])
+  useEffect(() => {
+    if (!autoUploadIds || !startNormalUpload) return
+    const ids = autoUploadIds.split(',').filter(id => !attemptedAutoUploads.current.has(id))
+    if (!ids.length) return
+    const timer = window.setTimeout(() => {
+      for (const id of ids) attemptedAutoUploads.current.add(id)
+      setSubmittingBatch(true)
+      void startNormalUpload(ids).catch(() => {}).finally(() => setSubmittingBatch(false))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [autoUploadIds, startNormalUpload])
   const { batchJob: job } = p
   const metrics = [
     { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
@@ -396,7 +460,7 @@ export function ScanDesk(p: Props) {
   ] as const
   const chooseTab = (next: DeskFilterTab) => {
     setTab(next)
-    setPage(1)
+    setFollowLatest(true)
   }
 
   return (
@@ -410,6 +474,14 @@ export function ScanDesk(p: Props) {
           </Space>
           <Space wrap size={6}>
             {p.captureActions}
+            {statisticsProblems.length > 0 && (
+              <Tooltip title="将本批可处理的问题题卡移到已排除，保留原图">
+                <Button icon={<CloseCircleOutlined />} disabled={!canIgnoreProblems}
+                  onClick={() => void ignoreStatisticsProblems().catch(() => {})}>
+                  忽略问题题卡{ignorableProblems.length > 0 && ` (${ignorableProblems.length})`}
+                </Button>
+              </Tooltip>
+            )}
             <Space.Compact>
               <Tooltip title={uploadDisabledReason || undefined}>
                 <Button type="primary" icon={<CloudUploadOutlined />} disabled={!!uploadDisabledReason}
@@ -439,6 +511,12 @@ export function ScanDesk(p: Props) {
             </Button>
           ))}
         </div>
+        {uploadIds && startNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
+          const enabled = event.target.checked
+          setAutoUpload(enabled)
+          if (!enabled) attemptedAutoUploads.current.clear()
+          try { localStorage.setItem('omp-auto-upload-normal', String(enabled)) } catch {}
+        }}>正常题卡自动上传</Checkbox>}
         {job && <Alert className="scan-job-summary" type={job.failed_count || job.paused_reason ? 'warning' : job.running ? 'info' : 'success'} showIcon
           message={<Space wrap size={12}>
             <Typography.Text>{opLabels[job.operation]}</Typography.Text>
@@ -464,18 +542,18 @@ export function ScanDesk(p: Props) {
           <div className="scan-toolbar-right">
             {p.scopeControl}
             <Input size="small" value={search} allowClear prefix={<SearchOutlined />} className="scan-table-search"
-              placeholder="搜张号、考号、姓名或问题" aria-label="搜索答卷" onChange={e => { setSearch(e.target.value); setPage(1) }} />
+              placeholder="搜张号、考号、姓名或问题" aria-label="搜索答卷" onChange={e => setSearch(e.target.value)} />
           </div>
         </div>
 
         {selectedPapers.length > 0 && <div className="scan-batch-bar">
           <Space wrap size={6}>
             <Typography.Text>已选 <strong>{selectedPapers.length}</strong> 张（{selectedFacesCount} 面）</Typography.Text>
-            <Button size="small" type="link" icon={<CheckOutlined />} disabled={!pageItemKeys.length} onClick={() =>
-              setSelectedKeys(prev => pageAllSelected
-                ? prev.filter(k => !pageItemKeys.includes(k))
-                : [...new Set([...prev, ...pageItemKeys])])}>
-              {pageAllSelected ? '取消本页全选' : '本页全选'}
+            <Button size="small" type="link" icon={<CheckOutlined />} disabled={!filteredKeys.size} onClick={() =>
+              setSelectedKeys(prev => filterAllSelected
+                ? prev.filter(k => !filteredKeys.has(k))
+                : [...new Set([...prev, ...filteredKeys])])}>
+              {filterAllSelected ? '取消全选' : '全选筛选结果'}
             </Button>
             <Button size="small" type="text" icon={<CloseOutlined />} onClick={() => setSelectedKeys([])}>清空选择</Button>
           </Space>
@@ -489,14 +567,24 @@ export function ScanDesk(p: Props) {
           </Space>
         </div>}
 
-        <div className="scan-table-wrap">
-          {view.pageItems.length ? (
+        <div className="scan-table-wrap" ref={queueWrap}>
+          {hasQueue ? (
             <Table<DeskPaper>
+              ref={queueTable}
+              virtual
               size="small"
               rowKey="id"
               pagination={false}
-              dataSource={view.pageItems}
-              scroll={{ x: 760 }}
+              dataSource={view.filtered}
+              scroll={{ x: 760, y: queueHeight }}
+              onScroll={event => {
+                const { scrollTop, clientHeight, scrollHeight } = event.currentTarget
+                const scrolledUp = scrollTop < lastScrollTop.current
+                lastScrollTop.current = scrollTop
+                if (searching) return
+                if (isAtQueueEnd(scrollTop, clientHeight, scrollHeight)) setFollowLatest(true)
+                else if (scrolledUp) setFollowLatest(false)
+              }}
               rowSelection={{
                 selectedRowKeys: selectedKeys,
                 preserveSelectedRowKeys: true,
@@ -629,20 +717,11 @@ export function ScanDesk(p: Props) {
 
         <div className="scan-desk-footer">
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            共 {view.totalFiltered} 张{view.totalFiltered !== p.papers.length ? `（当前范围共 ${p.papers.length} 张）` : ''}
+            共 {view.filtered.length} 张{view.filtered.length !== p.papers.length ? `（当前范围共 ${p.papers.length} 张）` : ''}
           </Typography.Text>
-          <Pagination
-            size="small"
-            current={view.safePage}
-            pageSize={pageSize}
-            total={view.totalFiltered}
-            showSizeChanger
-            pageSizeOptions={[20, 50, 100]}
-            onChange={(nextPage, nextSize) => {
-              setPage(nextPage)
-              if (nextSize && nextSize !== pageSize) setPageSize(nextSize)
-            }}
-          />
+          {!followLatest && !searching && hasQueue && (
+            <Button size="small" icon={<DownOutlined />} onClick={() => setFollowLatest(true)}>回到最新</Button>
+          )}
         </div>
       </Card>
 

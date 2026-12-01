@@ -13,6 +13,7 @@ internal static class DevicePlugin
     public const string Protocol="omp-device-1";
     private const string ContinueScan = "{\"continue\":true}";
     private const string StopScan = "{\"continue\":false}";
+    private static readonly TimeSpan ScanOutputTimeout = TimeSpan.FromSeconds(45);
 
     public static async Task<int> Serve()
     {
@@ -69,7 +70,7 @@ internal static class DevicePlugin
     }
 
     public static async Task Run(string? executable,object request,Func<JsonElement,Task> handle,CancellationToken cancel,
-        bool gracefulStop = false, string? executableArgument = null)
+        bool gracefulStop = false, string? executableArgument = null, TimeSpan? outputTimeout = null)
     {
         var marketPackage = executable?.EndsWith(".b64", StringComparison.OrdinalIgnoreCase) == true;
         var info=new ProcessStartInfo(marketPackage ? Environment.ProcessPath! : executable??Environment.ProcessPath!){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,
@@ -111,13 +112,25 @@ internal static class DevicePlugin
                 throw new IOException("扫描设备进程未退出，请用扫描仪上的停止键停止进纸。");
             return false;
         }
+        async Task<string?> ReadDeviceMessage()
+        {
+            if (outputTimeout is not TimeSpan timeout)
+                return await process.StandardOutput.ReadLineAsync(cancel).ConfigureAwait(false);
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            waiting.CancelAfter(timeout);
+            try { return await process.StandardOutput.ReadLineAsync(waiting.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+            {
+                throw new IOException("长时间未收到新扫描页，已结束本次采集并保留已收页面。请核对扫描仪，若仍在走纸请按设备停止键，再回到原批次续扫。");
+            }
+        }
         var shutdown = new Lazy<Task<bool>>(() => Task.Run(StopProcess));
         using var registration = cancel.Register(() => { _ = shutdown.Value; });
         var completed = false;
         try
         {
             await Send(JsonSerializer.Serialize(request), cancel).ConfigureAwait(false);
-            while(await process.StandardOutput.ReadLineAsync(cancel).ConfigureAwait(false) is string line)
+            while(await ReadDeviceMessage().ConfigureAwait(false) is string line)
             {
                 using var doc=JsonDocument.Parse(line);
                 var msg=doc.RootElement;var type=msg.GetProperty("type").GetString();
@@ -159,7 +172,7 @@ internal static class DevicePlugin
                 var path=Path.Combine(directory.FullName,file);
                 using(var image=Image.FromFile(path)){image.Tag=new ScannerImageFile(path);await receive(image);}
                 File.Delete(path);
-            },cancel,gracefulStop:exe is null);
+            },cancel,gracefulStop:exe is null,outputTimeout:ScanOutputTimeout);
         }
         finally{directory.Delete(true);}
     }
