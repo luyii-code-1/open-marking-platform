@@ -690,7 +690,7 @@ def normalize(image, template, side, corners=None):
     return warp_match(page, matrix, width, height)
 
 
-def mark(image, box):
+def _mark_sample(image, box):
     ih, iw = image.shape
     x, y, r, b = bounds(box)
     x, y = max(0, min(iw - 1, x)), max(0, min(ih - 1, y))
@@ -700,17 +700,53 @@ def mark(image, box):
     dy = min(int(bh * .24), max(0, (bh - 2) // 2))
     inner = image[y + dy:b - dy, x + dx:r - dx]
     if inner.size == 0:
-        return 0.0
+        return 0.0, inner.astype(bool)
     pad_x, pad_y = max(4, bw), max(4, bh)
     ring = image[max(0, y - pad_y):min(ih, b + pad_y), max(0, x - pad_x):min(iw, r + pad_x)]
     paper_level = float(np.clip(np.percentile(ring, 88), 180.0, 250.0)) if ring.size else 245.0
     denom = max(paper_level - 45.0, 80.0)
     soft = np.clip((paper_level - inner.astype(np.float32)) / denom, 0.0, 1.0)
-    binary = np.float32(inner < min(160.0, paper_level - 65.0))
-    return float(0.65 * np.mean(soft) + 0.35 * np.mean(binary))
+    binary = inner < min(160.0, paper_level - 65.0)
+    return float(0.65 * np.mean(soft) + 0.35 * np.mean(binary, dtype=np.float32)), binary
 
 
-def read(normalized, template, side):
+def mark(image, box):
+    return _mark_sample(image, box)[0]
+
+
+def _stroke_coverage(ink):
+    """Measure ink across the long axis, requiring separated tracks inside each slice."""
+    if min(ink.shape) < 10:
+        return 0.0
+    if ink.shape[0] > ink.shape[1]:
+        ink = ink.T
+    depth = ink.shape[0]
+    first = np.argmax(ink, axis=0)
+    last = depth - 1 - np.argmax(ink[::-1], axis=0)
+    return float(np.mean(ink.any(axis=0) & (last - first >= math.ceil(.30 * depth))))
+
+
+def _weak_bitonal_choices(samples, effective, selected, single):
+    levels = [sample[0] for sample in samples]
+    minimum_coverage = .60
+    stroke_coverage = [_stroke_coverage(ink) if eff >= .12 and i not in selected else 0.0
+                       for i, ((_, ink), eff) in enumerate(zip(samples, effective))]
+    # Compare with neighboring options that bear only a printed label or no interior ink.
+    background = [level for i, level in enumerate(levels) if i not in selected and stroke_coverage[i] < minimum_coverage]
+    if not background:
+        return [], []
+    background_level = max(background)
+    if background_level > .34:
+        return [], []
+    weak = [i for i, coverage in enumerate(stroke_coverage)
+            if coverage >= minimum_coverage and levels[i] - background_level >= .08]
+    recovered = [i for i in weak if stroke_coverage[i] >= .80 and levels[i] - background_level >= .12]
+    if single and len(selected) + len(weak) > 1:
+        recovered = []
+    return recovered, weak
+
+
+def read(normalized, template, side, *, bitonal=False):
     page = 1 if side == 'front' else 2
     candidate = None
     if page == 1 and statistics_sheet.uses_candidate_number(template):
@@ -724,16 +760,21 @@ def read(normalized, template, side):
             digits.append(selected[0] if len(selected) == 1 and not uncertain else '?')
         candidate = ''.join(digits)
     objective_questions = [q for q in template['questions'] if q['type'] != 'subjective' and q['regions'][0]['page'] == page]
-    raw_by_question = {q['id']: [mark(normalized, cell) for cell in q['external_options']] for q in objective_questions}
-    all_choice_levels = [level for levels in raw_by_question.values() for level in levels]
+    samples_by_question = {q['id']: [_mark_sample(normalized, cell) for cell in q['external_options']]
+                           for q in objective_questions}
+    all_choice_levels = [level for samples in samples_by_question.values() for level, _ in samples]
     choice_baseline = min(0.24, float(np.percentile(all_choice_levels, 30))) if all_choice_levels else 0.0
     selections, uncertain = {}, []
     for q in objective_questions:
-        levels = raw_by_question[q['id']]
-        effective = [max(0.0, level - choice_baseline) for level in levels]
-        if any(.22 < eff < .38 for eff in effective):
+        samples = samples_by_question[q['id']]
+        effective = [max(0.0, raw - choice_baseline) for raw, _ in samples]
+        selected = [i for i, ((raw, _), eff) in enumerate(zip(samples, effective)) if eff >= .38 and raw >= .40]
+        recovered, weak = [], []
+        if bitonal:
+            recovered, weak = _weak_bitonal_choices(samples, effective, selected, q['type'] == 'single')
+        if any(i not in recovered and (.22 < eff < .38 or i in weak) for i, eff in enumerate(effective)):
             uncertain.append(q['id'])
-        selections[q['id']] = [chr(65 + i) for i, (raw, eff) in enumerate(zip(levels, effective)) if eff >= .38 and raw >= .40]
+        selections[q['id']] = [chr(65 + i) for i in sorted(selected + recovered)]
     absent_level = absence_level(normalized, template, side)
     if uncertain or .24 < absent_level < .40:
         raise UncertainMarks(normalized, candidate, selections, uncertain, absent_level >= .40, .24 < absent_level < .40)

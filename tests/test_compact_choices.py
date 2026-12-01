@@ -42,16 +42,27 @@ def test_new_brackets_use_gray_strip_for_faint_marks_and_ignore_printed_letters(
 
 
 @pytest.mark.parametrize(('dpi', 'binary_threshold'), [(150, 130), (300, 185)])
-def test_bitonal_print_ignores_speckles_when_strip_loses_gray_levels(tmp_path, dpi, binary_threshold):
+def test_bitonal_print_recovers_light_choices_when_strip_loses_gray_levels(tmp_path, dpi, binary_threshold):
     renderer = shutil.which('pdftoppm')
     if not renderer:
         pytest.skip('PDF rasterizer required')
     value = {**template(), 'sides': 2, 'layout_version': 3, 'questions': []}
+    cases = [
+        ('multiple', [], [], [], []),
+        ('single', [], ['B'], [], ['B']),
+        ('multiple', ['B'], ['D'], [], ['B', 'D']),
+        ('multiple', [], ['B', 'D'], [], ['B', 'D']),
+        ('multiple', ['B', 'D'], [], [], ['B', 'D']),
+        ('multiple', [], [], ['C'], []),
+        ('single', ['A'], [], ['D'], ['A']),
+        ('multiple', [], ['A', 'C'], [], ['A', 'C']),
+    ]
     for page in (1, 2):
         for index in range(1, 25):
+            question_type, _, _, _, expected = cases[index % len(cases)]
             value['questions'].append({
-                'id': str(uuid4()), 'number': index + (page - 1) * 24, 'type': 'multiple',
-                'options': 4, 'points': 2, 'answer': ['B', 'D'] if index % 2 else [],
+                'id': str(uuid4()), 'number': index + (page - 1) * 24, 'type': question_type,
+                'options': 4, 'points': 2, 'answer': expected,
                 'choice_style': 'compact', 'regions': [{
                     'page': page, 'x': 15 + index // 5 * 30, 'y': 115 + index % 5 * 4.8,
                     'width': 27, 'height': 4.6,
@@ -78,9 +89,15 @@ def test_bitonal_print_ignores_speckles_when_strip_loses_gray_levels(tmp_path, d
                 fill(18 + column * 6, 57 + digit * 3.5)
         questions = [question for question in value['questions'] if question['regions'][0]['page'] == page]
         for question in questions:
+            _, dark, weak, residue, _ = cases[question['number'] % len(cases)]
             for label, x, y in paper.bubbles(question, question['regions'][0]):
-                if label in question['answer']:
+                if label in dark:
                     fill(x, y)
+                elif label in weak:
+                    cv2.line(image, (round((x - 1) * sx), round((y - .16) * sy)),
+                             (round((x + 1) * sx), round((y + .16) * sy)), 0, round(.4 * sy))
+                elif label in residue:
+                    cv2.circle(image, (round(x * sx), round((y - .26) * sy)), round(.23 * sy), 0, -1)
         raw = np.uint8(image >= binary_threshold) * 255
         strip = raw[round(6.75 * sy), [round((width - 42 + index * 5) * sx) for index in range(5)]]
         assert list(strip) == [255, 255, 0, 0, 0]
@@ -97,3 +114,62 @@ def test_bitonal_print_ignores_speckles_when_strip_loses_gray_levels(tmp_path, d
         assert result['candidate_number'] == ('123' if page == 1 else None)
         assert not result['absent_mark']
         assert result['selections'] == {question['id']: question['answer'] for question in questions}
+
+
+@pytest.mark.parametrize('style', ['statistics', 'compact', 'bracket', None])
+def test_bitonal_choice_stroke_and_residue_across_native_layouts(tmp_path, style):
+    renderer = shutil.which('pdftoppm')
+    if not renderer:
+        pytest.skip('PDF rasterizer required')
+    legacy_stats = style == 'statistics'
+    question = {
+        'id': str(uuid4()), 'number': 1, 'type': 'multiple', 'options': 4, 'points': 2,
+        'title': '选择题', 'answer': ['B'],
+        'regions': [{'page': 1, 'x': 15, 'y': 115, 'width': 183, 'height': 16}],
+    }
+    if style:
+        question['choice_style'] = style
+    value = {**template(), 'layout_version': 2 if legacy_stats else 3, 'questions': [question],
+             'statistics_sheet': legacy_stats, 'statistics_mode': bool(style), 'candidate_enabled': False}
+    source = tmp_path / 'sheet.pdf'
+    source.write_bytes(paper.pdf(value))
+    subprocess.run([renderer, '-r', '300', '-gray', '-png', str(source), str(tmp_path / 'face')],
+                   check=True, capture_output=True)
+    image = cv2.imread(str(tmp_path / 'face-1.png'), cv2.IMREAD_GRAYSCALE)
+    width, height = paper.dimensions(value)
+    sx, sy = image.shape[1] / width, image.shape[0] / height
+    for label, x, y in paper.bubbles(question, question['regions'][0]):
+        if label == 'B':
+            cv2.line(image, (round((x - 1) * sx), round((y - .16) * sy)),
+                     (round((x + 1) * sx), round((y + .16) * sy)), 0, round(.4 * sy))
+        elif label == 'D':
+            cv2.circle(image, (round(x * sx), round((y - .26) * sy)), round(.23 * sy), 0, -1)
+    bitonal = np.uint8(image >= 185) * 255
+    assert omr.recognize(bitonal, value, 'front')[2][question['id']] == ['B']
+
+
+def test_bitonal_single_choice_does_not_guess_between_weak_marks(monkeypatch):
+    value = template()
+    question = value['questions'][0]
+    question['type'] = 'single'
+    width, height = paper.dimensions(value)
+    image = np.full((height * 4, width * 4), 255, np.uint8)
+    image[18:55, 18:55] = 0
+    monkeypatch.setattr(omr, 'align', lambda page, template: page)
+    positions = {label: (round(x * 4), round(y * 4))
+                 for label, x, y in paper.bubbles(question, question['regions'][0])}
+
+    def paint(label, radius, depth):
+        x, y = positions[label]
+        image[y - depth:y + depth, x - radius:x + radius] = 0
+
+    paint('A', 5, 2)
+    assert omr.recognize(image, value, 'front')[2][question['id']] == ['A']
+    # Intermediate gray throughout the source disables the bitonal fallback.
+    grayscale = image.copy()
+    grayscale[:25, :200] = 210
+    assert omr.recognize(grayscale, value, 'front')[2][question['id']] == []
+    paint('B', 5, 2)
+    assert omr.recognize(image, value, 'front')[2][question['id']] == []
+    paint('A', 9, 3)
+    assert omr.recognize(image, value, 'front')[2][question['id']] == ['A']

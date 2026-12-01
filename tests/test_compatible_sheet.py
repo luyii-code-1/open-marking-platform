@@ -212,6 +212,66 @@ def test_external_accuracy_with_preprinted_letters_light_pencil_and_perspective(
     assert selections == {template['questions'][0]['id']: ['B']}
 
 
+@pytest.mark.parametrize('dpi,rotation', [(150, 0), (300, 2)])
+def test_external_bitonal_weak_strokes_ignore_labels_and_erasure(dpi, rotation):
+    template, (image,) = sheet('A4', 1)
+    question = template['questions'][0]
+    cells = question['external_options']
+    for i, cell in enumerate(cells):
+        x, y, r, b = external.bounds(cell)
+        image[y + 1:b - 1, x + 1:r - 1] = 245
+        cv2.rectangle(image, (x, y), (r - 1, b - 1), 45, 1)
+        cv2.putText(image, chr(65 + i), (x + 5, b - 4), cv2.FONT_HERSHEY_SIMPLEX, .34, 90, 1, cv2.LINE_AA)
+
+    def scan(page):
+        factor = dpi / 101.6
+        resized = cv2.resize(page, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+        return np.rot90(np.where(resized < 175, 0, 255).astype(np.uint8), rotation)
+
+    x, y, r, _ = external.bounds(cells[1])
+    lightly_erased = image.copy()
+    lightly_erased[y + 6:y + 8, x + 7:x + 10] = 100
+    for blank in (image, lightly_erased):
+        normalized, candidate, selections = recognize(scan(blank), template, 'front')
+        assert (candidate, selections) == ('012', {question['id']: []})
+        assert not external.absent(normalized, template, 'front')
+
+    for row in (y + 5, y + 9):
+        cv2.line(image, (x + 3, row), (r - 7, row + 1), 135, 1)
+    normalized, candidate, selections = recognize(scan(image), template, 'front')
+    assert (candidate, selections) == ('012', {question['id']: ['B']})
+    assert external.read(normalized, template, 'front')[1] == {question['id']: []}
+
+    # A competing strong answer requires review on a single-choice question.
+    fill(image, cells[0])
+    with pytest.raises(external.UncertainMarks) as conflict:
+        recognize(scan(image), template, 'front')
+    assert conflict.value.questions == [question['id']]
+    assert conflict.value.selections == {question['id']: ['A']}
+    question['type'] = 'multiple'
+    assert recognize(scan(image), template, 'front')[2] == {question['id']: ['A', 'B']}
+
+
+def test_external_small_printed_letters_cannot_pass_weak_stroke_check():
+    template, (image,) = sheet('A4', 1)
+    question = template['questions'][0]
+    template['questions'].append({**question, 'id': str(uuid4()), 'number': 3,
+                                  'regions': [{**box(25, 125, 35, 4), 'page': 1}],
+                                  'external_options': [box(25 + i * 10, 125, 5, 4) for i in range(4)]})
+    x, y, r, b = external.bounds(question['regions'][0])
+    image[y:b, x:r] = 245
+    question['external_options'] = [box(25 + i * 10, 115, 3, 4) for i in range(4)]
+    for label, cell in zip('ABCD', question['external_options']):
+        x, y, r, b = external.bounds(cell)
+        (w, h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, .34, 1)
+        cv2.rectangle(image, (x, y), (r - 1, b - 1), 45, 1)
+        cv2.putText(image, label, (x + (r - x - w) // 2 - 1, y + (b - y + h) // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, .34, 90, 1)
+    with pytest.raises(external.UncertainMarks) as doubtful:
+        external.read(image, template, 'front', bitonal=True)
+    assert doubtful.value.selections[question['id']] == []
+
+
 def test_compatible_adopt_auto_corrected_and_reextract_anchors(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from server import db, jobs

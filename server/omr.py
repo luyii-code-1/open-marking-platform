@@ -183,10 +183,51 @@ def normalize_scan(image, template, side):
     raise ValueError('无法可靠确定纸面方向，请核对原图')
 
 
+def _bitonal_image(image):
+    """Inspect the source levels before alignment interpolates black and white pixels."""
+    step = max(1, min(image.shape[:2]) // 600)
+    sample = np.ascontiguousarray(image[::step, ::step])
+    # Compatible sheets can also supply a color image.
+    if sample.ndim == 3:
+        sample = compatible_omr.grayscale(sample)
+    levels = cv2.calcHist([sample], [0], None, [256], [0, 256]).ravel()
+    dark, light = levels[:9].sum(), levels[247:].sum()
+    return dark >= sample.size * .001 and dark + light >= sample.size * .997
+
+
+def _ink_crop(page, x, y, radius):
+    return page[round((y-.75)*4):round((y+.75)*4), round((x-radius)*4):round((x+radius)*4)]
+
+
+def _weak_choice(crop, printed_letter):
+    """Look for a coherent residual stroke inside the printed option boundary."""
+    dark = np.uint8(crop < 150)
+    minimum_area = 23 if printed_letter else 15
+    if not dark.size or cv2.countNonZero(dark) < minimum_area:
+        return False
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
+    center = dark.shape[1] // 2
+    for index, (_, _, width, height, area) in enumerate(stats[1:], 1):
+        if area < minimum_area:
+            continue
+        if not printed_letter:
+            if width >= 7 or (width >= 4 and height >= 5):
+                return True
+        elif width >= 9:
+            # Printed labels sit in the center. Ink must reach beyond
+            # both sides of the letter in the same connected component.
+            left = np.count_nonzero(labels[:, :center-2] == index)
+            right = np.count_nonzero(labels[:, center+3:] == index)
+            if min(left, right) >= 2:
+                return True
+    return False
+
+
 def recognize(image,template,side,corners=None):
+    bitonal = _bitonal_image(image)
     if compatible_omr.profile(template):
         normalized = compatible_omr.normalize(image, template, side, corners)
-        candidate, selections = compatible_omr.read(normalized, template, side)
+        candidate, selections = compatible_omr.read(normalized, template, side, bitonal=bitonal)
         return normalized, candidate, selections
     normalized=manual_align(image,template,corners) if corners is not None else normalize_scan(image,template,side)
     calibrated=135
@@ -203,7 +244,7 @@ def recognize(image,template,side,corners=None):
                 break
     def ink(x,y,style=None):
         radius=2.6 if style=='bracket' else 1.5 if style=='compact' else 1.1
-        crop=normalized[round((y-.75)*4):round((y+.75)*4),round((x-radius)*4):round((x+radius)*4)]
+        crop=_ink_crop(normalized,x,y,radius)
         return float(np.mean(crop<(calibrated if style else 135))) if crop.size else 0
     candidate=None
     if side=='front' and statistics_sheet.uses_candidate_number(template):
@@ -217,6 +258,18 @@ def recognize(image,template,side,corners=None):
         if question['type']=='subjective': continue
         for region in question['regions']:
             if int(region['page'])==(1 if side=='front' else 2):
-                selections[question['id']]=[label for label,x,y in bubbles(question,region) if ink(x,y,question.get('choice_style'))>.45]
+                style = question.get('choice_style')
+                options = bubbles(question, region)
+                selected = [label for label, x, y in options if ink(x, y, style) > .45]
+                if bitonal and (question['type'] == 'multiple' or not selected):
+                    printed_letter = style != 'statistics' and not (
+                        template.get('statistics_mode') and style in ('compact', 'bracket')
+                    )
+                    radius = 2.6 if style == 'bracket' else 1.1 if style == 'statistics' else 1.5
+                    weak = [label for label, x, y in options if label not in selected and
+                            _weak_choice(_ink_crop(normalized, x, y, radius), printed_letter)]
+                    if question['type'] == 'multiple' or len(weak) == 1:
+                        selected = sorted(selected + weak)
+                selections[question['id']] = selected
     return normalized,candidate,selections
 
