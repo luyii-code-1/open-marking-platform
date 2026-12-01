@@ -8,6 +8,19 @@ const { outputText } = ts.transpileModule(source, {
 })
 const mod = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
+const gradeBatches = [
+  { id: 'g1-batch', local_group_id: 'local', statistics_grade_id: 'grade-1' },
+  { id: 'g2-batch', local_group_id: 'local', statistics_grade_id: 'grade-2' },
+  { id: 'unscoped', local_group_id: 'local' },
+  { id: 'prior', statistics_grade_id: 'retired-grade' },
+]
+const gradeIds = ['grade-1', 'grade-2']
+assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, 'grade-1').map(b => b.id), ['g1-batch'])
+assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, 'grade-2').map(b => b.id), ['g2-batch'])
+assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, '').map(b => b.id), ['unscoped', 'prior'])
+assert.equal(mod.batchesForStatisticsGrade(gradeBatches, [], ''), gradeBatches)
+assert.deepEqual(gradeBatches.map(mod.scannerBatchScope), ['group:local:grade:grade-1', 'group:local:grade:grade-2', 'group:local', 'batch:prior'])
+
 const samplePapers = [
   {
     id: 'p1',

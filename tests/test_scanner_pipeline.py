@@ -1,5 +1,6 @@
 from workflow_helpers import close_scanning
 import copy
+import csv
 import hashlib
 import json
 import shutil
@@ -12,6 +13,7 @@ from scanner_engine.main import process, prepare_upload
 from server import db, jobs, paper, storage
 from server.main import app
 from server.scanner_pipeline import configuration
+from test_templates import setup
 
 
 @pytest.fixture
@@ -105,6 +107,67 @@ def test_local_pipeline_rejects_changed_config_and_malformed_result(pipeline):
         assert response.status_code in (409,422),response.text
     with db.connect() as connection:assert not db.objects(connection,'pages')
     response=f['upload'](page);assert response.status_code==200,response.text
+
+
+def test_statistics_scanner_preserves_explicit_batch_grade(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        client.headers.update(setup(client))
+
+        def post(path, data):
+            response = client.post('/api/v1/' + path, json=data)
+            assert response.is_success, response.text
+            return response.json()
+
+        first, second, unrelated = [post('grades', {'name': name})['id'] for name in ('高一', '高二', '高三')]
+        project = post('projects', {'name': '两年级问卷', 'category': 'statistics'})
+        subject = post('subjects', {'project_id': project['id'], 'name': '统计'})
+        group = post('groups', {'subject_id': subject['id'], 'name': '共用题卡', 'grade_ids': [first, second]})
+        template = post('templates', {'group_id': group['id'], 'name': '统计题卡', 'paper': 'A4', 'sides': 1,
+                                      'layout_version': 3, 'candidate_enabled': False, 'candidate_length': 3,
+                                      'questions': [{'number': 1, 'type': 'single', 'options': 4, 'choice_style': 'compact',
+                                                     'regions': [{'page': 1, 'x': 15, 'y': 60, 'width': 40, 'height': 6}]}]})
+        template = post(f"templates/{template['id']}/publish", {})
+        catalog = client.get('/api/v1/scanner/catalog').raise_for_status().json()
+        package = client.get(f"/api/v1/scanner/projects/{project['id']}/package",
+                             params={'capability': 'statistics-sheet-1'}).raise_for_status().json()
+        for collection in (catalog['groups'], package['groups']):
+            card = next(entry for entry in collection if entry['id'] == group['id'])
+            assert card['statistics_mode'] and card['grade_id'] == first and card['grade_name'] == '高一'
+            assert card['grade_ids'] == [first, second]
+            assert card['grades'] == [{'id': first, 'name': '高一'}, {'id': second, 'name': '高二'}]
+        config = package['groups'][0]
+        registration = {'group_id': group['id'], 'template_id': template['id'],
+                        'template_revision': template['revision'], 'config_sha256': config['config_sha256'],
+                        'capture_mode': 'separate', 'back_order': 'same'}
+        endpoint = 'scanner/batches/' + str(uuid4())
+        batch = post(endpoint, {**registration, 'statistics_grade_id': second})
+        assert batch['grade_id'] == first and batch['statistics_grade_id'] == second
+        assert post(endpoint, {**registration, 'statistics_grade_id': second}) == batch
+        for grade in (first, None):
+            assert client.post('/api/v1/' + endpoint, json={**registration, 'statistics_grade_id': grade}).status_code == 409
+        assert client.post('/api/v1/scanner/batches/' + str(uuid4()), json={
+            **registration, 'statistics_grade_id': unrelated,
+        }).status_code == 422
+        browser = post('scan-batches', {'group_id': group['id'], 'statistics_grade_id': first})
+        assert browser['statistics_grade_id'] == first
+        assert client.post('/api/v1/scan-batches', json={
+            'group_id': group['id'], 'statistics_grade_id': unrelated,
+        }).status_code == 422
+        legacy = post('scanner/batches/' + str(uuid4()), registration)
+        assert 'statistics_grade_id' not in legacy
+        batches = client.get('/api/v1/scan-batches', params={'group_id': group['id']}).raise_for_status().json()
+        assert {value['id']: value.get('statistics_grade_id') for value in batches} == {
+            batch['id']: second, browser['id']: first, legacy['id']: None,
+        }
+        for grade_id, expected in ((second, {batch['id']: '高二'}),
+                                   (None, {batch['id']: '高二', browser['id']: '高一', legacy['id']: ''})):
+            params = {'group_id': group['id']}
+            if grade_id is not None:
+                params['statistics_grade_id'] = grade_id
+            exported = client.get('/api/v1/exports/scans', params=params).raise_for_status()
+            rows = csv.DictReader(exported.content.decode('utf-8-sig').splitlines())
+            assert {row['批次编号']: row['年级'] for row in rows} == expected
 
 
 def test_normal_upload_rejects_a_student_already_confirmed_on_another_card(pipeline):

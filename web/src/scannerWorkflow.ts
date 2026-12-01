@@ -91,6 +91,21 @@ export type HostCapabilityStatus = {
   upgradeMessage: string
 }
 
+export function batchesForStatisticsGrade<T extends Record<string, unknown>>(
+  batches: T[], gradeIds: string[], selectedGradeId: string,
+): T[] {
+  if (!gradeIds.length) return batches
+  return batches.filter(batch => selectedGradeId
+    ? batch.statistics_grade_id === selectedGradeId
+    : typeof batch.statistics_grade_id !== 'string' || !gradeIds.includes(batch.statistics_grade_id))
+}
+
+export function scannerBatchScope(batch: { id: string; local_group_id?: string; statistics_grade_id?: string }): string {
+  if (!batch.local_group_id) return `batch:${batch.id}`
+  const gradeSuffix = batch.statistics_grade_id ? `:grade:${batch.statistics_grade_id}` : ''
+  return `group:${batch.local_group_id}${gradeSuffix}`
+}
+
 export function describeHostCapabilities(state: Record<string, any> | null | undefined): HostCapabilityStatus {
   if (!state) {
     return {

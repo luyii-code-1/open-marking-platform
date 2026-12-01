@@ -94,7 +94,7 @@ def save_draft_in_db(db,group_id,identifier,body,current):
         value['statistics_sheet'] = True
     else:
         from .statistics_projects import set_template_mode
-        set_template_mode(db,group,value)
+        set_template_mode(db,group,value,previous=old)
     draft = put(db,'templates',value,current['id'])
     if statistics and not group.get('statistics_external_draft_id'):
         put(db,'groups',{**group,'statistics_external_draft_id':identifier},current['id'])

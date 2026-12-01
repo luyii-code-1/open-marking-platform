@@ -136,15 +136,28 @@ def export_csv(headers,rows,filename):
 
 
 @router.get('/exports/scans')
-def export_scans(project_id:str|None=None,room_tag_id:str|None=None,group_id:str|None=None,current=Depends(admin)):
+def export_scans(project_id:str|None=None,room_tag_id:str|None=None,group_id:str|None=None,
+                 statistics_grade_id:str|None=None,current=Depends(admin)):
     with connect() as db:
-        batches=[b for b in objects(db,'scan-batches') if includes(b,room_tag_id) and (not group_id or b['group_id']==group_id) and (not project_id or project_for_group(db,b['group_id'])==project_id)]
+        batches=[b for b in objects(db,'scan-batches') if includes(b,room_tag_id)
+                 and (not group_id or b['group_id']==group_id)
+                 and (not project_id or project_for_group(db,b['group_id'])==project_id)
+                 and (statistics_grade_id is None or b.get('statistics_grade_id')==statistics_grade_id)]
         scoped_project=project_id or (project_for_group(db,group_id) if group_id else None)
-        if (get(db,scoped_project,'projects') or {}).get('category')=='statistics':
+        grade_names={g['id']:g['name'] for g in objects(db,'grades')}
+        statistics_projects={p['id'] for p in find(db,'projects',category='statistics')}
+        if scoped_project in statistics_projects:
             return export_csv(['批次编号','题卡组','年级','状态'],
-                              [[b['id'],b['group_id'],(get(db,b.get('grade_id'),'grades') or {}).get('name',''),b.get('status','')]
+                              [[b['id'],b['group_id'],grade_names.get(b.get('statistics_grade_id'),''),b.get('status','')]
                                for b in batches],'scan-batches.csv')
-        return export_csv(['批次编号','题卡组','年级','考场','考场备注','状态'],[[b['id'],b['group_id'],(get(db,b.get('grade_id'),'grades') or {}).get('name',''),'、'.join(t.get('label',t['name']) for t in view(db,b.get('room_tags',[]))),b.get('room',''),b.get('status','')] for b in batches],'scan-batches.csv')
+        statistics_groups=set()
+        if not scoped_project:
+            statistics_subjects={s['id'] for s in objects(db,'subjects') if s.get('project_id') in statistics_projects}
+            statistics_groups={g['id'] for g in objects(db,'groups') if g.get('subject_id') in statistics_subjects}
+        return export_csv(['批次编号','题卡组','年级','考场','考场备注','状态'],[
+            [b['id'],b['group_id'],grade_names.get(b.get('statistics_grade_id' if b['group_id'] in statistics_groups else 'grade_id'),''),
+             '、'.join(t.get('label',t['name']) for t in view(db,b.get('room_tags',[]))),b.get('room',''),b.get('status','')]
+            for b in batches],'scan-batches.csv')
 
 
 @router.get('/exports/exceptions')

@@ -6,7 +6,7 @@ import {
 import { Card, Collapse, Empty, Flex, Input, Space, Tag, Typography } from 'antd'
 import type { Row } from './api'
 import { Button } from './Button'
-import { cardName, subjectGrades, unassignedGrade } from './examNavigation'
+import { cardName, groupInGrade, subjectGrades, unassignedGrade } from './examNavigation'
 
 type TreeProps = {
   project: Row
@@ -17,7 +17,7 @@ type TreeProps = {
   locked: boolean
   storageKey?: string
   onRefresh: () => void
-  onOpen: (group: Row) => void
+  onOpen: (group: Row, gradeId: string) => void
 }
 
 type Expansion = { subjects: string[]; closedGrades: string[] }
@@ -45,12 +45,13 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
   const query = keyword.trim().toLocaleLowerCase()
   const tree = useMemo(() => {
     const matches = (name: string) => name.toLocaleLowerCase().includes(query)
+    const namedGrades = groups.flatMap(group => group.grades || [])
     return subjects.map(subject => {
       const subjectMatch = matches(subject.name)
       const cards = groups.filter(group => group.subject_id === subject.id)
-      const grades = subjectGrades(subject, cards).filter(grade => grade.count)
+      const grades = subjectGrades(subject, cards, namedGrades).filter(grade => grade.count)
       const visibleGrades = grades.map(grade => {
-        const siblings = cards.filter(group => (group.grade_id || unassignedGrade) === grade.id)
+        const siblings = cards.filter(group => groupInGrade(group, grade.id))
         return {
           grade,
           cards: subjectMatch || matches(grade.name) ? siblings : siblings.filter(group => matches(cardName(group, subject))),
@@ -69,11 +70,15 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
     current.subjects.includes(subject.id) && grades.every(({ grade }) => !current.closedGrades.includes(gradeKey(subject, grade))),
   )
 
-  function cardRow(group: Row, subject: Row) {
-    const pending = pendingGroups.has(group.id)
-    const disabled = locked || (group.frozen && !pending)
+  function cardRow(group: Row, subject: Row, gradeId: string) {
+    const scanGradeId = gradeId === unassignedGrade ? '' : gradeId
+    const pending = group.statistics_mode && group.grade_ids?.length
+      ? recovery.some(row => row.group_id === group.id && row.statistics_grade_id === scanGradeId)
+      : pendingGroups.has(group.id)
+    const disabled = locked || (group.frozen && !pendingGroups.has(group.id))
+    const open = () => onOpen(group, scanGradeId)
     return (
-      <div key={group.id} className={disabled ? 'scan-tree-row' : 'scan-tree-row navigable-row'} onClick={disabled ? undefined : () => onOpen(group)}>
+      <div key={group.id} className={disabled ? 'scan-tree-row' : 'scan-tree-row navigable-row'} onClick={disabled ? undefined : open}>
         <Space wrap size={[6, 4]}>
           <FileOutlined />
           <Typography.Text strong>{cardName(group, subject)}</Typography.Text>
@@ -83,7 +88,7 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
           {pending && <Tag color="orange" icon={<HistoryOutlined />}>有待传记录</Tag>}
         </Space>
         <Button size="small" type="link" icon={<ScanOutlined />} disabled={disabled}
-          onClick={e => { e.stopPropagation(); onOpen(group) }}>进入扫描</Button>
+          onClick={e => { e.stopPropagation(); open() }}>进入扫描</Button>
       </div>
     )
   }
@@ -127,7 +132,7 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
                   items={grades.map(({ grade, cards }) => ({
                     key: grade.id,
                     label: <Space><ReadOutlined /><Typography.Text strong>{grade.name}</Typography.Text><Typography.Text type="secondary">{grade.count} 份题卡</Typography.Text></Space>,
-                    children: cards.map(group => cardRow(group, subject)),
+                    children: cards.map(group => cardRow(group, subject, grade.id)),
                   }))} />
               ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该科目暂无可扫描的题卡" />,
             }))} />

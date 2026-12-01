@@ -222,7 +222,7 @@ public sealed class DesktopController : IDisposable
             normalPlan=OnlineWorkspace.EvaluateNormalUploadScope(
                 selectedGroupId,selectedScopeKey,batches,_queue.Pages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds);
         }
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
             local_recovery=localRecovery,
@@ -242,7 +242,7 @@ public sealed class DesktopController : IDisposable
             batches=batches.Select(b=>{
                 var captured=counts.GetValueOrDefault(b.Id);
                 var mode=b.RosterMode.Length>0?b.RosterMode:(groupLookup.TryGetValue(b.GroupId,out var g)?Text(g,"roster_mode"):"");
-                return new{id=b.Id,name=b.Label,local_group_id=b.LocalGroupId,expected_count=b.ExpectedCount,subject_id=b.SubjectId,group_id=b.GroupId,roster_mode=mode,room=b.Room,room_tags=JsonSerializer.Deserialize<JsonElement>(b.RoomTagsJson),status=b.Status,error=b.Error,capture_mode=b.CaptureMode,back_order=b.BackOrder,paper=b.Paper,sides=b.Sides,created_at=b.CreatedAt,
+                return new{id=b.Id,name=b.Label,local_group_id=b.LocalGroupId,expected_count=b.ExpectedCount,subject_id=b.SubjectId,group_id=b.GroupId,statistics_grade_id=b.StatisticsGradeId,roster_mode=mode,room=b.Room,room_tags=JsonSerializer.Deserialize<JsonElement>(b.RoomTagsJson),status=b.Status,error=b.Error,capture_mode=b.CaptureMode,back_order=b.BackOrder,paper=b.Paper,sides=b.Sides,created_at=b.CreatedAt,
                     scanned_sheets=captured.Scanned,paired_sheets=Json(b.LocalPairsJson).GetArrayLength(),
                     total=captured.Total,front_count=captured.Front,back_count=captured.Back,pending=captured.Pending,blocked=captured.Blocked,uploaded=captured.Uploaded};
             }),
@@ -430,12 +430,21 @@ public sealed class DesktopController : IDisposable
                 var mode=sides==2?Text(args,"capture_mode","duplex"):"separate";var order=mode=="duplex"?"same":Text(args,"back_order","same");
                 if(mode is not ("duplex" or "separate")||order is not ("same" or "reverse"))throw new InvalidOperationException("扫描模式无效。");
                 var requestedLocalGroup=Text(args,"local_group_id").Trim();
+                var statisticsGradeId=Text(args,"statistics_grade_id");
+                var gradedStatistics=selected.TryGetProperty("statistics_mode",out var statisticsMode)&&statisticsMode.ValueKind==JsonValueKind.True;
+                string[] allowedGrades=gradedStatistics&&selected.TryGetProperty("grade_ids",out var gradeIds)&&gradeIds.ValueKind==JsonValueKind.Array
+                    ? gradeIds.EnumerateArray().Select(id=>id.GetString()??"").Where(id=>id.Length>0).ToArray() : [];
+                if((allowedGrades.Length>0||statisticsGradeId.Length>0)&&!allowedGrades.Contains(statisticsGradeId))
+                    throw new InvalidOperationException("请从统计题卡所属年级进入扫描，再新建批次。");
+                if(requestedLocalGroup.Length>0&&requestedLocalGroup!="new"&&_queue.Batches().Any(b=>
+                    b.ServerUrl==_server&&b.GroupId==targetGroupId&&b.LocalGroupId==requestedLocalGroup&&b.StatisticsGradeId!=statisticsGradeId))
+                    throw new InvalidOperationException("所选年级与原批次不一致，请新建扫描批次。");
                 var expectedCount=args.TryGetProperty("expected_count",out var expectedElement)&&expectedElement.ValueKind==JsonValueKind.Number?expectedElement.GetInt32():0;
                 if(expectedCount<0||expectedCount>10000)throw new InvalidOperationException("预计张数应为 0 至 10000 的整数。");
                 var tagIds=args.TryGetProperty("room_tag_ids",out var requestedTags)?requestedTags.EnumerateArray().Select(t=>t.GetString()??"").ToArray():[];
                 var isLocalGroup=requestedLocalGroup.Length>0||(args.TryGetProperty("local_batch",out var localFlag)&&localFlag.ValueKind==JsonValueKind.True);
                 var localGroupId=isLocalGroup?(requestedLocalGroup=="new"||requestedLocalGroup.Length==0?Guid.NewGuid().ToString():requestedLocalGroup):"";
-                var created=new BatchRow{Id=Guid.NewGuid().ToString(),ServerUrl=_server,GroupId=Text(selected,"id"),Label=Text(args,"name","扫描批次"),LocalGroupId=localGroupId,ExpectedCount=expectedCount,Room=isLocalGroup?"":Text(args,"room"),Paper=Text(template,"paper"),Sides=sides,CaptureMode=mode,BackOrder=order,TemplateId=Text(template,"id"),TemplateRevision=template.GetProperty("revision").GetInt32()};
+                var created=new BatchRow{Id=Guid.NewGuid().ToString(),ServerUrl=_server,GroupId=Text(selected,"id"),StatisticsGradeId=statisticsGradeId,Label=Text(args,"name","扫描批次"),LocalGroupId=localGroupId,ExpectedCount=expectedCount,Room=isLocalGroup?"":Text(args,"room"),Paper=Text(template,"paper"),Sides=sides,CaptureMode=mode,BackOrder=order,TemplateId=Text(template,"id"),TemplateRevision=template.GetProperty("revision").GetInt32()};
                 if(mode=="duplex"&&template.TryGetProperty("layout_version",out var version)&&version.GetInt32()>=3)
                 {
                     created.DuplexFirstSide=Text(args,"first_side");
@@ -447,7 +456,8 @@ public sealed class DesktopController : IDisposable
                 if(!isLocalGroup&&gradeId.Length>0&&tags.Length>0&&(tags.Length!=1||Text(tags[0],"group_id")!=created.GroupId||Text(tags[0],"grade_id")!=gradeId||tags[0].TryGetProperty("archived",out var stopped)&&stopped.GetBoolean()))
                     throw new InvalidOperationException("请选择当前题卡组年级下的一个有效考场，并刷新项目配置。");
                 created.RoomTagsJson=JsonSerializer.Serialize(tags);
-                Bind(created,_project,selected);_queue.AddBatch(created);_queue.SaveDesktopBatch(created);return new{id=created.Id,local_group_id=created.LocalGroupId};
+                Bind(created,_project,selected);_queue.AddBatch(created);_queue.SaveDesktopBatch(created);
+                return new{id=created.Id,local_group_id=created.LocalGroupId,statistics_grade_id=created.StatisticsGradeId};
             case "updateLocalBatch":
                 if(Capturing)throw new InvalidOperationException("请先停止采集再修改本地批次信息。");
                 var editScope=Batch(Text(args,"batch_id"));
@@ -885,7 +895,7 @@ public sealed class DesktopController : IDisposable
     }
 
     private static string RoomKey(BatchRow sheet)=>string.Join(",",Json(sheet.RoomTagsJson).EnumerateArray().Select(tag=>Text(tag,"id")).OrderBy(id=>id));
-    private static string ScopeKey(BatchRow sheet)=>sheet.LocalGroupId.Length>0?"group:"+sheet.LocalGroupId:"room:"+RoomKey(sheet);
+    private static string ScopeKey(BatchRow sheet)=>sheet.LocalGroupId.Length>0?OnlineWorkspace.ScopeKeyForLocal(sheet):"room:"+RoomKey(sheet);
     public Task Tick()=>Tick(null);
     private async Task Tick(BatchRow[]? requested)
     {

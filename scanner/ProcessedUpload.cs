@@ -8,7 +8,12 @@ namespace OMP.Scanner;
 
 public sealed partial class ApiClient
 {
-    public Task<JsonElement> RegisterBatch(BatchRow batch,CancellationToken cancel=default)=>Post($"scanner/batches/{batch.Id}",new{group_id=batch.GroupId,template_id=batch.TemplateId,template_revision=batch.TemplateRevision,config_sha256=batch.ConfigSha256,capture_mode=batch.CaptureMode,back_order=batch.BackOrder,local_batch_name=batch.Label,local_group_id=batch.LocalGroupId,expected_count=batch.ExpectedCount,room=batch.LocalGroupId.Length>0?"":batch.Room,room_tag_ids=batch.LocalGroupId.Length>0?Array.Empty<string>():JsonSerializer.Deserialize<JsonElement>(batch.RoomTagsJson).EnumerateArray().Select(t=>t.GetProperty("id").GetString()??"").ToArray()},cancel);
+    public Task<JsonElement> RegisterBatch(BatchRow batch,CancellationToken cancel=default)
+    {
+        var request=JsonSerializer.SerializeToNode(new{group_id=batch.GroupId,template_id=batch.TemplateId,template_revision=batch.TemplateRevision,config_sha256=batch.ConfigSha256,capture_mode=batch.CaptureMode,back_order=batch.BackOrder,local_batch_name=batch.Label,local_group_id=batch.LocalGroupId,expected_count=batch.ExpectedCount,room=batch.LocalGroupId.Length>0?"":batch.Room,room_tag_ids=batch.LocalGroupId.Length>0?Array.Empty<string>():JsonSerializer.Deserialize<JsonElement>(batch.RoomTagsJson).EnumerateArray().Select(t=>t.GetProperty("id").GetString()??"").ToArray()})!.AsObject();
+        if(batch.StatisticsGradeId.Length>0)request["statistics_grade_id"]=batch.StatisticsGradeId;
+        return Post($"scanner/batches/{batch.Id}",request,cancel);
+    }
 
     public async Task<JsonElement> UploadProcessed(PageRow page,string queueRoot,JsonElement sheet,CancellationToken cancel=default)
     {

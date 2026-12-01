@@ -101,10 +101,14 @@ export function ScanProjectList({
 type BatchListProps = {
   group: Row
   subject?: Row
+  gradeName?: string
   batches: Row[]
   online: boolean
   locked: boolean
   processing: boolean
+  creationBlocked?: boolean
+  upgradeRequired?: boolean
+  onShowHistory?: () => void
   onCreate: () => void
   onRefresh: () => void
   onOpen: (batch: Row) => void
@@ -112,7 +116,7 @@ type BatchListProps = {
   renderStatus: (value: string) => ReactNode
 }
 
-export function ScanBatchList({ group, subject, batches, online, locked, processing, onCreate, onRefresh, onOpen, onUpload, renderStatus }: BatchListProps) {
+export function ScanBatchList({ group, subject, gradeName, batches, online, locked, processing, creationBlocked, upgradeRequired, onShowHistory, onCreate, onRefresh, onOpen, onUpload, renderStatus }: BatchListProps) {
   const [keyword, setKeyword] = useState('')
   const query = keyword.trim().toLowerCase()
   const batchName = (batch: Row) => batch.name || `批次 ${String(batch.id).slice(0, 8)}`
@@ -125,17 +129,19 @@ export function ScanBatchList({ group, subject, batches, online, locked, process
             <Flex vertical align="start" gap={6}>
               <Typography.Title level={4} style={{ margin: 0 }}>{cardName(group, subject)}</Typography.Title>
               <Space wrap size={[4, 4]}>
-                <Typography.Text type="secondary">{[group.grade_name, group.template.name].filter(Boolean).join(' · ')}</Typography.Text>
+                <Typography.Text type="secondary">{[gradeName ?? group.grade_name, group.template.name].filter(Boolean).join(' · ')}</Typography.Text>
                 <Tag>{group.template.paper} · {group.template.sides === 2 ? '双面' : '单面'}</Tag>
                 {group.frozen && <Tag color="orange" icon={<InfoCircleOutlined />}>{group.statistics_mode ? '收集已结束' : '成绩已发布'}</Tag>}
               </Space>
             </Flex>
             <Space wrap>
-              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !online} onClick={onCreate}>新建扫描批次</Button>
+              {onShowHistory && <Button icon={<HistoryOutlined />} disabled={locked} onClick={onShowHistory}>查看历史批次</Button>}
+              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !online || creationBlocked} onClick={onCreate}>新建扫描批次</Button>
               <Button icon={<ReloadOutlined />} disabled={!online || locked} onClick={onRefresh}>刷新批次状态</Button>
             </Space>
           </div>
         </Card>
+        {upgradeRequired && <Alert type="info" showIcon message="请更新扫描客户端后按年级新建扫描批次。" />}
         <Card size="small" title="扫描批次" extra={
           <Input value={keyword} onChange={e => setKeyword(e.target.value)} allowClear prefix={<SearchOutlined />}
             placeholder="搜索批次名称" aria-label="搜索批次名称" style={{ width: 180 }} />

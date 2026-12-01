@@ -298,13 +298,25 @@ def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, 
         for compatible in (False, True):
             template_id = str(uuid4())
             draft = {'id': template_id, 'group_id': group['id'], 'name': '问卷', 'paper': 'A4', 'sides': 1,
-                     'candidate_length': 9, 'candidate_enabled': False, 'questions': []}
+                     'candidate_length': 9, 'candidate_enabled': True, 'questions': []}
             if compatible:
                 draft['external_sheet'] = {'version': 1, 'mode': 'blank', 'pages': {}}
-            saved = client.put(f'{base}/drafts/{template_id}', headers=admin,
+            draft_path = f'{base}/drafts/{template_id}'
+            saved = client.put(draft_path, headers=admin,
                                json={'value': draft, 'request_id': str(uuid4()), 'base_version': 0})
             assert saved.is_success, saved.text
-            version = saved.json()['draft_version']
+            closed = client.put(draft_path, headers=admin, json={
+                'value': {**draft, 'candidate_enabled': False}, 'request_id': str(uuid4()),
+                'base_version': saved.json()['draft_version'],
+            }).raise_for_status().json()
+            version = closed['draft_version']
+            assert closed['candidate_enabled'] is False
+            assert client.put(draft_path, headers=admin, json={
+                'value': draft, 'request_id': str(uuid4()), 'base_version': version,
+            }).status_code == 409
+            assert client.put(f'/api/v1/templates/{template_id}', headers=admin, json={
+                'draft_version': version, 'candidate_enabled': True,
+            }).status_code == 409
             if compatible:
                 image, front = sample(1)
                 created = client.post(f'{base}/compatible/ai-sessions', headers=admin,

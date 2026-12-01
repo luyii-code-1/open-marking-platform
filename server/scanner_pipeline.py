@@ -13,7 +13,7 @@ from .db import connect, find, get, objects, put
 from .dependencies import require, scan_admin, scan_batch
 from .lifecycle import writable
 from .candidate_numbers import resolve_scanned_students, scanner_student_index
-from .school import enroll_students_in_group, group_students
+from .school import enroll_students_in_group, group_grade_ids, group_students
 from .omr import ENGINE_VERSION, dimensions
 from . import compatible_omr, statistics_sheet
 from .storage import local_path
@@ -46,6 +46,22 @@ def config_hash(template):
     return checksum(json.dumps(configuration(template), sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode())
 
 
+def scanner_grade_metadata(group, grade_names):
+    grade_ids = group_grade_ids(group)
+    return {'grade_id': group.get('grade_id'), 'grade_name': grade_names.get(group.get('grade_id'), ''),
+            'grade_ids': grade_ids, 'grades': [{'id': identifier, 'name': grade_names[identifier]}
+                                             for identifier in grade_ids if identifier in grade_names]}
+
+
+def statistics_batch_grade(db, group, template, identifier):
+    if identifier is None:
+        return None
+    if (not template.get('statistics_mode') or not isinstance(identifier, str)
+            or identifier not in group_grade_ids(group) or get(db, identifier, 'grades') is None):
+        raise HTTPException(422, '请选择此统计题卡的适用年级')
+    return identifier
+
+
 @router.get('/catalog')
 def catalog(exam_status: ExamStatusFilter='all', current=Depends(scan_admin)):
     with connect() as db:
@@ -57,10 +73,16 @@ def catalog(exam_status: ExamStatusFilter='all', current=Depends(scan_admin)):
             subjects=[s for s in subjects if s.get('project_id') in project_ids]
             subject_ids={s['id'] for s in subjects}
             groups=[g for g in groups if g.get('subject_id') in subject_ids]
-        values={'projects':projects,'subjects':subjects,'groups':groups}
-        return {kind: [{k: value[k] for k in fields if k in value} for value in values[kind]] for kind, fields in (
-            ('projects', ('id', 'name', 'status', 'category', *STATUS_FIELDS)), ('subjects', ('id', 'name', 'project_id', 'default_group_id')),
-            ('groups', ('id', 'name', 'subject_id', 'template_id', 'frozen', 'grade_id')))}
+        grade_names = {g['id']: g['name'] for g in objects(db, 'grades')}
+        statistics_projects = {p['id'] for p in projects if p.get('category') == 'statistics'}
+        statistics_subjects = {s['id'] for s in subjects if s.get('project_id') in statistics_projects}
+        return {
+            'projects': [{k: p[k] for k in ('id', 'name', 'status', 'category', *STATUS_FIELDS) if k in p} for p in projects],
+            'subjects': [{k: s[k] for k in ('id', 'name', 'project_id', 'default_group_id') if k in s} for s in subjects],
+            'groups': [{**{k: g[k] for k in ('id', 'name', 'subject_id', 'template_id', 'frozen') if k in g},
+                        'statistics_mode': g.get('subject_id') in statistics_subjects,
+                        **scanner_grade_metadata(g, grade_names)} for g in groups],
+        }
 
 
 @router.get('/projects/{identifier}/package')
@@ -76,6 +98,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
         groups = [g for g in objects(db, 'groups') if g.get('subject_id') in subject_ids]
         packaged = []
         school_directory = {s['id']: s for s in objects(db, 'students')}
+        grade_names = {g['id']: g['name'] for g in objects(db, 'grades')}
         for group in groups:
             template = get(db, group.get('template_id'), 'templates')
             if not template or template['status'] != 'published': continue
@@ -89,8 +112,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                 confirmed = find(db, 'statistics-responses', group_id=group['id'])
                 packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'],
                                  'frozen': bool(group.get('frozen')), 'roster_mode': 'open', 'roster': [],
-                                 'statistics_mode': statistics, 'grade_id': group.get('grade_id'),
-                                 'grade_name': (get(db,group.get('grade_id'),'grades') or {}).get('name',''),
+                                 'statistics_mode': statistics, **scanner_grade_metadata(group, grade_names),
                                  'template': configuration(template), 'config_sha256': config_hash(template),
                                  'confirmed_candidates': [], 'confirmed_students': 0, 'confirmed_sheets': len(confirmed),
                                  'unassigned_sheets': sum(not response.get('room_tags') for response in confirmed)})
@@ -103,7 +125,8 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                 directory = {**{s['id']: s for s in roster}, **school_directory}
             confirmed=find(db,'submissions',group_id=group['id'])
             valid=[s for s in confirmed if s.get('pages') or s.get('status')=='absent']
-            packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'], 'frozen': bool(group.get('frozen')), 'grade_id':group.get('grade_id'), 'grade_name':(get(db,group.get('grade_id'),'grades') or {}).get('name',''),
+            packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'], 'frozen': bool(group.get('frozen')),
+                             **scanner_grade_metadata(group, grade_names),
                              'statistics_mode': statistics, 'roster_mode': mode,
                              'template': {**configuration(template), 'notice_layout':template.get('notice_layout',1), 'notice_template':template.get('notice_template')}, 'config_sha256': config_hash(template),
                              'confirmed_candidates':sorted({s['candidate_number'] for s in valid}),
@@ -156,6 +179,8 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
         if existing:
             batch, _, template = batch_context(db, identifier, current)
             if any(body.get(k) != batch.get(k) for k in ('group_id', 'template_id', 'template_revision', 'config_sha256', 'back_order', 'capture_mode')): raise HTTPException(409, '本地批次与服务器记录不一致')
+            if body.get('statistics_grade_id') != batch.get('statistics_grade_id'):
+                raise HTTPException(409, '本地年级与批次记录不一致')
             if statistics_sheet.uses_absence_mark(template) and sorted(body.get('room_tag_ids',[]))!=sorted(t['id'] for t in batch.get('room_tags',[])):
                 raise HTTPException(409,'本地考场标签与批次记录不一致')
             missing_meta = {k: v for k, v in meta_fields.items() if not batch.get(k)}
@@ -166,6 +191,7 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
         if group.get('frozen'): raise HTTPException(409, RESULTS_REVIEW_GUIDE)
         template = require(db, group.get('template_id'), 'templates')
         if template['status'] != 'published' or template['id'] != body.get('template_id') or template['revision'] != body.get('template_revision') or config_hash(template) != body.get('config_sha256'): raise HTTPException(409, '题卡配置已变化，请重新下载项目配置')
+        selected_grade_id = statistics_batch_grade(db, group, template, body.get('statistics_grade_id'))
         from .room_tags import snapshot,project_for_group
         labels=snapshot(db,project_for_group(db,group['id']),body.get('room_tag_ids',[]),group=group)
         mode = body.get('capture_mode', 'separate'); order = body.get('back_order', 'same'); room = body.get('room', '')
@@ -173,6 +199,7 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
         return put(db, 'scan-batches', {'id': identifier, 'group_id': group['id'], 'template_id': template['id'], 'template_revision': template['revision'],
                                       'config_sha256': body['config_sha256'], 'grade_id':group.get('grade_id'), 'room_tags':labels, 'room': room if statistics_sheet.uses_absence_mark(template) else '',
                                       'capture_mode': mode, 'back_order': order,
+                                      **({'statistics_grade_id': selected_grade_id} if selected_grade_id is not None else {}),
                                       **meta_fields,
                                       'status': 'front', **({'scanner_device_id': current['id']} if current['role'] == 'scanner' else {})}, current['id'])
 

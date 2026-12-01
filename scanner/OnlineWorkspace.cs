@@ -124,14 +124,17 @@ internal static class OnlineWorkspace
         return entries;
     }
 
-    public static string ScopeKeyForLocal(BatchRow b) =>
-        b.LocalGroupId.Length > 0 ? "group:" + b.LocalGroupId : "batch:" + b.Id;
+    public static string ScopeKeyForLocal(BatchRow b) => b.LocalGroupId.Length > 0
+        ? GroupScopeKey(b.LocalGroupId, b.StatisticsGradeId) : "batch:" + b.Id;
 
     public static string ScopeKeyForRemote(JsonElement rb)
     {
         var lgid = Text(rb, "local_group_id");
-        return lgid.Length > 0 ? "group:" + lgid : "batch:" + Text(rb, "id");
+        return lgid.Length > 0 ? GroupScopeKey(lgid, Text(rb, "statistics_grade_id")) : "batch:" + Text(rb, "id");
     }
+
+    private static string GroupScopeKey(string localGroupId, string gradeId) =>
+        "group:" + localGroupId + (gradeId.Length > 0 ? ":grade:" + gradeId : "");
 
     public static string BatchDisplayName(BatchRow? local, JsonElement? remote)
     {
@@ -165,6 +168,7 @@ internal static class OnlineWorkspace
                 project_id = b.ProjectId,
                 subject_id = b.SubjectId,
                 group_id = b.GroupId,
+                statistics_grade_id = b.StatisticsGradeId,
                 label = b.Label,
                 status = b.Status,
                 error = b.Error,
@@ -275,6 +279,7 @@ internal static class OnlineWorkspace
             var anchorLocal = entries.Select(e => e.Local).Where(b => b is not null).OrderByDescending(b => b!.CreatedAt).FirstOrDefault();
             var anchorRemote = entries.Select(e => e.Remote).Where(r => r is not null).FirstOrDefault();
             var anchorId = anchorLocal?.Id ?? entries[0].BatchId;
+            var statisticsGradeId = anchorLocal?.StatisticsGradeId ?? (anchorRemote is not null ? Text(anchorRemote.Batch, "statistics_grade_id") : "");
             var displayName = BatchDisplayName(anchorLocal, anchorRemote?.Batch);
             var expected = anchorLocal?.ExpectedCount > 0 ? anchorLocal.ExpectedCount : (anchorRemote is not null ? Int(anchorRemote.Batch, "expected_count") : 0);
             var createdAt = anchorLocal?.CreatedAt ?? (anchorRemote is not null ? Text(anchorRemote.Batch, "created_at") : "");
@@ -384,6 +389,7 @@ internal static class OnlineWorkspace
                 id = anchorId,
                 scope_key = scopeKey,
                 group_id = groupId,
+                statistics_grade_id = statisticsGradeId,
                 name = displayName,
                 local_group_id = anchorLocal?.LocalGroupId ?? (anchorRemote is not null ? Text(anchorRemote.Batch, "local_group_id") : ""),
                 expected_count = expected,

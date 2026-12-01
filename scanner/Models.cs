@@ -12,6 +12,7 @@ public sealed class BatchRow
     public string Id { get; set; } = "";
     public string ServerUrl { get; set; } = "";
     public string GroupId { get; set; } = "";
+    public string StatisticsGradeId { get; set; } = "";
     public string TemplateId { get; set; } = "";
     public int TemplateRevision { get; set; }
     public string Label { get; set; } = "";

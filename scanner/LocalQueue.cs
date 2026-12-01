@@ -41,6 +41,7 @@ public sealed partial class LocalQueue
         EnsureColumn(db, "batches", "local_pairs_json", "TEXT NOT NULL DEFAULT '[]'");
         EnsureColumn(db, "batches", "room_tags_json", "TEXT NOT NULL DEFAULT '[]'");
         EnsureColumn(db, "batches", "local_group_id", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(db, "batches", "statistics_grade_id", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "expected_count", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "pages", "recognition_json", "TEXT NOT NULL DEFAULT '{}'");
         EnsureColumn(db, "pages", "jpeg_quality", "INTEGER");
@@ -76,10 +77,10 @@ public sealed partial class LocalQueue
     }
 
     public void AddBatch(BatchRow batch) => Execute("""
-        INSERT INTO batches(id,server_url,group_id,label,room,paper,sides,back_order,status,created_at,template_id,template_revision,capture_mode,duplex_first_side)
-        VALUES($id,$server,$group,$label,$room,$paper,$sides,$ordering,'open',$at,$template,$revision,$mode,$first)
+        INSERT INTO batches(id,server_url,group_id,label,room,paper,sides,back_order,status,created_at,template_id,template_revision,capture_mode,duplex_first_side,statistics_grade_id)
+        VALUES($id,$server,$group,$label,$room,$paper,$sides,$ordering,'open',$at,$template,$revision,$mode,$first,$statistics_grade)
         """, ("$id", batch.Id), ("$server", batch.ServerUrl), ("$group", batch.GroupId), ("$label", batch.Label),
-        ("$room", batch.Room), ("$paper", batch.Paper), ("$sides", batch.Sides), ("$ordering", batch.BackOrder), ("$at", DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss")), ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$mode", batch.CaptureMode), ("$first", batch.DuplexFirstSide));
+        ("$room", batch.Room), ("$paper", batch.Paper), ("$sides", batch.Sides), ("$ordering", batch.BackOrder), ("$at", DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss")), ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$mode", batch.CaptureMode), ("$first", batch.DuplexFirstSide), ("$statistics_grade", batch.StatisticsGradeId));
 
     public void BindTemplate(BatchRow batch) => Execute("UPDATE batches SET template_id=$template,template_revision=$revision WHERE id=$id", ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$id", batch.Id));
 

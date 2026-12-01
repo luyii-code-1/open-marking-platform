@@ -59,11 +59,12 @@ public sealed partial class LocalQueue
     private static void LoadDesktopFields(SqliteConnection db,BatchRow batch)
     {
         using var command=db.CreateCommand();
-        command.CommandText="SELECT project_id,subject_id,config_sha256,template_json,roster_json,local_pairs_json,room_tags_json,local_group_id,expected_count,roster_mode FROM batches WHERE id=$id";
+        command.CommandText="SELECT project_id,subject_id,config_sha256,template_json,roster_json,local_pairs_json,room_tags_json,local_group_id,expected_count,roster_mode,statistics_grade_id FROM batches WHERE id=$id";
         command.Parameters.AddWithValue("$id",batch.Id);using var row=command.ExecuteReader();row.Read();
         batch.ProjectId=row.GetString(0);batch.SubjectId=row.GetString(1);batch.ConfigSha256=row.GetString(2);
         batch.TemplateJson=row.GetString(3);batch.RosterJson=row.GetString(4);batch.LocalPairsJson=row.GetString(5);batch.RoomTagsJson=row.GetString(6);
         batch.LocalGroupId=row.GetString(7);batch.ExpectedCount=row.GetInt32(8);batch.RosterMode=row.GetString(9);
+        batch.StatisticsGradeId=row.GetString(10);
     }
 
     public void SaveDesktopBatch(BatchRow batch)=>Execute("""

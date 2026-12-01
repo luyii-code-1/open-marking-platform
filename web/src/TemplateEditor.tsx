@@ -26,11 +26,9 @@ import { columnBounds, initialSubjectiveRegion, sheetBodyTop, uniformSubjectiveW
 import {subjectiveLayoutKey} from './subjectiveLayout'
 
 const { Text } = Typography
-type CreationMode = 'native' | 'compatible' | 'paper'
-
 const emptyTemplate = (groupId = '', statistics = false, candidateEnabled = true): Template => ({ ...(statistics ? { statistics_mode: true, statistics_layout: 1, candidate_enabled: candidateEnabled } : {}), id: crypto.randomUUID(), name: '新答题卡', font_size:13, leading:20, group_id: groupId, paper: 'A4', sides: 2, layout_version: 3, sheet_columns: 1, notice_template:statistics?'none':'standard-v1', notice_layout:2, column_frame:true, uniform_subjective:!statistics, auto_subjective_layout:!statistics, print_style:'standard-v2', forbidden_regions:[], candidate_length: 9, revision: 0, questions: [] })
-const externalTemplate = (groupId: string, mode: ExternalMode, name: string | undefined, statistics: boolean, candidateEnabled: boolean): Template => ({
-  ...emptyTemplate(groupId, statistics, candidateEnabled), name: name || '新兼容题卡', sides: 1, notice_template: 'none',
+const externalTemplate = (groupId: string, mode: ExternalMode, name?: string, statistics = false): Template => ({
+  ...emptyTemplate(groupId, statistics), name: name || '新兼容题卡', sides: 1, notice_template: 'none',
   auto_subjective_layout: false, uniform_subjective: false, external_sheet: { version: 1, mode, pages: {} },
 })
 const editableCopy=(t:Template):Template=>versionStatusMeta(t).readOnly?structuredClone(t):t.statistics_mode
@@ -47,8 +45,9 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const [answerMode,setAnswerMode]=useState(false),[forbiddenMode,setForbiddenMode]=useState(false)
   const [mergeIds,setMergeIds]=useState<string[]>([]),[subBatchPoints,setSubBatchPoints]=useState<number|null>(10)
   const [hasVersion, setHasVersion] = useState(!groupId)
-  const [creationMode, setCreationMode] = useState<CreationMode>()
-  const [creationCandidateEnabled, setCreationCandidateEnabled] = useState(true)
+  const [sourceOpen, setSourceOpen] = useState(false)
+  const [paperSettingsOpen, setPaperSettingsOpen] = useState(false)
+  const [paperCandidateEnabled, setPaperCandidateEnabled] = useState(true)
   const [calibrationPending, setCalibrationPending] = useState(false)
   const [compatibleAiPending, setCompatibleAiPending] = useState(false)
   const [paperPrompt, setPaperPrompt] = useState('')
@@ -85,6 +84,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
   const saver=saverRef.current
   useEffect(()=>{if(saver.savedAt)void templates.reload()},[saver.savedAt])
   const saved = templates.data.filter(t => !groupId || t.group_id === groupId)
+  const persistedVersion = !!value.draft_version || saved.some(t => t.id === value.id)
   const group=groups.data.find(g=>g.id===(groupId||value.group_id))
   const official=group?.template_id, templateLocked=!!group?.template_locked
   const statusMeta = versionStatusMeta(value, official)
@@ -224,23 +224,14 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     })
     else apply()
   }
-  function openCreation(mode: CreationMode) {
-    if (mode === 'compatible') setSource(group?.template_creation === 'completed' ? 'completed' : 'blank')
-    else if (!statistics) {
-      if (mode === 'paper') void startPaperAi()
-      else load(emptyTemplate(groupId))
-      return
-    }
-    setCreationCandidateEnabled(saver.value.candidate_enabled !== false)
-    setCreationMode(mode)
+  function chooseCompatibleSource() {
+    setSource(group?.template_creation === 'completed' ? 'completed' : 'blank')
+    setSourceOpen(true)
   }
-  function createWithSettings() {
-    setCreationMode(undefined)
-    if (creationMode === 'paper') void startPaperAi(creationCandidateEnabled)
-    else if (creationMode === 'native') load(emptyTemplate(groupId, statistics, creationCandidateEnabled))
-    else if (creationMode === 'compatible') {
-      load(externalTemplate(groupId || value.group_id, source, group?.name, statistics, creationCandidateEnabled))
-    }
+  function openPaperCreation() {
+    if (!statistics) { void startPaperAi(); return }
+    setPaperCandidateEnabled(saver.value.candidate_enabled !== false)
+    setPaperSettingsOpen(true)
   }
   function removeVersion(){
     const target=value
@@ -302,6 +293,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       if (saver.dirty) await saver.flush()
       let draft = saver.value
       const retry = draft.id === paperDraftRetry.current && !draft.questions.length && !!draft.draft_version
+        && !(statistics && draft.candidate_enabled === false && candidateEnabled)
       if (!retry || (statistics && draft.candidate_enabled !== candidateEnabled)) {
         const defaultName = statistics ? '新统计题卡' : '新答题卡'
         const seed = retry ? { ...draft, candidate_enabled: candidateEnabled } : {
@@ -395,7 +387,8 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
       <Form.Item label="文字行距（磅）"><InputNumber min={value.font_size??9} max={72} value={value.leading??13} onChange={leading=>{if(leading!=null)change({leading})}}/></Form.Item>
     </div>
     <Form.Item label="分栏底版"><Select value={value.column_frame?'framed':'classic'} options={[{label:'整栏圆角框与边缘提示',value:'framed'},{label:'逐题圆角框',value:'classic'}]} onChange={v=>change({column_frame:v==='framed'})}/></Form.Item>
-    {statistics && <StatisticsCandidateSetting enabled={value.candidate_enabled !== false} disabled={editDisabled} onChange={setCandidateEnabled} />}
+    {statistics && <StatisticsCandidateSetting enabled={value.candidate_enabled !== false} disabled={editDisabled}
+      saved={persistedVersion} onChange={setCandidateEnabled} />}
     {(!statistics || value.candidate_enabled!==false) && <Form.Item label="准考证号位数">
       <InputNumber min={1} max={readOnly&&value.print_style!=='standard-v2'?20:11} value={value.candidate_length} onChange={length => change({ candidate_length: length || 9 })} />
     </Form.Item>}
@@ -458,7 +451,7 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
         </Space>
         <Space wrap size={8}>
           {canStartPaper && <Button icon={<ImportOutlined />} disabled={switchBusy || calibrationPending}
-            loading={paperAiBusy && !paperSessionOpen} onClick={() => openCreation('paper')}>{paperActionLabel}</Button>}
+            loading={paperAiBusy && !paperSessionOpen} onClick={openPaperCreation}>{paperActionLabel}</Button>}
           {!readOnly && <>
             <Button icon={<SaveOutlined />} disabled={saving || !!group?.frozen || aiPending} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
             <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || !!group?.frozen || calibrationPending || aiPending} loading={saveAction === 'publish'}
@@ -485,8 +478,8 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
             onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template) }}
             renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{ items: [
               { type: 'group', label: '新建与版本', children: [
-                { key: 'new', label: '新建系统题卡', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => openCreation('native') },
-                { key: 'compatible', label: '已有题卡兼容制版', icon: <ImportOutlined />, disabled: !canStartCompatible, onClick: () => openCreation('compatible') },
+                { key: 'new', label: '新建系统题卡', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => load(emptyTemplate(groupId, statistics)) },
+                { key: 'compatible', label: '已有题卡兼容制版', icon: <ImportOutlined />, disabled: !canStartCompatible, onClick: chooseCompatibleSource },
                 { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)) },
               ] },
               { type: 'divider' },
@@ -504,11 +497,11 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={saved.length > 0 ? '当前没有发布版或进行中的草稿，可新建版式或切换历史版本' : '当前题卡组还没有版式'}>
           <Space wrap>
             <Button type={group?.template_creation && group.template_creation !== 'native' ? 'default' : 'primary'}
-              icon={<PlusOutlined />} disabled={!!group?.frozen} onClick={() => openCreation('native')}>新建系统题卡</Button>
+              icon={<PlusOutlined />} disabled={!!group?.frozen} onClick={() => load(emptyTemplate(groupId, statistics))}>新建系统题卡</Button>
             <Button type={group?.template_creation && group.template_creation !== 'native' ? 'primary' : 'default'}
-              icon={<ImportOutlined />} disabled={!canStartCompatible} onClick={() => openCreation('compatible')}>已有题卡兼容制版</Button>
+              icon={<ImportOutlined />} disabled={!canStartCompatible} onClick={chooseCompatibleSource}>已有题卡兼容制版</Button>
             {canStartPaper && <Button icon={<ImportOutlined />} loading={paperAiBusy}
-              onClick={() => openCreation('paper')}>{paperActionLabel}</Button>}
+              onClick={openPaperCreation}>{paperActionLabel}</Button>}
             {saved.length > 0 && versionPicker}
           </Space>
         </Empty>
@@ -522,13 +515,11 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
         </div>
       </div>}
     </Card>}
-    <Modal title={creationMode === 'compatible' ? '已有题卡兼容制版' : creationMode === 'paper' ? paperActionLabel : '新建系统题卡'}
-      open={!!creationMode} okText={creationMode === 'paper' ? '复制提示词' : '开始制版'} onCancel={() => setCreationMode(undefined)}
-      okButtonProps={{ disabled: switchBusy || (creationMode === 'native' ? !!group?.frozen : !canStartCompatible) }}
-      onOk={createWithSettings}>
+    <Modal title="已有题卡兼容制版" open={sourceOpen} okText="开始制版" onCancel={() => setSourceOpen(false)}
+      okButtonProps={{ disabled: switchBusy || !canStartCompatible }}
+      onOk={() => { setSourceOpen(false); load(externalTemplate(groupId || value.group_id, source, group?.name, statistics)) }}>
       <Form layout="vertical">
-        {statistics && <StatisticsCandidateSetting enabled={creationCandidateEnabled} onChange={setCreationCandidateEnabled} />}
-        {creationMode === 'compatible' && <Form.Item label="样张来源">
+        <Form.Item label="样张来源">
           <Radio.Group aria-label="样张来源" value={source} onChange={e => setSource(e.target.value)}>
             <Space direction="vertical" size={12}>
               {compatibleSourceOptions.map(option => <Radio key={option.value} value={option.value}>
@@ -536,7 +527,14 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
               </Radio>)}
             </Space>
           </Radio.Group>
-        </Form.Item>}
+        </Form.Item>
+      </Form>
+    </Modal>
+    <Modal title="统计题卡基础设置" open={paperSettingsOpen} okText="复制提示词" onCancel={() => setPaperSettingsOpen(false)}
+      okButtonProps={{ disabled: switchBusy || calibrationPending || !canStartPaper }}
+      onOk={() => { setPaperSettingsOpen(false); void startPaperAi(paperCandidateEnabled) }}>
+      <Form layout="vertical">
+        <StatisticsCandidateSetting enabled={paperCandidateEnabled} onChange={setPaperCandidateEnabled} />
       </Form>
     </Modal>
     <Modal title="原卷制卡提示词" open={!!paperPrompt} width={680} footer={null}
@@ -576,13 +574,13 @@ export function TemplateEditor({ groupId, statistics = false }: { groupId?: stri
     </Space>} />}
     {layoutError&&<Alert type="error" showIcon message="题区需要调整" description={layoutError} action={<Button disabled={editDisabled||layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>重新排版</Button>}/>}
     {saver.error&&<Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space><Button onClick={()=>void saver.flush().catch(()=>{})}>重试保存</Button><Button onClick={()=>modal.confirm({title:"重新载入服务器草稿？",content:"当前未保存的修改将被替换。",onOk:async()=>{const rows=await request<Template[]>(versionsPath);const latest=rows.find(t=>t.id===value.id);if(!latest)throw new Error("服务器尚无该草稿，请重试保存");saver.load(editableCopy(latest));await templates.reload()}})}>重新载入</Button></Space>}/>}
-    {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving}
+    {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving} persistedVersion={persistedVersion}
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? saver.flush() : Promise.reject(new Error('版式已切换'))}
       settings={id => select(id, true)} onCalibrationPendingChange={setCalibrationPending}
       onAiPendingChange={setCompatibleAiPending} persistAiDraft={persistAiDraft} acceptAiDraft={acceptAiDraft} /> : <div className="template-workbench">
       <Card className="template-config"><Tabs activeKey={pane} onChange={key=>{setEditing(null);setPane(key);setForbiddenMode(false);setAnswerMode(false);setDraw(false);if(key==='subjective'&&question?.type!=='subjective')setQuestionId(subjective[0]?.id||'')}} items={[
-        { key: 'setup', label: statistics ? '制卡设置' : '底版', children: setup },
+        { key: 'setup', label: statistics ? '基础设置' : '底版', children: setup },
         { key: 'objective', label: '选择题', children: <ObjectiveEditor value={value} page={page} readOnly={editDisabled} selected={questionId} onChange={questions => change({ questions, layout_version:3 })} onSelect={id => select(id)} onEdit={id => select(id, true)} /> },
         ...(!statistics ? [{ key: 'subjective', label: '主观题', children: <div className="editor-section"><Space wrap size={6}><Switch size="small" aria-label="题区随内容自动调整" disabled={editDisabled} checked={!!value.auto_subjective_layout} onChange={auto_subjective_layout=>change({auto_subjective_layout})}/><Text style={{fontSize:12}}>自动排版</Text><Button size="small" disabled={editDisabled||layoutBusy} loading={layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>按内容排版</Button><Button size="small" type="primary" icon={<PlusOutlined />} disabled={editDisabled} onClick={addSubjective}>{value.sides===2?`添加主观题（${page===2?'背面':'正面'}）`:'添加主观题'}</Button></Space>{!editDisabled&&validSubIds.length>0&&<div className="question-batch-bar"><Space wrap size={6}><Text style={{fontSize:12}}>已选 {validSubIds.length} 题</Text><InputNumber size="small" min={0.01} precision={2} value={subBatchPoints} onChange={setSubBatchPoints} style={{width:64}} aria-label="主观题批量分值"/><Button size="small" onClick={()=>{if(subBatchPoints==null||subBatchPoints<=0)return;const ids=new Set(scoreableIds);change({questions:value.questions.map(q=>ids.has(q.id)?{...q,points:subBatchPoints}:q)});message.success('已批量更新分值')}}>设分</Button><Button size="small" disabled={saving||mergeableIds.length<2} onClick={combine}>合并</Button><Popconfirm title={`删除选中的 ${validSubIds.length} 道主观题？`} onConfirm={()=>{const ids=new Set(validSubIds);change({questions:value.questions.filter(q=>!ids.has(q.id))});setMergeIds([]);if(ids.has(questionId))setQuestionId('')}}><Button size="small" danger>删除</Button></Popconfirm><Button size="small" type="text" onClick={()=>setMergeIds([])}>取消</Button></Space></div>}<Table<Question> columnChooser={false} exportable={false} rowSelection={editDisabled?undefined:{columnWidth:32,selectedRowKeys:validSubIds,onChange:keys=>setMergeIds(keys.map(String))}} rowClassName={q=>q.id===questionId?'selected-question-row':''} onRow={q=>({onClick:()=>{setEditing(null);setQuestionId(q.id);setDraw(false);if(q.regions.length)setPage(q.regions[0].page)}})} rowKey="id" size="small" dataSource={subjective} pagination={subjective.length>50?{defaultPageSize:50,size:'small'}:false} locale={{ emptyText: <Empty description="点击「添加主观题」在当前面创建答题区" /> }} columns={[{ title: '题号', width: 92, render:(_,q)=><Space size={4}><span>{q.print_label||questionLabel(q)}</span>{q.regions.length?<Tag style={{marginInlineEnd:0,fontSize:11,paddingInline:4,lineHeight:'16px'}}>{[...new Set(q.regions.map(r=>r.page===1?'正':'背'))].join('/')}</Tag>:<Tag color="orange" style={{marginInlineEnd:0,fontSize:11,paddingInline:4,lineHeight:'16px'}}>待框选</Tag>}</Space> }, { title: '分值', width: 76, render:(_,q)=><InputNumber size="small" aria-label={'第'+q.number+'题分值'} disabled={editDisabled||!!q.parts} min={0.01} precision={2} value={q.points} onClick={e=>e.stopPropagation()} onChange={points=>{if(points!==null)change({questions:value.questions.map(item=>item.id===q.id?{...item,points}:item)})}}/> }, { title: '', width: 48, render: (_, q) => <Button size="small" type="link" style={{paddingInline:2}} onClick={e => { e.stopPropagation(); select(q.id, true) }}>设置</Button> }]} /></div> }] : []),
         { key:'notes',label:'版面文字',children:<div className="editor-section">

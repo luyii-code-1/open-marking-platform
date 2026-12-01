@@ -124,6 +124,7 @@ type Props = {
   value: Template
   disabled: boolean
   readOnly: boolean
+  persistedVersion?: boolean
   change: (patch: Partial<Template>) => void
   flush: () => Promise<Template>
   settings: (id: string) => void
@@ -133,7 +134,7 @@ type Props = {
   acceptAiDraft?: (result: Template) => boolean
 }
 
-export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange, onAiPendingChange, persistAiDraft, acceptAiDraft }: Props) {
+export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange, onAiPendingChange, persistAiDraft, acceptAiDraft, persistedVersion = !!value.draft_version }: Props) {
   const profile = value.external_sheet!
   const legacyStatistics = value.statistics_sheet === true
   const statistics = legacyStatistics || value.statistics_mode === true
@@ -1244,7 +1245,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
         {step === 0 && <>
           <Form layout="vertical">
             <Form.Item label="题卡名称"><Input disabled={blocked} value={value.name} onChange={e => applyTemplateChange({ name: e.target.value }, false)} /></Form.Item>
-            {statistics && !legacyStatistics && <StatisticsCandidateSetting enabled={!anonymous} disabled={blocked}
+            {statistics && !legacyStatistics && <StatisticsCandidateSetting enabled={!anonymous} disabled={blocked} saved={persistedVersion}
               onChange={candidate_enabled => { applyTemplateChange({ candidate_enabled }, true); setActiveMark(undefined) }} />}
             <Space wrap>
               {canChangeSourceMode && (

@@ -338,6 +338,9 @@ def create_route(kind):
                 if not group.get('template_id'):
                     raise HTTPException(422,'请先发布题卡')
                 template=require(db,group['template_id'],'templates')
+                from .scanner_pipeline import statistics_batch_grade
+                selected_grade_id=statistics_batch_grade(db,group,template,body.get('statistics_grade_id'))
+                if selected_grade_id is not None:value['statistics_grade_id']=selected_grade_id
                 if template.get('statistics_mode') or statistics_sheet.enabled(template):
                     value['room']=''
                 value.update(status='front',template_id=template['id'],template_revision=template['revision'])
@@ -403,7 +406,7 @@ def edit_template(identifier:str,body:dict,current=Depends(admin)):
         prepare_questions(body)
         from .statistics_projects import set_template_mode
         group=require(db,old['group_id'],'groups')
-        set_template_mode(db,group,body)
+        set_template_mode(db,group,body,previous=old)
         return put(db,'templates',body,current['id'])
 
 

@@ -42,7 +42,7 @@ def restore_empty_project_workspaces():
             put(db, 'projects', project)
 
 
-def set_template_mode(db, group, value):
+def set_template_mode(db, group, value, *, previous=None):
     value.pop('statistics_sheet', None)
     value.pop('statistics_mode', None)
     if not is_statistics_group(db, group):
@@ -51,8 +51,11 @@ def set_template_mode(db, group, value):
         return
     value['statistics_mode'] = True
     value['statistics_layout'] = 1
-    if type(value.setdefault('candidate_enabled', True)) is not bool:
+    was_disabled = (previous or {}).get('candidate_enabled') is False
+    if type(value.setdefault('candidate_enabled', not was_disabled)) is not bool:
         raise HTTPException(422, '请选择是否启用准考证号')
+    if was_disabled and value['candidate_enabled']:
+        raise HTTPException(409, '此版式已关闭准考证号，如需使用准考证号请新建版式')
     profile = value.get('external_sheet')
     if isinstance(profile, dict) and isinstance(profile.get('pages'), dict):
         for face in profile['pages'].values():
@@ -162,6 +165,7 @@ def set_collection(identifier: str, body: dict, group_id: str | None = None, cur
 
 
 def confirm(db, batch, template, page_sets, actor):
+    grade = {'statistics_grade_id': batch['statistics_grade_id']} if batch.get('statistics_grade_id') else {}
     for pages in page_sets:
         selections = {}
         for page in pages:
@@ -169,7 +173,7 @@ def confirm(db, batch, template, page_sets, actor):
         put(db, 'statistics-responses', {'id': str(uuid4()), 'group_id': batch['group_id'],
                                         'template_id': template['id'], 'batch_id': batch['id'],
                                         'pages': [page['id'] for page in pages], 'selections': selections,
-                                        'room_tags': batch.get('room_tags', [])}, actor)
+                                        'room_tags': batch.get('room_tags', []), **grade}, actor)
 
 
 def aggregate(template, responses):
@@ -211,13 +215,21 @@ def _detailed_responses(db, group, template, grades=None):
     if not template:
         return []
     from .review import objective_selections
+    if grades is None:
+        grades = {g['id']: g for g in objects(db, 'grades')}
     if not statistics_sheet.uses_candidate_number(template):
         responses = sorted(
             find(db, 'statistics-responses', group_id=group['id'], template_id=template['id']),
             key=lambda item: item['id'],
         )
+        tagged_batches = {
+            batch['id']: batch['statistics_grade_id']
+            for batch in find(db, 'scan-batches', group_id=group['id'], template_id=template['id'])
+            if batch.get('statistics_grade_id')
+        } if any(not response.get('statistics_grade_id') for response in responses) else {}
         items = []
         for idx, response in enumerate(responses, 1):
+            grade_id = response.get('statistics_grade_id') or tagged_batches.get(response.get('batch_id'), '')
             selections = response.get('selections', {}) if statistics_sheet.enabled(template) else objective_selections(db, response)
             items.append({
                 'id': response['id'],
@@ -226,8 +238,8 @@ def _detailed_responses(db, group, template, grades=None):
                 'student_name': '',
                 'class_id': '',
                 'class_name': '',
-                'grade_id': '',
-                'grade_name': '',
+                'grade_id': grade_id,
+                'grade_name': grades.get(grade_id, {}).get('name', ''),
                 'tags': [],
                 'selections': selections,
             })
@@ -235,8 +247,6 @@ def _detailed_responses(db, group, template, grades=None):
 
     students = {s['id']: s for s in objects(db, 'students')}
     classes = {c['id']: c for c in objects(db, 'classes')}
-    if grades is None:
-        grades = {g['id']: g for g in objects(db, 'grades')}
     submissions = [
         sub for sub in find(db, 'submissions', group_id=group['id'])
         if sub['template_id'] == template['id'] and sub['status'] != 'absent' and has_recorded_answers(sub)
@@ -287,6 +297,10 @@ def _grade_options(identifiers, grades):
     )
 
 
+def _filter_grades(items, wanted):
+    return [item for item in items if (item['grade_id'] or 'unassigned') in wanted] if wanted else items
+
+
 def _classify_answer(question, selected_values):
     valid_keys = set(ascii_uppercase[:question['options']])
     chosen = sorted(set(selected_values))
@@ -332,10 +346,10 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
             *, grade_ids=None, grade_id=None):
     _, group, template = context(db, identifier, group_id)
     uses_candidate = bool(template and statistics_sheet.uses_candidate_number(template))
-    grades = {grade['id']: grade for grade in objects(db, 'grades')} if uses_candidate else {}
+    grades = {grade['id']: grade for grade in objects(db, 'grades')}
     all_items = _detailed_responses(db, group, template, grades)
-    wanted_grades = (_parse_csv(grade_ids) or _parse_csv(grade_id)) if uses_candidate else set()
-    grade_items = [item for item in all_items if item['grade_id'] in wanted_grades] if wanted_grades else all_items
+    wanted_grades = _parse_csv(grade_ids) or _parse_csv(grade_id)
+    grade_items = _filter_grades(all_items, wanted_grades)
     filtered_items = _filter_detailed(grade_items, template, class_ids, class_tags, q, question_number, option)
     summary = aggregate(template, filtered_items)
 
@@ -442,7 +456,8 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
             uses_candidate = bool(template and statistics_sheet.uses_candidate_number(template))
             items = _detailed_responses(db, group, template, grades) if template else []
             wf = group_workflow(db, group, current) if template else None
-            total_received += len(items)
+            received = len(items) if uses_candidate else len(_filter_grades(items, wanted_grades))
+            total_received += received
             cards.append({
                 'group_id': group['id'],
                 'group_name': group['name'],
@@ -457,7 +472,7 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
                 'uses_candidate': uses_candidate,
                 'question_count': len(template.get('questions', [])) if template else 0,
                 'closed': bool(group.get('frozen')),
-                'received': len(items),
+                'received': received,
                 'expected': wf['scan']['expected'] if wf and uses_candidate else None,
                 'open_exceptions': wf['open_exceptions'] if wf else 0,
             })
@@ -570,9 +585,11 @@ def statistics_export(
                 for rec in data['records']
             ]
         else:
-            columns = ['序号', '状态', *[f'第 {n} 题' for n in q_nums]]
+            show_grade = bool(data['grades'])
+            columns = ['序号', *(['年级'] if show_grade else []), '状态', *[f'第 {n} 题' for n in q_nums]]
             rows = [
-                [rec['index'], rec['status'], *[rec['answers'].get(str(n), '') for n in q_nums]]
+                [rec['index'], *([rec['grade_name']] if show_grade else []), rec['status'],
+                 *[rec['answers'].get(str(n), '') for n in q_nums]]
                 for rec in data['records']
             ]
         return table_response(ExportTable('作答明细', columns, rows), 'statistics-records', format)

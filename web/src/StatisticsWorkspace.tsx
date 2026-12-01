@@ -336,7 +336,7 @@ export function StatisticsOverviewPanel({
   const [selectedGroupId, setSelectedGroupId] = useState<string>()
   const publishedCards = overview.data.cards.filter(c => !!c.template_id)
   const activeCard = publishedCards.find(c => c.group_id === selectedGroupId) || publishedCards[0]
-  const resultGradeIds = gradeScope.filter(id => activeCard?.uses_candidate &&
+  const resultGradeIds = gradeScope.filter(id => activeCard &&
     (activeCard.grade_ids?.includes(id) || activeCard.grade_id === id))
 
   return (
@@ -489,6 +489,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
   const rows = data.data.rows || []
   const usesCandidate = !!data.data.uses_candidate
   const availableGrades = data.data.grades || []
+  const showRecordGrade = usesCandidate || availableGrades.length > 0
   const availableClasses = data.data.classes || []
   const availableTags = data.data.class_tags || []
   const byClass = data.data.by_class || []
@@ -505,7 +506,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
 
   const filterChips = useMemo<FilterChip[]>(() => {
     const chips: FilterChip[] = []
-    if (usesCandidate) gradeIds.forEach(id => {
+    gradeIds.forEach(id => {
       const grade = availableGrades.find(item => item.id === id)
       chips.push({ key: `grade:${id}`, label: `年级：${grade?.name || id}`, onRemove: () => changeGrades(gradeIds.filter(value => value !== id)) })
     })
@@ -528,7 +529,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
       })
     }
     return chips
-  }, [usesCandidate, gradeIds, availableGrades, changeGrades, classIds, availableClasses, classTags, q, filterQuestion, filterOption])
+  }, [gradeIds, availableGrades, changeGrades, classIds, availableClasses, classTags, q, filterQuestion, filterOption])
 
   function resetFilters() {
     changeGrades([])
@@ -616,7 +617,9 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
     ...(usesCandidate ? [
       { title: '准考证号', dataIndex: 'candidate_number', width: 120, fixed: 'left' as const },
       { title: '姓名', dataIndex: 'student_name', width: 96, fixed: 'left' as const, render: (v: string) => v || '—' },
-      { title: '年级', dataIndex: 'grade_name', width: 96, render: (v: string) => v || '—' },
+    ] : []),
+    ...(showRecordGrade ? [{ title: '年级', dataIndex: 'grade_name', width: 96, render: (v: string) => v || '—' }] : []),
+    ...(usesCandidate ? [
       { title: '班级', dataIndex: 'class_name', width: 110, render: (v: string) => v || '—' },
       { title: '标签', dataIndex: 'tags', width: 140, render: (tags: string[]) => <ClassTags tags={tags} /> },
     ] : []),
@@ -639,7 +642,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
         return <span className="numeric-cell">{val}</span>
       },
     })),
-  ], [usesCandidate, rows])
+  ], [usesCandidate, showRecordGrade, rows])
 
   const exportMenuItems = [
     { key: 'summary-xlsx', label: '选项汇总表（Excel）', onClick: () => exportTable('summary', 'xlsx') },
@@ -677,7 +680,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
       ) : (
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <Space wrap size={12} align="center">
-            {usesCandidate && availableGrades.length > 0 && (
+            {availableGrades.length > 0 && (
               <MultipleRecordSelect
                 title="筛选年级"
                 records={availableGrades}
