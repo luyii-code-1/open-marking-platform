@@ -78,6 +78,7 @@ public sealed class ScannerService : IDisposable
         {
             using (scanned)
             {
+                if (cancel.IsCancellationRequested) continue;
                 var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "omp-" + Guid.NewGuid().ToString("N") + ".png");
                 try
                 {

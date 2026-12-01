@@ -1,4 +1,6 @@
+using System.IO;
 using System.Reflection.PortableExecutable;
+using System.Text;
 using System.Text.Json;
 using NAPS2.Images;
 using NAPS2.Scan;
@@ -7,9 +9,78 @@ namespace OMP.Scanner;
 
 internal static class ScannerBridgeSelfTest
 {
+    private const int FixturePageCount = 7;
+    internal const string FixtureArgument = "--scan-bridge-fixture";
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    internal static int RunFixture()
+    {
+        Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
+        using var request = JsonDocument.Parse(Console.ReadLine() ?? "{}");
+        var options = request.RootElement;
+        Check(options.GetProperty("protocol").GetString() == DevicePlugin.Protocol, "Unexpected fixture protocol.");
+        for (var page = 1; page <= FixturePageCount; page++)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { type = "page", page }));
+            Console.Out.Flush();
+            Check(Console.ReadLine() == "{\"continue\":true}", $"Scan fixture did not receive acknowledgement for page {page}.");
+        }
+
+        // Signal that the seventh page has been acknowledged, then withhold any further page.
+        Console.WriteLine("{\"type\":\"devices\",\"ready\":true}");
+        Console.Out.Flush();
+        Check(Console.ReadLine() == "{\"continue\":false}", "Scan fixture did not receive a stop request.");
+        File.WriteAllText(options.GetProperty("stop_marker").GetString()!, "stopped");
+        if (options.GetProperty("ignore_stop").GetBoolean()) Thread.Sleep(Timeout.Infinite);
+        Console.WriteLine("{\"type\":\"done\"}");
+        Console.Out.Flush();
+        return 0;
+    }
+
+    private static async Task CheckDeviceCancellation(string settingsRoot, bool ignoreStop)
+    {
+        using var cancel = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pages = new List<int>();
+        var stopMarker = Path.Combine(settingsRoot, ignoreStop ? "forced-stop" : "graceful-stop");
+        var request = new { protocol = DevicePlugin.Protocol, stop_marker = stopMarker, ignore_stop = ignoreStop };
+        var run = DevicePlugin.Run(Environment.ProcessPath!, request, message =>
+        {
+            if (message.GetProperty("type").GetString() == "page") pages.Add(message.GetProperty("page").GetInt32());
+            else if (message.GetProperty("ready").GetBoolean()) ready.SetResult();
+            return Task.CompletedTask;
+        }, cancel.Token, gracefulStop: true, executableArgument: FixtureArgument);
+
+        try
+        {
+            var first = await Task.WhenAny(run, ready.Task).WaitAsync(TimeSpan.FromSeconds(15));
+            if (first == run) await run;
+            Check(ready.Task.IsCompletedSuccessfully, "Scan fixture exited before it was ready for stop.");
+            Check(!run.IsCompleted, "Scan fixture must still be waiting for the next page.");
+            await Task.Run(cancel.Cancel).WaitAsync(TimeSpan.FromSeconds(3));
+
+            var expectedStop = false;
+            try { await run.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) when (!ignoreStop && cancel.IsCancellationRequested) { expectedStop = true; }
+            catch (IOException error) when (ignoreStop && error.Message.Contains("驱动未确认停止", StringComparison.Ordinal))
+            { expectedStop = true; }
+
+            Check(expectedStop, "The scan did not report the expected stop result.");
+            Check(File.Exists(stopMarker), "The scanner plugin was terminated before it received the stop request.");
+            Check(pages.SequenceEqual(Enumerable.Range(1, FixturePageCount)), "Stopping changed the list of acknowledged pages.");
+        }
+        finally
+        {
+            if (!cancel.IsCancellationRequested) await Task.Run(cancel.Cancel).WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     public static async Task Run(bool discover)
     {
-        static void Check(bool condition,string message){if(!condition)throw new InvalidOperationException(message);}
         var path=System.IO.Path.Combine(AppContext.BaseDirectory,"NAPS2.Worker.exe");
         using(var stream=System.IO.File.OpenRead(path))
         using(var image=new PEReader(stream))Check(image.PEHeaders.CoffHeader.Machine==Machine.I386,"TWAIN worker must be x86.");
@@ -60,6 +131,8 @@ internal static class ScannerBridgeSelfTest
         System.IO.Directory.CreateDirectory(settingsRoot);
         try
         {
+            await CheckDeviceCancellation(settingsRoot, ignoreStop: false);
+            await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
             var first="https://first.example/api/v1/";
             var second="https://second.example/api/v1/";
             System.IO.File.WriteAllText(System.IO.Path.Combine(settingsRoot,"desktop-settings.json"),JsonSerializer.Serialize(new{server_url=first,servers=new[]{first,second}}));

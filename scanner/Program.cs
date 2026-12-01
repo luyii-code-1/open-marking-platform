@@ -7,6 +7,7 @@ public static class Program
     {
         if(args.Length==2 && args[0]=="--market-plugin")return PluginMarket.RunPackage(args[1]);
         if(args.FirstOrDefault()=="--device-plugin")return DevicePlugin.Serve().GetAwaiter().GetResult();
+        if(args.FirstOrDefault()==ScannerBridgeSelfTest.FixtureArgument)return ScannerBridgeSelfTest.RunFixture();
         if(args.FirstOrDefault()=="--scan-bridge-self-test")
         {
             try{ScannerBridgeSelfTest.Run(args.Contains("--discover")).GetAwaiter().GetResult();return 0;}

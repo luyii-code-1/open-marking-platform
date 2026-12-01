@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using NAPS2.Scan;
 
 namespace OMP.Scanner;
@@ -10,6 +11,9 @@ namespace OMP.Scanner;
 internal static class DevicePlugin
 {
     public const string Protocol="omp-device-1";
+    private const string ContinueScan = "{\"continue\":true}";
+    private const string StopScan = "{\"continue\":false}";
+
     public static async Task<int> Serve()
     {
         Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);
@@ -30,44 +34,118 @@ internal static class DevicePlugin
                 var folder=r.GetProperty("directory").GetString()!;
                 var duplex=r.GetProperty("duplex").GetBoolean();
                 var feeder=await scanner.UseFeeder(device,duplex);
-                await scanner.Acquire(device,r.GetProperty("paper").GetString()!,feeder,async image=>{
-                    var name=Guid.NewGuid().ToString("N")+".png";
-                    using(var output=File.Create(Path.Combine(folder,name)))ScannerService.SaveImage(image,output);
-                    Emit(new{type="page",file=name});
-                    if(await Console.In.ReadLineAsync()!="{\"continue\":true}")throw new OperationCanceledException();
-                },CancellationToken.None,duplex,new ScanCaptureSettings(r.GetProperty("dpi").GetInt32(),r.GetProperty("color").GetString()!));
+                using var stop = new CancellationTokenSource();
+                var acknowledgements = Channel.CreateUnbounded<bool>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+                // Read control messages even while the driver is waiting for its next page.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        while (Console.ReadLine() == ContinueScan) acknowledgements.Writer.TryWrite(true);
+                    }
+                    catch (IOException) { }
+                    finally
+                    {
+                        try { await stop.CancelAsync(); }
+                        catch (ObjectDisposedException) { }
+                    }
+                });
+                try
+                {
+                    await scanner.Acquire(device,r.GetProperty("paper").GetString()!,feeder,async image=>{
+                        if (stop.IsCancellationRequested) return;
+                        var name=Guid.NewGuid().ToString("N")+".png";
+                        using(var output=File.Create(Path.Combine(folder,name)))ScannerService.SaveImage(image,output);
+                        Emit(new{type="page",file=name});
+                        try { await acknowledgements.Reader.ReadAsync(stop.Token); }
+                        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                    },stop.Token,duplex,new ScanCaptureSettings(r.GetProperty("dpi").GetInt32(),r.GetProperty("color").GetString()!));
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             }
             Emit(new{type="done"});return 0;
         }
         catch(Exception error){Emit(new{type="error",message=error.Message});return 1;}
     }
 
-    public static async Task Run(string? executable,object request,Func<JsonElement,Task> handle,CancellationToken cancel)
+    public static async Task Run(string? executable,object request,Func<JsonElement,Task> handle,CancellationToken cancel,
+        bool gracefulStop = false, string? executableArgument = null)
     {
         var marketPackage = executable?.EndsWith(".b64", StringComparison.OrdinalIgnoreCase) == true;
         var info=new ProcessStartInfo(marketPackage ? Environment.ProcessPath! : executable??Environment.ProcessPath!){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,CreateNoWindow=true};
         if(marketPackage){info.ArgumentList.Add("--market-plugin");info.ArgumentList.Add(executable!);}
         else if(executable==null)info.ArgumentList.Add("--device-plugin");
+        if(executableArgument is not null)info.ArgumentList.Add(executableArgument);
+        cancel.ThrowIfCancellationRequested();
         using var process=Process.Start(info)??throw new IOException("设备插件启动失败");
-        void Stop(){try{if(!process.HasExited)process.Kill(true);}catch(InvalidOperationException){}}
-        using var registration=cancel.Register(Stop);
+        using var inputGate = new SemaphoreSlim(1);
+        async Task Send(string message, CancellationToken token)
+        {
+            await inputGate.WaitAsync(token).ConfigureAwait(false);
+            try { await process.StandardInput.WriteLineAsync(message.AsMemory(), token).ConfigureAwait(false); }
+            finally { inputGate.Release(); }
+        }
+        async Task<bool> WaitForExit(TimeSpan timeout)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); return true; }
+            catch (OperationCanceledException) { return false; }
+        }
+        async Task<bool> StopProcess()
+        {
+            if (gracefulStop)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    if (!process.HasExited) await Send(StopScan, deadline.Token).ConfigureAwait(false);
+                    await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+                    if (process.ExitCode == 0) return true;
+                }
+                catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException) { }
+            }
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            if (!await WaitForExit(TimeSpan.FromSeconds(3)).ConfigureAwait(false))
+                throw new IOException("扫描设备进程未退出，请用扫描仪上的停止键停止进纸。");
+            return false;
+        }
+        var shutdown = new Lazy<Task<bool>>(() => Task.Run(StopProcess));
+        using var registration = cancel.Register(() => { _ = shutdown.Value; });
+        var completed = false;
         try
         {
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
-            while(await process.StandardOutput.ReadLineAsync(cancel) is string line)
+            await Send(JsonSerializer.Serialize(request), cancel).ConfigureAwait(false);
+            while(await process.StandardOutput.ReadLineAsync(cancel).ConfigureAwait(false) is string line)
             {
                 using var doc=JsonDocument.Parse(line);
                 var msg=doc.RootElement;var type=msg.GetProperty("type").GetString();
                 if(type=="error")throw new IOException(msg.GetProperty("message").GetString());
-                if(type=="done")return;
+                if(type=="done"){completed=true;cancel.ThrowIfCancellationRequested();return;}
                 if(type is not ("devices" or "page"))throw new IOException("插件消息无效");
-                await handle(msg);
-                if(type=="page")await process.StandardInput.WriteLineAsync("{\"continue\":true}");
+                cancel.ThrowIfCancellationRequested();
+                await handle(msg).ConfigureAwait(false);
+                if(type=="page")await Send(ContinueScan, cancel).ConfigureAwait(false);
             }
             cancel.ThrowIfCancellationRequested();throw new IOException("设备插件意外退出");
         }
-        finally{Stop();}
+        catch (IOException) when (cancel.IsCancellationRequested)
+        {
+            cancel.ThrowIfCancellationRequested();
+            throw;
+        }
+        finally
+        {
+            var exitedAfterCompletion = completed && await WaitForExit(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            registration.Dispose();
+            if (!exitedAfterCompletion || shutdown.IsValueCreated)
+            {
+                var stoppedGracefully = await shutdown.Value.ConfigureAwait(false);
+                if (gracefulStop && cancel.IsCancellationRequested && !stoppedGracefully)
+                    throw new IOException("驱动未确认停止，采集已结束。如扫描仪仍在走纸，请按设备上的停止键。");
+            }
+        }
     }
 
     public static async Task Acquire(string? exe,string driver,string id,string paper,bool duplex,ScanCaptureSettings settings,Func<Image,Task> receive,CancellationToken cancel)
@@ -81,7 +159,7 @@ internal static class DevicePlugin
                 var path=Path.Combine(directory.FullName,file);
                 using(var image=Image.FromFile(path)){image.Tag=new ScannerImageFile(path);await receive(image);}
                 File.Delete(path);
-            },cancel);
+            },cancel,gracefulStop:exe is null);
         }
         finally{directory.Delete(true);}
     }

@@ -19,6 +19,7 @@ public static class ElectronHost
     {
         if(args.Length==2 && args[0]=="--market-plugin")return PluginMarket.RunPackage(args[1]);
         if(args.FirstOrDefault()=="--device-plugin")return DevicePlugin.Serve().GetAwaiter().GetResult();
+        if(args.FirstOrDefault()==ScannerBridgeSelfTest.FixtureArgument)return ScannerBridgeSelfTest.RunFixture();
         Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);
         if(args.FirstOrDefault()=="--scan-bridge-self-test")
         {

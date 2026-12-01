@@ -65,7 +65,7 @@ public sealed class DesktopController : IDisposable
     private JsonElement[] _devices=[];
     private ApiClient? _api;
     private CancellationTokenSource? _captureCancel;
-    private Task? _capture;
+    private Task<string?>? _capture;
     private string _server="",_defaultServer="",_project="",_message="";
     private bool _online,_tickRunning,_revoked,_disposed,_connecting,_recoveryOnly;
     private long _projectEpoch,_lastOnlineProbeAt;
@@ -77,7 +77,7 @@ public sealed class DesktopController : IDisposable
     private BatchJobSnapshot? _batchJob;
     public Action<string>? NavigateRequested {get;set;}
     public Action? Changed {get;set;}
-    public bool Capturing=>_capture is {IsCompleted:false};
+    public bool Capturing=>_captureCancel is not null;
     public string Server=>_server;
     public ScanCaptureSettings ScanSettings {get;private set;}=new();
     public DesktopController(LocalQueue? queue=null,RecognitionWorker? worker=null,bool selfTest=false)
@@ -520,14 +520,26 @@ public sealed class DesktopController : IDisposable
                 var deviceId=Text(args,"device_id");
                 if(!_devices.Any(d=>Text(d,"id")==deviceId))throw new InvalidOperationException("请先发现并选择扫描仪。");
                 await EnsureGroupWritableOnlineAsync(scanBatch.GroupId,scanBatch);
+                if(Capturing)throw new InvalidOperationException("扫描正在进行。");
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
                 _captureCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _capture=Capture(scanBatch,async receive=>await DevicePlugin.Acquire(Executable(),_driver,deviceId,scanBatch.Paper,scanBatch.CaptureMode=="duplex",ScanSettings,receive,_captureCancel.Token),side);Notify();return new{started=true};
-            case "stop":_captureCancel?.Cancel();return new{stopping=true};
+            case "stop":
+                var stopping = Capturing ? _capture : null;
+                _captureCancel?.Cancel();
+                if (stopping is not null)
+                {
+                    string? captureError;
+                    try { captureError = await stopping.WaitAsync(TimeSpan.FromSeconds(10)); }
+                    catch (TimeoutException) { throw new IOException("采集仍在停止。如扫描仪仍在走纸，请按设备上的停止键。"); }
+                    if (captureError is not null) throw new IOException(captureError);
+                }
+                return new { stopping = true };
             case "import":
                 if(Capturing)throw new InvalidOperationException("请先停止扫描。");
                 var importBatch=Batch(Text(args,"batch_id"));CheckCapture(importBatch);
                 await EnsureGroupWritableOnlineAsync(importBatch.GroupId,importBatch);
+                if(Capturing)throw new InvalidOperationException("请先停止扫描。");
                 var dialog=new FileDialog{Multiselect=true,Filter="扫描图像|*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp"};if(dialog.ShowDialog()!=true)return null;
                 var importSide=importBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");var files=dialog.FileNames.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToArray();
                 _captureCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -762,37 +774,46 @@ public sealed class DesktopController : IDisposable
         catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){}
     }
 
-    internal async Task Capture(BatchRow batch,Func<Func<Image,Task>,Task> acquire,string side)
+    internal async Task<string?> Capture(BatchRow batch,Func<Func<Image,Task>,Task> acquire,string side)
     {
-        _captureCancel??=new CancellationTokenSource();
+        var capture = _captureCancel ??= new CancellationTokenSource();
         var collected=0;
         var expected=batch.Sides==2&&batch.CaptureMode=="duplex"?2:1;
         var session=batch;
         try
         {
-            await Task.Yield();
-            await acquire(async image=>
+            await Task.Run(() => acquire(image=>
             {
-                _captureCancel.Token.ThrowIfCancellationRequested();
+                capture.Token.ThrowIfCancellationRequested();
                 if(collected==expected&&(batch.Sides==1||batch.CaptureMode=="duplex"))
                 {
                     session=JsonSerializer.Deserialize<BatchRow>(JsonSerializer.Serialize(batch))!;
                     session.Id=Guid.NewGuid().ToString();session.Status="open";session.Error="";session.LocalPairsJson="[]";
                     _queue.AddBatch(session);_queue.SaveDesktopBatch(session);collected=0;
                 }
-                var page=await Task.Run(()=>_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:ScanSettings.JpegQuality),_lifetime.Token);
+                var page=_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:ScanSettings.JpegQuality);
                 collected++;
                 EnqueueRecognition(session,page);
                 Notify("图像已保存在本机，后台识读中。");
-            });
+                return Task.CompletedTask;
+            }));
             Notify(Processing?"进纸已结束，正在完成后台识读。":"采集完成，答卷已保存在本机。");
+            return null;
         }
-        catch(OperationCanceledException){Notify("进纸已停止，已采集页面继续在后台识读。");}
-        catch(Exception error)when(error is not OutOfMemoryException){Notify(error.Message);}
+        catch(OperationCanceledException){Notify("进纸已停止，已采集页面继续在后台识读。");return null;}
+        catch(Exception error)when(error is not OutOfMemoryException){Notify(error.Message);return error.Message;}
         finally
         {
-            if(collected>0&&collected<expected)_queue.BatchStatus(session.Id,"frozen","双面缺页，请核对原图");
-            _captureCancel?.Dispose();_captureCancel=null;Changed?.Invoke();
+            try
+            {
+                if(collected>0&&collected<expected)_queue.BatchStatus(session.Id,"frozen","双面缺页，请核对原图");
+            }
+            finally
+            {
+                _captureCancel=null;
+                capture.Dispose();
+                Changed?.Invoke();
+            }
         }
     }
 
