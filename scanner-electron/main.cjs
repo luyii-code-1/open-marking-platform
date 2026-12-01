@@ -11,12 +11,12 @@ let window, host, server = '', quitting = false, ready = false, sequence = 0, pa
 const pending = new Map()
 const activations = process.argv.filter(value => value.startsWith('omp-scanner:'))
 function send(value) { if (window && !window.isDestroyed() && allowed(window.webContents.getURL(), server, localPage)) window.webContents.send('scanner:message', value) }
-function invoke(method, args = {}) {
+function invoke(method, args = {}, timeout = 120000) {
   return new Promise((resolve, reject) => {
     if (!host || host.killed || !ready) return reject(new Error('扫描服务尚未就绪。'))
     const id = 'host-' + ++sequence
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('扫描服务响应超时。')) }, 120000)
-    pending.set(id, { resolve, reject, timer })
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('扫描服务响应超时。')) }, timeout)
+    pending.set(id, { method, resolve, reject, timer })
     host.stdin.write(JSON.stringify({ id, protocol, method, args }) + '\n')
   })
 }
@@ -32,6 +32,7 @@ async function confirmServer(target) {
   return normalized
 }
 async function activate(uri) {
+  if (window?.closing) return
   if (!ready || !window) { activations.push(uri); return }
   if (window.isMinimized()) window.restore()
   window.focus()
@@ -39,10 +40,53 @@ async function activate(uri) {
   try {
     const pairing = await invoke('parseActivation', { uri })
     const next = await confirmServer(pairing.server)
+    if (window.closing) return
     const result = await invoke('connect', { server_url: next, pairing_code: pairing.code })
     server = next; await navigate(result.page_url)
   } catch (error) { await dialog.showMessageBox(window, { type: 'error', message: error.message }) }
 }
+
+async function closeWindow() {
+  const finish = () => {
+    quitting = true
+    host?.stdin.end()
+    window.destroy()
+    app.quit()
+  }
+  try {
+    const active = [...pending.values()].find(item => item.method !== 'state')
+    if (active) {
+      const uploading = ['upload', 'uploadNormal', 'sendForReview'].includes(active.method)
+      await dialog.showMessageBox(window, { type: 'info', title: uploading ? '正在上传答卷' : '扫描台仍在处理',
+        message: uploading ? '请保持扫描台打开，等待上传与入库确认完成后再退出。' : '请等待当前操作完成后再退出。', buttons: ['继续等待'] })
+      return
+    }
+    if (!ready && (!host || host.exitCode !== null || host.signalCode !== null)) {
+      const choice = await dialog.showMessageBox(window, { type: 'warning', title: '扫描服务已关闭',
+        message: '暂时无法检查本机队列。重新打开扫描台可查看已保存的记录。',
+        buttons: ['返回扫描台', '退出'], defaultId: 0, cancelId: 0 })
+      if (choice.response === 1) finish()
+      return
+    }
+    const status = await invoke('exitStatus', {}, 5000)
+    if (status.busy) {
+      await dialog.showMessageBox(window, { type: 'info', title: status.title, message: status.message, buttons: ['继续等待'] })
+      return
+    }
+    if (status.pending) {
+      const choice = await dialog.showMessageBox(window, { type: 'warning', title: status.title, message: status.message,
+        buttons: ['继续处理', '保留队列并退出'], defaultId: 0, cancelId: 0 })
+      if (choice.response !== 1) return
+    }
+    const result = await invoke('close', { keep_pending: status.pending })
+    if (result.closed) finish()
+    else await dialog.showMessageBox(window, { type: 'info', title: result.status.title, message: result.status.message, buttons: ['返回扫描台'] })
+  } catch (error) {
+    if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'warning', title: '扫描台退出检查',
+      message: '暂时无法完成退出。请稍后重试。', detail: error.message, buttons: ['返回扫描台'] })
+  } finally { if (!quitting && window && !window.isDestroyed()) window.closing = false }
+}
+
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv) => { void activate(argv.find(value => value.startsWith('omp-scanner:')) || '') })
@@ -73,15 +117,17 @@ else {
       event.preventDefault()
       if (window.closing) return
       window.closing = true
-      void invoke('close').catch(() => {}).finally(() => { quitting = true; host?.stdin.end(); window.destroy(); app.quit() })
+      void closeWindow()
     })
     ipcMain.on('scanner:request', async (event, value) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !allowed(event.senderFrame.url, server, localPage)) return
       const generation = pageGeneration
       try {
         validateRequest(value)
+        if (window.closing && value.method !== 'state') throw new Error('正在确认退出，请稍后操作。')
         if (value.method === 'offlinePage') { send({ id: value.id, ok: true, result: {} }); await navigate(localPage); return }
         const next = value.method === 'connect' ? await confirmServer(value.args.server_url) : null
+        if (window.closing && next) throw new Error('正在确认退出，请稍后操作。')
         const result = await invoke(value.method, value.args)
         if (next) server = next
         if (generation !== pageGeneration) return

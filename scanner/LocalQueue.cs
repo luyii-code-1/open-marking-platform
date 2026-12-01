@@ -124,6 +124,20 @@ public sealed partial class LocalQueue
         return counts;
     }
 
+    internal (int Unuploaded, int Unconfirmed) ExitPageCounts()
+    {
+        using var db = Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            SELECT COUNT(CASE WHEN pages.status NOT IN ('uploaded', 'excluded') THEN 1 END),
+                   COUNT(CASE WHEN pages.status = 'uploaded' AND batches.status <> 'paired' THEN 1 END)
+            FROM pages JOIN batches ON batches.id = pages.batch_id
+            """;
+        using var row = command.ExecuteReader();
+        row.Read();
+        return (row.GetInt32(0), row.GetInt32(1));
+    }
+
     public List<PageRow> Pages(string batchId)
     {
         using var db = Open();

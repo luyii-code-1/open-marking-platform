@@ -23,7 +23,7 @@ test('Renderer requests cannot invoke host lifecycle methods', () => {
   assert.equal(validateRequest({...request,method:'uploadNormal',args:{group_id:'g1'}}).method,'uploadNormal')
   assert.equal(validateRequest({...request,method:'batchOperation',args:{operation:'exclude',papers:[]}}).method,'batchOperation')
   assert.equal(validateRequest({...request,method:'enterRecovery',args:{}}).method,'enterRecovery')
-  for(const method of ['close','parseActivation','exec','readFile']) assert.throws(()=>validateRequest({...request,method}))
+  for(const method of ['close','exitStatus','parseActivation','exec','readFile']) assert.throws(()=>validateRequest({...request,method}))
   assert.throws(()=>validateRequest({...request,protocol:'old'}))
   assert.throws(()=>validateRequest({...request,args:[]}))
 })

@@ -20,6 +20,7 @@ public partial class DesktopWindow : Window
         {
             var pairing=PairingActivation.Parse(value);Activate();
             if(System.Windows.MessageBox.Show(this,"将本机连接到：\n"+pairing.Server+"\n并使用网页生成的配对请求绑定设备。","连接扫描服务器",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
+            if(_closing)return;
             var args=JsonSerializer.SerializeToElement(new{server_url=pairing.Server,pairing_code=pairing.Code});
             var result=await _controller.Invoke("connect",args);
             if(result is not null){var data=JsonSerializer.SerializeToElement(result);Browser.CoreWebView2.Navigate(data.GetProperty("page_url").GetString());}
@@ -74,7 +75,7 @@ public partial class DesktopWindow : Window
     }
     private async void Message(object? sender,CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if(_closing||!Allowed(args.Source)||!Allowed(Browser.Source?.AbsoluteUri??""))return;
+        if(!Allowed(args.Source)||!Allowed(Browser.Source?.AbsoluteUri??""))return;
         string? requestId=null;
         try
         {
@@ -88,10 +89,12 @@ public partial class DesktopWindow : Window
             }
             var method=request.GetProperty("method").GetString()??"";var body=request.GetProperty("args");
             if(body.ValueKind!=JsonValueKind.Object)throw new InvalidOperationException("客户端参数无效。");
+            if(_closing&&method!="state")throw new InvalidOperationException("正在确认退出，请稍后操作。");
             if(method=="connect"&&body.TryGetProperty("server_url",out var server))
             {
                 using var validate=new ApiClient(server.GetString()??"");
                 if(validate.ServerUrl!=_controller.Server&&System.Windows.MessageBox.Show(this,"将扫描客户端连接到：\n"+validate.ServerUrl,"确认服务器",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)throw new OperationCanceledException("已取消服务器切换。");
+                if(_closing)throw new InvalidOperationException("正在确认退出，请稍后操作。");
             }
             if(method=="offlinePage")
             {
@@ -118,8 +121,43 @@ public partial class DesktopWindow : Window
     }
     private async void ClosingWindow(object? sender,CancelEventArgs args)
     {
-        if(_ready)return;args.Cancel=true;if(_closing)return;_closing=true;_timer.Stop();
-        try{await _controller.Close();}
-        finally{_ready=true;Browser.Dispose();_ = Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(Close));}
+        if (_ready) return;
+        args.Cancel = true;
+        if (_closing) return;
+        _closing = true;
+        var timerWasRunning = _timer.IsEnabled;
+        try
+        {
+            var status = _controller.GetExitStatus();
+            if (status.IsBusy)
+            {
+                System.Windows.MessageBox.Show(this,status.Message,status.Title,MessageBoxButton.OK,MessageBoxImage.Information);
+                return;
+            }
+            if (status.HasPending && System.Windows.MessageBox.Show(this,status.Message + "\n\n是否保留队列并退出？",status.Title,
+                MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+            _timer.Stop();
+            if (await _controller.TryClose(keepPending: status.HasPending) is { } changed)
+            {
+                System.Windows.MessageBox.Show(this,changed.Message,changed.Title,MessageBoxButton.OK,MessageBoxImage.Information);
+                return;
+            }
+            _ready = true;
+            Browser.Dispose();
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(Close));
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            System.Windows.MessageBox.Show(this,"暂时无法完成退出。请稍后重试。\n" + error.Message,"扫描台退出检查",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (!_ready)
+            {
+                _closing = false;
+                if (timerWasRunning) _timer.Start();
+            }
+        }
     }
 }

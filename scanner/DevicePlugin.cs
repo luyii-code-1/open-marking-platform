@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using NAPS2.Scan;
+using NAPS2.Scan.Exceptions;
 
 namespace OMP.Scanner;
 
@@ -14,6 +15,24 @@ internal static class DevicePlugin
     private const string ContinueScan = "{\"continue\":true}";
     private const string StopScan = "{\"continue\":false}";
     private static readonly TimeSpan ScanOutputTimeout = TimeSpan.FromSeconds(45);
+
+    internal static async Task<ScanDevice> ResolveCaptureDevice(Driver driver, string? id, Func<Driver, Task<List<ScanDevice>>> findDevices)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new DeviceNotFoundException();
+        // The TWAIN source is resolved by ID when it opens. A second discovery would create a separate DSM session.
+        if (driver == Driver.Twain) return new ScanDevice(driver, id, id);
+        return (await findDevices(driver)).FirstOrDefault(device => device.ID == id) ?? throw new DeviceNotFoundException();
+    }
+
+    internal static string DescribeDeviceError(Exception error) => error switch
+    {
+        DeviceNotFoundException => "未找到选中的扫描仪。请检查连接并重新查找设备。",
+        DeviceOfflineException => "扫描仪未连接或处于离线状态。请检查电源与连接后重试。",
+        DeviceCommunicationException => "与扫描仪的连接已中断。请检查连接后在原批次续扫。",
+        DevicePaperJamException => "扫描仪报告卡纸。请按设备面板提示处理后在原批次续扫。",
+        AlreadyHandledDriverException => "扫描驱动报告错误。请检查设备面板、进纸和连接后重试。",
+        _ => error.Message,
+    };
 
     public static async Task<int> Serve()
     {
@@ -26,12 +45,14 @@ internal static class DevicePlugin
             if(r.GetProperty("protocol").GetString()!=Protocol)throw new InvalidDataException("设备协议版本不匹配");
             using var scanner=new ScannerService();
             var driver=Enum.Parse<Driver>(r.GetProperty("driver").GetString()!,true);
-            var devices=await scanner.Devices(driver);
             if(r.GetProperty("command").GetString()=="devices")
+            {
+                var devices = await scanner.Devices(driver);
                 Emit(new{type="devices",devices=devices.Select(d=>new{id=d.ID,name=d.Name})});
+            }
             else
             {
-                var device=devices.Single(d=>d.ID==r.GetProperty("device_id").GetString());
+                var device = await ResolveCaptureDevice(driver, r.GetProperty("device_id").GetString(), scanner.Devices);
                 var folder=r.GetProperty("directory").GetString()!;
                 var duplex=r.GetProperty("duplex").GetBoolean();
                 var feeder=await scanner.UseFeeder(device,duplex);
@@ -66,7 +87,7 @@ internal static class DevicePlugin
             }
             Emit(new{type="done"});return 0;
         }
-        catch(Exception error){Emit(new{type="error",message=error.Message});return 1;}
+        catch(Exception error){Emit(new{type="error",message=DescribeDeviceError(error)});return 1;}
     }
 
     public static async Task Run(string? executable,object request,Func<JsonElement,Task> handle,CancellationToken cancel,
@@ -134,7 +155,14 @@ internal static class DevicePlugin
             {
                 using var doc=JsonDocument.Parse(line);
                 var msg=doc.RootElement;var type=msg.GetProperty("type").GetString();
-                if(type=="error")throw new IOException(msg.GetProperty("message").GetString());
+                if (type == "error")
+                {
+                    var message = msg.TryGetProperty("message", out var detail) && detail.ValueKind == JsonValueKind.String
+                        ? detail.GetString()
+                        : null;
+                    completed = true;
+                    throw new IOException(string.IsNullOrWhiteSpace(message) ? "扫描设备报告错误。请检查设备状态后重试。" : message);
+                }
                 if(type=="done"){completed=true;cancel.ThrowIfCancellationRequested();return;}
                 if(type is not ("devices" or "page"))throw new IOException("插件消息无效");
                 cancel.ThrowIfCancellationRequested();

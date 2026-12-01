@@ -14,6 +14,12 @@ public static class ElectronHost
         lock(OutputLock){Console.Out.WriteLine(JsonSerializer.Serialize(value));Console.Out.Flush();}
     }
 
+    private static object ExitReply(ScannerExitStatus status) => new
+    {
+        busy = status.IsBusy, pending = status.HasPending, title = status.Title, message = status.Message,
+        unuploaded_pages = status.UnuploadedPages, unconfirmed_pages = status.UnconfirmedPages,
+    };
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -59,15 +65,33 @@ public static class ElectronHost
                             {
                                 id=request.GetProperty("id").GetString();
                                 if(string.IsNullOrEmpty(id)||id.Length>100||request.GetProperty("protocol").GetString()!=DesktopController.Protocol)throw new InvalidDataException("客户端协议无效。");
+                                if(closed)throw new InvalidOperationException("扫描服务已关闭。");
                                 var method=request.GetProperty("method").GetString()??"";
-                                if(method=="close"){timer.Stop();await controller.Close();closed=true;Send(new{id,ok=true,result=new{}});return;}
-                                if(method=="parseActivation")
-                                {
-                                    var pairing=PairingActivation.Parse(request.GetProperty("args").GetProperty("uri").GetString()??"");
-                                    Send(new{id,ok=true,result=new{server=pairing.Server,code=pairing.Code}});return;
-                                }
                                 var body=request.GetProperty("args");
                                 if(body.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("客户端参数无效。");
+                                if (method == "exitStatus")
+                                {
+                                    Send(new { id, ok = true, result = ExitReply(controller.GetExitStatus()) });
+                                    return;
+                                }
+                                if (method == "close")
+                                {
+                                    timer.Stop();
+                                    try
+                                    {
+                                        var keepPending = body.TryGetProperty("keep_pending", out var choice) && choice.ValueKind == JsonValueKind.True;
+                                        var status = await controller.TryClose(keepPending);
+                                        closed = status is null;
+                                        Send(new { id, ok = true, result = new { closed, status = status is null ? null : ExitReply(status) } });
+                                    }
+                                    finally { if (!closed) timer.Start(); }
+                                    return;
+                                }
+                                if(method=="parseActivation")
+                                {
+                                    var pairing=PairingActivation.Parse(body.GetProperty("uri").GetString()??"");
+                                    Send(new{id,ok=true,result=new{server=pairing.Server,code=pairing.Code}});return;
+                                }
                                 var result=await controller.Invoke(method,body);Send(new{id,ok=true,result});
                             }
                             catch(Exception error)when(error is not OutOfMemoryException){Send(new{id,ok=false,error=error.Message});}

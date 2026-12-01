@@ -197,7 +197,10 @@ def recognize(image,template,side,corners=None):
         samples.append([float(np.median(normalized[round((height-33)*4):round((height-30)*4),round((63+i*8)*4):round((67+i*8)*4)])) for i in range(5)])
         for levels in samples:
             if levels[0]-levels[4]>60 and all(a>=b-12 for a,b in zip(levels,levels[1:])):
-                calibrated=(levels[0]+levels[1])/2;break
+                # Bitonal scans can preserve the strip's direction while merging its lightest patches.
+                if levels[0]-levels[1]>20:
+                    calibrated=(levels[0]+levels[1])/2
+                break
     def ink(x,y,style=None):
         radius=2.6 if style=='bracket' else 1.5 if style=='compact' else 1.1
         crop=normalized[round((y-.75)*4):round((y+.75)*4),round((x-radius)*4):round((x+radius)*4)]

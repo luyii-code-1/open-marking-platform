@@ -130,6 +130,7 @@ function Scanner() {
   const [state, setState] = useState<any>(null)
   const [busyKey, setBusyKey] = useState('')
   const [error, setError] = useState('')
+  const [startIssue, setStartIssue] = useState<{ group_id: string; scope_key: string; message: string }>()
   const [connection, setConnection] = useState(false)
   const [inProject, setInProject] = useState(false)
   const [groupId, setGroup] = useState('')
@@ -260,6 +261,8 @@ function Scanner() {
   async function action(method: string, args: Record<string, unknown> = {}, completed?: (result: any) => void) {
     if (activeAction.current && method !== 'stop') return
     const token = Symbol(method)
+    const startScope = method === 'start' ? { group_id: currentGroup.current, scope_key: currentScope.current } : null
+    if (startScope) setStartIssue(undefined)
     activeAction.current = token
     setBusyKey(actionKey(method, args))
     setError('')
@@ -269,7 +272,8 @@ function Scanner() {
       await reload()
       return result
     } catch (e) {
-      message.error((e as Error).message)
+      if (startScope) setStartIssue({ ...startScope, message: (e as Error).message })
+      else message.error((e as Error).message)
       await reload()
     } finally {
       if (activeAction.current === token) {
@@ -786,6 +790,8 @@ function Scanner() {
   const liveLabel = state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
     : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '离线') : needsReview ? '需核对' : '就绪'
   const deskScope = scopeKey || scannerBatchScope(batch || { id: batchId })
+  const captureIssue = [startIssue, state?.capture_issue].find(issue =>
+    issue?.group_id === groupId && issue.scope_key === deskScope)?.message || ''
   const job = state?.batch_job
   const currentJob = job?.group_id === groupId && (job.scope_key === deskScope ||
     String(job.job_key).startsWith(`${job.operation}:${deskScope}:`)) ? job : null
@@ -985,6 +991,8 @@ function Scanner() {
               </Dropdown>
             </>}
             feedbackBanner={<>
+              {captureIssue && <Alert type="warning" showIcon message="扫描中断" description={captureIssue}
+                action={<Button size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
               {!deviceReady && <Alert type="warning" showIcon message={device ? '当前扫描插件不可用' : '未选择扫描仪'}
                 action={<Button icon={<SettingOutlined />} size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
               {batch?.error && <Alert type="warning" showIcon message={batch.error} />}

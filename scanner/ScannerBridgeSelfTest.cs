@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using NAPS2.Images;
 using NAPS2.Scan;
+using NAPS2.Scan.Exceptions;
 
 namespace OMP.Scanner;
 
@@ -15,6 +16,33 @@ internal static class ScannerBridgeSelfTest
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static async Task CheckDeviceSelection()
+    {
+        const string id = "selected-source";
+        var found = new ScanDevice(Driver.Wia, id, "Selected scanner");
+        Task<List<ScanDevice>> FindDevices(Driver driver)
+        {
+            Check(driver == Driver.Wia, "Starting a TWAIN scan should resolve the source without a second discovery.");
+            return Task.FromResult(new List<ScanDevice> { found });
+        }
+
+        var twain = await DevicePlugin.ResolveCaptureDevice(Driver.Twain, id, FindDevices);
+        Check(twain.Driver == Driver.Twain && twain.ID == id, "TWAIN capture did not use the selected source ID.");
+        var wia = await DevicePlugin.ResolveCaptureDevice(Driver.Wia, id, FindDevices);
+        Check(ReferenceEquals(wia, found), "WIA capture did not keep the discovered device descriptor.");
+        try
+        {
+            await DevicePlugin.ResolveCaptureDevice(Driver.Wia, "missing-source", FindDevices);
+            throw new InvalidOperationException("A missing WIA source should fail with a device error.");
+        }
+        catch (DeviceNotFoundException) { }
+
+        Check(DevicePlugin.DescribeDeviceError(new DeviceOfflineException()).Contains("未连接", StringComparison.Ordinal)
+            && DevicePlugin.DescribeDeviceError(new DevicePaperJamException()).Contains("卡纸", StringComparison.Ordinal)
+            && DevicePlugin.DescribeDeviceError(new AlreadyHandledDriverException()).Contains("设备面板", StringComparison.Ordinal),
+            "A known driver error did not provide an actionable status message.");
     }
 
     internal static int RunFixture()
@@ -135,6 +163,11 @@ internal static class ScannerBridgeSelfTest
                     throw new IOException(feederStop);
                 }, "auto", resumeInScope: true);
                 Check(error == feederStop, "Feeder fault was not reported after saving the received pages.");
+                var state=JsonSerializer.SerializeToElement(await controller.Invoke("state", JsonSerializer.SerializeToElement(new{})));
+                var issue=state.GetProperty("capture_issue");
+                Check(issue.GetProperty("message").GetString()==feederStop
+                    && issue.GetProperty("scope_key").GetString()==OnlineWorkspace.ScopeKeyForLocal(anchor),
+                    "The driver error did not remain visible in its scan batch.");
             }
             finally { await controller.Close(); }
         }
@@ -165,6 +198,9 @@ internal static class ScannerBridgeSelfTest
                     }, "auto", resumeInScope: true);
                     Check(error is null, "The same logical batch could not resume from a prior physical record.");
                 }
+                var state=JsonSerializer.SerializeToElement(await controller.Invoke("state", JsonSerializer.SerializeToElement(new{})));
+                Check(state.GetProperty("capture_issue").ValueKind==JsonValueKind.Null,
+                    "A successful new capture kept the previous driver's error.");
             }
             finally { await controller.Close(); }
         }
@@ -197,6 +233,7 @@ internal static class ScannerBridgeSelfTest
 
     public static async Task Run(bool discover)
     {
+        await CheckDeviceSelection();
         var path=System.IO.Path.Combine(AppContext.BaseDirectory,"NAPS2.Worker.exe");
         using(var stream=System.IO.File.OpenRead(path))
         using(var image=new PEReader(stream))Check(image.PEHeaders.CoffHeader.Machine==Machine.I386,"TWAIN worker must be x86.");

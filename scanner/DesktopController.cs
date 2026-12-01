@@ -58,6 +58,9 @@ public sealed class DesktopController : IDisposable
     private readonly Channel<(BatchRow Batch,PageRow Page)> _recognitionJobs=Channel.CreateUnbounded<(BatchRow,PageRow)>(new UnboundedChannelOptions{SingleReader=true});
     private readonly Task _recognitionTask;
     private int _processingCount;
+    private int _activeRequests;
+    private int _activeUploadRequests;
+    private Task? _roomUploadTask;
     private readonly ConcurrentDictionary<string,byte> _queuedPages=new();
     private bool _sessionOpen;
     private readonly List<string> _servers=[];
@@ -67,6 +70,8 @@ public sealed class DesktopController : IDisposable
     private CancellationTokenSource? _captureCancel;
     private Task<string?>? _capture;
     private string _server="",_defaultServer="",_project="",_message="";
+    private sealed record CaptureIssue(string GroupId,string ScopeKey,string Message);
+    private volatile CaptureIssue? _captureIssue;
     private bool _online,_tickRunning,_revoked,_disposed,_connecting,_recoveryOnly;
     private long _projectEpoch,_lastOnlineProbeAt;
     private readonly ConcurrentDictionary<string,RemoteGroupSnapshot> _remoteGroups=new();
@@ -229,7 +234,9 @@ public sealed class DesktopController : IDisposable
             normalPlan=OnlineWorkspace.EvaluateNormalUploadScope(
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds);
         }
+        var captureIssue=_captureIssue;
         return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,resume_acquisition=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+            capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
             local_recovery=localRecovery,
@@ -284,6 +291,20 @@ public sealed class DesktopController : IDisposable
 
     public async Task<object?> Invoke(string method,JsonElement args)
     {
+        if (method == "state") return State(args);
+        var uploading = method is "upload" or "uploadNormal" or "sendForReview";
+        Interlocked.Increment(ref _activeRequests);
+        if (uploading) Interlocked.Increment(ref _activeUploadRequests);
+        try { return await InvokeCore(method,args); }
+        finally
+        {
+            if (uploading) Interlocked.Decrement(ref _activeUploadRequests);
+            Interlocked.Decrement(ref _activeRequests);
+        }
+    }
+
+    private async Task<object?> InvokeCore(string method,JsonElement args)
+    {
         if(Processing&&method is "clearRoom" or "correctAnswer" or "retryPage" or "exclude" or "upload" or "uploadNormal" or "sendForReview" or "downloadProject")
             throw new InvalidOperationException("后台正在识读已采集的页面，请等待识读完成。");
         switch(method)
@@ -300,7 +321,6 @@ public sealed class DesktopController : IDisposable
                 }
                 return CaptureSettingsView();
             case "jpegEstimate": return await JpegEstimate(args);
-            case "state":return State(args);
             case "clearRoom":
                 if(Capturing||_tickRunning||_uploadGate.CurrentCount==0)throw new InvalidOperationException("请先停止进纸，并等待上传完成。");
                 var clearScope=Batch(Text(args,"batch_id"));
@@ -618,7 +638,7 @@ public sealed class DesktopController : IDisposable
                 var ready=roomSheets.Where(b=>b.Status=="local_paired").ToArray();
                 if(ready.Length==0)throw new InvalidOperationException("本批次暂无待上传答卷。");
                 if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId,ready[0]);
-                _ = UploadRoom(ready);return new{started=true};
+                _roomUploadTask=UploadRoom(ready);return new{started=true};
             case "uploadNormal":
                 return await StartNormalUploadAsync(args);
             case "refreshBatch":
@@ -803,6 +823,7 @@ public sealed class DesktopController : IDisposable
     internal async Task<string?> Capture(BatchRow batch,Func<Func<Image,Task>,Task> acquire,string side,bool resumeInScope=false)
     {
         var capture = _captureCancel ??= new CancellationTokenSource();
+        _captureIssue=null;
         var collected=0;
         var expected=batch.Sides==2&&batch.CaptureMode=="duplex"?2:1;
         var session=batch;
@@ -835,7 +856,12 @@ public sealed class DesktopController : IDisposable
             return null;
         }
         catch(OperationCanceledException){Notify("进纸已停止，已采集页面继续在后台识读。");return null;}
-        catch(Exception error)when(error is not OutOfMemoryException){Notify(error.Message);return error.Message;}
+        catch(Exception error)when(error is not OutOfMemoryException)
+        {
+            _captureIssue=new CaptureIssue(batch.GroupId,ScopeKey(batch),error.Message);
+            Notify(error.Message);
+            return error.Message;
+        }
         finally
         {
             try
@@ -1182,6 +1208,28 @@ public sealed class DesktopController : IDisposable
             };
         }
         if (!cancel.IsCancellationRequested) Changed?.Invoke();
+    }
+
+    internal ScannerExitStatus GetExitStatus()
+    {
+        var job = SnapshotBatchJob();
+        var pages = _queue.ExitPageCounts();
+        return new ScannerExitStatus(
+            Uploading: Volatile.Read(ref _activeUploadRequests) > 0 || _uploadGate.CurrentCount == 0 ||
+                _roomUploadTask is { IsCompleted: false } || job is { Running: true, Operation: "uploadNormal" },
+            Capturing: Capturing,
+            Processing: Processing,
+            Working: Volatile.Read(ref _activeRequests) > 0 || _batchJobTask is { IsCompleted: false },
+            UnuploadedPages: pages.Unuploaded,
+            UnconfirmedPages: pages.Unconfirmed);
+    }
+
+    internal async Task<ScannerExitStatus?> TryClose(bool keepPending)
+    {
+        var status = GetExitStatus();
+        if (status.IsBusy || (!keepPending && status.HasPending)) return status;
+        await Close();
+        return null;
     }
 
     public async Task Close()
