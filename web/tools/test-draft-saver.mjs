@@ -19,4 +19,17 @@ const retry=new DraftSaver({id:'r',name:'draft'},async job=>{jobs.push(job);if(f
 retry.edit({...retry.value,name:'one'});await assert.rejects(retry.flush());assert.equal(retry.dirty,true)
 retry.edit({...retry.value,name:'two'});fail=false;await retry.flush()
 assert.equal(jobs[0].request_id,jobs[1].request_id);assert.equal(jobs[2].value.name,'two');assert.equal(retry.dirty,false)
+const original={id:'shared',name:'original',draft_version:1,questions:[{id:'q1',points:2,answer:[]}]}
+const shared=new DraftSaver(original,async job=>({...job.value,draft_version:job.base_version+1}),()=>{})
+shared.edit({...original,questions:[{...original.questions[0],points:3}]})
+assert.equal(shared.receive({...original,draft_version:2,questions:[{...original.questions[0],answer:['A']}]}),'updated')
+assert.deepEqual(shared.value.questions,[{id:'q1',points:3,answer:['A']}]);assert.equal(shared.dirty,true)
+await shared.flush();assert.equal(shared.value.draft_version,3)
+const version3=shared.value
+shared.edit({...version3,name:'my title'})
+const remote={...version3,name:'remote title',draft_version:4,questions:[{id:'q1',points:3,answer:['B']}]}
+assert.equal(shared.receive(remote),'conflict');assert.equal(shared.value.name,'my title')
+assert.equal(shared.receive(remote,'local'),'updated');assert.equal(shared.value.draft_version,4)
+assert.deepEqual(shared.value.questions,[{id:'q1',points:3,answer:['B']}]);assert.equal(shared.value.name,'my title')
+await shared.flush();assert.equal(shared.value.draft_version,5)
 console.log('Draft writer: concurrent edits, serialization, retry identity and switching passed')

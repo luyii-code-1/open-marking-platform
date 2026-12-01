@@ -416,6 +416,10 @@ def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         template=require(db,identifier,'templates')
         group=require(db,template['group_id'],'groups')
+        if body is not None and 'draft_version' in body:
+            expected=body['draft_version']
+            if type(expected) is not int or expected<0:raise HTTPException(422,'草稿版本无效')
+            if expected!=template.get('draft_version',0):raise HTTPException(409,'草稿已更新，请核对最新内容后再发布')
         if template['status']!='published':
             if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
             if template['status']!='draft':raise HTTPException(409,'请选择草稿发布')

@@ -129,12 +129,11 @@ type Props = {
   flush: () => Promise<Template>
   settings: (id: string) => void
   onCalibrationPendingChange?: (pending: boolean) => void
-  onAiPendingChange?: (pending: boolean) => void
   persistAiDraft?: () => Promise<Template>
   acceptAiDraft?: (result: Template) => boolean
 }
 
-export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange, onAiPendingChange, persistAiDraft, acceptAiDraft, persistedVersion = !!value.draft_version }: Props) {
+export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange, persistAiDraft, acceptAiDraft, persistedVersion = !!value.draft_version }: Props) {
   const profile = value.external_sheet!
   const legacyStatistics = value.statistics_sheet === true
   const statistics = legacyStatistics || value.statistics_mode === true
@@ -200,19 +199,14 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const displayedCorners = sample?.points ?? corners
   const dimensions: Point = value.paper === 'A3' ? [420, 297] : [210, 297]
   const [width, height] = sample ? [sample.width, sample.height] : correcting ? rawSize : dimensions
-  const image = correcting ? correctingSource : trial?.image || work.preview || reference?.image || savedArt
+  const image = correcting ? correctingSource : trial?.image || (!staleWork && work.preview) || reference?.image || savedArt
   const asset = value.background_assets?.[String(page)]
-  const blocked = disabled || readOnly || busy || workPending
+  const blocked = disabled || readOnly || busy
   const endpoint = `/groups/${value.group_id}/compatible`
   const canEditOnCanvas = !blocked && !trial && !correcting && step === 1
 
-  const calibrationInProgress = (hasPendingCalibration && !(sessionUsable && preparedSessionId.current === workSession?.id))
+  const calibrationInProgress = (hasPendingCalibration && (manualCalibration || !(sessionUsable && preparedSessionId.current === workSession?.id)))
     || (workEnabled && step === 0 && busy)
-  useEffect(() => {
-    onAiPendingChange?.(workPending)
-    return () => onAiPendingChange?.(false)
-  }, [workPending, onAiPendingChange])
-
   useEffect(() => {
     if (!workApplied || !workSession.template || disabled || busy) return
     if (hasPendingCalibration && preparedSessionId.current !== workSession.id) return
@@ -765,7 +759,6 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   async function tryScan(file: Blob) {
-    if (workPending) throw new Error('请先完成外部 AI 制版')
     if (hasPendingCalibration) throw new Error('请先完成待校准纸面的四角校正')
     if (image && !readOnly && face.anchors.length >= 4) {
       const avoid: ImageBox[] = [
@@ -1102,7 +1095,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const otherFaceStatus = otherPage ? faceStatuses.find(item => item.page === otherPage) : undefined
   const trialBlockers = compatibleTrialBlockers(value, refs).filter(item => !calibrations[item.page])
   for (const status of faceStatuses) {
-    if (calibrations[status.page] || (workPending && workSession.pages.some(item => item.page === status.page))) trialBlockers.push({ page: status.page, label: status.label, reason: status.label + '尚未完成四角校准' })
+    if (calibrations[status.page]) trialBlockers.push({ page: status.page, label: status.label, reason: status.label + '尚未完成四角校准' })
   }
   const allSidesTrialPassed = faceStatuses.every(item => item.trialState === 'passed')
   const unconfirmedOnPage = pageQuestions.filter(q => unconfirmedIds.includes(q.id))
@@ -1189,7 +1182,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           </Space>}
           {workSession?.message && <Alert showIcon type={workSession.status === 'applied' && !staleWork ? 'info' : 'warning'} message={workSession.message} />}
           {work.error && <Alert showIcon type="warning" message={work.error} />}
-          {staleWork && !workSession?.message && <Typography.Text type="secondary">请使用当前草稿重新上传纸样并发起制版。</Typography.Text>}
+          {staleWork && !workSession?.message && <Typography.Text type="secondary">可用「AI 修改草稿」继续编辑已保存的题区。</Typography.Text>}
           {workSession?.status === 'applied' && !staleWork
             ? <Typography.Text type="secondary">{statistics ? '请检查画布上的题号和填涂选项。' : '请检查画布上的题区和分值。'}如需修正，可继续在同一外部 AI 对话里提出要求。</Typography.Text>
             : <Typography.Text type="secondary">复制提示词到外部 AI，它会读取本次样张并把制版结果保存到草稿。请使用空白或已脱敏样张。</Typography.Text>}
@@ -1206,10 +1199,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
             })}>
               <Button disabled={disabled || busy}>结束会话</Button>
             </Popconfirm>}
-            {hasPendingCalibration && !workPending && <Button disabled={blocked} type="link" onClick={() => setManualCalibration(item => !item)}>
+            {hasPendingCalibration && <Button disabled={blocked} type="link" onClick={() => setManualCalibration(item => !item)}>
               {manualCalibration ? '收起手动校准' : '手动校准'}
             </Button>}
-            {statistics && calibration && !workPending && <Button disabled={blocked} onClick={() => void run(autoCorrectPreparedStats)}>
+            {statistics && calibration && <Button disabled={blocked} onClick={() => void run(autoCorrectPreparedStats)}>
               系统自动校正本面
             </Button>}
           </Space>
@@ -1303,7 +1296,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               <Button type={reference?.error ? 'primary' : 'default'} disabled={blocked} onClick={() => { setTrial(undefined); setCorners([]); setPickingCorners(true) }}>手动标定四角</Button>
               <Button disabled={blocked} onClick={() => void run(async () => importFiles([new File([await (await fetch(correctingSource)).blob()], 'sample.jpg')], 2))}>旋转 180°</Button>
             </Space>}
-            {calibration && sample && manualCalibration && !workPending && <div className="compatible-panel-box">
+            {calibration && sample && manualCalibration && <div className="compatible-panel-box">
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
                 <Typography.Text strong>核对纸张四角</Typography.Text>
                 {calibration.samples.length > 1 && <Space wrap>

@@ -83,6 +83,11 @@ assert.equal(resolvePostLoginHash('', 'teacher', 'marking', 'mobile'), '#/markin
 assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/exams/p1', 'teacher', 'marking', 'mobile'), '#/marking', 'Teacher cannot enter management exam route')
+const templateVersionLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/template/v1'
+assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'admin', 'desktop'), templateVersionLink)
+assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'admin', 'desktop'), templateVersionLink)
+assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'marking', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash(templateVersionLink, 'teacher', 'marking', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'teacher', 'marking', 'mobile'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'admin', 'admin', 'desktop'), '#/http-guard/traffic')
 assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')

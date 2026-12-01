@@ -80,6 +80,13 @@ assert.equal(readLocation('#/exams/%').page, 'dashboard')
 const encoded = { projectId: '考试 / A', subjectId: '数学', groupId: '组#1', section: 'template' }
 assert.deepEqual(readLocation(examPath(encoded)), { page: 'exams', ...encoded })
 for (const grade of [{gradeId:'高一 / A'},{}]) {
+  const version = {...encoded,...grade,versionId:'草稿 / #3'}
+  const versionPath = examPath(version)
+  assert.ok(versionPath.endsWith('/template/' + encodeURIComponent(version.versionId)))
+  assert.deepEqual(readLocation(versionPath), {page:'exams',...version})
+  assert.equal(readLocation(examPath({...version,versionId:undefined})).versionId,undefined)
+  assert.equal(readLocation(versionPath + '/extra').versionId,undefined)
+  assert.equal(readLocation(examPath({...version,section:'scans'})).versionId,undefined)
   const correction = {...encoded,...grade,section:'scans',scanTab:'correct'}
   assert.deepEqual(readLocation(examPath(correction)), {page:'exams',...correction})
   const normal = {...encoded,...grade,section:'results'}

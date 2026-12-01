@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 import cv2
@@ -23,12 +24,13 @@ from .compatible_ai_layout import (
     validate_page_layout,
 )
 from .compatible_templates import _calibration_source, _slots, draft_in_group, input_pages, prep_dimensions, read_file
-from .dependencies import admin
+from .dependencies import admin, require
+from .lifecycle import writable
 from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
 from .storage import local_path
 from .template_checks import asset_ids, issues
-from .templates import save_draft_in_db
+from .templates import DEFINITION_FIELDS, require_replaceable, save_draft_in_db
 
 router = APIRouter(prefix='/api/v1')
 ADMIN = '/groups/{group_id}/compatible/ai-sessions'
@@ -42,6 +44,9 @@ _RETENTION_SECONDS = 24 * 60 * 60
 _MAX_ACTIVE_SESSIONS = 6
 _MAX_FIGURES = 24
 _MAX_FIGURE_BYTES = 48 * 1024 * 1024
+_MAX_EDIT_BYTES = 1024 * 1024
+_EDIT_FIELDS = frozenset(DEFINITION_FIELDS) - {'background_asset_id', 'background_assets', 'layout_version', 'statistics_layout'}
+_DRAFT_IDENTITY_FIELDS = ('id', 'group_id', 'status', 'revision', 'draft_version', 'statistics_mode', 'statistics_sheet')
 _PRIVATE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
 
 
@@ -166,6 +171,8 @@ def _external_access(db, session_id, authorization):
         raise _error(401, '制版会话凭据已失效，请从工作台重新复制提示词')
     current = _manager(db, state['owner_id'])
     template = _active_draft(db, state['group_id'], state['template_id'], state['template_version'], mode=_mode(state))
+    if _mode(state) == 'edit':
+        _sync_edit_state(state, template)
     return state, template, current
 
 
@@ -193,7 +200,39 @@ def _require_mode(state, mode):
         raise _error(404, '当前制版会话不支持此操作')
 
 
+def _editable_draft(db, group_id, template_id):
+    try:
+        group = require(db, group_id, 'groups')
+        writable(db, 'groups', group)
+        if group.get('statistics_group'):
+            require_replaceable(db, group_id)
+            if group.get('statistics_external_draft_id') not in (None, template_id):
+                raise HTTPException(409, '请选择当前统计题卡草稿')
+    except HTTPException as exc:
+        raise _error(exc.status_code, exc.detail) from exc
+    template = database.get(db, template_id, 'templates')
+    if not template or template.get('group_id') != group_id:
+        raise _error(404, '题卡草稿不存在')
+    if group.get('frozen') or template.get('status') != 'draft' or not template.get('draft_version'):
+        raise _error(409, '请选择可编辑的已保存题卡草稿')
+    return template
+
+
+def _edit_conflict(template):
+    return _error(409, {'message': '草稿已有更新，请读取最新草稿后再提交修改',
+                        'template_version': template['draft_version']})
+
+
+def _sync_edit_state(state, template):
+    state.update(template_version=template['draft_version'], paper=template['paper'], sides=template['sides'],
+                 candidate_length=template.get('candidate_length', 9))
+    if state.get('statistics'):
+        state['candidate_enabled'] = template.get('candidate_enabled', True)
+
+
 def _active_draft(db, group_id, template_id, version, *, mode='compatible'):
+    if mode == 'edit':
+        return _editable_draft(db, group_id, template_id)
     try:
         group = draft_in_group(db, group_id, None)
     except HTTPException as exc:
@@ -219,6 +258,8 @@ def _status(state):
         return 'expired'
     if _mode(state) == 'paper':
         return 'applied' if state['applied'] else 'awaiting_paper'
+    if _mode(state) == 'edit':
+        return 'applied' if state['applied'] else 'ready'
     if any(not sample.get('corrected') for sample in state['samples']):
         return 'awaiting_corners'
     if any(entry.get('layout') is None for entry in state['pages'].values()):
@@ -229,7 +270,7 @@ def _status(state):
 def _public(state):
     return {
         'id': state['id'],
-        **({'mode': 'paper'} if _mode(state) == 'paper' else {}),
+        **({'mode': _mode(state)} if _mode(state) != 'compatible' else {}),
         **({'statistics': True, 'candidate_enabled': state['candidate_enabled']} if state.get('statistics') else {}),
         'status': _status(state),
         'samples': [
@@ -290,14 +331,16 @@ def _normalized_uploads(files):
     return output
 
 
-def _session_record(db, group_id, template, owner_id):
+def _session_record(db, group_id, template, owner_id, *, mode='compatible'):
     now = time.time()
     active = [
         state for state in database.find(db, _KIND, owner_id=owner_id)
         if state['retention_until'] > now and not state['cancelled']
+        and (_mode(state) == 'edit') == (mode == 'edit')
     ]
     template_id = template['id']
-    if sum(not state['applied'] and state['template_id'] != template_id for state in active) >= _MAX_ACTIVE_SESSIONS:
+    if sum((mode == 'edit' or not state['applied']) and state['template_id'] != template_id
+           for state in active) >= _MAX_ACTIVE_SESSIONS:
         raise _error(409, '待处理的 AI 制版会话过多，请先关闭一个会话')
     retired = []
     for state in active:
@@ -310,9 +353,9 @@ def _session_record(db, group_id, template, owner_id):
         'template_version': template.get('draft_version', 0), 'paper': template['paper'], 'sides': template['sides'],
         'candidate_length': template.get('candidate_length', 9), 'generation': 0, 'revision': 0,
         'cancelled': False, 'applied': False, 'message': '', 'retention_until': now + _RETENTION_SECONDS,
-        'samples': [], 'pages': {},
+        'samples': [], 'pages': {}, 'mode': mode,
     }
-    if template.get('statistics_mode') is True:
+    if template.get('statistics_mode') is True or template.get('statistics_sheet') is True:
         state.update(statistics=True, candidate_enabled=template.get('candidate_enabled', True))
     return state, _issue_token(state, now), retired
 
@@ -384,21 +427,42 @@ def create_paper_session(group_id: str, body: dict, current=Depends(admin)):
         template = _active_draft(db, group_id, template_id, base_version, mode='paper')
         if template.get('questions'):
             raise _error(409, '请在工作台新建草稿后发起原卷制卡')
-        state, token, retired = _session_record(db, group_id, template, current['id'])
-        state['mode'] = 'paper'
+        state, token, retired = _session_record(db, group_id, template, current['id'], mode='paper')
         _save(db, state, new=True)
     for identifier in retired:
         _forget_session(identifier)
     return _json({**_public(state), 'token': token})
 
 
+@router.post(ADMIN + '/edit')
+def create_edit_session(group_id: str, body: dict, current=Depends(admin)):
+    template_id, base_version = body.get('template_id'), body.get('base_version')
+    if not _valid_uuid(template_id) or type(base_version) is not int or base_version < 1:
+        raise _error(422, '请提供已保存的题卡草稿及版本')
+    with database.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        _manager(db, current['id'])
+        template = _editable_draft(db, group_id, template_id)
+        if base_version != template['draft_version']:
+            raise _edit_conflict(template)
+        state, token, _ = _session_record(db, group_id, template, current['id'], mode='edit')
+        _save(db, state, new=True)
+    return _json({**_public(state), 'token': token})
+
+
 @router.get(ADMIN)
-def latest_session(group_id: str, template_id: str, current=Depends(admin)):
+def latest_session(group_id: str, template_id: str, mode: Literal['compatible', 'paper', 'edit'] | None = None,
+                   current=Depends(admin)):
     with database.connect() as db:
         states = database.find(db, _KIND, group_id=group_id, template_id=template_id, owner_id=current['id'])
+        states = [state for state in states if (_mode(state) == mode if mode else _mode(state) != 'edit')]
         if not states:
             return _json(None)
         state = states[-1]
+        if _mode(state) == 'edit' and _status(state) not in ('cancelled', 'expired'):
+            template = _editable_draft(db, group_id, template_id)
+            _sync_edit_state(state, template)
+            return _json({**_public(state), 'template': template})
         public = _public(state)
         if public['status'] not in ('cancelled', 'expired'):
             template = database.get(db, template_id, 'templates')
@@ -418,7 +482,9 @@ def renew_credential(group_id: str, session_id: str, current=Depends(admin)):
         _manager(db, current['id'])
         if _status(state) in ('cancelled', 'expired'):
             raise _error(410, '制版会话已结束，请在工作台重新发起')
-        _active_draft(db, group_id, state['template_id'], state['template_version'], mode=_mode(state))
+        template = _active_draft(db, group_id, state['template_id'], state['template_version'], mode=_mode(state))
+        if _mode(state) == 'edit':
+            _sync_edit_state(state, template)
         token = _issue_token(state, time.time())
         _save(db, state)
     return _json({**_public(state), 'token': token})
@@ -464,10 +530,98 @@ def paper_proposal(session_id: str, authorization: str | None = Header(None)):
         return _json(state.get('proposal'))
 
 
+def _draft_result(template):
+    definition = {key: template[key] for key in (*_DRAFT_IDENTITY_FIELDS, *DEFINITION_FIELDS) if key in template}
+    return _json({'template_version': template['draft_version'], 'template': definition})
+
+
+@router.get(EXTERNAL + '/draft')
+def get_edit_draft(session_id: str, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        state, template, _ = _external_access(db, session_id, authorization)
+        _require_mode(state, 'edit')
+        return _draft_result(template)
+
+
+def _edit_definition(template, changes):
+    if 'external_sheet' in changes:
+        old, new = template.get('external_sheet'), changes['external_sheet']
+        if (not isinstance(old, dict) or not isinstance(new, dict)
+                or any(new.get(k) != old.get(k) for k in ('version', 'mode'))):
+            raise _error(422, '请保持当前兼容题卡类型')
+    if 'questions' in changes:
+        questions = changes['questions']
+        if not isinstance(questions, list) or len(questions) > 500:
+            raise _error(422, '请提交最多 500 道题的完整题目列表')
+        ids = [q.get('id') if isinstance(q, dict) else None for q in questions]
+        if any(not _valid_uuid(identifier) for identifier in ids) or len(set(ids)) != len(ids):
+            raise _error(422, '请为每道题保留或填写唯一的标准 UUID')
+    definition = {**template, **changes}
+    if definition.get('paper') not in ('A3', 'A4') or type(definition.get('sides')) is not int or definition['sides'] not in (1, 2):
+        raise _error(422, '请选择有效的纸型和面数')
+    try:
+        has_new_assets = set(asset_ids(definition)) - set(asset_ids(template))
+        existing_issues = set(issues(template, require_answers=False))
+        added_issues = [issue for issue in issues(definition, require_answers=False) if issue not in existing_issues]
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError) as exc:
+        raise _error(422, '请检查题目、题区和图片配置') from exc
+    if has_new_assets:
+        raise _error(422, '请在工作台上传新图片，AI 会话可复用当前草稿已有图片')
+    if added_issues:
+        raise _error(422, '；'.join(added_issues)[:500])
+    return definition
+
+
+@router.put(EXTERNAL + '/draft')
+def put_edit_draft(session_id: str, body: dict, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        state, template, actor = _external_access(db, session_id, authorization)
+        _require_mode(state, 'edit')
+        request_id, base_version, changes = body.get('request_id'), body.get('base_version'), body.get('changes')
+        if not _valid_uuid(request_id) or type(base_version) is not int or base_version < 1:
+            raise _error(422, '请提交有效的保存请求编号和草稿版本')
+        if set(body) != {'request_id', 'base_version', 'changes'} or not isinstance(changes, dict) or not changes:
+            raise _error(422, '请在 changes 中提交需修改的草稿字段')
+        if set(changes) - _EDIT_FIELDS:
+            raise _error(422, '请求包含不可编辑的草稿字段')
+        try:
+            encoded = json.dumps([base_version, changes], ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+            content = encoded.encode()
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise _error(422, '草稿修改内容无效') from exc
+        if len(content) > _MAX_EDIT_BYTES:
+            raise _error(413, '草稿修改内容最多 1 MB，请分次提交')
+        if _TOKEN_RE.search(encoded):
+            raise _error(422, '请将凭据放在请求头中')
+        signature = hashlib.sha256(content).hexdigest()
+        requests = state.get('edit_requests', {})
+        if request_id in requests:
+            if requests[request_id] != signature:
+                raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+            return _draft_result(template)
+        if request_id in state.get('answer_requests', {}) or template.get('draft_request_id') == request_id:
+            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+        if base_version != template['draft_version']:
+            raise _edit_conflict(template)
+        definition = _edit_definition(template, changes)
+        try:
+            saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
+                'value': definition, 'base_version': base_version, 'request_id': request_id,
+            }, actor)
+        except HTTPException as exc:
+            raise _error(exc.status_code, exc.detail) from exc
+        requests[request_id] = signature
+        _sync_edit_state(state, saved)
+        state.update(applied=True, revision=state['revision'] + 1, edit_requests=dict(list(requests.items())[-32:]))
+        _save(db, state)
+        return _draft_result(saved)
+
+
 def _require_answers(state):
     if state.get('statistics'):
         raise _error(404, '当前题卡不支持录入标准答案')
-    if _status(state) != 'applied':
+    if _mode(state) != 'edit' and _status(state) != 'applied':
         raise _error(409, '请先将题区保存到草稿，再录入标准答案')
 
 
@@ -530,9 +684,12 @@ def put_answers(session_id: str, body: dict, authorization: str | None = Header(
             if requests[request_id] != signature:
                 raise _error(409, '保存请求编号重复，请为修改另建请求编号')
             return _answer_progress(state, template)
-        if request_id in state.get('applied_requests', {}) or state.get('last_finish_id') == request_id:
+        if (request_id in state.get('applied_requests', {}) or request_id in state.get('edit_requests', {})
+                or state.get('last_finish_id') == request_id):
             raise _error(409, '保存请求编号重复，请为修改另建请求编号')
         if base_version != state['template_version']:
+            if _mode(state) == 'edit':
+                raise _edit_conflict(template)
             raise _error(409, '草稿已有修改，请重新读取客观题及版本后再提交答案')
 
         questions = _answer_questions(template)
@@ -567,6 +724,8 @@ def put_answers(session_id: str, body: dict, authorization: str | None = Header(
             except HTTPException as exc:
                 raise _error(exc.status_code, exc.detail) from exc
             state.update(template_version=template['draft_version'], revision=state['revision'] + 1)
+            if _mode(state) == 'edit':
+                state['applied'] = True
         requests[request_id] = signature
         state['answer_requests'] = dict(list(requests.items())[-32:])
         _save(db, state)

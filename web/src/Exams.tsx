@@ -595,12 +595,18 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   ]
 
   if (group && location.section === 'template') {
+    const changeVersion = (versionId?: string, replace?: boolean) =>
+      navigate(examPath({ ...base, section: 'template', versionId }), replace)
     return (
       <div className="template-design-page">
         <header className="template-context">
           <Button
             icon={<ArrowLeftOutlined />}
             onClick={() => {
+              if (location.versionId) {
+                changeVersion()
+                return
+              }
               let target: ExamLocation = { ...base, section: 'overview' }
               try {
                 const saved = JSON.parse(sessionStorage.getItem(returnKey) || 'null')
@@ -609,7 +615,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               go(target)
             }}
           >
-            返回工作台
+            {location.versionId ? '返回版式列表' : '返回工作台'}
           </Button>
           <Breadcrumb items={[...crumbs, { title: '制版工作台' }]} />
           <Space style={{ marginInlineStart: 'auto' }}>
@@ -621,7 +627,8 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
             <WorkspaceNotificationButton compact onlyWhenActive />
           </Space>
         </header>
-        <TemplateEditor key={group.id} groupId={group.id} statistics={statistics} />
+        <TemplateEditor key={group.id} groupId={group.id} statistics={statistics}
+          versionId={location.versionId} onVersionChange={changeVersion} />
       </div>
     )
   }

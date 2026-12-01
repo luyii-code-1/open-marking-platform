@@ -9,7 +9,7 @@ export function defaultTemplateVersion(versions: Template[], publishedId?: strin
     ?? versions.find(version => version.status === 'draft')
 }
 export type GroupSection = typeof groupSections[number][0]
-export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; scanTab?:'correct'; correction?:CorrectionTarget }
+export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget }
 export const unassignedGrade='unassigned'
 export const cardName=(group:Row,subject?:Row)=>group.is_default||group.name==='Default'?`${subject?.name||''}题卡`:group.name
 export function groupGradeIds(group: Row): string[] {
@@ -101,7 +101,7 @@ export function guardView(section?: string): GuardView {
 }
 
 export function examPath(location: ExamLocation = {}) {
-  const { projectId, subjectId, gradeId,groupId, section } = location
+  const { projectId, subjectId, gradeId, groupId, section, versionId } = location
   let path = '#/exams'
   if (!projectId) return path
   path += '/' + encodeURIComponent(projectId)
@@ -109,6 +109,7 @@ export function examPath(location: ExamLocation = {}) {
   if (subjectId && gradeId) path += '/grades/' + encodeURIComponent(gradeId)
   if (subjectId && groupId) path += (gradeId?'/cards/':'/groups/') + encodeURIComponent(groupId)
   if (section && section !== 'overview') path += '/' + encodeURIComponent(section)
+  if (subjectId && groupId && section === 'template' && versionId) path += '/' + encodeURIComponent(versionId)
   if (groupId && section==='scans' && location.scanTab==='correct') {
     path += '/correct'
     const params=new URLSearchParams()
@@ -176,7 +177,11 @@ export function readLocation(hash: string): Location {
     } else if (parts[4] && scopedSections.has(parts[4])) {
       location.section = parts[4]
     }
-    if (location.groupId && location.section==='scans' && parts[location.gradeId?9:7]==='correct') {
+    const groupSectionEnd = location.gradeId ? 9 : 7
+    if (location.groupId && location.section === 'template' && parts.length === groupSectionEnd + 1) {
+      location.versionId = parts[groupSectionEnd]
+    }
+    if (location.groupId && location.section==='scans' && parts[groupSectionEnd]==='correct') {
       location.scanTab='correct'
       const params=new URLSearchParams(query)
       const target:CorrectionTarget={}
