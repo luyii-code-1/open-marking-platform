@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { Alert, App, Breadcrumb, Card, Collapse, Empty, Form, Input, Modal, Popconfirm, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
@@ -471,6 +471,7 @@ function ProjectStatistics({ project, go, reload }: {
 }
 
 export function Exams({ location, navigate }: { location: ExamLocation; navigate: (path: string, replace?: boolean) => void }) {
+  const returnToTemplateList = useRef<(() => void) | null>(null)
   const projects = useResource<Row[]>('/projects', [])
   const subjects = useResource<Row[]>('/subjects', [])
   const groups = useResource<Row[]>('/groups', [])
@@ -604,7 +605,8 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
             icon={<ArrowLeftOutlined />}
             onClick={() => {
               if (location.versionId) {
-                changeVersion()
+                if (returnToTemplateList.current) returnToTemplateList.current()
+                else changeVersion()
                 return
               }
               let target: ExamLocation = { ...base, section: 'overview' }
@@ -628,7 +630,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           </Space>
         </header>
         <TemplateEditor key={group.id} groupId={group.id} statistics={statistics}
-          versionId={location.versionId} onVersionChange={changeVersion} />
+          versionId={location.versionId} onVersionChange={changeVersion} returnToListRef={returnToTemplateList} />
       </div>
     )
   }

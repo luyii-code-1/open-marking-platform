@@ -34,10 +34,31 @@ export function versionStatusMeta(template: Pick<Template, 'id' | 'status' | 're
   }
 }
 
+export type VersionListStatus = 'all' | VersionStatusKind
+
+export function versionTitle(template: Pick<Template, 'name'>) {
+  return template.name?.trim() || '未命名题卡'
+}
+
+export function templateVersionRows(versions: Template[], officialId: string | undefined, status: VersionListStatus, keyword: string) {
+  const normalizeSearch = (text: string) => text.normalize('NFKC').toLowerCase()
+  const terms = normalizeSearch(keyword).trim().split(/\s+/).filter(Boolean)
+  const official = versions.find(version => version.id === officialId && version.status === 'published')
+  const recentDraft = versions.find(version => versionStatusMeta(version).kind === 'draft')
+  const featured = [official, recentDraft].filter((version): version is Template => !!version)
+  const ordered = [...featured, ...versions.filter(version => !featured.includes(version))]
+  const rows = ordered.filter(version => {
+    if (status !== 'all' && versionStatusMeta(version).kind !== status) return false
+    const searchText = normalizeSearch([versionTitle(version), version.subtitle].filter(Boolean).join(' '))
+    return terms.every(term => searchText.includes(term))
+  })
+  return { rows, recentDraftId: recentDraft?.id }
+}
+
 export function formatVersionOption(template: Template, officialId?: string): string {
   const status = versionStatusMeta(template, officialId)
   const mode = template.external_sheet ? '兼容' : '系统'
-  const title = (template.name || '未命名题卡').trim()
+  const title = versionTitle(template)
   return `${title} · ${status.label} · ${mode} · ${template.questions.length}题`
 }
 

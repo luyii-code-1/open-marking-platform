@@ -143,6 +143,9 @@ export function buildDraftEditAiSessionPrompt(origin: string, session: ExternalT
 export function useExternalTemplateAi(path: string, templateId: string, enabled: boolean, page?: number, mode?: ExternalTemplateAiMode) {
   const [result, setResult] = useState<{ templateId: string; session?: ExternalTemplateAiSession | null; error?: string }>()
   const [preview, setPreview] = useState<{ key: string; url: string }>()
+  const [credentials, setCredentials] = useState(() => new Map<string, ExternalTemplateAiCredential>())
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshSession = useRef<() => Promise<ExternalTemplateAiSession | null | undefined>>(undefined)
   const epoch = useRef(0)
   const session = result?.templateId === templateId ? result.session : undefined
   const error = result?.templateId === templateId ? result.error ?? '' : ''
@@ -151,7 +154,8 @@ export function useExternalTemplateAi(path: string, templateId: string, enabled:
     if (!enabled) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
-    async function refresh() {
+    let inFlight: Promise<ExternalTemplateAiSession | null | undefined> | undefined
+    async function fetchSession() {
       const started = epoch.current
       try {
         const params = new URLSearchParams({ template_id: templateId })
@@ -161,21 +165,34 @@ export function useExternalTemplateAi(path: string, templateId: string, enabled:
         })
         if (!controller.signal.aborted && started === epoch.current) {
           setResult({ templateId, session: latest })
+          return latest
         }
       } catch (failure) {
         if (!controller.signal.aborted && started === epoch.current) {
           setResult(previous => ({ templateId, session: previous?.templateId === templateId ? previous.session : undefined, error: (failure as Error).message }))
+          throw failure
         }
       }
-      if (!controller.signal.aborted && poll) timer = setTimeout(refresh, 2500)
     }
-    void refresh()
+    function checkSession() {
+      if (inFlight) return inFlight
+      clearTimeout(timer)
+      inFlight = fetchSession().finally(() => {
+        inFlight = undefined
+        if (!controller.signal.aborted && poll) timer = setTimeout(checkQuietly, 2500)
+      })
+      return inFlight
+    }
+    function checkQuietly() { void checkSession().catch(() => {}) }
+    refreshSession.current = checkSession
+    checkQuietly()
     window.addEventListener('focus', refreshOnFocus)
     function refreshOnFocus() {
-      if (!poll) void refresh()
+      if (!poll || mode === 'edit') checkQuietly()
     }
     return () => {
       controller.abort()
+      if (refreshSession.current === checkSession) refreshSession.current = undefined
       clearTimeout(timer)
       window.removeEventListener('focus', refreshOnFocus)
     }
@@ -205,18 +222,45 @@ export function useExternalTemplateAi(path: string, templateId: string, enabled:
   }, [enabled, path, page, previewId, previewKey, templateId])
 
   async function update<T extends ExternalTemplateAiSession | null>(operation: () => Promise<T>, targetId = templateId) {
-    ++epoch.current
+    const started = ++epoch.current
     try {
       const next = await operation()
+      if (started !== epoch.current) return next
       if (next && 'token' in next) {
-        const { token: _token, ...publicState } = next as ExternalTemplateAiCredential
+        const issued = next as ExternalTemplateAiCredential
+        const { token: _token, ...publicState } = issued
+        if (mode === 'edit') setCredentials(previous => {
+          const next = new Map([...previous].filter(([, item]) => item.expires_at > Date.now() / 1000))
+          next.set(path + '/' + targetId, issued)
+          return next
+        })
         setResult({ templateId: targetId, session: publicState })
-      } else setResult({ templateId: targetId, session: next })
+      } else {
+        if (mode === 'edit' && (!next || next.status === 'cancelled' || next.status === 'expired')) {
+          setCredentials(previous => {
+            const next = new Map(previous)
+            next.delete(path + '/' + targetId)
+            return next
+          })
+        }
+        setResult({ templateId: targetId, session: next })
+      }
       return next
     } finally {
-      ++epoch.current
+      if (started === epoch.current) ++epoch.current
     }
   }
 
-  return { session, error, preview: preview?.key === previewKey ? preview.url : undefined, update }
+  async function refresh() {
+    const check = refreshSession.current
+    if (!check) return undefined
+    setRefreshing(true)
+    try { return await check() }
+    finally { setRefreshing(false) }
+  }
+
+  const storedCredential = credentials.get(path + '/' + templateId)
+  const credential = storedCredential?.id === session?.id && storedCredential?.expires_at === session?.expires_at
+    ? storedCredential : undefined
+  return { session, error, credential, enabled, refresh, refreshing, preview: preview?.key === previewKey ? preview.url : undefined, update }
 }

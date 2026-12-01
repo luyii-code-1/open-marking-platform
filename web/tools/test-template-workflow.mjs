@@ -8,6 +8,7 @@ const { outputText } = ts.transpileModule(source, {
 })
 const {
   versionStatusMeta,
+  templateVersionRows,
   formatVersionOption,
   workbenchBanner,
   canExportTemplatePdf,
@@ -59,6 +60,15 @@ assert.equal(formatVersionOption(publishedNative, 'tpl-pub'), '高一数学答�
 assert.equal(formatVersionOption(draftCompat, 'tpl-pub'), '兼容草稿 · 草稿 · 兼容 · 1题')
 
 const saved = [publishedNative, draftCompat, superseded]
+const olderDraft = { ...draftCompat, id: 'tpl-earlier-draft', name: '备用草稿' }
+const versionList = [superseded, { ...draftCompat, subtitle: 'Ａ４ 第二场' }, publishedNative, olderDraft]
+const listIds = result => result.rows.map(item => item.id)
+assert.deepEqual(listIds(templateVersionRows(versionList, 'tpl-pub', 'all', '')), ['tpl-pub', 'tpl-draft', 'tpl-old', 'tpl-earlier-draft'])
+assert.equal(templateVersionRows(versionList, 'tpl-pub', 'all', '').recentDraftId, 'tpl-draft')
+assert.deepEqual(listIds(templateVersionRows(versionList, 'tpl-pub', 'draft', ' A4  兼容 ')), ['tpl-draft'])
+assert.deepEqual(listIds(templateVersionRows(versionList, 'tpl-pub', 'published', '数学')), ['tpl-pub'])
+assert.deepEqual(listIds(templateVersionRows(versionList, 'tpl-pub', 'superseded', '备用')), [])
+assert.deepEqual(versionList.map(item => item.id), ['tpl-old', 'tpl-draft', 'tpl-pub', 'tpl-earlier-draft'])
 const pubBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: false, groupFrozen: false })
 assert.equal(pubBanner?.type, 'info')
 assert.equal(pubBanner?.canCopyDraft, true)
