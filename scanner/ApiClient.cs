@@ -19,6 +19,7 @@ public sealed partial class ApiClient : IDisposable
     private long _renewAt;
     public string ServerUrl { get; }
     public bool LoggedIn { get; private set; }
+    internal Guid? RegisteredDeviceId => Guid.TryParse(_identity?.DeviceId, out var id) ? id : null;
 
     public ApiClient(string url, string? deviceRoot = null, bool selfTest = false, HttpMessageHandler? handler = null)
     {
@@ -108,6 +109,26 @@ public sealed partial class ApiClient : IDisposable
         using var manifest = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancel));
         return (status, manifest.RootElement.Clone());
     }
+
+    internal async Task<bool> SubmitScannerDiagnostics(Guid deviceId, string version, ScannerDiagnosticEvent[] events, CancellationToken cancel)
+    {
+        if (RegisteredDeviceId != deviceId) return false;
+        await EnsureIdentity(cancel);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(ServerUrl), "scanner/diagnostic-logs"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+        request.Content = JsonContent.Create(new { client_version = version, events });
+        using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) _renewAt = 0;
+        if (response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
+        if (!response.IsSuccessStatusCode) return false;
+        await response.Content.LoadIntoBufferAsync(4096, cancel);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancel);
+        return AcknowledgesDiagnostics(body, events.Length);
+    }
+
+    internal static bool AcknowledgesDiagnostics(JsonElement body, int batchSize) =>
+        body.ValueKind == JsonValueKind.Object && body.TryGetProperty("accepted", out var accepted) &&
+        accepted.ValueKind == JsonValueKind.Number && accepted.TryGetInt32(out var count) && count == batchSize;
 
     public async Task<JsonElement> Get(string route, CancellationToken cancel = default)
     {

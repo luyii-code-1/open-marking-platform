@@ -5,9 +5,13 @@ import { Alert, App, Card, Descriptions, Input, Modal, Space, Tag, Typography } 
 import { Table } from './DataTable'
 import { request, send, useResource, type Row } from './api'
 import { ErrorNotice } from './EntityTable'
+import { scannerPath } from './examNavigation'
 import { Scans } from './Management'
+import { ScannerDeviceLogs } from './ScannerDeviceLogs'
 
-export function ScannerDesk({systemAdmin=false}:{systemAdmin?:boolean}={}) {
+type Props = { systemAdmin?: boolean; logDeviceId?: string; onLogClose: () => void }
+
+export function ScannerDesk({systemAdmin=false,logDeviceId,onLogClose}:Props) {
   const release=useResource<any>('/scanner/distribution',null),electron=useResource<any>('/scanner/distribution?variant=electron',null)
   const devices=useResource<Row[]>(systemAdmin?'/scanner/devices':'/scanner/my-devices',[])
   const users=useResource<Row[]>(systemAdmin?'/users':null,[])
@@ -39,17 +43,19 @@ export function ScannerDesk({systemAdmin=false}:{systemAdmin?:boolean}={}) {
     return !device.revoked&&(!users.loaded||owner?.role==='admin'||owner?.role==='manager')
   }
   const uri=pair?'omp-scanner://connect?'+new URLSearchParams({server:window.location.origin,code:pair.code}):''
+  const logDevice=devices.data.find(device=>device.id===logDeviceId)
   return <Space direction="vertical" size={16} style={{width:'100%'}}>
     <ErrorNotice error={release.error||electron.error||devices.error||users.error} retry={()=>{void release.reload();void electron.reload();void devices.reload();if(systemAdmin)void users.reload()}}/>
     <Card title="扫描客户端"><Space direction="vertical" size={24} style={{width:'100%',maxWidth:680}}><Typography.Text>安装Windows扫描客户端后，将本机连接到当前服务器。</Typography.Text><Space wrap size={16}><Button type="primary" disabled={!release.data?.available||action.busy} loading={action.pending==='download:webview2'} onClick={()=>getPackage()}>下载Windows安装包{release.data?.available?` · ${Math.round(release.data.size/1024/1024)} MB`:''}</Button><Button disabled={!electron.data?.available||action.busy} loading={action.pending==='download:electron'} onClick={()=>getPackage('electron')}>下载Electron兼容版{electron.data?.available?` · ${Math.round(electron.data.size/1024/1024)} MB`:''}</Button><Button onClick={create} disabled={action.busy} loading={action.pending==='pair'}>连接本机扫描端</Button></Space><Typography.Text type="secondary">Electron兼容版自带浏览器内核，可用于未安装WebView2的电脑。两种客户端使用相同的扫描与配对流程。</Typography.Text>{release.data&&!release.data.available&&<Typography.Text type="secondary">安装包尚未发布，请联系系统管理员。</Typography.Text>}</Space></Card>
     <Card title="已授权设备" extra={<Space>{systemAdmin&&<Button href="#/settings/devices">管理全部扫描设备</Button>}<Button onClick={devices.reload} loading={devices.loading}>刷新</Button></Space>}><Table rowKey="id" dataSource={devices.data} loading={devices.loading} locale={{emptyText:'尚未连接扫描客户端，可点击上方“连接本机扫描端”配对'}} pagination={{defaultPageSize:50}} columns={[
-      {title:'设备',dataIndex:'label'},
+      {title:'设备',dataIndex:'label',render:(label:string,row:Row)=><Button type="link" href={scannerPath(row.id)} aria-label={`${label}，查看设备日志`} style={{paddingInline:0}}>{label}</Button>},
       ...(systemAdmin?[{title:'授权账号',dataIndex:'owner_id',render:(id:string)=>users.data.find(u=>u.id===id)?.name||'已失效'}]:[]),
       {title:'授权',render:(_:unknown,row:Row)=><Tag color={ownerActive(row)?'green':'default'}>{ownerActive(row)?'已授权':'已停用'}</Tag>},
       {title:'最近连接',render:(_:unknown,row:Row)=>row.last_authenticated_at?new Date(row.last_authenticated_at*1000).toLocaleString():'—'},
       {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=>ownerActive(row)?<Button danger disabled={action.busy} onClick={()=>{setRevoking(row);setRevokeReason('')}}>取消授权</Button>:<Typography.Text type="secondary">已取消</Typography.Text>},
     ]}/></Card>
     <Scans/>
+    {logDeviceId&&<ScannerDeviceLogs key={logDeviceId} deviceId={logDeviceId} deviceLabel={logDevice?.label} onClose={onLogClose}/>}
     <Modal title="取消授权扫描机器" open={!!revoking} onCancel={()=>{if(!action.busy){setRevoking(null);setRevokeReason('')}}} onOk={confirmRevoke} okText="确认取消授权" okButtonProps={{danger:true}} confirmLoading={!!revoking&&action.pending==='revoke:'+revoking.id}>
       <Space direction="vertical" size={12} style={{width:'100%'}}>
         <Typography.Paragraph style={{marginBottom:0}}>确认取消「{revoking?.label}」的扫描授权？取消后该机器的连接令牌会立即失效，无法继续上传或拉取项目配置；本机尚未上传的扫描文件仍保留在客户端队列中。</Typography.Paragraph>

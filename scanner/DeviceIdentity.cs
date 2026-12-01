@@ -17,7 +17,7 @@ public sealed class DeviceIdentity : IDisposable
     public DeviceIdentity(string serverUrl, string? root = null, bool create = true, bool selfTest = false)
     {
         _selfTest = selfTest;
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(serverUrl))).ToLowerInvariant();
+        var fingerprint = Fingerprint(serverUrl);
         _keyName = (selfTest ? "OMP.Scanner.SelfTest." : "OMP.Scanner.") + fingerprint;
         root ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenMarkingPlatform", "Scanner", "devices");
         Directory.CreateDirectory(root);
@@ -42,6 +42,24 @@ public sealed class DeviceIdentity : IDisposable
                 if (!create) throw new InvalidDataException("设备登记文件损坏，请使用管理员账号重新注册。", ex);
             }
         }
+    }
+
+    private static string Fingerprint(string server) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(server))).ToLowerInvariant();
+
+    internal static Guid? ReadRegistration(string server, string root)
+    {
+        if (server.Length == 0) return null;
+        try
+        {
+            var path = Path.Combine(root, Fingerprint(server) + ".json");
+            if (!File.Exists(path)) return null;
+            using var registration = JsonDocument.Parse(File.ReadAllText(path));
+            return registration.RootElement.ValueKind == JsonValueKind.Object &&
+                registration.RootElement.TryGetProperty("device_id", out var value) &&
+                value.ValueKind == JsonValueKind.String && value.TryGetGuid(out var id) ? id : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
     public void SetDevice(string identifier)

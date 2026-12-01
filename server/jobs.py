@@ -236,6 +236,11 @@ def recover():
         enqueue_due(db)
         pending=[j['id'] for j in objects(db,'jobs') if j['status']!='completed' and j['status']!='failed' and j.get('available_at',0)<=time.time() and (j['status']!='running' or j['lease_until']<time.time())]
     for identifier in pending:dispatch(identifier,background=True)
+    from .scanner_diagnostics import purge_expired
+    try:
+        purge_expired()
+    except Exception:
+        logger.warning('清理过期扫描设备日志失败，稍后重试', exc_info=True)
 
 
 @celery.task(name='omp.compatible_ai.cleanup')

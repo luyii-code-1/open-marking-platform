@@ -4,6 +4,7 @@ from pathlib import Path
 
 VERSION = 'postgres-v1'
 DROP_IDENTIFIERS_VERSION = 'drop-identifiers-v1'
+SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
 SCHEMA = Path(__file__).with_suffix('.sql')
 
 
@@ -34,17 +35,35 @@ def _drop_identifiers(connection):
     """, prepare=False)
 
 
+def _add_scanner_diagnostics(connection):
+    if connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (SCANNER_DIAGNOSTICS_VERSION,)).fetchone():
+        return
+    connection.execute("""
+        CREATE TABLE scanner_diagnostic_logs (
+            device_id text NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+            id uuid NOT NULL,
+            occurred_at bigint NOT NULL,
+            event text NOT NULL,
+            level text NOT NULL,
+            pages integer,
+            failed integer,
+            reason text,
+            client_version text NOT NULL,
+            PRIMARY KEY (device_id, id)
+        );
+        CREATE INDEX scanner_diagnostic_logs_device_time ON scanner_diagnostic_logs (device_id, occurred_at DESC, id DESC);
+        CREATE INDEX scanner_diagnostic_logs_expiry ON scanner_diagnostic_logs (occurred_at);
+    """, prepare=False)
+    connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (SCANNER_DIAGNOSTICS_VERSION,))
+
+
 def initialize(db):
     connection = db.raw
-    if installed(connection):
-        with connection.transaction():
-            connection.execute("SELECT pg_advisory_xact_lock(hashtextextended('omp-schema:' || current_schema(), 0))")
-            _drop_identifiers(connection)
-        return
     with connection.transaction():
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended('omp-schema:' || current_schema(), 0))")
         if installed(connection):
             _drop_identifiers(connection)
-            return
-        connection.execute(SCHEMA.read_text(encoding='utf-8'), prepare=False)
-        connection.execute('INSERT INTO schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING', (VERSION,))
+        else:
+            connection.execute(SCHEMA.read_text(encoding='utf-8'), prepare=False)
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING', (VERSION,))
+        _add_scanner_diagnostics(connection)

@@ -14,9 +14,10 @@ from psycopg import sql
 from psycopg.rows import tuple_row
 
 
-TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
-          'review_results', 'review_allocations', 'allocation_state', 'regrade_queue',
-          'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
+BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
+               'review_results', 'review_allocations', 'allocation_state', 'regrade_queue',
+               'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
+TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs')
 SEQUENCES = {'objects': 'rowid', 'audit': 'rowid', 'request_log': 'seq'}
 CORE = ('users', 'objects', 'audit', 'scores')
 FORMAT = 'omp-postgresql-copy-v1'
@@ -32,10 +33,10 @@ def columns(cur, table):
 def manifest(archive):
     try:
         data = json.loads(archive.read('manifest.json'))
-        if data['format'] != FORMAT or set(data['tables']) - {'identifiers'} != set(TABLES):
+        tables = set(data['tables'])
+        if data['format'] != FORMAT or not set(BASE_TABLES) <= tables <= {*TABLES, 'identifiers'}:
             raise ValueError('不支持的 OMP 备份版本')
-        extra = {'identifiers.copy'} if 'identifiers' in data['tables'] else set()
-        names = [table + '.copy' for table in TABLES] + list(extra) + ['manifest.json']
+        names = [table + '.copy' for table in tables] + ['manifest.json']
         if sorted(archive.namelist()) != sorted(names):
             raise ValueError('备份文件清单不一致')
         return data
@@ -97,6 +98,8 @@ def import_archive(cur, path):
     with zipfile.ZipFile(path) as archive:
         data = manifest(archive)
         for table in TABLES:
+            if table not in data['tables']:
+                continue
             meta = data['tables'][table]
             if set(meta['columns']) != set(columns(cur, table)) or len(set(meta['columns'])) != len(meta['columns']):
                 raise ValueError('备份字段与目标不匹配 ' + table)
@@ -114,7 +117,7 @@ def import_archive(cur, path):
 
 def check_sqlite(source):
     tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
-    if not set(CORE) <= tables or (tables - {'identifiers'}) - set(TABLES):
+    if not set(CORE) <= tables <= {*BASE_TABLES, 'identifiers'}:
         raise ValueError('文件不是受支持的 OMP SQLite 数据库')
     if source.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or source.execute('PRAGMA foreign_key_check').fetchone():
         raise ValueError('SQLite 数据完整性检查失败')
@@ -128,7 +131,7 @@ def import_sqlite(cur, db, path):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
         source.execute('BEGIN')
         tables = check_sqlite(source)
-        for table in TABLES:
+        for table in BASE_TABLES:
             if table not in tables:
                 continue
             info = source.execute(f'PRAGMA table_info("{table}")').fetchall()
@@ -174,7 +177,7 @@ def import_sqlite(cur, db, path):
 def import_database(path, dsn):
     """Yield a populated but uncommitted database so file recovery can share its rollback."""
     from .postgres import open_connection
-    from .postgres_schema import initialize
+    from .postgres_schema import SCANNER_DIAGNOSTICS_VERSION, initialize
     path = Path(path).resolve(strict=True)
     if not dsn:
         raise ValueError('请指定独立的空 PostgreSQL 目标库')
@@ -186,7 +189,7 @@ def import_database(path, dsn):
             raise ValueError('目标 PostgreSQL 数据库已有业务数据，导入需要空库')
         cur.execute('SELECT name FROM schema_migrations')
         schema_seeds = {r[0] for r in cur}
-        if schema_seeds - {'postgres-v1', 'identifiers-v1', 'drop-identifiers-v1'}:
+        if schema_seeds - {'postgres-v1', 'identifiers-v1', 'drop-identifiers-v1', SCANNER_DIAGNOSTICS_VERSION}:
             raise ValueError('目标 PostgreSQL 迁移记录与空库不一致')
         cur.execute('DELETE FROM schema_migrations')
         for table in ('objects', 'users'):

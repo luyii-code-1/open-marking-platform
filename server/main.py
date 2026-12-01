@@ -683,6 +683,8 @@ from .room_tags import router as room_tags_router
 app.include_router(room_tags_router)
 from .scanner_workbench import router as scanner_workbench_router
 app.include_router(scanner_workbench_router)
+from .scanner_diagnostics import router as scanner_diagnostics_router
+app.include_router(scanner_diagnostics_router)
 
 from .school import router as school_router
 app.include_router(school_router)

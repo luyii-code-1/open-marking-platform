@@ -18,6 +18,7 @@ public sealed class DesktopController : IDisposable
     private readonly LocalQueue _queue;
     private readonly RecognitionWorker _worker;
     private readonly PluginMarket _market;
+    private readonly ScannerDiagnostics _diagnostics;
     private readonly bool _selfTest;
     private readonly string _clientVariant;
     private readonly string _clientVersion;
@@ -57,6 +58,10 @@ public sealed class DesktopController : IDisposable
     private readonly ConcurrentDictionary<string,JsonElement> _packages=new();
     private readonly Channel<(BatchRow Batch,PageRow Page)> _recognitionJobs=Channel.CreateUnbounded<(BatchRow,PageRow)>(new UnboundedChannelOptions{SingleReader=true});
     private readonly Task _recognitionTask;
+    private readonly object _recognitionDiagnosticsLock=new();
+    private ScannerDiagnosticScope? _recognitionDiagnosticScope;
+    private int _recognizedForDiagnostics;
+    private readonly Dictionary<string,int> _recognitionFailuresForDiagnostics=new();
     private int _processingCount;
     private int _activeRequests;
     private int _activeUploadRequests;
@@ -107,6 +112,8 @@ public sealed class DesktopController : IDisposable
         _clientVariant=ClientUpdate.InstalledVariant;
         _clientVersion=ClientUpdate.InstalledVersion;
         _updateState=ClientUpdate.Initial(_clientVariant,_clientVersion);
+        _diagnostics=new ScannerDiagnostics(_queue.Root,_clientVersion,selfTest);
+        _diagnostics.Select(_server);
         LoadPackages();
         _recognitionTask=Task.Run(ProcessRecognition);
     }
@@ -349,7 +356,7 @@ public sealed class DesktopController : IDisposable
                     using var offlineServer=new ApiClient(Text(args,"server_url"));
                     _ = CancelUpdateTask();
                     ResetOnlineSessionState(resetRecovery:false);
-                    _server=offlineServer.ServerUrl;_online=false;_api?.Dispose();_api=null;LoadPackages();SaveSettings();
+                    _server=offlineServer.ServerUrl;_online=false;_api?.Dispose();_api=null;_diagnostics.Select(_server);LoadPackages();SaveSettings();
                 }
                 if(!_selfTest)
                 {
@@ -366,7 +373,7 @@ public sealed class DesktopController : IDisposable
                     using var recServer=new ApiClient(Text(args,"server_url"));
                     _ = CancelUpdateTask();
                     ResetOnlineSessionState(resetRecovery:false);
-                    _server=recServer.ServerUrl;_online=false;_api?.Dispose();_api=null;LoadPackages();SaveSettings();
+                    _server=recServer.ServerUrl;_online=false;_api?.Dispose();_api=null;_diagnostics.Select(_server);LoadPackages();SaveSettings();
                 }
                 _recoveryOnly=true;_sessionOpen=true;ResumeRecognition();return State(args);
             case "connect":
@@ -380,19 +387,28 @@ public sealed class DesktopController : IDisposable
                 if(_server.Length>0&&!_servers.Contains(_server))_servers.Add(_server);
                 _ = CancelUpdateTask();
                 ResetOnlineSessionState(resetRecovery:true);
-                _api?.Dispose();_api=Api(validate.ServerUrl);_server=validate.ServerUrl;_online=false;_revoked=false;LoadPackages();SaveSettings();
+                _api?.Dispose();_api=Api(validate.ServerUrl);_server=validate.ServerUrl;_online=false;_revoked=false;_diagnostics.Select(_server);LoadPackages();SaveSettings();
                 }
                 using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(20));
-                    if(Text(args,"pairing_code").Length>0)await _api.Pair(Text(args,"pairing_code"),timeout.Token);
-                    else if(Text(args,"username").Length>0)await _api.Login(Text(args,"username"),Text(args,"password"),timeout.Token,_queue.Batches().Where(b=>b.ServerUrl==_server&&b.Status!="paired").Select(b=>b.Id));
-                    else await _api.ConnectDevice(timeout.Token);
-                    var catalog=await _api.Get("scanner/catalog",timeout.Token);Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),catalog.GetRawText());
+                    try
+                    {
+                        if(Text(args,"pairing_code").Length>0)await _api.Pair(Text(args,"pairing_code"),timeout.Token);
+                        else if(Text(args,"username").Length>0)await _api.Login(Text(args,"username"),Text(args,"password"),timeout.Token,_queue.Batches().Where(b=>b.ServerUrl==_server&&b.Status!="paired").Select(b=>b.Id));
+                        else await _api.ConnectDevice(timeout.Token);
+                        _diagnostics.Select(_server,_api.RegisteredDeviceId);
+                        var catalog=await _api.Get("scanner/catalog",timeout.Token);Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),catalog.GetRawText());
+                    }
+                    catch(Exception error)when(error is not OutOfMemoryException)
+                    {
+                        _diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:ScannerDiagnostics.NetworkFailure(error,"offline"));
+                        throw;
+                    }
                 }
                 if(_defaultServer.Length==0||args.TryGetProperty("set_default",out var defaultServer)&&defaultServer.ValueKind==JsonValueKind.True)_defaultServer=_server;
                 SaveSettings();
-                _online=true;_sessionOpen=true;_recoveryOnly=false;_lastOnlineProbeAt=Environment.TickCount64;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接，请直接选择考试项目。");return new{page_url=PageUrl()};
+                _online=true;_diagnostics.SetOnline(_server,_api.RegisteredDeviceId);_sessionOpen=true;_recoveryOnly=false;_lastOnlineProbeAt=Environment.TickCount64;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接，请直接选择考试项目。");return new{page_url=PageUrl()};
                 }
                 finally{_connecting=false;}
             case "refreshCatalog":
@@ -557,7 +573,11 @@ public sealed class DesktopController : IDisposable
                 var scanBatch=Batch(Text(args,"batch_id"));
                 var opensFreshUnit=CheckCapture(scanBatch,resumeInScope:true);
                 var deviceId=Text(args,"device_id");
-                if(!_devices.Any(d=>Text(d,"id")==deviceId))throw new InvalidOperationException("请先发现并选择扫描仪。");
+                if(!_devices.Any(d=>Text(d,"id")==deviceId))
+                {
+                    _diagnostics.Record(_diagnostics.ScopeFor(scanBatch.ServerUrl),"capture_failed","warning",pages:0,reason:"device_not_selected");
+                    throw new InvalidOperationException("请先发现并选择扫描仪。");
+                }
                 await EnsureGroupWritableOnlineAsync(scanBatch.GroupId,scanBatch,opensFreshUnit);
                 if(Capturing)throw new InvalidOperationException("扫描正在进行。");
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
@@ -783,6 +803,34 @@ public sealed class DesktopController : IDisposable
         if(!_recognitionJobs.Writer.TryWrite((batch,page))){_queuedPages.TryRemove(page.CaptureId,out _);Interlocked.Decrement(ref _processingCount);}
     }
 
+    private void RecordRecognition(string server, string? failure = null)
+    {
+        var scope = _diagnostics.ScopeFor(server);
+        if (scope is null) return;
+        lock (_recognitionDiagnosticsLock)
+        {
+            if (_recognitionDiagnosticScope != scope) FlushRecognitionDiagnostics();
+            _recognitionDiagnosticScope = scope;
+            if (failure is null) _recognizedForDiagnostics++;
+            else _recognitionFailuresForDiagnostics[failure] = _recognitionFailuresForDiagnostics.GetValueOrDefault(failure) + 1;
+            if (_recognizedForDiagnostics + _recognitionFailuresForDiagnostics.Values.Sum() >= 25)
+                FlushRecognitionDiagnostics();
+        }
+    }
+
+    private void FlushRecognitionDiagnostics()
+    {
+        lock (_recognitionDiagnosticsLock)
+        {
+            if (_recognizedForDiagnostics > 0)
+                _diagnostics.Record(_recognitionDiagnosticScope, "recognition_completed", pages: _recognizedForDiagnostics);
+            foreach (var (reason, count) in _recognitionFailuresForDiagnostics)
+                _diagnostics.Record(_recognitionDiagnosticScope, "recognition_failed", "warning", pages: count, failed: count, reason: reason);
+            _recognizedForDiagnostics = 0;
+            _recognitionFailuresForDiagnostics.Clear();
+        }
+    }
+
     private async Task ProcessRecognition()
     {
         try
@@ -797,20 +845,28 @@ public sealed class DesktopController : IDisposable
                         var report=QualityInspector.Inspect(image,batch,page.Side,QualityOptions.Load(_queue.Root));
                         if(new FileInfo(page.Path).Length>160*1024*1024)report=report with{Issues=[..report.Issues,"too_large"]};
                         _queue.SaveQuality(page.CaptureId,report);
-                        if(!report.Passed){_queue.PageError(page.CaptureId,report.Summary,true);Freeze(batch,report.Summary);continue;}
+                        if(!report.Passed)
+                        {
+                            _queue.PageError(page.CaptureId,report.Summary,true);Freeze(batch,report.Summary);
+                            RecordRecognition(batch.ServerUrl,ScannerDiagnostics.RecognitionFailure(report.Issues[0]));
+                            continue;
+                        }
                     }
                     await Recognize(batch,page);
                     TryPairRecognized(batch);
+                    RecordRecognition(batch.ServerUrl);
                 }
                 catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){throw;}
                 catch(Exception error)when(error is not OutOfMemoryException)
                 {
+                    RecordRecognition(batch.ServerUrl,"recognition_error");
                     _queue.PageError(page.CaptureId,error.Message,true);Freeze(batch,error.Message);
                 }
                 finally
                 {
                     _queuedPages.TryRemove(page.CaptureId,out _);
                     var remaining=Interlocked.Decrement(ref _processingCount);
+                    if(remaining==0&&!Capturing)FlushRecognitionDiagnostics();
                     if(remaining==0&&!_lifetime.IsCancellationRequested)
                         Notify(Capturing?"已收图像均已识读，等待后续图像。":"本地识读完成，请核对考号、缺考标记及待处理页面。");
                     else Notify();
@@ -818,6 +874,7 @@ public sealed class DesktopController : IDisposable
             }
         }
         catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){}
+        finally { FlushRecognitionDiagnostics(); }
     }
 
     internal async Task<string?> Capture(BatchRow batch,Func<Func<Image,Task>,Task> acquire,string side,bool resumeInScope=false)
@@ -825,8 +882,11 @@ public sealed class DesktopController : IDisposable
         var capture = _captureCancel ??= new CancellationTokenSource();
         _captureIssue=null;
         var collected=0;
+        var count=0;
+        var diagnosticScope=_diagnostics.ScopeFor(batch.ServerUrl);
         var expected=batch.Sides==2&&batch.CaptureMode=="duplex"?2:1;
         var session=batch;
+        _diagnostics.Record(diagnosticScope,"capture_started");
         try
         {
             var freshUnit=resumeInScope&&CheckCapture(batch,resumeInScope:true);
@@ -848,16 +908,25 @@ public sealed class DesktopController : IDisposable
                 }
                 var page=_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:ScanSettings.JpegQuality);
                 collected++;
+                count++;
+                if(count%25==0)_diagnostics.Record(diagnosticScope,"capture_progress",pages:count);
                 EnqueueRecognition(session,page);
                 Notify("图像已保存在本机，后台识读中。");
                 return Task.CompletedTask;
             }));
+            if(count==0)_diagnostics.Record(diagnosticScope,"capture_failed","warning",pages:0,reason:"no_pages");
+            else _diagnostics.Record(diagnosticScope,"capture_completed",pages:count);
             Notify(Processing?"进纸已结束，正在完成后台识读。":"采集完成，答卷已保存在本机。");
             return null;
         }
-        catch(OperationCanceledException){Notify("进纸已停止，已采集页面继续在后台识读。");return null;}
+        catch(OperationCanceledException)
+        {
+            _diagnostics.Record(diagnosticScope,"capture_stopped",pages:count,reason:"cancelled");
+            Notify("进纸已停止，已采集页面继续在后台识读。");return null;
+        }
         catch(Exception error)when(error is not OutOfMemoryException)
         {
+            _diagnostics.Record(diagnosticScope,"capture_failed","error",pages:count,reason:ScannerDiagnostics.CaptureFailure(error));
             _captureIssue=new CaptureIssue(batch.GroupId,ScopeKey(batch),error.Message);
             Notify(error.Message);
             return error.Message;
@@ -872,6 +941,7 @@ public sealed class DesktopController : IDisposable
             {
                 _captureCancel=null;
                 capture.Dispose();
+                if(!Processing)FlushRecognitionDiagnostics();
                 Changed?.Invoke();
             }
         }
@@ -950,6 +1020,9 @@ public sealed class DesktopController : IDisposable
     private async Task Tick(BatchRow[]? requested)
     {
         if(_connecting||_tickRunning||_disposed||string.IsNullOrEmpty(_server)||requested is null&&!_sessionOpen)return;_tickRunning=true;
+        var uploadScope=requested is null?null:_diagnostics.ScopeFor(_server);
+        int uploadedPages=0;
+        _diagnostics.Record(uploadScope,"upload_started");
         try
         {
             var wasOnline=_online;
@@ -957,7 +1030,14 @@ public sealed class DesktopController : IDisposable
             {
                 if(_recoveryOnly&&requested is null)return;
                 _api??=Api(_server);using var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(6));
-                try{await _api.ConnectDevice(timeout.Token);_online=true;_revoked=false;_lastOnlineProbeAt=Environment.TickCount64;if(!wasOnline){TriggerUpdateCheck();_ = ReconcileOnReconnectAsync();}}
+                try
+                {
+                    await _api.ConnectDevice(timeout.Token);
+                    if(_diagnostics.ScopeFor(_server)?.DeviceId!=_api.RegisteredDeviceId)
+                        _diagnostics.Select(_server,_api.RegisteredDeviceId);
+                    _online=true;_revoked=false;_lastOnlineProbeAt=Environment.TickCount64;
+                    if(!wasOnline){TriggerUpdateCheck();_ = ReconcileOnReconnectAsync();}
+                }
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();if(requested is not null)throw;return;}
                 catch(Exception error)when(error is not OutOfMemoryException){_online=false;if(requested is not null)throw new InvalidOperationException("暂时无法连接服务器，本地数据保留。",error);return;}
             }
@@ -971,8 +1051,8 @@ public sealed class DesktopController : IDisposable
                     Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),probeCatalog.GetRawText());
                     _lastOnlineProbeAt=Environment.TickCount64;
                 }
-                catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();return;}
-                catch(Exception)when(!_lifetime.IsCancellationRequested){_online=false;return;}
+                catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:"server_rejected");return;}
+                catch(Exception error)when(!_lifetime.IsCancellationRequested){_online=false;_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:ScannerDiagnostics.NetworkFailure(error,"offline"));return;}
             }
             if(requested is null)return;
             if(!await _uploadGate.WaitAsync(0,_lifetime.Token))return;
@@ -985,20 +1065,32 @@ public sealed class DesktopController : IDisposable
                     if(!pages.Any(p=>p.Status=="pending"&&p.RecognitionJson!="{}")&&batch.Status!="local_paired")continue;
                     try
                     {
-                        if(await UploadReadyBatchAsync(_api,batch,pages,false,_lifetime.Token))
+                        if(await UploadReadyBatchAsync(_api,batch,pages,false,_lifetime.Token,()=>uploadedPages++))
                             Notify("批次已同步并由服务器确认。");
                     }
                     catch(ApiException error)when(error.StatusCode is 403 or 404 or 409 or 422){if(error.StatusCode==403){_revoked=true;_captureCancel?.Cancel();}Freeze(batch,"同步被服务器拒绝："+error.Message);throw;}
                 }
+                _diagnostics.Record(uploadScope,"upload_completed",pages:uploadedPages);
             }
             finally{_uploadGate.Release();}
         }
-        catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){ }
-        catch(Exception error)when(error is not OutOfMemoryException){_online=false;Notify("上传暂停，本地队列保留："+error.Message);if(requested is not null)throw;}
-        finally{_tickRunning=false;Changed?.Invoke();}
+        catch(OperationCanceledException)when(_lifetime.IsCancellationRequested)
+        {
+            _diagnostics.Record(uploadScope,"upload_failed","warning",pages:uploadedPages,reason:"cancelled");
+        }
+        catch(Exception error)when(error is not OutOfMemoryException)
+        {
+            _diagnostics.Record(uploadScope,"upload_failed","error",pages:uploadedPages,reason:ScannerDiagnostics.NetworkFailure(error,"upload_error"));
+            _online=false;Notify("上传暂停，本地队列保留："+error.Message);if(requested is not null)throw;
+        }
+        finally
+        {
+            _diagnostics.SetOnline(_server,_online&&!_revoked?_api?.RegisteredDeviceId:null);
+            _tickRunning=false;Changed?.Invoke();
+        }
     }
 
-    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel)
+    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage)
     {
         var registered=await api.RegisterBatch(batch,cancel);
         if(Text(registered,"status")!="paired")
@@ -1020,6 +1112,7 @@ public sealed class DesktopController : IDisposable
                 var sheet=await PrepareSheet(page,legacyRemote);
                 var accepted=await api.UploadProcessed(page,_queue.Root,sheet,cancel);
                 ApplyRemote(page,accepted);
+                uploadedPage();
                 if(!normalOnly)Notify();
             }
 
@@ -1240,11 +1333,14 @@ public sealed class DesktopController : IDisposable
         }
         var updateTask=CancelUpdateTask();
         _captureCancel?.Cancel();if(_capture is not null)await _capture;_lifetime.Cancel();_recognitionJobs.Writer.TryComplete();await _recognitionTask;
+        _diagnostics.Stop();
         if(updateTask is not null)await Task.WhenAny(updateTask,Task.Delay(500));
         if(_batchJobTask is {IsCompleted:false})await Task.WhenAny(_batchJobTask,Task.Delay(500));
-        while(_tickRunning)await Task.Delay(50);Dispose();
+        while(_tickRunning)await Task.Delay(50);
+        await Task.WhenAny(_diagnostics.DrainLocalWrites(),Task.Delay(500));
+        Dispose();
     }
-    public void Dispose(){if(_disposed)return;_disposed=true;CancelUpdateTask();lock(_batchJobLock){_batchJobCts?.Cancel();_batchJobCts?.Dispose();_batchJobCts=null;}_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
+    public void Dispose(){if(_disposed)return;_disposed=true;_diagnostics.Stop();CancelUpdateTask();lock(_batchJobLock){_batchJobCts?.Cancel();_batchJobCts?.Dispose();_batchJobCts=null;}_lifetime.Cancel();_worker.Dispose();_api?.Dispose();_lifetime.Dispose();_uploadGate.Dispose();}
 
     private void ResetOnlineSessionState(bool resetRecovery)
     {
@@ -1845,6 +1941,9 @@ public sealed class DesktopController : IDisposable
         var items=new List<BatchJobItem>(units.Count);
         int succeeded=0,skipped=0,failed=0;
         var pausedReason="";
+        var diagnosticScope=_diagnostics.ScopeFor(server);
+        var uploadedPages=0;
+        string? diagnosticFailure=null;
 
         if(!await _uploadGate.WaitAsync(0,cancel))
         {
@@ -1857,6 +1956,7 @@ public sealed class DesktopController : IDisposable
             return;
         }
 
+        _diagnostics.Record(diagnosticScope,"upload_started",pages:units.Sum(unit=>unit.PendingFaceCount));
         try
         {
             Notify("正在上传可独立确认的正常答卷。");
@@ -1865,6 +1965,7 @@ public sealed class DesktopController : IDisposable
                 var unit=units[idx];
                 if(_disposed||cancel.IsCancellationRequested||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server)
                 {
+                    diagnosticFailure="cancelled";
                     pausedReason="操作已取消或已切换项目";
                     for(var rem=idx;rem<units.Count;rem++)
                     {
@@ -1875,6 +1976,7 @@ public sealed class DesktopController : IDisposable
                 }
                 if(_revoked)
                 {
+                    diagnosticFailure="server_rejected";
                     pausedReason="设备授权已失效，任务已暂停";
                     for(var rem=idx;rem<units.Count;rem++)
                     {
@@ -1885,6 +1987,7 @@ public sealed class DesktopController : IDisposable
                 }
                 if(!_online||_api is not {LoggedIn:true})
                 {
+                    diagnosticFailure="offline";
                     pausedReason="网络连接已断开，待重连后重试";
                     for(var rem=idx;rem<units.Count;rem++)
                     {
@@ -1919,7 +2022,7 @@ public sealed class DesktopController : IDisposable
                         {
                             itemStatus="skipped";itemReason="该单元页面已全部排除";
                         }
-                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel))
+                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel,()=>uploadedPages++))
                         {
                             itemStatus="succeeded";itemReason=$"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
                         }
@@ -1931,6 +2034,7 @@ public sealed class DesktopController : IDisposable
                 }
                 catch(ApiException error)when(error.StatusCode==403)
                 {
+                    diagnosticFailure="server_rejected";
                     _revoked=true;_online=false;_captureCancel?.Cancel();
                     itemStatus="failed";itemReason="设备授权已失效，任务已暂停";
                     pausedReason="设备授权已失效，任务已暂停";
@@ -1938,16 +2042,19 @@ public sealed class DesktopController : IDisposable
                 }
                 catch(ApiException error)when(error.StatusCode is 404 or 409 or 422)
                 {
+                    diagnosticFailure??="server_rejected";
                     if(error.StatusCode==404)_deletedServerBatches[unit.BatchId]=1;
                     if(unitBatch is not null)Freeze(unitBatch,"同步被服务器拒绝："+error.Message);
                     itemStatus="failed";itemReason="同步被服务器拒绝："+error.Message;
                 }
                 catch(ApiException error)when(error.StatusCode==425)
                 {
+                    diagnosticFailure??="server_rejected";
                     itemStatus="failed";itemReason="服务端正在识别该卷，请稍后重试："+error.Message;
                 }
                 catch(HttpRequestException error)
                 {
+                    diagnosticFailure="offline";
                     _online=false;
                     itemStatus="failed";itemReason="网络连接中断，任务已暂停："+error.Message;
                     pausedReason="网络连接中断，任务已暂停："+error.Message;
@@ -1955,6 +2062,7 @@ public sealed class DesktopController : IDisposable
                 }
                 catch(OperationCanceledException error)when(!cancel.IsCancellationRequested)
                 {
+                    diagnosticFailure="timeout";
                     _online=false;
                     itemStatus="failed";itemReason="网络请求超时，任务已暂停："+error.Message;
                     pausedReason="网络请求超时，任务已暂停";
@@ -1962,6 +2070,7 @@ public sealed class DesktopController : IDisposable
                 }
                 catch(Exception error)when(error is not OutOfMemoryException)
                 {
+                    diagnosticFailure??=cancel.IsCancellationRequested?"cancelled":"upload_error";
                     if(unitBatch is not null)Freeze(unitBatch,error.Message);
                     itemStatus="failed";itemReason=error.Message;
                 }
@@ -1992,6 +2101,10 @@ public sealed class DesktopController : IDisposable
         finally
         {
             _uploadGate.Release();
+            if(failed>0||diagnosticFailure is not null||cancel.IsCancellationRequested)
+                _diagnostics.Record(diagnosticScope,"upload_failed","warning",pages:uploadedPages,
+                    reason:diagnosticFailure??(cancel.IsCancellationRequested?"cancelled":"upload_error"));
+            else _diagnostics.Record(diagnosticScope,"upload_completed",pages:uploadedPages);
         }
 
         // First persist all sub-batch outcomes above, then refresh package/remote scope BEFORE marking Completed.

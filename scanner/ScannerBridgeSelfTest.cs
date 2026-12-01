@@ -18,6 +18,45 @@ internal static class ScannerBridgeSelfTest
         if (!condition) throw new InvalidOperationException(message);
     }
 
+    private static async Task CheckDiagnosticsOutbox(string settingsRoot)
+    {
+        var first = new ScannerDiagnosticScope("https://first.example/api/v1/", Guid.NewGuid());
+        var second = first with { DeviceId = Guid.NewGuid() };
+        var elsewhere = first with { Server = "https://second.example/api/v1/" };
+        var writer = new ScannerDiagnostics(settingsRoot, "0.1.25", selfTest: true);
+        writer.Select(first.Server, first.DeviceId);
+        for (var count = 1; count <= 51; count++) writer.Record(first, "capture_progress", pages: count);
+        writer.Record(second, "capture_failed", "warning", reason: "paper_jam");
+        writer.Record(elsewhere, "capture_completed", pages: 2);
+        writer.Stop();
+        await writer.DrainLocalWrites();
+
+        var reader = new ScannerDiagnostics(settingsRoot, "0.1.26", selfTest: true);
+        try
+        {
+            var sent = reader.ReadPending(first);
+            Check(sent.Version == "0.1.25" && sent.Events.Length == 50 &&
+                sent.Events[0].Event == "client_started" && sent.Events[1].Pages == 1,
+                "Queue restart lost diagnostic ordering, version, or upload bound.");
+            Check(reader.ReadPending(first).Events.Select(entry => entry.Id).SequenceEqual(sent.Events.Select(entry => entry.Id)),
+                "Unacknowledged logs lost retry identity.");
+            Check(!ApiClient.AcknowledgesDiagnostics(JsonSerializer.SerializeToElement(new { accepted = 49 }), sent.Events.Length)
+                  && ApiClient.AcknowledgesDiagnostics(JsonSerializer.SerializeToElement(new { accepted = 50 }), sent.Events.Length),
+                "Diagnostics accepted a partial response or rejected the complete acknowledgement.");
+            reader.Acknowledge(first, sent.Events);
+            Check(reader.ReadPending(first).Events.Select(entry => entry.Pages).SequenceEqual(new int?[] { 50, 51 }),
+                "Acknowledgement removed events outside the submitted batch.");
+            Check(reader.ReadPending(second).Events.Single().Reason == "paper_jam" &&
+                  reader.ReadPending(elsewhere).Events.Single().Pages == 2,
+                "Diagnostic records leaked across the device or server partition.");
+        }
+        finally
+        {
+            reader.Stop();
+            await reader.DrainLocalWrites();
+        }
+    }
+
     private static async Task CheckDeviceSelection()
     {
         const string id = "selected-source";
@@ -288,6 +327,7 @@ internal static class ScannerBridgeSelfTest
             await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
+            await CheckDiagnosticsOutbox(settingsRoot);
             var first="https://first.example/api/v1/";
             var second="https://second.example/api/v1/";
             System.IO.File.WriteAllText(System.IO.Path.Combine(settingsRoot,"desktop-settings.json"),JsonSerializer.Serialize(new{server_url=first,servers=new[]{first,second}}));

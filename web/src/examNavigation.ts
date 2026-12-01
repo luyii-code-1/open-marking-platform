@@ -68,7 +68,7 @@ export function subjectGrades(subject:Row,groups:Row[],grades:Row[]=[]):Row[]{
 }
 const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string }
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string }
 function scopedPath(page: 'lesson' | 'results', scope: LessonScope, context?: string) {
   const params = new URLSearchParams()
   for (const key of lessonScopeKeys) {
@@ -89,6 +89,9 @@ export function markingPath(projectId?: string, templateId?: string, questionId?
   if (projectId) path += '/projects/' + encodeURIComponent(projectId)
   if (templateId && questionId) path += '/review/' + encodeURIComponent(templateId) + '/' + encodeURIComponent(questionId)
   return path
+}
+export function scannerPath(logDeviceId?: string) {
+  return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
 const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard'])
 export const guardViews = ['overview', 'traffic', 'events', 'policies', 'performance'] as const
@@ -135,6 +138,9 @@ export function readLocation(hash: string): Location {
       return context ? { page, lessonScope, [contextKey]: context } : { page, lessonScope }
     }
     if (page === 'login') return { page, section: ['admin', 'marking'].includes(parts[1]) ? parts[1] : undefined }
+    if (page === 'scanner' && parts.length === 4 && parts[1] === 'devices' && parts[3] === 'logs') {
+      return { page, scannerLogDeviceId: parts[2] }
+    }
     if (page === 'marking' && parts[1] === 'review' && parts[2] && parts[3]) return { page, templateId: parts[2], questionId: parts[3] }
     if (page === 'marking' && parts[1] === 'projects' && parts[2]) {
       const project = { page, projectId: parts[2] }

@@ -7,7 +7,7 @@ import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { guardView, lessonPath, markingPath } from './examNavigation'
+import { guardView, lessonPath, markingPath, scannerPath } from './examNavigation'
 import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { SessionActivity } from './SessionActivity'
@@ -102,7 +102,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'archives' && <ArchiveManager/>}
         {page === 'people' && <Personnel systemAdmin={user.role==='admin'} tab={location.section||'users'} onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} onTab={key=>navigate('#/settings/'+key)} />}
-        {page === 'scanner' && management && <ScannerDesk systemAdmin={user.role==='admin'}/>}
+        {page === 'scanner' && management && <ScannerDesk key={user.role} systemAdmin={user.role==='admin'} logDeviceId={location.scannerLogDeviceId} onLogClose={()=>navigate(scannerPath(),true)}/>}
         {page === 'account' && <Account user={user} onProfile={acceptUser} onLogout={endSession}/>}
       </Layout.Content>
     </Layout>
