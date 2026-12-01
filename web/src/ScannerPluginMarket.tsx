@@ -37,10 +37,12 @@ export function ScannerPluginMarket({ catalog, activeHash, legacyHi, locked, act
           </Flex>
           {p.description && <Typography.Paragraph type="secondary">{p.description}</Typography.Paragraph>}
           <Space wrap>
-            <Button size="small" icon={p.installed ? <CheckOutlined /> : <DownloadOutlined />}
-              disabled={disabled || active} loading={pending === p.hash} onClick={() => p.installed
-                ? run(p.hash, 'selectDriver', { driver: 'market', plugin_id: p.hash })
-                : run(p.hash, 'marketInstall', { hash: p.hash })}>{active ? '已启用' : p.installed ? '启用' : '安装'}</Button>
+            {active ? <Button size="small" disabled={disabled} loading={pending === p.hash}
+              onClick={() => run(p.hash, 'selectDriver', { driver: 'Twain' })}>取消使用</Button>
+              : <Button size="small" icon={p.installed ? <CheckOutlined /> : <DownloadOutlined />}
+                disabled={disabled} loading={pending === p.hash} onClick={() => p.installed
+                  ? run(p.hash, 'selectDriver', { driver: 'market', plugin_id: p.hash })
+                  : run(p.hash, 'marketInstall', { hash: p.hash })}>{p.installed ? '启用' : '安装'}</Button>}
             {p.installed && !p.builtin && !active && <Button size="small" danger icon={<DeleteOutlined />} disabled={disabled}
               onClick={() => run('remove-' + p.hash, 'marketRemove', { hash: p.hash })}>移除</Button>}
           </Space>

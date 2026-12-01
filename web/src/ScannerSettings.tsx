@@ -17,6 +17,9 @@ export function ScannerSettings({ state, locked, discovering, firstSide, manualS
   const prefs = state.device_preferences, driver = prefs?.driver || 'Twain'
   const market: MarketCatalog | undefined = prefs?.market
   const activePlugin = market?.plugins.find(p => p.hash === prefs?.plugin_id)
+  const activePluginInMarket = driver === 'market' ? !!activePlugin
+    : driver === 'Hi5100S' && market?.plugins.some(plugin => plugin.builtin && plugin.id === 'hi5100s')
+  const pluginWithoutMarketAction = (driver === 'market' || driver === 'Hi5100S') && !activePluginInMarket
   const dpi = state.scan_settings?.dpi === 600 ? 600 : 300, color = state.scan_settings?.color || 'gray'
   const quality = state.scan_settings?.jpeg_quality
   function saveSettings(changes: { dpi?: number; color?: string; jpeg_quality?: JpegQuality }) {
@@ -28,7 +31,10 @@ export function ScannerSettings({ state, locked, discovering, firstSide, manualS
         <Select aria-label="选择扫描仪" placeholder="选择扫描仪" disabled={locked} value={prefs?.device?.id || undefined}
           options={prefs?.devices?.map((d: Row) => ({ value: d.id, label: d.name }))} onChange={id => action('selectDevice', { id })} />
       </Form.Item>
-      <Button icon={<RadarChartOutlined />} loading={discovering} disabled={locked} onClick={() => action('devices', { driver })}>查找扫描仪</Button>
+      <Space wrap>
+        <Button icon={<RadarChartOutlined />} loading={discovering} disabled={locked} onClick={() => action('devices', { driver })}>查找扫描仪</Button>
+        {pluginWithoutMarketAction && <Button disabled={locked} onClick={() => action('selectDriver', { driver: 'Twain' })}>取消使用插件</Button>}
+      </Space>
       {manualSide && <Form.Item label="本次扫描面"><Segmented value={manualSide} disabled={locked} onChange={onManualSide}
         options={[{ value: 'front', label: '正面' }, { value: 'back', label: '背面' }]} /></Form.Item>}
     </Card>
@@ -55,7 +61,10 @@ export function ScannerSettings({ state, locked, discovering, firstSide, manualS
           onChange={plugin_id => action('selectDriver', { driver, plugin_id })} />
         <Space className="scanner-plugin-actions">
           <Button icon={<PlusOutlined />} disabled={locked} onClick={() => action('choosePlugin')}>添加插件</Button>
-          {prefs?.plugin_id && <Button icon={<DeleteOutlined />} disabled={locked} onClick={() => action('forgetPlugin')}>移除插件</Button>}
+          {prefs?.plugin_id && <>
+            <Button disabled={locked} onClick={() => action('selectDriver', { driver: 'Twain' })}>取消使用</Button>
+            <Button icon={<DeleteOutlined />} disabled={locked} onClick={() => action('forgetPlugin')}>移除插件</Button>
+          </>}
         </Space>
       </Form.Item>}
       <Form.Item label="自动双面出图顺序"><Select value={firstSide} disabled={locked} onChange={onFirstSide}

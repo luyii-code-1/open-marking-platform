@@ -7,8 +7,8 @@
 [Setup]
 AppId={{F99BAA68-43F4-460E-A420-0581A775D95C}
 AppName=Open Marking Platform Scanner Electron
-AppVersion=0.1.21
-VersionInfoVersion=0.1.21.0
+AppVersion=0.1.22
+VersionInfoVersion=0.1.22.0
 AppPublisher=Open Marking Platform
 DefaultDirName={localappdata}\Programs\OpenMarkingPlatform\ScannerElectron
 DefaultGroupName=Open Marking Platform
