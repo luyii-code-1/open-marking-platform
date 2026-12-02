@@ -24,6 +24,8 @@ import admZhCN from 'antd-mobile/es/locales/zh-CN'
 import { AuditOutlined, DesktopOutlined, LogoutOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { request, useResource, watchChanges, type User } from './api'
 import { lessonPath, markingPath } from './examNavigation'
+import { HomeAiAssistant } from './HomeAiAssistant'
+import type { HomeAiPortal } from './homeAiPrompt'
 import { loadPage } from './loadPage'
 import type { Portal } from './Login'
 import { questionLabel } from './mergeQuestions'
@@ -288,6 +290,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
       ) : page === 'dashboard' || page === 'marking' || (isLessonSection && offline) ? (
         <MobileHome
           projectId={location.projectId}
+          aiPortal={offline ? undefined : 'teaching'}
           filter={filter}
           onFilter={setFilter}
           onProject={id => navigate(markingPath(id))}
@@ -330,6 +333,7 @@ function StatusTag({ value }: { value: string }) {
 
 function MobileHome({
   projectId,
+  aiPortal,
   filter,
   onFilter,
   onProject,
@@ -338,6 +342,7 @@ function MobileHome({
   onSwitchDesktop,
 }: {
   projectId?: string
+  aiPortal?: HomeAiPortal
   filter: ProjectFilter
   onFilter: (filter: ProjectFilter) => void
   onProject: (id?: string) => void
@@ -481,6 +486,8 @@ function MobileHome({
             </Button>
           </section>
         )}
+
+        {aiPortal && <HomeAiAssistant portal={aiPortal} />}
 
         <CapsuleTabs activeKey={filter} onChange={key => onFilter(key as ProjectFilter)}>
           <CapsuleTabs.Tab title={`进行中 (${counts.in_progress})`} key="in_progress" />

@@ -3,6 +3,8 @@ import { Alert, Card, Empty, List, Progress, Space, Statistic, Tag, Typography }
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
+import { HomeAiAssistant } from './HomeAiAssistant'
+import type { HomeAiPortal } from './homeAiPrompt'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
 import { useResource } from './api'
 
@@ -17,7 +19,7 @@ const eventKinds: Record<string, string> = {
   jobs: '后台任务',
 }
 
-export function Dashboard({ onNavigate, admin }: { onNavigate: (value: string) => void; admin: boolean }) {
+export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value: string) => void; admin: boolean; aiPortal?: HomeAiPortal }) {
   const { exams, events, activityLoaded, activityLoading, activityError, canViewActivity, reloadActivity } = useWorkspaceNotifications()
   const [clock, setClock] = useState(Date.now())
   useEffect(() => {
@@ -84,6 +86,7 @@ export function Dashboard({ onNavigate, admin }: { onNavigate: (value: string) =
           }
         />
       )}
+      {aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
       {!admin && quickActionsCard}
       {statGrid}
       {admin && quickActionsCard}

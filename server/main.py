@@ -784,6 +784,9 @@ app.include_router(comparison_router)
 from .ai_admin import router as ai_admin_router
 app.include_router(ai_admin_router)
 
+from .home_ai import router as home_ai_router
+app.include_router(home_ai_router)
+
 
 @app.get('/marking', include_in_schema=False)
 @app.get('/marking/{rest:path}', include_in_schema=False)

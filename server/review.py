@@ -223,40 +223,42 @@ def review_projects(current=Depends(user)):
         return project_views(db, projects.values(), subjects, cards)
 
 
+def personal_task_summary(db, current, project_id, prepare):
+    rows=[]
+    if project_id is None:
+        scoped = ((a, {}) for a in objects(db, 'assignments') if current['id'] in participants(a))
+    else:
+        matches = db.execute("""
+            SELECT a.body, json_extract(s.body,'$.name'),
+                   (SELECT json_extract(gr.body,'$.name') FROM objects gr
+                    WHERE gr.id=json_extract(g.body,'$.grade_id') AND gr.kind='grades' AND gr.deleted=0),
+                   json_extract(g.body,'$.name'), g.body
+        """ + _PERSONAL_PROJECT_ASSIGNMENTS + ' AND p.id=? ORDER BY s.rowid,g.rowid,a.rowid',
+            (current['id'], current['id'], project_id))
+        scoped = ((json.loads(body), {'project_id': project_id, 'subject_name': subject, 'grade_name': grade,
+                   'card_name': card, **_group_lock_dict(json.loads(group_body or '{}'))})
+                  for body, subject, grade, card, group_body in matches)
+    templates = {}
+    for assignment, context in scoped:
+        tid = assignment['template_id']
+        if tid not in templates:
+            templates[tid] = get(db, tid, 'templates')
+        template = templates[tid]
+        question=next((q for q in (template or {}).get('questions',[]) if q['id']==assignment['question_id']),None)
+        if not question:continue
+        prepare(db,template,question,assignment)
+        personal=allocation_progress(db,template['id'],question['id'],assignment,user_id=current['id'])[0]
+        if context:
+            context.update(template_name=template.get('name') or context['card_name'] or '题卡', question_label=question_label(question),
+                           points=question['points'], review_mode=question.get('review_mode', 'single'))
+        rows.append({**context,**personal,'template_id':template['id'],'question_id':question['id'],'can_arbitrate':current['id'] in pools(assignment)[1]})
+    return rows
+
+
 @router.get('/review-task-progress')
 def task_summary(project_id: str | None = None, current=Depends(user)):
     from .allocation import read_progress
-    def read(db, prepare):
-        rows=[]
-        if project_id is None:
-            scoped = ((a, {}) for a in objects(db, 'assignments') if current['id'] in participants(a))
-        else:
-            matches = db.execute("""
-                SELECT a.body, json_extract(s.body,'$.name'),
-                       (SELECT json_extract(gr.body,'$.name') FROM objects gr
-                        WHERE gr.id=json_extract(g.body,'$.grade_id') AND gr.kind='grades' AND gr.deleted=0),
-                       json_extract(g.body,'$.name'), g.body
-            """ + _PERSONAL_PROJECT_ASSIGNMENTS + ' AND p.id=? ORDER BY s.rowid,g.rowid,a.rowid',
-                (current['id'], current['id'], project_id))
-            scoped = ((json.loads(body), {'project_id': project_id, 'subject_name': subject, 'grade_name': grade,
-                       'card_name': card, **_group_lock_dict(json.loads(group_body or '{}'))})
-                      for body, subject, grade, card, group_body in matches)
-        templates = {}
-        for assignment, context in scoped:
-            tid = assignment['template_id']
-            if tid not in templates:
-                templates[tid] = get(db, tid, 'templates')
-            template = templates[tid]
-            question=next((q for q in (template or {}).get('questions',[]) if q['id']==assignment['question_id']),None)
-            if not question:continue
-            prepare(db,template,question,assignment)
-            personal=allocation_progress(db,template['id'],question['id'],assignment,user_id=current['id'])[0]
-            if context:
-                context.update(template_name=template.get('name') or context['card_name'] or '题卡', question_label=question_label(question),
-                               points=question['points'], review_mode=question.get('review_mode', 'single'))
-            rows.append({**context,**personal,'template_id':template['id'],'question_id':question['id'],'can_arbitrate':current['id'] in pools(assignment)[1]})
-        return rows
-    return read_progress(read)
+    return read_progress(lambda db, prepare: personal_task_summary(db, current, project_id, prepare))
 
 
 @router.get('/tasks/{identifier}')
@@ -483,11 +485,18 @@ def report(identifier:str,body:dict,current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         task=own_task(db,identifier,current)
-        _ensure_task_group_unlocked(db,task)
-        current_report=next((item for item in find(db,'exceptions',task_id=task['id'])
-                             if item.get('kind')=='exception' and item.get('status')=='open'),None)
-        if current_report:return current_report
-        return put(db,'exceptions',{'task_id':task['id'],'submission_id':task['submission_id'],'kind':'exception','reason':reason.strip(),'status':'open'},current['id'])
+        return report_exception_in_db(db,task,reason,current['id'])
+
+
+def open_exception_report(db,task_id):
+    return next((item for item in find(db,'exceptions',task_id=task_id)
+                 if item.get('kind')=='exception' and item.get('status')=='open'),None)
+
+
+def report_exception_in_db(db,task,reason,actor):
+    _ensure_task_group_unlocked(db,task)
+    if current_report:=open_exception_report(db,task['id']):return current_report
+    return put(db,'exceptions',{'task_id':task['id'],'submission_id':task['submission_id'],'kind':'exception','reason':reason.strip(),'status':'open'},actor)
 
 
 @router.get('/tasks/{identifier}/image')
