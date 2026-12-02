@@ -384,7 +384,7 @@ export function ScopedWorkspace({
       activeKey={activeKey}
       onChange={key => onSection(key === 'cards' ? undefined : key)}
       items={[
-        { key: 'cards', label: gradeId ? '题卡' : '年级', children },
+        { key: 'cards', label: statistics ? '扫描单位' : gradeId ? '题卡' : '年级', children },
         ...(canBindConversion
           ? [
               {
