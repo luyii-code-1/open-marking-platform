@@ -242,7 +242,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,resume_acquisition=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -478,10 +478,14 @@ public sealed class DesktopController : IDisposable
                 var gradedStatistics=selected.TryGetProperty("statistics_mode",out var statisticsMode)&&statisticsMode.ValueKind==JsonValueKind.True;
                 string[] allowedGrades=gradedStatistics&&selected.TryGetProperty("grade_ids",out var gradeIds)&&gradeIds.ValueKind==JsonValueKind.Array
                     ? gradeIds.EnumerateArray().Select(id=>id.GetString()??"").Where(id=>id.Length>0).ToArray() : [];
-                if((allowedGrades.Length>0||statisticsGradeId.Length>0)&&!allowedGrades.Contains(statisticsGradeId))
-                    throw new InvalidOperationException("请从统计题卡所属年级进入扫描，再新建批次。");
-                if(requestedLocalGroup.Length>0&&requestedLocalGroup!="new"&&_queue.Batches().Any(b=>
-                    b.ServerUrl==_server&&b.GroupId==targetGroupId&&b.LocalGroupId==requestedLocalGroup&&b.StatisticsGradeId!=statisticsGradeId))
+                var existingScope=requestedLocalGroup.Length>0&&requestedLocalGroup!="new"
+                    ? _queue.Batches().Where(b=>b.ServerUrl==_server&&b.GroupId==targetGroupId&&b.LocalGroupId==requestedLocalGroup).ToArray()
+                    : [];
+                if(statisticsGradeId.Length==0&&allowedGrades.Length==1&&existingScope.Length==0)
+                    statisticsGradeId=allowedGrades[0];
+                if(statisticsGradeId.Length>0&&!allowedGrades.Contains(statisticsGradeId))
+                    throw new InvalidOperationException("请选择此统计题卡的适用年级。");
+                if(existingScope.Any(b=>b.StatisticsGradeId!=statisticsGradeId))
                     throw new InvalidOperationException("所选年级与原批次不一致，请新建扫描批次。");
                 var expectedCount=args.TryGetProperty("expected_count",out var expectedElement)&&expectedElement.ValueKind==JsonValueKind.Number?expectedElement.GetInt32():0;
                 if(expectedCount<0||expectedCount>10000)throw new InvalidOperationException("预计张数应为 0 至 10000 的整数。");

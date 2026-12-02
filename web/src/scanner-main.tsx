@@ -34,10 +34,12 @@ import { cardName } from './examNavigation'
 import { scannerRoomState, type Paper, type ScanRun } from './scannerRoomPages'
 import { summarizeScannerUpdate } from './scannerUpdate'
 import {
-  batchesForStatisticsGrade,
   describeHostCapabilities,
   preflightBatchOperation,
+  scannerBatchGradeName,
+  scannerBatchGradePolicy,
   scannerBatchScope,
+  scannerGroupGrades,
   type BatchOperationKind,
   type BatchPreflightItem,
   type DeskFace,
@@ -134,7 +136,6 @@ function Scanner() {
   const [connection, setConnection] = useState(false)
   const [inProject, setInProject] = useState(false)
   const [groupId, setGroup] = useState('')
-  const [statisticsGradeId, setStatisticsGrade] = useState('')
   const [batchId, setBatch] = useState('')
   const [scopeKey, setScopeKey] = useState('')
   const [firstSide, setFirstSide] = useState(localStorage.getItem('duplex-order-v2') || 'front')
@@ -145,6 +146,7 @@ function Scanner() {
   const [newBatchOpen, setNewBatchOpen] = useState(false)
   const [newBatchName, setNewBatchName] = useState('')
   const [newBatchCount, setNewBatchCount] = useState<number | null>(null)
+  const [newBatchGradeId, setNewBatchGrade] = useState('')
   const [editBatchOpen, setEditBatchOpen] = useState(false)
   const [editBatchName, setEditBatchName] = useState('')
   const [editBatchCount, setEditBatchCount] = useState<number | null>(null)
@@ -291,15 +293,10 @@ function Scanner() {
   const pack = state?.package
   const group = pack?.groups?.find((g: Row) => g.id === groupId)
   const subject = group && pack?.subjects?.find((s: Row) => s.id === group.subject_id)
-  const gradeIds: string[] = group?.statistics_mode === true && Array.isArray(group.grade_ids) ? group.grade_ids : []
-  const scopedStatistics = gradeIds.length > 0
-  const selectedGradeId = gradeIds.includes(statisticsGradeId) ? statisticsGradeId : ''
-  const scanGradeName = scopedStatistics
-    ? selectedGradeId ? group.grades?.find((grade: Row) => grade.id === selectedGradeId)?.name || '所选年级' : '历史批次'
-    : undefined
-  const gradeUpgradeRequired = !!selectedGradeId && state?.capabilities?.statistics_grade_scope !== true
-  const gradeCreationBlocked = scopedStatistics && (!selectedGradeId || gradeUpgradeRequired)
-  const gradeBatchArgs = selectedGradeId ? { statistics_grade_id: selectedGradeId } : {}
+  const statistics = !!group && (group.statistics_mode === true || group.template?.statistics_sheet === true || pack?.project?.category === 'statistics')
+  const statisticsGrades = statistics ? scannerGroupGrades(group) : []
+  const gradePolicy = scannerBatchGradePolicy(statisticsGrades, state?.capabilities, newBatchGradeId)
+  const defaultBatchGrade = statisticsGrades.length === 1 ? statisticsGrades[0].id : ''
   const batch = state?.batches?.find((b: Row) => b.id === batchId)
   const anonymous = group?.template?.statistics_sheet === true
   const attendance = !anonymous && group?.statistics_mode !== true
@@ -333,7 +330,7 @@ function Scanner() {
   const locked = busy || !!state?.capturing || !!state?.syncing
 
   // Active batch group directory (server-merged when available, fallback to local batches for legacy host)
-  const allGroupBatches: Row[] = useMemo(() => {
+  const groupBatchesMerged: Row[] = useMemo(() => {
     if (!groupId) return []
     if (Array.isArray(state?.group_batches_merged)) return state.group_batches_merged
     const raw = ((state?.batches || []).filter((b: Row) => b.group_id === groupId)) as Row[]
@@ -374,9 +371,6 @@ function Scanner() {
       }))
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
   }, [groupId, state?.group_batches_merged, state?.batches])
-  const groupBatchesMerged = batchesForStatisticsGrade(allGroupBatches, gradeIds, selectedGradeId)
-  const hasGradeHistory = !!selectedGradeId && batchesForStatisticsGrade(allGroupBatches, gradeIds, '').length > 0
-
   const activeMergedBatch = groupBatchesMerged.find(b => b.scope_key === scopeKey || b.id === batchId)
   const roomSheets: Row[] = useMemo(() => {
     if (!groupId || (!batch && !scopeKey)) return []
@@ -436,13 +430,12 @@ function Scanner() {
   }
 
   function enterProject(result: Row) {
-    const statistics = result.package?.project?.category === 'statistics' && result.package?.groups?.find((item: Row) =>
+    const statistics = result.package?.project?.category === 'statistics' && result.package?.groups?.length === 1 && result.package.groups.find((item: Row) =>
       item.template?.statistics_sheet && !item.grade_ids?.length)
     setInProject(true)
     setScanRun(null)
     setScanView('room')
     setGroup(statistics?.id || '')
-    setStatisticsGrade('')
     setBatch('')
     setScopeKey('')
     setDrawerPaperId('')
@@ -455,17 +448,23 @@ function Scanner() {
     await action('openProject', { project_id: id }, enterProject)
   }
 
-  async function openGroup(id: string, gradeId: string) {
+  async function openGroup(id: string) {
     setScanRun(null)
     setScanView('room')
     setGroup(id)
-    setStatisticsGrade(gradeId)
     setBatch('')
     setScopeKey('')
     setDrawerPaperId('')
     if (online && hostCaps.onlineWorkflow) {
       await action('syncGroup', { group_id: id, force: true })
     }
+  }
+
+  function openNewBatch() {
+    setNewBatchName(`第 ${groupBatchesMerged.length + 1} 批`)
+    setNewBatchCount(null)
+    setNewBatchGrade(defaultBatchGrade)
+    setNewBatchOpen(true)
   }
 
   const expectedForBatch = (b?: Row) => {
@@ -487,8 +486,8 @@ function Scanner() {
       message.warning('当前未在线连接服务器，无法新建批次。')
       return
     }
-    if (gradeCreationBlocked) {
-      message.warning(gradeUpgradeRequired ? '请更新扫描客户端后按年级新建扫描批次。' : '请从所属年级进入题卡后新建扫描批次。')
+    if (!gradePolicy.canCreate) {
+      message.warning(gradePolicy.upgradeRequired ? '请更新扫描客户端后新建扫描批次。' : '请选择本批次的年级。')
       return
     }
     if (group.template.sides === 2 && !firstSide) {
@@ -502,7 +501,7 @@ function Scanner() {
       'createBatch',
       {
         group_id: group.id,
-        ...gradeBatchArgs,
+        ...(gradePolicy.gradeId ? { statistics_grade_id: gradePolicy.gradeId } : {}),
         name: baseLabel,
         local_batch: true,
         local_group_id: 'new',
@@ -568,10 +567,6 @@ function Scanner() {
       message.warning('当前已断网或处于只读恢复模式，无法开始扫描。')
       return
     }
-    if (gradeCreationBlocked) {
-      message.warning(gradeUpgradeRequired ? '请更新扫描客户端后按年级扫描。' : '请从所属年级进入题卡后扫描。')
-      return
-    }
     if (!deviceReady) {
       setDeviceOpen(true)
       return
@@ -594,9 +589,16 @@ function Scanner() {
     if (!batch || closedStandalone || needsLegacySibling) {
       const anchorName = activeMergedBatch?.name || batch?.name || `第 ${groupBatchesMerged.length + 1} 批`
       const anchorGroupId = activeMergedBatch?.local_group_id || batch?.local_group_id || ''
+      const anchor = activeMergedBatch || batch
+      const inheritedGrade = anchor ? anchor.statistics_grade_id || '' : defaultBatchGrade
+      const nextGrade = scannerBatchGradePolicy(statisticsGrades, state?.capabilities, inheritedGrade)
+      if (!nextGrade.canCreate || (inheritedGrade && !nextGrade.gradeId)) {
+        message.warning(nextGrade.upgradeRequired ? '请更新扫描客户端后继续。' : '请选择「新建下一批」开始采集。')
+        return
+      }
       const next = await action('createBatch', {
         group_id: group.id,
-        ...gradeBatchArgs,
+        ...(nextGrade.gradeId ? { statistics_grade_id: nextGrade.gradeId } : {}),
         name: anchorName,
         local_batch: true,
         local_group_id: anchorGroupId || 'new',
@@ -729,7 +731,6 @@ function Scanner() {
     { label: '考试项目', back: () => {
       setInProject(false)
       setGroup('')
-      setStatisticsGrade('')
       setBatch('')
       setScopeKey('')
       setDrawerPaperId('')
@@ -737,7 +738,7 @@ function Scanner() {
   ]
   if (inProject && pack) {
     path.push({ label: pack.project.name, back: () => enterProject({ id: pack.project.id, package: pack }) })
-    if (group) path.push({ label: [scanGradeName, cardName(group, subject)].filter(Boolean).join(' · '), back: () => {
+    if (group) path.push({ label: cardName(group, subject), back: () => {
       setBatch('')
       setScopeKey('')
       setDrawerPaperId('')
@@ -888,19 +889,14 @@ function Scanner() {
             storageKey={JSON.stringify([state.server_url, pack.project.id])}
             localRecovery={localRecovery} locked={locked} online={online}
             onRefresh={() => void action('openProject', { project_id: pack.project.id }, enterProject)}
-            onOpen={(row, gradeId) => void openGroup(row.id, gradeId)} />
+            onOpen={row => void openGroup(row.id)} />
         ) : state.viewGroup !== groupId || state.viewBatch !== batchId || state.viewScope !== scopeKey ? (
           <Card loading aria-label="正在读取批次记录" />
         ) : !(batchId || scopeKey) ? (
-          <ScanBatchList key={selectedGradeId} group={group} subject={subject} gradeName={scanGradeName}
-            batches={groupBatchesMerged} online={online} locked={locked} creationBlocked={gradeCreationBlocked} upgradeRequired={gradeUpgradeRequired}
-            onShowHistory={hasGradeHistory ? () => setStatisticsGrade('') : undefined}
+          <ScanBatchList key={group.id} group={group} subject={subject} statistics={statistics} grades={statisticsGrades}
+            batches={groupBatchesMerged} online={online} locked={locked} upgradeRequired={gradePolicy.upgradeRequired}
             processing={!!state.processing} renderStatus={value => <Status value={value} />}
-            onCreate={() => {
-              setNewBatchName(`第 ${groupBatchesMerged.length + 1} 批`)
-              setNewBatchCount(null)
-              setNewBatchOpen(true)
-            }}
+            onCreate={openNewBatch}
             onRefresh={() => hostCaps.onlineWorkflow ? void action('syncGroup', { group_id: group.id, force: true }) : void reload()}
             onUpload={item => void action('upload', {
               batch_id: item.id, group_id: group.id, scope_key: item.scope_key, retry_failed: item.retryable,
@@ -921,6 +917,9 @@ function Scanner() {
             scopeKey={deskScope}
             batchTitle={batchLabel}
             batchSpec={`${group.template.paper} · ${group.template.sides === 2 ? '双面' : '单面'}`}
+            gradeTags={statisticsGrades}
+            batchGradeName={statistics && (statisticsGrades.length || (activeMergedBatch || batch)?.statistics_grade_id)
+              ? scannerBatchGradeName(activeMergedBatch || batch || {}, statisticsGrades) : undefined}
             counts={counts}
             needsReview={needsReview}
             uploadCount={uploadCount}
@@ -953,9 +952,9 @@ function Scanner() {
                 ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
                     onClick={() => void action('stop')}>停止扫描</Button>
                 : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
-                    disabled={deskLocked || !!group.frozen || !online || gradeCreationBlocked}
+                    disabled={deskLocked || !!group.frozen || !online}
                     onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
-              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !online || gradeCreationBlocked || (!!batch && batch.status !== 'open')}
+              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !online || !batch || batch.status !== 'open'}
                 onClick={() => void action('import', { batch_id: batchId, side })}>导入图像</Button>
             </>}
             moreActions={<>
@@ -966,12 +965,8 @@ function Scanner() {
               <Dropdown trigger={['click']} menu={{ items: [
                 {
                   key: 'round', label: '新建下一批', icon: <PlusOutlined />,
-                  disabled: deskLocked || state.processing || !!group.frozen || !online || gradeCreationBlocked,
-                  onClick: () => {
-                    setNewBatchName(`第 ${groupBatchesMerged.length + 1} 批`)
-                    setNewBatchCount(null)
-                    setNewBatchOpen(true)
-                  },
+                  disabled: deskLocked || state.processing || !!group.frozen || !online || gradePolicy.upgradeRequired,
+                  onClick: openNewBatch,
                 },
                 {
                   key: 'edit', label: '编辑批次名称与预计张数', icon: <EditOutlined />,
@@ -1008,6 +1003,7 @@ function Scanner() {
       {state && (
         <>
           <ScanBatchDialog mode="create" open={newBatchOpen} name={newBatchName} count={newBatchCount}
+            grades={statisticsGrades} gradeId={gradePolicy.gradeId} gradeRequired={gradePolicy.required} onGradeChange={setNewBatchGrade}
             busy={busy} onNameChange={setNewBatchName} onCountChange={setNewBatchCount}
             onCancel={() => setNewBatchOpen(false)} onSubmit={() => void createCountedBatch(newBatchName, newBatchCount)} />
           <ScanBatchDialog mode="edit" open={editBatchOpen} name={editBatchName} count={editBatchCount}
@@ -1062,7 +1058,6 @@ function Scanner() {
                   setConnection(false)
                   setInProject(false)
                   setGroup('')
-                  setStatisticsGrade('')
                   setBatch('')
                   setScopeKey('')
                   setDrawerPaperId('')
@@ -1073,7 +1068,6 @@ function Scanner() {
                   setConnection(false)
                   setInProject(false)
                   setGroup('')
-                  setStatisticsGrade('')
                   setBatch('')
                   setScopeKey('')
                   setDrawerPaperId('')

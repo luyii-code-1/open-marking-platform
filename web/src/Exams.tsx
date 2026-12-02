@@ -29,6 +29,7 @@ import { send, useResource, type Row } from './api'
 import {
   cardName,
   examPath,
+  groupGradeIds,
   groupInGrade,
   groupSections,
   rememberExamContext,
@@ -48,6 +49,26 @@ const ProjectStorage = loadPage(() => import('./StorageConnections').then(module
 const Results = loadPage(() => import('./Results').then(module => ({ default: module.Results })))
 const SheetLookup = loadPage(() => import('./SheetLookup').then(module => ({ default: module.SheetLookup })))
 const TemplateEditor = loadPage(() => import('./TemplateEditor').then(module => ({ default: module.TemplateEditor })))
+
+function StatisticsGradeTags({ group, grades }: { group: Row; grades: Row[] }) {
+  return groupGradeIds(group).map(id => {
+    const name = grades.find(grade => grade.id === id)?.name || (id === group.grade_id ? group.grade_name : '')
+    return name && <Tag key={id} color={gradeColor(name)}>{name}</Tag>
+  })
+}
+
+function StatisticsGroupFields({ grades, initialValue }: { grades: Row[]; initialValue?: string[] }) {
+  return <>
+    <StatisticsGradeField grades={grades} initialValue={initialValue} />
+    <Form.Item name="statistics_grouping" label="扫描单位" initialValue="shared">
+      <Radio.Group options={[{label:'多个年级共用一个单位',value:'shared'}, {label:'每个年级各建一个单位',value:'per_grade'}]} />
+    </Form.Item>
+  </>
+}
+
+function createdCards(response?: Row): Row[] {
+  return Array.isArray(response?.groups) ? response.groups : response?.id ? [response] : []
+}
 const StatisticsWorkspace = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsWorkspace })))
 
 const { Title, Text } = Typography
@@ -110,13 +131,18 @@ function ProjectCollapsibleTree({
           return { grade, cards: matchedCards, keep: gradeMatch || matchedCards.length > 0 }
         })
         .filter(item => item.keep)
-      const totalCards = groups.filter(g => g.subject_id === subject.id).length
+      const unitCards = groups.filter(g => g.subject_id === subject.id)
+      const matchingUnits = unitCards.filter(card => subjectMatch
+        || cardName(card, subject).toLowerCase().includes(q)
+        || groupGradeIds(card).some(id => grades.find(g => g.id === id)?.name?.toLowerCase().includes(q)))
+      const totalCards = unitCards.length
       return {
         subject,
         gradeRows: filteredGrades,
         gradeCount: gradeRows.length,
         totalCards,
-        keep: subjectMatch || filteredGrades.length > 0,
+        matchingUnits,
+        keep: subjectMatch || (statistics ? matchingUnits.length > 0 : filteredGrades.length > 0),
       }
     })
     .filter(item => item.keep)
@@ -146,17 +172,18 @@ function ProjectCollapsibleTree({
     if (!createCardTarget || busy) return
     setBusy(true)
     try {
-      const created = (await send('/groups', { subject_id: createCardTarget.subject.id, ...values })) as Row
+      const cards = createdCards(await send<Row>('/groups', { subject_id: createCardTarget.subject.id, ...values }))
       await refresh()
       setOpenSubjects(prev => (prev.includes(createCardTarget.subject.id) ? prev : [...prev, createCardTarget.subject.id]))
       setCreateCardTarget(null)
       cardForm.resetFields()
-      message.success('题卡已创建')
-      if (created?.id) {
+      message.success(cards.length > 1 ? `已创建 ${cards.length} 个统计题卡单位` : '题卡已创建')
+      if (cards.length === 1) {
+        const created = cards[0]
         go({
           projectId: project.id,
           subjectId: createCardTarget.subject.id,
-          gradeId: created.grade_id || unassignedGrade,
+          gradeId: statistics ? undefined : created.grade_id || unassignedGrade,
           groupId: created.id,
         })
       }
@@ -180,9 +207,74 @@ function ProjectCollapsibleTree({
   function openCreateCard(subject: Row, gradeId?: string) {
     setCreateCardTarget({ subject, gradeId })
     cardForm.resetFields()
-    const initialGrade = gradeId && gradeId !== unassignedGrade ? gradeId : availableGrades[0]?.id
+    const initialGrade = gradeId && gradeId !== unassignedGrade ? gradeId : statistics ? undefined : availableGrades[0]?.id
     cardForm.setFieldsValue({ template_creation: 'native',
       ...(statistics ? { grade_ids: initialGrade ? [initialGrade] : [] } : { grade_id: initialGrade }) })
+  }
+
+  function renderCards(subject: Row, cards: Row[], gradeId?: string) {
+    return (
+      <div className="exam-tree-card-list">
+        {cards.map(row => {
+          const cardLoc: ExamLocation = {
+            projectId: project.id,
+            subjectId: subject.id,
+            gradeId,
+            groupId: row.id,
+          }
+          const rosterText =
+            row.roster_mode === 'selected'
+              ? '指定名单'
+              : row.roster_mode === 'open'
+                ? '开放扫入'
+                : row.grade_id
+                  ? '年级全体'
+                  : '开放扫入'
+          return (
+            <div key={row.id} className="exam-tree-card-row">
+              <div className="exam-tree-card-main">
+                <a
+                  className="exam-tree-card-link"
+                  href={examPath(cardLoc)}
+                  onClick={e => {
+                    e.preventDefault()
+                    go(cardLoc)
+                  }}
+                >
+                  {cardName(row, subject)}
+                </a>
+                <Tag color={row.template_id ? 'green' : 'default'}>
+                  {row.template_id ? '版式已发布' : '版式待设计'}
+                </Tag>
+                <Tag>{rosterText}</Tag>
+                {statistics && <StatisticsGradeTags group={row} grades={grades} />}
+                {!statistics && row.conversion_id && row.conversion_mode !== 'none' && <Tag color="blue">已赋分</Tag>}
+                {statistics ? (
+                  <Tag color={row.frozen ? 'green' : 'processing'}>
+                    {row.frozen ? '收集已结束' : '收集中'}
+                  </Tag>
+                ) : (
+                  <Tag color={row.frozen ? 'green' : row.reopened_at && row.published_at ? 'blue' : 'default'}>
+                    {row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '复核中' : '成绩未发布'}
+                  </Tag>
+                )}
+              </div>
+              <div className="exam-tree-card-actions">
+                <Button type="link" size="small" onClick={() => go(cardLoc)}>
+                  进入工作台
+                </Button>
+                <Button type="link" size="small" onClick={() => go({ ...cardLoc, section: 'template' })}>
+                  制版工作台
+                </Button>
+                <Rename kind="groups" row={row} refresh={refresh} />
+                <CardGrade group={row} grades={grades} statistics={statistics} onSaved={refresh} />
+                <HierarchyDelete kind="groups" target={row} onDeleted={refresh} />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    )
   }
 
   return (
@@ -228,7 +320,7 @@ function ProjectCollapsibleTree({
           onChange={keys => {
             if (!q) setOpenSubjects(Array.isArray(keys) ? keys.map(String) : [String(keys)])
           }}
-          items={visibleSubjects.map(({ subject, gradeRows, gradeCount, totalCards }) => ({
+          items={visibleSubjects.map(({ subject, gradeRows, gradeCount, totalCards, matchingUnits }) => ({
             key: subject.id,
             label: (
               <div className="exam-tree-subject-title">
@@ -253,7 +345,7 @@ function ProjectCollapsibleTree({
                 <HierarchyDelete kind="subjects" target={subject} onDeleted={refresh} />
               </Space>
             ),
-            children: !gradeRows.length ? (
+            children: statistics && matchingUnits.length ? renderCards(subject, matchingUnits) : (statistics || !gradeRows.length) ? (
               <div className="exam-tree-empty-hint">
                 <span>该科目下暂无题卡，点击右侧「新建题卡」并选择年级即可开始。</span>
                 {availableGrades.length > 0 ? (
@@ -331,65 +423,7 @@ function ProjectCollapsibleTree({
                           )}
                         </div>
                       ) : (
-                        <div className="exam-tree-card-list">
-                          {cards.map(row => {
-                            const cardLoc: ExamLocation = {
-                              projectId: project.id,
-                              subjectId: subject.id,
-                              gradeId: grade.id,
-                              groupId: row.id,
-                            }
-                            const rosterText =
-                              row.roster_mode === 'selected'
-                                ? '指定名单'
-                                : row.roster_mode === 'open'
-                                  ? '开放扫入'
-                                  : row.grade_id
-                                    ? '年级全体'
-                                    : '开放扫入'
-                            return (
-                              <div key={row.id} className="exam-tree-card-row">
-                                <div className="exam-tree-card-main">
-                                  <a
-                                    className="exam-tree-card-link"
-                                    href={examPath(cardLoc)}
-                                    onClick={e => {
-                                      e.preventDefault()
-                                      go(cardLoc)
-                                    }}
-                                  >
-                                    {cardName(row, subject)}
-                                  </a>
-                                  <Tag color={row.template_id ? 'green' : 'default'}>
-                                    {row.template_id ? '版式已发布' : '版式待设计'}
-                                  </Tag>
-                                  <Tag>{rosterText}</Tag>
-                                  {!statistics && row.conversion_id && row.conversion_mode !== 'none' && <Tag color="blue">已赋分</Tag>}
-                                  {statistics ? (
-                                    <Tag color={row.frozen ? 'green' : 'processing'}>
-                                      {row.frozen ? '收集已结束' : '收集中'}
-                                    </Tag>
-                                  ) : (
-                                    <Tag color={row.frozen ? 'green' : row.reopened_at && row.published_at ? 'blue' : 'default'}>
-                                      {row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '复核中' : '成绩未发布'}
-                                    </Tag>
-                                  )}
-                                </div>
-                                <div className="exam-tree-card-actions">
-                                  <Button type="link" size="small" onClick={() => go(cardLoc)}>
-                                    进入工作台
-                                  </Button>
-                                  <Button type="link" size="small" onClick={() => go({ ...cardLoc, section: 'template' })}>
-                                    制版工作台
-                                  </Button>
-                                  <Rename kind="groups" row={row} refresh={refresh} />
-                                  <CardGrade group={row} grades={grades} statistics={statistics} onSaved={refresh} />
-                                  <HierarchyDelete kind="groups" target={row} onDeleted={refresh} />
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
+                        renderCards(subject, cards, grade.id)
                       ),
                     }
                   })}
@@ -434,7 +468,7 @@ function ProjectCollapsibleTree({
           <Form.Item name="name" label="题卡名称" rules={[{ required: true, whitespace: true, message: '请填写题卡名称' }]}>
             <Input maxLength={100} placeholder="如：高一数学答题卡" />
           </Form.Item>
-          {statistics ? <StatisticsGradeField grades={availableGrades} />
+          {statistics ? <StatisticsGroupFields grades={availableGrades} />
             : <Form.Item name="grade_id" label="所属年级" rules={[{ required: true, message: '请选择所属年级' }]}>
             <TagPicker
               options={availableGrades.map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
@@ -462,7 +496,6 @@ function ProjectStatistics({ project, go, reload }: {
       onOpenCard={card => go({
         projectId: project.id,
         subjectId: card.subject_id,
-        gradeId: card.grade_id || unassignedGrade,
         groupId: card.group_id,
       })}
       onReload={reload}
@@ -549,13 +582,15 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const refresh = async () => {
     await Promise.all([projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
   }
-  const canonical = !!group && (!gradeId || (gradeId === unassignedGrade && !!group.grade_id))
+  const statistics = project?.category === 'statistics'
+  const canonical = !!group && (statistics ? !!gradeId : !gradeId || (gradeId === unassignedGrade && !!group.grade_id))
 
   useEffect(() => {
     if (ready && canonical && project && subject && group) {
-      navigate(examPath({ ...location, projectId: project.id, subjectId: subject.id, gradeId: group.grade_id || unassignedGrade }), true)
+      navigate(examPath({ ...location, projectId: project.id, subjectId: subject.id,
+        gradeId: statistics ? undefined : group.grade_id || unassignedGrade }), true)
     }
-  }, [ready, canonical, group?.id, group?.grade_id, gradeId])
+  }, [ready, canonical, group?.id, group?.grade_id, gradeId, statistics])
 
   if (error && (!ready || (invalid && !canonical))) return <ErrorNotice error={error} retry={refresh} />
   if (!ready || canonical) {
@@ -574,13 +609,12 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
       </Card>
     )
   }
-  const statistics = project?.category === 'statistics'
   if (statistics && project.statistics_group_id) {
     return <StatisticsWorkspace project={project} back={() => go({})} />
   }
 
   const back: ExamLocation = group
-    ? { projectId: project!.id }
+    ? { projectId: project!.id, ...(statistics ? { subjectId: subject!.id } : {}) }
     : grade
       ? { projectId: project!.id, subjectId: subject!.id }
       : subject
@@ -635,15 +669,17 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
     )
   }
 
-  const children = groups.data.filter(g => g.subject_id === subject?.id && groupInGrade(g, gradeId))
-  const enterCard = (row: Row) => go({ ...base, groupId: row.id })
+  const children = groups.data.filter(g => g.subject_id === subject?.id && (statistics && !gradeId || groupInGrade(g, gradeId)))
+  const cardLocation = (row: Row) => ({ ...base, gradeId: statistics ? undefined : gradeId, groupId: row.id })
+  const enterCard = (row: Row) => go(cardLocation(row))
   const cardStatusText = (row: Row) => statistics ? (row.frozen ? '收集已结束' : '收集中') : (row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '成绩复核中' : '成绩未发布')
   const cardColumns = [
     {
       title: '题卡名称',
       dataIndex: 'name',
-      render: (_: string, row: Row) => <a href={examPath({ ...base, groupId: row.id })}>{cardName(row, subject)}</a>,
+      render: (_: string, row: Row) => <a href={examPath(cardLocation(row))}>{cardName(row, subject)}</a>,
     },
+    ...(statistics ? [{ title: '适用年级', render: (_: unknown, row: Row) => <Space size={4} wrap><StatisticsGradeTags group={row} grades={grades.data} /></Space> }] : []),
     { title: '版式', render: (_: unknown, row: Row) => (row.template_id ? '已发布' : '待设计') },
     { title: '应考名单', render: (_: unknown, row: Row) => (row.roster_mode === 'selected' ? '指定名单' : row.roster_mode === 'open' ? '开放扫入' : row.grade_id ? '年级全体' : '开放扫入') },
     ...(statistics ? [{
@@ -709,13 +745,14 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               {!subject && <ExamStatusTag row={project} />}
               <Text className="workspace-heading-meta">
                 {group
-                  ? `${subject!.name} · ${grade?.name} · ${cardStatusText(group)}`
+                  ? [subject!.name, grade?.name, cardStatusText(group)].filter(Boolean).join(' · ')
                   : grade
                     ? `${children.length} 份题卡`
                     : subject
-                      ? `${subjectGrades(subject, groups.data).length} 个年级`
+                      ? (statistics ? `${children.length} 份题卡` : `${subjectGrades(subject, groups.data).length} 个年级`)
                       : `${subjects.data.filter(s => s.project_id === project.id).length} 门科目`}
               </Text>
+              {group && statistics && <Space wrap size={4}><StatisticsGradeTags group={group} grades={grades.data} /></Space>}
             </div>
             <Space size={4}>
               {!subject && <ExamStatusMenu row={project} refresh={refresh} />}
@@ -941,13 +978,17 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               scope={statistics ? { subject_id: subject!.id } : { subject_id: subject!.id, grade_id: grade.id }}
               fields={[{ name: 'name', label: '题卡名称' }]}
               creationFields={statistics ? <>
-                <StatisticsGradeField grades={grades.data} initialValue={[grade.id]} />
+                <StatisticsGroupFields grades={grades.data} initialValue={[grade.id]} />
                 <Form.Item name="template_creation" label="制卡方式" initialValue="native"><TemplateCreationField /></Form.Item>
               </> : <CardConversionFields projectId={project.id} />}
               onEnter={enterCard}
               onCreated={async row => {
                 await refresh()
-                if (row) go({ ...base, gradeId: groupInGrade(row, grade.id) ? grade.id : row.grade_id || unassignedGrade, groupId: row.id })
+                const cards = createdCards(row)
+                if (cards.length === 1) {
+                  const created = cards[0]
+                  go(statistics ? cardLocation(created) : { ...base, gradeId: groupInGrade(created, grade.id) ? grade.id : created.grade_id || unassignedGrade, groupId: created.id })
+                } else if (cards.length > 1) go({ projectId: project.id, subjectId: subject!.id })
               }}
               columns={cardColumns}
             />
@@ -961,14 +1002,30 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           onSection={section => go({ projectId: project.id, subjectId: subject.id, section })}
           onReload={refresh}
         >
-          <SubjectGrades
+          {statistics ? <EntityTable
+            key={subject.id}
+            path="/groups"
+            title="题卡"
+            hideTitle
+            resource={{ ...groups, data: children }}
+            allowImport={false}
+            scope={{ subject_id: subject.id }}
+            fields={[{ name: 'name', label: '题卡名称' }]}
+            creationFields={<>
+              <StatisticsGroupFields grades={grades.data} />
+              <Form.Item name="template_creation" label="制卡方式" initialValue="native"><TemplateCreationField /></Form.Item>
+            </>}
+            onEnter={enterCard}
+            onCreated={async row => { await refresh(); const cards=createdCards(row); if (cards.length === 1) enterCard(cards[0]) }}
+            columns={cardColumns}
+          /> : <SubjectGrades
             subject={subject}
             groups={groups.data}
             grades={grades.data}
             statistics={statistics}
             onEnter={id => go({ ...base, gradeId: id })}
             refresh={refresh}
-          />
+          />}
         </ScopedWorkspace>
       ) : (
         <Tabs

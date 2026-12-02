@@ -182,6 +182,8 @@ type Props = {
   scopeKey: string
   batchTitle: string
   batchSpec: string
+  gradeTags?: { id: string; name: string }[]
+  batchGradeName?: string
   counts: { scanned: number; expected: number | null; blocked: number; pending: number; confirmed: number }
   needsReview: boolean
   uploadCount: number
@@ -470,6 +472,8 @@ export function ScanDesk(p: Props) {
           <Space wrap size={8}>
             <Typography.Title level={4} style={{ margin: 0 }}>{p.batchTitle}</Typography.Title>
             <Tag>{p.batchSpec}</Tag>
+            {p.gradeTags?.map(grade => <Tag color="blue" key={grade.id}>{grade.name}</Tag>)}
+            {p.batchGradeName && <Tag>批次年级 · {p.batchGradeName}</Tag>}
             <Badge status={!p.online ? 'error' : p.capturing || p.processing || p.syncing ? 'processing' : p.needsReview ? 'warning' : 'success'} text={p.liveLabel} />
           </Space>
           <Space wrap size={6}>

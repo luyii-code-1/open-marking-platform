@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react'
-import {Alert,App,Card,Empty,InputNumber,Modal,Popconfirm,Space,Statistic,Tag,Typography,Upload} from 'antd'
+import {Alert,App,Card,Empty,InputNumber,Modal,Popconfirm,Select,Space,Statistic,Tag,Typography,Upload} from 'antd'
 import { Table } from './DataTable'
 import {ArrowLeftOutlined,ReloadOutlined,UploadOutlined} from '@ant-design/icons'
 import {Button} from './Button'
@@ -8,7 +8,7 @@ import {describeStatus,download,request,send,useResource,type Row} from './api'
 import {HierarchyPicker} from './HierarchyPicker'
 import {ErrorNotice} from './EntityTable'
 import {AssetImage} from './components'
-import {cardScopeLabel,examPath,groupGradeIds,readLocation,unassignedGrade} from './examNavigation'
+import {cardScopeLabel,examPath,groupGradeIds,unassignedGrade} from './examNavigation'
 import {rowNavigation} from './rowNavigation'
 
 export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,selectedBatch:externalBatch,onBatchChange,onOpenCorrection}:{groupId?:string;selectedGroup?:string;onGroupChange?:(id:string)=>void;selectedBatch?:string;onBatchChange?:(id:string)=>void;onOpenCorrection?:(batchId:string)=>void}){
@@ -17,7 +17,8 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const grades=useResource<Row[]>('/grades',[])
   const [localBatch,setLocalBatch]=useState(externalBatch||''),selectedId=externalBatch??localBatch,[status,setStatus]=useState<string>(),[saving,setSaving]=useState(false)
   const [gradeScope,setGradeScope]=useState<{groupId:string,gradeId:string}>()
-  function setGroup(id:string,gradeId?:string){setChosenGroup(id);setGradeScope({groupId:id,gradeId:gradeId||''});onGroupChange?.(id)}
+  const [createOpen,setCreateOpen]=useState(false),[createGrade,setCreateGrade]=useState('')
+  function setGroup(id:string){setChosenGroup(id);setGradeScope(undefined);onGroupChange?.(id)}
   function setSelected(id:string){setLocalBatch(id);onBatchChange?.(id)}
   const selected=batches.data.find(b=>b.id===selectedId),pages=useResource<Row[]>(selectedId?`/scan-batches/${selectedId}/pages`:null,[])
   const [side,setSide]=useState('front'),[sequence,setSequence]=useState(1),[preview,setPreview]=useState<Row|null>(null)
@@ -33,20 +34,23 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const anonymous=!!(selectedGroup||currentGroup)?.statistics_group||scanTemplate?.candidate_enabled===false
   const statistics=!!(selectedGroup||currentGroup)?.statistics_mode||currentProject?.category==='statistics'||anonymous
   const gradeIds=statistics&&currentGroup?groupGradeIds(currentGroup):[]
-  const route=readLocation(window.location.hash)
-  const routeGrade=route.groupId===group&&route.gradeId&&gradeIds.includes(route.gradeId)?route.gradeId:''
-  const requestedGrade=gradeScope?.groupId===group?gradeScope.gradeId:routeGrade||(gradeIds.length===1?gradeIds[0]:'')
+  const requestedGrade=gradeScope?.groupId===group?gradeScope.gradeId:''
   const selectedGrade=gradeIds.includes(requestedGrade)?requestedGrade:''
   const gradeName=(id:string)=>grades.data.find(g=>g.id===id)?.name||''
   const batchGradeName=(row:Row)=>row.statistics_grade_name||gradeName(row.statistics_grade_id)
   const rows=batches.data.map(b=>({...b,...workflow.data.batches?.find((v:Row)=>v.id===b.id)})).filter(b=>(!group||b.group_id===group)&&(!status||b.status===status)&&(!selectedGrade||b.statistics_grade_id===selectedGrade))
   const label=(id:string)=>cardScopeLabel(groups.data.find(g=>g.id===id),subjects.data,projects.data,grades.data)
   useEffect(()=>{if(!pages.loading)setSequence(Math.max(0,...pageRows.filter(p=>p.side===side).map(p=>p.sequence))+1)},[selectedId,side,pages.data,pages.loading])
-  async function create(){
+  function openImport(){
+    if(gradeIds.length){setCreateGrade(gradeIds.length===1?gradeIds[0]:'');setCreateOpen(true)}
+    else void create('')
+  }
+  async function create(gradeId:string){
     setSaving(true)
     try{
-      const batch=await send<Row>('/scan-batches',{group_id:groupId||group,back_order:'same',...(selectedGrade?{statistics_grade_id:selectedGrade}:{})})
+      const batch=await send<Row>('/scan-batches',{group_id:groupId||group,back_order:'same',...(gradeIds.includes(gradeId)?{statistics_grade_id:gradeId}:{})})
       await batches.reload()
+      setCreateOpen(false)
       setSelected(batch.id)
     }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
   }
@@ -62,16 +66,15 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const recordTitle=(row:Row)=>`记录 ${row.id.slice(0,8)}`
   return <Space direction="vertical" size={24} style={{width:'100%'}}>
     <ErrorNotice error={projects.error||groups.error||subjects.error||grades.error||batches.error} retry={batches.reload}/>
-    {!selected?<Card title="扫描记录" extra={<Space wrap><Button onClick={()=>download(`/exports/scans?${new URLSearchParams({...group?{group_id:group}:{},...selectedGrade?{statistics_grade_id:selectedGrade}:{}})}`,'扫描记录.csv').catch(e=>message.error(e.message))}>导出记录</Button><Button icon={<ReloadOutlined/>} onClick={batches.reload}>刷新</Button><Button type="primary" disabled={saving||!currentGroup||!currentProject||!!currentGroup.frozen||(!!gradeIds.length&&!selectedGrade)} loading={saving} onClick={create}>导入扫描图像</Button></Space>}>
+    {!selected?<Card title={<Space wrap>扫描记录{gradeIds.map(id=>gradeName(id)&&<Tag color="blue" key={id}>{gradeName(id)}</Tag>)}</Space>} extra={<Space wrap><Button onClick={()=>download(`/exports/scans?${new URLSearchParams({...group?{group_id:group}:{},...selectedGrade?{statistics_grade_id:selectedGrade}:{}})}`,'扫描记录.csv').catch(e=>message.error(e.message))}>导出记录</Button><Button icon={<ReloadOutlined/>} onClick={batches.reload}>刷新</Button><Button type="primary" disabled={saving||!currentGroup||!currentProject||!!currentGroup.frozen} loading={saving&&!createOpen} onClick={openImport}>导入扫描图像</Button></Space>}>
       <div className="scan-filters">{!groupId&&<HierarchyPicker value={group} gradeId={selectedGrade} grades={grades.data} allowClear onChange={setGroup}/>}
         {!!gradeIds.length&&<TagPicker compact allowClear aria-label="扫描年级" clearLabel="全部年级" value={selectedGrade} disabled={saving}
           options={gradeIds.map(id=>({value:id,label:gradeName(id)||'年级'}))} onChange={id=>setGradeScope({groupId:group,gradeId:id||''})}/>}
         <TagPicker compact allowClear clearLabel="全部状态" value={status} onChange={setStatus} options={['front','frozen','paired'].map(value=>({value,label:describeStatus(value)}))}/></div>
-      {!!gradeIds.length&&!selectedGrade&&<Typography.Text type="secondary">选择年级后可导入该年级的扫描图像。</Typography.Text>}
       <Table rowKey="id" dataSource={rows} loading={batches.loading} onRow={row=>rowNavigation(()=>setSelected(row.id),recordTitle(row))} pagination={{defaultPageSize:50,showSizeChanger:true}} scroll={{x:'max-content'}} columns={[
         {title:'扫描记录',dataIndex:'id',render:(_,row:Row)=><Button type="link" onClick={()=>setSelected(row.id)}>{row.id.slice(0,8)}</Button>},
         ...!groupId?[{title:'题卡',dataIndex:'group_id',render:label}]:[],
-        ...(statistics||rows.some(row=>row.statistics_grade_id)?[{title:'扫描年级',render:(_:unknown,row:Row)=>batchGradeName(row)||'—'}]:[]),
+        ...(statistics||rows.some(row=>row.statistics_grade_id)?[{title:'批次年级',render:(_:unknown,row:Row)=>batchGradeName(row)||(statistics?(row.statistics_grade_id?'历史年级':'单位合计'):'—')}]:[]),
         {title:'固定版式',render:(_:unknown,row:Row)=>{const t=templates.data.find(t=>t.id===row.template_id);return t?.name||'正式版式'}},
         {title:'服务端已接收',dataIndex:'received_pages',render:v=>v===undefined?'—':`${v} 页`},
         {title:'识读中 / 异常',render:(_:unknown,row:Row)=>row.processing_pages===undefined?'—':`${row.processing_pages} / ${row.exception_pages}`},
@@ -91,6 +94,13 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
       </Space>
     </Card>}
 
+    <Modal title="新建扫描批次" open={createOpen} confirmLoading={saving} okText="新建并导入" onCancel={()=>!saving&&setCreateOpen(false)} onOk={()=>create(createGrade)}>
+      <Space direction="vertical" style={{width:'100%'}}>
+        <Typography.Text>批次年级（选填）</Typography.Text>
+        <Select aria-label="批次年级（选填）" value={createGrade} disabled={saving} style={{width:'100%'}} onChange={setCreateGrade}
+          options={[{value:'',label:'单位合计'},...gradeIds.map(id=>({value:id,label:gradeName(id)||'年级'}))]}/>
+      </Space>
+    </Modal>
     <Modal width={900} open={!!preview} onCancel={()=>setPreview(null)} footer={null} title="扫描原图">{preview?.image_url?<AssetImage src={preview.image_url}/>:<Empty description="服务器尚未提供此页面图像"/>}</Modal>
   </Space>
 }

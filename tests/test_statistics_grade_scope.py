@@ -8,6 +8,63 @@ from server.statistics_projects import confirm
 from test_templates import setup
 
 
+def test_statistics_creation_mode_controls_scanner_units(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        client.headers.update(setup(client))
+
+        def create(kind, value):
+            return client.post('/api/v1/' + kind, json=value).raise_for_status().json()
+
+        first, second, other = [create('grades', {'name': name}) for name in ('高一', '高二', '高三')]
+        project = create('projects', {'name': '统计收集', 'category': 'statistics'})
+        subject = create('subjects', {'project_id': project['id'], 'name': '问卷'})
+        selected = [first['id'], second['id']]
+        request = {'subject_id': subject['id'], 'name': '统计题卡', 'grade_ids': selected}
+        shared, = create('groups', {**request, 'statistics_grouping': 'shared'})['groups']
+        split = create('groups', {**request, 'statistics_grouping': 'per_grade'})['groups']
+        assert shared['grade_ids'] == selected
+        assert [card['grade_ids'] for card in split] == [[first['id']], [second['id']]]
+        cards = [shared, *split]
+        assert len({card['id'] for card in cards}) == 3
+        assert client.post('/api/v1/groups', json={**request, 'statistics_grouping': 'per_grade',
+                           'grade_ids': [first['id'], str(uuid4())]}).status_code == 404
+        with db.connect() as connection:
+            assert {card['id'] for card in db.find(connection, 'groups', subject_id=subject['id'])} == {
+                card['id'] for card in cards}
+            for card in cards:
+                template = db.put(connection, 'templates', {
+                    'group_id': card['id'], 'name': card['name'], 'status': 'published', 'revision': 1,
+                    'paper': 'A4', 'sides': 1, 'statistics_mode': True, 'candidate_enabled': False,
+                    'questions': [],
+                })
+                db.put(connection, 'groups', {**card, 'template_id': template['id']})
+
+        scanner = '/api/v1/scanner'
+        scope = client.get(scanner + '/catalog').raise_for_status().json()
+        catalog = [card for card in scope['groups'] if card['subject_id'] == subject['id']]
+        assert len(catalog) == 3
+        assert next(card for card in catalog if card['id'] == shared['id'])['grades'] == [
+            {'id': first['id'], 'name': '高一'}, {'id': second['id'], 'name': '高二'}]
+        package = client.get(scanner + '/projects/' + project['id'] + '/package',
+                             params={'capability': 'statistics-sheet-1'}).raise_for_status().json()
+        assert len(package['groups']) == 3
+        selected_unit = next(unit for unit in package['groups'] if unit['id'] == shared['id'])
+        assert selected_unit['template']['statistics_mode'] is True
+        body = {'group_id': shared['id'], 'template_id': selected_unit['template']['id'], 'template_revision': 1,
+                'config_sha256': selected_unit['config_sha256'], 'capture_mode': 'separate', 'back_order': 'same'}
+        shared_batch = scanner + '/batches/' + str(uuid4())
+        untagged = client.post(shared_batch, json=body).raise_for_status().json()
+        assert untagged['group_id'] == shared['id'] and 'statistics_grade_id' not in untagged
+        assert client.post(shared_batch, json=body).raise_for_status().json()['id'] == untagged['id']
+        assert client.post(shared_batch, json={**body, 'statistics_grade_id': first['id']}).status_code == 409
+        assert client.post(scanner + '/batches/' + str(uuid4()),
+                           json={**body, 'statistics_grade_id': other['id']}).status_code == 422
+        tagged = client.post(scanner + '/batches/' + str(uuid4()),
+                             json={**body, 'statistics_grade_id': second['id']}).raise_for_status().json()
+        assert tagged['group_id'] == shared['id'] and tagged['statistics_grade_id'] == second['id']
+
+
 def test_statistics_grade_scope_reuses_one_card_and_filters_named_results(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:

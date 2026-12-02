@@ -199,16 +199,27 @@ def _ink_crop(page, x, y, radius):
     return page[round((y-.75)*4):round((y+.75)*4), round((x-radius)*4):round((x+radius)*4)]
 
 
-def _weak_choice(crop, printed_letter):
+def _weak_choice(crop, printed_letter, *, bridge_gap=False):
     """Look for a coherent residual stroke inside the printed option boundary."""
     dark = np.uint8(crop < 150)
     minimum_area = 23 if printed_letter else 15
     if not dark.size or cv2.countNonZero(dark) < minimum_area:
         return False
+    original = dark
+    if bridge_gap:
+        # At 4 pixels/mm accept one missing column only when the stroke
+        # continues on both sides of the gap in at least two rows.
+        track = dark[:, :-2] & dark[:, 2:]
+        gaps = ~dark[:, 1:-1].any(axis=0) & (track.sum(axis=0) >= 2)
+        if np.count_nonzero(gaps) == 1:
+            dark = dark.copy()
+            dark[:, 1:-1] |= track * gaps
     _, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
     center = dark.shape[1] // 2
     for index, (_, _, width, height, area) in enumerate(stats[1:], 1):
         if area < minimum_area:
+            continue
+        if dark is not original and np.count_nonzero(original[labels == index]) < minimum_area:
             continue
         if not printed_letter:
             if width >= 7 or (width >= 4 and height >= 5):
@@ -253,6 +264,9 @@ def recognize(image,template,side,corners=None):
             marked=[str(d) for d in range(10) if ink(18+column*6,57+d*3.5)>.45]
             digits.append(marked[0] if len(marked)==1 else '?')
         candidate=''.join(digits)
+    statistics_layout = template.get('statistics_mode') or (
+        statistics_sheet.enabled(template) and template.get('candidate_length') == 0
+    )
     selections={}
     for question in template.get('questions',[]):
         if question['type']=='subjective': continue
@@ -263,11 +277,12 @@ def recognize(image,template,side,corners=None):
                 selected = [label for label, x, y in options if ink(x, y, style) > .45]
                 if bitonal and (question['type'] == 'multiple' or not selected):
                     printed_letter = style != 'statistics' and not (
-                        template.get('statistics_mode') and style in ('compact', 'bracket')
+                        statistics_layout and style in ('compact', 'bracket')
                     )
                     radius = 2.6 if style == 'bracket' else 1.1 if style == 'statistics' else 1.5
+                    bridge_gap = bool(selected) and question['type'] == 'multiple' and not printed_letter
                     weak = [label for label, x, y in options if label not in selected and
-                            _weak_choice(_ink_crop(normalized, x, y, radius), printed_letter)]
+                            _weak_choice(_ink_crop(normalized, x, y, radius), printed_letter, bridge_gap=bridge_gap)]
                     if question['type'] == 'multiple' or len(weak) == 1:
                         selected = sorted(selected + weak)
                 selections[question['id']] = selected

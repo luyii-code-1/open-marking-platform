@@ -252,12 +252,15 @@ def create_route(kind):
             if kind=='subjects' and value.get('group_mode','custom') not in ('custom','default'):raise HTTPException(422,'分组方式无效')
             if kind=='groups':
                 from .statistics_projects import is_statistics_group
+                grouping=value.pop('statistics_grouping', None)
+                if 'statistics_grouping' in body and (grouping not in ('shared','per_grade') or not is_statistics_group(db,value)):
+                    raise HTTPException(422,'请选择统计题卡的年级分组方式')
                 value['template_id']=None
                 value.pop('statistics_group', None)
                 value.setdefault('roster_mode','open')
                 if value.get('template_creation','native') not in ('native','blank','completed'):
                     raise HTTPException(422,'制卡方式无效')
-                if 'grade_ids' in value or (value.get('grade_id') and is_statistics_group(db, value)):
+                if grouping is not None or 'grade_ids' in value or (value.get('grade_id') and is_statistics_group(db, value)):
                     from .school import statistics_grade_assignment
                     value.update(statistics_grade_assignment(db, value, body))
                 elif value.get('grade_id'):
@@ -274,6 +277,11 @@ def create_route(kind):
                 else:
                     value['conversion_mode']='none'
                     value['conversion_id']=None
+                if grouping == 'per_grade':
+                    return {'groups': [put(db,kind,{**value,'grade_id':grade_id,'grade_ids':[grade_id]},current['id'])
+                                       for grade_id in value['grade_ids']]}
+                if grouping == 'shared':
+                    return {'groups': [put(db,kind,value,current['id'])]}
             if kind=='classes':
                 from .school import assign_class
                 assign_class(db,value,body,current['id'])

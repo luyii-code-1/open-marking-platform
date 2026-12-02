@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 from server import omr, paper
-from server.scanner_pipeline import configuration, verify_result
+from server.scanner_pipeline import config_hash, configuration, scanner_template, verify_result
 from scanner_engine.main import process
 from fastapi import HTTPException
 
@@ -173,3 +173,60 @@ def test_bitonal_single_choice_does_not_guess_between_weak_marks(monkeypatch):
     assert omr.recognize(image, value, 'front')[2][question['id']] == []
     paint('A', 9, 3)
     assert omr.recognize(image, value, 'front')[2][question['id']] == ['A']
+
+
+@pytest.mark.parametrize('numbered', [False, True])
+def test_bitonal_statistics_recovers_fragmented_weak_mark_beside_clear_choice(tmp_path, numbered):
+    renderer = shutil.which('pdftoppm')
+    if not renderer:
+        pytest.skip('PDF rasterizer required')
+    cases = [
+        ('multiple', 15, 155, .25, True, ['A', 'B']),
+        ('single', 15, 160, .25, True, ['A']),
+        ('multiple', 51, 115, .25, False, []),
+        ('multiple', 51, 120, .55, True, ['A']),
+    ]
+    value = {**template(), 'layout_version': 3, 'statistics_mode': True,
+             'candidate_enabled': numbered, 'questions': []}
+    for number, (kind, x, y, _, _, _) in enumerate(cases, 1):
+        value['questions'].append({'id': str(uuid4()), 'number': number, 'type': kind,
+                                   'options': 4, 'points': 2, 'choice_style': 'compact',
+                                   'regions': [{'page': 1, 'x': x, 'y': y, 'width': 27, 'height': 4.6}]})
+    source = tmp_path / 'sheet.pdf'
+    source.write_bytes(paper.pdf(value))
+    subprocess.run([renderer, '-r', '300', '-gray', '-png', str(source), str(tmp_path / 'face')],
+                   check=True, capture_output=True)
+    image = cv2.imread(str(tmp_path / 'face-1.png'), cv2.IMREAD_GRAYSCALE)
+    width, height = paper.dimensions(value)
+    sx, sy = image.shape[1] / width, image.shape[0] / height
+
+    def mark(x, y, left, right, top, bottom):
+        cv2.rectangle(image, (round((x + left) * sx), round((y + top) * sy)),
+                      (round((x + right) * sx), round((y + bottom) * sy)), 0, -1)
+
+    if numbered:
+        for column, digit in enumerate((1, 2, 3)):
+            mark(18 + column * 6, 57 + digit * 3.5, -1.4, 1.4, -.9, .9)
+    for question, (_, _, _, gap, strong, _) in zip(value['questions'], cases):
+        for label, x, y in omr.bubbles(question, question['regions'][0]):
+            if label == 'A' and strong:
+                mark(x, y, -1.4, 1.4, -.9, .9)
+            elif label == 'B':
+                mark(x, y, -1.3, -gap / 2, -.225, .225)
+                mark(x, y, gap / 2, 1.3, -.225, .225)
+            elif label == 'D':
+                cv2.circle(image, (round(x * sx), round((y - .26) * sy)), round(.23 * sy), 0, -1)
+    raw = np.uint8(image >= 185) * 255
+    encoded = cv2.imencode('.png', raw, [cv2.IMWRITE_PNG_BILEVEL, 1])[1].tobytes()
+    batch, capture = str(uuid4()), str(uuid4())
+    directory = tmp_path / 'pages' / batch
+    directory.mkdir(parents=True)
+    (directory / f'{capture}.png').write_bytes(encoded)
+    # Existing anonymous batches can hold a configuration without the new metadata.
+    scan_template = scanner_template(value) if numbered else configuration(value)
+    result = process(tmp_path, {'batch_id': batch, 'capture_id': capture, 'source_extension': '.png',
+                                'source_sha256': sha256(encoded).hexdigest(), 'config_sha256': config_hash(value),
+                                'template': scan_template, 'side': 'front'})
+    assert result['candidate_number'] == ('123' if numbered else None)
+    assert not result['absent_mark']
+    assert [result['selections'][question['id']] for question in value['questions']] == [case[-1] for case in cases]

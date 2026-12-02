@@ -46,6 +46,13 @@ def config_hash(template):
     return checksum(json.dumps(configuration(template), sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode())
 
 
+def scanner_template(template):
+    value = configuration(template)
+    if template.get('statistics_mode'):
+        value['statistics_mode'] = True
+    return value
+
+
 def scanner_grade_metadata(group, grade_names):
     grade_ids = group_grade_ids(group)
     return {'grade_id': group.get('grade_id'), 'grade_name': grade_names.get(group.get('grade_id'), ''),
@@ -113,7 +120,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                 packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'],
                                  'frozen': bool(group.get('frozen')), 'roster_mode': 'open', 'roster': [],
                                  'statistics_mode': statistics, **scanner_grade_metadata(group, grade_names),
-                                 'template': configuration(template), 'config_sha256': config_hash(template),
+                                 'template': scanner_template(template), 'config_sha256': config_hash(template),
                                  'confirmed_candidates': [], 'confirmed_students': 0, 'confirmed_sheets': len(confirmed),
                                  'unassigned_sheets': sum(not response.get('room_tags') for response in confirmed)})
                 continue
@@ -128,7 +135,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
             packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'], 'frozen': bool(group.get('frozen')),
                              **scanner_grade_metadata(group, grade_names),
                              'statistics_mode': statistics, 'roster_mode': mode,
-                             'template': {**configuration(template), 'notice_layout':template.get('notice_layout',1), 'notice_template':template.get('notice_template')}, 'config_sha256': config_hash(template),
+                             'template': {**scanner_template(template), 'notice_layout':template.get('notice_layout',1), 'notice_template':template.get('notice_template')}, 'config_sha256': config_hash(template),
                              'confirmed_candidates':sorted({s['candidate_number'] for s in valid}),
                              'confirmed_students':len({s['student_id'] for s in valid}),
                              'confirmed_sheets':sum(bool(s.get('pages')) for s in valid),

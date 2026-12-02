@@ -92,13 +92,31 @@ export type HostCapabilityStatus = {
   upgradeMessage: string
 }
 
-export function batchesForStatisticsGrade<T extends Record<string, unknown>>(
-  batches: T[], gradeIds: string[], selectedGradeId: string,
-): T[] {
-  if (!gradeIds.length) return batches
-  return batches.filter(batch => selectedGradeId
-    ? batch.statistics_grade_id === selectedGradeId
-    : typeof batch.statistics_grade_id !== 'string' || !gradeIds.includes(batch.statistics_grade_id))
+export type ScannerGrade = { id: string; name: string }
+
+export function scannerStatisticalUnits<T extends { id: string; statistics_mode?: boolean; template?: { statistics_sheet?: boolean } }>(groups: T[], projectStatistics: boolean): T[] {
+  const units = groups.filter(group => projectStatistics || group.statistics_mode === true || group.template?.statistics_sheet === true)
+  return [...new Map(units.map(group => [group.id, group])).values()]
+}
+
+export function scannerGroupGrades(group?: { id?: string; grade_ids?: string[]; grade_id?: string; grade_name?: string; grades?: ScannerGrade[] }): ScannerGrade[] {
+  const ids = Array.isArray(group?.grade_ids) && group.grade_ids.length ? group.grade_ids : group?.grade_id ? [group.grade_id] : []
+  return [...new Set(ids)].map(id => ({
+    id, name: group?.grades?.find(grade => grade.id === id)?.name || (group?.grade_id === id && group.grade_name) || '年级',
+  }))
+}
+
+export function scannerBatchGradePolicy(grades: ScannerGrade[], capabilities?: Record<string, unknown>, selectedId = '') {
+  const gradeId = grades.some(grade => grade.id === selectedId) ? selectedId : ''
+  const optional = capabilities?.statistics_unit_pool === true
+  const upgradeRequired = grades.length > 0 && !optional && capabilities?.statistics_grade_scope !== true
+  const required = grades.length > 0 && !optional && !upgradeRequired
+  return { gradeId, required, upgradeRequired, canCreate: !upgradeRequired && (!required || !!gradeId) }
+}
+
+export function scannerBatchGradeName(batch: { id?: string; statistics_grade_id?: string; statistics_grade_name?: string }, grades: ScannerGrade[]) {
+  if (!batch.statistics_grade_id) return '单位合计'
+  return batch.statistics_grade_name || grades.find(grade => grade.id === batch.statistics_grade_id)?.name || '历史年级'
 }
 
 export function scannerBatchScope(batch: { id: string; local_group_id?: string; statistics_grade_id?: string }): string {

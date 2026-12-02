@@ -67,6 +67,9 @@ assert.equal(resolveExam({ projectId: 'p1', subjectId: 's2', groupId: 'g2' }, pr
 assert.equal(resolveExam({ projectId: 'p1', subjectId: 's1', groupId: 'g2' }, projects, subjects, groups).invalid, true)
 assert.equal(resolveExam({ projectId: 'p2', subjectId: 's2', groupId: 'g2' }, projects, subjects, groups).invalid, false)
 const statisticsCard = { id: 'g-stats', name: '跨年级调查', subject_id: 's1', grade_id: 'grade-a', grade_ids: ['grade-a', 'grade-b'] }
+const sharedUnit = { projectId: 'p1', subjectId: 's1', groupId: statisticsCard.id, section: 'template' }
+assert.deepEqual(readLocation(examPath(sharedUnit)), { page: 'exams', ...sharedUnit })
+assert.equal(resolveExam(readLocation(examPath(sharedUnit)), projects, subjects, [...groups, statisticsCard]).group, statisticsCard)
 for (const gradeId of statisticsCard.grade_ids) {
   const scope = { projectId: 'p1', subjectId: 's1', groupId: statisticsCard.id, gradeId, section: 'template' }
   assert.equal(resolveExam(readLocation(examPath(scope)), projects, subjects, [...groups, statisticsCard]).invalid, false)

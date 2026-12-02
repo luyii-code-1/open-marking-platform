@@ -270,6 +270,73 @@ internal static class ScannerBridgeSelfTest
             && queue.Pages(incomplete.Id).Count == 1, "Resume changed the uploaded sheet or filled a historical missing face.");
     }
 
+    private static async Task CheckStatisticsUnitPool(string settingsRoot)
+    {
+        const string server = "https://statistics.example/api/v1/";
+        const string shared = "shared", single = "single", ordinary = "ordinary";
+        const string junior = "junior", senior = "senior";
+        var root = Path.Combine(settingsRoot, "statistics-units");
+        var queue = new LocalQueue(root);
+        var project = Guid.NewGuid().ToString();
+        var partition = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(server))).ToLowerInvariant();
+        var packageDir = Path.Combine(root, "workspaces", partition, project);
+        Directory.CreateDirectory(packageDir);
+        File.WriteAllText(Path.Combine(root, "desktop-settings.json"), JsonSerializer.Serialize(new {server_url = server, project_id = project}));
+        object Group(string id, bool statistics, params string[] grades) => new
+        {
+            id, name = id, subject_id = "subject", statistics_mode = statistics, grade_ids = grades, frozen = false,
+            roster = Array.Empty<object>(), template = new {id = id + "-card", revision = 1, paper = "A4", sides = 1},
+        };
+        File.WriteAllText(Path.Combine(packageDir, "package.json"), JsonSerializer.Serialize(new
+        {
+            project = new { id = project, name = "统计批次验证" },
+            groups = new[] {Group(shared, true, junior, senior), Group(single, true, junior), Group(ordinary, false, senior)},
+        }));
+
+        using var controller = new DesktopController(queue, selfTest: true);
+        Task<object?> Create(string group, string? grade = null, string scope = "new") => controller.Invoke("createBatch",
+            JsonSerializer.SerializeToElement(new {group_id = group, local_group_id = scope, statistics_grade_id = grade}));
+        async Task ExpectRejection(string group, string grade, string scope = "new")
+        {
+            try { await Create(group, grade, scope); }
+            catch (InvalidOperationException err) when (err.Message.Contains("年级", StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("An unsupported grade or mixed batch attribution was accepted.");
+        }
+
+        try
+        {
+            var untagged = JsonSerializer.SerializeToElement(await Create(shared));
+            var tagged = JsonSerializer.SerializeToElement(await Create(shared, senior));
+            var onlyGrade = JsonSerializer.SerializeToElement(await Create(single));
+            Check(untagged.GetProperty("statistics_grade_id").GetString() == "" && tagged.GetProperty("statistics_grade_id").GetString() == senior,
+                "A shared unit did not retain the optional grade selected for each batch.");
+            Check(onlyGrade.GetProperty("statistics_grade_id").GetString() == junior, "A single-grade unit did not select its only grade by default.");
+            await ExpectRejection(shared, "another-grade");
+            await ExpectRejection(ordinary, senior);
+            await ExpectRejection(shared, junior, tagged.GetProperty("local_group_id").GetString()!);
+
+            var historicalScope = Guid.NewGuid().ToString();
+            var historical = new BatchRow { Id = Guid.NewGuid().ToString(), LocalGroupId = historicalScope,
+                GroupId = single, ProjectId = project, ServerUrl = server, TemplateId = "single-card", TemplateRevision = 1 };
+            queue.AddBatch(historical);
+            queue.SaveDesktopBatch(historical);
+            var sibling = JsonSerializer.SerializeToElement(await Create(single, scope: historicalScope));
+            Check(sibling.GetProperty("statistics_grade_id").GetString() == "", "Extending a historical untagged batch changed its grade attribution.");
+            var taggedScope = tagged.GetProperty("local_group_id").GetString()!;
+            var formerCollision = new BatchRow { Id = Guid.NewGuid().ToString(), LocalGroupId = taggedScope, StatisticsGradeId = junior,
+                GroupId = shared, ProjectId = project, ServerUrl = server, TemplateId = "shared-card", TemplateRevision = 1 };
+            queue.AddBatch(formerCollision);
+            queue.SaveDesktopBatch(formerCollision);
+            var state = JsonSerializer.SerializeToElement(await controller.Invoke("state", JsonSerializer.SerializeToElement(new {group_id = shared})));
+            Check(state.GetProperty("capabilities").GetProperty("statistics_unit_pool").GetBoolean(), "The unit pool capability is missing.");
+            var pool = state.GetProperty("group_batches_merged").EnumerateArray().ToArray();
+            Check(pool.Length == 3 && pool.All(b => b.GetProperty("group_id").GetString() == shared)
+                && pool.Select(b => b.GetProperty("statistics_grade_id").GetString()).ToHashSet().SetEquals(new[]{"", junior, senior}),
+                "A shared unit lost an existing grade scope, lost an untagged batch, or included batches from another unit.");
+        }
+        finally { await controller.Close(); }
+    }
+
     public static async Task Run(bool discover)
     {
         await CheckDeviceSelection();
@@ -327,6 +394,7 @@ internal static class ScannerBridgeSelfTest
             await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
+            await CheckStatisticsUnitPool(settingsRoot);
             await CheckDiagnosticsOutbox(settingsRoot);
             var first="https://first.example/api/v1/";
             var second="https://second.example/api/v1/";

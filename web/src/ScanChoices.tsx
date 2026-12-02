@@ -3,10 +3,11 @@ import {
   ArrowRightOutlined, CheckCircleOutlined, ClockCircleOutlined, ExclamationCircleOutlined, HistoryOutlined,
   InfoCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, UploadOutlined,
 } from '@ant-design/icons'
-import { Alert, Card, Empty, Flex, Form, Input, InputNumber, List, Modal, Segmented, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Card, Empty, Flex, Form, Input, InputNumber, List, Modal, Segmented, Select, Space, Table, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import type { Row } from './api'
 import { cardName } from './examNavigation'
+import { scannerBatchGradeName, type ScannerGrade } from './scannerWorkflow'
 
 export { ScanProjectTree } from './ScanProjectTree'
 
@@ -101,14 +102,13 @@ export function ScanProjectList({
 type BatchListProps = {
   group: Row
   subject?: Row
-  gradeName?: string
+  statistics?: boolean
+  grades?: ScannerGrade[]
   batches: Row[]
   online: boolean
   locked: boolean
   processing: boolean
-  creationBlocked?: boolean
   upgradeRequired?: boolean
-  onShowHistory?: () => void
   onCreate: () => void
   onRefresh: () => void
   onOpen: (batch: Row) => void
@@ -116,11 +116,14 @@ type BatchListProps = {
   renderStatus: (value: string) => ReactNode
 }
 
-export function ScanBatchList({ group, subject, gradeName, batches, online, locked, processing, creationBlocked, upgradeRequired, onShowHistory, onCreate, onRefresh, onOpen, onUpload, renderStatus }: BatchListProps) {
+export function ScanBatchList({ group, subject, statistics, grades = [], batches, online, locked, processing, upgradeRequired, onCreate, onRefresh, onOpen, onUpload, renderStatus }: BatchListProps) {
   const [keyword, setKeyword] = useState('')
   const query = keyword.trim().toLowerCase()
   const batchName = (batch: Row) => batch.name || `批次 ${String(batch.id).slice(0, 8)}`
-  const visible = batches.filter(batch => String(batchName(batch)).toLowerCase().includes(query))
+  const showBatchGrades = !!statistics && (grades.length > 0 || batches.some(batch => !!batch.statistics_grade_id))
+  const visible = batches.filter(batch => String(batchName(batch)).toLowerCase().includes(query)
+    || (showBatchGrades && scannerBatchGradeName(batch, grades).toLowerCase().includes(query)))
+  const searchLabel = showBatchGrades ? '搜索批次或年级' : '搜索批次名称'
   return (
     <section className="scan-directory">
       <Flex vertical gap={12}>
@@ -129,25 +132,25 @@ export function ScanBatchList({ group, subject, gradeName, batches, online, lock
             <Flex vertical align="start" gap={6}>
               <Typography.Title level={4} style={{ margin: 0 }}>{cardName(group, subject)}</Typography.Title>
               <Space wrap size={[4, 4]}>
-                <Typography.Text type="secondary">{[gradeName ?? group.grade_name, group.template.name].filter(Boolean).join(' · ')}</Typography.Text>
+                <Typography.Text type="secondary">{[statistics ? '' : group.grade_name, group.template.name].filter(Boolean).join(' · ')}</Typography.Text>
+                {grades.map(grade => <Tag color="blue" key={grade.id}>{grade.name}</Tag>)}
                 <Tag>{group.template.paper} · {group.template.sides === 2 ? '双面' : '单面'}</Tag>
                 {group.frozen && <Tag color="orange" icon={<InfoCircleOutlined />}>{group.statistics_mode ? '收集已结束' : '成绩已发布'}</Tag>}
               </Space>
             </Flex>
             <Space wrap>
-              {onShowHistory && <Button icon={<HistoryOutlined />} disabled={locked} onClick={onShowHistory}>查看历史批次</Button>}
-              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !online || creationBlocked} onClick={onCreate}>新建扫描批次</Button>
+              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !online || upgradeRequired} onClick={onCreate}>新建扫描批次</Button>
               <Button icon={<ReloadOutlined />} disabled={!online || locked} onClick={onRefresh}>刷新批次状态</Button>
             </Space>
           </div>
         </Card>
-        {upgradeRequired && <Alert type="info" showIcon message="请更新扫描客户端后按年级新建扫描批次。" />}
+        {upgradeRequired && <Alert type="info" showIcon message="请更新扫描客户端后新建统计扫描批次。" />}
         <Card size="small" title="扫描批次" extra={
           <Input value={keyword} onChange={e => setKeyword(e.target.value)} allowClear prefix={<SearchOutlined />}
-            placeholder="搜索批次名称" aria-label="搜索批次名称" style={{ width: 180 }} />
+            placeholder={searchLabel} aria-label={searchLabel} style={{ width: 180 }} />
         }>
           <Table<Row> size="small" rowKey={batch => batch.scope_key || batch.id} dataSource={visible}
-            pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }} scroll={{ x: 820 }}
+            pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }} scroll={{ x: showBatchGrades ? 920 : 820 }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的批次' : '暂无扫描批次'} /> }}
             onRow={batch => locked ? {} : { className: 'navigable-row', onClick: () => onOpen(batch) }}
             columns={[
@@ -160,6 +163,7 @@ export function ScanBatchList({ group, subject, gradeName, batches, online, lock
                   {batch.conflict && <Typography.Text type="danger"><ExclamationCircleOutlined /> {batch.conflict_reason || '批次记录冲突'}</Typography.Text>}
                 </Flex>
               ) },
+              ...(showBatchGrades ? [{ title: '批次年级', key: 'batch-grade', width: 106, render: (_: unknown, batch: Row) => scannerBatchGradeName(batch, grades) }] : []),
               { title: '状态', dataIndex: 'status', width: 100, render: renderStatus },
               { title: '已扫 / 预计', width: 108, render: (_, batch) => batch.expected_count > 0 ?
                 `${batch.scanned_sheets || 0} / ${batch.expected_count}` : `${batch.scanned_sheets || 0} 张` },
@@ -190,21 +194,26 @@ type BatchDialogProps = {
   name: string
   count: number | null
   busy: boolean
+  grades?: ScannerGrade[]
+  gradeId?: string
+  gradeRequired?: boolean
+  onGradeChange?: (id: string) => void
   onNameChange: (name: string) => void
   onCountChange: (count: number | null) => void
   onCancel: () => void
   onSubmit: () => void
 }
 
-export function ScanBatchDialog({ mode, open, name, count, busy, onNameChange, onCountChange, onCancel, onSubmit }: BatchDialogProps) {
+export function ScanBatchDialog({ mode, open, name, count, busy, grades = [], gradeId, gradeRequired, onGradeChange, onNameChange, onCountChange, onCancel, onSubmit }: BatchDialogProps) {
   const formId = useId()
   const creating = mode === 'create'
   const validCount = count === null || (Number.isInteger(count) && count >= 1 && count <= 10000)
+  const canSubmit = !busy && validCount && (!gradeRequired || !!gradeId)
   return (
     <Modal open={open} title={creating ? '新建扫描批次' : '编辑批次'} onCancel={onCancel}
       okText={creating ? '新建并进入' : '保存'} confirmLoading={busy}
-      okButtonProps={{ icon: creating ? <PlusOutlined /> : <SaveOutlined />, form: formId, htmlType: 'submit', disabled: busy || !validCount }}>
-      <Form layout="vertical" id={formId} onFinish={() => { if (!busy && validCount) onSubmit() }}>
+      okButtonProps={{ icon: creating ? <PlusOutlined /> : <SaveOutlined />, form: formId, htmlType: 'submit', disabled: !canSubmit }}>
+      <Form layout="vertical" id={formId} onFinish={() => { if (canSubmit) onSubmit() }}>
         <Form.Item label="批次名称" htmlFor={formId + '-name'}>
           <Input id={formId + '-name'} value={name} onChange={e => onNameChange(e.target.value)} autoFocus />
         </Form.Item>
@@ -213,7 +222,13 @@ export function ScanBatchDialog({ mode, open, name, count, busy, onNameChange, o
           <InputNumber id={formId + '-count'} value={count} min={1} max={10000} precision={0} addonAfter="张"
             onChange={onCountChange} style={{ width: '100%' }} />
         </Form.Item>
-        <button type="submit" hidden disabled={busy || !validCount} />
+        {creating && grades.length > 0 && <Form.Item label={gradeRequired ? '批次年级' : '批次年级（选填）'} htmlFor={formId + '-grade'}
+          extra={gradeRequired ? undefined : '混合批次可选「单位合计」。'}>
+          <Select id={formId + '-grade'} value={gradeRequired ? gradeId || undefined : gradeId || ''}
+            placeholder="选择本批次的年级" onChange={onGradeChange} disabled={busy}
+            options={[...(gradeRequired ? [] : [{ value: '', label: '单位合计' }]), ...grades.map(grade => ({ value: grade.id, label: grade.name }))]} />
+        </Form.Item>}
+        <button type="submit" hidden disabled={!canSubmit} />
       </Form>
     </Modal>
   )

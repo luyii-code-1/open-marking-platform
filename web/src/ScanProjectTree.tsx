@@ -6,7 +6,8 @@ import {
 import { Card, Collapse, Empty, Flex, Input, Space, Tag, Typography } from 'antd'
 import type { Row } from './api'
 import { Button } from './Button'
-import { cardName, groupInGrade, subjectGrades, unassignedGrade } from './examNavigation'
+import { cardName, groupInGrade, subjectGrades } from './examNavigation'
+import { scannerGroupGrades, scannerStatisticalUnits } from './scannerWorkflow'
 
 type TreeProps = {
   project: Row
@@ -17,7 +18,7 @@ type TreeProps = {
   locked: boolean
   storageKey?: string
   onRefresh: () => void
-  onOpen: (group: Row, gradeId: string) => void
+  onOpen: (group: Row) => void
 }
 
 type Expansion = { subjects: string[]; closedGrades: string[] }
@@ -49,17 +50,22 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
     return subjects.map(subject => {
       const subjectMatch = matches(subject.name)
       const cards = groups.filter(group => group.subject_id === subject.id)
-      const grades = subjectGrades(subject, cards, namedGrades).filter(grade => grade.count)
+      const units = scannerStatisticalUnits(cards, project.category === 'statistics')
+      const unitIds = new Set(units.map(group => group.id))
+      const unitCards = units.filter(group => subjectMatch || matches(cardName(group, subject))
+        || scannerGroupGrades(group).some(grade => matches(grade.name)))
+      const ordinaryCards = cards.filter(group => !unitIds.has(group.id))
+      const grades = subjectGrades(subject, ordinaryCards, namedGrades).filter(grade => grade.count)
       const visibleGrades = grades.map(grade => {
-        const siblings = cards.filter(group => groupInGrade(group, grade.id))
+        const siblings = ordinaryCards.filter(group => groupInGrade(group, grade.id))
         return {
           grade,
           cards: subjectMatch || matches(grade.name) ? siblings : siblings.filter(group => matches(cardName(group, subject))),
         }
       }).filter(row => row.cards.length)
-      return { subject, grades: visibleGrades, gradeCount: grades.length, cardCount: cards.length, subjectMatch }
-    }).filter(row => row.subjectMatch || row.grades.length)
-  }, [query, subjects, groups])
+      return { subject, grades: visibleGrades, unitCards, gradeCount: grades.length, cardCount: ordinaryCards.length + units.length, subjectMatch }
+    }).filter(row => row.subjectMatch || row.grades.length || row.unitCards.length)
+  }, [query, subjects, groups, project.category])
   const recovery = localRecovery.filter(record => record.project_id === project.id)
   const pendingSubjects = new Set(recovery.map(record => record.subject_id))
   const pendingGroups = new Set(recovery.map(record => record.group_id))
@@ -70,18 +76,16 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
     current.subjects.includes(subject.id) && grades.every(({ grade }) => !current.closedGrades.includes(gradeKey(subject, grade))),
   )
 
-  function cardRow(group: Row, subject: Row, gradeId: string) {
-    const scanGradeId = gradeId === unassignedGrade ? '' : gradeId
-    const pending = group.statistics_mode && group.grade_ids?.length
-      ? recovery.some(row => row.group_id === group.id && row.statistics_grade_id === scanGradeId)
-      : pendingGroups.has(group.id)
+  function cardRow(group: Row, subject: Row, unit = false) {
+    const pending = pendingGroups.has(group.id)
     const disabled = locked || (group.frozen && !pendingGroups.has(group.id))
-    const open = () => onOpen(group, scanGradeId)
+    const open = () => onOpen(group)
     return (
       <div key={group.id} className={disabled ? 'scan-tree-row' : 'scan-tree-row navigable-row'} onClick={disabled ? undefined : open}>
         <Space wrap size={[6, 4]}>
           <FileOutlined />
           <Typography.Text strong>{cardName(group, subject)}</Typography.Text>
+          {unit && scannerGroupGrades(group).map(grade => <Tag color="blue" key={grade.id}>{grade.name}</Tag>)}
           <Tag>{group.template.paper} · {group.template.sides === 2 ? '双面' : '单面'}</Tag>
           {group.frozen ? <Tag icon={<InfoCircleOutlined />}>{group.statistics_mode ? '收集已结束' : '成绩已发布'}</Tag>
             : <Tag color="green" icon={<CheckCircleOutlined />}>可扫描</Tag>}
@@ -111,17 +115,18 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
         {tree.length ? (
           <Collapse className="scan-tree-subjects" activeKey={current.subjects}
             onChange={keys => change({ ...current, subjects: Array.isArray(keys) ? keys : [keys] })}
-            items={tree.map(({ subject, grades, gradeCount, cardCount }) => ({
+            items={tree.map(({ subject, grades, unitCards, gradeCount, cardCount }) => ({
               key: subject.id,
               label: (
                 <Space wrap size={8}>
                   <BookOutlined /><Typography.Text strong>{subject.name}</Typography.Text>
-                  <Typography.Text type="secondary">{gradeCount} 个年级 · {cardCount} 份题卡</Typography.Text>
+                  <Typography.Text type="secondary">{gradeCount ? `${gradeCount} 个年级 · ` : ''}{cardCount} 份题卡</Typography.Text>
                   {pendingSubjects.has(subject.id) && <Tag icon={<HistoryOutlined />} color="orange">本机有待传记录</Tag>}
                 </Space>
               ),
-              children: grades.length ? (
-                <Collapse size="small" className="scan-tree-grades"
+              children: grades.length || unitCards.length ? <>
+                {unitCards.map(group => cardRow(group, subject, true))}
+                {!!grades.length && <Collapse size="small" className="scan-tree-grades"
                   activeKey={grades.filter(({ grade }) => !current.closedGrades.includes(gradeKey(subject, grade))).map(({ grade }) => grade.id)}
                   onChange={keys => {
                     const open = new Set(Array.isArray(keys) ? keys : [keys])
@@ -132,9 +137,10 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
                   items={grades.map(({ grade, cards }) => ({
                     key: grade.id,
                     label: <Space><ReadOutlined /><Typography.Text strong>{grade.name}</Typography.Text><Typography.Text type="secondary">{grade.count} 份题卡</Typography.Text></Space>,
-                    children: cards.map(group => cardRow(group, subject, grade.id)),
+                    children: cards.map(group => cardRow(group, subject)),
                   }))} />
-              ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该科目暂无可扫描的题卡" />,
+                }
+              </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该科目暂无可扫描的题卡" />,
             }))} />
         ) : (
           <Card><Empty description={query ? '没有匹配的科目、年级或题卡' : '当前项目暂无扫描科目'} /></Card>

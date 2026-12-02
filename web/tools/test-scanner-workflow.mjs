@@ -14,12 +14,21 @@ const gradeBatches = [
   { id: 'unscoped', local_group_id: 'local' },
   { id: 'prior', statistics_grade_id: 'retired-grade' },
 ]
-const gradeIds = ['grade-1', 'grade-2']
-assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, 'grade-1').map(b => b.id), ['g1-batch'])
-assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, 'grade-2').map(b => b.id), ['g2-batch'])
-assert.deepEqual(mod.batchesForStatisticsGrade(gradeBatches, gradeIds, '').map(b => b.id), ['unscoped', 'prior'])
-assert.equal(mod.batchesForStatisticsGrade(gradeBatches, [], ''), gradeBatches)
 assert.deepEqual(gradeBatches.map(mod.scannerBatchScope), ['group:local:grade:grade-1', 'group:local:grade:grade-2', 'group:local', 'batch:prior'])
+const grades = [{ id: 'grade-1', name: '高一' }, { id: 'grade-2', name: '高二' }]
+const shared = { id: 'shared', grade_ids: grades.map(g => g.id), grades, statistics_mode: true }
+const first = { id: 'first', grade_id: 'grade-1', grade_name: '高一', statistics_mode: true }
+const second = { id: 'second', grade_ids: ['grade-2'], grades, statistics_mode: true }
+assert.deepEqual(mod.scannerStatisticalUnits([shared, shared, first, second, { id: 'ordinary' }], false), [shared, first, second])
+assert.deepEqual(mod.scannerStatisticalUnits([{ id: 'legacy' }], true), [{ id: 'legacy' }])
+assert.deepEqual(mod.scannerGroupGrades(shared), grades)
+assert.deepEqual(mod.scannerGroupGrades(first), [grades[0]])
+assert.deepEqual(gradeBatches.map(batch => mod.scannerBatchGradeName(batch, grades)), ['高一', '高二', '单位合计', '历史年级'])
+assert.deepEqual(mod.scannerBatchGradePolicy(grades, { statistics_unit_pool: true }), { gradeId: '', required: false, upgradeRequired: false, canCreate: true })
+assert.deepEqual(mod.scannerBatchGradePolicy(grades, { statistics_grade_scope: true }, 'grade-2'), { gradeId: 'grade-2', required: true, upgradeRequired: false, canCreate: true })
+assert.equal(mod.scannerBatchGradePolicy(grades, { statistics_grade_scope: true }, 'retired-grade').canCreate, false)
+assert.equal(mod.scannerBatchGradePolicy(grades, {}).upgradeRequired, true)
+assert.equal(mod.scannerBatchGradePolicy([], {}).canCreate, true)
 
 const samplePapers = [
   {
