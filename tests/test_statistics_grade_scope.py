@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -22,7 +25,11 @@ def test_statistics_creation_mode_controls_scanner_units(tmp_path, monkeypatch):
         selected = [first['id'], second['id']]
         request = {'subject_id': subject['id'], 'name': '统计题卡', 'grade_ids': selected}
         shared, = create('groups', {**request, 'statistics_grouping': 'shared'})['groups']
-        split = create('groups', {**request, 'statistics_grouping': 'per_grade'})['groups']
+        split_request = {**request, 'statistics_grouping': 'per_grade', 'request_id': str(uuid4())}
+        split = create('groups', split_request)['groups']
+        assert create('groups', split_request)['groups'] == split
+        assert client.post('/api/v1/groups', json={**split_request, 'name': '另一张题卡'}).status_code == 409
+        assert client.post('/api/v1/groups', json={**split_request, 'request_id': {}}).status_code == 422
         assert shared['grade_ids'] == selected
         assert [card['grade_ids'] for card in split] == [[first['id']], [second['id']]]
         cards = [shared, *split]
@@ -52,17 +59,22 @@ def test_statistics_creation_mode_controls_scanner_units(tmp_path, monkeypatch):
         selected_unit = next(unit for unit in package['groups'] if unit['id'] == shared['id'])
         assert selected_unit['template']['statistics_mode'] is True
         body = {'group_id': shared['id'], 'template_id': selected_unit['template']['id'], 'template_revision': 1,
-                'config_sha256': selected_unit['config_sha256'], 'capture_mode': 'separate', 'back_order': 'same'}
+                'config_sha256': selected_unit['config_sha256']}
         shared_batch = scanner + '/batches/' + str(uuid4())
         untagged = client.post(shared_batch, json=body).raise_for_status().json()
         assert untagged['group_id'] == shared['id'] and 'statistics_grade_id' not in untagged
         assert client.post(shared_batch, json=body).raise_for_status().json()['id'] == untagged['id']
+        assert client.post(shared_batch, json={**body, 'room_tag_ids': None}).status_code == 422
+        assert client.post(shared_batch, json={**body, 'room_tag_ids': [{}]}).status_code == 422
+        assert client.post(scanner + '/batches/' + str(uuid4()), json={**body, 'group_id': {}}).status_code == 422
         assert client.post(shared_batch, json={**body, 'statistics_grade_id': first['id']}).status_code == 409
         assert client.post(scanner + '/batches/' + str(uuid4()),
                            json={**body, 'statistics_grade_id': other['id']}).status_code == 422
         tagged = client.post(scanner + '/batches/' + str(uuid4()),
                              json={**body, 'statistics_grade_id': second['id']}).raise_for_status().json()
         assert tagged['group_id'] == shared['id'] and tagged['statistics_grade_id'] == second['id']
+        sole_batch = create('scan-batches', {'group_id': split[0]['id']})
+        assert sole_batch['statistics_grade_id'] == first['id']
 
 
 def test_statistics_grade_scope_reuses_one_card_and_filters_named_results(tmp_path, monkeypatch):
@@ -113,6 +125,10 @@ def test_statistics_grade_scope_reuses_one_card_and_filters_named_results(tmp_pa
         scoped = client.get(root + '/overview', params={'grade_ids': f'{first},{second}'}).json()
         assert scoped['card_count'] == 1 and scoped['total_received'] == 2
         assert scoped['cards'][0]['grade_ids'] == [first, second]
+        assert scoped['cards'][0]['expected'] == 2
+        single = client.get(root + '/overview', params={'grade_ids': second}).raise_for_status().json()
+        assert single['total_received'] == 1
+        assert single['cards'][0]['received'] == single['cards'][0]['expected'] == 1
         assert client.get(root + '/overview', params={'grade_id': third}).json()['card_count'] == 0
         lookup = {'group_id': card['id'], 'grade_ids': second}
         results = client.get(root + '/results', params=lookup).json()
@@ -178,3 +194,70 @@ def test_anonymous_statistics_results_use_selected_batch_grade(tmp_path, monkeyp
         csv = client.get(root + '/export', params={**lookup, 'grade_ids': second,
                          'view': 'records', 'format': 'csv'}).raise_for_status().content.decode('utf-8-sig')
         assert '年级' in csv and '高二' in csv and '高一' not in csv
+
+
+def test_statistics_resume_serializes_with_pair_and_keeps_one_response(tmp_path, monkeypatch):
+    from server import corrections, main
+
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        client.headers.update(setup(client))
+        with db.connect() as connection:
+            project = db.put(connection, 'projects', {'name': '统计', 'category': 'statistics'})
+            subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '问卷'})
+            group = db.put(connection, 'groups', {'subject_id': subject['id'], 'name': '统计题卡'})
+            template = db.put(connection, 'templates', {
+                'group_id': group['id'], 'name': group['name'], 'paper': 'A4', 'sides': 1,
+                'status': 'published', 'revision': 1, 'statistics_mode': True, 'candidate_enabled': False,
+                'questions': [],
+            })
+            db.put(connection, 'groups', {**group, 'template_id': template['id']})
+            batch = db.put(connection, 'scan-batches', {
+                'group_id': group['id'], 'template_id': template['id'], 'status': 'front',
+            })
+            page = db.put(connection, 'pages', {
+                'batch_id': batch['id'], 'side': 'front', 'sequence': 1, 'status': 'recognized',
+            })
+
+        pair_writes, resume_lock, finish_pair = Event(), Event(), Event()
+
+        def observe_pair(connection, kind, value, actor=None):
+            if kind == 'scan-batches' and value['id'] == batch['id']:
+                pair_writes.set()
+                assert finish_pair.wait(15)
+            return db.put(connection, kind, value, actor)
+
+        @contextmanager
+        def observed_resume_connection():
+            with db.connect() as connection:
+                execute = connection.execute
+
+                def observe_lock(statement, params=None):
+                    if statement == 'BEGIN IMMEDIATE':
+                        resume_lock.set()
+                    return execute(statement, params)
+
+                connection.execute = observe_lock
+                yield connection
+
+        monkeypatch.setattr(main, 'put', observe_pair)
+        monkeypatch.setattr(corrections, 'connect', observed_resume_connection)
+        base = '/api/v1/scan-batches/' + batch['id']
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paired = pool.submit(client.post, base + '/pair')
+            try:
+                assert pair_writes.wait(10)
+                resumed = pool.submit(client.post, base + '/resume', json={'reason': '继续扫描'})
+                assert resume_lock.wait(10)
+            finally:
+                finish_pair.set()
+            assert paired.result().raise_for_status().json()['status'] == 'paired'
+            assert resumed.result().status_code == 409
+
+        with db.connect() as connection:
+            # Also recover a batch previously left open by the old race.
+            db.put(connection, 'scan-batches', batch)
+        assert client.post(base + '/pair').raise_for_status().json()['status'] == 'paired'
+        with db.connect() as connection:
+            response, = db.find(connection, 'statistics-responses', batch_id=batch['id'])
+            assert response['pages'] == [page['id']]

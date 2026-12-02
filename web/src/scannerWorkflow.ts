@@ -107,7 +107,7 @@ export function scannerGroupGrades(group?: { id?: string; grade_ids?: string[]; 
 }
 
 export function scannerBatchGradePolicy(grades: ScannerGrade[], capabilities?: Record<string, unknown>, selectedId = '') {
-  const gradeId = grades.some(grade => grade.id === selectedId) ? selectedId : ''
+  const gradeId = grades.length === 1 ? grades[0].id : grades.some(grade => grade.id === selectedId) ? selectedId : ''
   const optional = capabilities?.statistics_unit_pool === true
   const upgradeRequired = grades.length > 0 && !optional && capabilities?.statistics_grade_scope !== true
   const required = grades.length > 0 && !optional && !upgradeRequired

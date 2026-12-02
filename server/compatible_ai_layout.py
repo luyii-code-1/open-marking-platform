@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from . import compatible_omr as omr
+from .ai_question_units import check_subjective_unit_overlap, major_subjective_label, subjective_unit_range
 from .compatible_templates import (
     _anchor_exclusions, _boxes_overlap, ensure_distinctive_anchor, prep_dimensions,
     suggest_anchors, suggest_regions,
@@ -157,7 +158,8 @@ def _dimensions(paper):
     return tuple(size / omr.SCALE for size in prep_dimensions(paper))
 
 
-def validate_page_layout(layout, paper, page, *, statistics=False, candidate_enabled=True):
+def validate_page_layout(layout, paper, page, *, statistics=False, candidate_enabled=True,
+                         require_major_labels=False):
     """Return only supported, bounded fields in the normalized public request format."""
     if type(page) is not int or page not in (1, 2):
         raise ValueError('请指定正面或背面')
@@ -240,6 +242,12 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
                 row.update(type=question['type'], cells=cells)
                 count += len(cells)
             else:
+                if 'parent_number' in question:
+                    raise ValueError(f'{label}属于另一道大题，请将作答区并入所属大题')
+                if require_major_labels or 'label' in question or 'range' in question:
+                    row['label'] = major_subjective_label(question.get('label'), number)
+                    if span := subjective_unit_range(number, row['label'], question.get('range')):
+                        row['range'] = span
                 boxes = _boxes(question.get('regions'), dimensions, label + '作答区', minimum=1)
                 row['regions'] = boxes
                 regions.extend((label, _mm_box(box, dimensions, label)) for box in boxes)
@@ -247,6 +255,9 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
             if count > MAX_REGIONS:
                 raise ValueError(f'每面最多支持 {MAX_REGIONS} 个答题区域或填涂格')
             value[kind].append(row)
+    for row in value['subjective']:
+        if span := row.get('range'):
+            check_subjective_unit_overlap(span, seen)
     _check_regions(regions)
     return value
 
@@ -291,6 +302,7 @@ def _anchors(page_image, requested, avoid, dimensions):
 
 def _incoming_questions(layouts, dimensions, statistics=False):
     proposed = {}
+    spans = {}
     for page, layout in sorted(layouts.items()):
         for row in layout['choices']:
             number = row['number']
@@ -307,12 +319,19 @@ def _incoming_questions(layouts, dimensions, statistics=False):
             entry = proposed.setdefault(number, dict(type='subjective', points=None, regions=[]))
             if entry['type'] != 'subjective':
                 raise ValueError(f'第 {number} 题在两面题型冲突')
+            if span := row.get('range'):
+                if number in spans and spans[number] != span:
+                    raise ValueError(f'第 {number} 题在两面的印刷题号范围不一致，请核对后重试')
+                spans[number] = span
+                entry['print_label'] = row['label']
             points = row['points']
             if points is not None:
                 if entry['points'] is not None and points != entry['points']:
                     raise ValueError(f'第 {number} 题在两面的满分不同，请核对后重试')
                 entry['points'] = points
             entry['regions'].extend(regions)
+    for span in spans.values():
+        check_subjective_unit_overlap(span, proposed)
     return proposed
 
 

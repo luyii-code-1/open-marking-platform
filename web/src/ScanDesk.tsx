@@ -4,7 +4,7 @@ import {
   CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
   FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableRef } from 'antd/es/table'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
@@ -211,12 +211,12 @@ type Props = {
   feedbackBanner?: ReactNode
   onOpenPaper: (paper: DeskPaper, list: DeskPaper[]) => void
   onStartBatchOp: (operation: BatchOperationKind, items: BatchPreflightItem[], jobKey: string) => Promise<void>
-  onStartNormalUpload?: (retryBatchIds?: string[]) => Promise<void>
+  onStartNormalUpload?: (retryBatchIds?: string[], automatic?: boolean) => Promise<void>
 }
 
 const opLabels: Record<BatchOperationKind | 'uploadNormal', string> = {
   retry: '重新识别',
-  sendForReview: '异常原图送人工核查',
+  sendForReview: '上传云端待处理',
   exclude: '排除并保留原图',
   uploadNormal: '上传正常卷',
 }
@@ -260,7 +260,10 @@ export function ScanDesk(p: Props) {
   const [autoUpload, setAutoUpload] = useState(() => {
     try { return localStorage.getItem('omp-auto-upload-normal') === 'true' } catch { return false }
   })
-  const attemptedAutoUploads = useRef(new Set<string>())
+  const { message } = App.useApp()
+  const autoUploadFailures = useRef(new Map<string, number>())
+  const acceptedAutoUploads = useRef(new Set<string>())
+  const [autoUploadRetry, setAutoUploadRetry] = useState(0)
 
   useEffect(() => {
     if (p.capturing) {
@@ -410,6 +413,10 @@ export function ScanDesk(p: Props) {
     online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
   }).eligibleItems
   const canIgnoreProblems = canOperateBatch && !p.processing && !submittingBatch && ignorableProblems.length > 0
+  const pendingReviewPapers = p.viewingBatch ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
+  const pendingReviewCount = preflightBatchOperation(pendingReviewPapers, 'sendForReview', {
+    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
+  }).eligibleItems.length
   async function ignoreStatisticsProblems() {
     if (!canIgnoreProblems) return
     setSubmittingBatch(true)
@@ -438,21 +445,40 @@ export function ScanDesk(p: Props) {
   const uploadIds = p.normalUpload?.uploadable_batch_ids
   const autoUploadIds = autoUpload && canOperateBatch && p.online && !p.processing && !submittingBatch
     && !confirmOpen && !normalConfirmOpen && !p.normalUpload?.group_frozen ? uploadIds?.join(',') : undefined
-  const startNormalUpload = p.onStartNormalUpload
+  const startNormalUpload = useRef(p.onStartNormalUpload)
+  startNormalUpload.current = p.onStartNormalUpload
   useEffect(() => {
-    if (!p.online) attemptedAutoUploads.current.clear()
-  }, [p.online])
+    if (!p.online || !autoUpload) {
+      autoUploadFailures.current.clear()
+      acceptedAutoUploads.current.clear()
+    }
+  }, [p.online, autoUpload])
   useEffect(() => {
-    if (!autoUploadIds || !startNormalUpload) return
-    const ids = autoUploadIds.split(',').filter(id => !attemptedAutoUploads.current.has(id))
+    if (!autoUploadIds || !startNormalUpload.current) return
+    const delays = [1000, 2500, 6000, 12000]
+    const ids = autoUploadIds.split(',').filter(id => !acceptedAutoUploads.current.has(id)
+      && (autoUploadFailures.current.get(id) || 0) < delays.length)
     if (!ids.length) return
+    const delay = Math.max(...ids.map(id => delays[autoUploadFailures.current.get(id) || 0]))
     const timer = window.setTimeout(() => {
-      for (const id of ids) attemptedAutoUploads.current.add(id)
+      const upload = startNormalUpload.current
+      if (!upload) return
       setSubmittingBatch(true)
-      void startNormalUpload(ids).catch(() => {}).finally(() => setSubmittingBatch(false))
-    }, 1000)
+      void upload(ids, true).then(() => {
+        for (const id of ids) acceptedAutoUploads.current.add(id)
+      }).catch(() => {
+        let exhausted = false
+        for (const id of ids) {
+          const count = (autoUploadFailures.current.get(id) || 0) + 1
+          autoUploadFailures.current.set(id, count)
+          exhausted ||= count >= delays.length
+        }
+        if (exhausted) message.warning('自动上传暂不可用，可点击上传重试。')
+        setAutoUploadRetry(previous => previous + 1)
+      }).finally(() => setSubmittingBatch(false))
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [autoUploadIds, startNormalUpload])
+  }, [autoUploadIds, autoUploadRetry, message])
   const { batchJob: job } = p
   const metrics = [
     { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
@@ -478,6 +504,8 @@ export function ScanDesk(p: Props) {
           </Space>
           <Space wrap size={6}>
             {p.captureActions}
+            {pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
+              onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>上传云端待处理 ({pendingReviewCount})</Button>}
             {statisticsProblems.length > 0 && (
               <Tooltip title="将本批可处理的问题题卡移到已排除，保留原图">
                 <Button icon={<CloseCircleOutlined />} disabled={!canIgnoreProblems}
@@ -515,10 +543,9 @@ export function ScanDesk(p: Props) {
             </Button>
           ))}
         </div>
-        {uploadIds && startNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
+        {uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
           const enabled = event.target.checked
           setAutoUpload(enabled)
-          if (!enabled) attemptedAutoUploads.current.clear()
           try { localStorage.setItem('omp-auto-upload-normal', String(enabled)) } catch {}
         }}>正常题卡自动上传</Checkbox>}
         {job && <Alert className="scan-job-summary" type={job.failed_count || job.paused_reason ? 'warning' : job.running ? 'info' : 'success'} showIcon
@@ -565,7 +592,7 @@ export function ScanDesk(p: Props) {
             <Button size="small" icon={<ReloadOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('retry', selectedPapers)}>重新识别</Button>
             <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
-              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>送人工核查</Button>
+              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>
             <Button size="small" danger icon={<CloseCircleOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('exclude', selectedPapers)}>排除并保留原图</Button>
           </Space>

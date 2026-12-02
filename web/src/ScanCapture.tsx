@@ -28,7 +28,8 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const workflow=useResource<Row>(group?`/groups/${group}/workflow`:null,{} as Row),templates=useResource<Row[]>('/templates',[])
   const pageRows=pages.data.filter(p=>p.batch_id===selectedId)
   const selectedGroup=groups.data.find(g=>g.id===selected?.group_id),selectedSubject=subjects.data.find(s=>s.id===selectedGroup?.subject_id)
-  const readOnly=!!selectedGroup?.frozen||selected?.status==='paired'||selected?.status==='frozen'
+  const closed=!!selectedGroup?.frozen||selected?.status==='paired'
+  const readOnly=closed||selected?.status==='frozen'
   const hasPageExceptions=pageRows.some(p=>['error','exception','quarantined','needs_review'].includes(p.status))
   const scanTemplate=templates.data.find(t=>t.id===(selected?.template_id||currentGroup?.template_id))
   const anonymous=!!(selectedGroup||currentGroup)?.statistics_group||scanTemplate?.candidate_enabled===false
@@ -42,8 +43,8 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const label=(id:string)=>cardScopeLabel(groups.data.find(g=>g.id===id),subjects.data,projects.data,grades.data)
   useEffect(()=>{if(!pages.loading)setSequence(Math.max(0,...pageRows.filter(p=>p.side===side).map(p=>p.sequence))+1)},[selectedId,side,pages.data,pages.loading])
   function openImport(){
-    if(gradeIds.length){setCreateGrade(gradeIds.length===1?gradeIds[0]:'');setCreateOpen(true)}
-    else void create('')
+    if(gradeIds.length>1){setCreateGrade('');setCreateOpen(true)}
+    else void create(gradeIds[0]||'')
   }
   async function create(gradeId:string){
     setSaving(true)
@@ -56,9 +57,14 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   }
   async function pair(){setSaving(true);try{await send(`/scan-batches/${selectedId}/pair`);await Promise.all([pages.reload(),batches.reload(),workflow.reload()]);message.success('配对已确认，答卷已入库')}catch(e){message.error((e as Error).message)}finally{setSaving(false)}}
   async function finishEmpty(){setSaving(true);try{await send(`/scan-batches/${selectedId}/finish-empty`,{confirm:true});await Promise.all([batches.reload(),workflow.reload()]);message.success('空记录已标记完成')}catch(e){message.error((e as Error).message)}finally{setSaving(false)}}
-  async function upload(file:File){
+  async function upload(file:File,pendingReview=false){
     const body=new FormData();body.append('file',file);body.append('capture_id',crypto.randomUUID());body.append('side',side);body.append('sequence',String(sequence));setSaving(true)
-    try{await request(`/scan-batches/${selectedId}/pages`,{method:'POST',body});await pages.reload();message.success('页面已上传')}catch(e){message.error((e as Error).message)}finally{setSaving(false)}
+    if(pendingReview)body.append('pending_review','true')
+    try{
+      await request(`/scan-batches/${selectedId}/pages`,{method:'POST',body})
+      await Promise.all([pages.reload(),batches.reload()])
+      message.success(pendingReview?'原图已上传云端，等待核查':'页面已上传')
+    }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
     return false
   }
   const frontCount=pageRows.filter(p=>p.side==='front'&&!p.excluded).length
@@ -67,7 +73,7 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   return <Space direction="vertical" size={24} style={{width:'100%'}}>
     <ErrorNotice error={projects.error||groups.error||subjects.error||grades.error||batches.error} retry={batches.reload}/>
     {!selected?<Card title={<Space wrap>扫描记录{gradeIds.map(id=>gradeName(id)&&<Tag color="blue" key={id}>{gradeName(id)}</Tag>)}</Space>} extra={<Space wrap><Button onClick={()=>download(`/exports/scans?${new URLSearchParams({...group?{group_id:group}:{},...selectedGrade?{statistics_grade_id:selectedGrade}:{}})}`,'扫描记录.csv').catch(e=>message.error(e.message))}>导出记录</Button><Button icon={<ReloadOutlined/>} onClick={batches.reload}>刷新</Button><Button type="primary" disabled={saving||!currentGroup||!currentProject||!!currentGroup.frozen} loading={saving&&!createOpen} onClick={openImport}>导入扫描图像</Button></Space>}>
-      <div className="scan-filters">{!groupId&&<HierarchyPicker value={group} gradeId={selectedGrade} grades={grades.data} allowClear onChange={setGroup}/>}
+      <div className="scan-filters">{!groupId&&<HierarchyPicker value={group} grades={grades.data} allowClear statisticsUnits onChange={setGroup}/>}
         {!!gradeIds.length&&<TagPicker compact allowClear aria-label="扫描年级" clearLabel="全部年级" value={selectedGrade} disabled={saving}
           options={gradeIds.map(id=>({value:id,label:gradeName(id)||'年级'}))} onChange={id=>setGradeScope({groupId:group,gradeId:id||''})}/>}
         <TagPicker compact allowClear clearLabel="全部状态" value={status} onChange={setStatus} options={['front','frozen','paired'].map(value=>({value,label:describeStatus(value)}))}/></div>
@@ -89,8 +95,8 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
         {selectedGroup?.frozen&&<Alert type="info" showIcon message={statistics?'统计收集已结束，当前记录只读。':'该题卡成绩已发布，当前记录只读。如需更正页面或补扫，请先发起成绩复核。'} action={!anonymous&&selectedSubject&&<Button href={examPath({projectId:selectedSubject.project_id,subjectId:selectedSubject.id,gradeId:selectedGroup.grade_id||unassignedGrade,groupId:selectedGroup.id,section:'results'})}>{statistics?'查看统计结果':'前往成绩复核'}</Button>}/>}
         {!selectedGroup?.frozen&&(selected.status==='frozen'||hasPageExceptions)&&<Alert type="warning" showIcon message="当前记录存在异常页面或处于待核查状态" description={anonymous?'请在「纠正与补扫」中核对选项、定位或排除异常页。':'请在「纠正与补扫」中核对考号、执行人工四点定位或排除异常页，恢复批次后再确认配对入库。'} action={onOpenCorrection&&<Button type="primary" onClick={()=>onOpenCorrection(selected.id)}>前往纠正与补扫处理当前记录</Button>}/>}
         <div className="stat-grid"><Statistic title="正面页数" value={frontCount}/><Statistic title="背面页数" value={backCount}/><Statistic title="异常页面" value={pageRows.filter(p=>['error','exception','quarantined','needs_review'].includes(p.status)).length}/></div>
-        {!readOnly&&<div className="scan-filters"><Typography.Text strong>导入扫描图片</Typography.Text><TagPicker compact value={side} disabled={saving} onChange={v=>v&&setSide(v)} options={[{label:'正面',value:'front'},...(templates.data.find(t=>t.id===selected.template_id)?.sides===1?[]:[{label:'背面',value:'back'}])]}/><InputNumber disabled={saving} min={1} value={sequence} onChange={v=>setSequence(v||1)} addonBefore="序号"/><Upload accept="image/*" disabled={saving} showUploadList={false} beforeUpload={upload}><Button icon={<UploadOutlined/>} loading={saving}>上传页面</Button></Upload></div>}
-        <Table rowKey="id" dataSource={pageRows} loading={pages.loading} columns={[{title:'面',dataIndex:'side',render:v=>v==='back'?'背面':'正面'},{title:'序号',dataIndex:'sequence'},...(!anonymous?[{title:'准考证号',dataIndex:'candidate_number',render:(v:string)=>v||'未识别'}]:[]),{title:'状态',dataIndex:'status',render:v=><Tag color={['error','exception','quarantined','needs_review'].includes(v)?'orange':v==='recognized'?'green':undefined}>{describeStatus(v)}</Tag>},{title:'操作',render:(_,row)=><Space><Button onClick={()=>setPreview(row)}>查看原图</Button>{!selectedGroup?.frozen&&onOpenCorrection&&<Button type="link" onClick={()=>onOpenCorrection(selected.id)}>核对与更正</Button>}</Space>}]}/>
+        {!closed&&<div className="scan-filters"><Typography.Text strong>导入扫描图片</Typography.Text><TagPicker compact value={side} disabled={saving} onChange={v=>v&&setSide(v)} options={[{label:'正面',value:'front'},...(templates.data.find(t=>t.id===selected.template_id)?.sides===1?[]:[{label:'背面',value:'back'}])]}/><InputNumber disabled={saving} min={1} value={sequence} onChange={v=>setSequence(v||1)} addonBefore="序号"/>{!readOnly&&<Upload accept="image/*" disabled={saving} showUploadList={false} beforeUpload={file=>upload(file)}><Button icon={<UploadOutlined/>} loading={saving}>上传页面</Button></Upload>}<Upload accept="image/*" disabled={saving} showUploadList={false} beforeUpload={file=>upload(file,true)}><Button icon={<UploadOutlined/>} loading={saving}>上传云端待处理</Button></Upload></div>}
+        <Table rowKey="id" dataSource={pageRows} loading={pages.loading} columns={[{title:'面',dataIndex:'side',render:v=>v==='back'?'背面':'正面'},{title:'序号',dataIndex:'sequence'},...(!anonymous?[{title:'准考证号',dataIndex:'candidate_number',render:(v:string)=>v||'未识别'}]:[]),{title:'状态',dataIndex:'status',render:(v,row:Row)=><Tag color={row.cloud_review_pending||['error','exception','quarantined','needs_review'].includes(v)?'orange':v==='recognized'?'green':undefined}>{row.cloud_review_pending?'云端待处理':describeStatus(v)}</Tag>},{title:'操作',render:(_,row)=><Space><Button onClick={()=>setPreview(row)}>查看原图</Button>{!selectedGroup?.frozen&&onOpenCorrection&&<Button type="link" onClick={()=>onOpenCorrection(selected.id)}>核对与更正</Button>}</Space>}]}/>
       </Space>
     </Card>}
 

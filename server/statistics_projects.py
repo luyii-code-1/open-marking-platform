@@ -1,5 +1,7 @@
 """Configuration, collection, and aggregation for statistics projects."""
 import base64
+import hashlib
+import json
 from string import ascii_uppercase
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ from . import paper, statistics_sheet
 from .db import connect, find, get, objects, put
 from .dependencies import admin, require
 from .export_tables import ExportTable, FileFormat, table_response
+from .identifiers import canonical
 from .lifecycle import writable
 from .templates import render_preview, require_replaceable
 
@@ -20,6 +23,21 @@ def is_statistics_group(db, group):
     subject = get(db, group.get('subject_id'), 'subjects') or {}
     project = get(db, subject.get('project_id'), 'projects') or {}
     return project.get('category') == 'statistics'
+
+
+def statistics_group_creation_receipt(db, body, actor):
+    identifier = canonical(body['request_id'])
+    payload = {key: value for key, value in body.items() if key != 'request_id'}
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    receipt = get(db, identifier, 'statistics-group-creation-requests')
+    if receipt is None:
+        return {'id': identifier, 'actor_id': actor, 'subject_id': body['subject_id'], 'fingerprint': fingerprint}, None
+    if receipt['fingerprint'] != fingerprint or receipt['actor_id'] != actor:
+        raise HTTPException(409, '建卡请求编号已用于其他操作')
+    groups = [get(db, group_id, 'groups') for group_id in receipt['group_ids']]
+    if any(group is None for group in groups):
+        raise HTTPException(409, '原建卡结果中的扫描单位已删除，请重新发起建卡')
+    return receipt, {'groups': groups}
 
 
 def restore_empty_project_workspaces():
@@ -447,6 +465,7 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
                   if not wanted_grades or wanted_grades.intersection(ids) or (not ids and 'unassigned' in wanted_grades)]
         groups.sort(key=lambda pair: (subjects[pair[0]['subject_id']]['name'],
                                     grades.get(pair[1][0], {}).get('name', '') if pair[1] else '', pair[0]['name']))
+        from .school import group_students
         from .workflow import overview as group_workflow
         cards = []
         total_received = 0
@@ -456,7 +475,12 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
             uses_candidate = bool(template and statistics_sheet.uses_candidate_number(template))
             items = _detailed_responses(db, group, template, grades) if template else []
             wf = group_workflow(db, group, current) if template else None
-            received = len(items) if uses_candidate else len(_filter_grades(items, wanted_grades))
+            received = len(_filter_grades(items, wanted_grades))
+            expected = wf['scan']['expected'] if wf and uses_candidate else None
+            if expected is not None and wanted_grades:
+                roster = group_students(db, group)
+                expected = sum((student.get('grade_id') or 'unassigned') in wanted_grades
+                               for student in roster) if roster is not None else None
             total_received += received
             cards.append({
                 'group_id': group['id'],
@@ -473,7 +497,7 @@ def statistics_overview(identifier: str, subject_id: str | None = None, grade_id
                 'question_count': len(template.get('questions', [])) if template else 0,
                 'closed': bool(group.get('frozen')),
                 'received': received,
-                'expected': wf['scan']['expected'] if wf and uses_candidate else None,
+                'expected': expected,
                 'open_exceptions': wf['open_exceptions'] if wf else 0,
             })
         return {

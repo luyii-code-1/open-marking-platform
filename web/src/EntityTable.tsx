@@ -18,13 +18,14 @@ export { ErrorNotice }
 
 type Field = { name: string; label: string; type?: 'number' | 'password' | 'select' | 'tag-input'; options?: { label: string; value: string | number; color?: string }[]; presets?: string[]; required?: boolean; initial?: string | number }
 type ListResource = { data: Row[]; loading: boolean; error: string; reload: () => Promise<void> }
-export function EntityTable({ path, title, fields, columns, extra, creationFields, onCreated, scope = {}, searchText, resource: external,onEnter,allowImport=true,filterFields,filterValues,onFilterValuesChange,hideTitle=false,rowSelection,selectionBar }: { path: string; title: string; fields: Field[]; columns?: TableColumnsType<Row>; extra?: ReactNode; creationFields?:ReactNode; onCreated?: (row?: Row) => void | Promise<unknown>; scope?: Record<string, string>; searchText?:(row:Row)=>unknown; resource?: ListResource; onEnter?:(row:Row)=>void; allowImport?:boolean;filterFields?:FilterField<Row>[];filterValues?:FilterValues;onFilterValuesChange?:(next:FilterValues)=>void;hideTitle?:boolean;rowSelection?:TableProps<Row>['rowSelection'];selectionBar?:ReactNode }) {
+export function EntityTable({ path, title, fields, columns, extra, creationFields, createRecord, onCreated, scope = {}, searchText, resource: external,onEnter,allowImport=true,filterFields,filterValues,onFilterValuesChange,hideTitle=false,rowSelection,selectionBar }: { path: string; title: string; fields: Field[]; columns?: TableColumnsType<Row>; extra?: ReactNode; creationFields?:ReactNode; createRecord?: (value: Record<string, unknown>) => Promise<Row>; onCreated?: (row?: Row) => void | Promise<unknown>; scope?: Record<string, string>; searchText?:(row:Row)=>unknown; resource?: ListResource; onEnter?:(row:Row)=>void; allowImport?:boolean;filterFields?:FilterField<Row>[];filterValues?:FilterValues;onFilterValuesChange?:(next:FilterValues)=>void;hideTitle?:boolean;rowSelection?:TableProps<Row>['rowSelection'];selectionBar?:ReactNode }) {
   const internal = useResource<Row[]>(external ? null : path, []), resource = external || internal, [open, setOpen] = useState(false), [saving, setSaving] = useState(false), [importing, setImporting] = useState(false), [csv, setCsv] = useState(''), [search, setSearch] = useState(''), [progress, setProgress] = useState(0), [form] = Form.useForm()
   const { message } = App.useApp()
   const rows = resource.data.filter(row => Object.entries(scope).every(([key, value]) => row[key] === value))
   async function create(value: Record<string, unknown>) {
+    if (saving) return
     setSaving(true)
-    try { const row = await send<Row>(path, scopedRecord(value, scope)); message.success(`${title}已创建`); setOpen(false); form.resetFields(); await resource.reload(); await onCreated?.(row) }
+    try { const values = scopedRecord(value, scope); const row = await (createRecord ? createRecord(values) : send<Row>(path, values)); message.success(`${title}已创建`); setOpen(false); form.resetFields(); await resource.reload(); await onCreated?.(row) }
     catch (e) { message.error((e as Error).message) }
     finally { setSaving(false) }
   }

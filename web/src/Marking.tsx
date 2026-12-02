@@ -15,6 +15,7 @@ import { useUnsavedChanges } from './useNavigation'
 import { ApiError, request, send, useResource, watchChanges, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
+import { MarkingExceptionReport } from './MarkingExceptionReport'
 
 export function Marking({ admin, groupId, initialProjectId, initialTemplateId, initialQuestionId, onExit }: { admin: boolean; groupId?: string; initialProjectId?:string; initialTemplateId?: string; initialQuestionId?: string; onExit?: (projectId?:string) => void }) {
   const workspace=useReviewWorkspace()
@@ -40,7 +41,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const editable=record?.status==='draft'&&!locked&&!published
   const pageRef=useRef<HTMLDivElement>(null),scoreRef=useRef<HTMLDivElement>(null)
   const [historyOpen,setHistoryOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[progressOpen,setProgressOpen]=useState(false)
-  const overlayOpen=historyOpen||settingsOpen||progressOpen
+  const [reportTaskId,setReportTaskId]=useState('')
+  const overlayOpen=historyOpen||settingsOpen||progressOpen||!!reportTaskId
   function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen)focusScoreInput(scoreRef.current)})}
   useLayoutEffect(()=>{
     const page=pageRef.current;if(!page)return
@@ -200,6 +202,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         <WorkspaceNotificationButton compact onlyWhenActive/>
         {onExit&&<Button onClick={leave}>退出阅卷</Button>}<Button icon={<HistoryOutlined/>} disabled={!question||workspace.offline||locked} onClick={openHistory}>{published?'评分记录':'历史'}</Button>
         <Button icon={<BarChartOutlined/>} disabled={!question} onClick={()=>setProgressOpen(true)}>进度</Button>
+        {task&&question&&<Button disabled={published||workspace.offline} onClick={()=>setReportTaskId(task.id)}>报告异常卷</Button>}
         <Button icon={<SettingOutlined/>} onClick={()=>setSettingsOpen(true)}>设置</Button>
       </Space>
     </header>
@@ -261,8 +264,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     </Drawer>
     <Drawer title="阅卷设置" width={360} open={settingsOpen} onClose={()=>setSettingsOpen(false)}>
       <Space direction="vertical" size={20} style={{width:'100%'}}><label>评分步进 <InputNumber aria-label="评分步进" min={.01} max={10} value={step} onChange={n=>setStep(n||.5)}/></label><Typography.Text type="secondary">预设分值只填入给分框，按 Enter 或“评分”后提交。</Typography.Text>
-      {task&&question&&<div className="marking-report-actions">{(['exception','excellent'] as const).map(kind=><Button size="small" type="text" key={kind} disabled={published||workspace.offline||locked} onClick={()=>Modal.confirm({title:kind==='exception'?'报告异常卷':'标记优秀卷',content:'将当前作答交由管理员查看。',afterClose:refocusScore,onOk:async()=>{await send(`/tasks/${task.id}/report`,{kind,reason:''});message.success('已报告')}})}>{kind==='exception'?'报告异常卷':'标记优秀卷'}</Button>)}</div>}
       {admin&&group&&subject&&project&&<Button href={examPath({projectId:project.id,subjectId:subject.id,gradeId:group.grade_id,groupId:group.id,section:'marking'})}>阅卷分配</Button>}</Space>
     </Drawer>
+    <MarkingExceptionReport taskId={reportTaskId} onClose={()=>setReportTaskId('')} afterClose={refocusScore}/>
   </div>
 }

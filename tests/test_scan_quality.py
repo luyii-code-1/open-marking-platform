@@ -73,3 +73,47 @@ def test_quality_evidence_freezes_until_admin_review_and_preserves_idempotency(t
         page = client.get(url + '/pages', headers=headers).json()[0]
         assert page['scanner_quality'] == report()
         assert (tmp_path / 'pages' / (capture + '.image')).read_bytes() == output.getvalue()
+
+
+def test_explicit_cloud_review_accepts_multiple_faces_and_preserves_block(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setattr(jobs, 'dispatch', lambda *args, **kwargs: None)
+    image = io.BytesIO()
+    Image.new('L', (1000, 1400), 255).save(image, format='PNG')
+    with TestClient(app) as client:
+        account = {'username': 'admin', 'password': 'administrator-password', 'name': '管理员'}
+        client.post('/api/v1/auth/bootstrap', json=account).raise_for_status()
+        client.headers['Authorization'] = 'Bearer ' + client.post('/api/v1/auth/login', json=account).json()['token']
+        with db.connect() as connection:
+            project = db.put(connection, 'projects', {'name': '异常题卡'})
+            subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '数学'})
+            group = db.put(connection, 'groups', {'subject_id': subject['id'], 'name': '组'})
+            template = db.put(connection, 'templates', {'group_id': group['id'], 'revision': 1, 'sides': 2, 'layout_version': 3, 'paper': 'A4'})
+            db.put(connection, 'groups', {**group, 'template_id': template['id']})
+            batch = db.put(connection, 'scan-batches', {'group_id': group['id'], 'template_id': template['id'], 'status': 'front'})
+        url = f"/api/v1/scan-batches/{batch['id']}"
+        front, back, duplicate = (str(uuid4()) for _ in range(3))
+
+        def upload(capture_id, side, pending=True):
+            return client.post(url + '/pages', data={'capture_id': capture_id, 'side': side, 'sequence': '1',
+                'pending_review': str(pending).lower()}, files={'file': ('page.png', image.getvalue(), 'image/png')})
+
+        assert upload(front, 'front').raise_for_status().json()['quality_review_required'] is True
+        assert upload(back, 'back', pending=False).status_code == 409
+        assert upload(back, 'back').raise_for_status().json()['quality_review_required'] is True
+        assert upload(duplicate, 'front').raise_for_status().json()['status'] == 'quarantined'
+        assert upload(duplicate, 'front').raise_for_status().json()['id'] == duplicate
+        pages = client.get(url + '/pages').raise_for_status().json()
+        assert len(pages) == 3 and all(page['cloud_review_pending'] for page in pages)
+        assert all((tmp_path / 'pages' / (page['id'] + '.image')).read_bytes() == image.getvalue() for page in pages)
+        exceptions = client.get('/api/v1/exceptions', params={'group_id': group['id']}).raise_for_status().json()
+        assert len(exceptions) == 3 and all(item['source'] == 'scanner' for item in exceptions)
+        assert client.post(url + '/resume', json={'reason': '尝试继续'}).status_code == 409
+        assert client.post(url + '/pair').status_code == 409
+        with db.connect() as connection:
+            db.put(connection, 'scan-batches', {**batch, 'status': 'paired'})
+        assert upload(str(uuid4()), 'back').status_code == 409
+        with db.connect() as connection:
+            db.put(connection, 'scan-batches', batch)
+            db.put(connection, 'groups', {**group, 'template_id': template['id'], 'frozen': True})
+        assert upload(str(uuid4()), 'back').status_code == 409

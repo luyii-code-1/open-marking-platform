@@ -157,7 +157,7 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
   }
 
   const canRetry = !!face && face.local_file_available !== false && !face.synced && face.status !== 'excluded'
-  const canSend = canRetry && face?.status === 'blocked'
+  const canSend = canRetry && paper.stage_group === 'blocked' && !paper.conflict
   const canExclude = !!face && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded' && paper.source !== 'server'
   const excludeTitle = excludeFaceOnly ? '排除当前面' : '排除整张并重扫'
   return <div className="scan-review-layout">
@@ -216,7 +216,7 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
           {canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
-            onClick={() => confirmFaceAction('sendForReview', '上传当前面原图供管理员核查？', '送交人工核查')}>送交人工核查</Button>}
+            onClick={() => confirmFaceAction('sendForReview', '上传当前面原图到云端待处理？', '上传云端待处理', '管理员可以先核查原图，再确认入库。')}>上传云端待处理</Button>}
           {canExclude && <Button danger disabled={locked} icon={<CloseCircleOutlined />}
             onClick={() => confirmFaceAction('exclude', excludeFaceOnly ? '排除当前面并保留原图？' : '排除第 ' + paper.number + ' 张并保留原图？',
               '排除并保留原图', excludeFaceOnly ? '本批使用分面进纸，请逐面排除需要重扫的图像。' : '将排除整张答卷。原图仍保存在本机，请重新扫描这张答卷。')}>{excludeTitle}</Button>}

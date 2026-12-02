@@ -222,7 +222,7 @@ export function ScanBatchDialog({ mode, open, name, count, busy, grades = [], gr
           <InputNumber id={formId + '-count'} value={count} min={1} max={10000} precision={0} addonAfter="张"
             onChange={onCountChange} style={{ width: '100%' }} />
         </Form.Item>
-        {creating && grades.length > 0 && <Form.Item label={gradeRequired ? '批次年级' : '批次年级（选填）'} htmlFor={formId + '-grade'}
+        {creating && grades.length > 1 && <Form.Item label={gradeRequired ? '批次年级' : '批次年级（选填）'} htmlFor={formId + '-grade'}
           extra={gradeRequired ? undefined : '混合批次可选「单位合计」。'}>
           <Select id={formId + '-grade'} value={gradeRequired ? gradeId || undefined : gradeId || ''}
             placeholder="选择本批次的年级" onChange={onGradeChange} disabled={busy}

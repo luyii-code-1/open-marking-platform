@@ -165,6 +165,7 @@ def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:st
     with connect() as db:
         values=[]
         for v in objects(db,'exceptions'):
+            if v.get('kind')=='excellent':continue
             source=exception_source(db,v)
             values.append({**v,'room_tags':view(db,source.get('room_tags',[])),'group_id':v.get('group_id') or source.get('group_id')})
         values=[v for v in values if includes(v,room_tag_id) and (not group_id or v.get('group_id')==group_id) and (not status or v['status']==status)]

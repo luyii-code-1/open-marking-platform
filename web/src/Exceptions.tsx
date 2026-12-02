@@ -9,7 +9,7 @@ import { ErrorNotice } from './EntityTable'
 import { cardScopeLabel, examPath, unassignedGrade } from './examNavigation'
 import { HierarchyPicker } from './HierarchyPicker'
 
-const kinds:Record<string,string>={automatic:'自动检查',recognition:'定位识别失败',wrong_paper:'混卷或正反面不符',scan_quality:'扫描页面质量',exception:'教师报告',excellent:'优秀卷'}
+const kinds:Record<string,string>={automatic:'自动检查',recognition:'定位识别失败',wrong_paper:'混卷或正反面不符',scan_quality:'扫描页面质量',exception:'教师报告'}
 const rules:Record<string,string>={blank_answers:'客观题留空数量',same_answer_run:'连续相同选项',invalid_single:'单选题多选'}
 
 export function Exceptions({groupId}:{groupId?:string}) {
@@ -29,8 +29,8 @@ export function Exceptions({groupId}:{groupId?:string}) {
   const statistics=groups.data.some(g=>g.id===(scope?.group_id||group)&&g.statistics_mode)
   const correctionPath=scope?.project_id&&scope.subject_id&&scope.group_id?examPath({projectId:scope.project_id,subjectId:scope.subject_id,gradeId:scope.grade_id||unassignedGrade,groupId:scope.group_id,section:'scans',scanTab:'correct',correction:{batchId:scope.batch_id,pageId:scope.page_id,submissionId:scope.submission_id}}):undefined
   return <Space direction="vertical" size={16} style={{width:'100%'}}>
-    <Card title="异常与优秀卷" extra={<Button onClick={list.reload} loading={list.loading}>刷新</Button>}>
-      <Space wrap style={{marginBottom:16}}>{!groupId && <HierarchyPicker allowClear placeholder="全部题卡" value={group} onChange={value=>{setGroup(value);setSelected([])}}/>}<TagPicker compact allowClear clearLabel="全部状态" value={status} options={[{label:'待核查',value:'open',color:'orange'},{label:'已处理',value:'resolved',color:'green'}]} onChange={value=>{setStatus(value);setSelected([])}}/><Button onClick={()=>download(`/exports/exceptions?${new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{}})}`,'异常核查.csv').catch(e=>message.error(e.message))}>导出</Button><Button disabled={!selected.length} onClick={()=>{setBulk(true);setResolution('')}}>批量处理（{selected.length}）</Button></Space>
+    <Card title="异常卷" extra={<Button onClick={list.reload} loading={list.loading}>刷新</Button>}>
+      <Space wrap style={{marginBottom:16}}>{!groupId && <HierarchyPicker allowClear statisticsUnits placeholder="全部题卡" value={group} onChange={value=>{setGroup(value);setSelected([])}}/>}<TagPicker compact allowClear clearLabel="全部状态" value={status} options={[{label:'待核查',value:'open',color:'orange'},{label:'已处理',value:'resolved',color:'green'}]} onChange={value=>{setStatus(value);setSelected([])}}/><Button onClick={()=>download(`/exports/exceptions?${new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{}})}`,'异常核查.csv').catch(e=>message.error(e.message))}>导出</Button><Button disabled={!selected.length} onClick={()=>{setBulk(true);setResolution('')}}>批量处理（{selected.length}）</Button></Space>
       <ErrorNotice error={list.error||projects.error||subjects.error||groups.error} retry={list.reload}/>
       <Table rowKey="id" loading={list.loading} dataSource={list.data} rowSelection={{selectedRowKeys:selected,onChange:keys=>setSelected(keys.map(String))}} columns={[
         {title:'类型',dataIndex:'kind',render:value=>kinds[value]||value},

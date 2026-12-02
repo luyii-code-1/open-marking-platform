@@ -395,6 +395,21 @@ internal static class ScannerBridgeSelfTest
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
             await CheckStatisticsUnitPool(settingsRoot);
+            var oldStatisticsBatch = new BatchRow {
+                Id = Guid.NewGuid().ToString(), ConfigSha256 = "statistics-old-hash",
+                TemplateJson = "{\"candidate_length\":3,\"layout_version\":3}"
+            };
+            var statisticsGroup = JsonSerializer.SerializeToElement(new { config_sha256 = oldStatisticsBatch.ConfigSha256, statistics_mode = true });
+            var wrongHash = JsonSerializer.SerializeToElement(new { config_sha256 = "different", statistics_mode = true });
+            Check(!DesktopController.RefreshBatchStatisticsMode(oldStatisticsBatch, wrongHash), "Statistics metadata bypassed the saved hash.");
+            var local = new LocalQueue(settingsRoot);
+            local.AddBatch(oldStatisticsBatch);
+            local.SaveDesktopBatch(oldStatisticsBatch);
+            Check(DesktopController.RefreshBatchStatisticsMode(oldStatisticsBatch, statisticsGroup), "An old numbered statistics batch did not gain the recognition mode.");
+            local.UpdateBatchStatisticsMode(oldStatisticsBatch.Id);
+            var upgraded = JsonSerializer.Deserialize<JsonElement>(new LocalQueue(settingsRoot).Batches().Single(b=>b.Id==oldStatisticsBatch.Id).TemplateJson);
+            Check(upgraded.GetProperty("statistics_mode").GetBoolean() && upgraded.GetProperty("candidate_length").GetInt32()==3 && upgraded.GetProperty("layout_version").GetInt32()==3,
+                "Statistics metadata update altered the original batch template geometry.");
             await CheckDiagnosticsOutbox(settingsRoot);
             var first="https://first.example/api/v1/";
             var second="https://second.example/api/v1/";

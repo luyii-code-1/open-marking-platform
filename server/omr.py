@@ -1,13 +1,17 @@
 """Shared image recognition used by server recovery and the desktop worker."""
 import math
+from io import BytesIO
 from itertools import product
 import cv2
 import numpy as np
 import zxingcpp
+from PIL import Image
 from . import compatible_omr, statistics_sheet
 
 ABSENT_X, ABSENT_Y = 124, 45
 ENGINE_VERSION = "omp-omr-3"
+MAX_WORKING_PIXELS = 40_000_000
+MAX_CAPTURE_PIXELS = 80_000_000
 
 
 def manual_binding(template):
@@ -47,9 +51,23 @@ def bubbles(question,region):
 
 
 def decode(data,template=None):
+    # Keep 600 DPI A3 originals intact on disk and cap the recognition buffer.
+    # Inspect dimensions before OpenCV can allocate the decoded source.
+    try:
+        with Image.open(BytesIO(data)) as source:
+            pixels = source.width * source.height
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ValueError('图片无效或尺寸不受支持') from error
+    if pixels > MAX_CAPTURE_PIXELS:
+        raise ValueError('图片超过8000万像素')
     array=np.frombuffer(data,dtype=np.uint8)
     image=cv2.imdecode(array,cv2.IMREAD_GRAYSCALE)
-    if image is None or image.size>40_000_000:raise ValueError('图片无效或像素超过4000万')
+    if image is None or image.size > MAX_CAPTURE_PIXELS:
+        raise ValueError('图片无效或尺寸不受支持')
+    if image.size > MAX_WORKING_PIXELS:
+        scale = math.sqrt(MAX_WORKING_PIXELS / image.size)
+        interpolation = cv2.INTER_NEAREST if _bitonal_image(image) else cv2.INTER_AREA
+        image = cv2.resize(image, (int(image.shape[1] * scale), int(image.shape[0] * scale)), interpolation=interpolation)
     if template and compatible_omr.profile(template):
         return image, ''
     if template and manual_binding(template):
@@ -192,7 +210,14 @@ def _bitonal_image(image):
         sample = compatible_omr.grayscale(sample)
     levels = cv2.calcHist([sample], [0], None, [256], [0, 256]).ravel()
     dark, light = levels[:9].sum(), levels[247:].sum()
-    return dark >= sample.size * .001 and dark + light >= sample.size * .997
+    if dark < sample.size * .001:
+        return False
+    if dark + light >= sample.size * .997:
+        return True
+    # JPEG rings around black text introduce intermediate levels, while
+    # the underlying black and white peaks still dominate both ends.
+    near_extremes = levels[:29].sum() + levels[227:].sum()
+    return near_extremes >= sample.size * .997 and dark + light >= sample.size * .985
 
 
 def _ink_crop(page, x, y, radius):
@@ -207,10 +232,11 @@ def _weak_choice(crop, printed_letter, *, bridge_gap=False):
         return False
     original = dark
     if bridge_gap:
-        # At 4 pixels/mm accept one missing column only when the stroke
+        # At 4 pixels/mm accept one depleted column only when the stroke
         # continues on both sides of the gap in at least two rows.
-        track = dark[:, :-2] & dark[:, 2:]
-        gaps = ~dark[:, 1:-1].any(axis=0) & (track.sum(axis=0) >= 2)
+        middle = dark[:, 1:-1]
+        track = dark[:, :-2] & dark[:, 2:] & (middle == 0)
+        gaps = (middle.sum(axis=0) <= 1) & (track.sum(axis=0) >= 2)
         if np.count_nonzero(gaps) == 1:
             dark = dark.copy()
             dark[:, 1:-1] |= track * gaps
@@ -280,9 +306,13 @@ def recognize(image,template,side,corners=None):
                         statistics_layout and style in ('compact', 'bracket')
                     )
                     radius = 2.6 if style == 'bracket' else 1.1 if style == 'statistics' else 1.5
-                    bridge_gap = bool(selected) and question['type'] == 'multiple' and not printed_letter
-                    weak = [label for label, x, y in options if label not in selected and
-                            _weak_choice(_ink_crop(normalized, x, y, radius), printed_letter, bridge_gap=bridge_gap)]
+                    crops = [(label, _ink_crop(normalized, x, y, radius)) for label, x, y in options if label not in selected]
+                    weak = [label for label, crop in crops if _weak_choice(crop, printed_letter)]
+                    if question['type'] == 'multiple' and not printed_letter:
+                        recovered = [label for label, crop in crops if label not in weak and
+                                     _weak_choice(crop, printed_letter, bridge_gap=True)]
+                        if selected or len(weak) + len(recovered) >= 2:
+                            weak.extend(recovered)
                     if question['type'] == 'multiple' or len(weak) == 1:
                         selected = sorted(selected + weak)
                 selections[question['id']] = selected

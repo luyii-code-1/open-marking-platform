@@ -1,0 +1,84 @@
+"""Validate the source numbering of subjective items submitted by external AI."""
+import re
+from unicodedata import normalize
+
+
+# Only standalone part markers count here. Section titles may end in a
+# parenthesized number range or a score.
+_NESTED = re.compile(
+    r'(?:第\s*)?(?:\d+\s*[.、:]?\s*)?'
+    r'\(\s*(?:[0-9]{1,4}|[a-z]|[ivxlcdm]{1,8}|[一二三四五六七八九十甲乙丙丁]{1,4})\s*\)',
+    re.IGNORECASE,
+)
+_CIRCLED = re.compile(r'(?:(?:第\s*)?\d+\s*[.．、:：]?\s*)?[①-⑳㉑-㉟㊱-㊿❶-❿]')
+_PRINTED_NUMBER = re.compile(r'(?:第\s*)?(\d{1,6})(?=\s*[.、:题]|\s|$)')
+_NUMBER_ONLY = re.compile(r'(?:第\s*)?\d{1,6}\s*[.、:题]?')
+_RANGE = re.compile(r'(\d{1,4})\s*[-–—~〜至]\s*(\d{1,4})\s*\)?$')
+
+
+def major_subjective_label(value, number):
+    if not isinstance(value, str) or any(ord(character) < 32 for character in value):
+        raise ValueError(f'第 {number} 题须提交原卷上的主编号或独立节名称')
+    text = ' '.join(value.split())
+    normalized = normalize('NFKC', text)
+    if not 1 <= len(text) <= 40:
+        raise ValueError(f'第 {number} 题的主编号或独立节名称须为 1 至 40 个字符')
+    if _NESTED.match(normalized) or _CIRCLED.match(text):
+        raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分')
+    printed = _PRINTED_NUMBER.match(normalized)
+    if printed and int(printed[1]) != number:
+        raise ValueError(f'第 {number} 题须沿用原卷主编号 {printed[1]}')
+    return text
+
+
+def _part_label(value):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 20:
+        raise ValueError('每个小问标签须为 1 至 20 个字符')
+    return normalize('NFKC', value.strip())
+
+
+def subjective_unit_range(number, printed, span=None):
+    raw = _RANGE.search(normalize('NFKC', printed))
+    printed_span = [int(raw[1]), int(raw[2])] if raw else None
+    if span is None and printed_span is None:
+        return None
+    if (not isinstance(span, list) or len(span) != 2 or any(type(item) is not int for item in span)
+            or not number == span[0] < span[1] <= 9999 or printed_span and printed_span != span):
+        raise ValueError(f'第 {number} 题的独立大节须提交实际印刷题号范围，number 取首个小题号')
+    return span
+
+
+def check_subjective_unit_overlap(span, all_numbers):
+    if any(span[0] < number <= span[1] for number in all_numbers):
+        raise ValueError(f'第 {span[0]}–{span[1]} 题属于同一大节，请合并为一个主观阅卷项')
+
+
+def validate_subjective_units(raw, questions):
+    """Match one scoring item to each source unit and all its named answer parts."""
+    written = {question['number']: question for question in questions if question['type'] == 'subjective'}
+    if not isinstance(raw, list) or len(raw) != len(written):
+        raise ValueError('subjective_units 须逐一对应原卷的主观大题或独立大节，每个单位仅提交一条主观题')
+    all_numbers = {question['number'] for question in questions}
+    units = {}
+    for unit in raw:
+        number = unit.get('number') if isinstance(unit, dict) else None
+        if type(number) is not int or number not in written or number in units:
+            raise ValueError('subjective_units 的主编号须与主观题一一对应，请合并题内小问')
+        printed = major_subjective_label(unit.get('printed'), number)
+        parts = unit.get('parts')
+        if not isinstance(parts, list) or len(parts) > 100:
+            raise ValueError(f'第 {number} 题须列出原卷的小问标签，无小问时填空数组')
+        question = written[number]
+        layout_parts = [part['label'] for part in question.get('subitems', [])] or question.get('blank_labels', [])
+        if [_part_label(part) for part in parts] != [_part_label(part) for part in layout_parts]:
+            raise ValueError(f'第 {number} 题的小问须按原卷顺序完整放入同一大题的 subitems 或 blank_labels')
+        clean = {'number': number, 'printed': printed, 'parts': list(parts)}
+        if span := subjective_unit_range(number, printed, unit.get('range')):
+            check_subjective_unit_overlap(span, all_numbers)
+            if len(parts) < span[1] - span[0] + 1:
+                raise ValueError(f'第 {span[0]}–{span[1]} 题须为每个印刷小题保留作答区与标签')
+            clean['range'] = span
+        if 'label' not in question and not _NUMBER_ONLY.fullmatch(normalize('NFKC', printed)):
+            question['label'] = printed
+        units[number] = clean
+    return [units[number] for number in sorted(units)]

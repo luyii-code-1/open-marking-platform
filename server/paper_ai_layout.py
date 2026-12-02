@@ -8,6 +8,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 
 from . import sheet_style
+from .ai_question_units import major_subjective_label, validate_subjective_units
 from .omr import dimensions, panels
 from .paper_fonts import FONT
 from .subjective_layout import required_height
@@ -72,7 +73,7 @@ def _answer_format(data, label):
     return item
 
 
-def validate_paper_spec(body, *, statistics=False):
+def validate_paper_spec(body, *, statistics=False, require_subjective_units=False):
     """Keep only recognised exam facts and layout hints from the request."""
     questions = body.get('questions')
     if not isinstance(questions, list) or not 1 <= len(questions) <= _MAX_QUESTIONS:
@@ -106,8 +107,10 @@ def validate_paper_spec(body, *, statistics=False):
             raise ValueError(f'{label}满分应为 0.01 至 1000 的分值，未知时用 null')
         item = dict(number=number, type=kind, points=points)
         if kind == 'subjective':
+            if 'parent_number' in question:
+                raise ValueError(f'{label}属于另一道大题，请放入所属大题的 subitems')
             if 'label' in question:
-                item['label'] = _plain(question['label'], 40, label + '印刷题号')
+                item['label'] = major_subjective_label(question['label'], number)
             if 'subitems' in question:
                 subitems = question['subitems']
                 if (not isinstance(subitems, list) or not 1 <= len(subitems) <= 32
@@ -117,6 +120,8 @@ def validate_paper_spec(body, *, statistics=False):
                     raise ValueError(f'{label}请把插图关联到对应作答分项')
                 item['subitems'] = []
                 for subitem in subitems:
+                    if {'number', 'type', 'points'} & subitem.keys():
+                        raise ValueError(f'{label}的小问只配置标签和作答区域，请在大题上统一设分')
                     marker = _plain(subitem.get('label'), 20, label + '小题标记')
                     item['subitems'].append({'label': marker, **_answer_format(subitem, f'{label} {marker}')})
                 markers = [subitem['label'] for subitem in item['subitems']]
@@ -133,6 +138,9 @@ def validate_paper_spec(body, *, statistics=False):
         raise ValueError('待核对事项应为不超过 12 项的列表')
     spec = dict(questions=sorted(result, key=lambda q: q['number']),
                 notes=list(dict.fromkeys(_plain(note, 120, '待核对事项') for note in notes)))
+    if not statistics and ('subjective_units' in body or require_subjective_units
+                           and any(question['type'] == 'subjective' for question in result)):
+        spec['subjective_units'] = validate_subjective_units(body.get('subjective_units'), result)
     if 'paper' in body:
         if body['paper'] not in ('A3', 'A4'):
             raise ValueError('纸型应为 A3 或 A4')

@@ -681,7 +681,7 @@ function Scanner() {
     }
   }
 
-  const startNormalUpload = useCallback(async (retryBatchIds?: string[]) => {
+  const startNormalUpload = useCallback(async (retryBatchIds?: string[], automatic = false) => {
     if (!hostCaps.normalUpload) {
       message.warning('当前客户端宿主暂不支持仅上传正常卷，请更新安装包后使用。')
       return
@@ -694,12 +694,12 @@ function Scanner() {
         job_key: `uploadNormal:${scopeKey}:${Date.now()}:${(retryBatchIds || []).join(',')}`,
         retry_batch_ids: retryBatchIds || [],
       })
-      await reload()
     } catch (e) {
-      message.error((e as Error).message)
-      await reload()
+      if (!automatic) message.error((e as Error).message)
+      await reload().catch(() => {})
       throw e
     }
+    await reload().catch(() => {})
   }, [hostCaps.normalUpload, batchId, groupId, scopeKey, message, reload])
 
   function confirmBatchUpload() {

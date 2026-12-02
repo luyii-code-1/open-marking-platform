@@ -64,6 +64,10 @@ public sealed partial class LocalQueue
         "UPDATE batches SET roster_json=$roster,roster_mode=$mode WHERE id=$id",
         ("$id", batchId), ("$roster", rosterJson), ("$mode", rosterMode));
 
+    internal void UpdateBatchStatisticsMode(string batchId) => Execute(
+        "UPDATE batches SET template_json=json_set(template_json,'$.statistics_mode',json('true')) WHERE id=$id",
+        ("$id", batchId));
+
     public void UpdateLocalGroupMetadata(BatchRow[] sheets,string label,int expectedCount)
     {
         using var db=Open();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();

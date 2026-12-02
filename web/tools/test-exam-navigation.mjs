@@ -76,6 +76,14 @@ for (const gradeId of statisticsCard.grade_ids) {
 }
 assert.equal(resolveExam({ projectId: 'p1', subjectId: 's1', groupId: statisticsCard.id, gradeId: 'grade-c' },
   projects, subjects, [...groups, statisticsCard]).invalid, true)
+const scanProjects = [{ ...projects[0], category: 'statistics' }, projects[1]]
+const scanOptions = groupOptions(scanProjects, subjects, [...groups, statisticsCard], [
+  { id: 'grade-a', name: '高一' }, { id: 'grade-b', name: '高二' },
+], true)
+assert.deepEqual(scanOptions[0].children[0].children.filter(card => card.value === statisticsCard.id), [
+  { value: statisticsCard.id, label: '跨年级调查 · 高一、高二' },
+])
+assert.equal(scanOptions[1].children[0].children[0].children[0].value, 'g2')
 assert.equal(defaultGroup(subjects[0], groups), undefined)
 assert.equal(defaultGroup(subjects[1], groups)?.id, 'g2')
 assert.equal(defaultGroup(subjects[1], [...groups, { id: 'g3', name: '备用', subject_id: 's2' }]), undefined)

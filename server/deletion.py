@@ -21,11 +21,13 @@ LABELS = {
     'submissions': '答卷', 'statistics-responses': '统计答卷', 'assignments': '教师分配', 'tasks': '阅卷任务',
     'answer-slices': '答题图版本', 'exceptions': '异常与优秀卷记录',
     'page-alignments': '页面定位记录', 'publication-events': '成绩发布记录', 'regrade-events': '重阅记录',
+    'statistics-group-creation-requests': '题卡创建请求',
 }
 # Follow ownership only. Shared students, accounts, assets, libraries and archives
 # must not be pulled into the hierarchy just because a record references them.
 CHILDREN = (
     ('subjects', ('project_id',)), ('groups', ('subject_id',)),
+    ('statistics-group-creation-requests', ('subject_id',)),
     ('room-tags', ('project_id','group_id')),
     ('templates', ('group_id',)), ('scan-batches', ('group_id',)), ('rosters', ('group_id',)),
     ('pages', ('batch_id',)), ('submissions', ('group_id',)), ('statistics-responses', ('group_id',)),

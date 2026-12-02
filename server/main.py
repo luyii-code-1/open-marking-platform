@@ -251,10 +251,16 @@ def create_route(kind):
                 value['created_at']=time.time()
             if kind=='subjects' and value.get('group_mode','custom') not in ('custom','default'):raise HTTPException(422,'分组方式无效')
             if kind=='groups':
-                from .statistics_projects import is_statistics_group
+                from .statistics_projects import is_statistics_group, statistics_group_creation_receipt
                 grouping=value.pop('statistics_grouping', None)
                 if 'statistics_grouping' in body and (grouping not in ('shared','per_grade') or not is_statistics_group(db,value)):
                     raise HTTPException(422,'请选择统计题卡的年级分组方式')
+                receipt = None
+                if grouping and 'request_id' in body:
+                    value.pop('request_id')
+                    receipt, replay = statistics_group_creation_receipt(db, body, current['id'])
+                    if replay is not None:
+                        return replay
                 value['template_id']=None
                 value.pop('statistics_group', None)
                 value.setdefault('roster_mode','open')
@@ -277,11 +283,16 @@ def create_route(kind):
                 else:
                     value['conversion_mode']='none'
                     value['conversion_id']=None
-                if grouping == 'per_grade':
-                    return {'groups': [put(db,kind,{**value,'grade_id':grade_id,'grade_ids':[grade_id]},current['id'])
-                                       for grade_id in value['grade_ids']]}
-                if grouping == 'shared':
-                    return {'groups': [put(db,kind,value,current['id'])]}
+                if grouping:
+                    units = [value]
+                    if grouping == 'per_grade':
+                        units = [{**value, 'grade_id': grade_id, 'grade_ids': [grade_id]}
+                                 for grade_id in value['grade_ids']]
+                    groups = [put(db, kind, unit, current['id']) for unit in units]
+                    if receipt is not None:
+                        put(db, 'statistics-group-creation-requests',
+                            {**receipt, 'group_ids': [group['id'] for group in groups]}, current['id'])
+                    return {'groups': groups}
             if kind=='classes':
                 from .school import assign_class
                 assign_class(db,value,body,current['id'])
@@ -347,7 +358,8 @@ def create_route(kind):
                     raise HTTPException(422,'请先发布题卡')
                 template=require(db,group['template_id'],'templates')
                 from .scanner_pipeline import statistics_batch_grade
-                selected_grade_id=statistics_batch_grade(db,group,template,body.get('statistics_grade_id'))
+                selected_grade_id=statistics_batch_grade(
+                    db,group,template,body.get('statistics_grade_id'),default_to_sole_grade=True)
                 if selected_grade_id is not None:value['statistics_grade_id']=selected_grade_id
                 if template.get('statistics_mode') or statistics_sheet.enabled(template):
                     value['room']=''
@@ -498,17 +510,21 @@ def pages(identifier:str,response:Response,current=Depends(scan_admin)):
     with connect() as db:
         scan_batch(db,identifier,current)
         open_reasons={}
+        pending_reviews=set()
         for exc in find(db,'exceptions',batch_id=identifier,status='open'):
             if exc.get('kind')=='excellent':continue
             pid=exc.get('page_id')
             if pid and exc.get('reason'):open_reasons.setdefault(pid,exc['reason'])
+            if pid and exc.get('kind')=='scan_quality' and exc.get('source')=='scanner':pending_reviews.add(pid)
         rows=find(db,'pages',batch_id=identifier)
         rows.sort(key=lambda p:(p['side'],p['sequence']))
-        return [{**p,**({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {})} for p in rows]
+        return [{**p,**({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {}),
+                 **({'cloud_review_pending':True} if p['id'] in pending_reviews else {})} for p in rows]
 
 
 @app.post('/api/v1/scan-batches/{identifier}/pages')
-def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side:str=Form(),sequence:int=Form(),quality_report:str=Form('{}'),current=Depends(scan_admin)):
+def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side:str=Form(),sequence:int=Form(),
+                quality_report:str=Form('{}'),pending_review:bool=Form(False),current=Depends(scan_admin)):
     from .scan_quality import parse,ISSUES
     quality=parse(quality_report)
     from uuid import UUID
@@ -524,36 +540,49 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         existing=get(db,capture_id,'pages')
         if existing:
             if existing['sha256']!=digest or existing['batch_id']!=identifier or existing['side']!=side or existing['sequence']!=sequence: raise HTTPException(409,'采集编号冲突')
-            if existing['status']=='quarantined': return JSONResponse(status_code=409,content={**existing,'detail':'该页已隔离，批次冻结'})
+            if existing['status']=='quarantined' and not (pending_review and existing.get('review_upload')):
+                return JSONResponse(status_code=409,content={**existing,'detail':'该页已隔离，批次冻结'})
             return existing
         group=require(db,batch['group_id'],'groups')
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if group.get('template_id')!=batch['template_id']:raise HTTPException(409,'本批次题卡已更换，请使用当前正式题卡新建批次')
-        if batch['status'] in ('frozen','paired'): raise HTTPException(409,'批次已冻结或已确认')
+        if batch['status']=='paired' or (batch['status']=='frozen' and not pending_review):
+            raise HTTPException(409,'批次已冻结或已确认')
         template=require(db,batch['template_id'],'templates')
         try:image,value=paper.decode(data,template)
         except ValueError as error:raise HTTPException(422,str(error))
         if side=='back' and template['sides']==1: raise HTTPException(422,'单面题卡不需要背面')
-        if any(p['batch_id']==identifier and p['side']==side and p['sequence']==sequence and not p.get('excluded') for p in objects(db,'pages')): raise HTTPException(409,'该顺序已采集，请处理补扫')
+        duplicate_slot=any(p['side']==side and p['sequence']==sequence and not p.get('excluded')
+                           for p in find(db,'pages',batch_id=identifier))
+        if duplicate_slot and not pending_review:raise HTTPException(409,'该顺序已采集，请处理补扫')
         from .lifecycle import writable
         writable(db,'scan-batches',batch)
         page={'id':capture_id,'batch_id':identifier,'side':side,'sequence':sequence,'sha256':digest,'status':'received','candidate_number':None,'image_url':f'/api/v1/pages/{capture_id}/image'}
-        if quality:
-            page['scanner_quality']=quality
-            if quality['issues']:
-                batch['status']='frozen'
-                put(db,'scan-batches',batch,current['id'])
-                put(db,'exceptions',{'batch_id':identifier,'group_id':batch['group_id'],'page_id':capture_id,'kind':'scan_quality','source':'scanner','status':'open','reason':'；'.join(ISSUES[i] for i in quality['issues']),'evidence':quality},current['id'])
+        if quality:page['scanner_quality']=quality
+        has_quality_issues=bool(quality and quality['issues'])
+        if pending_review or has_quality_issues:
+            if pending_review:page['review_upload']=True
+            batch['status']='frozen'
+            put(db,'scan-batches',batch,current['id'])
+            review_reasons=[ISSUES[i] for i in quality['issues']] if has_quality_issues else []
+            if duplicate_slot:review_reasons.append('同一面和序号已采集，请确认需保留的原图')
+            put(db,'exceptions',{'batch_id':identifier,'group_id':batch['group_id'],'page_id':capture_id,
+                'kind':'scan_quality','source':'scanner','status':'open',
+                'reason':'；'.join(review_reasons) or '扫描台已上传异常原图，待人工核查',
+                **({'evidence':quality} if quality else {})},current['id'])
+        if duplicate_slot or (pending_review and quality and {'wrong_paper','multiple_qr'}.intersection(quality['issues'])):
+            page['status']='quarantined'
         status=200
         if not paper.manual_binding(template) and value!=paper.code(template,side):
             page['status']='quarantined'; batch['status']='frozen'
             put(db,'scan-batches',batch,current['id'])
             put(db,'exceptions',{'batch_id':identifier,'page_id':capture_id,'kind':'wrong_paper','status':'open','reason':'二维码与所选考卷或面不符'},current['id'])
-            status=409
+            if not pending_review:status=409
         put(db,'pages',page,current['id'])
-        if status==200:
-            from .jobs import create_job
-            job=create_job(db,'process-page',{'page_id':capture_id})
+        from .jobs import create_job, project_for_page
+        job=None
+        if page['status']!='quarantined':job=create_job(db,'process-page',{'page_id':capture_id})
+        elif pending_review:job=create_job(db,'mirror',{'relative':'pages/'+capture_id+'.image','project_id':project_for_page(db,page)})
         storage=database.ROOT/'pages';storage.mkdir(parents=True,exist_ok=True)
         path=storage/(capture_id+'.image');temporary=path.with_suffix('.tmp')
         try:
@@ -561,11 +590,12 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
-    if status==200:
+    if job:
         from .jobs import dispatch
         dispatch(job['id'])
         with connect() as db:page=require(db,capture_id,'pages')
-    return JSONResponse(status_code=status,content={**page,'quality_review_required':bool(quality and quality['issues'])} if status==200 else {**page,'detail':'扫描中断：二维码不符，批次已冻结'})
+    return JSONResponse(status_code=status,content={**page,'quality_review_required':pending_review or has_quality_issues}
+                        if status==200 else {**page,'detail':'扫描中断：二维码不符，批次已冻结'})
 
 
 @app.get('/api/v1/pages/{identifier}/image')
@@ -588,7 +618,12 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         template=require(db,batch['template_id'],'templates')
         all_pages=[p for p in find(db,'pages',batch_id=identifier) if not p.get('excluded')]
-        page_list=[p for p in all_pages if not p.get('linked_submission_id')]
+        anonymous = not statistics_sheet.uses_candidate_number(template)
+        confirmed_pages = set()
+        if anonymous:
+            responses = find(db, 'statistics-responses', batch_id=identifier)
+            confirmed_pages = {page_id for response in responses for page_id in response.get('pages', [])}
+        page_list=[p for p in all_pages if not p.get('linked_submission_id') and p['id'] not in confirmed_pages]
         if all_pages and not page_list:
             batch['status']='paired';return put(db,'scan-batches',batch,current['id'])
         fronts=sorted([p for p in page_list if p['side']=='front'],key=lambda p:p['sequence'])
@@ -596,7 +631,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if not fronts or (template['sides']==2 and len(fronts)!=len(backs)): raise HTTPException(409,'正反面数量不符')
         if any(p['status']=='received' for p in page_list):raise HTTPException(425,'页面正在后台识别，请稍后重试')
         if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
-        if not statistics_sheet.uses_candidate_number(template):
+        if anonymous:
             from .statistics_projects import confirm
             page_sets=[[front]+([backs[i]] if template['sides']==2 else []) for i,front in enumerate(fronts)]
             local=[{'candidate_number':None,'pages':[p['id'] for p in pages]} for pages in page_sets]

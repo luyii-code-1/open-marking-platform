@@ -272,6 +272,7 @@ def _public(state):
         'id': state['id'],
         **({'mode': _mode(state)} if _mode(state) != 'compatible' else {}),
         **({'statistics': True, 'candidate_enabled': state['candidate_enabled']} if state.get('statistics') else {}),
+        **({'major_subjective_units': True} if state.get('major_subjective_units') else {}),
         'status': _status(state),
         'samples': [
             {k: sample[k] for k in ('id', 'page', 'width', 'height')}
@@ -357,6 +358,8 @@ def _session_record(db, group_id, template, owner_id, *, mode='compatible'):
     }
     if template.get('statistics_mode') is True or template.get('statistics_sheet') is True:
         state.update(statistics=True, candidate_enabled=template.get('candidate_enabled', True))
+    elif mode in ('paper', 'compatible'):
+        state['major_subjective_units'] = True
     return state, _issue_token(state, now), retired
 
 
@@ -813,7 +816,8 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
             raise ValueError('原卷制卡数据过大，请只提交题目信息')
         if _TOKEN_RE.search(encoded):
             raise ValueError('请将凭据放在请求头中，制卡数据只提交题目信息')
-        proposal = validate_paper_spec(body, statistics=bool(state.get('statistics')))
+        proposal = validate_paper_spec(body, statistics=bool(state.get('statistics')),
+                                       require_subjective_units=bool(state.get('major_subjective_units')))
         signature = hashlib.sha256(json.dumps(
             proposal, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False,
         ).encode()).hexdigest()
@@ -933,6 +937,7 @@ def update_layout(session_id: str, page: int, body: dict, authorization: str | N
         layout = validate_page_layout(
             body, state['paper'], page, statistics=bool(state.get('statistics')),
             candidate_enabled=state.get('candidate_enabled', True),
+            require_major_labels=bool(state.get('major_subjective_units')),
         )
     except (ValueError, TypeError, OverflowError) as exc:
         raise _error(422, str(exc)[:400]) from exc

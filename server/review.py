@@ -476,11 +476,18 @@ def skip(identifier:str,current=Depends(user)):
 
 @router.post('/tasks/{identifier}/report')
 def report(identifier:str,body:dict,current=Depends(user)):
-    if body.get('kind') not in ('exception','excellent'): raise HTTPException(422,'报告类型无效')
+    if body.get('kind') != 'exception': raise HTTPException(422,'报告类型无效')
+    reason=body.get('reason','')
+    if not isinstance(reason,str) or len(reason.strip())>500:
+        raise HTTPException(422,'异常说明最多 500 字')
     with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
         task=own_task(db,identifier,current)
         _ensure_task_group_unlocked(db,task)
-        return put(db,'exceptions',{'task_id':identifier,'submission_id':task['submission_id'],'kind':body['kind'],'reason':str(body.get('reason','')),'status':'open'},current['id'])
+        current_report=next((item for item in find(db,'exceptions',task_id=task['id'])
+                             if item.get('kind')=='exception' and item.get('status')=='open'),None)
+        if current_report:return current_report
+        return put(db,'exceptions',{'task_id':task['id'],'submission_id':task['submission_id'],'kind':'exception','reason':reason.strip(),'status':'open'},current['id'])
 
 
 @router.get('/tasks/{identifier}/image')
@@ -549,6 +556,7 @@ def exceptions(group_id:str|None=None,status:str|None=None,room_tag_id:str|None=
         from .room_tags import exception_source,includes,view as room_view
         output=[]
         for item in objects(db,'exceptions'):
+            if item.get('kind')=='excellent':continue
             source=exception_source(db,item)
             item={**item,'room_tags':room_view(db,source.get('room_tags',[]))}
             if not includes(item,room_tag_id):continue

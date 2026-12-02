@@ -29,6 +29,10 @@ assert.deepEqual(mod.scannerBatchGradePolicy(grades, { statistics_grade_scope: t
 assert.equal(mod.scannerBatchGradePolicy(grades, { statistics_grade_scope: true }, 'retired-grade').canCreate, false)
 assert.equal(mod.scannerBatchGradePolicy(grades, {}).upgradeRequired, true)
 assert.equal(mod.scannerBatchGradePolicy([], {}).canCreate, true)
+assert.deepEqual(mod.scannerBatchGradePolicy([grades[0]], { statistics_grade_scope: true }),
+  { gradeId: grades[0].id, required: true, upgradeRequired: false, canCreate: true })
+assert.deepEqual(mod.scannerBatchGradePolicy([grades[0]], { statistics_unit_pool: true }),
+  { gradeId: grades[0].id, required: false, upgradeRequired: false, canCreate: true })
 
 const samplePapers = [
   {

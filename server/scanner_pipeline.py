@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect, find, get, objects, put
 from .dependencies import require, scan_admin, scan_batch
+from .identifiers import canonical
 from .lifecycle import writable
 from .candidate_numbers import resolve_scanned_students, scanner_student_index
 from .school import enroll_students_in_group, group_grade_ids, group_students
@@ -60,11 +61,14 @@ def scanner_grade_metadata(group, grade_names):
                                              for identifier in grade_ids if identifier in grade_names]}
 
 
-def statistics_batch_grade(db, group, template, identifier):
+def statistics_batch_grade(db, group, template, identifier, *, default_to_sole_grade=False):
+    grade_ids = group_grade_ids(group)
+    if identifier is None and default_to_sole_grade and template.get('statistics_mode') and len(grade_ids) == 1:
+        identifier = grade_ids[0]
     if identifier is None:
         return None
     if (not template.get('statistics_mode') or not isinstance(identifier, str)
-            or identifier not in group_grade_ids(group) or get(db, identifier, 'grades') is None):
+            or identifier not in grade_ids or get(db, identifier, 'grades') is None):
         raise HTTPException(422, '请选择此统计题卡的适用年级')
     return identifier
 
@@ -163,6 +167,22 @@ def batch_context(db, identifier, current):
 def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
     try: identifier = str(UUID(identifier))
     except ValueError: raise HTTPException(422, '批次编号无效')
+    group_id = canonical(body.get('group_id'))
+    template_id = canonical(body.get('template_id'))
+    grade_id = body.get('statistics_grade_id')
+    if grade_id is not None:
+        canonical(grade_id)
+    room_tag_ids = body.get('room_tag_ids', [])
+    if not isinstance(room_tag_ids, list):
+        raise HTTPException(422, '考场标签编号无效')
+    room_tag_ids = [canonical(tag_id) for tag_id in room_tag_ids]
+    if len(room_tag_ids) != len(set(room_tag_ids)):
+        raise HTTPException(422, '考场标签编号无效')
+    mode = body.get('capture_mode', 'separate')
+    order = body.get('back_order', 'same')
+    room = body.get('room', '')
+    if mode not in ('duplex', 'separate') or order not in ('same', 'reverse') or not isinstance(room, str) or len(room) > 100:
+        raise HTTPException(422, '采集方式、背面顺序或备注无效')
     local_batch_name = body.get('local_batch_name')
     if local_batch_name is not None:
         if not isinstance(local_batch_name, str) or len(local_batch_name.strip()) > 100:
@@ -185,24 +205,28 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
         db.execute('BEGIN IMMEDIATE'); existing = get(db, identifier, 'scan-batches')
         if existing:
             batch, _, template = batch_context(db, identifier, current)
-            if any(body.get(k) != batch.get(k) for k in ('group_id', 'template_id', 'template_revision', 'config_sha256', 'back_order', 'capture_mode')): raise HTTPException(409, '本地批次与服务器记录不一致')
-            if body.get('statistics_grade_id') != batch.get('statistics_grade_id'):
+            if (group_id != batch.get('group_id') or template_id != batch.get('template_id')
+                    or body.get('template_revision') != batch.get('template_revision')
+                    or body.get('config_sha256') != batch.get('config_sha256')
+                    or order != batch.get('back_order', 'same') or mode != batch.get('capture_mode', 'separate')):
+                raise HTTPException(409, '本地批次与服务器记录不一致')
+            if grade_id != batch.get('statistics_grade_id'):
                 raise HTTPException(409, '本地年级与批次记录不一致')
-            if statistics_sheet.uses_absence_mark(template) and sorted(body.get('room_tag_ids',[]))!=sorted(t['id'] for t in batch.get('room_tags',[])):
+            if statistics_sheet.uses_absence_mark(template) and sorted(room_tag_ids)!=sorted(t['id'] for t in batch.get('room_tags',[])):
                 raise HTTPException(409,'本地考场标签与批次记录不一致')
             missing_meta = {k: v for k, v in meta_fields.items() if not batch.get(k)}
             if missing_meta:
                 return put(db, 'scan-batches', {**batch, **missing_meta}, current['id'])
             return batch
-        group = require(db, body.get('group_id'), 'groups'); writable(db, 'groups', group)
+        group = require(db, group_id, 'groups'); writable(db, 'groups', group)
         if group.get('frozen'): raise HTTPException(409, RESULTS_REVIEW_GUIDE)
         template = require(db, group.get('template_id'), 'templates')
-        if template['status'] != 'published' or template['id'] != body.get('template_id') or template['revision'] != body.get('template_revision') or config_hash(template) != body.get('config_sha256'): raise HTTPException(409, '题卡配置已变化，请重新下载项目配置')
-        selected_grade_id = statistics_batch_grade(db, group, template, body.get('statistics_grade_id'))
+        if template['status'] != 'published' or template['id'] != template_id or template['revision'] != body.get('template_revision') or config_hash(template) != body.get('config_sha256'): raise HTTPException(409, '题卡配置已变化，请重新下载项目配置')
+        selected_grade_id = statistics_batch_grade(db, group, template, grade_id)
         from .room_tags import snapshot,project_for_group
-        labels=snapshot(db,project_for_group(db,group['id']),body.get('room_tag_ids',[]),group=group)
-        mode = body.get('capture_mode', 'separate'); order = body.get('back_order', 'same'); room = body.get('room', '')
-        if mode not in ('duplex', 'separate') or order not in ('same', 'reverse') or (mode == 'duplex' and (template['sides'] != 2 or order != 'same')) or not isinstance(room, str) or len(room) > 100: raise HTTPException(422, '采集方式、背面顺序或备注无效')
+        labels=snapshot(db,project_for_group(db,group['id']),room_tag_ids,group=group)
+        if mode == 'duplex' and (template['sides'] != 2 or order != 'same'):
+            raise HTTPException(422, '采集方式、背面顺序或备注无效')
         return put(db, 'scan-batches', {'id': identifier, 'group_id': group['id'], 'template_id': template['id'], 'template_revision': template['revision'],
                                       'config_sha256': body['config_sha256'], 'grade_id':group.get('grade_id'), 'room_tags':labels, 'room': room if statistics_sheet.uses_absence_mark(template) else '',
                                       'capture_mode': mode, 'back_order': order,

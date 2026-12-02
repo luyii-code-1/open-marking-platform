@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { App } from 'antd'
+import { MarkingExceptionReport } from './MarkingExceptionReport'
 import {
   ActionSheet,
   Button,
@@ -94,6 +95,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const [historyOpen, setHistoryOpen] = useState(false)
   const [progressOpen, setProgressOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [reportTaskId, setReportTaskId] = useState('')
   const [wide, setWide] = useState(() => isMobileWideLayout(window.innerWidth, window.innerHeight))
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -564,23 +566,6 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     })
   }
 
-  async function reportCurrent(kind: 'exception' | 'excellent') {
-    if (!task || published || workspace.offline || locked) return
-    const ok = await Dialog.confirm({
-      title: kind === 'exception' ? '报告异常卷' : '标记优秀卷',
-      content: '将当前作答交由管理员查看。',
-      confirmText: '确认提交',
-      cancelText: '取消',
-    })
-    if (!ok) return
-    try {
-      await send(`/tasks/${task.id}/report`, { kind, reason: '' })
-      message.success('已报告')
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
-
   function resetZoomAndScroll() {
     setZoom(1)
     requestAnimationFrame(() => {
@@ -712,8 +697,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     { key: 'settings', text: '阅卷设置', onClick: () => setSettingsOpen(true) },
     ...(workspace.pendingCount > 0 ? [{ key: 'queue', text: `本地待传记录（${workspace.pendingCount}）`, onClick: workspace.openQueueModal }] : []),
     ...(task && question && !published && !workspace.offline ? [
-      { key: 'exception', text: '报告异常卷', onClick: () => void reportCurrent('exception') },
-      { key: 'excellent', text: '标记优秀卷', onClick: () => void reportCurrent('excellent') },
+      { key: 'exception', text: '报告异常卷', onClick: () => setReportTaskId(task.id) },
     ] : []),
     { key: 'desktop', text: '切换到桌面版阅卷台', onClick: onSwitchDesktop },
   ]
@@ -929,6 +913,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         actions={moreActions}
         onClose={() => setMoreOpen(false)}
       />
+      <MarkingExceptionReport taskId={reportTaskId} onClose={() => setReportTaskId('')} />
 
       <Popup
         visible={historyOpen}
@@ -1114,12 +1099,6 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
               />
             )}
           </List>
-          {task && question && !published && !workspace.offline && (
-            <Space wrap block>
-              <Button size="small" fill="outline" disabled={locked} onClick={() => { setSettingsOpen(false); void reportCurrent('exception') }}>报告异常卷</Button>
-              <Button size="small" fill="outline" disabled={locked} onClick={() => { setSettingsOpen(false); void reportCurrent('excellent') }}>标记优秀卷</Button>
-            </Space>
-          )}
           <Button block fill="outline" onClick={() => { setSettingsOpen(false); onSwitchDesktop() }}>
             <DesktopOutlined /> 切换到桌面版阅卷台
           </Button>

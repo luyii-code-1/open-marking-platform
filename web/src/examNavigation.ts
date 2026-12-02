@@ -212,6 +212,23 @@ export function scopedRecord(value: Record<string, unknown>, scope: Record<strin
   return { ...value, ...scope }
 }
 
-export function groupOptions(projects: Row[], subjects: Row[], groups: Row[], grades: Row[] = []) {
-  return projects.map(p=>({value:p.id,label:p.name,children:subjects.filter(s=>s.project_id===p.id).map(s=>({value:s.id,label:s.name,children:subjectGrades(s,groups,grades).map(grade=>({value:grade.id,label:grade.name,children:groups.filter(g=>g.subject_id===s.id&&groupInGrade(g,grade.id)).map(g=>({value:g.id,label:cardName(g,s)}))})).filter(g=>g.children.length)})).filter(s=>s.children.length)})).filter(p=>p.children.length)
+type GroupOption = { value: string; label: string; children?: GroupOption[] }
+export function groupOptions(projects: Row[], subjects: Row[], groups: Row[], grades: Row[] = [], statisticsUnits = false): GroupOption[] {
+  return projects.map(project => {
+    const children = subjects.filter(subject => subject.project_id === project.id).map(subject => {
+      const cards = groups.filter(group => group.subject_id === subject.id)
+      const options = statisticsUnits && project.category === 'statistics'
+        ? cards.map(group => {
+          const names = groupGradeIds(group).map(id => grades.find(grade => grade.id === id)?.name
+            || (id === group.grade_id ? group.grade_name : '')).filter(Boolean)
+          const title = cardName(group, subject)
+          return { value: group.id, label: names.length ? `${title} · ${names.join('、')}` : title }
+        })
+        : subjectGrades(subject, cards, grades).map(grade => ({ value: grade.id, label: grade.name,
+          children: cards.filter(group => groupInGrade(group, grade.id)).map(group => ({ value: group.id, label: cardName(group, subject) })),
+        })).filter(grade => grade.children.length)
+      return { value: subject.id, label: subject.name, children: options }
+    }).filter(subject => subject.children.length)
+    return { value: project.id, label: project.name, children }
+  }).filter(project => project.children.length)
 }

@@ -427,6 +427,7 @@ internal static class OnlineWorkspace
         string ExclusionReason,
         string LinkedSubmissionId,
         bool Synced,
+        bool CloudReviewPending,
         bool LocalFileAvailable,
         bool Recognized,
         bool LocalCutAvailable,
@@ -569,6 +570,7 @@ internal static class OnlineWorkspace
         sequence = f.Sequence,
         status = f.Status,
         server_status = f.ServerStatus,
+        cloud_review_pending = f.CloudReviewPending,
         error = f.Error,
         candidate = f.Candidate,
         absent = f.Absent,
@@ -646,6 +648,7 @@ internal static class OnlineWorkspace
             }
 
             var exceptionReason = hasRemote ? Text(rp, "exception_reason") : "";
+            var cloudReviewPending = hasRemote && rp.TryGetProperty("cloud_review_pending", out var pendingReview) && pendingReview.ValueKind == JsonValueKind.True;
             var status = lp?.Status ?? "pending";
             var error = lp?.Error ?? "";
             if (hasRemote)
@@ -655,7 +658,7 @@ internal static class OnlineWorkspace
                     status = "excluded";
                     error = exclusionReason.Length > 0 ? exclusionReason : "已排除，原图保留";
                 }
-                else if (serverStatus == "quarantined" || exceptionReason.Length > 0)
+                else if (serverStatus == "quarantined" || cloudReviewPending || exceptionReason.Length > 0)
                 {
                     status = "blocked";
                     error = exceptionReason.Length > 0 ? exceptionReason : "页面已隔离，请人工核查";
@@ -694,6 +697,7 @@ internal static class OnlineWorkspace
                 ExclusionReason: exclusionReason,
                 LinkedSubmissionId: linkedSubId,
                 Synced: hasRemote,
+                CloudReviewPending: cloudReviewPending,
                 LocalFileAvailable: localFileAvailable,
                 Recognized: hasRemote ? serverStatus != "received" : localRecognized,
                 LocalCutAvailable: localCutAvailable,
@@ -817,6 +821,8 @@ internal static class OnlineWorkspace
         if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
         {
             var detail = errors.Count > 0 ? string.Join(" · ", errors) : (batchError.Length > 0 ? batchError : "请核对原图与考号");
+            if(active.Any(f=>f.CloudReviewPending))
+                return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理");
             var rejected = detail.StartsWith("同步被服务器拒绝");
             return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫");
         }

@@ -294,7 +294,8 @@ def test_statistics_reuses_exam_roster_and_scanner(monkeypatch, tmp_path, mode, 
         package = client.get(f"/api/v1/scanner/projects/{project['id']}/package", params={'capability': 'external-sheet-1,statistics-sheet-1,statistics-external-1'}).json()
         configured = package['groups'][0]
         assert configured['template']['candidate_length'] == (3 if candidate_enabled else 0)
-        assert configured['roster'] == ([{'id': student['id'], 'candidate_number': '012', 'name': '考生'}] if candidate_enabled else [])
+        assert configured['roster'] == ([{'id': student['id'], 'candidate_number': '012', 'name': '考生',
+                                          'in_roster': False}] if candidate_enabled else [])
         assert package['room_tags'] == [] and configured['statistics_mode']
         batch = client.post('/api/v1/scan-batches', json={'group_id': group['id'], 'room': '旧备注'}).raise_for_status().json()
         assert batch['room'] == '' and batch['room_tags'] == []

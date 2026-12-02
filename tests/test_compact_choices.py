@@ -176,7 +176,8 @@ def test_bitonal_single_choice_does_not_guess_between_weak_marks(monkeypatch):
 
 
 @pytest.mark.parametrize('numbered', [False, True])
-def test_bitonal_statistics_recovers_fragmented_weak_mark_beside_clear_choice(tmp_path, numbered):
+@pytest.mark.parametrize('extension', ['.png', '.jpg'])
+def test_bitonal_statistics_recovers_fragmented_weak_mark_beside_clear_choice(tmp_path, numbered, extension):
     renderer = shutil.which('pdftoppm')
     if not renderer:
         pytest.skip('PDF rasterizer required')
@@ -185,6 +186,7 @@ def test_bitonal_statistics_recovers_fragmented_weak_mark_beside_clear_choice(tm
         ('single', 15, 160, .25, True, ['A']),
         ('multiple', 51, 115, .25, False, []),
         ('multiple', 51, 120, .55, True, ['A']),
+        ('multiple', 51, 155, .25, False, ['B', 'C']),
     ]
     value = {**template(), 'layout_version': 3, 'statistics_mode': True,
              'candidate_enabled': numbered, 'questions': []}
@@ -211,22 +213,33 @@ def test_bitonal_statistics_recovers_fragmented_weak_mark_beside_clear_choice(tm
         for label, x, y in omr.bubbles(question, question['regions'][0]):
             if label == 'A' and strong:
                 mark(x, y, -1.4, 1.4, -.9, .9)
-            elif label == 'B':
+            elif label == 'B' or (label == 'C' and question['number'] == 5):
                 mark(x, y, -1.3, -gap / 2, -.225, .225)
                 mark(x, y, gap / 2, 1.3, -.225, .225)
             elif label == 'D':
                 cv2.circle(image, (round(x * sx), round((y - .26) * sy)), round(.23 * sy), 0, -1)
     raw = np.uint8(image >= 185) * 255
-    encoded = cv2.imencode('.png', raw, [cv2.IMWRITE_PNG_BILEVEL, 1])[1].tobytes()
+    encode_options = [cv2.IMWRITE_PNG_BILEVEL, 1] if extension == '.png' else [cv2.IMWRITE_JPEG_QUALITY, 75]
+    encoded = cv2.imencode(extension, raw, encode_options)[1].tobytes()
     batch, capture = str(uuid4()), str(uuid4())
     directory = tmp_path / 'pages' / batch
     directory.mkdir(parents=True)
-    (directory / f'{capture}.png').write_bytes(encoded)
+    (directory / f'{capture}{extension}').write_bytes(encoded)
     # Existing anonymous batches can hold a configuration without the new metadata.
     scan_template = scanner_template(value) if numbered else configuration(value)
-    result = process(tmp_path, {'batch_id': batch, 'capture_id': capture, 'source_extension': '.png',
+    result = process(tmp_path, {'batch_id': batch, 'capture_id': capture, 'source_extension': extension,
                                 'source_sha256': sha256(encoded).hexdigest(), 'config_sha256': config_hash(value),
                                 'template': scan_template, 'side': 'front'})
     assert result['candidate_number'] == ('123' if numbered else None)
     assert not result['absent_mark']
     assert [result['selections'][question['id']] for question in value['questions']] == [case[-1] for case in cases]
+
+
+def test_a3_600_dpi_capture_keeps_raw_bytes_and_bounds_recognition_image():
+    raster = np.full((7016, 9921), 255, dtype=np.uint8)
+    cv2.rectangle(raster, (78, 78), (400, 400), 0, -1)
+    content = cv2.imencode('.png', raster, [cv2.IMWRITE_PNG_BILEVEL, 1])[1].tobytes()
+    image, _ = omr.decode(content, {'paper': 'A3', 'layout_version': 3})
+    assert 39_000_000 < image.size <= 40_000_000
+    assert abs(image.shape[1] / image.shape[0] - 9921 / 7016) < .001
+    assert set(np.unique(image)) == {0, 255}

@@ -149,7 +149,7 @@ public sealed partial class ApiClient : IDisposable
         return await Read(response, cancel, updateLoginOnFailure);
     }
 
-    private static async Task<Stream> VerifiedJpeg(PageRow page,CancellationToken cancel)
+    private static async Task<Stream> VerifiedJpeg(PageRow page,CancellationToken cancel,bool pendingReview)
     {
         using var source=File.OpenRead(page.Path);
         var digest=Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(source,cancel)).ToLowerInvariant();
@@ -166,23 +166,35 @@ public sealed partial class ApiClient : IDisposable
                 settings.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,90L);
                 image.Save(result,codec,settings);
             }
-            if(result.Length>30*1024*1024)throw new InvalidDataException("压缩后的扫描页超过 30 MB。");
+            const int uploadLimit=30*1024*1024;
+            if(result.Length>uploadLimit&&pendingReview)
+            {
+                source.Position=0;
+                using var image=System.Drawing.Image.FromStream(source);
+                var scale=Math.Min(1,5000d/Math.Max(image.Width,image.Height));
+                using var reduced=new System.Drawing.Bitmap(image,Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale)));
+                result.SetLength(0);
+                result.Position=0;
+                reduced.Save(result,System.Drawing.Imaging.ImageFormat.Jpeg);
+            }
+            if(result.Length>uploadLimit)throw new InvalidDataException("压缩后的扫描页超过 30 MB。");
             result.Position=0;
             return result;
         }catch{result.Dispose();throw;}
     }
 
-    public async Task<JsonElement> Upload(PageRow page, CancellationToken cancel = default)
+    public async Task<JsonElement> Upload(PageRow page, CancellationToken cancel = default, bool pendingReview = false)
     {
         await EnsureIdentity(cancel);
         using var content = new MultipartFormDataContent();
-        using var stream = await VerifiedJpeg(page,cancel);
+        using var stream = await VerifiedJpeg(page,cancel,pendingReview);
         var file = new StreamContent(stream);
         file.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
         content.Add(file, "file", page.CaptureId + ".jpg");
         content.Add(new StringContent(page.CaptureId), "capture_id");
         content.Add(new StringContent(page.Side), "side");
         content.Add(new StringContent(page.QualityJson), "quality_report");
+        if(pendingReview)content.Add(new StringContent("true"),"pending_review");
         content.Add(new StringContent(page.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)), "sequence");
         using var response = await _http.PostAsync($"scan-batches/{page.BatchId}/pages", content, cancel);
         return await Read(response, cancel);

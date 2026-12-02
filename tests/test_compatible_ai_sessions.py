@@ -26,7 +26,7 @@ def sample(page):
         'coord_unit': 'norm1000',
         'anchors': [norm_box(x - 4, y - 4, 20, 20) for x, y in markers] + [norm_box(113, 66, 150, 34)],
         'choices': [],
-        'subjective': [{'number': 8, 'points': 8, 'regions': [norm_box(205, 590, 380, 175)]}],
+        'subjective': [{'number': 8, 'label': '8.', 'points': 8, 'regions': [norm_box(205, 590, 380, 175)]}],
     }
     if page == 1:
         layout['candidate'] = {'length': 3, 'direction': 'vertical', 'box': norm_box(120, 160, 95, 200)}
@@ -73,6 +73,7 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
                                    for i, data in enumerate(images, start=1)], headers=admin)
         assert ready.is_success, ready.text[:250] if not ready.is_success else ''
         state = ready.json()
+        assert state['major_subjective_units'] is True
         key = state['token']
         external = {'Authorization': 'Bearer ' + key}
         ext_url = '/api/v1/compatible-ai/' + state['id']
@@ -110,6 +111,9 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
             assert client.put(url + '/layout', json=layout, headers=external).status_code == 422
             response = client.put(url + '/layout', json={**layout, 'image_revision': 0}, headers=external)
             assert response.status_code == 409
+            nested = {**layout, 'image_revision': image_revisions[page],
+                      'subjective': [{**layout['subjective'][0], 'label': '8（1）'}]}
+            assert client.put(url + '/layout', json=nested, headers=external).status_code == 422
             submitted = client.put(url + '/layout', json={**layout, 'image_revision': image_revisions[page]},
                                    headers=external)
             assert submitted.is_success, submitted.text[:250] if not submitted.is_success else ''

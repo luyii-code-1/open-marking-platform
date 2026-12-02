@@ -69,6 +69,29 @@ function StatisticsGroupFields({ grades, initialValue }: { grades: Row[]; initia
 function createdCards(response?: Row): Row[] {
   return Array.isArray(response?.groups) ? response.groups : response?.id ? [response] : []
 }
+
+const pendingStatisticsCreates = new Map<string, string>()
+
+async function createCardRecord(value: Record<string, unknown>): Promise<Row> {
+  if (!value.statistics_grouping) return send<Row>('/groups', value)
+  const body = JSON.stringify(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+  let storageKey = ''
+  let previousId = ''
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    storageKey = `omp-statistics-create:${sessionStorage.getItem('omp-context-owner') || ''}:${hash}`
+    previousId = sessionStorage.getItem(storageKey) || ''
+  } catch {}
+  const pendingKey = storageKey || body
+  const requestId = pendingStatisticsCreates.get(pendingKey) || previousId || crypto.randomUUID()
+  pendingStatisticsCreates.set(pendingKey, requestId)
+  try { if (storageKey) sessionStorage.setItem(storageKey, requestId) } catch {}
+  const created = await send<Row>('/groups', { ...value, request_id: requestId })
+  pendingStatisticsCreates.delete(pendingKey)
+  try { if (storageKey) sessionStorage.removeItem(storageKey) } catch {}
+  return created
+}
 const StatisticsWorkspace = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsWorkspace })))
 
 const { Title, Text } = Typography
@@ -172,7 +195,7 @@ function ProjectCollapsibleTree({
     if (!createCardTarget || busy) return
     setBusy(true)
     try {
-      const cards = createdCards(await send<Row>('/groups', { subject_id: createCardTarget.subject.id, ...values }))
+      const cards = createdCards(await createCardRecord({ subject_id: createCardTarget.subject.id, ...values }))
       await refresh()
       setOpenSubjects(prev => (prev.includes(createCardTarget.subject.id) ? prev : [...prev, createCardTarget.subject.id]))
       setCreateCardTarget(null)
@@ -981,6 +1004,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                 <StatisticsGroupFields grades={grades.data} initialValue={[grade.id]} />
                 <Form.Item name="template_creation" label="制卡方式" initialValue="native"><TemplateCreationField /></Form.Item>
               </> : <CardConversionFields projectId={project.id} />}
+              createRecord={statistics ? createCardRecord : undefined}
               onEnter={enterCard}
               onCreated={async row => {
                 await refresh()
@@ -1015,6 +1039,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               <StatisticsGroupFields grades={grades.data} />
               <Form.Item name="template_creation" label="制卡方式" initialValue="native"><TemplateCreationField /></Form.Item>
             </>}
+            createRecord={createCardRecord}
             onEnter={enterCard}
             onCreated={async row => { await refresh(); const cards=createdCards(row); if (cards.length === 1) enterCard(cards[0]) }}
             columns={cardColumns}

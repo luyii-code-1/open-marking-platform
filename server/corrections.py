@@ -140,10 +140,12 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
 def resume_batch(identifier:str,body:dict,current=Depends(admin)):
     reason(body)
     with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
         batch=require(db,identifier,'scan-batches')
         if batch['status']=='paired': raise HTTPException(409,'已配对批次不能继续采集')
+        if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if any(e.get('source')=='scanner' and e.get('status')=='open' for e in find(db,'exceptions',batch_id=identifier)):raise HTTPException(409,'请先核查扫描端报告的页面质量异常')
-        if any(p['batch_id']==identifier and p['status']=='quarantined' and not p.get('excluded') for p in objects(db,'pages')): raise HTTPException(409,'请先排除混入的其他考卷页面')
+        if any(p['status']=='quarantined' and not p.get('excluded') for p in find(db,'pages',batch_id=identifier)): raise HTTPException(409,'请先排除混入的其他考卷页面')
         batch.update(status='front',resume_reason=body['reason'])
         return put(db,'scan-batches',batch,current['id'])
 

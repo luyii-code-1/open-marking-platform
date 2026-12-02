@@ -121,7 +121,7 @@ def process_page(identifier,ownership=None):
             from .anomalies import check_candidate
             check_candidate(db,page)
             from .candidate_numbers import scanner_student_index, valid_scan_number
-            if page['side'] == 'front' and not page.get('excluded') and valid_scan_number(candidate, template):
+            if page['side'] == 'front' and not page.get('excluded') and not page.get('review_upload') and valid_scan_number(candidate, template):
                 group = get(db, batch['group_id'], 'groups')
                 if group and not group.get('frozen') and group.get('template_id') == template['id']:
                     from .school import enroll_students_in_group

@@ -38,6 +38,7 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         assert prepared.is_success, prepared.text[:250] if not prepared.is_success else ''
         session = prepared.json()
         assert session['mode'] == 'paper' and session['status'] == 'awaiting_paper'
+        assert session['major_subjective_units'] is True
         external = {'Authorization': 'Bearer ' + session['token']}
         external_path = '/api/v1/compatible-ai/' + session['id']
         proposal_path = external_path + '/paper'
@@ -54,6 +55,10 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
             'paper': 'A3',
             'sides': 1,
             'lock_format': True,
+            'subjective_units': [
+                {'number': 5, 'printed': '5.', 'parts': []},
+                {'number': 7, 'printed': '第7题', 'parts': []},
+            ],
             'questions': [
                 {'number': 1, 'type': 'single', 'points': 3, 'options': 4},
                 {'number': 2, 'type': 'multiple', 'points': 4, 'options': 5},
@@ -63,6 +68,9 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         }
         duplicate = {**proposal, 'questions': [proposal['questions'][0]] * 2}
         assert client.put(proposal_path, json=duplicate, headers=external).status_code == 422
+        missing_units = {key: value for key, value in proposal.items() if key != 'subjective_units'}
+        rejected = client.put(proposal_path, headers=external, json=missing_units)
+        assert rejected.status_code == 422 and 'subjective_units' in rejected.text
         finished = client.put(proposal_path, headers=external, json=proposal)
         assert finished.is_success, finished.text
         result = finished.json()
@@ -88,7 +96,9 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         assert 'request_id' not in existing
         assert (existing['paper'], existing['sides']) == ('A3', 1)
         assert existing['lock_format'] is True
-        overfilled = {**existing, 'request_id': str(uuid4()), 'paper': 'A4', 'sides': 1, 'questions': [
+        overfilled = {**existing, 'request_id': str(uuid4()), 'paper': 'A4', 'sides': 1, 'subjective_units': [
+            {'number': 1, 'printed': '1.', 'parts': []}, {'number': 2, 'printed': '2.', 'parts': []},
+        ], 'questions': [
             {'number': 1, 'type': 'subjective', 'points': 20, 'writing': 'lines', 'lines': 16},
             {'number': 2, 'type': 'subjective', 'points': 20, 'writing': 'lines', 'lines': 16},
         ]}
@@ -243,7 +253,10 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
         staged = client.post(figures_path, headers=external, files=upload).raise_for_status().json()
         assert (staged['width'], staged['height']) == (640, 360)
         assert client.post(figures_path, headers=external, files=upload).json()['id'] == staged['id']
-        proposal = {'request_id': str(uuid4()), 'paper': 'A3', 'sides': 2, 'questions': [
+        proposal = {'request_id': str(uuid4()), 'paper': 'A3', 'sides': 2, 'subjective_units': [
+            {'number': 17, 'printed': '17.', 'parts': ['（1）', '（2）']},
+            {'number': 56, 'printed': '语法填空（56–58）', 'parts': ['56', '57', '58'], 'range': [56, 58]},
+        ], 'questions': [
             *[{'number': i, 'type': 'single', 'points': 2, 'options': 4} for i in range(1, 13)],
             {'number': 17, 'type': 'subjective', 'points': 12, 'subitems': [
                 {'label': '（1）', 'writing': 'blanks', 'blank_widths': [22, 35]},
@@ -255,6 +268,21 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
         unknown = client.put(paper_path, headers=external, json=proposal)
         assert unknown.status_code in (404, 422), unknown.text
         proposal['questions'][12]['subitems'][1]['figure_id'] = staged['id']
+        wrong_label = {**proposal, 'subjective_units': [
+            {**proposal['subjective_units'][0], 'printed': '17（1）'}, proposal['subjective_units'][1],
+        ]}
+        rejected = client.put(paper_path, headers=external, json=wrong_label)
+        assert rejected.status_code == 422 and '题内小问' in rejected.json()['detail']
+        extra = {
+            **proposal, 'questions': [
+                *proposal['questions'], {'number': 57, 'type': 'subjective', 'points': 2, 'writing': 'blanks',
+                                         'blank_widths': [24]},
+            ], 'subjective_units': [
+                *proposal['subjective_units'], {'number': 57, 'printed': '57.', 'parts': []},
+            ],
+        }
+        rejected = client.put(paper_path, headers=external, json=extra)
+        assert rejected.status_code == 422 and '属于同一大节' in rejected.json()['detail']
         final = client.put(paper_path, headers=external, json=proposal)
         assert final.is_success, final.text
         saved = client.get(admin_path, headers=admin, params={'template_id': draft_id}).json()['template']
