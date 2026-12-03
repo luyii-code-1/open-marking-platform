@@ -15,6 +15,7 @@ from . import db as database
 from .db import connect, find, get, put
 from .dependencies import admin, is_manager, require, scan_admin
 from .scanner_auth import active, decode, encode, public
+from .site_domain_settings import public_origin
 
 router=APIRouter(prefix='/api/v1/scanner')
 
@@ -97,14 +98,16 @@ def download_package(token:str):
 
 
 @router.post('/pairings',status_code=201)
-def create_pairing(current=Depends(admin)):
+def create_pairing(request: Request, current=Depends(admin)):
     code=''.join(secrets.choice('23456789ABCDEFGHJKLMNPQRSTUVWXYZ') for _ in range(12))
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         for old in find(db,'scanner-pairings',owner_id=current['id']):
             if not old.get('used') and old['expires_at']>time.time():old['used']=True;old['cancelled']=True;put(db,'scanner-pairings',old,current['id'])
         pairing=put(db,'scanner-pairings',{'owner_id':current['id'],'code_hash':hashlib.sha256(code.encode()).hexdigest(),'expires_at':time.time()+600,'used':False},current['id'])
-    return {'id':pairing['id'],'code':'-'.join(code[i:i+4] for i in range(0,12,4)),'expires_at':pairing['expires_at'],'owner_name':current['name']}
+        server_origin = public_origin(db, request)
+    return {'id':pairing['id'],'code':'-'.join(code[i:i+4] for i in range(0,12,4)),'expires_at':pairing['expires_at'],
+            'owner_name':current['name'],'server_origin':server_origin}
 
 
 @router.get('/pairings/{identifier}')

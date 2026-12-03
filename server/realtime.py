@@ -186,9 +186,14 @@ class Hub:
 
 
 def allowed_origin(origin):
-    domain=os.getenv('OMP_DOMAIN','localhost')
-    defaults='http://localhost:5173,http://localhost:8000,http://127.0.0.1:5173,http://127.0.0.1:8000,https://localhost' if domain=='localhost' else 'https://'+domain
-    allowed={v.strip() for v in os.getenv('OMP_WS_ORIGINS',defaults).split(',') if v.strip()}
+    from .site_domains import configured_origins
+
+    allowed = set(configured_origins())
+    explicit = os.getenv('OMP_WS_ORIGINS')
+    if explicit is not None:
+        allowed.update(value.strip() for value in explicit.split(',') if value.strip())
+    elif 'https://localhost' in allowed:
+        allowed.update(f'http://{host}:{port}' for host in ('localhost', '127.0.0.1') for port in (5173, 8000))
     return origin in allowed
 
 

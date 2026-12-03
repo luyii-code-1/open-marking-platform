@@ -2,7 +2,7 @@
     default_sni {$OMP_DOMAIN:localhost}
 }
 
-{$OMP_DOMAIN:localhost} {
+{$OMP_DOMAIN:localhost} {$OMP_CADDY_ALIASES} {
     encode zstd gzip
     request_body {
         max_size 96MB

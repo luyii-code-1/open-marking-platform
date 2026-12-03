@@ -4,19 +4,12 @@ import { CopyOutlined } from '@ant-design/icons'
 import { announceChanges, currentToken, send, request, useResource } from './api'
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { buildHomeAiPrompt, type HomeAiPortal, type HomeAiProposal, type HomeAiSession } from './homeAiPrompt'
+import { loadSiteOrigin } from './siteOrigin'
 
 const maxTaskLength = 4000
 const newAuthorizationWatchMs = 15 * 60_000
-
-async function writePrompt(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
-}
 
 export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
   const { message } = App.useApp()
@@ -62,13 +55,17 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
     setError('')
     setManualPrompt('')
     const login = currentToken()
+    const active = () => mounted.current && login === currentToken()
     try {
-      const prompt = buildHomeAiPrompt(window.location.origin, portal, task)
-      const copied = await writePrompt(prompt)
-      if (!mounted.current || login !== currentToken()) return
+      const result = await copyPreparedAiPrompt(loadSiteOrigin().then(origin =>
+        active() ? buildHomeAiPrompt(origin, portal, task) : null,
+      ))
+      if (!result || !active()) return
       setWatchUntil(Date.now() + newAuthorizationWatchMs)
-      if (copied) message.success('已复制提示词，请粘贴到 AI 工具')
-      else setManualPrompt(prompt)
+      if (result.copied) message.success('已复制提示词，请粘贴到 AI 工具')
+      else setManualPrompt(result.text)
+    } catch (failure) {
+      if (active()) setError((failure as Error).message)
     } finally {
       if (mounted.current) setBusy(false)
     }

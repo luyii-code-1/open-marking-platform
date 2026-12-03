@@ -5,6 +5,7 @@ import ts from 'typescript'
 const navSource = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const navOut = ts.transpileModule(navSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
 const navUrl = `data:text/javascript;base64,${Buffer.from(navOut).toString('base64')}`
+const { readLocation } = await import(navUrl)
 
 const rawSource = await readFile(new URL('../src/mobilePlatform.ts', import.meta.url), 'utf8')
 const patchedSource = rawSource
@@ -103,7 +104,9 @@ assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'teacher', 'marking', 
 assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'admin', 'admin', 'desktop'), '#/http-guard/traffic')
 assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')
 assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'admin', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
-for (const path of ['#/settings/api', '#/settings/oauth']) {
+for (const section of ['api', 'oauth', 'domain']) {
+  const path = '#/settings/' + section
+  assert.deepEqual(readLocation(path), { page: 'settings', section })
   assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'desktop'), path)
   assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'mobile'), path)
   assert.equal(resolvePostLoginHash(path, 'manager', 'admin', 'desktop'), '#/dashboard')

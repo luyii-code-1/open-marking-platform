@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from .dependencies import system_admin
 from .http_guard_api import Service, storage_call, window
 from .http_guard_timeline import timeline
+from .site_domains import configured_origins
 
 
 router = APIRouter(prefix='/api/v1')
@@ -35,7 +36,7 @@ def check_origin(request):
         # Older clients behind the proxy can use the configured public origin.
         if valid and site is None and origin.scheme != request.url.scheme:
             configured = os.getenv('OMP_WS_ORIGINS', '') + ',' + os.getenv('OMP_WEBAUTHN_ORIGINS', '')
-            valid = supplied in (value.strip() for value in configured.split(','))
+            valid = supplied in configured_origins() or supplied in (value.strip() for value in configured.split(','))
     except ValueError:
         valid = False
     if not valid or site not in (None, 'same-origin'):

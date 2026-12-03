@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd'
 import { CopyOutlined, DownOutlined, ReloadOutlined } from '@ant-design/icons'
 import { request, send, type Template } from './api'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Button } from './Button'
 import { templateAiAuthorization, type ExternalTemplateAiSession, type useExternalTemplateAi } from './externalTemplateAi'
 import { buildDraftEditAiSessionPrompt } from './externalTemplateAiPrompt'
+import { loadSiteOrigin } from './siteOrigin'
 
 type Props = {
   path: string
@@ -48,25 +50,32 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
     operation.current = true
     setPending(action)
     setActionError('')
-    try {
+    async function prepare() {
+      const origin = await loadSiteOrigin()
+      if (selected.current !== templateId) return null
       const draft = await persistDraft()
-      if (selected.current !== templateId || draft.id !== templateId) return
+      if (selected.current !== templateId || draft.id !== templateId) return null
 
       const latest = ai.enabled ? await ai.refresh() : null
-      if (selected.current !== templateId) return
+      if (selected.current !== templateId) return null
       if (latest === undefined) throw new Error('暂未取得 AI 任务状态，请重新检查')
       const session = activeEditSession(latest) ?? await ai.update(() =>
         send<ExternalTemplateAiSession>(path + '/edit', { template_id: draft.id, base_version: draft.draft_version }))
-      if (selected.current !== templateId) return
-      const prompt = buildDraftEditAiSessionPrompt(window.location.origin, session)
+      return selected.current === templateId ? buildDraftEditAiSessionPrompt(origin, session) : null
+    }
+    try {
+      const prepared = prepare()
+      let prompt: string | null
       if (action === 'copy') {
-        try {
-          await navigator.clipboard.writeText(prompt)
-          if (selected.current === templateId) message.success('已复制提示词，请在外部 AI 发起授权')
+        const result = await copyPreparedAiPrompt(prepared)
+        if (!result || selected.current !== templateId) return
+        if (result.copied) {
+          message.success('已复制提示词，请在外部 AI 发起授权')
           return
-        } catch { /* Show the prompt for manual copying. */ }
-      }
-      if (selected.current === templateId) {
+        }
+        prompt = result.text
+      } else prompt = await prepared
+      if (prompt && selected.current === templateId) {
         setOpen(true)
         setShowPrompt(prompt)
       }

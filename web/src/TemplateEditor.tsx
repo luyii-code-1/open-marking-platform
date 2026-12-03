@@ -2,6 +2,7 @@ import { DraftSaver, type DraftConflictResolution } from './draftSaver'
 import {ScoringChanges} from './ScoringChanges'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload, type MenuProps } from 'antd'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
@@ -23,6 +24,7 @@ import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateC
 import { TagPicker } from './TagPicker'
 import { templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAiSession } from './externalTemplateAi'
 import { buildPaperAiSessionPrompt } from './externalTemplateAiPrompt'
+import { loadSiteOrigin } from './siteOrigin'
 
 import { mergeQuestions, splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
 import { columnBounds, initialSubjectiveRegion, sheetBodyTop, uniformSubjectiveWidths } from './sheetRegions'
@@ -401,12 +403,17 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   }, [paperSession?.template, editAi.session?.template, value.draft_version, dirty, saver.saving, saving, readOnly])
 
   async function copyPaperPrompt(session: ExternalTemplateAiSession) {
-    const prompt = buildPaperAiSessionPrompt(window.location.origin, session)
+    const draftId = saver.value.id
+    const active = () => !!openRoute.current && saver.value.id === draftId
     try {
-      await navigator.clipboard.writeText(prompt)
-      message.success('已复制提示词，请连同原卷发给外部 AI')
-    } catch {
-      setPaperPrompt(prompt)
+      const result = await copyPreparedAiPrompt(loadSiteOrigin().then(origin =>
+        active() ? buildPaperAiSessionPrompt(origin, session) : null,
+      ))
+      if (!result || !active()) return
+      if (result.copied) message.success('已复制提示词，请连同原卷发给外部 AI')
+      else setPaperPrompt(result.text)
+    } catch (error) {
+      if (active()) message.error((error as Error).message)
     }
   }
   async function startPaperAi(candidateEnabled = saver.value.candidate_enabled !== false) {

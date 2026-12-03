@@ -1,7 +1,6 @@
 """OAuth device authorization and external API access administration."""
 
 import json
-import os
 import re
 import secrets
 from time import time
@@ -23,6 +22,7 @@ from .oauth_access import (
     canonical_uuid, issue_access, live_access_accounts, parent_login, record_scope, revoke_access, revoke_previous_browser_access,
     revoke_previous_resource_access, save_device, scope_enabled, scope_policy, set_scope_enabled,
 )
+from .site_domain_settings import public_origin
 
 
 router = APIRouter(prefix='/api/v1', tags=['external-oauth'], route_class=PrivateAssistantRoute)
@@ -91,24 +91,6 @@ def _client_source(request):
     return request.client.host if request.client else ''
 
 
-def _verification_url(request):
-    domain = os.getenv('OMP_DOMAIN', '').strip()
-    if domain and domain != 'localhost':
-        return 'https://' + domain + '/#/assistant-oauth'
-    url = request.url
-    try:
-        host, port = url.hostname, url.port
-    except ValueError:
-        host, port = None, None
-    if host not in ('localhost', '127.0.0.1', '::1'):
-        return 'http://localhost:8000/#/assistant-oauth'
-    address = '[::1]' if host == '::1' else host
-    if port:
-        address += f':{port}'
-    scheme = 'https' if url.scheme == 'https' else 'http'
-    return f'{scheme}://{address}/#/assistant-oauth'
-
-
 def _user_code_key(code):
     return 'assistant-device:' + digest(code.replace('-', '').upper())
 
@@ -148,6 +130,7 @@ def device_authorization(request: Request, fields=Depends(_oauth_form)):
         db.execute('BEGIN IMMEDIATE')
         if not scope_enabled(db, scope):
             return _oauth_error('invalid_scope', '此 OAuth 权限已停用。')
+        url = public_origin(db, request) + '/#/assistant-oauth'
         now = time()
         db.execute('''DELETE FROM objects WHERE kind=? AND id IN (
             SELECT id FROM objects WHERE kind=? AND CAST(json_extract(body,'$.expires_at') AS DOUBLE PRECISION)<=?
@@ -167,7 +150,6 @@ def device_authorization(request: Request, fields=Depends(_oauth_form)):
         else:
             return _oauth_error('temporarily_unavailable', '暂时无法生成授权码，请重试。', 503)
 
-    url = _verification_url(request)
     return JSONResponse({'device_code': device_code, 'user_code': user_code, 'verification_uri': url,
                          'verification_uri_complete': url + '?' + urlencode({'code': user_code}),
                          'expires_in': _LIFETIME, 'interval': _POLL_INTERVAL}, headers=_HEADERS)

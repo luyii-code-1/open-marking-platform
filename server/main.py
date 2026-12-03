@@ -27,6 +27,8 @@ from . import paper, statistics_sheet
 @asynccontextmanager
 async def lifespan(app):
     initialize()
+    from .passkeys import migrate_legacy_credentials
+    migrate_legacy_credentials()
     from .school import migrate
     migrate()
     from .statistics_projects import restore_empty_project_workspaces
@@ -792,6 +794,8 @@ from .home_ai import router as home_ai_router
 app.include_router(home_ai_router)
 from .home_ai_oauth import router as home_ai_oauth_router
 app.include_router(home_ai_oauth_router)
+from .site_domain_settings import router as site_domain_settings_router
+app.include_router(site_domain_settings_router)
 
 
 @app.get('/marking', include_in_schema=False)

@@ -42,7 +42,8 @@ export function ScannerDesk({systemAdmin=false,logDeviceId,onLogClose}:Props) {
     const owner=users.data.find(u=>u.id===device.owner_id)
     return !device.revoked&&(!users.loaded||owner?.role==='admin'||owner?.role==='manager')
   }
-  const uri=pair?'omp-scanner://connect?'+new URLSearchParams({server:window.location.origin,code:pair.code}):''
+  const serverOrigin=pair?.server_origin||window.location.origin
+  const uri=pair?'omp-scanner://connect?'+new URLSearchParams({server:serverOrigin,code:pair.code}):''
   const logDevice=devices.data.find(device=>device.id===logDeviceId)
   return <Space direction="vertical" size={16} style={{width:'100%'}}>
     <ErrorNotice error={release.error||electron.error||devices.error||users.error} retry={()=>{void release.reload();void electron.reload();void devices.reload();if(systemAdmin)void users.reload()}}/>
@@ -63,7 +64,7 @@ export function ScannerDesk({systemAdmin=false,logDeviceId,onLogClose}:Props) {
       </Space>
     </Modal>
     <Modal title="连接扫描客户端" open={!!pair} onCancel={()=>{setPair(null);setPaired(null)}} footer={paired?<Button type="primary" onClick={()=>setPair(null)}>完成</Button>:null}>
-      {paired?<Alert type="success" showIcon message={`已连接：${paired.label}`}/>:<Space direction="vertical" size={24} style={{width:'100%'}}><Typography.Text>将客户端绑定到 {pair?.owner_name}，配对码10分钟内有效。</Typography.Text><Button type="primary" href={uri}>唤起扫描客户端</Button><Descriptions column={1} items={[{key:'server',label:'服务器',children:<Typography.Text copyable>{window.location.origin}</Typography.Text>},{key:'code',label:'手动配对码',children:<Typography.Text code copyable>{pair?.code}</Typography.Text>}]}/><Typography.Text type="secondary">未能唤起时，请打开客户端，在连接设置中填写服务器和配对码。</Typography.Text></Space>}
+      {paired?<Alert type="success" showIcon message={`已连接：${paired.label}`}/>:<Space direction="vertical" size={24} style={{width:'100%'}}><Typography.Text>将客户端绑定到 {pair?.owner_name}，配对码10分钟内有效。</Typography.Text><Button type="primary" href={uri}>唤起扫描客户端</Button><Descriptions column={1} items={[{key:'server',label:'服务器',children:<Typography.Text copyable>{serverOrigin}</Typography.Text>},{key:'code',label:'手动配对码',children:<Typography.Text code copyable>{pair?.code}</Typography.Text>}]}/><Typography.Text type="secondary">未能唤起时，请打开客户端，在连接设置中填写服务器和配对码。</Typography.Text></Space>}
     </Modal>
   </Space>
 }

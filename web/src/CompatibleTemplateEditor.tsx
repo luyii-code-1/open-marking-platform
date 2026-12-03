@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { CopyOutlined, DownOutlined, DownloadOutlined, UploadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Checkbox, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Steps, Tag, Typography, Upload } from 'antd'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
 import { importCompatibleSubjective } from './compatibleSubjectiveImport'
@@ -10,6 +11,7 @@ import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateC
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
 import { templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAiSession } from './externalTemplateAi'
 import { buildCompatibleAiSessionPrompt } from './externalTemplateAiPrompt'
+import { loadSiteOrigin } from './siteOrigin'
 import './compatible-template.css'
 
 type Point = [number, number]
@@ -424,16 +426,16 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   }
 
   async function copyExternalAiPrompt() {
-    const prepared = !!workSession && preparedSessionId.current === workSession.id
-    const session = sessionUsable && !staleWork && (!hasPendingCalibration || prepared)
-      ? workSession : await startExternalAi()
-    const prompt = buildCompatibleAiSessionPrompt(window.location.origin, session, value.paper)
-    try {
-      await navigator.clipboard.writeText(prompt)
-      message.success('已复制提示词，请在外部 AI 发起授权')
-    } catch {
-      setPendingPrompt(prompt)
+    async function prepare() {
+      const origin = await loadSiteOrigin()
+      const prepared = !!workSession && preparedSessionId.current === workSession.id
+      const session = sessionUsable && !staleWork && (!hasPendingCalibration || prepared)
+        ? workSession : await startExternalAi()
+      return buildCompatibleAiSessionPrompt(origin, session, value.paper)
     }
+    const result = await copyPreparedAiPrompt(prepare())
+    if (result?.copied) message.success('已复制提示词，请在外部 AI 发起授权')
+    else if (result) setPendingPrompt(result.text)
   }
 
   async function startExternalAi() {

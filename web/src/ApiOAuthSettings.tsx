@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { App, Card, Descriptions, Input, Space, Tag, Typography } from 'antd'
 import { request, send, useResource } from './api'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
 import { buildOAuthInstructions, externalOAuthScopes, type ExternalOAuthScope } from './externalAiOAuth'
+import { loadSiteOrigin, siteOriginPath } from './siteOrigin'
 
 type Scope = { id: ExternalOAuthScope; label: string; enabled: boolean }
 type Grant = {
@@ -26,7 +28,9 @@ const date = (value: number | null) => value ? new Date(value * 1000).toLocaleSt
 export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
   const { message, modal } = App.useApp()
   const [busy, setBusy] = useState('')
+  const [copying, setCopying] = useState(false)
   const [offset, setOffset] = useState(0)
+  const site = useResource<{ origin: string } | null>(view === 'api' ? siteOriginPath : null, null)
   const resource = useResource<OAuthSettings | null>(
     root + (view === 'api' ? '?limit=1' : '?offset=' + offset + '&limit=' + pageSize), null, { live: false },
   )
@@ -67,23 +71,29 @@ export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
     }
   }
 
-  function copySchoolPrompt() {
-    const text = [
-      ...buildOAuthInstructions(window.location.origin, 'school:administration'),
-      '读取授权后返回的校务操作目录。请等待我提供具体校务任务，再按目录处理。',
-    ].join('\n')
-    void (async () => {
-      try {
-        await navigator.clipboard.writeText(text)
-        message.success('已复制校务接入提示词')
-      } catch {
+  async function copySchoolPrompt() {
+    if (copying) return
+    setCopying(true)
+    try {
+      const prepared = loadSiteOrigin().then(origin => [
+        ...buildOAuthInstructions(origin, 'school:administration'),
+        '读取授权后返回的校务操作目录。请等待我提供具体校务任务，再按目录处理。',
+      ].join('\n'))
+      const result = await copyPreparedAiPrompt(prepared)
+      if (result?.copied) message.success('已复制校务接入提示词')
+      else if (result) {
         modal.info({ title: '复制校务接入提示词', width: 680,
           content: <Input.TextArea aria-label="校务接入提示词" autoSize={{ minRows: 7, maxRows: 13 }}
-            readOnly value={text} onFocus={event => event.target.select()} /> })
+            readOnly value={result.text} onFocus={event => event.target.select()} /> })
       }
-    })()
+    } catch (error) {
+      message.error((error as Error).message)
+    } finally {
+      setCopying(false)
+    }
   }
 
+  const copyEndpoint = (path: string) => site.data ? { text: site.data.origin + path } : false
   const scopes = resource.data?.scopes ?? []
   const scopeStatus = (scope: Scope) => <Tag color={scope.enabled ? 'success' : 'default'}>{scope.enabled ? '已启用' : '已停用'}</Tag>
   const scopeTable = <Table<Scope> rowKey="id" size="small" pagination={false} loading={resource.loading} exportable={false} columnChooser={false}
@@ -110,15 +120,16 @@ export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
     <ErrorNotice error={resource.error} retry={reload} />
     {view === 'api' ? <>
       <Card title="外部 AI 接入">
+        <ErrorNotice error={site.error} retry={site.reload} />
         <Typography.Paragraph>外部工具发起授权后，用户在系统中登录并确认。工具再通过 HTTP 取得短期访问令牌和本次操作目录。</Typography.Paragraph>
         <Descriptions size="small" column={1} items={[
           { key: 'method', label: '授权方式', children: 'OAuth 2.0 设备授权' },
           { key: 'client', label: '客户端 ID', children: <Typography.Text code copyable>{resource.data?.client_id ?? 'openmarking-assistant'}</Typography.Text> },
-          { key: 'device', label: '请求授权', children: <Typography.Text code copyable={{ text: window.location.origin + base + '/device-authorization' }}>POST {base}/device-authorization</Typography.Text> },
-          { key: 'token', label: '兑换令牌', children: <Typography.Text code copyable={{ text: window.location.origin + base + '/token' }}>POST {base}/token</Typography.Text> },
+          { key: 'device', label: '请求授权', children: <Typography.Text code copyable={copyEndpoint(base + '/device-authorization')}>POST {base}/device-authorization</Typography.Text> },
+          { key: 'token', label: '兑换令牌', children: <Typography.Text code copyable={copyEndpoint(base + '/token')}>POST {base}/token</Typography.Text> },
         ]} />
         <Space wrap>
-          <Button onClick={copySchoolPrompt} disabled={!scopes.some(scope => scope.id === 'school:administration' && scope.enabled)}>复制校务接入提示词</Button>
+          <Button onClick={() => void copySchoolPrompt()} loading={copying} disabled={!scopes.some(scope => scope.id === 'school:administration' && scope.enabled)}>复制校务接入提示词</Button>
           <Button type="link" href="#/settings/oauth">管理 OAuth 授权</Button>
         </Space>
       </Card>

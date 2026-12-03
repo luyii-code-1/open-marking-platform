@@ -24,6 +24,7 @@ services:
       OMP_TASK_MODE: celery
       OMP_REDIS_URL: redis://redis:6379/0
       OMP_HTTP_TRUSTED_PROXIES: ${OMP_HTTP_TRUSTED_PROXIES-proxy}
+      OMP_HTTPS_PROBE_TARGET: proxy
     volumes:
       - ${OMP_HOST_DATA:-./data}:/data
     depends_on:
@@ -86,6 +87,22 @@ services:
     restart: unless-stopped
     environment:
       OMP_DOMAIN: ${OMP_DOMAIN:-localhost}
+      OMP_DOMAIN_ALIASES: ${OMP_DOMAIN_ALIASES:-}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        case "$$OMP_DOMAIN" in *[!a-zA-Z0-9.-]*) echo 'Invalid OMP_DOMAIN' >&2; exit 2;; esac
+        case "$$OMP_DOMAIN_ALIASES" in *[!a-zA-Z0-9.,\ -]*) echo 'Invalid OMP_DOMAIN_ALIASES' >&2; exit 2;; esac
+        OMP_CADDY_ALIASES="$$(printf '%s\n' "$$OMP_DOMAIN_ALIASES" | awk -F '[, ]+' -v primary="$$OMP_DOMAIN" '
+          BEGIN { seen[tolower(primary)] = 1 }
+          { for (i = 1; i <= NF; i++) {
+              host = tolower($$i)
+              if (host != "" && !(host in seen)) { seen[host] = 1; printf "%s ", host }
+          } }
+        ')"
+        export OMP_CADDY_ALIASES
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     ports:
       - "80:80"
       - "443:443"

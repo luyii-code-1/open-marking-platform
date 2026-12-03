@@ -6,7 +6,7 @@ import cbor2
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes
 from fastapi.testclient import TestClient
-from server import db
+from server import db, passkeys
 from server.main import app
 
 
@@ -53,7 +53,8 @@ def test_login_portal_permissions_do_not_issue_admin_session_to_teacher(tmp_path
         with db.connect() as connection:before=connection.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
         assert client.post('/api/v1/auth/login',json={**teacher,'portal':'admin'}).status_code==403
         assert client.post('/api/v1/auth/login',json={**teacher,'portal':'invalid'}).status_code==422
-        assert client.post('/api/v1/auth/passkeys/login/options',json={'username':'teacher','portal':'admin'}).status_code==403
+        assert client.post('/api/v1/auth/passkeys/login/options',headers={'Host':'localhost'},
+                           json={'username':'teacher','portal':'admin'}).status_code==403
         with db.connect() as connection:assert connection.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]==before
         response=client.post('/api/v1/auth/login',json={**teacher,'portal':'marking'})
         assert response.status_code==200 and response.json()['user']['role']=='teacher'
@@ -79,12 +80,12 @@ def test_recovery_reset_code_cannot_be_used_twice_concurrently(tmp_path,monkeypa
 
 
 def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypatch):
-    monkeypatch.setattr(db,'ROOT',tmp_path);monkeypatch.setenv('OMP_RP_ID','localhost');monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS','https://localhost')
+    monkeypatch.setattr(db,'ROOT',tmp_path);monkeypatch.setenv('OMP_DOMAIN','localhost');monkeypatch.setenv('OMP_RP_ID','localhost');monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS','https://localhost')
     def encoded(value):return base64.urlsafe_b64encode(value).rstrip(b'=').decode()
     key=ec.generate_private_key(ec.SECP256R1());public=key.public_key().public_numbers();credential_id=os.urandom(32)
     cose=cbor2.dumps({1:2,3:-7,-1:1,-2:public.x.to_bytes(32,'big'),-3:public.y.to_bytes(32,'big')})
     rp_hash=hashlib.sha256(b'localhost').digest()
-    with TestClient(app) as client:
+    with TestClient(app,base_url='https://localhost') as client:
         headers=login_admin(client)
         options=client.post('/api/v1/auth/passkeys/register/options',json={'password':'administrator-password'},headers=headers).json()
         client_data=json.dumps({'type':'webauthn.create','challenge':options['options']['challenge'],'origin':'https://localhost'}).encode()
@@ -105,3 +106,49 @@ def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypat
         assert response.status_code==200,response.text
         assert client.get('/api/v1/auth/me',headers={'Authorization':'Bearer '+response.json()['token']}).status_code==200
         assert client.post(path,json=payload).status_code==401
+
+
+def test_passkey_domains_scope_legacy_credentials_and_bind_challenges(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    primary = 'original.exam.example'
+    sibling = 'shared.exam.example'
+    secondary = 'new.example.net'
+    monkeypatch.setenv('OMP_DOMAIN', primary)
+    monkeypatch.setenv('OMP_DOMAIN_ALIASES', f'{sibling},{secondary}')
+    monkeypatch.setenv('OMP_RP_ID', 'exam.example')
+    monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS', f'https://{primary},https://{sibling}')
+    passkey_path = '/api/v1/auth/passkeys'
+    login_path = passkey_path + '/login/options'
+    with TestClient(app, base_url='https://' + primary) as client:
+        headers = login_admin(client)
+        account = client.get('/api/v1/auth/me', headers=headers).raise_for_status().json()
+        with db.connect() as connection:
+            legacy = db.put(connection, 'passkey', {
+                'user_id': account['id'], 'credential_id': 'aWQ', 'public_key': 'cHVibGlj',
+                'sign_count': 0, 'name': '原有通行密钥', 'created_at': 1,
+            })
+        passkeys.migrate_legacy_credentials()
+        with db.connect() as connection:
+            assert db.get(connection, legacy['id'], 'passkey')['rp_id'] == 'exam.example'
+
+        original = client.post(login_path, json={'username': 'admin'}).raise_for_status().json()
+        assert original['options']['rpId'] == 'exam.example'
+        shared = client.post('https://' + sibling + login_path, json={'username': 'admin'}).raise_for_status().json()
+        assert shared['options']['rpId'] == 'exam.example'
+        assert client.post('https://' + sibling + passkey_path + '/login/verify',
+                           json={'challenge_id': original['challenge_id'], 'credential': {}}).status_code == 401
+        assert client.post(login_path, headers={'Origin': 'https://' + sibling},
+                           json={'username': 'admin'}).status_code == 403
+        assert client.post('https://unlisted.example' + login_path,
+                           headers={'X-Forwarded-Host': primary}, json={'username': 'admin'}).status_code == 403
+
+        new_site = 'https://' + secondary + passkey_path
+        assert client.get(new_site, headers=headers).raise_for_status().json() == []
+        assert client.post(new_site + '/login/options', json={'username': 'admin'}).status_code == 401
+        assert client.post(new_site + '/' + legacy['id'] + '/revoke', headers=headers,
+                           json={'password': 'administrator-password'}).status_code == 403
+        registration = client.post(new_site + '/register/options',
+                                   headers={**headers, 'Origin': 'https://' + secondary},
+                                   json={'password': 'administrator-password'}).raise_for_status().json()
+        assert registration['options']['rp']['id'] == secondary
+        assert registration['options']['excludeCredentials'] == []
