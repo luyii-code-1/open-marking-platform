@@ -1,8 +1,7 @@
-"""Scoped sessions for external agents preparing answer-sheet drafts."""
+"""Answer-sheet work sessions and their resource-scoped OAuth operations."""
 import hashlib
 import json
 import re
-import secrets
 import time
 from typing import Literal
 from uuid import UUID, uuid4
@@ -23,8 +22,9 @@ from .compatible_ai_layout import (
     validate_page_layout,
 )
 from .compatible_templates import _calibration_source, _slots, draft_in_group, input_pages, prep_dimensions, read_file
-from .dependencies import admin, require
+from .dependencies import admin, is_manager, require
 from .lifecycle import writable
+from .oauth_access import read_access, resource_authorization, revoke_resource_authorizations
 from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
 from .storage import direct_child
@@ -36,9 +36,8 @@ ADMIN = '/groups/{group_id}/compatible/ai-sessions'
 PAPER_ADMIN = '/groups/{group_id}/paper-ai-sessions'
 EXTERNAL = '/compatible-ai/{session_id}'
 _KIND = 'compatible-ai-sessions'
-_TOKEN_PREFIX = 'omp_ai_'
-_TOKEN_RE = re.compile(r'omp_ai_[A-Za-z0-9_-]{43}')
-_TOKEN_SECONDS = 60 * 60
+_SCOPES = {mode: f'answer-sheet:{mode}' for mode in ('compatible', 'paper', 'edit')}
+_TOKEN_RE = re.compile(r'omp_(?:ai_[A-Za-z0-9_-]{43}|oauth_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43})')
 _RETENTION_SECONDS = 24 * 60 * 60
 _MAX_ACTIVE_SESSIONS = 6
 _MAX_FIGURES = 24
@@ -105,6 +104,8 @@ def _state(db, session_id):
 
 
 def _save(db, state, *, new=False):
+    state.pop('token_hash', None)
+    state.pop('expires_at', None)
     state['generation'] += 1
     serialized = json.dumps(state, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     if new:
@@ -173,15 +174,9 @@ def _write_image(state, data, extension, created):
     return path.name
 
 
-def _issue_token(state, now):
-    token = _TOKEN_PREFIX + secrets.token_urlsafe(32)
-    state['token_hash'] = hashlib.sha256(token.encode()).hexdigest()
-    state['expires_at'] = min(now + _TOKEN_SECONDS, state['retention_until'])
-    return token
-
-
-def _cancel(state, now):
-    state.update(cancelled=True, token_hash='', expires_at=now, retention_until=now, message='')
+def _cancel(db, state, now):
+    revoke_resource_authorizations(db, _SCOPES[_mode(state)], state['id'], state['owner_id'], now)
+    state.update(cancelled=True, retention_until=now, message='')
 
 
 def _manager(db, identifier):
@@ -191,19 +186,38 @@ def _manager(db, identifier):
     return dict(current)
 
 
-def _external_access(db, session_id, authorization):
+def _authorized_card(db, session_id, scope, person, now):
+    if not is_manager(person):
+        raise _error(403, '当前账号没有 AI 制版权限')
     state = _state(db, session_id)
-    now = time.time()
-    if not state or not authorization or len(authorization) > 150 or not authorization.startswith('Bearer ' + _TOKEN_PREFIX):
-        raise _error(401, '请使用制版工作台提供的会话凭据')
-    digest = hashlib.sha256(authorization[7:].encode()).hexdigest()
-    if not secrets.compare_digest(state['token_hash'], digest) or min(state['expires_at'], state['retention_until']) <= now or state['cancelled']:
-        raise _error(401, '制版会话凭据已失效，请从工作台重新复制提示词')
-    current = _manager(db, state['owner_id'])
+    if not state or state['owner_id'] != person['id'] or _SCOPES[_mode(state)] != scope:
+        raise _error(404, '未找到可授权的制版会话')
+    if state['cancelled'] or state['retention_until'] <= now:
+        raise _error(410, '制版会话已结束，请在工作台重新发起')
     template = _active_draft(db, state['group_id'], state['template_id'], state['template_version'], mode=_mode(state))
     if _mode(state) == 'edit':
         _sync_edit_state(state, template)
-    return state, template, current
+    return state, template
+
+
+def oauth_card_context(db, resource_id, scope, person, now):
+    """Describe the exact writable work session during OAuth consent and redemption."""
+    state, template = _authorized_card(db, resource_id, scope, person, now)
+    group = database.get(db, state['group_id'], 'groups') or {}
+    subject = database.get(db, group.get('subject_id'), 'subjects') or {}
+    project = database.get(db, subject.get('project_id'), 'projects') or {}
+    groups = [group.get('name')] if not group.get('is_default') and group.get('name') != 'Default' else []
+    labels = [project.get('name'), subject.get('name'), *groups, template.get('name') or '题卡草稿']
+    return {'resource_label': ' / '.join(dict.fromkeys(label for label in labels if label)),
+            'expires_at': state['retention_until'],
+            'operations_url': '/api/v1/compatible-ai/' + state['id']}
+
+
+def _external_access(db, session_id, authorization):
+    now = time.time()
+    access, person = read_access(db, authorization, _SCOPES.values(), resource_id=session_id, now=now)
+    state, template = _authorized_card(db, session_id, access['scope'], person, now)
+    return state, template, person
 
 
 def _external_for_write(db, session_id, authorization, generation):
@@ -320,9 +334,12 @@ def _public(state):
         'candidate_length': state['candidate_length'],
         'template_version': state['template_version'],
         'revision': state['revision'],
-        'expires_at': state['expires_at'],
         'retention_until': state['retention_until'],
     }
+
+
+def _browser_status(state, access=None):
+    return {**_public(state), 'authorization_expires_at': access['expires_at'] if access else None}
 
 
 def _sample(state, sample_id):
@@ -376,7 +393,7 @@ def _session_record(db, group_id, template, owner_id, *, mode='compatible'):
     retired = []
     for state in active:
         if state['template_id'] == template_id:
-            _cancel(state, now)
+            _cancel(db, state, now)
             retired.append(state['id'])
             _save(db, state)
     state = {
@@ -390,7 +407,7 @@ def _session_record(db, group_id, template, owner_id, *, mode='compatible'):
         state.update(statistics=True, candidate_enabled=template.get('candidate_enabled', True))
     elif mode in ('paper', 'compatible'):
         state['major_subjective_units'] = True
-    return state, _issue_token(state, now), retired
+    return state, retired
 
 
 @router.post(ADMIN)
@@ -425,7 +442,7 @@ def create_session(
             db.execute('BEGIN IMMEDIATE')
             _manager(db, current['id'])
             template = _active_draft(db, group_id, template_id, base_version)
-            state, token, retired = _session_record(db, group_id, template, current['id'])
+            state, retired = _session_record(db, group_id, template, current['id'])
             state.update(apply_grayscale=apply_grayscale, pages={str(page): {} for page in set(pages)},
                          protected_question_ids=[q['id'] for q in template.get('questions', [])])
             target = _directory(state['id'])
@@ -446,7 +463,7 @@ def create_session(
         raise
     for identifier in retired:
         _forget_session(identifier)
-    return _json({**_public(state), 'token': token})
+    return _json(_browser_status(state))
 
 
 @router.post(PAPER_ADMIN)
@@ -460,11 +477,11 @@ def create_paper_session(group_id: str, body: dict, current=Depends(admin)):
         template = _active_draft(db, group_id, template_id, base_version, mode='paper')
         if template.get('questions'):
             raise _error(409, '请在工作台新建草稿后发起原卷制卡')
-        state, token, retired = _session_record(db, group_id, template, current['id'], mode='paper')
+        state, retired = _session_record(db, group_id, template, current['id'], mode='paper')
         _save(db, state, new=True)
     for identifier in retired:
         _forget_session(identifier)
-    return _json({**_public(state), 'token': token})
+    return _json(_browser_status(state))
 
 
 @router.post(ADMIN + '/edit')
@@ -478,9 +495,9 @@ def create_edit_session(group_id: str, body: dict, current=Depends(admin)):
         template = _editable_draft(db, group_id, template_id)
         if base_version != template['draft_version']:
             raise _edit_conflict(template)
-        state, token, _ = _session_record(db, group_id, template, current['id'], mode='edit')
+        state, _ = _session_record(db, group_id, template, current['id'], mode='edit')
         _save(db, state, new=True)
-    return _json({**_public(state), 'token': token})
+    return _json(_browser_status(state))
 
 
 @router.get(ADMIN)
@@ -492,35 +509,31 @@ def latest_session(group_id: str, template_id: str, mode: Literal['compatible', 
         if not states:
             return _json(None)
         state = states[-1]
-        if _mode(state) == 'edit' and _status(state) not in ('cancelled', 'expired'):
+        if _status(state) in ('cancelled', 'expired'):
+            return _json(_browser_status(state))
+        if _mode(state) == 'edit':
             template = _editable_draft(db, group_id, template_id)
             _sync_edit_state(state, template)
-            return _json({**_public(state), 'template': template})
-        public = _public(state)
-        if public['status'] not in ('cancelled', 'expired'):
+        else:
             template = database.get(db, template_id, 'templates')
-            if template and template.get('status') == 'draft' and template.get('draft_version', 0) == state['template_version']:
-                if state['revision']:
-                    public['template'] = template
-            else:
-                public['message'] = '草稿已有修改，请在工作台重新发起 AI 制版'
+            if (not template or template.get('status') != 'draft'
+                    or template.get('draft_version', 0) != state['template_version']):
+                return _json({**_browser_status(state), 'message': '草稿已有修改，请在工作台重新发起 AI 制版'})
+        access = resource_authorization(db, _SCOPES[_mode(state)], state['id'], current['id'], time.time())
+        public = _browser_status(state, access)
+        if _mode(state) == 'edit' or state['revision']:
+            public['template'] = template
         return _json(public)
 
 
-@router.post(ADMIN + '/{session_id}/credential')
-def renew_credential(group_id: str, session_id: str, current=Depends(admin)):
+@router.delete(ADMIN + '/{session_id}/authorization')
+def revoke_authorization(group_id: str, session_id: str, current=Depends(admin)):
     with database.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         state = _admin_state(db, group_id, session_id, current)
         _manager(db, current['id'])
-        if _status(state) in ('cancelled', 'expired'):
-            raise _error(410, '制版会话已结束，请在工作台重新发起')
-        template = _active_draft(db, group_id, state['template_id'], state['template_version'], mode=_mode(state))
-        if _mode(state) == 'edit':
-            _sync_edit_state(state, template)
-        token = _issue_token(state, time.time())
-        _save(db, state)
-    return _json({**_public(state), 'token': token})
+        revoke_resource_authorizations(db, _SCOPES[_mode(state)], state['id'], state['owner_id'], time.time())
+    return _json(_browser_status(state))
 
 
 @router.delete(ADMIN + '/{session_id}')
@@ -530,10 +543,10 @@ def revoke_session(group_id: str, session_id: str, current=Depends(admin)):
         state = _admin_state(db, group_id, session_id, current)
         _manager(db, current['id'])
         if not state['cancelled']:
-            _cancel(state, time.time())
+            _cancel(db, state, time.time())
             _save(db, state)
     _forget_session(session_id)
-    return _json(_public(state))
+    return _json(_browser_status(state))
 
 
 @router.get(ADMIN + '/{session_id}/pages/{page}')
@@ -548,11 +561,114 @@ def admin_preview(group_id: str, session_id: str, page: int, current=Depends(adm
         return _image(state, entry.get('applied_image') or entry.get('corrected'), 'image/png')
 
 
+def _operations(state):
+    base = '/api/v1/compatible-ai/' + state['id']
+    mode = _mode(state)
+    statistics = state.get('statistics') is True
+
+    def operation(identifier, method, suffix, description, **details):
+        return {'id': identifier, 'method': method, 'path': base + suffix, 'description': description, **details}
+
+    request_id = '本次提交生成的 UUID，重试时沿用'
+    result = [operation('status', 'GET', '', '读取工作状态、草稿版本、样张和纸面。')]
+    if mode == 'compatible':
+        layout_fields = {
+            'coord_unit': '固定为 norm1000',
+            'image_revision': '从当前状态读取本面的整数 image_revision',
+            'choices': [{'number': '印刷题号', 'type': 'single 或 multiple',
+                         'cells': '按印刷选项顺序逐格框选。统计题卡 2 至 26 格，普通题卡 3 至 7 格。',
+                         **({'title': '可选题名，最多 64 字'} if statistics else {'points': '整题满分，待核对用 null'})}],
+            'subjective': [] if statistics else [{
+                'number': '原卷主编号', 'label': '原卷主编号文字或独立节名',
+                'points': '整题满分，待核对用 null', 'regions': '按作答顺序提交同一大题在本面的全部方框',
+                'range': '独立节覆盖连续小题号时可填 [首号,末号]',
+            }],
+            'anchors': '可选，稳定印刷定位框数组',
+        }
+        if not statistics or state.get('candidate_enabled'):
+            layout_fields['candidate'] = {'length': '考号位数', 'direction': 'vertical 或 horizontal',
+                                          'reverse': '数字倒序时为 true', 'box': '正面考号区方框'}
+        if not statistics:
+            layout_fields['absent'] = '可选，正面缺考区方框'
+        result.extend([
+            operation('sample', 'GET', '/samples/{sample_id}', '下载样张原图。', response='image/jpeg'),
+            operation('calibrate', 'PUT', '/samples/{sample_id}/corners',
+                      '从原图真实纸边读取四角。左上为 (0,0)，右下为 (1000,1000)。',
+                      content_type='application/json',
+                      request={'corners': '四个 [x,y] 数组，依次为左上、右上、右下、左下',
+                               'rotation': '校正后使文字朝上的顺时针角度，取 0、90、180 或 270'}),
+            operation('corrected_page', 'GET', '/pages/{page}', '下载全部样张校准后的纸面。', response='image/png'),
+            operation('layout', 'GET', '/pages/{page}/layout', '读取该纸面当前完整题区配置。'),
+            operation('save_layout', 'PUT', '/pages/{page}/layout',
+                      '提交该纸面全部题区。方框用 0 至 1000 的 x、y、width、height。'
+                      '重新校准后需用最新的 image_revision。题内小问沿用大题编号。',
+                      content_type='application/json', request=layout_fields),
+            operation('finish', 'POST', '/finish', '全部纸面校准和识别完成后保存草稿。返回 applied 表示已保存。',
+                      content_type='application/json', request={'request_id': request_id}),
+        ])
+    elif mode == 'paper':
+        question = {'number': '印刷题号', 'type': 'single 或 multiple', 'options': '实际选项数 2 至 26'}
+        specification = {
+            'request_id': request_id, 'title': '可选试卷标题，最多 64 字',
+            'paper': '用户确认的 A3 或 A4', 'sides': '用户确认的 1 或 2',
+            'lock_format': '确认纸型和单双面后设为 true', 'questions': [question],
+            'notes': '可选，待核对事项数组，最多 12 项',
+        }
+        if statistics:
+            question['title'] = '可选题名，最多 64 字'
+        else:
+            question.update(options='实际选项数 2 至 26，待核对用 null', points='整题满分，待核对用 null')
+            specification['questions'].append({
+                'number': '主观大题主编号', 'type': 'subjective', 'points': '整题满分，待核对用 null',
+                'writing': 'blank 空白区、blanks 短横线、lines 长横线或 essay 作文格',
+                'lines': 'blank 或 lines 可填 1 至 32', 'characters': 'essay 可填 1 至 2000',
+                'blank_widths': 'blanks 填 1 至 100 个宽度，单位毫米，每个 12 至 100',
+                'blank_labels': '可选，逐一对应 blank_widths',
+                'figure_id': '可选，当前会话上传的题图 ID',
+                'subitems': '可用 1 至 32 个分项代替大题自身作答区，每项含 label 和相应作答区字段',
+            })
+            specification['subjective_units'] = [
+                {'number': '主编号', 'printed': '卷面主编号或独立节名', 'parts': '小问标签数组，与作答区一致',
+                 'range': '可选，独立节的 [首号,末号]'},
+            ]
+            result.append(operation('upload_figure', 'POST', '/paper/figures',
+                                    '上传从原卷裁出的题图，返回 id、width、height。单张 8 MiB，最多 24 张。',
+                                    content_type='multipart/form-data', request={'file': 'PNG 或 JPEG 文件'}))
+        result.extend([
+            operation('paper', 'GET', '/paper', '读取上次提交的原卷配置及纸型与面数确认状态。'),
+            operation('save_paper', 'PUT', '/paper', '按原卷提交完整题目信息。返回 applied 表示已保存。',
+                      content_type='application/json', request=specification),
+        ])
+    else:
+        result.extend([
+            operation('draft', 'GET', '/draft', '读取已保存的最新草稿，以及 template_version。'),
+            operation('save_draft', 'PUT', '/draft', '按毫米编辑题区。修改题目时提交完整 questions 数组，并保留已有 UUID。'
+                      '版本冲突时重新读取草稿，处理冲突后以新请求编号提交。',
+                      content_type='application/json',
+                      request={'request_id': request_id, 'base_version': '读取到的 template_version',
+                               'changes': {'name': '示例字段，仅提交实际变更字段'}},
+                      editable_fields=sorted(_EDIT_FIELDS)),
+        ])
+    if not statistics:
+        readiness = '' if mode == 'edit' else '先将题区保存为 applied，再录入答案。'
+        result.extend([
+            operation('answers', 'GET', '/answers', '读取 template_version、客观题号及现有答案。' + readiness),
+            operation('save_answers', 'PUT', '/answers', '按印刷题号录入最多 500 道客观题答案。'
+                      '确认替换已有答案时才设 replace_existing 为 true。' + readiness,
+                      content_type='application/json',
+                      request={'request_id': request_id, 'base_version': '读取到的 template_version',
+                               'answers': [{'number': 1, 'answer': ['B']}], 'replace_existing': False}),
+        ])
+    result.append(operation('progress', 'POST', '/progress', '在工作台报告需要用户核对的内容。',
+                            content_type='application/json', request={'message': '500 字以内的进度说明'}))
+    return result
+
+
 @router.get(EXTERNAL)
 def session_status(session_id: str, authorization: str | None = Header(None)):
     with database.connect() as db:
         state, _, _ = _external_access(db, session_id, authorization)
-        return _json(_public(state))
+        return _json({**_public(state), 'scope': _SCOPES[_mode(state)], 'operations': _operations(state)})
 
 
 @router.get(EXTERNAL + '/paper')

@@ -4,6 +4,8 @@ from fastapi.testclient import TestClient
 
 from server import db
 from server.main import app
+from test_compatible_ai_sessions import authorize_card, begin_card_authorization
+from test_home_ai_sessions import _decide_device
 from test_templates import setup
 
 
@@ -28,7 +30,7 @@ def start_edit(client, path, admin, draft):
     session = client.post(path + '/compatible/ai-sessions/edit', headers=admin, json={
         'template_id': draft['id'], 'base_version': draft['draft_version'],
     }).raise_for_status().json()
-    return session, '/api/v1/compatible-ai/' + session['id'] + '/draft', {'Authorization': 'Bearer ' + session['token']}
+    return session, '/api/v1/compatible-ai/' + session['id'] + '/draft', authorize_card(client, admin, session)
 
 
 def change(client, url, headers, version, **changes):
@@ -47,7 +49,7 @@ def test_external_edit_follows_manual_versions_and_keeps_credentials_scoped(tmp_
         source = client.post(group_url + '/paper-ai-sessions', headers=admin, json={
             'template_id': draft['id'], 'base_version': 1,
         }).raise_for_status().json()
-        source_token = {'Authorization': 'Bearer ' + source['token']}
+        source_token = authorize_card(client, admin, source)
         assert client.get('/api/v1/compatible-ai/' + source['id'] + '/draft', headers=source_token).status_code == 404
         with db.connect() as connection:
             connection.execute('INSERT INTO scanned_groups(group_id) VALUES(?)', (group['id'],))
@@ -59,9 +61,14 @@ def test_external_edit_follows_manual_versions_and_keeps_credentials_scoped(tmp_
         latest = group_url + '/compatible/ai-sessions'
         assert client.get(latest, headers=admin, params={'template_id': draft['id']}).json()['id'] == source['id']
         assert client.get(latest, headers=admin, params={'template_id': draft['id'], 'mode': 'edit'}).json()['id'] == session['id']
-        assert 'template' not in client.get(url.removesuffix('/draft'), headers=token).json()
+        manifest = client.get(url.removesuffix('/draft'), headers=token).raise_for_status().json()
+        assert 'template' not in manifest
+        assert {item['id'] for item in manifest['operations']} == {
+            'status', 'draft', 'save_draft', 'answers', 'save_answers', 'progress',
+        }
         assert client.get(url, headers=source_token).status_code == 401
         assert client.get('/api/v1/templates', headers=token).status_code == 401
+        assert client.get('/api/v1/assistant/operations', headers=token).status_code == 401
         first = client.get(url, headers=token).raise_for_status().json()
         assert first['template_version'] == 1 and first['template']['id'] == draft['id']
         assert 'draft_signature' not in first['template']
@@ -91,9 +98,8 @@ def test_external_edit_follows_manual_versions_and_keeps_credentials_scoped(tmp_
         assert client.put(answers, headers=token, json={'request_id': str(uuid4()), 'base_version': 3,
                           'answers': [{'number': 1, 'answer': ['B']}], 'replace_existing': True}).is_success
         assert client.get(url, headers=token).raise_for_status().json()['template']['questions'][0]['answer'] == ['B']
-        renew = client.post(latest + '/' + session['id'] + '/credential', headers=admin).raise_for_status().json()
-        assert renew['template_version'] == 4 and renew['token'] != session['token']
-        renewed_token = {'Authorization': 'Bearer ' + renew['token']}
+        renewed_token = authorize_card(client, admin, session)
+        assert client.get(url, headers=renewed_token).raise_for_status().json()['template_version'] == 4
         assert client.get(url, headers=token).status_code == 401
         stale_publish = client.post('/api/v1/templates/' + draft['id'] + '/publish',
                                     headers=admin, json={'draft_version': 3, 'replace_id': None})
@@ -101,6 +107,7 @@ def test_external_edit_follows_manual_versions_and_keeps_credentials_scoped(tmp_
         with db.connect() as connection:
             current = db.get(connection, draft['id'], 'templates')
             db.put(connection, 'templates', {**current, 'status': 'published'})
+        assert _decide_device(client, admin, begin_card_authorization(client, session)).status_code == 409
         assert client.get(url, headers=renewed_token).status_code == 409
         assert change(client, url, renewed_token, 4, name='AI 标题').status_code == 409
         assert client.delete(latest + '/' + session['id'], headers=admin).is_success

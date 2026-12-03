@@ -2,15 +2,32 @@
 import re
 import secrets
 from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .db import connect, objects, put
-from .dependencies import admin, password_hash
+from .dependencies import is_manager, password_hash, set_request_actor
+from .home_ai import PrivateAssistantRoute
+from .oauth_access import read_access
 from .school import clean_class_tags
 from .teaching import TeacherClassAssignment, TeacherProfileConfig, save_teacher_profile
 
-router = APIRouter(prefix='/api/v1/ai', tags=['ai-admin'])
+router = APIRouter(prefix='/api/v1/ai', tags=['ai-admin'], route_class=PrivateAssistantRoute)
+_SCOPE = ('school:administration',)
+_PRIVATE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
+
+
+def _current(db, request, authorization):
+    _, person = read_access(db, authorization, _SCOPE)
+    if not is_manager(person):
+        raise HTTPException(403, '需要校务管理权限', headers=_PRIVATE)
+    set_request_actor(request, person)
+    return person
+
+
+def _json(body):
+    return JSONResponse(body, headers=_PRIVATE)
 
 
 def _norm(text: str) -> str:
@@ -46,28 +63,19 @@ def _resolve_class(classes: list[dict], grade_map: dict[str, str], grade_ref: st
 
 
 @router.get('/capabilities')
-def ai_capabilities(current=Depends(admin)):
+def ai_capabilities(request: Request, authorization: str | None = Header(default=None)):
     """Machine-readable discovery manifest for AI-assisted administration."""
-    return {
-        'version': '1.0',
-        'auth': 'Bearer token via POST /api/v1/auth/login (admin or manager role)',
-        'endpoints': [
+    with connect() as db:
+        db.execute('BEGIN')
+        _current(db, request, authorization)
+    return _json({
+        'version': '2.0',
+        'scope': _SCOPE[0],
+        'operations': [
             {
                 'method': 'GET',
                 'path': '/api/v1/ai/school-snapshot',
                 'summary': '获取年级、班级、学科标签、教师任教/班主任完整快照及缺失项诊断',
-            },
-            {
-                'method': 'PUT',
-                'path': '/api/v1/teaching/teacher/{teacher_id}',
-                'summary': '按教师维度一次性设置任课科目、年级、标签、任教班级与班主任班级',
-                'body': {
-                    'subjects': ['语文'],
-                    'grade_ids': ['grade_uuid'],
-                    'tags': ['2+4'],
-                    'class_ids': ['class_uuid'],
-                    'homeroom_class_ids': ['class_uuid'],
-                },
             },
             {
                 'method': 'POST',
@@ -76,20 +84,20 @@ def ai_capabilities(current=Depends(admin)):
                 'body': {
                     'dry_run': False,
                     'replace_existing': True,
-                    'items': [{'grade': '高一', 'class_name': '1班', 'teacher': '吴国建'}],
+                    'items': [{'grade': '高一', 'class_name': '1班', 'teacher': 'teacher-account'}],
                 },
             },
             {
                 'method': 'POST',
                 'path': '/api/v1/ai/teachers/batch-configure',
-                'summary': '按教师姓名/账号批量补齐科目、年级、标签、任教班级与班主任，支持 merge 与 dry_run',
+                'summary': '按教师姓名或账号批量配置任教信息。可预览、合并或创建待设置密码的教师账号。',
                 'body': {
                     'dry_run': False,
                     'merge': True,
                     'create_missing': False,
                     'items': [
                         {
-                            'teacher': '冯利波',
+                            'teacher': 'teacher-account',
                             'subjects': ['数学'],
                             'grades': ['高一'],
                             'tags': ['2+4'],
@@ -108,13 +116,15 @@ def ai_capabilities(current=Depends(admin)):
                 },
             },
         ],
-    }
+    })
 
 
 @router.get('/school-snapshot')
-def school_snapshot(current=Depends(admin)):
+def school_snapshot(request: Request, authorization: str | None = Header(default=None)):
     """Return full structured school roster & teaching metadata with gap diagnostics."""
     with connect() as db:
+        db.execute('BEGIN')
+        _current(db, request, authorization)
         users = [dict(r) for r in db.execute('SELECT id, username, name, role FROM users ORDER BY role, username')]
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
@@ -196,7 +206,7 @@ def school_snapshot(current=Depends(admin)):
         if not rels:
             teachers_without_classes.append({'id': u['id'], 'username': u['username'], 'name': u['name']})
 
-    return {
+    return _json({
         'grades': [{'id': g['id'], 'name': g['name'], 'archived': bool(g.get('archived'))} for g in grades],
         'subject_tags': sorted(set(subject_tags)),
         'classes': class_views,
@@ -208,7 +218,7 @@ def school_snapshot(current=Depends(admin)):
             'teachers_without_classes': teachers_without_classes,
             'classes_without_homeroom': classes_without_homeroom,
         },
-    }
+    })
 
 
 class HomeroomItem(BaseModel):
@@ -224,9 +234,10 @@ class BatchHomerooms(BaseModel):
 
 
 @router.post('/homerooms/batch')
-def batch_set_homerooms(body: BatchHomerooms, current=Depends(admin)):
+def batch_set_homerooms(body: BatchHomerooms, request: Request, authorization: str | None = Header(default=None)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE' if not body.dry_run else 'BEGIN')
+        current = _current(db, request, authorization)
         users = [dict(r) for r in db.execute("SELECT id, username, name, role FROM users WHERE role='teacher'")]
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
@@ -272,7 +283,7 @@ def batch_set_homerooms(body: BatchHomerooms, current=Depends(admin)):
                 cls['teacher_ids'] = sorted(ids)
                 put(db, 'classes', cls, current['id'])
                 updated += 1
-        return {'dry_run': body.dry_run, 'updated': updated, 'matched': matched, 'errors': errors}
+        return _json({'dry_run': body.dry_run, 'updated': updated, 'matched': matched, 'errors': errors})
 
 
 class BatchTeacherClassRef(BaseModel):
@@ -298,9 +309,11 @@ class BatchConfigureTeachers(BaseModel):
 
 
 @router.post('/teachers/batch-configure')
-def batch_configure_teachers(body: BatchConfigureTeachers, current=Depends(admin)):
+def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
+                             authorization: str | None = Header(default=None)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE' if not body.dry_run else 'BEGIN')
+        current = _current(db, request, authorization)
         users = [dict(r) for r in db.execute("SELECT id, username, name, role FROM users WHERE role='teacher'")]
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
@@ -322,12 +335,12 @@ def batch_configure_teachers(body: BatchConfigureTeachers, current=Depends(admin
                 while db.execute('SELECT 1 FROM users WHERE username=?', (username,)).fetchone():
                     username = f'{name}{suffix}'
                     suffix += 1
-                pwd = secrets.token_urlsafe(15)
                 teacher = {'id': uid, 'username': username, 'name': name, 'role': 'teacher'}
                 if not body.dry_run:
-                    db.execute('INSERT INTO users VALUES(?,?,?,?,?)', (uid, username, name, 'teacher', password_hash(pwd)))
+                    db.execute('INSERT INTO users VALUES(?,?,?,?,?)',
+                               (uid, username, name, 'teacher', password_hash(secrets.token_urlsafe(32))))
                     put(db, 'account-events', {'user_id': uid, 'action': 'created', 'username': username, 'name': name, 'role': 'teacher'}, current['id'])
-                    created_accounts.append({'id': uid, 'username': username, 'name': name, 'password': pwd})
+                    created_accounts.append({'id': uid, 'username': username, 'name': name, 'password_setup_required': True})
                 users.append(teacher)
             if not teacher:
                 errors.append({'index': idx, 'teacher': item.teacher, 'error': '未找到唯一匹配的教师账号'})
@@ -376,7 +389,8 @@ def batch_configure_teachers(body: BatchConfigureTeachers, current=Depends(admin
                 profiles[teacher['id']] = res['profile']
             results.append({'teacher_id': teacher['id'], 'teacher_name': teacher['name'], 'subjects': merged_subjects, 'grade_ids': merged_gids, 'tags': merged_tags})
 
-        return {'dry_run': body.dry_run, 'configured': len(results), 'results': results, 'created_accounts': created_accounts, 'errors': errors}
+        return _json({'dry_run': body.dry_run, 'configured': len(results), 'results': results,
+                      'created_accounts': created_accounts, 'errors': errors})
 
 
 class BatchClassTagItem(BaseModel):
@@ -392,9 +406,10 @@ class BatchClassTags(BaseModel):
 
 
 @router.post('/classes/batch-tags')
-def batch_class_tags(body: BatchClassTags, current=Depends(admin)):
+def batch_class_tags(body: BatchClassTags, request: Request, authorization: str | None = Header(default=None)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE' if not body.dry_run else 'BEGIN')
+        current = _current(db, request, authorization)
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
         grade_map = {g['id']: g['name'] for g in grades}
@@ -416,4 +431,4 @@ def batch_class_tags(body: BatchClassTags, current=Depends(admin)):
                 cls['tags'] = next_tags
                 put(db, 'classes', cls, current['id'])
                 updated += 1
-        return {'dry_run': body.dry_run, 'updated': updated, 'errors': errors}
+        return _json({'dry_run': body.dry_run, 'updated': updated, 'errors': errors})

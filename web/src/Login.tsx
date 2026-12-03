@@ -102,7 +102,7 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
     {(recovery || bootstrap) && <button type="button" className="login-back" disabled={loading} onClick={() => selectMode('password')}>
       <span className="login-glyph glyph-back" aria-hidden="true"/>返回登录</button>}
     <Brand login/><h3>{title}</h3>
-    {assistantAuthorization && !recovery && !bootstrap && <p>登录后确认本次 AI 助手授权。</p>}
+    {assistantAuthorization && !recovery && !bootstrap && <p>登录后确认本次外部 AI 授权。</p>}
     {!recovery && !bootstrap && (
       <div className="login-role-switch" role="tablist" aria-label="选择登录角色">
         <button type="button" role="tab" aria-selected={role === 'marking'} className={`login-role-btn${role === 'marking' ? ' is-active' : ''}`} disabled={loading} onClick={() => switchRole('marking')}>

@@ -70,7 +70,7 @@ def test_home_ai_reissues_only_same_browser_portal_and_rejects_normal_tokens(tmp
         assert 'operations' in discovery.json() and 'token' not in discovery.json()
         assert client.get(url, headers=browser).status_code == 401
         assert client.get(url, headers=teaching_auth).raise_for_status().json()['portal'] == 'teaching'
-        assert client.get(f"/api/v1/assistant-api/{latest['id']}", headers=temporary).status_code == 401
+        assert client.get(f"/api/v1/assistant-api/{latest['id']}", headers=temporary).status_code == 404
         assert client.get('/api/v1/dashboard', headers=temporary).status_code == 401
         with db.connect() as connection:
             row = db.get(connection, latest['id'])

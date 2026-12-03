@@ -3,7 +3,8 @@ import { Alert, App, Input, Modal, Popconfirm, Space, Tag, Typography } from 'an
 import { CopyOutlined, DownOutlined, ReloadOutlined } from '@ant-design/icons'
 import { request, send, type Template } from './api'
 import { Button } from './Button'
-import { buildDraftEditAiSessionPrompt, type ExternalTemplateAiCredential, type ExternalTemplateAiSession, type useExternalTemplateAi } from './externalTemplateAi'
+import { templateAiAuthorization, type ExternalTemplateAiSession, type useExternalTemplateAi } from './externalTemplateAi'
+import { buildDraftEditAiSessionPrompt } from './externalTemplateAiPrompt'
 
 type Props = {
   path: string
@@ -18,13 +19,11 @@ function activeEditSession(session?: ExternalTemplateAiSession | null) {
     ? session : undefined
 }
 
-const valid = (credential?: { expires_at: number }) => !!credential && credential.expires_at > Date.now() / 1000
-
 export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }: Props) {
   const { message } = App.useApp()
-  const [pending, setPending] = useState<'copy' | 'show' | 'revoke'>()
+  const [pending, setPending] = useState<'copy' | 'show' | 'revoke' | 'close'>()
   const [open, setOpen] = useState(false)
-  const [showPrompt, setShowPrompt] = useState(false)
+  const [showPrompt, setShowPrompt] = useState('')
   const [actionError, setActionError] = useState('')
   const selected = useRef<string | undefined>(templateId)
   const operation = useRef(false)
@@ -35,10 +34,8 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
   }, [templateId])
 
   const current = activeEditSession(ai.session)
-  const accessValid = valid(current)
-  const cached = valid(ai.credential) ? ai.credential : undefined
+  const validUntil = templateAiAuthorization(current)
   const loaded = !ai.enabled || ai.session !== undefined
-  const quickCopy = loaded && (!current || !!cached)
 
   function openPanel() {
     setOpen(true)
@@ -46,7 +43,7 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
     if (ai.enabled) void ai.refresh().catch(() => {})
   }
 
-  async function preparePrompt(action: 'copy' | 'show', replace = false) {
+  async function preparePrompt(action: 'copy' | 'show') {
     if (operation.current || disabled) return
     operation.current = true
     setPending(action)
@@ -55,35 +52,23 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
       const draft = await persistDraft()
       if (selected.current !== templateId || draft.id !== templateId) return
 
-      let lease = !replace && valid(cached) ? cached : undefined
-      if (!lease) {
-        const latest = ai.enabled ? await ai.refresh() : null
-        if (selected.current !== templateId) return
-        if (latest === undefined) throw new Error('暂未取得会话状态，请重新检查')
-        const target = activeEditSession(latest)
-        if (target && !replace) {
-          setOpen(true)
-          return
-        }
-        if (target && (target.id !== current?.id || target.expires_at !== current.expires_at)) {
-          throw new Error('会话刚刚发生更新，请核对后再试')
-        }
-        lease = await ai.update(() => target
-          ? send<ExternalTemplateAiCredential>(path + '/' + target.id + '/credential')
-          : send<ExternalTemplateAiCredential>(path + '/edit', { template_id: draft.id, base_version: draft.draft_version }))
-      }
-
+      const latest = ai.enabled ? await ai.refresh() : null
       if (selected.current !== templateId) return
+      if (latest === undefined) throw new Error('暂未取得 AI 任务状态，请重新检查')
+      const session = activeEditSession(latest) ?? await ai.update(() =>
+        send<ExternalTemplateAiSession>(path + '/edit', { template_id: draft.id, base_version: draft.draft_version }))
+      if (selected.current !== templateId) return
+      const prompt = buildDraftEditAiSessionPrompt(window.location.origin, session)
       if (action === 'copy') {
         try {
-          await navigator.clipboard.writeText(buildDraftEditAiSessionPrompt(window.location.origin, lease))
-          if (selected.current === templateId) message.success('已复制 AI 修改提示词')
+          await navigator.clipboard.writeText(prompt)
+          if (selected.current === templateId) message.success('已复制提示词，请在外部 AI 发起授权')
           return
         } catch { /* Show the prompt for manual copying. */ }
       }
       if (selected.current === templateId) {
         setOpen(true)
-        setShowPrompt(true)
+        setShowPrompt(prompt)
       }
     } catch (error) {
       if (selected.current === templateId) {
@@ -103,16 +88,17 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
     } catch { /* The panel shows the request error. */ }
   }
 
-  async function revoke() {
+  async function stopTask(action: 'revoke' | 'close') {
     if (!current || operation.current) return
     operation.current = true
-    setPending('revoke')
+    setPending(action)
     setActionError('')
     try {
-      await ai.update(() => request<ExternalTemplateAiSession>(path + '/' + current.id, { method: 'DELETE' }))
+      const resource = path + '/' + current.id + (action === 'revoke' ? '/authorization' : '')
+      await ai.update(() => request<ExternalTemplateAiSession>(resource, { method: 'DELETE' }))
       if (selected.current !== templateId) return
-      setShowPrompt(false)
-      message.success('AI 会话已结束')
+      if (action === 'close') setShowPrompt('')
+      message.success(action === 'revoke' ? '已撤销 AI 授权' : '已结束协作任务')
     } catch (error) {
       if (selected.current === templateId) setActionError((error as Error).message)
     } finally {
@@ -121,53 +107,38 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
     }
   }
 
-  const status = current ? accessValid ? '会话有效' : '凭据已到期'
-    : !loaded ? ai.error ? '状态待确认' : '正在读取会话' : '未开启会话'
-  const validUntil = current && accessValid ? new Intl.DateTimeFormat('zh-CN', {
-    hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(current.expires_at * 1000) : ''
+  const status = current ? validUntil ? '已授权' : '待授权'
+    : !loaded ? ai.error ? '状态待确认' : '正在读取任务' : '未开启任务'
 
   return <>
     <Space.Compact>
-      {quickCopy
-        ? <Button icon={<CopyOutlined />} loading={pending === 'copy'} disabled={disabled || pending === 'revoke'}
-          onClick={() => void preparePrompt('copy')}>复制 AI 修改提示词</Button>
-        : <Button onClick={openPanel}>{current && !accessValid ? 'AI 凭据已到期' : 'AI 协作'}</Button>}
-      {quickCopy && <Button icon={<DownOutlined />} title="AI 会话" aria-label="AI 会话" onClick={openPanel} />}
+      <Button icon={<CopyOutlined />} loading={pending === 'copy'} disabled={!loaded || disabled || !!pending && pending !== 'copy'}
+        onClick={() => void preparePrompt('copy')}>复制 AI 修改提示词</Button>
+      <Button icon={<DownOutlined />} title="AI 协作" aria-label="AI 协作" onClick={openPanel} />
     </Space.Compact>
-    <Modal title="AI 协作" open={open} width={680} footer={null} onCancel={() => { setOpen(false); setShowPrompt(false) }}>
+    <Modal title="AI 协作" open={open} width={680} footer={null} onCancel={() => { setOpen(false); setShowPrompt('') }}>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Space wrap>
-          <Tag color={current ? accessValid ? 'success' : 'warning' : undefined}>{status}</Tag>
-          {validUntil && <Typography.Text type="secondary">有效至 {validUntil}</Typography.Text>}
+          <Tag color={validUntil ? 'success' : undefined}>{status}</Tag>
+          {validUntil && <Typography.Text type="secondary">授权有效至 {validUntil}</Typography.Text>}
         </Space>
         {(actionError || ai.error) && <Alert type="warning" showIcon message={actionError || ai.error} />}
-        <Typography.Text type="secondary">
-          {current && accessValid && !cached
-            ? '原 AI 对话可以继续修改。需要在新对话中使用时，可更新凭据并复制提示词。'
-            : '把提示词发给外部 AI，说明要改的题号或区域。'}
-        </Typography.Text>
+        <Typography.Text type="secondary">把提示词和需要修改的内容发给外部 AI，再打开它提供的链接确认授权。</Typography.Text>
         <Space wrap>
-          {cached || !current ? <>
-            <Button type="primary" icon={<CopyOutlined />} loading={pending === 'copy'}
-              disabled={!loaded || disabled || !!pending && pending !== 'copy'} onClick={() => void preparePrompt('copy')}>复制提示词</Button>
-            <Button loading={pending === 'show'} disabled={!loaded || disabled || !!pending && pending !== 'show'}
-              onClick={() => void preparePrompt('show')}>查看提示词</Button>
-          </> : accessValid
-            ? <Popconfirm title="更新 AI 凭据？" description="已有 AI 对话需粘贴新的提示词才能继续修改。"
-              okText="更新并复制" onConfirm={() => preparePrompt('copy', true)}>
-              <Button type="primary" loading={pending === 'copy'} disabled={disabled || pending === 'revoke'}>更新凭据并复制</Button>
-            </Popconfirm>
-            : <Button type="primary" loading={pending === 'copy'} disabled={disabled || pending === 'revoke'}
-              onClick={() => void preparePrompt('copy', true)}>续期并复制提示词</Button>}
+          <Button type="primary" icon={<CopyOutlined />} loading={pending === 'copy'}
+            disabled={!loaded || disabled || !!pending && pending !== 'copy'} onClick={() => void preparePrompt('copy')}>复制提示词</Button>
+          <Button loading={pending === 'show'} disabled={!loaded || disabled || !!pending && pending !== 'show'}
+            onClick={() => void preparePrompt('show')}>查看提示词</Button>
           {ai.enabled && <Button icon={<ReloadOutlined />} loading={ai.refreshing && !pending} disabled={!!pending}
             onClick={() => void checkForChanges()}>检查草稿更新</Button>}
-          {current && <Popconfirm title="结束 AI 会话？" description="对应的 AI 对话将停止修改此草稿。" onConfirm={revoke}>
-            <Button loading={pending === 'revoke'} disabled={disabled || !!pending && pending !== 'revoke'}>结束会话</Button>
+          {current && validUntil && <Button loading={pending === 'revoke'} disabled={disabled || !!pending && pending !== 'revoke'}
+            onClick={() => void stopTask('revoke')}>撤销授权</Button>}
+          {current && <Popconfirm title="结束协作任务？" description="之后可以从当前草稿发起新任务。" onConfirm={() => stopTask('close')}>
+            <Button loading={pending === 'close'} disabled={disabled || !!pending && pending !== 'close'}>结束任务</Button>
           </Popconfirm>}
         </Space>
-        {showPrompt && cached && <Input.TextArea aria-label="AI 修改提示词" rows={9} readOnly
-          value={buildDraftEditAiSessionPrompt(window.location.origin, cached)} onFocus={event => event.target.select()} />}
+        {showPrompt && <Input.TextArea aria-label="AI 修改提示词" rows={9} readOnly
+          value={showPrompt} onFocus={event => event.target.select()} />}
       </Space>
     </Modal>
   </>

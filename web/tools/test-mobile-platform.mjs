@@ -103,6 +103,12 @@ assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'teacher', 'marking', 
 assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'admin', 'admin', 'desktop'), '#/http-guard/traffic')
 assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')
 assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'admin', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
+for (const path of ['#/settings/api', '#/settings/oauth']) {
+  assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'desktop'), path)
+  assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'mobile'), path)
+  assert.equal(resolvePostLoginHash(path, 'manager', 'admin', 'desktop'), '#/dashboard')
+  assert.equal(resolvePostLoginHash(path, 'teacher', 'marking', 'mobile'), '#/marking')
+}
 const scannerLogs = '#/scanner/devices/device-1/logs'
 assert.equal(resolvePostLoginHash(scannerLogs, 'admin', 'admin', 'desktop'), scannerLogs)
 assert.equal(resolvePostLoginHash(scannerLogs, 'manager', 'admin', 'desktop'), scannerLogs)

@@ -3,20 +3,18 @@ import { ApiError, request, type User } from './api'
 import { Brand } from './Brand'
 import { LoginFooter } from './LoginFooter'
 import { normalizeAssistantUserCode } from './examNavigation'
+import { externalOAuthScopes, type ExternalOAuthScope } from './externalAiOAuth'
 import type { HomeAiPortal } from './homeAiPrompt'
 import './assistant-authorization.css'
 
 type Decision = 'approve' | 'deny'
 type Verification = {
   user_code: string
-  portal: HomeAiPortal
+  scope?: ExternalOAuthScope
+  portal?: HomeAiPortal
+  resource_label?: string | null
   status: 'pending' | 'approved' | 'denied'
   expires_at: number
-}
-
-const scope = {
-  management: { title: '管理后台', description: '查询考试和扫描进度，提交待确认的考试项目或科目操作。' },
-  teaching: { title: '教师工作台', description: '查询本人阅卷任务和进度，提交待确认的异常卷报告。' },
 }
 
 function failureMessage(error: unknown) {
@@ -82,12 +80,14 @@ export default function AssistantAuthorization({ code, home, mobile, offline, on
 
   const pending = verification?.status === 'pending'
   const approved = verification?.status === 'approved'
-  const permission = verification && scope[verification.portal]
+  const requestedScope = verification?.scope ?? (verification?.portal ? `assistant:${verification.portal}` : undefined)
+  const permission = requestedScope && Object.hasOwn(externalOAuthScopes, requestedScope)
+    ? externalOAuthScopes[requestedScope] : undefined
   return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}>
     <main className="login-content">
       <section className="login-card assistant-authorization" aria-labelledby="assistant-authorization-title">
         <Brand login />
-        <h1 id="assistant-authorization-title">AI 助手授权</h1>
+        <h1 id="assistant-authorization-title">外部 AI 授权</h1>
         {offline ? <>
           <div className="login-error" role="alert">请联网后重新打开授权页面。</div>
           <button className="login-button primary" type="button" onClick={() => window.location.reload()}>重新加载</button>
@@ -108,22 +108,24 @@ export default function AssistantAuthorization({ code, home, mobile, offline, on
             <button className="login-button primary" type="button" onClick={retry}>重试</button>
           </div>
         </> : !verification ? <div className="route-loading" role="status">正在加载授权申请…</div>
-          : pending && permission ? <>
+          : !permission ? <div className="login-error" role="alert">此授权范围不可用，请让 AI 工具重新发起授权。</div>
+          : pending ? <>
             <p>核对下方授权码与你的 AI 工具显示的一致后，再确认本次授权。</p>
             <code className="assistant-authorization-code">{verification.user_code}</code>
             <dl className="assistant-authorization-details">
               <div><dt>授权账号</dt><dd>{user.name || user.username}</dd></div>
               <div><dt>访问范围</dt><dd>{permission.title}</dd></div>
+              {verification.resource_label && <div><dt>授权对象</dt><dd>{verification.resource_label}</dd></div>}
               <div><dt>申请有效至</dt><dd>{new Date(verification.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</dd></div>
             </dl>
-            <p>{permission.description} 待确认的操作仍需在系统首页确认后执行。</p>
+            <p>{permission.description}{'review' in permission && <> {permission.review}</>}</p>
             <div className="assistant-authorization-actions">
               <button className="login-button" type="button" disabled={!!decision} onClick={() => void decide('deny')}>{decision === 'deny' ? '正在拒绝…' : '拒绝授权'}</button>
               <button className="login-button primary" type="button" disabled={!!decision} onClick={() => void decide('approve')}>{decision === 'approve' ? '正在授权…' : '确认授权'}</button>
             </div>
           </> : <>
             <div className="login-notice" role="status">{approved ? '已确认授权' : '已拒绝授权'}</div>
-            <p>{approved ? '回到 AI 工具继续。本次访问可在系统首页撤销。' : '如果要重新授权，请让 AI 工具生成新的授权链接。'}</p>
+            <p>{approved ? `回到 AI 工具继续。本次访问可在${permission.revokeLocation}撤销。` : '如需重新授权，请让 AI 工具生成新的授权链接。'}</p>
           </>}
         <a className="assistant-authorization-home" href={home}>返回工作台</a>
       </section>

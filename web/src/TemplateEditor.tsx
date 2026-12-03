@@ -21,7 +21,8 @@ import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import type { ExternalMode } from './api'
 import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateCreationField'
 import { TagPicker } from './TagPicker'
-import { buildPaperAiSessionPrompt, useExternalTemplateAi, type ExternalTemplateAiCredential, type ExternalTemplateAiSession } from './externalTemplateAi'
+import { templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAiSession } from './externalTemplateAi'
+import { buildPaperAiSessionPrompt } from './externalTemplateAiPrompt'
 
 import { mergeQuestions, splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
 import { columnBounds, initialSubjectiveRegion, sheetBodyTop, uniformSubjectiveWidths } from './sheetRegions'
@@ -116,13 +117,13 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   const aiEditEnabled = hasVersion && !!group && !readOnly && !(statistics && templateLocked)
   const editAi = useExternalTemplateAi(aiPath, value.id, aiEditEnabled && !!value.draft_version, undefined, 'edit')
   const paperAi = useExternalTemplateAi(aiPath, value.id,
-    canStartPaper && !readOnly && !value.external_sheet && !!value.draft_version)
+    canStartPaper && !readOnly && !value.external_sheet && !!value.draft_version, undefined, 'paper')
   const paperSession = paperAi.session?.mode === 'paper' ? paperAi.session : undefined
+  const paperAuthorizedUntil = templateAiAuthorization(paperSession)
   const paperSessionOpen = paperSession?.status === 'awaiting_paper' || paperSession?.status === 'applied'
   const paperSessionStale = !!paperSession && paperSession.template_version < (value.draft_version ?? 0)
   const paperAwaiting = paperSession?.status === 'awaiting_paper' && !paperSessionStale
   const editDisabled = readOnly || saving
-  const paperAiBusy = saveAction === 'paper-ai'
   useEffect(()=>{if(!dirty||saver.error||saveAction||draftConflict||readOnly||!value.group_id)return;const timer=setTimeout(()=>{void flushWithLatest().catch(()=>{})},2000);return()=>clearTimeout(timer)},[value,dirty,saveAction,saver.error,draftConflict,readOnly])
   const question = value.questions.find(q => q.id === questionId), total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
   const [layoutBusy,setLayoutBusy]=useState(false),[layoutError,setLayoutError]=useState('')
@@ -399,8 +400,8 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
     }
   }, [paperSession?.template, editAi.session?.template, value.draft_version, dirty, saver.saving, saving, readOnly])
 
-  async function copyPaperPrompt(credential: ExternalTemplateAiCredential) {
-    const prompt = buildPaperAiSessionPrompt(window.location.origin, credential)
+  async function copyPaperPrompt(session: ExternalTemplateAiSession) {
+    const prompt = buildPaperAiSessionPrompt(window.location.origin, session)
     try {
       await navigator.clipboard.writeText(prompt)
       message.success('已复制提示词，请连同原卷发给外部 AI')
@@ -434,30 +435,26 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
         onVersionChange?.(draft.id, dirty || calibrationPending)
         void templates.reload()
       }
-      const credential = await paperAi.update(() => send<ExternalTemplateAiCredential>(`/groups/${group.id}/paper-ai-sessions`, {
+      const session = await paperAi.update(() => send<ExternalTemplateAiSession>(`/groups/${group.id}/paper-ai-sessions`, {
         template_id: draft.id, base_version: draft.draft_version,
       }), draft.id)
       if (!openRoute.current || saver.value.id !== draft.id) return
       paperDraftRetry.current = null
-      await copyPaperPrompt(credential)
+      await copyPaperPrompt(session)
     } catch (error) {
       message.error((error as Error).message)
     } finally {
       setSaveAction('')
     }
   }
-  async function updatePaperSession(close = false) {
+  async function stopPaperSession(action: 'revoke' | 'close') {
     if (!paperSession || saving) return
     setSaveAction('paper-ai')
     try {
-      const path = aiPath + '/' + paperSession.id
-      if (close) {
-        await paperAi.update(() => request<ExternalTemplateAiSession>(path, { method: 'DELETE' }))
-        setPaperPrompt('')
-      } else {
-        const credential = await paperAi.update(() => send<ExternalTemplateAiCredential>(path + '/credential'))
-        await copyPaperPrompt(credential)
-      }
+      const path = aiPath + '/' + paperSession.id + (action === 'revoke' ? '/authorization' : '')
+      await paperAi.update(() => request<ExternalTemplateAiSession>(path, { method: 'DELETE' }))
+      if (action === 'close') setPaperPrompt('')
+      message.success(action === 'revoke' ? '已撤销 AI 授权' : '已结束制卡任务')
     } catch (error) {
       message.error((error as Error).message)
     } finally {
@@ -667,21 +664,25 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
     {(paperSession || paperAi.error) && <Card size="small" title="原卷生成题卡">
       <Space direction="vertical" size={8}>
         {paperSession && <>
-          <Tag color={paperSession.status === 'applied' ? 'green' : paperAwaiting ? 'processing' : 'default'}>
-            {paperSession.status === 'applied' ? '草稿已生成' : paperSession.status === 'expired' ? '会话已过期'
-              : paperSession.status === 'cancelled' ? '会话已结束' : '等待 AI 提交'}
-          </Tag>
-          {paperAwaiting && <Text>将原卷（PDF、Word 或按页图片）与提示词一起发给支持读取附件和发送 HTTP 请求的外部 AI。结果会自动显示在这里。</Text>}
+          <Space wrap size={6}>
+            <Tag color={paperSession.status === 'applied' ? 'green' : paperAwaiting ? 'processing' : 'default'}>
+              {paperSession.status === 'applied' ? '草稿已生成' : paperSession.status === 'expired' ? '任务已过期'
+                : paperSession.status === 'cancelled' ? '任务已结束' : paperAuthorizedUntil ? '等待 AI 提交' : '待授权'}
+            </Tag>
+            {paperSessionOpen && paperAuthorizedUntil && <Text type="secondary">授权有效至 {paperAuthorizedUntil}</Text>}
+          </Space>
+          {paperAwaiting && <Text>将原卷（PDF、Word 或按页图片）与提示词一起发给支持 HTTP 请求的外部 AI，再打开它提供的链接确认授权。结果会自动显示在这里。</Text>}
           {paperSession.status === 'applied' && <Text>{statistics ? '请在画布核对题号和填涂选项。' : '请在画布核对题号、分值和作答区。'}</Text>}
           {paperSessionStale && <Text type="secondary">可用「AI 修改草稿」继续编辑当前草稿。</Text>}
           {paperSession.message && <Alert type={paperSession.status === 'applied' ? 'warning' : 'info'} showIcon message={paperSession.message} />}
           {paperSessionOpen && <Space wrap>
-            {!paperSessionStale && <Button icon={<CopyOutlined />} disabled={saving && !paperAiBusy} loading={paperAiBusy}
-              onClick={() => void updatePaperSession()}>
-              {paperSession.status === 'applied' ? '复制续改提示词' : '更新凭据并复制'}
+            {!paperSessionStale && <Button icon={<CopyOutlined />} disabled={saving}
+              onClick={() => void copyPaperPrompt(paperSession)}>
+              {paperSession.status === 'applied' ? '复制续改提示词' : '复制提示词'}
             </Button>}
-            <Popconfirm title="结束此制卡会话？" onConfirm={() => updatePaperSession(true)}>
-              <Button disabled={saving}>结束会话</Button>
+            {paperAuthorizedUntil && <Button disabled={saving} onClick={() => void stopPaperSession('revoke')}>撤销授权</Button>}
+            <Popconfirm title="结束此制卡任务？" onConfirm={() => stopPaperSession('close')}>
+              <Button disabled={saving}>结束任务</Button>
             </Popconfirm>
           </Space>}
         </>}

@@ -11,6 +11,7 @@ from server import db, paper, richtext
 from server.main import app
 from server.paper_ai_layout import build_paper_draft
 from server.review_layout import display_sources
+from test_compatible_ai_sessions import authorize_card, norm_box, sample
 from test_templates import setup
 
 
@@ -39,7 +40,7 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         session = prepared.json()
         assert session['mode'] == 'paper' and session['status'] == 'awaiting_paper'
         assert session['major_subjective_units'] is True
-        external = {'Authorization': 'Bearer ' + session['token']}
+        external = authorize_card(client, admin, session)
         external_path = '/api/v1/compatible-ai/' + session['id']
         proposal_path = external_path + '/paper'
         answers_path = external_path + '/answers'
@@ -245,7 +246,7 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
         session = client.post(group_path + '/paper-ai-sessions', headers=admin, json={
             'template_id': draft_id, 'base_version': created['draft_version'],
         }).raise_for_status().json()
-        external = {'Authorization': 'Bearer ' + session['token']}
+        external = authorize_card(client, admin, session)
         paper_path = '/api/v1/compatible-ai/' + session['id'] + '/paper'
         figures_path = paper_path + '/figures'
         upload = {'file': ('diagram.png', source.getvalue(), 'image/png')}
@@ -316,8 +317,6 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
 
 
 def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, monkeypatch):
-    from test_compatible_ai_sessions import norm_box, sample
-
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         admin = setup(client)
@@ -360,8 +359,11 @@ def test_statistics_ai_generates_native_and_compatible_questionnaires(tmp_path, 
             assert created.is_success, created.text[:250] if not created.is_success else ''
             session = created.json()
             assert session['statistics'] is True and session['candidate_enabled'] is False
-            token = {'Authorization': 'Bearer ' + session['token']}
+            token = authorize_card(client, admin, session)
             public = '/api/v1/compatible-ai/' + session['id']
+            manifest = client.get(public, headers=token).raise_for_status().json()
+            operations = {item['id'] for item in manifest['operations']}
+            assert not operations & {'answers', 'save_answers', 'upload_figure'}
             if compatible:
                 source = public + '/samples/' + session['samples'][0]['id']
                 corrected = client.put(source + '/corners', headers=token,

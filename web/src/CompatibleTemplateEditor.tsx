@@ -8,7 +8,8 @@ import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJso
 import { buildCompatibleCornersPrompt, cornerPixels, cornersForWarp, parseCompatibleCornersJson } from './compatibleCorners'
 import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateCreationField'
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
-import { buildCompatibleAiSessionPrompt, useExternalTemplateAi, type ExternalTemplateAiCredential, type ExternalTemplateAiSession } from './externalTemplateAi'
+import { templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAiSession } from './externalTemplateAi'
+import { buildCompatibleAiSessionPrompt } from './externalTemplateAiPrompt'
 import './compatible-template.css'
 
 type Point = [number, number]
@@ -181,11 +182,12 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
 
   const workPath = '/groups/' + value.group_id + '/compatible/ai-sessions'
   const workEnabled = !legacyStatistics && !readOnly && !!persistAiDraft && !!acceptAiDraft
-  const work = useExternalTemplateAi(workPath, value.id, workEnabled && !!value.draft_version, page)
+  const work = useExternalTemplateAi(workPath, value.id, workEnabled && !!value.draft_version, page, 'compatible')
   const workSession = work.session
   const sessionUsable = !!workSession && workSession.status !== 'cancelled' && workSession.status !== 'expired'
   const staleWork = !!workSession && workSession.template_version < (value.draft_version ?? 0)
   const workPending = sessionUsable && !staleWork && workSession.status !== 'applied'
+  const authorizedUntil = sessionUsable ? templateAiAuthorization(workSession) : ''
   const workApplied = sessionUsable && workSession.revision > 0
   const workOwnsPage = workApplied && workSession.pages.some(item => item.page === page)
   const face = profile.pages[String(page)] ?? { anchors: [] }
@@ -423,14 +425,12 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
 
   async function copyExternalAiPrompt() {
     const prepared = !!workSession && preparedSessionId.current === workSession.id
-    const renew = sessionUsable && !staleWork && (!hasPendingCalibration || prepared)
-    const credential = renew
-      ? await work.update(() => request<ExternalTemplateAiCredential>(workPath + '/' + workSession.id + '/credential', { method: 'POST' }))
-      : await startExternalAi()
-    const prompt = buildCompatibleAiSessionPrompt(window.location.origin, credential, value.paper)
+    const session = sessionUsable && !staleWork && (!hasPendingCalibration || prepared)
+      ? workSession : await startExternalAi()
+    const prompt = buildCompatibleAiSessionPrompt(window.location.origin, session, value.paper)
     try {
       await navigator.clipboard.writeText(prompt)
-      message.success('已复制外部 AI 提示词')
+      message.success('已复制提示词，请在外部 AI 发起授权')
     } catch {
       setPendingPrompt(prompt)
     }
@@ -452,10 +452,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       const image = await (await fetch(item.source.source)).blob()
       body.append('files', image, 'sample-' + (index + 1) + '.jpg')
     }
-    const credential = await work.update(() => request<ExternalTemplateAiCredential>(workPath, { method: 'POST', body }))
-    preparedSessionId.current = credential.id
+    const session = await work.update(() => request<ExternalTemplateAiSession>(workPath, { method: 'POST', body }), draft.id)
+    preparedSessionId.current = session.id
     setManualCalibration(false)
-    return credential
+    return session
   }
 
   function updateCornerSample(patch: Partial<CornerSample>) {
@@ -1175,7 +1175,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               {{ awaiting_corners: '待校准', awaiting_layout: '正在识别题区', awaiting_paper: '等待原卷', ready: '等待保存', applied: '草稿已生成',
                 cancelled: '已结束', expired: '样张已过期' }[workSession.status]}
             </Tag>
-            {sessionUsable && !staleWork && workSession.expires_at * 1000 <= Date.now() && <Tag color="warning">临时凭据已到期</Tag>}
+            {sessionUsable && (!authorizedUntil && workSession.status !== 'applied'
+              ? <Tag>待授权</Tag>
+              : authorizedUntil && <Typography.Text type="secondary">授权有效至 {authorizedUntil}</Typography.Text>)}
             {sessionUsable && workSession.pages.map(item => <Tag key={item.page}>
               {item.page === 1 ? '正面' : '背面'} · {item.laid_out ? '题区已提交' : item.calibrated ? '已校准' : '待校准'}
             </Tag>)}
@@ -1185,19 +1187,22 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           {staleWork && !workSession?.message && <Typography.Text type="secondary">可用「AI 修改草稿」继续编辑已保存的题区。</Typography.Text>}
           {workSession?.status === 'applied' && !staleWork
             ? <Typography.Text type="secondary">{statistics ? '请检查画布上的题号和填涂选项。' : '请检查画布上的题区和分值。'}如需修正，可继续在同一外部 AI 对话里提出要求。</Typography.Text>
-            : <Typography.Text type="secondary">复制提示词到外部 AI，它会读取本次样张并把制版结果保存到草稿。请使用空白或已脱敏样张。</Typography.Text>}
+            : <Typography.Text type="secondary">将提示词发给外部 AI，打开它提供的链接确认授权。AI 读取本次样张并保存草稿。请使用空白或已脱敏样张。</Typography.Text>}
           <Space wrap size={6}>
             {((hasPendingCalibration && !workPending) || (sessionUsable && !staleWork)) &&
               <Button type={workPending ? 'default' : 'primary'} icon={<CopyOutlined />} loading={busy} disabled={disabled}
                 onClick={() => void run(copyExternalAiPrompt)}>
-                {workSession?.status === 'applied' && !hasPendingCalibration ? '复制继续修改提示词'
-                  : workPending ? '更新凭据并复制' : '复制外部 AI 提示词'}
+                {workSession?.status === 'applied' && !hasPendingCalibration ? '复制继续修改提示词' : '复制外部 AI 提示词'}
               </Button>}
-            {sessionUsable && <Popconfirm title="结束此制版会话？" onConfirm={() => run(async () => {
+            {authorizedUntil && workSession && <Button disabled={disabled || busy} onClick={() => void run(async () => {
+              await work.update(() => request<ExternalTemplateAiSession>(workPath + '/' + workSession.id + '/authorization', { method: 'DELETE' }))
+              message.success('已撤销 AI 授权')
+            })}>撤销授权</Button>}
+            {sessionUsable && <Popconfirm title="结束此制版任务？" onConfirm={() => run(async () => {
               await work.update(() => request<ExternalTemplateAiSession>(workPath + '/' + workSession.id, { method: 'DELETE' }))
               setPendingPrompt('')
             })}>
-              <Button disabled={disabled || busy}>结束会话</Button>
+              <Button disabled={disabled || busy}>结束任务</Button>
             </Popconfirm>}
             {hasPendingCalibration && <Button disabled={blocked} type="link" onClick={() => setManualCalibration(item => !item)}>
               {manualCalibration ? '收起手动校准' : '手动校准'}

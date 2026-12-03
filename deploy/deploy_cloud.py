@@ -47,9 +47,10 @@ def verify_separate_assistant_access(http, url):
     if docs_session.status_code!=404 or 'Set-Cookie' in docs_session.headers:
         raise RuntimeError('Production API reference session issuance is still enabled')
 
-    operations=http.get(url+'/api/v1/assistant/operations',follow_redirects=False)
-    if operations.status_code!=401 or 'no-store' not in operations.headers.get('Cache-Control',''):
-        raise RuntimeError('Assistant operations did not require OAuth authorization')
+    for path in ('/api/v1/assistant/operations','/api/v1/ai/capabilities','/api/v1/system/oauth'):
+        private=http.get(url+path,follow_redirects=False)
+        if private.status_code!=401 or 'no-store' not in private.headers.get('Cache-Control',''):
+            raise RuntimeError('External access boundary is not enforced: '+path)
     invalid_client=http.post(url+'/api/v1/assistant-oauth/device-authorization',
                              data={'client_id':'unregistered-assistant','scope':'assistant:management'},
                              follow_redirects=False)
@@ -148,6 +149,8 @@ def main():
                           '/api/v1/assistant/operations','/api/v1/assistant/actions',
                           '/api/v1/assistant-oauth/device-authorization','/api/v1/assistant-oauth/token',
                           '/api/v1/assistant-oauth/verification','/api/v1/assistant-oauth/decision',
+                          '/api/v1/system/oauth','/api/v1/system/oauth/scopes/{scope}',
+                          '/api/v1/system/oauth/grants/{grant_id}','/api/v1/ai/capabilities',
                           '/api/v1/groups/{group_id}/compatible/reference','/api/v1/templates/{identifier}/compatible/trial',
                           '/api/v1/groups/{group_id}/compatible/ai-sessions','/api/v1/compatible-ai/{session_id}',
                           '/api/v1/compatible-ai/{session_id}/finish','/api/v1/compatible-ai/{session_id}/paper',

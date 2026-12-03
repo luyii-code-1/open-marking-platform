@@ -1,5 +1,5 @@
+import hashlib
 import json
-import time
 from uuid import uuid4
 
 import cv2
@@ -8,6 +8,25 @@ from fastapi.testclient import TestClient
 
 from server import db, jobs
 from server.main import app
+from test_home_ai_sessions import CLIENT_ID, OAUTH_ROOT, _decide_device, _token
+
+
+def begin_card_authorization(client, session):
+    return client.post(OAUTH_ROOT + '/device-authorization', data={
+        'client_id': CLIENT_ID, 'scope': 'answer-sheet:' + session.get('mode', 'compatible'),
+        'resource_id': session['id'],
+    }).raise_for_status().json()
+
+
+def authorize_card(client, browser, session, *, label=None):
+    assert 'token' not in session
+    device = begin_card_authorization(client, session)
+    decision = _decide_device(client, browser, device).raise_for_status().json()
+    if label:
+        assert decision['resource_label'] == label
+    access = _token(client, device).raise_for_status().json()
+    assert access['operations_url'] == '/api/v1/compatible-ai/' + session['id']
+    return {'Authorization': 'Bearer ' + access['access_token']}
 
 
 def norm_box(x, y, w, h):
@@ -74,9 +93,10 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         assert ready.is_success, ready.text[:250] if not ready.is_success else ''
         state = ready.json()
         assert state['major_subjective_units'] is True
-        key = state['token']
-        external = {'Authorization': 'Bearer ' + key}
+        assert state['authorization_expires_at'] is None
+        external = authorize_card(client, admin, state, label='AI 制版验证 / 数学 / 题卡组 / 兼容题卡')
         ext_url = '/api/v1/compatible-ai/' + state['id']
+        authorize_url = session_url + '/' + state['id'] + '/authorization'
         answers_url = ext_url + '/answers'
         assert client.get(ext_url, headers=admin).status_code in (401, 403, 404)
         assert client.get('/api/v1/templates', headers=external).status_code == 401
@@ -85,16 +105,31 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         assert other_status.status_code == 404 or (other_status.is_success and other_status.json() is None)
         public = client.get(ext_url, headers=external)
         assert public.is_success and 'template' not in public.json() and 'token' not in public.json()
+        assert public.json()['scope'] == 'answer-sheet:compatible'
+        assert {'calibrate', 'save_layout', 'finish', 'save_answers'} <= {
+            item['id'] for item in public.json()['operations']
+        }
         assert public.headers['cache-control'] == 'private, no-store'
         assert client.get(ext_url + '/samples/' + str(uuid4()), headers=external).status_code == 404
+        old_credential = 'omp_ai_' + 'a' * 43
         with db.connect() as connection:
             record = db.get(connection, state['id'], 'compatible-ai-sessions')
-            assert key not in json.dumps(record)
-            db.put(connection, 'compatible-ai-sessions', {**record, 'expires_at': time.time() - 1})
+            assert 'token_hash' not in record
+            db.put(connection, 'compatible-ai-sessions', {
+                **record, 'token_hash': hashlib.sha256(old_credential.encode()).hexdigest(),
+                'expires_at': record['retention_until'],
+            })
+        assert client.get(ext_url, headers={'Authorization': 'Bearer ' + old_credential}).status_code == 401
+        approval = begin_card_authorization(client, state)
+        _decide_device(client, admin, approval).raise_for_status()
+        revoked = client.delete(authorize_url, headers=admin).raise_for_status().json()
+        assert revoked['id'] == state['id'] and revoked['status'] == 'awaiting_corners'
+        assert revoked['authorization_expires_at'] is None
+        assert _token(client, approval).json()['error'] == 'access_denied'
         assert client.get(ext_url, headers=external).status_code == 401
-        resumed = client.post(session_url + '/' + state['id'] + '/credential', headers=admin)
-        assert resumed.is_success and resumed.json()['id'] == state['id']
-        external = {'Authorization': 'Bearer ' + resumed.json()['token']}
+        external = authorize_card(client, admin, state)
+        browser_status = client.get(session_url, params={'template_id': draft_id}, headers=admin).raise_for_status().json()
+        assert browser_status['id'] == state['id'] and browser_status['authorization_expires_at'] > 0
 
         for sample_info in public.json()['samples']:
             url = ext_url + '/samples/' + str(sample_info['id'])
@@ -139,10 +174,9 @@ def test_compatible_ai_session_applies_revises_and_revokes(tmp_path, monkeypatch
         with_answers = client.get(session_url, params={'template_id': draft_id}, headers=admin).json()['template']
         assert with_answers['questions'] == [objective, {**added, 'answer': ['B', 'D']}, written]
 
-        rotated = client.post(session_url + '/' + state['id'] + '/credential', headers=admin)
-        assert rotated.is_success
-        assert client.get(ext_url, headers=external).status_code in (401, 403, 404, 410)
-        external = {'Authorization': 'Bearer ' + rotated.json()['token']}
+        renewed = authorize_card(client, admin, state)
+        assert client.get(ext_url, headers=external).status_code == 401
+        external = renewed
         omitted = {**layouts[0], 'image_revision': image_revisions[1], 'choices': layouts[0]['choices'][:1]}
         assert client.put(ext_url + '/pages/1/layout', json=omitted, headers=external).is_success
         incomplete = client.post(ext_url + '/finish', json={'request_id': str(uuid4())}, headers=external)

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect,get,objects,put,find
 from .dependencies import system_admin,admin,user,require,password_hash
+from .oauth_access import revoke_owner_authorizations
 
 router=APIRouter(prefix='/api/v1')
 
@@ -218,6 +219,8 @@ def batch_user_role(body:dict,current=Depends(system_admin)):
         for r in rows:
             db.execute('UPDATE users SET role=? WHERE id=?',(role,r['id']))
             enforce_single_session_role(db,r['id'],role)
+            if r['role'] != role:
+                revoke_owner_authorizations(db, r['id'], time.time())
             put(db,'account-events',{'user_id':r['id'],'action':'profile_update','name':r['name'],'role':role,'batch':True},current['id'])
     return {'updated':len(rows),'role':role}
 
@@ -252,6 +255,8 @@ def edit_user(identifier:str,body:dict,current=Depends(admin)):
         db.execute('UPDATE users SET name=?,role=? WHERE id=?',(value['name'],value['role'],identifier))
         from .browser_sessions import enforce_single_session_role
         enforce_single_session_role(db,identifier,value['role'])
+        if row['role'] != value['role']:
+            revoke_owner_authorizations(db, identifier, time.time())
         put(db,'account-events',{'user_id':identifier,'action':'profile_update','name':value['name'],'role':value['role']},current['id'])
         return value
 
