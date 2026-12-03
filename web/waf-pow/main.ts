@@ -2,6 +2,8 @@ import type { Challenge } from './solver'
 import { returnTarget } from './returnTarget'
 import './style.css'
 
+const verification = document.querySelector<HTMLElement>('main.verification')!
+const title = document.querySelector<HTMLHeadingElement>('#title')!
 const status = document.querySelector<HTMLParagraphElement>('#status')!
 const progress = document.querySelector<HTMLProgressElement>('#progress')!
 const retry = document.querySelector<HTMLButtonElement>('#retry')!
@@ -10,8 +12,22 @@ const handoff = params.get('handoff')
 const renewed = params.get('renew') === '1'
 const endpoint = '/api/waf-pow/'
 
+const titles = {
+  idle: '安全验证',
+  working: '正在验证',
+  success: '验证通过',
+  error: '验证未完成',
+}
+
+function show(state: keyof typeof titles, message: string) {
+  verification.dataset.state = state
+  title.textContent = titles[state]
+  status.textContent = message
+  progress.hidden = state !== 'working'
+}
+
 class VerificationError extends Error {
-  constructor(message: string, readonly retryAfter = 0) { super(message) }
+  constructor(message: string, readonly retryAfter = 0, readonly canRetry = true) { super(message) }
 }
 
 async function post<T>(action: string, body: object): Promise<T> {
@@ -25,11 +41,14 @@ async function post<T>(action: string, body: object): Promise<T> {
     throw new VerificationError('验证服务繁忙，请稍后重试。', Number.isFinite(delay) && delay > 0 ? Math.min(120, delay) : 3)
   }
   if (!response.ok) {
-    const message = response.status === 403 ? '验证未通过，请重新验证。'
-      : response.status === 404 || response.status === 410
-        ? (handoff ? '验证链接已失效，请让调用方重新发起验证。' : '本次验证已过期，请重试。')
-        : '验证服务暂不可用，请重试。'
-    throw new VerificationError(message)
+    const failure = await response.json().catch(() => null)
+    if (handoff && action === 'challenge' && (failure?.code === 'pow_expired' || response.status === 410)) {
+      throw new VerificationError('验证链接已失效，请返回发起请求的应用重新验证。', 0, false)
+    }
+    if (failure?.code === 'pow_expired' || response.status === 410) {
+      throw new VerificationError('本次验证已过期，请重试。')
+    }
+    throw new VerificationError(response.status === 403 ? '请重新验证。' : '验证服务暂不可用，请重试。')
   }
   return response.json()
 }
@@ -47,7 +66,7 @@ function calculate(challenge: Challenge) {
     worker.onmessage = ({ data }: MessageEvent<{ attempted?: number; proof?: string; error?: string }>) => {
       if (data.error) finish(data.error)
       else if (data.proof) finish(undefined, data.proof)
-      else if (data.attempted) progress.value = data.attempted
+      else if (typeof data.attempted === 'number') progress.value = data.attempted
     }
     worker.onerror = () => finish('无法启动验证，请重试或更换浏览器。')
     worker.postMessage(challenge)
@@ -57,42 +76,40 @@ function calculate(challenge: Challenge) {
 async function verify() {
   retry.hidden = true
   retry.disabled = true
-  progress.hidden = false
   progress.removeAttribute('value')
-  status.textContent = renewed ? '登录已过期，验证后请重新登录。' : '正在准备验证，请稍候。'
+  show('working', renewed ? '登录已过期，验证后请重新登录。' : '正在连接验证服务。')
   try {
     const challenge = await post<Challenge>('challenge', { client: 'browser', ...(handoff ? { handoff_id: handoff } : {}) })
     progress.max = challenge.search_space
     progress.value = 0
     const estimate = challenge.estimated_seconds === 20 ? 20 : 5
     status.textContent = renewed
-      ? `登录已过期。正在验证，预计约 ${estimate} 秒，通过后请重新登录。`
-      : `正在验证，预计约 ${estimate} 秒。请保持此页面打开。`
+      ? `通常需要约 ${estimate} 秒，完成后请重新登录。`
+      : `通常需要约 ${estimate} 秒，请保持此页面打开。`
     const proof = await calculate(challenge)
-    progress.value = challenge.search_space
-    status.textContent = '正在确认验证结果。'
+    progress.removeAttribute('value')
+    status.textContent = '正在确认结果。'
     await post('verify', { id: challenge.id, proof, client: 'browser', ...(handoff ? { handoff_id: handoff } : {}) })
     if (handoff) {
-      progress.hidden = true
-      status.textContent = '验证已通过，可以返回 AI 工具继续授权。'
+      show('success', '请返回发起请求的应用继续操作。')
       return
     }
+    show('success', renewed ? '验证完成后请重新登录。' : '正在返回原页面。')
     location.replace(returnTarget(params.get('next'), location.origin, location.hash))
   } catch (error) {
-    progress.hidden = true
+    const failure = error instanceof VerificationError ? error : new VerificationError('请检查网络后重试。')
+    show('error', failure.message)
+    if (!failure.canRetry) return
     retry.hidden = false
     retry.textContent = '重新验证'
-    status.textContent = error instanceof VerificationError ? error.message : '验证暂未完成，请检查网络后重试。'
-    const delay = error instanceof VerificationError ? error.retryAfter : 0
-    if (delay) window.setTimeout(() => { retry.disabled = false }, delay * 1000)
+    if (failure.retryAfter) window.setTimeout(() => { retry.disabled = false }, failure.retryAfter * 1000)
     else retry.disabled = false
   }
 }
 
 retry.addEventListener('click', () => void verify())
 if (handoff) {
-  status.textContent = '通过验证后，发起请求的 AI 工具可以继续申请授权。如果你正在连接该工具，请开始验证。'
-  progress.hidden = true
+  show('idle', '确认是你发起的连接请求后，请开始验证。通过后，应用可以继续连接。')
   retry.textContent = '开始验证'
   retry.hidden = false
 } else {

@@ -1,92 +1,102 @@
 :root {
-  color-scheme: light dark;
-  font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif;
-  background: #f4f7fb;
-  color: #182536;
-  --card: #fff;
-  --border: #d7e0ea;
-  --secondary: #465872;
-  --accent: #215d9f;
+  color-scheme: light;
+  font: 16px/1.6 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  color: #17202d;
+  background: #f5f7fa;
+  --blue: #0866ff;
+  --track: #e8edf3;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    background: #121922;
-    color: #edf3f9;
-    --card: #1b2734;
-    --border: #354556;
-    --secondary: #b8c7d9;
-    --accent: #86bfff;
-  }
-}
-
+* { box-sizing: border-box; }
 body {
   display: grid;
-  min-block-size: 100svh;
-  margin: 0;
-  padding: 20px;
+  min-height: 100vh;
+  min-height: 100svh;
   place-items: center;
-  box-sizing: border-box;
+  margin: 0;
+  padding: 24px 16px;
 }
 
 .verification {
-  box-sizing: border-box;
-  inline-size: min(100%, 420px);
-  padding: clamp(22px, 7vw, 36px);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
+  width: min(100%, 420px);
+  padding: 28px clamp(22px, 6vw, 36px) 32px;
+  border: 1px solid #e3e7ed;
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 4px 20px rgb(15 23 42 / 4%);
 }
 
-.site {
-  margin: 0 0 0.25rem;
-  color: var(--secondary);
-  font-size: 0.875rem;
-}
+.brand { display: block; width: 120px; height: auto; margin: 0 auto 24px; }
+.status-heading { display: flex; align-items: center; gap: 12px; }
+h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 600; }
+#status, noscript p { margin: 12px 0 0; color: #475569; font-size: 15px; overflow-wrap: anywhere; }
 
-h1 {
-  margin: 0;
-  font-size: clamp(1.5rem, 5vw, 1.875rem);
-  line-height: 1.25;
+.indicator {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
+  color: #125bd3;
+  background: #edf4ff;
 }
-
-#status {
-  min-block-size: 3.3em;
-  margin: 0.75rem 0;
-  color: var(--secondary);
+.indicator::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
 }
+[data-state="working"] .indicator::before {
+  border-color: #b8d4ff;
+  border-top-color: var(--blue);
+  animation: turn 0.9s linear infinite;
+}
+[data-state="success"] .indicator { color: #187048; background: #eaf7ef; }
+[data-state="success"] .indicator::before {
+  width: 6px;
+  height: 12px;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+[data-state="error"] .indicator { color: #9c5212; background: #fff4e6; }
+[data-state="error"] .indicator::before { content: "!"; border: 0; width: auto; height: auto; font-weight: 700; }
 
 progress {
   display: block;
-  inline-size: 100%;
-  block-size: 0.625rem;
-  accent-color: var(--accent);
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  margin-top: 22px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: var(--track);
+  color: var(--blue);
 }
+progress::-webkit-progress-bar { background: var(--track); }
+progress::-webkit-progress-value { background: var(--blue); border-radius: 6px; }
+progress::-moz-progress-bar { background: var(--blue); border-radius: 6px; }
 
 button {
-  min-block-size: 44px;
-  padding: 0.4rem 1rem;
-  border: 1px solid var(--accent);
-  border-radius: 7px;
-  color: var(--accent);
-  background: var(--card);
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 22px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--blue);
+  color: white;
   font: inherit;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
 }
-
-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
+button:disabled { background: #e9edf2; color: #536175; cursor: default; }
+button:focus-visible { outline: 3px solid #1859bc; outline-offset: 3px; }
+@media (hover: hover) { button:enabled:hover { background: #075bdf; } }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { [data-state="working"] .indicator::before { animation: none; } }
 [hidden] { display: none; }
-
-.visually-hidden {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
