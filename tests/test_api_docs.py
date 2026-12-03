@@ -9,6 +9,7 @@ from test_templates import setup
 
 def test_api_reference_requires_a_live_login(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.delenv('OMP_API_DOCS', raising=False)
     with TestClient(app, base_url='https://testserver', follow_redirects=False) as client:
         anonymous = client.get('/openapi.json')
         assert anonymous.status_code == 401 and anonymous.headers['WWW-Authenticate'] == 'Bearer'
@@ -42,6 +43,21 @@ def test_api_reference_requires_a_live_login(tmp_path, monkeypatch):
                 assert '/openapi.json' in result.text
         assert client.get('/api/v1/auth/me').status_code == 401
         assert client.get('/openapi.json', headers={'Authorization': 'Bearer invalid'}).status_code == 401
+
+        with monkeypatch.context() as production:
+            production.setenv('OMP_API_DOCS', 'off')
+            assert client.get('/api/v1/auth/me', headers=bearer).status_code == 200
+            for path in ('/docs', '/redoc', '/openapi.json'):
+                for accept in ('text/html', 'application/json'):
+                    for auth in ({}, admin):
+                        closed = client.get(path, headers={**auth, 'Accept': accept})
+                        assert closed.status_code == 404
+                        assert closed.headers['Cache-Control'] == 'private, no-store'
+                        assert 'Location' not in closed.headers
+            for auth in ({}, bearer):
+                issuance = client.post('/api/v1/auth/api-docs-session', headers=auth)
+                assert issuance.status_code == 404 and 'Set-Cookie' not in issuance.headers
+            assert client.get('/docs/oauth2-redirect').status_code == 404
 
         current_time = api_docs.time
         with monkeypatch.context() as clock:

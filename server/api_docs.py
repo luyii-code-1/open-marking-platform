@@ -1,7 +1,8 @@
-"""Use the existing browser login to open the API reference."""
+"""Optional local API reference protected by the existing browser login."""
 
 import hmac
 import json
+import os
 import re
 import secrets
 from time import time
@@ -17,13 +18,20 @@ from .db import connect, get
 from .dependencies import authenticate_session, set_request_actor, user
 
 
-router = APIRouter()
 _PATHS = ('/openapi.json', '/docs', '/redoc')
 _COOKIE = 'omp_api_docs'
 _KIND = 'api-docs-sessions'
 _TTL = 30 * 60
 _CREDENTIAL = re.compile(r'([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})')
 _PRIVATE = {'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow'}
+
+
+def require_reference_enabled():
+    if os.getenv('OMP_API_DOCS', 'authenticated') != 'authenticated':
+        raise HTTPException(404, headers=_PRIVATE)
+
+
+router = APIRouter(dependencies=[Depends(require_reference_enabled)])
 
 
 @router.post('/api/v1/auth/api-docs-session', tags=['authentication'])

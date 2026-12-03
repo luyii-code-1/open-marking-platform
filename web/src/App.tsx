@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, clearSession, clearSessionNotice, currentSession, currentSessionNotice, currentToken, request, updateSession, watchSession, watchSessionNotice, type AuthSession, type User } from './api'
 import { useNavigation } from './useNavigation'
-import { apiDocsLoginPath, guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
+import { apiDocsLoginPath, assistantOAuthPath, guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
 import { Login, type Portal } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
@@ -11,6 +11,7 @@ import { resolvePostLoginHash, usePlatform } from './mobilePlatform'
 const AuthenticatedApp = loadPage(() => import('./AuthenticatedApp'))
 const MobileTeacherApp = loadPage(() => import('./MobileTeacherApp'))
 const ApiDocsAccess = loadPage(() => import('./ApiDocsAccess'))
+const AssistantAuthorization = loadPage(() => import('./AssistantAuthorization'))
 export function App() {
   const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
@@ -23,10 +24,11 @@ export function App() {
   useEffect(()=>watchSessionNotice(setSessionNoticeState),[])
   useEffect(()=>{
     if (!authToken) return
+    const initialPage = readLocation(window.location.hash).page
+    if (initialPage === 'assistant-oauth') return
     if (platform === 'mobile') void import('./MobileTeacherApp')
     else {
       void import('./AuthenticatedApp')
-      const initialPage = readLocation(window.location.hash).page
       if (!initialPage || initialPage === 'dashboard') void import('./Dashboard')
       else if (initialPage === 'exams') void import('./Exams')
     }
@@ -48,7 +50,7 @@ export function App() {
           if(active&&currentToken()===authToken&&cached&&cached.role!=='admin'){
             const currentLocation = readLocation(window.location.hash)
             setExamContextOwner(cached.id);setUser(cached);setVerifiedToken(authToken);setOfflineAccess(true)
-            if(currentLocation.page!=='marking' && !currentLocation.apiDocs)navigate(markingPath(),true)
+            if(!['marking', 'assistant-oauth'].includes(currentLocation.page) && !currentLocation.apiDocs)navigate(markingPath(),true)
           }
         }
       }finally{if(active)setChecking(false)}
@@ -70,18 +72,25 @@ export function App() {
     }
   },[user,offlineAccess,location.page,location.section,location.apiDocs,portal,platform])
   const guardPage = location.page === 'http-guard'
+  const assistantAuthorization = location.page === 'assistant-oauth'
   const isTeacherLink = location.page === 'marking' || (platform === 'mobile' && ['lesson', 'results'].includes(location.page))
   const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
   const loginPortal = guardPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
   const admin = user?.role==='admin'||user?.role==='manager', management = admin && (user.role==='admin'||(portal==='admin'&&location.page!=='marking'))&&!offlineAccess
   const page = management&&location.page==='marking'?'dashboard':offlineAccess?'marking':(location.page==='settings'||location.page==='conversions')&&user?.role==='manager'?'dashboard':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
   const waiting = checking || !!user && verifiedToken !== authToken
-  const displayed = !user ? (loginPortal ? 'login/' + loginPortal : 'login')
+  const displayed = assistantAuthorization ? null : !user ? (loginPortal ? 'login/' + loginPortal : 'login')
     : guardPage ? (user.role === 'admin' && !offlineAccess ? 'http-guard/' + guardView(location.section) : null)
     : page === 'login' || location.apiDocs ? null : page
-  usePageViews(waiting ? null : displayed, guardPage ? guardView(location.section) : window.location.hash)
+  usePageViews(waiting ? null : displayed, guardPage ? guardView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
+  if (assistantAuthorization && window.self !== window.top) return <main className="screen-center login-content">
+    <section className="login-card">
+      <h3>AI 助手授权</h3>
+      <a className="login-button primary" href={assistantOAuthPath(location.assistantUserCode)} target="_blank" rel="noopener noreferrer">在新标签页打开授权</a>
+    </section>
+  </main>
   if (waiting) return <div className="screen-center"><PageLoading/></div>
-  if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
+  if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
     if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
   }} onLogin={(person,selected)=>{
     clearSessionNotice()
@@ -92,6 +101,10 @@ export function App() {
     else acceptUser(person,currentToken())
     navigate(resolvePostLoginHash(hash, person.role, next, platform), true)
   }} />
+  if (assistantAuthorization) return <AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
+    user={user} code={location.assistantUserCode} mobile={platform === 'mobile'} offline={offlineAccess}
+    home={platform === 'mobile' && !management ? markingPath() : '#/dashboard'}
+    onCode={code => navigate(assistantOAuthPath(code), true)} />
   if (location.apiDocs) return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />
   if (platform === 'mobile' && !management) {
     return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}

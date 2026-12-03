@@ -70,10 +70,20 @@ const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
 const apiDocsPaths = ['/docs', '/redoc', '/openapi.json'] as const
 export type ApiDocsPath = typeof apiDocsPaths[number]
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath }
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string }
 
 export function apiDocsLoginPath(target: ApiDocsPath, portal?: 'admin' | 'marking') {
   return `#/login${portal ? '/' + portal : ''}?${new URLSearchParams({ apiDocs: target })}`
+}
+
+export function normalizeAssistantUserCode(value: string): string | undefined {
+  const match = /^([BCDFGHJKLMNPQRSTVWXYZ]{4})-?([BCDFGHJKLMNPQRSTVWXYZ]{4})$/i.exec(value.trim())
+  return match ? `${match[1]}-${match[2]}`.toUpperCase() : undefined
+}
+
+export function assistantOAuthPath(userCode?: string) {
+  const code = userCode && normalizeAssistantUserCode(userCode)
+  return '#/assistant-oauth' + (code ? '?' + new URLSearchParams({ code }) : '')
 }
 
 function scopedPath(page: 'lesson' | 'results', scope: LessonScope, context?: string) {
@@ -100,7 +110,7 @@ export function markingPath(projectId?: string, templateId?: string, questionId?
 export function scannerPath(logDeviceId?: string) {
   return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard'])
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
 export const guardViews = ['overview', 'traffic', 'events', 'policies', 'performance'] as const
 export type GuardView = typeof guardViews[number]
 export function guardView(section?: string): GuardView {
@@ -135,6 +145,12 @@ export function readLocation(hash: string): Location {
     const parts = route.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent)
     const page = parts[0] || 'dashboard'
     if (!pages.has(page)) return { page: 'dashboard' }
+    if (page === 'assistant-oauth') {
+      if (parts.length !== 1) return { page: 'dashboard' }
+      const codes = new URLSearchParams(query).getAll('code')
+      const assistantUserCode = codes.length === 1 ? normalizeAssistantUserCode(codes[0]) : undefined
+      return assistantUserCode ? { page, assistantUserCode } : { page }
+    }
     if ((page === 'lesson' || page === 'results') && query) {
       const params = new URLSearchParams(query), lessonScope: LessonScope = {}
       for (const key of lessonScopeKeys) {

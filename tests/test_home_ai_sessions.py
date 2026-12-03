@@ -8,17 +8,45 @@ from server.main import app
 from test_templates import setup
 
 
+OAUTH_ROOT = '/api/v1/assistant-oauth'
+CLIENT_ID = 'openmarking-assistant'
+ACTION_URL = '/api/v1/assistant/actions'
+
+
 def _auth(token):
     return {'Authorization': 'Bearer ' + token}
 
 
+def _begin_device(client, portal):
+    return client.post(OAUTH_ROOT + '/device-authorization', data={
+        'client_id': CLIENT_ID, 'scope': 'assistant:' + portal,
+    }).raise_for_status().json()
+
+
+def _decide_device(client, headers, device, decision='approve'):
+    return client.post(OAUTH_ROOT + '/decision', headers=headers, json={
+        'user_code': device['user_code'], 'decision': decision,
+    })
+
+
+def _token(client, device):
+    return client.post(OAUTH_ROOT + '/token', data={
+        'client_id': CLIENT_ID,
+        'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+        'device_code': device['device_code'],
+    })
+
+
 def _assistant(client, headers, portal):
-    response = client.post('/api/v1/assistant-sessions', headers=headers, json={'portal': portal})
-    assert response.status_code == 201
-    assert response.headers['Cache-Control'] == 'private, no-store'
-    credential = response.json()
-    assert set(credential) == {'id', 'portal', 'token', 'expires_at'}
-    return credential, '/api/v1/assistant-api/' + credential['id'], _auth(credential['token'])
+    device = _begin_device(client, portal)
+    _decide_device(client, headers, device).raise_for_status()
+    response = _token(client, device).raise_for_status()
+    assert 'no-store' in response.headers['Cache-Control']
+    assert response.json()['token_type'].lower() == 'bearer'
+    url = response.json()['operations_url']
+    external = _auth(response.json()['access_token'])
+    manifest = client.get(url, headers=external).raise_for_status().json()
+    return {**manifest, 'token': response.json()['access_token']}, url, external
 
 
 def test_home_ai_reissues_only_same_browser_portal_and_rejects_normal_tokens(tmp_path, monkeypatch):
@@ -41,7 +69,8 @@ def test_home_ai_reissues_only_same_browser_portal_and_rejects_normal_tokens(tmp
         assert discovery.json()['portal'] == 'management'
         assert 'operations' in discovery.json() and 'token' not in discovery.json()
         assert client.get(url, headers=browser).status_code == 401
-        assert client.get(url, headers=teaching_auth).status_code == 401
+        assert client.get(url, headers=teaching_auth).raise_for_status().json()['portal'] == 'teaching'
+        assert client.get(f"/api/v1/assistant-api/{latest['id']}", headers=temporary).status_code == 401
         assert client.get('/api/v1/dashboard', headers=temporary).status_code == 401
         with db.connect() as connection:
             row = db.get(connection, latest['id'])
@@ -51,11 +80,10 @@ def test_home_ai_reissues_only_same_browser_portal_and_rejects_normal_tokens(tmp
         current = '/api/v1/assistant-sessions/current?portal=management'
         assert client.get(current, headers=browser).raise_for_status().json()['id'] == latest['id']
         assert 'token' not in client.get(current, headers=browser).raise_for_status().json()
-        prepared = client.post(url + '/actions', headers=temporary, json={'action': 'create_exam',
+        prepared = client.post(discovery.json()['actions_url'], headers=temporary, json={'action': 'create_exam',
             'arguments': {'request_id': str(uuid4()), 'name': '待确认项目', 'category': 'exam'}}).raise_for_status().json()
         assert prepared['status'] == 'pending_approval'
-        assert client.post('/api/v1/assistant-sessions', headers=browser,
-                           json={'portal': 'management'}).status_code == 409
+        assert _decide_device(client, browser, _begin_device(client, 'management')).status_code == 409
         assert client.get(current, headers=browser).raise_for_status().json()['proposals'] == [prepared['proposal']]
         revoke = '/api/v1/assistant-sessions/' + latest['id']
         assert client.delete(revoke, headers=another_browser).status_code == 404
@@ -77,16 +105,15 @@ def test_home_ai_respects_teacher_portal_role_expiry_and_proposal_owner(tmp_path
         teacher = {'username': 'ai-teacher', 'name': '教师', 'role': 'teacher', 'password': 'teacher-password'}
         client.post('/api/v1/users', headers=browser, json=teacher).raise_for_status()
         teacher_browser = _auth(client.post('/api/v1/auth/login', json=teacher).raise_for_status().json()['token'])
-        assert client.post('/api/v1/assistant-sessions', headers=teacher_browser,
-                           json={'portal': 'management'}).status_code == 403
+        assert _decide_device(client, teacher_browser, _begin_device(client, 'management')).status_code == 403
 
         credential, url, temporary = _assistant(client, browser, 'teaching')
         _, teacher_url, teacher_temporary = _assistant(client, teacher_browser, 'teaching')
         action = {'action': 'query', 'arguments': {}}
-        assert client.post(url + '/actions', headers=temporary, json=action).raise_for_status().json() == {'role': 'teacher'}
-        invalid = client.post(url + '/actions', headers=temporary, json={**action, 'method': 'DO_NOT_ECHO'})
+        assert client.post(ACTION_URL, headers=temporary, json=action).raise_for_status().json() == {'role': 'teacher'}
+        invalid = client.post(ACTION_URL, headers=temporary, json={**action, 'method': 'DO_NOT_ECHO'})
         assert invalid.status_code == 422 and 'DO_NOT_ECHO' not in invalid.text
-        assert client.post(url + '/actions', headers=temporary, json={**action, 'arguments': {'text': '长' * 4100}}).status_code == 422
+        assert client.post(ACTION_URL, headers=temporary, json={**action, 'arguments': {'text': '长' * 4100}}).status_code == 422
         assert client.get(teacher_url, headers=teacher_temporary).is_success
 
         decision = f"/api/v1/assistant-sessions/{credential['id']}/proposals/{uuid4()}"

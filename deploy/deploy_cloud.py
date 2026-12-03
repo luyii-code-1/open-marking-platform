@@ -15,8 +15,6 @@ import subprocess
 import sys
 import tarfile
 import time
-from urllib.parse import urlencode
-
 import httpx
 import paramiko
 
@@ -36,18 +34,28 @@ def connect():
     return client
 
 
-def verify_api_docs_login(http, url):
-    response=http.get(url+'/openapi.json',headers={'Accept':'application/json'},follow_redirects=False)
-    cache={value.strip().lower() for value in response.headers.get('Cache-Control','').split(',')}
-    if (response.status_code!=401 or response.headers.get('WWW-Authenticate','').lower()!='bearer'
-            or not {'private','no-store'}<=cache):
-        raise RuntimeError('OpenAPI schema did not require browser login or a bearer token')
+def verify_separate_assistant_access(http, url):
     for path in ('/docs','/redoc','/openapi.json'):
-        response=http.get(url+path,headers={'Accept':'text/html'},follow_redirects=False)
-        location='/#/login?'+urlencode({'apiDocs':path})
-        cache={value.strip().lower() for value in response.headers.get('Cache-Control','').split(',')}
-        if response.status_code!=303 or response.headers.get('Location')!=location or not {'private','no-store'}<=cache:
-            raise RuntimeError('API reference did not redirect to login: '+path)
+        for accept in ('text/html','application/json'):
+            response=http.get(url+path,headers={'Accept':accept},follow_redirects=False)
+            if (response.status_code!=404 or 'no-store' not in response.headers.get('Cache-Control','')
+                    or 'Location' in response.headers):
+                raise RuntimeError('Production API reference is not disabled: '+path)
+    if http.get(url+'/docs/oauth2-redirect',follow_redirects=False).status_code!=404:
+        raise RuntimeError('Production Swagger OAuth redirect is still enabled')
+    docs_session=http.post(url+'/api/v1/auth/api-docs-session',follow_redirects=False)
+    if docs_session.status_code!=404 or 'Set-Cookie' in docs_session.headers:
+        raise RuntimeError('Production API reference session issuance is still enabled')
+
+    operations=http.get(url+'/api/v1/assistant/operations',follow_redirects=False)
+    if operations.status_code!=401 or 'no-store' not in operations.headers.get('Cache-Control',''):
+        raise RuntimeError('Assistant operations did not require OAuth authorization')
+    invalid_client=http.post(url+'/api/v1/assistant-oauth/device-authorization',
+                             data={'client_id':'unregistered-assistant','scope':'assistant:management'},
+                             follow_redirects=False)
+    if (invalid_client.status_code!=400 or 'no-store' not in invalid_client.headers.get('Cache-Control','')
+            or invalid_client.json().get('error')!='invalid_client' or 'device_code' in invalid_client.json()):
+        raise RuntimeError('Assistant OAuth did not reject an unregistered client')
 
 
 def main():
@@ -108,6 +116,8 @@ def main():
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         env,count=re.subn(r'(?m)^OMP_IMAGE=.*$','OMP_IMAGE='+tag,env)
         if count!=1:raise RuntimeError('Missing application image configuration')
+        env=re.sub(r'(?m)^[ \t]*OMP_API_DOCS[ \t]*=[^\n]*(?:\n|\Z)','',env)
+        env=env.rstrip('\n')+'\nOMP_API_DOCS=off\n'
         write(release+'/.env',env)
         write(release+'/source-commit.txt',revision+'\n',0o644)
         sftp.put(str(bundle),release+'/build/context.tar.gz')
@@ -131,11 +141,13 @@ def main():
             health=http.get(url+'/api/v1/health');health.raise_for_status()
             build=http.get(url+'/api/v1/system/build');build.raise_for_status()
             if build.json()!=local_build:raise RuntimeError('Deployed build differs from local verified bundle')
-            verify_api_docs_login(http,url)
+            verify_separate_assistant_access(http,url)
             route_inventory='from server.main import app; import json; print(json.dumps(sorted(app.openapi()["paths"])))'
             routes=set(json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory))))
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
-                          '/api/v1/auth/api-docs-session',
+                          '/api/v1/assistant/operations','/api/v1/assistant/actions',
+                          '/api/v1/assistant-oauth/device-authorization','/api/v1/assistant-oauth/token',
+                          '/api/v1/assistant-oauth/verification','/api/v1/assistant-oauth/decision',
                           '/api/v1/groups/{group_id}/compatible/reference','/api/v1/templates/{identifier}/compatible/trial',
                           '/api/v1/groups/{group_id}/compatible/ai-sessions','/api/v1/compatible-ai/{session_id}',
                           '/api/v1/compatible-ai/{session_id}/finish','/api/v1/compatible-ai/{session_id}/paper',
@@ -183,7 +195,7 @@ def main():
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
         changed=False
-        report={'commit':revision,'release':release,'url':url,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, bounded retries, automatic updates, build identity, cloud health, route inventory and API docs login'}
+        report={'commit':revision,'release':release,'url':url,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, bounded retries, automatic updates, build identity, cloud health, route inventory, disabled API reference and isolated assistant OAuth'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:

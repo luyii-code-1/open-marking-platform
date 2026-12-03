@@ -4,13 +4,13 @@ from fastapi.testclient import TestClient
 
 from server import db
 from server.main import app
+from test_home_ai_sessions import _assistant
 from test_templates import setup
 
 
 def open_assistant(client, headers, portal):
-    credential = client.post('/api/v1/assistant-sessions', headers=headers, json={'portal': portal}).raise_for_status().json()
-    external = {'Authorization': 'Bearer ' + credential['token']}
-    return credential['id'], f"/api/v1/assistant-api/{credential['id']}/actions", external
+    manifest, _, external = _assistant(client, headers, portal)
+    return manifest['id'], manifest['actions_url'], external
 
 
 def test_assistant_management_proposals_require_approval_and_replay(tmp_path, monkeypatch):

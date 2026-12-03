@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { readLocation } from './examNavigation'
+import { assistantOAuthPath, readLocation } from './examNavigation'
 import type { Portal } from './Login'
 import type { User } from './api'
 
@@ -149,6 +149,7 @@ export function resolvePostLoginHash(
   const trimmed = (currentHash || '').trim()
   const loc = readLocation(trimmed)
   if (loc.apiDocs && trimmed.startsWith('#/')) return trimmed
+  if (loc.page === 'assistant-oauth' && trimmed.startsWith('#/')) return assistantOAuthPath(loc.assistantUserCode)
   const isDefaultEntry = !trimmed || trimmed === '#' || trimmed === '#/' || loc.page === 'login'
   const fallback = platform === 'mobile' && role !== 'admin' && portal === 'marking' ? '#/marking' : '#/dashboard'
   if (isDefaultEntry || !trimmed.startsWith('#/')) return fallback

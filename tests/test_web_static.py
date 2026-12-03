@@ -80,10 +80,14 @@ def test_memory_shell_and_negotiation(distribution):
         status, head, body = request(distribution, path, 'HEAD', accept_encoding='br, gzip')
         assert status == 200 and head['content-encoding'] == 'br' and head['content-type'] == original['content-type']
         assert body == b'' and 0 < int(head['content-length']) < len(HTML)
+        for headers in (original, encoded, cached, head):
+            assert headers['content-security-policy'] == "frame-ancestors 'self'"
+            assert headers['x-frame-options'] == 'SAMEORIGIN'
         assert 'content-encoding' not in request(distribution, path, accept_encoding='identity;q=1, gzip;q=0.5')[1]
         assert request(distribution, path, accept_encoding='*;q=0')[0] == 406
         assert request(distribution, path, accept_encoding='br;q=0, *;q=1')[1]['content-encoding'] == 'gzip'
-    assert request(distribution, '/worker.js')[1]['cache-control'] == 'no-cache'
+    worker = request(distribution, '/worker.js')[1]
+    assert worker['cache-control'] == 'no-cache' and 'content-security-policy' not in worker
 
 
 def test_streamed_ranges_cache_and_variant_validators(distribution):

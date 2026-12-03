@@ -790,6 +790,8 @@ app.include_router(ai_admin_router)
 
 from .home_ai import router as home_ai_router
 app.include_router(home_ai_router)
+from .home_ai_oauth import router as home_ai_oauth_router
+app.include_router(home_ai_oauth_router)
 
 
 @app.get('/marking', include_in_schema=False)

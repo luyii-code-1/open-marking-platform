@@ -4,9 +4,10 @@ import { CopyOutlined } from '@ant-design/icons'
 import { announceChanges, currentToken, send, request, useResource } from './api'
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
-import { buildHomeAiPrompt, type HomeAiCredential, type HomeAiPortal, type HomeAiProposal, type HomeAiSession } from './homeAiPrompt'
+import { buildHomeAiPrompt, type HomeAiPortal, type HomeAiProposal, type HomeAiSession } from './homeAiPrompt'
 
 const maxTaskLength = 4000
+const newAuthorizationWatchMs = 15 * 60_000
 
 async function writePrompt(text: string) {
   try {
@@ -25,6 +26,7 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [deciding, setDeciding] = useState('')
+  const [watchUntil, setWatchUntil] = useState(0)
   const mounted = useRef(false)
 
   useEffect(() => {
@@ -35,15 +37,24 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
   const sessionId = current.data?.id
   const reload = current.reload
   useEffect(() => {
-    if (!sessionId) return
-    const refresh = () => { if (document.visibilityState === 'visible') void reload() }
-    const timer = window.setInterval(refresh, 4500)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
+    let refreshing = false
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || refreshing) return
+      refreshing = true
+      void reload().finally(() => { refreshing = false })
     }
-  }, [reload, sessionId])
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    const timer = sessionId || watchUntil ? window.setInterval(() => {
+      if (sessionId || Date.now() < watchUntil) refresh()
+      else window.clearInterval(timer)
+    }, 4500) : undefined
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [reload, sessionId, watchUntil])
 
   async function copyPrompt() {
     if (!task.trim() || busy || deciding) return
@@ -51,34 +62,13 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
     setError('')
     setManualPrompt('')
     const login = currentToken()
-    const active = () => mounted.current && !!login && login === currentToken()
-    const prepared = send<HomeAiCredential>('/assistant-sessions', { portal }).then(session => {
-      if (!active()) throw new DOMException('会话已切换', 'AbortError')
-      return buildHomeAiPrompt(window.location.origin, session, task)
-    })
-    let direct: Promise<boolean> | undefined
     try {
-      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-        const data = prepared.then(prompt => new Blob([prompt], { type: 'text/plain' }))
-        void data.catch(() => {})
-        direct = navigator.clipboard.write([new ClipboardItem({
-          'text/plain': data,
-        })]).then(() => true, () => false)
-      }
-    } catch {
-      // Older browsers handle the plain-text clipboard or the manual dialog.
-    }
-    try {
-      const prompt = await prepared
-      let copied = await direct
-      if (!active()) return
-      if (!copied) copied = await writePrompt(prompt)
-      if (!active()) return
-      if (copied) message.success('已复制提示词')
+      const prompt = buildHomeAiPrompt(window.location.origin, portal, task)
+      const copied = await writePrompt(prompt)
+      if (!mounted.current || login !== currentToken()) return
+      setWatchUntil(Date.now() + newAuthorizationWatchMs)
+      if (copied) message.success('已复制提示词，请粘贴到 AI 工具')
       else setManualPrompt(prompt)
-      void current.reload()
-    } catch (failure) {
-      if (active()) setError((failure as Error).message)
     } finally {
       if (mounted.current) setBusy(false)
     }
@@ -116,7 +106,7 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
       await request(`/assistant-sessions/${current.data.id}`, { method: 'DELETE' })
       setManualPrompt('')
       await current.reload()
-      message.success('临时凭据已停用')
+      message.success('AI 助手授权已撤销')
     } catch (failure) {
       setError((failure as Error).message)
     } finally {
@@ -126,7 +116,7 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
 
   return <Card size="small" title="AI 操作助手">
     <Space direction="vertical" size="small" style={{ width: '100%' }}>
-      <Typography.Text id="home-ai-help" type="secondary">输入需求，把带临时凭据的提示词粘贴到支持 HTTP 请求的 AI 工具。涉及修改时，在这里确认。</Typography.Text>
+      <Typography.Text id="home-ai-help" type="secondary">将提示词粘贴到支持 HTTP 请求的 AI 工具，再打开它提供的链接授权。涉及修改的操作会在这里等你确认。</Typography.Text>
       <Input.TextArea aria-label="AI 操作需求" aria-describedby="home-ai-help" maxLength={maxTaskLength}
         placeholder={portal === 'management' ? '例如：查看本次期中考试的扫描进度' : '例如：查一下我还有哪些题目待评阅'}
         autoSize={{ minRows: 2, maxRows: 6 }} value={task} disabled={busy} onChange={event => setTask(event.target.value)} />
@@ -134,8 +124,8 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
       <Space wrap size={[10, 6]}>
         <Button type="primary" icon={<CopyOutlined />} loading={busy} disabled={!task.trim() || !!deciding} onClick={() => void copyPrompt()}>复制提示词</Button>
         {current.data && <>
-          <Typography.Text type="secondary">临时凭据有效至 {new Date(current.data.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Typography.Text>
-          <Button size="small" type="link" disabled={busy || !!deciding} onClick={() => void revoke()}>停用凭据</Button>
+          <Typography.Text type="secondary">授权有效至 {new Date(current.data.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Typography.Text>
+          <Button size="small" type="link" disabled={busy || !!deciding} onClick={() => void revoke()}>撤销授权</Button>
         </>}
       </Space>
       {!!proposals.length && <List size="small" dataSource={proposals} renderItem={proposal => <List.Item actions={proposal.status === 'pending_approval' ? [

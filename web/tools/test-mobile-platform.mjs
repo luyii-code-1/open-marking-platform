@@ -9,7 +9,7 @@ const navUrl = `data:text/javascript;base64,${Buffer.from(navOut).toString('base
 const rawSource = await readFile(new URL('../src/mobilePlatform.ts', import.meta.url), 'utf8')
 const patchedSource = rawSource
   .replace("import { useCallback, useEffect, useState } from 'react'", 'const useCallback = (f) => f; const useEffect = () => {}; const useState = (v) => [typeof v === "function" ? v() : v, () => {}]')
-  .replace("import { readLocation } from './examNavigation'", `import { readLocation } from '${navUrl}'`)
+  .replace("from './examNavigation'", `from '${navUrl}'`)
 const { outputText } = ts.transpileModule(patchedSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
 const {
   readPlatformQuery,
@@ -86,6 +86,13 @@ const docsLink = '#/login?apiDocs=%2Fdocs'
 assert.equal(resolvePostLoginHash(docsLink, 'teacher', 'marking', 'mobile'), docsLink)
 assert.equal(resolvePostLoginHash(docsLink, 'admin', 'admin', 'desktop'), docsLink)
 assert.equal(resolvePostLoginHash('#/login?apiDocs=https%3A%2F%2Fexternal.test', 'teacher', 'marking', 'desktop'), '#/dashboard')
+const assistantLink = '#/assistant-oauth?code=BCDF-GHJK'
+for (const [role, portal, platform] of [['teacher', 'marking', 'mobile'], ['manager', 'marking', 'desktop'], ['manager', 'admin', 'desktop'], ['admin', 'admin', 'desktop']]) {
+  assert.equal(resolvePostLoginHash(assistantLink, role, portal, platform), assistantLink)
+  assert.equal(resolvePostLoginHash('#/assistant-oauth?code=bcdfghjk&redirect=https%3A%2F%2Fexternal.test', role, portal, platform), assistantLink)
+}
+assert.equal(resolvePostLoginHash('#/assistant-oauth?code=invalid', 'teacher', 'marking', 'mobile'), '#/assistant-oauth')
+assert.equal(resolvePostLoginHash('#/assistant-oauth/other?code=BCDF-GHJK', 'teacher', 'marking', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/exams/p1', 'teacher', 'marking', 'mobile'), '#/marking', 'Teacher cannot enter management exam route')
 const templateVersionLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/template/v1'
 assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'admin', 'desktop'), templateVersionLink)

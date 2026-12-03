@@ -15,6 +15,7 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 
 _ENTRIES = {'/index.html', '/scanner.html', '/worker.js', '/version.json', '/manifest.webmanifest'}
 _ASSET_PREFIXES = ('/assets/', '/icons/', '/branding/', '/licenses/')
+_SHELL_HEADERS = {'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN'}
 _HASHED = re.compile(r'assets/(?:[^/]+/)*[^/]+-[\w-]{8,}\.[A-Za-z0-9.]+', re.ASCII)
 _MEMORY_LIMIT = 256 * 1024  # per shell entry/encoding; never buffer the application bundles
 _QUAL = re.compile(r'(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\Z', re.ASCII)
@@ -44,7 +45,7 @@ class Representation:
     not_modified: NotModifiedResponse
 
 
-def _representation(path, *, keep, cache_control, media_type=None, encoding=None):
+def _representation(path, *, keep, cache_control, media_type=None, encoding=None, extra_headers=None):
     with path.open('rb') as stream:
         stat = os.fstat(stream.fileno())
         if keep and stat.st_size <= _MEMORY_LIMIT:
@@ -53,11 +54,14 @@ def _representation(path, *, keep, cache_control, media_type=None, encoding=None
         else:
             body = None
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    headers = {'etag': f'"{digest}"', 'cache-control': cache_control, 'vary': 'Accept-Encoding'}
+    headers = {'etag': f'"{digest}"', 'cache-control': cache_control, 'vary': 'Accept-Encoding', **(extra_headers or {})}
     if encoding:
         headers['content-encoding'] = encoding
     file = FileResponse(path, stat_result=stat, media_type=media_type, headers=headers)
-    return digest, Representation(file, body, NotModifiedResponse(file.headers))
+    not_modified = NotModifiedResponse(file.headers)
+    if extra_headers:
+        not_modified.headers.update(extra_headers)
+    return digest, Representation(file, body, not_modified)
 
 
 def _choose(representations, headers, byte_range):
@@ -111,13 +115,15 @@ class WebStaticFiles(StaticFiles):
                 url = '/' + path.relative_to(root).as_posix()
                 keep = url in _ENTRIES
                 cache = 'public, max-age=31536000, immutable' if url in immutable else 'no-cache'
-                digest, original = _representation(path, keep=keep, cache_control=cache)
+                extra_headers = _SHELL_HEADERS if url == '/index.html' else None
+                digest, original = _representation(path, keep=keep, cache_control=cache, extra_headers=extra_headers)
                 variants = {}
                 for encoding, suffix in [('br', '.br'), ('gzip', '.gz')]:
                     sidecar = encoded / (digest + suffix)
                     if has_encodings and not sidecar.is_symlink() and sidecar.is_file():
                         _, variants[encoding] = _representation(
-                            sidecar, keep=keep, cache_control=cache, media_type=original.file.media_type, encoding=encoding)
+                            sidecar, keep=keep, cache_control=cache, media_type=original.file.media_type, encoding=encoding,
+                            extra_headers=extra_headers)
                 self.files[url] = {**variants, 'identity': original}
         if '/index.html' in self.files:
             self.files['/'] = self.files['/index.html']

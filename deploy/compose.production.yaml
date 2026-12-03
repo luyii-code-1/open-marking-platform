@@ -11,6 +11,7 @@ services:
     pull_policy: never
     environment:
       WEB_CONCURRENCY: "2"
+      OMP_API_DOCS: "off"
     ulimits:
       nofile:
         soft: 16384
