@@ -399,11 +399,14 @@ public sealed class DesktopController : IDisposable
                 }
                 using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
                 {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                    var pairingCode = Text(args, "pairing_code");
+                    var username = Text(args, "username");
+                    // Registration may wait for the five-minute browser verification handoff.
+                    timeout.CancelAfter(TimeSpan.FromSeconds(pairingCode.Length > 0 || username.Length > 0 ? 360 : 20));
                     try
                     {
-                        if(Text(args,"pairing_code").Length>0)await _api.Pair(Text(args,"pairing_code"),timeout.Token);
-                        else if(Text(args,"username").Length>0)await _api.Login(Text(args,"username"),Text(args,"password"),timeout.Token,_queue.Batches().Where(b=>b.ServerUrl==_server&&b.Status!="paired").Select(b=>b.Id));
+                        if(pairingCode.Length>0)await _api.Pair(pairingCode,timeout.Token);
+                        else if(username.Length>0)await _api.Login(username,Text(args,"password"),timeout.Token,_queue.Batches().Where(b=>b.ServerUrl==_server&&b.Status!="paired").Select(b=>b.Id));
                         else await _api.ConnectDevice(timeout.Token);
                         _diagnostics.Select(_server,_api.RegisteredDeviceId);
                         var catalog=await _api.Get("scanner/catalog",timeout.Token);Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),catalog.GetRawText());

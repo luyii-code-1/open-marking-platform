@@ -11,7 +11,7 @@ let window, host, server = '', quitting = false, ready = false, sequence = 0, pa
 const pending = new Map()
 const activations = process.argv.filter(value => value.startsWith('omp-scanner:'))
 function send(value) { if (window && !window.isDestroyed() && allowed(window.webContents.getURL(), server, localPage)) window.webContents.send('scanner:message', value) }
-function invoke(method, args = {}, timeout = 120000) {
+function invoke(method, args = {}, timeout = method === 'connect' && (args.pairing_code || args.username) ? 370_000 : 120_000) {
   return new Promise((resolve, reject) => {
     if (!host || host.killed || !ready) return reject(new Error('扫描服务尚未就绪。'))
     const id = 'host-' + ++sequence

@@ -16,7 +16,8 @@ export const hasScannerHost = !!native
 export function scannerCall<T = any>(method: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!native) return Promise.reject(new Error('请在扫描客户端打开此页面'))
   return new Promise((resolve, reject) => {
-    const id = crypto.randomUUID(), timer = setTimeout(() => { pending.delete(id); reject(new Error('操作仍未返回，请核查客户端状态后再试')) }, 120_000)
+    const timeout = method === 'connect' && (args.pairing_code || args.username) ? 380_000 : 120_000
+    const id = crypto.randomUUID(), timer = setTimeout(() => { pending.delete(id); reject(new Error('操作仍未返回，请核查客户端状态后再试')) }, timeout)
     pending.set(id, { resolve, reject, timer }); native.postMessage({ id, protocol: scannerProtocol, method, args })
   })
 }
