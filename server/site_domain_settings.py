@@ -7,6 +7,7 @@ import ssl
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from .db import connect, get, put
@@ -14,10 +15,26 @@ from .dependencies import system_admin, user
 from .site_domains import configured_domains, loopback_origin, normalize_domain
 
 
-router = APIRouter(prefix='/api/v1/system', tags=['site-domains'])
 _POLICY_ID = '65ace3c6-29cf-42ab-b086-5007e14a447d'
 _POLICY_KIND = 'site-domain-settings'
 _PRIVATE = {'Cache-Control': 'private, no-store'}
+
+
+class SiteDomainRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def private_response(request):
+            try:
+                return await handle(request)
+            except HTTPException as error:
+                raise HTTPException(error.status_code, error.detail,
+                                    headers={**(error.headers or {}), **_PRIVATE}) from error
+
+        return private_response
+
+
+router = APIRouter(prefix='/api/v1/system', tags=['site-domains'], route_class=SiteDomainRoute)
 
 
 class DomainSelection(BaseModel):

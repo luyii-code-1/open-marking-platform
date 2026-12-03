@@ -4,6 +4,7 @@ from contextlib import suppress
 import pytest
 from fastapi.testclient import TestClient
 
+from deploy.deploy_cloud import verify_separate_assistant_access
 from server import db, realtime, site_domain_settings
 from server.main import app
 from server.site_domains import configured_domains, normalize_domain
@@ -38,6 +39,7 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     monkeypatch.setenv('OMP_DOMAIN', OLD)
     monkeypatch.setenv('OMP_DOMAIN_ALIASES', f'{NEW}, {PENDING}')
+    monkeypatch.setenv('OMP_API_DOCS', 'off')
     checked = []
 
     def ready(domain):
@@ -46,6 +48,7 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
 
     monkeypatch.setattr(site_domain_settings, 'https_ready', ready)
     with TestClient(app, base_url='https://' + OLD) as client:
+        verify_separate_assistant_access(client, 'https://' + OLD)
         admin = setup(client)
         account = {'name': '管理教师', 'username': 'domain-manager', 'role': 'manager',
                    'password': 'manager-password'}
@@ -53,7 +56,9 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
         manager = _auth(client.post('/api/v1/auth/login', json=account).raise_for_status().json()['token'])
         settings = BASE + '/site-domains'
         origin = BASE + '/site-origin'
-        assert client.get(settings).status_code == 401
+        for path in (settings, origin):
+            denied = client.get(path)
+            assert denied.status_code == 401 and 'no-store' in denied.headers['Cache-Control']
         assert client.get(settings, headers=manager).status_code == 403
         assert client.put(settings, headers=manager, json={'domain': NEW}).status_code == 403
         assert checked == []
