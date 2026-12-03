@@ -4,19 +4,20 @@ import math
 from reportlab.lib.units import mm
 from .omr import dimensions,panels,manual_binding
 from .richtext import layout
+from .template_errors import TemplateValidationError
 
 
 def required_height(question,width,template):
     from .paper import text_layout_options
-    if width<=6:raise ValueError('主观题区域过窄')
+    if width<=6:raise TemplateValidationError('主观题区域过窄')
     text=layout(question.get('content_html',''),(width-6)*mm,10000*mm,**text_layout_options(template))/mm
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
-    if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise ValueError('插图高度无效')
+    if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
     style=question.get('style','line')
     answer=0
     if style=='line':
         lines=question.get('lines',5)
-        if type(lines) is not int or not 1<=lines<=100:raise ValueError('横线行数应为1至100')
+        if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
         answer=(lines-1)*8
     elif style=='grid':answer=question.get('cell_size',8)
     return math.ceil((15+text+image+answer)*1000)/1000

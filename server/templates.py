@@ -15,6 +15,7 @@ from . import paper
 from .db import connect,get,find,objects,put
 from .dependencies import admin,user,require
 from .template_checks import issues,asset_ids
+from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
 
 router=APIRouter(prefix='/api/v1')
@@ -200,19 +201,29 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         return put(db,'templates',definition,current['id'])
 
 
-def check_assets(template):
-    try:values=asset_ids(template)
-    except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
+def _asset_problem(template):
+    try:
+        values = asset_ids(template)
+    except TemplateValidationError as error:
+        return 422, error.public_message
+    except (ValueError, KeyError, TypeError):
+        return 422, '题卡图片配置无效'
     with connect() as db:
-        for value in values:require(db,value,'assets')
+        if any(get(db, value, 'assets') is None for value in values):
+            return 404, '记录不存在'
+    return None
+
+
+def check_assets(template):
+    if problem := _asset_problem(template):
+        raise HTTPException(*problem)
 
 
 @router.post('/templates/check')
 def check_template(body:dict,current=Depends(user)):
     errors=issues(body,complete=True,require_answers=False)
-    if not errors:
-        try:check_assets(body)
-        except HTTPException as error:errors.append(str(error.detail))
+    if not errors and (problem := _asset_problem(body)):
+        errors.append(problem[1])
     return {'valid':not errors,'issues':errors}
 
 

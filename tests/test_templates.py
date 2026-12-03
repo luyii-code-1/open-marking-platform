@@ -176,6 +176,20 @@ def test_template_check_catches_scoring_and_layout_errors_before_publication(tmp
         assert not checked['valid'] and any('重叠' in issue for issue in checked['issues'])
 
 
+def test_template_check_hides_internal_validation_details(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+
+    def unexpected_validation_error(_template):
+        raise ValueError('internal validation details')
+
+    with TestClient(app) as client:
+        headers = setup(client)
+        monkeypatch.setattr(paper, 'validate', unexpected_validation_error)
+        response = client.post('/api/v1/templates/check', json=definition(str(uuid4())), headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {'valid': False, 'issues': ['题卡版式配置无效']}
+
+
 def test_merged_fill_in_has_one_task_and_one_total(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path/'data')
     with TestClient(app) as client:

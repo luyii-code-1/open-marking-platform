@@ -6,7 +6,6 @@ from contextlib import nullcontext
 from uuid import uuid4
 
 from fastapi import HTTPException
-from . import db as database
 from .db import connect, get, objects, put
 from .dependencies import require
 
@@ -16,14 +15,14 @@ def checksum(path):
 
 
 def package_path(identifier):
-    from .storage import local_path
-    return local_path('archives/'+identifier+'.zip')
+    from .storage import storage_file
+    return storage_file('archives', identifier+'.zip')
 
 
 def verify(identifier,progress=None):
     """Verify the registered immutable ZIP and every manifest entry."""
     with connect() as db:record=require(db,identifier,'archives')
-    path=package_path(identifier)
+    path=package_path(record['id'])
     if not path.exists():raise FileNotFoundError('归档文件不存在')
     if record.get('sha256') and checksum(path)!=record['sha256']:raise ValueError('归档文件校验不一致')
     with zipfile.ZipFile(path) as package:
@@ -42,22 +41,23 @@ def verify(identifier,progress=None):
     return record,manifest,data
 
 
-def extract_file(identifier,relative,target,entry=None,package=None):
+def extract_file(identifier,relative,entry=None,package=None):
     """Read one indexed asset, never extract arbitrary ZIP paths."""
-    from .storage import local_path,safe_key
+    from .storage import safe_key,storage_file
     relative=safe_key(relative)
-    if relative.split('/')[0] not in ('pages','assets'):raise ValueError('只能恢复扫描页和题卡资产')
-    if target.resolve()!=local_path(relative):raise ValueError('恢复位置无效')
+    folder, separator, filename = relative.partition('/')
+    if not separator or folder not in ('pages','assets'):raise ValueError('只能恢复扫描页和题卡资产')
+    target = storage_file(folder, filename)
     path=package_path(identifier)
     if not path.exists():raise FileNotFoundError(path)
     target.parent.mkdir(parents=True,exist_ok=True)
-    temporary=target.with_name(target.name+'.'+str(uuid4())+'.restore')
+    temporary=target.parent/(uuid4().hex+'.restore')
     try:
         with (zipfile.ZipFile(path) if package is None else nullcontext(package)) as package:
             if entry is None:entry=next((e for e in json.loads(package.read('manifest.json')) if e['path']==relative),None)
             if not entry:raise FileNotFoundError(relative)
             digest=hashlib.sha256();size=0
-            with package.open(relative) as source,temporary.open('wb') as output:
+            with package.open(relative) as source,temporary.open('xb') as output:
                 while block:=source.read(1024*1024):output.write(block);digest.update(block);size+=len(block)
             if digest.hexdigest()!=entry['sha256'] or size!=entry['size']:raise ValueError('恢复文件校验失败')
         temporary.replace(target)
@@ -119,9 +119,9 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
         from .lifecycle import project_writable
         project_writable(db,identifier)
     archive_id=archive_id or str(uuid4());target=package_path(archive_id);target.parent.mkdir(parents=True,exist_ok=True)
-    temporary=target.with_name(target.stem+'.'+str(uuid4())+'.tmp');manifest=[]
+    temporary=target.parent/(uuid4().hex+'.tmp');manifest=[]
     try:
-        with zipfile.ZipFile(temporary,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as package:
+        with zipfile.ZipFile(temporary,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as package:
             def write_bytes(name,content):
                 package.writestr(name,content);manifest.append({'path':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
             write_bytes('data.json',json.dumps(data,ensure_ascii=False).encode('utf-8'))
@@ -190,12 +190,12 @@ def restore(identifier,actor,progress=None):
             if checksum(path)!=entry['sha256']:raise HTTPException(409,'现有文件与归档不一致，未覆盖：'+entry['path'])
             continue
         pending.append(entry)
-    with zipfile.ZipFile(package_path(identifier)) as package:
+    with zipfile.ZipFile(package_path(record['id'])) as package:
         for index,entry in enumerate(pending):
             if progress:progress(index,len(pending),'恢复文件')
             with connect() as db:
                 db.execute('BEGIN IMMEDIATE');project_writable(db,record['project_id'])
-                extract_file(identifier,entry['path'],local_path(entry['path']),entry,package);restored+=1
+                extract_file(record['id'],entry['path'],entry,package);restored+=1
     if progress:progress(len(pending),len(pending),'恢复文件')
     with connect() as db:put(db,'storage-operations',{'project_id':record['project_id'],'archive_id':identifier,'action':'restore_files','restored':restored},actor)
     return {'restored_files':restored}

@@ -13,6 +13,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from PIL import Image
 from reportlab.platypus import Flowable,Paragraph,Table,TableStyle,Spacer
+from .template_errors import TemplateValidationError
 
 
 class Parser(HTMLParser):
@@ -40,14 +41,14 @@ def css(attrs):
 
 def points(value,minimum,maximum,label):
     match=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px)?',str(value).strip(),re.I)
-    if not match:raise ValueError(label+'无效')
+    if not match:raise TemplateValidationError(label+'无效')
     number=float(match[1])*(.75 if (match[2] or '').lower()=='px' else 1)
-    if not minimum<=number<=maximum:raise ValueError(f'{label}须介于 {minimum:g} 与 {maximum:g} 磅之间')
+    if not minimum<=number<=maximum:raise TemplateValidationError(f'{label}须介于 {minimum:g} 与 {maximum:g} 磅之间')
     return number
 
 
 def hex_color(value):
-    if not re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?',str(value)):raise ValueError('文字颜色须使用十六进制色值')
+    if not re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?',str(value)):raise TemplateValidationError('文字颜色须使用十六进制色值')
     return '#'+''.join(ch*2 for ch in value[1:]) if len(value)==4 else value
 
 
@@ -119,11 +120,11 @@ def inline(node,width,underlined=False):
     if tag=='span' and 'data-answer-line' in attrs:
         raw=attrs['data-answer-line'] or ''
         if raw=='end':return '<onDraw name="answerLine" label="end"/>'
-        if not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',raw):raise ValueError('答题线长度无效')
+        if not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',raw):raise TemplateValidationError('答题线长度无效')
         return rule_markup(raw,width)
     if tag=='span' and 'data-enclosed-text' in attrs:
         text=attrs['data-enclosed-text'] or ''
-        if not text.strip() or len(text)>8 or any(ord(ch)<32 for ch in text):raise ValueError('带圈文字须为 1 至 8 个可见字符')
+        if not text.strip() or len(text)>8 or any(ord(ch)<32 for ch in text):raise TemplateValidationError('带圈文字须为 1 至 8 个可见字符')
         encoded=base64.urlsafe_b64encode(text.encode()).decode()
         return styled_markup(f'<onDraw name="circledText" label="{encoded}"/>',css(attrs))
     style=css(attrs)
@@ -152,7 +153,7 @@ class AnswerParagraph(Paragraph):
         result=super().wrap(availWidth,availHeight)
         for line in self.blPara.lines:
             extra=line[0] if self.blPara.kind==0 else line.extraSpace
-            if extra<-.1:raise ValueError('富文本超过答题区域，请扩大区域或精简内容')
+            if extra<-.1:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         return result
 
 
@@ -161,7 +162,7 @@ class InsetBlock(Flowable):
         super().__init__();self.children=children;self.left=left;self.right=right;self.before=before;self.after=after
     def wrap(self,availWidth,availHeight):
         width=availWidth-self.left-self.right
-        if width<=0:raise ValueError('段落缩进超出答题区域')
+        if width<=0:raise TemplateValidationError('段落缩进超出答题区域')
         self.boxes=[(flow,flow.wrap(width,1000000)[1]) for flow in self.children]
         self.width=availWidth;self.height=self.before+self.after+sum(height for _,height in self.boxes)
         return self.width,self.height
@@ -184,8 +185,8 @@ def list_label(number,kind):
 
 
 def flowables(html,width,font_size=9,leading=13):
-    if len(html)>100000:raise ValueError('单题富文本过长')
-    if not math.isfinite(width) or width<=0:raise ValueError('富文本区域宽度无效')
+    if len(html)>100000:raise TemplateValidationError('单题富文本过长')
+    if not math.isfinite(width) or width<=0:raise TemplateValidationError('富文本区域宽度无效')
     parser=Parser();parser.feed(html)
     base=ParagraphStyle('answer',fontName=FONT,fontSize=font_size,leading=leading,wordWrap='CJK',autoLeading='max')
     blocks={'p','div','table','ul','ol','li','h1','h2','h3','h4','h5','h6'}
@@ -197,9 +198,9 @@ def flowables(html,width,font_size=9,leading=13):
         left=points(own.get('margin-left','0'),0,144,'左缩进')+indent
         right=points(own.get('margin-right','0'),0,144,'右缩进')
         first=points(combined.get('text-indent','0'),-72,144,'首行缩进')
-        if left+first<-.01 or available-left-right<=0 or available-left-right-first<=0:raise ValueError('段落缩进超出答题区域')
+        if left+first<-.01 or available-left-right<=0 or available-left-right-first<=0:raise TemplateValidationError('段落缩进超出答题区域')
         align=combined.get('text-align','left').lower()
-        if align not in ('left','center','right','justify'):raise ValueError('段落对齐方式无效')
+        if align not in ('left','center','right','justify'):raise TemplateValidationError('段落对齐方式无效')
         line_height=attrs.get('data-line-leading',combined.get('data-line-leading'))
         exact=line_height is not None
         line_height=points(line_height,6,72,'单行行距') if exact else leading
@@ -221,7 +222,7 @@ def flowables(html,width,font_size=9,leading=13):
             elif getattr(cb,'name',None)=='circledText':
                 text=base64.urlsafe_b64decode(cb.label.encode()).decode()
                 cb.kind='img';cb.width=max(frag.fontSize*1.3,pdfmetrics.stringWidth(text,frag.fontName,frag.fontSize)+frag.fontSize*.5);cb.height=frag.fontSize*1.5;cb.valign=-frag.fontSize*.25
-                if cb.width>available-left-right+.01:raise ValueError('带圈文字超过答题区域，请缩短文字或扩大区域')
+                if cb.width>available-left-right+.01:raise TemplateValidationError('带圈文字超过答题区域，请缩短文字或扩大区域')
                 cb.image=EnclosedText(text,frag.fontName,frag.fontSize,frag.textColor,getattr(frag,'backColor',None));frag.text='\ufffc'
         before=points(own.get('margin-top','0'),0,72,'段前间距')
         tag='' if isinstance(node,str) else node[0]
@@ -245,8 +246,8 @@ def flowables(html,width,font_size=9,leading=13):
             collect(node);rows=[row for row in rows if row]
             if not rows:return []
             columns=max(map(len,rows))
-            if columns>30 or len(rows)>100:raise ValueError('表格过大')
-            if any(cell[1].get('colspan','1')!='1' or cell[1].get('rowspan','1')!='1' for row in rows for cell in row):raise ValueError('表格仅支持独立等宽单元格')
+            if columns>30 or len(rows)>100:raise TemplateValidationError('表格过大')
+            if any(cell[1].get('colspan','1')!='1' or cell[1].get('rowspan','1')!='1' for row in rows for cell in row):raise TemplateValidationError('表格仅支持独立等宽单元格')
             cell_width=max(1,available/columns-8)
             def cell_content(cell):
                 cell_style=inherited_style(cell[1],child_style)
@@ -259,10 +260,10 @@ def flowables(html,width,font_size=9,leading=13):
         if tag in ('ol','ul'):
             marker=attrs.get('type','1')
             start=str(attrs.get('start','1'))
-            if tag=='ol' and (marker not in ('1','a','A','i','I') or not re.fullmatch(r'-?\d{1,4}',start)):raise ValueError('列表编号无效')
+            if tag=='ol' and (marker not in ('1','a','A','i','I') or not re.fullmatch(r'-?\d{1,4}',start)):raise TemplateValidationError('列表编号无效')
             counter=int(start) if tag=='ol' else 1;result=[]
             bullet_type=own.get('list-style-type',attrs.get('type','disc')) if tag=='ul' else ''
-            if tag=='ul' and bullet_type not in ('disc','circle','square'):raise ValueError('项目符号无效')
+            if tag=='ul' and bullet_type not in ('disc','circle','square'):raise TemplateValidationError('项目符号无效')
             for item in children:
                 if isinstance(item,str) or item[0]!='li':continue
                 label=list_label(counter,marker) if tag=='ol' else {'disc':'•','circle':'○','square':'▪'}[bullet_type]
@@ -277,7 +278,7 @@ def flowables(html,width,font_size=9,leading=13):
         right=points(own.get('margin-right','0'),0,144,'右缩进')
         before=points(own.get('margin-top','0'),0,72,'段前间距');after=points(own.get('margin-bottom','0'),0,72,'段后间距')
         inner=available-left-right
-        if inner<=0:raise ValueError('段落缩进超出答题区域')
+        if inner<=0:raise TemplateValidationError('段落缩进超出答题区域')
         result=[];run=[];first_bullet=bullet
         def flush():
             nonlocal run,first_bullet
@@ -299,11 +300,11 @@ def flowables(html,width,font_size=9,leading=13):
 
 
 def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13):
-    if not math.isfinite(height) or height<0:raise ValueError('富文本区域高度无效')
+    if not math.isfinite(height) or height<0:raise TemplateValidationError('富文本区域高度无效')
     used=0
     for flow in flowables(html,width,font_size,leading):
         _,needed=flow.wrap(width,max(0,height-used))
-        if used+needed>height+.01:raise ValueError('富文本超过答题区域，请扩大区域或精简内容')
+        if used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         if canvas is not None:flow.drawOn(canvas,x,top-used-needed)
         used+=needed
     return used

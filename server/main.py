@@ -8,6 +8,7 @@ import threading
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Annotated
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import FastAPI, Depends, Header, HTTPException, UploadFile, File, Form, Request, Body
@@ -607,7 +608,7 @@ def page_image(identifier:str,current=Depends(admin)):
     from .storage import materialize
     from .scan_files import normalized_relative
     try:path=materialize(normalized_relative(page))
-    except FileNotFoundError:path=materialize('pages/'+identifier+'.image')
+    except FileNotFoundError:path=materialize('pages/'+page['id']+'.image')
     return FileResponse(path)
 
 
@@ -794,7 +795,7 @@ app.include_router(home_ai_router)
 @app.get('/marking', include_in_schema=False)
 @app.get('/marking/{rest:path}', include_in_schema=False)
 def redirect_marking(rest: str = ''):
-    target = f'/#/marking/{rest}' if rest else '/#/marking'
+    target = '/#/marking/' + quote(rest, safe='/') if rest else '/#/marking'
     return RedirectResponse(url=target, status_code=302)
 
 

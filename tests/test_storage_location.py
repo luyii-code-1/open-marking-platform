@@ -9,6 +9,27 @@ from server.main import app
 from tests.test_archive_release import seed
 
 
+def test_local_storage_retains_path_identity(tmp_path, monkeypatch):
+    data = tmp_path / 'data'
+    folder = data / 'assets'
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(db, 'ROOT', data)
+
+    asset = folder / 'legacy-id.png'
+    asset.write_bytes(b'asset')
+    assert storage.storage_file('assets', asset.name) == asset
+
+    outside = tmp_path / 'data-other'
+    outside.mkdir()
+    for link, target in ((folder / 'alias.png', asset), (data / 'outside', outside)):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as error:
+            pytest.skip(f'Symbolic links unavailable: {error}')
+        with pytest.raises(ValueError):
+            storage.local_path(link.relative_to(data).as_posix())
+
+
 def test_storage_change_uses_verified_archive_without_requesting_new_bucket(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     monkeypatch.setenv('OMP_STORAGE', 's3')

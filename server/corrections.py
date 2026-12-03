@@ -290,9 +290,9 @@ def upload_asset(file:UploadFile=File(),current=Depends(user)):
 
 @router.get('/assets/{identifier}')
 def asset(identifier:str,current=Depends(user)):
-    with connect() as db: require(db,identifier,'assets')
+    with connect() as db: asset_record=require(db,identifier,'assets')
     from .storage import materialize
-    return FileResponse(materialize('assets/'+identifier+'.png'))
+    return FileResponse(materialize('assets/'+asset_record['id']+'.png'))
 
 
 @router.put('/submissions/{identifier}/regions/{question_id}')

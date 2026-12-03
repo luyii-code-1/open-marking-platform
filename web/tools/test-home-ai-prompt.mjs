@@ -8,7 +8,10 @@ const { buildHomeAiPrompt } = await import(`data:text/javascript;base64,${Buffer
 const credential = { id: 'sample-session', token: 'fixture-token', expires_at: 1800000000, portal: 'management' }
 const task = '查看“期中测试”\n并创建一个新科目'
 const prompt = buildHomeAiPrompt('https://school.example/', credential, `  ${task}  `)
-assert.ok(prompt.includes('https://school.example/api/v1/assistant-api/sample-session'))
+const endpointLabel = '会话 API：'
+const endpointLine = prompt.split('\n').find((line) => line.startsWith(endpointLabel))
+assert.ok(endpointLine)
+assert.equal(new URL(endpointLine.slice(endpointLabel.length)).href, 'https://school.example/api/v1/assistant-api/sample-session')
 assert.ok(prompt.includes('Authorization: Bearer') && prompt.includes('fixture-token'))
 assert.ok(prompt.includes('pending_approval') && prompt.includes('approved'))
 assert.equal(JSON.parse(prompt.split('\n').at(-1).slice('用户请求（JSON 字符串）：'.length)), task)

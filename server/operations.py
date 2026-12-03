@@ -7,7 +7,6 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from .lifecycle import RESULTS_REVIEW_GUIDE
-from . import db as database
 from .db import connect,get,objects,put,find
 from .dependencies import system_admin,admin,user,require,password_hash
 
@@ -282,8 +281,11 @@ def archive_list(current=Depends(admin)):
 
 @router.get('/archives/{identifier}/download')
 def download_archive(identifier:str,current=Depends(admin)):
-    with connect() as db: require(db,identifier,'archives')
-    return FileResponse(database.ROOT/'archives'/(identifier+'.zip'),media_type='application/zip',filename='omp-project-'+identifier+'.zip')
+    from .archive import package_path
+    with connect() as db: record=require(db,identifier,'archives')
+    path=package_path(record['id'])
+    if not path.is_file():raise HTTPException(404,'归档文件不存在')
+    return FileResponse(path,media_type='application/zip',filename='omp-project-'+record['id']+'.zip')
 
 
 @router.post('/archives/{identifier}/download-link')
@@ -297,13 +299,14 @@ def archive_download_link(identifier:str,current=Depends(admin)):
 
 @router.get('/archive-download/{token}')
 def stream_archive(token:str):
+    from .archive import package_path
     with connect() as db:
         ticket=next((t for t in objects(db,'download-tickets') if t['token_hash']==hashlib.sha256(token.encode()).hexdigest() and t['expires_at']>time.time()),None)
         if not ticket:raise HTTPException(403,'下载链接已失效，请重新获取')
-        require(db,ticket['archive_id'],'archives')
-        path=database.ROOT/'archives'/(ticket['archive_id']+'.zip')
-    if not path.exists():raise HTTPException(404,'归档文件不存在')
-    return FileResponse(path,media_type='application/zip',filename='omp-project-'+ticket['archive_id']+'.zip',headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
+        record=require(db,ticket['archive_id'],'archives')
+    path=package_path(record['id'])
+    if not path.is_file():raise HTTPException(404,'归档文件不存在')
+    return FileResponse(path,media_type='application/zip',filename='omp-project-'+record['id']+'.zip',headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
 
 
 @router.post('/system/backup')

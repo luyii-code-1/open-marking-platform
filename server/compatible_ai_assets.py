@@ -7,7 +7,7 @@ from PIL import Image, ImageOps
 
 from .db import get, put
 from .jobs import create_job
-from .storage import local_path
+from .storage import storage_file
 
 
 FIGURE_UPLOAD_LIMIT = 8 * 1024 * 1024
@@ -51,14 +51,14 @@ def attach_figure(db, figure, source_path, actor_id, created_files):
         raise ValueError('作答底图已不可用，请重新上传') from exc
     if hashlib.sha256(content).hexdigest() != figure['sha256']:
         raise ValueError('作答底图校验失败，请重新上传')
-    relative = f'assets/{identifier}.png'
-    path = local_path(relative)
+    filename = f'{identifier}.png'
+    path = storage_file('assets', filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     created_files.append(path)
     path.write_bytes(content)
     put(db, 'assets', {'id': identifier, 'width': figure['width'], 'height': figure['height'],
                        'sha256': figure['sha256'], 'image_url': f'/api/v1/assets/{identifier}'}, actor_id)
-    create_job(db, 'mirror', {'relative': relative}, actor=actor_id)
+    create_job(db, 'mirror', {'relative': f'assets/{filename}'}, actor=actor_id)
 
 
 def attach_backgrounds(db, definition, images, actor_id, created_files):
@@ -73,16 +73,17 @@ def attach_backgrounds(db, definition, images, actor_id, created_files):
         encoded = png.getvalue()
         digest = hashlib.sha256(encoded).hexdigest()
         previous = get(db, backgrounds.get(str(page)), 'assets')
-        if previous and previous.get('sha256') == digest and local_path(f"assets/{previous['id']}.png").is_file():
+        if (previous and previous.get('sha256') == digest
+                and storage_file('assets', f"{previous['id']}.png").is_file()):
             continue
         identifier = str(uuid4())
-        relative = f'assets/{identifier}.png'
-        path = local_path(relative)
+        filename = f'{identifier}.png'
+        path = storage_file('assets', filename)
         path.parent.mkdir(parents=True, exist_ok=True)
         created_files.append(path)
         path.write_bytes(encoded)
         put(db, 'assets', {'id': identifier, 'width': image.width, 'height': image.height,
                            'sha256': digest, 'image_url': f'/api/v1/assets/{identifier}'}, actor_id)
-        create_job(db, 'mirror', {'relative': relative}, actor=actor_id)
+        create_job(db, 'mirror', {'relative': f'assets/{filename}'}, actor=actor_id)
         backgrounds[str(page)] = identifier
     definition['background_assets'] = backgrounds

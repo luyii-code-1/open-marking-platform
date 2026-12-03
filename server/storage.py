@@ -5,7 +5,7 @@ import time
 import threading
 from uuid import uuid4
 import posixpath
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 import httpx
 from . import db as database
@@ -18,10 +18,31 @@ def safe_key(key):
     return str(path)
 
 
-def local_path(relative):
-    path=(database.ROOT/safe_key(relative)).resolve()
-    if not path.is_relative_to(database.ROOT.resolve()):raise ValueError('储存路径超出数据目录')
+def confined_path(root, relative):
+    """Resolve a named entry under its root without following storage aliases."""
+    root = os.path.realpath(root)
+    expected = Path(root) / safe_key(relative)
+    resolved = os.path.realpath(expected)
+    if not resolved.startswith(root.rstrip(os.sep) + os.sep):
+        raise ValueError('储存路径超出数据目录')
+    path = Path(resolved)
+    if path != expected:
+        raise ValueError('储存路径指向其他文件')
     return path
+
+
+def direct_child(root, filename):
+    if '/' in filename:
+        raise ValueError('储存文件名无效')
+    return confined_path(root, filename)
+
+
+def local_path(relative):
+    return confined_path(database.ROOT, relative)
+
+
+def storage_file(folder, filename):
+    return direct_child(local_path(folder), filename)
 
 
 def expected_hash(db,relative):
@@ -104,13 +125,13 @@ class Storage:
         finally:ssh.close()
     def download(self,key,target,expected=None):
         key=safe_key(key);target.parent.mkdir(parents=True,exist_ok=True)
-        temporary=target.with_name(target.name+'.'+str(uuid4())+'.download')
+        temporary=target.parent/(uuid4().hex+'.download')
         try:
             if self.kind in ('s3','ros'):self.s3().download_file(self.bucket,self.key(key),str(temporary))
             elif self.kind=='webdav':
                 with self.dav() as client,client.stream('GET',self.dav_url(key)) as response:
                     response.raise_for_status()
-                    with temporary.open('wb') as stream:
+                    with temporary.open('xb') as stream:
                         for chunk in response.iter_bytes():stream.write(chunk)
             elif self.kind=='sftp':
                 ssh=self.ssh()
@@ -244,7 +265,7 @@ def materialize(relative):
     for record in archived:
         if expected and record['sha256']!=expected:continue
         try:
-            restored=extract_file(record['archive_id'],relative,target,{'path':relative,'size':record['size'],'sha256':record['sha256']})
+            restored=extract_file(record['archive_id'],relative,{'path':relative,'size':record['size'],'sha256':record['sha256']})
             ensure_scan_available(relative,target)
             return restored
         except FileNotFoundError:continue

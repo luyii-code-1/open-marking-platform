@@ -55,10 +55,11 @@ def files(identifier:str,current=Depends(admin)):
             asset_ids.update(template.get('background_assets',{}).values())
             if template.get('background_asset_id'):asset_ids.add(template['background_asset_id'])
             asset_ids.update(q['image_asset_id'] for q in template.get('questions',[]) if q.get('image_asset_id'))
-        for aid in asset_ids:
+        if asset_ids:
             directory=local_path('assets')
-            for path in directory.glob(aid+'.*'):
-                if path.is_file():
+            for path in directory.iterdir() if directory.is_dir() else ():
+                asset_id, separator, _ = path.name.partition('.')
+                if separator and asset_id in asset_ids and not path.is_symlink() and path.is_file():
                     key='assets/'+path.name
                     entries[key]={'id':key,'name':key,'kind':'题卡资产（可能共享）','local_bytes':path.stat().st_size,'remote_bytes':0}
     rows=list(entries.values())
@@ -68,7 +69,7 @@ def files(identifier:str,current=Depends(admin)):
 @router.post('/archives/{identifier}/delete-preview')
 def delete_preview(identifier:str,current=Depends(admin)):
     with connect() as db:archive=require(db,identifier,'archives')
-    path=package_path(identifier)
+    path=package_path(archive['id'])
     return {'id':identifier,'size':path.stat().st_size if path.is_file() else 0,'sha256':checksum(path) if path.is_file() else None,'project_id':archive['project_id']}
 
 
@@ -80,14 +81,13 @@ def delete_package(identifier:str,body:dict,current=Depends(admin)):
         if body.get('confirm') is not True:raise HTTPException(422,'请先核对归档包删除预览')
         if any(j.get('status') in ('pending','running') and j.get('project_id')==archive['project_id'] for j in objects(db,'jobs')):raise HTTPException(409,'项目文件任务执行中，稍后重试')
         # An active project may still use this package as the sole copy of a scan.
-        from .db import get
         project=get(db,archive['project_id'],'projects')
         if project and not project.get('scans_purged'):
             for entry in find(db,'archive-files',archive_id=identifier):
                 relative=entry.get('relative') or entry.get('path')
                 if relative and relative.startswith('pages/') and get(db,relative.split('/')[1].split('.')[0],'pages') and not local_path(relative).is_file():
                     raise HTTPException(409,'此归档仍用于原卷回取，请先恢复扫描文件或明确清理原卷')
-        path=package_path(identifier)
+        path=package_path(archive['id'])
         digest=checksum(path) if path.is_file() else None
         if body.get('sha256')!=digest:raise HTTPException(409,'归档已变化，请重新预览')
         if path.is_file():path.unlink()

@@ -29,7 +29,7 @@ def main():
                         expected=expected_hash(db,relative)
                     if not live or local_path(relative).is_file():continue
                     if expected and expected!=entry['sha256']:continue
-                    extract_file(archive['id'],relative,local_path(relative),entry,package)
+                    extract_file(archive['id'],relative,entry,package)
                     restored+=1
         preview=delete_preview(archive['id'],current)
         delete_package(archive['id'],{'confirm':True,'sha256':preview['sha256']},current)

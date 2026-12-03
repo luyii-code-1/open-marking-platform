@@ -23,7 +23,10 @@ for (const props of [
   assert.match(markup, /aria-busy="true"/)
   assert.match(markup, /ant-btn-icon ant-btn-loading-icon/)
   assert.match(markup, /<svg[^>]+data-icon="loading"/)
-  if (props.children) assert.ok(markup.replace(/<[^>]+>/g, '').replace(/\s/g, '').includes(props.children), 'The accessible label stays in the button')
+  if (props.children) {
+    const label = [...props.children].join('\\s*')
+    assert.match(markup, new RegExp(`<span>${label}</span>`), 'The accessible label stays in the button')
+  }
 }
 const css = await readFile(new URL('../src/ui.css', import.meta.url), 'utf8')
 const spinner = css.match(/\.ant-btn\.ant-btn-loading>\.ant-btn-icon\{([^}]+)\}/)?.[1]

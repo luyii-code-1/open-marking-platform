@@ -12,6 +12,7 @@ from . import db as database
 from .richtext import PaperCanvas,layout as rich_layout
 from . import compatible_omr, sheet_notices, sheet_style, statistics_sheet
 from .merged_questions import print_blocks, print_questions
+from .template_errors import TemplateValidationError
 
 from .omr import ABSENT_X, ABSENT_Y, dimensions, code, bubbles, decode, align, manual_align, absent_mark, recognize, manual_binding, panels, absent_position
 
@@ -24,7 +25,7 @@ def text_layout_options(template):
     size = template.get('font_size', 9)
     leading = template.get('leading', 13)
     if not all(type(v) in (int, float) for v in (size, leading)) or not (6 <= size <= 36 and size <= leading <= 72):
-        raise ValueError('字号须为 6 至 36 磅，行距须介于字号与 72 磅之间')
+        raise TemplateValidationError('字号须为 6 至 36 磅，行距须介于字号与 72 磅之间')
     return dict(font_size=size, leading=leading)
 
 
@@ -35,91 +36,91 @@ def validate(template):
     w,h=dimensions(template)
     compact=any(q.get('choice_style') in ('bracket','compact') for q in template.get('questions',[]))
     columns=panels(template)
-    if type(columns) is not int or columns not in ((2,3) if template['paper']=='A3' and manual_binding(template) else (1,)):raise ValueError('A3请选择每面2栏或3栏，A4使用单栏模板')
+    if type(columns) is not int or columns not in ((2,3) if template['paper']=='A3' and manual_binding(template) else (1,)):raise TemplateValidationError('A3请选择每面2栏或3栏，A4使用单栏模板')
     panel_width=(w-24-(columns-1)*8)/columns
-    if manual_binding(template) and 18+(template.get('candidate_length',8)-1)*6+2>12+panel_width:raise ValueError('准考证号超出首栏，请减少位数或选择较宽的模板')
+    if manual_binding(template) and 18+(template.get('candidate_length',8)-1)*6+2>12+panel_width:raise TemplateValidationError('准考证号超出首栏，请减少位数或选择较宽的模板')
     maximum=11 if sheet_style.enabled(template) else 20
-    if type(template.get('candidate_length',8)) is not int or not 1<=template.get('candidate_length',8)<=maximum: raise ValueError(f'准考证号长度应为1至{maximum}位')
+    if type(template.get('candidate_length',8)) is not int or not 1<=template.get('candidate_length',8)<=maximum: raise TemplateValidationError(f'准考证号长度应为1至{maximum}位')
     if sheet_notices.enabled(template):
         _,notice_width=sheet_notices.geometry(template)
-        if notice_width<54:raise ValueError('当前考号位数与须知区域冲突，请选择较宽的分栏、减少考号位数或关闭内置须知')
+        if notice_width<54:raise TemplateValidationError('当前考号位数与须知区域冲突，请选择较宽的分栏、减少考号位数或关闭内置须知')
         sheet_notices.fitted_notices(notice_width)
     occupied=[]
     printable=(block for question in template.get('questions',[]) for block in print_blocks(question))
     for question in printable:
         for region in question.get('regions',[]):
-            if not all(isinstance(region[k],(int,float)) and math.isfinite(region[k]) for k in ('x','y','width','height')): raise ValueError('答题区坐标无效')
+            if not all(isinstance(region[k],(int,float)) and math.isfinite(region[k]) for k in ('x','y','width','height')): raise TemplateValidationError('答题区坐标无效')
             if not 1<=int(region['page'])<=template['sides']:
-                raise ValueError('答题区页码超出题卡范围')
+                raise TemplateValidationError('答题区页码超出题卡范围')
             if min(region['x'],region['y'])<0 or min(region['width'],region['height'])<=0 or region['x']+region['width']>w-8 or region['y']+region['height']>(270 if sheet_style.enabled(template) else h-8):
-                raise ValueError('答题区超出纸张有效范围')
+                raise TemplateValidationError('答题区超出纸张有效范围')
             panel = 0 if region['x'] < 12 + panel_width else 1
             reserved = sheet_style.body_top(template, region['page'], panel)
             if region['y'] < reserved:
-                raise ValueError(f'本栏答题区需从 {reserved} 毫米开始，保留页首区域')
+                raise TemplateValidationError(f'本栏答题区需从 {reserved} 毫米开始，保留页首区域')
             if manual_binding(template):
                 panel=min(columns-1,max(0,int((region['x']-12+.01)/(panel_width+8))))
                 left=12+panel*(panel_width+8)
-                if region['x']<left-.01 or region['x']+region['width']>left+panel_width+.01:raise ValueError('答题区域不能跨越题卡分栏')
+                if region['x']<left-.01 or region['x']+region['width']>left+panel_width+.01:raise TemplateValidationError('答题区域不能跨越题卡分栏')
                 if template.get('uniform_subjective') and question['type']=='subjective':
                     expected=math.floor((panel_width+1e-8)*10)/10
                     if abs(region['x']-left)>.011 or abs(region['width']-expected)>.011:
-                        raise ValueError('主观题作答区应与本栏等宽，请重新载入草稿并保存')
+                        raise TemplateValidationError('主观题作答区应与本栏等宽，请重新载入草稿并保存')
             bracket=question.get('choice_style')=='bracket'
             tight=question.get('choice_style')=='compact'
-            if question.get('choice_style') not in (None,'bracket','compact'):raise ValueError('选择题填涂样式无效')
+            if question.get('choice_style') not in (None,'bracket','compact'):raise TemplateValidationError('选择题填涂样式无效')
             minimum_width=12+(question.get('options',4)-1)*5 if tight else 20+(question.get('options',4)-1)*9.5 if bracket else 12+question.get('options',4)*6
-            if question['type']!='subjective' and (region['width']<minimum_width or region['height']<(4.6 if tight else 6 if bracket else 14)): raise ValueError('客观题区域不足以容纳选项')
-            if compact and not manual_binding(template) and region['x']<110 and region['x']+region['width']>12 and region['y']<h-26 and region['y']+region['height']>h-38:raise ValueError('答题区与页脚灰度校准区域重叠')
+            if question['type']!='subjective' and (region['width']<minimum_width or region['height']<(4.6 if tight else 6 if bracket else 14)): raise TemplateValidationError('客观题区域不足以容纳选项')
+            if compact and not manual_binding(template) and region['x']<110 and region['x']+region['width']>12 and region['y']<h-26 and region['y']+region['height']>h-38:raise TemplateValidationError('答题区与页脚灰度校准区域重叠')
             for previous in occupied:
-                if previous['page']==region['page'] and region['x']<previous['x']+previous['width'] and previous['x']<region['x']+region['width'] and region['y']<previous['y']+previous['height'] and previous['y']<region['y']+region['height']: raise ValueError('答题区域重叠')
+                if previous['page']==region['page'] and region['x']<previous['x']+previous['width'] and previous['x']<region['x']+region['width'] and region['y']<previous['y']+previous['height'] and previous['y']<region['y']+region['height']: raise TemplateValidationError('答题区域重叠')
             occupied.append(region)
             if template.get('auto_subjective_layout') and question['type']=='subjective' and not question.get('parts'):
                 from .subjective_layout import required_height
                 if region['height']+.001<required_height(question,region['width'],template):
-                    raise ValueError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
+                    raise TemplateValidationError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
             if question.get('content_html') and not question.get('parts'):
                 image_height=min(region['height']-12,question.get('image_height',25)) if question.get('image_asset_id') else 0
                 rich_layout(question['content_html'],(region['width']-6)*mm,(region['height']-12-image_height)*mm,**text_options)
         if question['type']!='subjective':
             count=int(question.get('options',4))
             if template.get('statistics_mode'):
-                if not 2<=count<=26:raise ValueError('统计题需设置 2 至 26 个选项')
+                if not 2<=count<=26:raise TemplateValidationError('统计题需设置 2 至 26 个选项')
             elif count not in (3,4,5,6,7) or not set(question.get('answer',[]))<=set('ABCDEFG'[:count]):
-                raise ValueError('选项或标准答案无效')
+                raise TemplateValidationError('选项或标准答案无效')
     areas=template.get('forbidden_regions',[])
-    if not isinstance(areas,list) or len(areas)>100:raise ValueError('禁答区应为不超过100项的区域列表')
+    if not isinstance(areas,list) or len(areas)>100:raise TemplateValidationError('禁答区应为不超过100项的区域列表')
     for area in areas:
-        if not isinstance(area,dict) or not all(type(area.get(k)) in (int,float) and math.isfinite(area[k]) for k in ('x','y','width','height')):raise ValueError('禁答区坐标无效')
-        if type(area.get('page')) is not int or not 1<=area['page']<=template['sides']:raise ValueError('禁答区页码超出题卡范围')
-        if area['width']<10 or area['height']<8 or area['x']<12 or area['x']+area['width']>w-12 or area['y']+area['height']>270:raise ValueError('禁答区超出有效范围或尺寸过小')
+        if not isinstance(area,dict) or not all(type(area.get(k)) in (int,float) and math.isfinite(area[k]) for k in ('x','y','width','height')):raise TemplateValidationError('禁答区坐标无效')
+        if type(area.get('page')) is not int or not 1<=area['page']<=template['sides']:raise TemplateValidationError('禁答区页码超出题卡范围')
+        if area['width']<10 or area['height']<8 or area['x']<12 or area['x']+area['width']>w-12 or area['y']+area['height']>270:raise TemplateValidationError('禁答区超出有效范围或尺寸过小')
         panel=max(0,min(columns-1,int((area['x']-12+.01)/(panel_width+8))))
         left=12+panel*(panel_width+8);top=sheet_style.body_top(template,area['page'],panel)
-        if area['y']<top or area['x']<left-.01 or area['x']+area['width']>left+panel_width+.01:raise ValueError('禁答区不能覆盖页首或跨越题卡分栏')
+        if area['y']<top or area['x']<left-.01 or area['x']+area['width']>left+panel_width+.01:raise TemplateValidationError('禁答区不能覆盖页首或跨越题卡分栏')
         for other in occupied:
-            if other['page']==area['page'] and area['x']<other['x']+other['width'] and other['x']<area['x']+area['width'] and area['y']<other['y']+other['height'] and other['y']<area['y']+area['height']:raise ValueError('禁答区与已有区域重叠')
+            if other['page']==area['page'] and area['x']<other['x']+other['width'] and other['x']<area['x']+area['width'] and area['y']<other['y']+other['height'] and other['y']<area['y']+area['height']:raise TemplateValidationError('禁答区与已有区域重叠')
         occupied.append(area)
     notes=template.get('print_notes',[])
     if not isinstance(notes,list) or len(notes)>500:
-        raise ValueError('版面文字最多可添加500项')
+        raise TemplateValidationError('版面文字最多可添加500项')
     protected=[r for q in template.get('questions',[]) if q['type']!='subjective' for r in q.get('regions',[])]+areas
     ids=set()
     for note in notes:
         if not isinstance(note,dict) or not isinstance(note.get('id'),str) or not note['id'] or note['id'] in ids:
-            raise ValueError('版面文字编号无效')
+            raise TemplateValidationError('版面文字编号无效')
         ids.add(note['id'])
         if not isinstance(note.get('html'),str) or type(note.get('page')) is not int or not 1<=note['page']<=template['sides']:
-            raise ValueError('版面文字或页码无效')
+            raise TemplateValidationError('版面文字或页码无效')
         if not all(type(note.get(k)) in (int,float) and math.isfinite(note[k]) for k in ('x','y','width','height')):
-            raise ValueError('版面文字坐标无效')
+            raise TemplateValidationError('版面文字坐标无效')
         x,y,width,height=(note[k] for k in ('x','y','width','height'))
         panel=max(0,min(columns-1,int((x-12+.01)/(panel_width+8))))
         left=12+panel*(panel_width+8)
         top=sheet_style.body_top(template,note['page'],panel)
         if x<left-.01 or x+width>left+panel_width+.01 or y<top or y+height>270 or min(width,height)<=0:
-            raise ValueError('版面文字超出本栏可用范围')
+            raise TemplateValidationError('版面文字超出本栏可用范围')
         if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
-            raise ValueError('版面文字与选择题或禁答区重叠')
+            raise TemplateValidationError('版面文字与选择题或禁答区重叠')
         rich_layout(note['html'],width*mm,height*mm,**text_options)
 
 

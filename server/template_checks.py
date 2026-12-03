@@ -4,6 +4,17 @@ import math
 from . import paper
 from .scoring import cents
 from .review_layout import frame_errors
+from .template_errors import TemplateValidationError
+
+
+def _layout_issues(template):
+    try:
+        paper.validate(template)
+    except TemplateValidationError as error:
+        return [error.public_message]
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        return ['题卡版式配置无效']
+    return []
 
 
 def issues(template,complete=False,*,require_answers=True):
@@ -33,10 +44,7 @@ def issues(template,complete=False,*,require_answers=True):
             if template.get('statistics_mode') and complete and len(q.get('regions', [])) != 1:
                 errors.append(f'请为第 {number} 题设置一个答题区域')
         if (template.get('external_sheet') or template.get('statistics_mode')) and not errors:
-            try:
-                paper.validate(template)
-            except (ValueError,TypeError,KeyError,OverflowError,AttributeError) as error:
-                errors.append(str(error))
+            errors.extend(_layout_issues(template))
         return errors
     if any('parts' in q for q in questions):
         from .merged_questions import print_questions
@@ -44,7 +52,10 @@ def issues(template,complete=False,*,require_answers=True):
             expanded=[block for q in questions for block in
                       (print_questions({'questions':[q]}) if 'parts' in q else [q])]
             errors.extend(issues({**template,'questions':expanded},complete,require_answers=require_answers))
-        except (ValueError,TypeError,KeyError,InvalidOperation) as error:errors.append(str(error))
+        except TemplateValidationError as error:
+            errors.append(error.public_message)
+        except (ValueError, TypeError, KeyError, InvalidOperation):
+            errors.append('合并题目配置无效')
     numbers=set()
     for index,q in enumerate(questions,1):
         label=f"第{q.get('number',index)}题："
@@ -105,18 +116,17 @@ def issues(template,complete=False,*,require_answers=True):
                         if value<0 or (key=='correct_points' and value==0):raise ValueError()
                     except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+key+'应为有效的非负分值')
     if not errors:
-        try:paper.validate(template)
-        except (ValueError,TypeError,KeyError,OverflowError) as error:errors.append(str(error))
+        errors.extend(_layout_issues(template))
     return errors
 
 
 def asset_ids(template):
     backgrounds=template.get('background_assets',{})
-    if not isinstance(backgrounds,dict):raise ValueError('题卡底图配置无效')
-    if any(key not in [str(p) for p in range(1,template['sides']+1)] for key in backgrounds):raise ValueError('底图页码超出题卡范围')
+    if not isinstance(backgrounds,dict):raise TemplateValidationError('题卡底图配置无效')
+    if any(key not in [str(p) for p in range(1,template['sides']+1)] for key in backgrounds):raise TemplateValidationError('底图页码超出题卡范围')
     values=list(backgrounds.values())
     if template.get('background_asset_id'):values.append(template['background_asset_id'])
     from .merged_questions import print_questions
     values.extend(q['image_asset_id'] for q in print_questions(template) if q.get('image_asset_id'))
-    if any(not isinstance(v,str) for v in values):raise ValueError('图片编号无效')
+    if any(not isinstance(v,str) for v in values):raise TemplateValidationError('图片编号无效')
     return values

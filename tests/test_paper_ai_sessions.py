@@ -253,6 +253,10 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
         staged = client.post(figures_path, headers=external, files=upload).raise_for_status().json()
         assert (staged['width'], staged['height']) == (640, 360)
         assert client.post(figures_path, headers=external, files=upload).json()['id'] == staged['id']
+        staged_file, = (tmp_path / 'compatible-ai' / session['id']).glob('*.png')
+        staged_file.unlink()
+        assert client.post(figures_path, headers=external, files=upload).raise_for_status().json()['id'] == staged['id']
+        assert staged_file.is_file()
         proposal = {'request_id': str(uuid4()), 'paper': 'A3', 'sides': 2, 'subjective_units': [
             {'number': 17, 'printed': '17.', 'parts': ['（1）', '（2）']},
             {'number': 56, 'printed': '语法填空（56–58）', 'parts': ['56', '57', '58'], 'range': [56, 58]},

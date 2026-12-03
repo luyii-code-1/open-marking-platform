@@ -6,11 +6,11 @@ from unicodedata import normalize
 # Only standalone part markers count here. Section titles may end in a
 # parenthesized number range or a score.
 _NESTED = re.compile(
-    r'(?:第\s*)?(?:\d+\s*[.、:]?\s*)?'
+    r'^(?:第\s*)?(?:\d+(?:\s*[.、:])?\s*)?'
     r'\(\s*(?:[0-9]{1,4}|[a-z]|[ivxlcdm]{1,8}|[一二三四五六七八九十甲乙丙丁]{1,4})\s*\)',
     re.IGNORECASE,
 )
-_CIRCLED = re.compile(r'(?:(?:第\s*)?\d+\s*[.．、:：]?\s*)?[①-⑳㉑-㉟㊱-㊿❶-❿]')
+_CIRCLED = re.compile(r'^(?:(?:第\s*)?\d+(?:\s*[.．、:：])?\s*)?[①-⑳㉑-㉟㊱-㊿❶-❿]')
 _PRINTED_NUMBER = re.compile(r'(?:第\s*)?(\d{1,6})(?=\s*[.、:题]|\s|$)')
 _NUMBER_ONLY = re.compile(r'(?:第\s*)?\d{1,6}\s*[.、:题]?')
 _RANGE = re.compile(r'(\d{1,4})\s*[-–—~〜至]\s*(\d{1,4})\s*\)?$')
@@ -20,9 +20,9 @@ def major_subjective_label(value, number):
     if not isinstance(value, str) or any(ord(character) < 32 for character in value):
         raise ValueError(f'第 {number} 题须提交原卷上的主编号或独立节名称')
     text = ' '.join(value.split())
-    normalized = normalize('NFKC', text)
     if not 1 <= len(text) <= 40:
         raise ValueError(f'第 {number} 题的主编号或独立节名称须为 1 至 40 个字符')
+    normalized = normalize('NFKC', text)
     if _NESTED.match(normalized) or _CIRCLED.match(text):
         raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分')
     printed = _PRINTED_NUMBER.match(normalized)

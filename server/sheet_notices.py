@@ -2,6 +2,7 @@
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from .paper_fonts import FONT
+from .template_errors import TemplateValidationError
 
 STANDARD = 'standard-v1'
 ABSENCE = '缺考考生，由监考员用2B铅笔填涂下面的缺考标记。'
@@ -42,7 +43,7 @@ def fitted_notices(width):
         lines=[line for index,text in enumerate(NOTICES,1) for line in wrap(f'{index}. {text}',width-4,size)]
         leading=(size+1)/mm
         if len(lines)*leading<=25:return size,leading,lines
-    raise ValueError('须知区域不足，请选择较宽的分栏或减少准考证号位数')
+    raise TemplateValidationError('须知区域不足，请选择较宽的分栏或减少准考证号位数')
 
 
 def draw(c,template):

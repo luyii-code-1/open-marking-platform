@@ -21,7 +21,7 @@ def load(identifier,rotation):
     if type(rotation) is not int or not 0<=rotation<=3:raise HTTPException(422,'旋转方向无效')
     with connect() as db:
         page=require(db,identifier,'pages');batch=require(db,page['batch_id'],'scan-batches');template=require(db,batch['template_id'],'templates')
-    relative=normalized_relative(page) if page.get('upload_format')=='jpeg-sheet-1' else 'pages/'+identifier+'.image'
+    relative=normalized_relative(page) if page.get('upload_format')=='jpeg-sheet-1' else 'pages/'+page['id']+'.image'
     try:image,value=paper.decode(materialize(relative).read_bytes(),template if profile(template) else None)
     except (ValueError,FileNotFoundError) as error:raise HTTPException(409,str(error))
     if rotation:image=np.ascontiguousarray(np.rot90(image,-rotation))
@@ -68,9 +68,12 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
     except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
     suffix='.jpg' if page.get('upload_format')=='jpeg-sheet-1' else '.png'
     content=cv2.imencode(suffix,normalized,[cv2.IMWRITE_JPEG_QUALITY,80,cv2.IMWRITE_JPEG_OPTIMIZE,1] if suffix=='.jpg' else [])[1].tobytes();path=local_path(normalized_relative(page))
-    temporary=path.with_name(identifier+'.'+str(uuid4())+'.tmp.png');temporary.parent.mkdir(parents=True,exist_ok=True);temporary.write_bytes(content)
+    temporary=path.parent/(uuid4().hex+'.tmp.png')
     old_asset=None;old_content=None;replaced=False
     try:
+        temporary.parent.mkdir(parents=True,exist_ok=True)
+        with temporary.open('xb') as stream:
+            stream.write(content)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if repeated(db,body['request_id'],identifier,fingerprint):return require(db,identifier,'pages')

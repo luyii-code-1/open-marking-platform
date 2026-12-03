@@ -37,6 +37,7 @@ def loopback_tls(directory):
         output.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
     client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.minimum_version = ssl.TLSVersion.TLSv1_2
     client.load_verify_locations(cafile=cert_file)
     client.set_alpn_protocols(['http/1.1'])
     return client

@@ -4,7 +4,6 @@ import json
 import re
 import secrets
 import time
-from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -28,7 +27,7 @@ from .dependencies import admin, require
 from .lifecycle import writable
 from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
-from .storage import local_path
+from .storage import direct_child
 from .template_checks import asset_ids, issues
 from .templates import DEFINITION_FIELDS, require_replaceable, save_draft_in_db
 
@@ -45,6 +44,7 @@ _MAX_ACTIVE_SESSIONS = 6
 _MAX_FIGURES = 24
 _MAX_FIGURE_BYTES = 48 * 1024 * 1024
 _MAX_EDIT_BYTES = 1024 * 1024
+_MEDIA_EXTENSIONS = {'jpg': '.jpg', 'png': '.png'}
 _EDIT_FIELDS = frozenset(DEFINITION_FIELDS) - {'background_asset_id', 'background_assets', 'layout_version', 'statistics_layout'}
 _DRAFT_IDENTITY_FIELDS = ('id', 'group_id', 'status', 'revision', 'draft_version', 'statistics_mode', 'statistics_sheet')
 _PRIVATE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
@@ -58,28 +58,46 @@ def _json(content):
     return JSONResponse(content, headers=_PRIVATE)
 
 
-def _valid_uuid(value):
+def _canonical_uuid(value):
+    if not isinstance(value, str) or len(value) != 36:
+        return None
     try:
-        return isinstance(value, str) and str(UUID(value)) == value
-    except (ValueError, TypeError, AttributeError):
-        return False
+        canonical = str(UUID(value))
+    except ValueError:
+        return None
+    return canonical if canonical == value else None
+
+
+def _valid_uuid(value):
+    return _canonical_uuid(value) is not None
+
+
+def _session_root():
+    return direct_child(database.ROOT, 'compatible-ai')
 
 
 def _directory(session_id):
-    if not _valid_uuid(session_id):
+    canonical = _canonical_uuid(session_id)
+    if canonical is None:
         raise _error(404, '制版会话不存在')
-    root = local_path('compatible-ai')
-    target = local_path(f'compatible-ai/{session_id}')
-    if target.parent != root or target.name != session_id:
-        raise _error(404, '制版会话不存在')
-    return target
+    try:
+        return direct_child(_session_root(), canonical)
+    except ValueError as exc:
+        raise _error(404, '制版会话不存在') from exc
 
 
 def _media_path(session_id, filename):
-    target = local_path(f'compatible-ai/{session_id}/{filename}')
-    if target.parent != _directory(session_id) or target.name != filename:
+    if not isinstance(filename, str):
         raise _error(404, '样张不属于此制版会话')
-    return target
+    name, _, suffix = filename.rpartition('.')
+    canonical = _canonical_uuid(name)
+    extension = _MEDIA_EXTENSIONS.get(suffix)
+    if canonical is None or extension is None:
+        raise _error(404, '样张不属于此制版会话')
+    try:
+        return direct_child(_directory(session_id), canonical + extension)
+    except ValueError as exc:
+        raise _error(404, '样张不属于此制版会话') from exc
 
 
 def _state(db, session_id):
@@ -113,14 +131,26 @@ def _forget_paths(paths):
 
 
 def _forget_session(session_id):
-    target = _directory(session_id)
+    try:
+        target = _directory(session_id)
+    except HTTPException:
+        return
     if not target.is_dir():
         return
-    _forget_paths(path for path in target.iterdir() if path.is_file())
+    _forget_paths(path for path in target.iterdir() if path.is_file(follow_symlinks=False))
     try:
         target.rmdir()
     except OSError:
         pass
+
+
+def _forget_media(session_id, filenames):
+    for name in filenames:
+        try:
+            path = _media_path(session_id, name)
+        except HTTPException:
+            continue
+        _forget_paths((path,))
 
 
 def _read_image(state, name):
@@ -769,7 +799,7 @@ def upload_paper_figure(session_id: str, file: UploadFile = File(), authorizatio
             figures = state.setdefault('figures', {})
             existing = next((item for item in figures.values() if item['sha256'] == digest), None)
             if existing:
-                path = _media_path(session_id, existing['source'])
+                path = _media_path(state['id'], existing['source'])
                 if not path.is_file():
                     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
                     created.append(path)
@@ -777,7 +807,7 @@ def upload_paper_figure(session_id: str, file: UploadFile = File(), authorizatio
                 return _json({key: existing[key] for key in ('id', 'width', 'height')})
             if len(figures) >= _MAX_FIGURES or sum(item['bytes'] for item in figures.values()) + len(png) > _MAX_FIGURE_BYTES:
                 raise _error(413, '会话最多保留 24 张且合计 48 MB 的作答底图，请缩小图片或重新发起制卡')
-            _directory(session_id).mkdir(parents=True, mode=0o700, exist_ok=True)
+            _directory(state['id']).mkdir(parents=True, mode=0o700, exist_ok=True)
             identifier = str(uuid4())
             figures[identifier] = {'id': identifier, 'asset_id': str(uuid4()), 'width': width, 'height': height,
                                    'sha256': digest, 'bytes': len(png), 'source': _write_image(state, png, '.png', created)}
@@ -837,7 +867,7 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
         with database.connect() as db:
             state, _, actor = _external_for_write(db, session_id, authorization, state['generation'])
             for figure in figures.values():
-                attach_figure(db, figure, _media_path(session_id, figure['source']), actor['id'], created)
+                attach_figure(db, figure, _media_path(state['id'], figure['source']), actor['id'], created)
             saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
                 'value': definition, 'base_version': state['template_version'], 'request_id': request_id,
             }, actor)
@@ -901,7 +931,7 @@ def update_corners(session_id: str, sample_id: str, body: dict, authorization: s
     except Exception:
         _forget_paths(created)
         raise
-    _forget_paths(_directory(session_id) / name for name in previous - _files(state))
+    _forget_media(state['id'], previous - _files(state))
     return _json(_public(state))
 
 
@@ -998,7 +1028,7 @@ def finish_session(session_id: str, body: dict, authorization: str | None = Head
     except Exception:
         _forget_paths(created)
         raise
-    _forget_paths(_directory(session_id) / name for name in previous - _files(state))
+    _forget_media(state['id'], previous - _files(state))
     return _json(_public(state))
 
 
@@ -1029,10 +1059,15 @@ def cleanup_expired_sessions():
             db.execute('DELETE FROM objects WHERE id=? AND kind=?', (identifier, _KIND))
     for identifier in identifiers:
         _forget_session(identifier)
-    root = Path(database.ROOT) / 'compatible-ai'
+    try:
+        root = _session_root()
+    except ValueError:
+        return
     if not root.is_dir():
         return
     with database.connect() as db:
         for folder in root.iterdir():
-            if _valid_uuid(folder.name) and folder.is_dir() and folder.stat().st_mtime < now - _RETENTION_SECONDS and _state(db, folder.name) is None:
+            if (_valid_uuid(folder.name) and folder.is_dir(follow_symlinks=False)
+                    and folder.stat(follow_symlinks=False).st_mtime < now - _RETENTION_SECONDS
+                    and _state(db, folder.name) is None):
                 _forget_session(folder.name)

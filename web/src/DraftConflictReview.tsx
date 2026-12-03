@@ -26,6 +26,18 @@ function conflictLabel({ kind, path, questionNumber }: DraftConflict) {
   return [...location, ...path.slice(inQuestion ? 2 : 0).map(key => fields[key] ?? key)].join(' · ')
 }
 
+function contentPreview(html: string) {
+  const parts: string[] = []
+  let offset = 0
+  for (const tag of html.matchAll(/<[^<>]*>/g)) {
+    parts.push(html.slice(offset, tag.index))
+    if (/^(?:<\/(?:p|div|li|tr)>|<br\s*\/?>)$/i.test(tag[0])) parts.push('\n')
+    offset = tag.index + tag[0].length
+  }
+  parts.push(html.slice(offset))
+  return parts.join('').trim()
+}
+
 function valueText(value: unknown, field: string): string {
   if (value === undefined) return '无此项'
   if (value === null || value === '') return '空'
@@ -35,7 +47,7 @@ function valueText(value: unknown, field: string): string {
     return questionTypes[value] ?? value
   }
   if (typeof value === 'string') {
-    if (field === 'content_html') return value.replace(/<\/(?:p|div|li|tr)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim() || '空'
+    if (field === 'content_html') return contentPreview(value) || '空'
     return value
   }
   if (typeof value === 'number') return String(value)

@@ -6,6 +6,7 @@ import math
 import cv2
 import numpy as np
 from . import statistics_sheet
+from .template_errors import TemplateValidationError
 
 CAPABILITY = 'external-sheet-1'
 ENGINE_VERSION = 'omp-external-1'
@@ -52,12 +53,12 @@ def patch_data(anchor):
     try:
         pattern = anchor.get('pattern')
         if not isinstance(pattern, str) or len(pattern) != 172:
-            raise ValueError('定位参照数据无效')
+            raise TemplateValidationError('定位参照数据无效')
         bits = base64.b64decode(pattern, validate=True)
     except binascii.Error as error:
-        raise ValueError('定位参照数据无效') from error
+        raise TemplateValidationError('定位参照数据无效') from error
     if len(bits) != PATCH_SIZE ** 2 // 8:
-        raise ValueError('定位参照数据无效')
+        raise TemplateValidationError('定位参照数据无效')
     return np.unpackbits(np.frombuffer(bits, np.uint8)).reshape(PATCH_SIZE, PATCH_SIZE)
 
 
@@ -78,65 +79,65 @@ def validate(template):
     width, height = dimensions(template)
     external = profile(template)
     if not isinstance(external, dict) or external.get('version') != 1 or external.get('mode') not in ('blank', 'completed'):
-        raise ValueError('兼容题卡配置无效')
+        raise TemplateValidationError('兼容题卡配置无效')
     pages = external.get('pages')
     if not isinstance(pages, dict) or set(pages) != {str(i) for i in range(1, template['sides'] + 1)}:
-        raise ValueError('请为每个纸面完成兼容标定')
+        raise TemplateValidationError('请为每个纸面完成兼容标定')
     for page, definition in pages.items():
         if not isinstance(definition, dict):
-            raise ValueError('纸面配置无效')
+            raise TemplateValidationError('纸面配置无效')
         anchors = definition.get('anchors')
         if not isinstance(anchors, list) or not 4 <= len(anchors) <= 8:
-            raise ValueError('每面需确认至少四个固定印刷参照')
+            raise TemplateValidationError('每面需确认至少四个固定印刷参照')
         centers, distinctive_count = [], 0
         for anchor in anchors:
             if not valid_box(anchor, width, height, 3) or max(anchor['width'], anchor['height']) > 36:
-                raise ValueError('定位参照的边长应为 3 至 36 毫米')
+                raise TemplateValidationError('定位参照的边长应为 3 至 36 毫米')
             pattern = patch_data(anchor)
             if not .025 < pattern.mean() < .92:
-                raise ValueError('定位参照需包含清晰的固定印刷图案')
+                raise TemplateValidationError('定位参照需包含清晰的固定印刷图案')
             distinctive_count += distinctive(pattern)
             centers.append((anchor['x'] + anchor['width'] / 2, anchor['y'] + anchor['height'] / 2))
         if cv2.contourArea(cv2.convexHull(np.float32(centers))) < width * height * .13:
-            raise ValueError('请将定位参照分布在纸面的四周')
+            raise TemplateValidationError('请将定位参照分布在纸面的四周')
         if not distinctive_count:
-            raise ValueError('请增加一处能辨别当前版式和方向的固定印刷参照')
+            raise TemplateValidationError('请增加一处能辨别当前版式和方向的固定印刷参照')
         if page == '1' and statistics_sheet.uses_candidate_number(template):
             reference = definition.get('candidate', [])
             length = template.get('candidate_length')
             if type(length) is not int or not 1 <= length <= 20 or not isinstance(reference, list) or len(reference) != length:
-                raise ValueError('请按考号顺序配置每位数字的填涂格')
+                raise TemplateValidationError('请按考号顺序配置每位数字的填涂格')
             if any(not isinstance(column, list) or len(column) != 10 or any(not valid_box(cell, width, height) for cell in column) for column in reference):
-                raise ValueError('每位考号需按 0 至 9 配置十个填涂格')
+                raise TemplateValidationError('每位考号需按 0 至 9 配置十个填涂格')
             if definition.get('absent') is not None and not valid_box(definition['absent'], width, height):
-                raise ValueError('缺考填涂格无效')
+                raise TemplateValidationError('缺考填涂格无效')
     if external['mode'] == 'blank' and set(template.get('background_assets', {})) != set(pages):
-        raise ValueError('请导入每面的空白原稿')
+        raise TemplateValidationError('请导入每面的空白原稿')
     occupied = []
     for q in template['questions']:
         if q.get('parts'):
-            raise ValueError('兼容题卡请为各题分别配置题区')
+            raise TemplateValidationError('兼容题卡请为各题分别配置题区')
         regions = q.get('regions', [])
         for region in regions:
             page = region.get('page')
             if type(page) is not int or str(page) not in pages or not valid_box(region, width, height):
-                raise ValueError('答题区超出纸面或尺寸过小')
+                raise TemplateValidationError('答题区超出纸面或尺寸过小')
             x, y, right, bottom = bounds(region)
             if any(page == p and x < r and right > l and y < b and bottom > t for p, l, t, r, b in occupied):
-                raise ValueError('答题区域重叠')
+                raise TemplateValidationError('答题区域重叠')
             occupied.append((page, x, y, right, bottom))
         if q['type'] == 'subjective':
             continue
         cells = q.get('external_options')
         if len(regions) != 1 or not isinstance(cells, list) or len(cells) != q['options']:
-            raise ValueError(f"第 {q['number']} 题需配置每个选项的填涂格")
+            raise TemplateValidationError(f"第 {q['number']} 题需配置每个选项的填涂格")
         x, y, right, bottom = bounds(regions[0])
         for cell in cells:
             if not valid_box(cell, width, height):
-                raise ValueError(f"第 {q['number']} 题填涂格无效")
+                raise TemplateValidationError(f"第 {q['number']} 题填涂格无效")
             left, top, r, b = bounds(cell)
             if left < x or top < y or r > right or b > bottom:
-                raise ValueError(f"第 {q['number']} 题填涂格须位于题区内")
+                raise TemplateValidationError(f"第 {q['number']} 题填涂格须位于题区内")
 
 
 def grayscale(page):
