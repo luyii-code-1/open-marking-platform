@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { examPath, markingPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { apiDocsLoginPath, examPath, markingPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const projects = [{ id: 'p1', name: '期中' }, { id: 'p2', name: '期末' }]
 const subjects = [{ id: 's1', name: '数学', project_id: 'p1', group_mode: 'custom' }, { id: 's2', name: '数学', project_id: 'p2', group_mode: 'default' }]
 const groups = [{ id: 'g1', name: '一中', subject_id: 's1' }, { id: 'g2', name: 'Default', is_default: true, subject_id: 's2' }]
@@ -131,6 +131,16 @@ const options = groupOptions(projects, subjects, groups)
 assert.deepEqual(readLocation('#/login/admin'), {page:'login',section:'admin'})
 assert.deepEqual(readLocation('#/login/marking'), {page:'login',section:'marking'})
 assert.deepEqual(readLocation('#/login/unknown'), {page:'login',section:undefined})
+for (const apiDocs of ['/docs', '/redoc', '/openapi.json']) {
+  assert.deepEqual(readLocation(apiDocsLoginPath(apiDocs)), { page: 'login', section: undefined, apiDocs })
+  assert.deepEqual(readLocation(apiDocsLoginPath(apiDocs, 'admin')), { page: 'login', section: 'admin', apiDocs })
+}
+for (const invalid of ['https://example.com/docs', '//external.test/docs', '/docs/', '/docs#x', '/docs?next=x', '/docs/../redoc', '/\\external.test', '%2Fdocs']) {
+  assert.equal(readLocation('#/login?apiDocs=' + encodeURIComponent(invalid)).apiDocs, undefined)
+}
+assert.equal(readLocation('#/login?apiDocs=%2Fdocs&apiDocs=%2Fredoc').apiDocs, undefined)
+assert.equal(readLocation('#/login/unknown?apiDocs=%2Fdocs').apiDocs, undefined)
+assert.equal(readLocation('#/dashboard?apiDocs=%2Fdocs').apiDocs, undefined)
 assert.deepEqual(readLocation('#/marking/review/template-a/question-b'), {page:'marking',templateId:'template-a',questionId:'question-b'})
 assert.deepEqual(readLocation('#/marking'), {page:'marking'})
 assert.deepEqual(readLocation(markingPath('期中 / A')), {page:'marking',projectId:'期中 / A'})

@@ -68,7 +68,14 @@ export function subjectGrades(subject:Row,groups:Row[],grades:Row[]=[]):Row[]{
 }
 const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string }
+const apiDocsPaths = ['/docs', '/redoc', '/openapi.json'] as const
+export type ApiDocsPath = typeof apiDocsPaths[number]
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath }
+
+export function apiDocsLoginPath(target: ApiDocsPath, portal?: 'admin' | 'marking') {
+  return `#/login${portal ? '/' + portal : ''}?${new URLSearchParams({ apiDocs: target })}`
+}
+
 function scopedPath(page: 'lesson' | 'results', scope: LessonScope, context?: string) {
   const params = new URLSearchParams()
   for (const key of lessonScopeKeys) {
@@ -138,7 +145,13 @@ export function readLocation(hash: string): Location {
       const context = params.get(contextKey)
       return context ? { page, lessonScope, [contextKey]: context } : { page, lessonScope }
     }
-    if (page === 'login') return { page, section: ['admin', 'marking'].includes(parts[1]) ? parts[1] : undefined }
+    if (page === 'login') {
+      const section = ['admin', 'marking'].includes(parts[1]) ? parts[1] : undefined
+      const targets = new URLSearchParams(query).getAll('apiDocs')
+      const validLoginRoute = parts.length === 1 || (parts.length === 2 && section)
+      const apiDocs = validLoginRoute && targets.length === 1 ? apiDocsPaths.find(path => path === targets[0]) : undefined
+      return apiDocs ? { page, section, apiDocs } : { page, section }
+    }
     if (page === 'scanner' && parts.length === 4 && parts[1] === 'devices' && parts[3] === 'logs') {
       return { page, scannerLogDeviceId: parts[2] }
     }

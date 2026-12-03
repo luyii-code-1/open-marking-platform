@@ -60,7 +60,10 @@ async def lifespan(app):
         await asyncio.to_thread(guard.close)
 
 
-app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan)
+app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan,
+              openapi_url=None, docs_url=None, redoc_url=None, swagger_ui_oauth2_redirect_url=None)
+from .api_docs import router as api_docs_router
+app.include_router(api_docs_router)
 from .web_static import WebStaticFiles, PublicAssetMiddleware
 web_distribution=Path(__file__).resolve().parents[1]/'web'/'dist'
 web_files=WebStaticFiles(web_distribution) if web_distribution.is_dir() else None

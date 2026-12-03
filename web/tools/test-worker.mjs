@@ -62,6 +62,7 @@ for(const request of [
   {url:origin+'/api/v1/results?group_id=x',method:'GET',mode:'cors'},
   {url:origin+'/api/v1/tasks/x/score',method:'POST',mode:'cors'},
   {url:origin+'/api/v1/archive-download/secret',method:'GET',mode:'navigate'},
+  ...['/docs','/redoc','/openapi.json'].map(path=>({url:origin+path,method:'GET',mode:'navigate'})),
   {url:'https://external.test/index.html',method:'GET',mode:'cors'},
 ])assert.equal(await event('fetch',{request}),undefined,'Private/API/cross-origin requests must bypass the worker')
 offline=true

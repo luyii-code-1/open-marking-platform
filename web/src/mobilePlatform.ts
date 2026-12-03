@@ -148,6 +148,7 @@ export function resolvePostLoginHash(
 ): string {
   const trimmed = (currentHash || '').trim()
   const loc = readLocation(trimmed)
+  if (loc.apiDocs && trimmed.startsWith('#/')) return trimmed
   const isDefaultEntry = !trimmed || trimmed === '#' || trimmed === '#/' || loc.page === 'login'
   const fallback = platform === 'mobile' && role !== 'admin' && portal === 'marking' ? '#/marking' : '#/dashboard'
   if (isDefaultEntry || !trimmed.startsWith('#/')) return fallback

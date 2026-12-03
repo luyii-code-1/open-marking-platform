@@ -148,6 +148,7 @@ self.addEventListener('message',event=>{
 self.addEventListener('fetch',event=>{
   const request=event.request,url=new URL(request.url);
   if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname==='/api'||url.pathname.startsWith('/api/'))return;
+  if(['/docs','/redoc','/openapi.json'].includes(url.pathname))return;
   if(request.mode==='navigate'){
     event.respondWith(caches.open(CACHE).then(async cache=>(await cache.match(url.pathname==='/scanner.html'?'/scanner.html':'/index.html'))||fetch(request)));
     return;

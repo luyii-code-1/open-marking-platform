@@ -82,6 +82,10 @@ assert.equal(resolvePostLoginHash(taskDeepLink, 'admin', 'admin', 'mobile'), '#/
 assert.equal(resolvePostLoginHash('', 'teacher', 'marking', 'mobile'), '#/marking', 'Mobile teacher default entry is marking')
 assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'desktop'), '#/dashboard')
+const docsLink = '#/login?apiDocs=%2Fdocs'
+assert.equal(resolvePostLoginHash(docsLink, 'teacher', 'marking', 'mobile'), docsLink)
+assert.equal(resolvePostLoginHash(docsLink, 'admin', 'admin', 'desktop'), docsLink)
+assert.equal(resolvePostLoginHash('#/login?apiDocs=https%3A%2F%2Fexternal.test', 'teacher', 'marking', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/exams/p1', 'teacher', 'marking', 'mobile'), '#/marking', 'Teacher cannot enter management exam route')
 const templateVersionLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/template/v1'
 assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'admin', 'desktop'), templateVersionLink)

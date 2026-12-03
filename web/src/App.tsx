@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, clearSession, clearSessionNotice, currentSession, currentSessionNotice, currentToken, request, updateSession, watchSession, watchSessionNotice, type AuthSession, type User } from './api'
 import { useNavigation } from './useNavigation'
-import { guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
+import { apiDocsLoginPath, guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
 import { Login, type Portal } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
@@ -10,6 +10,7 @@ import { resolvePostLoginHash, usePlatform } from './mobilePlatform'
 
 const AuthenticatedApp = loadPage(() => import('./AuthenticatedApp'))
 const MobileTeacherApp = loadPage(() => import('./MobileTeacherApp'))
+const ApiDocsAccess = loadPage(() => import('./ApiDocsAccess'))
 export function App() {
   const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
@@ -44,7 +45,11 @@ export function App() {
         else{
           const stored=currentSession(),id=stored?.user_id
           const cached=id&&stored?.deadline&&stored.deadline>Date.now()?await cachedReviewUser(id).catch(()=>undefined):undefined
-          if(active&&currentToken()===authToken&&cached&&cached.role!=='admin'){setExamContextOwner(cached.id);setUser(cached);setVerifiedToken(authToken);setOfflineAccess(true);if(readLocation(window.location.hash).page!=='marking')navigate(markingPath(),true)}
+          if(active&&currentToken()===authToken&&cached&&cached.role!=='admin'){
+            const currentLocation = readLocation(window.location.hash)
+            setExamContextOwner(cached.id);setUser(cached);setVerifiedToken(authToken);setOfflineAccess(true)
+            if(currentLocation.page!=='marking' && !currentLocation.apiDocs)navigate(markingPath(),true)
+          }
         }
       }finally{if(active)setChecking(false)}
     })()
@@ -58,12 +63,12 @@ export function App() {
     }else if(user.role==='manager'&&location.page==='marking'&&portal!=='marking'){
       setPortal('marking');sessionStorage.setItem('omp-portal','marking')
     }
-    if(location.page==='login'){
+    if(location.page==='login' && !location.apiDocs){
       const next:Portal=user.role==='admin'||location.section==='admin'&&user.role==='manager'?'admin':'marking'
       setPortal(next);sessionStorage.setItem('omp-portal',next)
       navigate(platform==='mobile'&&next==='marking'?'#/marking':'#/dashboard',true)
     }
-  },[user,offlineAccess,location.page,location.section,portal,platform])
+  },[user,offlineAccess,location.page,location.section,location.apiDocs,portal,platform])
   const guardPage = location.page === 'http-guard'
   const isTeacherLink = location.page === 'marking' || (platform === 'mobile' && ['lesson', 'results'].includes(location.page))
   const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
@@ -73,17 +78,21 @@ export function App() {
   const waiting = checking || !!user && verifiedToken !== authToken
   const displayed = !user ? (loginPortal ? 'login/' + loginPortal : 'login')
     : guardPage ? (user.role === 'admin' && !offlineAccess ? 'http-guard/' + guardView(location.section) : null)
-    : page === 'login' ? null : page
+    : page === 'login' || location.apiDocs ? null : page
   usePageViews(waiting ? null : displayed, guardPage ? guardView(location.section) : window.location.hash)
   if (waiting) return <div className="screen-center"><PageLoading/></div>
   if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
-    if (location.page === 'login') navigate(value ? '#/login/' + value : '#/')
+    if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
   }} onLogin={(person,selected)=>{
     clearSessionNotice()
     const next:Portal=person.role==='admin'?'admin':(location.page==='marking'?'marking':selected)
-    setPortal(next);sessionStorage.setItem('omp-portal',next);acceptUser(person,currentToken())
-    navigate(resolvePostLoginHash(window.location.hash, person.role, next, platform), true)
+    setPortal(next);sessionStorage.setItem('omp-portal',next)
+    const hash = window.location.hash
+    if (readLocation(hash).apiDocs) setChecking(true)
+    else acceptUser(person,currentToken())
+    navigate(resolvePostLoginHash(hash, person.role, next, platform), true)
   }} />
+  if (location.apiDocs) return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />
   if (platform === 'mobile' && !management) {
     return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
       page={page} location={location} navigate={navigate} setPortal={setPortal}

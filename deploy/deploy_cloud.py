@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from urllib.parse import urlencode
 
 import httpx
 import paramiko
@@ -33,6 +34,20 @@ def connect():
     client.connect(os.environ['OMP_DEPLOY_HOST'],username=os.environ['OMP_DEPLOY_USER'],
                    key_filename=os.getenv('OMP_DEPLOY_KEY'),password=os.getenv('OMP_DEPLOY_PASSWORD'),timeout=20)
     return client
+
+
+def verify_api_docs_login(http, url):
+    response=http.get(url+'/openapi.json',headers={'Accept':'application/json'},follow_redirects=False)
+    cache={value.strip().lower() for value in response.headers.get('Cache-Control','').split(',')}
+    if (response.status_code!=401 or response.headers.get('WWW-Authenticate','').lower()!='bearer'
+            or not {'private','no-store'}<=cache):
+        raise RuntimeError('OpenAPI schema did not require browser login or a bearer token')
+    for path in ('/docs','/redoc','/openapi.json'):
+        response=http.get(url+path,headers={'Accept':'text/html'},follow_redirects=False)
+        location='/#/login?'+urlencode({'apiDocs':path})
+        cache={value.strip().lower() for value in response.headers.get('Cache-Control','').split(',')}
+        if response.status_code!=303 or response.headers.get('Location')!=location or not {'private','no-store'}<=cache:
+            raise RuntimeError('API reference did not redirect to login: '+path)
 
 
 def main():
@@ -116,8 +131,11 @@ def main():
             health=http.get(url+'/api/v1/health');health.raise_for_status()
             build=http.get(url+'/api/v1/system/build');build.raise_for_status()
             if build.json()!=local_build:raise RuntimeError('Deployed build differs from local verified bundle')
-            schema=http.get(url+'/openapi.json');schema.raise_for_status()
+            verify_api_docs_login(http,url)
+            route_inventory='from server.main import app; import json; print(json.dumps(sorted(app.openapi()["paths"])))'
+            routes=set(json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory))))
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
+                          '/api/v1/auth/api-docs-session',
                           '/api/v1/groups/{group_id}/compatible/reference','/api/v1/templates/{identifier}/compatible/trial',
                           '/api/v1/groups/{group_id}/compatible/ai-sessions','/api/v1/compatible-ai/{session_id}',
                           '/api/v1/compatible-ai/{session_id}/finish','/api/v1/compatible-ai/{session_id}/paper',
@@ -125,7 +143,7 @@ def main():
                           '/api/v1/groups/{group_id}/paper-ai-sessions',
                           '/api/v1/projects/{identifier}/statistics','/api/v1/projects/{identifier}/statistics/results',
                           '/api/v1/projects/{identifier}/statistics/paper-preview'):
-                if route not in schema.json()['paths']:raise RuntimeError('Missing deployed route: '+route)
+                if route not in routes:raise RuntimeError('Missing deployed route: '+route)
             ai_access=http.get(url+'/api/v1/compatible-ai/00000000-0000-4000-8000-000000000000')
             if ai_access.status_code!=401 or 'no-store' not in ai_access.headers.get('Cache-Control',''):
                 raise RuntimeError('External AI route did not reject an anonymous request with no-store')
@@ -165,7 +183,7 @@ def main():
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
         changed=False
-        report={'commit':revision,'release':release,'url':url,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, bounded retries, automatic updates, build identity, cloud health and routes'}
+        report={'commit':revision,'release':release,'url':url,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, bounded retries, automatic updates, build identity, cloud health, route inventory and API docs login'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:
