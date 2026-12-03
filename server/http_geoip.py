@@ -1,4 +1,4 @@
-"""Country lookups from a local, replaceable MaxMind database."""
+"""Country and optional ASN lookups from local, replaceable MaxMind databases."""
 from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
@@ -71,25 +71,34 @@ def download(base, destination):
 class GeoIP:
     def __init__(self, root):
         self.path = Path(root) / 'http-guard' / 'country.mmdb'
+        self.asn_path = self.path.with_name('asn.mmdb')
         self._reader = None
         self._signature = None
+        self._asn_reader = None
+        self._asn_signature = None
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._cached_country = lru_cache(maxsize=4096)(self._lookup)
+        self._cached_asn = lru_cache(maxsize=4096)(self._lookup_asn)
+
+    @staticmethod
+    def _read_changed(path, previous):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return (None, None) if previous else None
+        signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if signature != previous:
+            mode = maxminddb.MODE_MEMORY if os.name == 'nt' else maxminddb.MODE_AUTO
+            return maxminddb.open_database(path, mode), signature
+        return None
 
     def refresh(self):
         with self._refresh_lock:
-            try:
-                stat = self.path.stat()
-            except FileNotFoundError:
-                if self._reader is not None:
-                    self._replace_reader(None, None)
-                return
-            signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            if signature == self._signature:
-                return
-            mode = maxminddb.MODE_MEMORY if os.name == 'nt' else maxminddb.MODE_AUTO
-            self._replace_reader(maxminddb.open_database(self.path, mode), signature)
+            if loaded := self._read_changed(self.path, self._signature):
+                self._replace_reader(*loaded)
+            if loaded := self._read_changed(self.asn_path, self._asn_signature):
+                self._replace_asn_reader(*loaded)
 
     def _replace_reader(self, reader, signature):
         with self._lock:
@@ -99,9 +108,18 @@ class GeoIP:
         if old:
             old.close()
 
+    def _replace_asn_reader(self, reader, signature):
+        with self._lock:
+            old = self._asn_reader
+            self._asn_reader, self._asn_signature = reader, signature
+            self._cached_asn.cache_clear()
+        if old:
+            old.close()
+
     def close(self):
         with self._refresh_lock:
             self._replace_reader(None, None)
+            self._replace_asn_reader(None, None)
 
     def _lookup(self, ip):
         try:
@@ -115,9 +133,22 @@ class GeoIP:
         with self._lock:
             return self._cached_country(ip) if self._reader and ip else ''
 
+    def _lookup_asn(self, ip):
+        try:
+            value = (self._asn_reader.get(ip) or {}).get('autonomous_system_number')
+            if type(value) is int and 1 <= value <= 2**32 - 1:
+                return value
+        except (ValueError, maxminddb.InvalidDatabaseError):
+            pass
+        return None
+
+    def asn(self, ip):
+        with self._lock:
+            return self._cached_asn(ip) if self._asn_reader and ip else None
+
     def status(self):
         with self._lock:
-            return {'ready': self._reader is not None,
+            return {'ready': self._reader is not None, 'asn_ready': self._asn_reader is not None,
                     'updated_at': self._signature[2] / 1e9 if self._signature else None, 'source': SOURCE}
 
     def update(self):

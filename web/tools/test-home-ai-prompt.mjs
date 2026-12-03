@@ -21,13 +21,16 @@ const task = '查看“期中测试”\n并创建一个新科目'
 
 function assertOAuthPrompt(prompt, scope, resourceId) {
   const urls = prompt.match(/https:\/\/[^，\s]+/g)
-  assert.deepEqual(urls, ['https://school.example/api/v1/assistant-oauth/device-authorization', 'https://school.example/api/v1/assistant-oauth/token'])
+  assert.deepEqual(urls, ['https://school.example/api/waf-pow/challenge', 'https://school.example/api/v1/assistant-oauth/device-authorization', 'https://school.example/api/v1/assistant-oauth/token'])
   const form = new URLSearchParams(prompt.split('\n').find(line => line.includes('client_id=openmarking-assistant&scope='))
     .match(/client_id=openmarking-assistant&[^。]+/)[0])
   assert.equal(form.get('scope'), scope)
   assert.equal(form.get('resource_id'), resourceId ?? null)
   assert.ok(prompt.includes('verification_uri_complete') && prompt.includes('urn:ietf:params:oauth:grant-type:device_code'))
   assert.ok(prompt.includes('Authorization: Bearer') && prompt.includes('operations_url'))
+  assert.match(prompt, /Argon2id.*大端/)
+  assert.match(prompt, /redeem 提交 handoff_id 和 poll_token/)
+  assert.match(prompt, /X-OMP-PoW: <pass_token>/)
   assert.doesNotMatch(prompt, /\/assistant-api\/|\/auth\/login|\/compatible-ai\/|fixture-bearer/)
 }
 

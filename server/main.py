@@ -53,6 +53,8 @@ async def lifespan(app):
     await asyncio.to_thread(guard.prepare_routes, app)
     await asyncio.to_thread(guard.start)
     app.state.http_guard = guard
+    from .waf_pow import Pow
+    app.state.waf_pow = Pow.from_env()
     try:yield {'review_writer': review_writer}
     finally:
         stop.set()
@@ -61,6 +63,8 @@ async def lifespan(app):
         await app.state.event_hub.stop()
         await asyncio.to_thread(app.state.request_journal.close)
         await asyncio.to_thread(guard.close)
+        if app.state.waf_pow is not None:
+            await app.state.waf_pow.close()
 
 
 app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan,
@@ -78,6 +82,10 @@ from .request_log import RequestLogMiddleware
 app.add_middleware(RequestLogMiddleware)
 from .http_guard import HttpGuardMiddleware
 app.add_middleware(HttpGuardMiddleware)
+from .waf_pow import router as waf_pow_router
+from .waf_pow_gate import router as waf_pow_assets
+app.include_router(waf_pow_router)
+app.include_router(waf_pow_assets)
 
 from .identifiers import InvalidIdentifier,IdentifierConflict,prepare_questions
 

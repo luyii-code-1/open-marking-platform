@@ -1,11 +1,11 @@
 export const guardApi = '/system/http-guard'
 export type Mode = 'off' | 'observe' | 'enforce'
 export type BusinessContentProfile = 'uniform' | 'verified_business'
-export type Decision = 'pass' | 'observed' | 'blocked'
+export type Decision = 'pass' | 'observed' | 'blocked' | 'challenge'
 export type Action = 'allow' | 'deny'
 export type ManagedIp = { ip: string; action: Action; expires: number }
 export type Policy = {
-  mode: Mode; retention_days: number; allow_ips: string[]; deny_ips: string[]
+  mode: Mode; retention_days: number; allow_ips: string[]; deny_ips: string[]; risk_ips?: string[]
   allow_countries: string[]; deny_countries: string[]; rate_per_minute: number
   block_sensitive_paths: boolean; sqli_mode: Mode; xss_mode: Mode
   business_content_profile?: BusinessContentProfile; adaptive_enabled?: boolean
@@ -15,8 +15,10 @@ export type Policy = {
 export type AccessEvent = {
   id: number; ts: number; ip: string; country: string; method: string; route: string
   status: number; duration_ms: number; bytes_out: number; decision: Decision; reason: string; actor_label: string | null
+  asn: number | null; request_id: string; user_agent: string; ja3: string; ja4: string
+  source: string; fingerprint_source: string; rule_id: string; pow_outcome: string
 }
-export type Geo = { ready: boolean; updated_at: number | null; source: string }
+export type Geo = { ready: boolean; asn_ready?: boolean; updated_at: number | null; source: string }
 export type Status = { client_ip: string; geo: Geo; engine: { ready: boolean; version: string | null }; runtime: { queued: number; dropped: number; write_errors: number; settings_errors: number } }
 export type Analytics = {
   pv: number; uv: number; active_accounts: number; since: number | null

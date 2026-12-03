@@ -4,7 +4,7 @@ import path from 'node:path'
 import {readFile} from 'node:fs/promises'
 
 const origin='https://marking.test',root=path.resolve('dist'),handlers=new Map(),stores=new Map()
-let offline=false,skipped=0,claimed=0
+let offline=false,proofRequired=false,skipped=0,claimed=0
 let clients=[],replies=new Map(),messages=[]
 const key=request=>new URL(typeof request==='string'?request:request.url,origin).pathname
 const caches={
@@ -14,7 +14,10 @@ const caches={
     if(!stores.has(name))stores.set(name,new Map())
     const data=stores.get(name)
     return {
-      async addAll(urls){if(offline&&urls.length)throw new TypeError('offline');for(const url of urls)data.set(key(url),new Response(await readFile(path.join(root,key(url)))))},
+      async addAll(urls){
+        if((offline||proofRequired)&&urls.length)throw new TypeError('Shell request failed')
+        for(const url of urls)data.set(key(url),new Response(await readFile(path.join(root,key(url)))))
+      },
       async match(request){return data.get(key(request))?.clone()},
       async put(request,response){data.set(key(request),response)},
     }
@@ -26,7 +29,12 @@ stores.set('omp-shell-old',new Map([['/assets/previous.js',new Response('previou
 stores.set('omp-shell-older',new Map())
 stores.set('omp-review-private',new Map())
 const self={location:{origin},addEventListener:(name,callback)=>handlers.set(name,callback),clients:{async claim(){claimed++},async matchAll(){return clients}},async skipWaiting(){skipped++}}
-const context=vm.createContext({self,caches,URL,Response,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms,50)),clearTimeout,fetch:async request=>{if(offline)throw new TypeError('offline');return new Response(`network:${key(request)}`)}})
+const context=vm.createContext({self,caches,URL,Response,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms,50)),clearTimeout,fetch:async request=>{
+  if(offline)throw new TypeError('offline')
+  if(proofRequired&&key(request)==='/index.html')return Response.json({code:'pow_required'},{status:401})
+  if(proofRequired)return Response.redirect(origin+'/api/waf-pow/?next=%2F',303)
+  return new Response(`network:${key(request)}`)
+}})
 vm.runInContext(await readFile(path.join(root,'worker.js'),'utf8'),context)
 async function event(name,value={}) {
   const waits=[];let response
@@ -62,9 +70,12 @@ for(const request of [
   {url:origin+'/api/v1/results?group_id=x',method:'GET',mode:'cors'},
   {url:origin+'/api/v1/tasks/x/score',method:'POST',mode:'cors'},
   {url:origin+'/api/v1/archive-download/secret',method:'GET',mode:'navigate'},
+  {url:origin+'/api/waf-pow/?next=%2F',method:'GET',mode:'navigate'},
   ...['/docs','/redoc','/openapi.json'].map(path=>({url:origin+path,method:'GET',mode:'navigate'})),
   {url:'https://external.test/index.html',method:'GET',mode:'cors'},
 ])assert.equal(await event('fetch',{request}),undefined,'Private/API/cross-origin requests must bypass the worker')
+const onlinePage=await event('fetch',{request:{url:origin+'/',method:'GET',mode:'navigate'}})
+assert.equal(await onlinePage.text(),'network:/','Online navigation must reach the site verification gate')
 offline=true
 const page=await event('fetch',{request:{url:origin+'/',method:'GET',mode:'navigate'}})
 assert.match(await page.text(),/Open Marking Platform/)
@@ -122,4 +133,22 @@ await event('install')
 for(const url of reviewAssets)assert.ok(stores.get(current).has(url),'Upgrade dropped offline grading')
 clients=[client('one')]
 await event('message',{source:client('one'),data:{type:'SKIP_WAITING'}});assert.equal(skipped,2)
-console.log('PWA worker passed: pinned offline shell, API bypass, two-window readiness/refusal/cancellation/timeout, legacy gating, old assets and isolated cache pruning')
+
+// A returning offline-enabled PWA can activate the new worker before proving.
+stores.delete(current)
+stores.get('omp-shell-legacy').set('/index.html',new Response('legacy application'))
+proofRequired=true
+await event('install')
+assert.ok(!stores.get(current).has('/.omp-split-shell'))
+await event('message',{source:client('one'),data:{type:'PREPARE_UPDATE'}})
+assert.equal(skipped,3)
+await event('activate')
+const navigation={request:{url:origin+'/',method:'GET',mode:'navigate'}}
+assert.equal((await event('fetch',navigation)).headers.get('Location'),origin+'/api/waf-pow/?next=%2F')
+offline=true
+assert.equal(await (await event('fetch',navigation)).text(),'legacy application')
+offline=false;proofRequired=false
+await event('message',{source:client('one'),data:{type:'CLIENT_READY',build:version}})
+assert.ok(stores.get(current).has('/.omp-split-shell'))
+for(const url of reviewAssets)assert.ok(stores.get(current).has(url),'Post-verification warmup dropped offline grading')
+console.log('PWA worker passed: offline fallback, API bypass, two-window update coordination, legacy PoW migration and isolated cache pruning')

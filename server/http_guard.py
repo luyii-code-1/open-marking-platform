@@ -10,13 +10,16 @@ import re
 import socket
 import threading
 import time
+from uuid import uuid4
 
+from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from .http_geoip import GeoIP
 from .http_guard_adaptive import AdaptiveLimiter, RouteIndex, credential, verify
 from .http_guard_inspection import business_fields, inspect_request
 from .http_guard_store import DEFAULT_SETTINGS, GuardStore
+from .waf_pow_gate import POW_ENDPOINTS, elevated_user_agent, needs_proof, required_response
 
 
 log = logging.getLogger(__name__)
@@ -26,6 +29,10 @@ _SENSITIVE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _HOST = re.compile(r'(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.?$')
+_EDGE_FORMATS = {'x-omp-ja3': re.compile(r'[0-9a-f]{32}'),
+                 'x-omp-ja4': re.compile(r'[a-z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}'),
+                 'x-omp-request-id': re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')}
+_WEB_ENTRY_PATHS = frozenset({'/', '/index.html', '/scanner.html', '/worker.js', '/version.json', '/manifest.webmanifest'})
 
 
 def _network(text):
@@ -79,7 +86,7 @@ def validate_settings(settings):
         raise ValueError('敏感路径防护需要布尔值')
     if type(result['adaptive_enabled']) is not bool:
         raise ValueError('动态限流开关需要布尔值')
-    for key in ('allow_ips', 'deny_ips', 'allow_countries', 'deny_countries'):
+    for key in ('allow_ips', 'deny_ips', 'risk_ips', 'allow_countries', 'deny_countries'):
         items = result[key]
         if not isinstance(items, list) or len(items) > 512:
             raise ValueError('每份规则列表最多包含 512 项')
@@ -128,6 +135,7 @@ class Policy:
     retention_days: int
     allow_ips: Networks
     deny_ips: Networks
+    risk_ips: Networks
     allow_countries: frozenset
     deny_countries: frozenset
     rate_per_minute: int
@@ -143,7 +151,7 @@ class Policy:
     @classmethod
     def compile(cls, settings):
         values = validate_settings(settings)
-        for key in ('allow_ips', 'deny_ips'):
+        for key in ('allow_ips', 'deny_ips', 'risk_ips'):
             values[key] = Networks(_network(item) for item in values[key])
         for key in ('allow_countries', 'deny_countries'):
             values[key] = frozenset(values[key])
@@ -236,6 +244,12 @@ class Guard:
             self._settings_errors += 1
             if self._settings_errors == 1:
                 log.exception('GeoIP 加载失败')
+        try:
+            self.store.refresh_intelligence()
+        except Exception:
+            self._settings_errors += 1
+            if self._settings_errors == 1:
+                log.exception('TLS 指纹规则读取失败')
         if refresh_proxies:
             networks = []
             for entry in self._proxy_entries:
@@ -333,6 +347,21 @@ class Guard:
         address = self._client_address(scope)
         return str(address) if address is not None else ''
 
+    def edge_fields(self, scope):
+        headers = Headers(scope=scope)
+        result = {'ja3': '', 'ja4': '', 'fingerprint_source': '', 'request_id': str(uuid4()),
+                  'user_agent': ''.join(ch for ch in headers.get('user-agent', '')[:512] if ch.isprintable())}
+        client = scope.get('client')
+        if not client or not self._proxies.contains(_address(client[0])):
+            return result
+        for header, pattern in _EDGE_FORMATS.items():
+            values = headers.getlist(header)
+            if len(values) == 1 and pattern.fullmatch(values[0]):
+                result[header[6:].replace('-', '_')] = values[0]
+        if result['ja3'] or result['ja4']:
+            result['fingerprint_source'] = 'caddy'
+        return result
+
     def _country(self, ip):
         if not ip or self.geo is None:
             return ''
@@ -412,33 +441,104 @@ class HttpGuardMiddleware:
         if scope['type'] not in ('http', 'websocket'):
             return await self.app(scope, receive, send)
         guard = getattr(scope['app'].state, 'http_guard', None)
-        if guard is None or (policy := guard.policy).mode == 'off':
+        pow_service = getattr(scope['app'].state, 'waf_pow', None)
+        if guard is None or (guard.policy.mode == 'off' and pow_service is None):
             return await self.app(scope, receive, send)
+        policy = guard.policy
         started = time.monotonic()
-        ip, country, reason = guard.evaluate(scope, policy)
+        method = scope.get('method', 'WS')
+        state = scope.setdefault('state', {})
+        edge = guard.edge_fields(scope)
+        state.update(waf_ja3=edge['ja3'], waf_ja4=edge['ja4'])
+        if policy.mode == 'off':
+            ip = guard.client_ip(scope)
+            country, reason = guard._country(ip), ''
+        else:
+            ip, country, reason = guard.evaluate(scope, policy)
         blocked = bool(reason) and policy.mode == 'enforce'
-        if scope['type'] == 'websocket':
+        source, rule_id = ('source_policy' if reason else ''), ''
+        fingerprint = (guard.store.match_fingerprint(edge['ja3'], edge['ja4'])
+                       if policy.mode != 'off' and (edge['ja3'] or edge['ja4']) else None)
+        if fingerprint and not blocked:
+            reason, source, rule_id = 'tls_fingerprint', fingerprint['source'], str(fingerprint['id'])
+            blocked = fingerprint['action'] == 'block' and policy.mode == 'enforce'
+        risk_ip = policy.risk_ips.contains(_address(ip))
+        risk_ua = elevated_user_agent(edge['user_agent'])
+        risk_tls = bool(fingerprint and fingerprint['action'] in ('challenge', 'block'))
+        state.update(pow_ip=ip, pow_tier='elevated' if risk_ip or risk_ua or risk_tls else 'standard')
+
+        def record(status, bytes_out, challenged=False):
+            if ip in ('127.0.0.1', '::1'):
+                return
+            if method == 'WS':
+                route = '/api/v1/events' if scope['path'] == '/api/v1/events' else '<unmatched>'
+            else:
+                route = getattr(scope.get('route'), 'path', None)
+                if not route and scope['path'] in _WEB_ENTRY_PATHS:
+                    route = scope['path']
+                if not route and guard.routes is not None:
+                    _, route = guard.routes.match(method, scope['path'])
+                    if not route and guard.routes.resource(method, scope['path']):
+                        prefix = scope['path'].split('/', 2)[1]
+                        route = f'/{prefix}/{{file}}' if '/' in scope['path'][1:] else '<static>'
+            pow_outcome = state.get('pow_result', '')
+            if status == 422 and route in POW_ENDPOINTS and not pow_outcome:
+                pow_outcome = 'failed'
+            guard.offer({**edge, 'ts': time.time(), 'ip': ip, 'country': country, 'asn': guard.geo.asn(ip),
+                         'method': method[:16], 'route': (route or ('<blocked>' if blocked else '<unmatched>'))[:256],
+                         'status': status, 'duration_ms': round((time.monotonic() - started) * 1000, 2),
+                         'bytes_out': bytes_out, 'source': source, 'rule_id': rule_id,
+                         'decision': 'blocked' if blocked else 'challenge' if challenged else 'observed' if reason else 'pass',
+                         'reason': reason, 'pow_outcome': pow_outcome, 'actor': state.get('actor') or '',
+                         'actor_label': state.get('actor_label') or '', 'actor_kind': state.get('actor_kind') or ''})
+
+        if method == 'WS':
+            challenged = bool(not blocked and pow_service and await needs_proof(pow_service, scope, guard.routes))
+            if challenged:
+                state['pow_result'] = 'required'
+                reason, source = 'pow_required', 'pow'
+            record(403 if blocked or challenged else 101, 0, challenged)
             if blocked:
                 return await send({'type': 'websocket.close', 'code': 1008})
+            if challenged:
+                if (await receive())['type'] == 'websocket.connect':
+                    await send({'type': 'websocket.accept'})
+                    await send({'type': 'websocket.close', 'code': 4403})
+                return
             return await self.app(scope, receive, send)
         retry = 0
-        if not reason and (policy.adaptive_enabled or policy.business_content_profile == 'verified_business'):
-            reason, retry = await guard.adaptive_check(scope, policy, ip)
-            blocked = bool(reason) and policy.mode == 'enforce'
-        if not blocked and (policy.sqli_mode != 'off' or policy.xss_mode != 'off'):
+        if (not blocked and policy.mode != 'off'
+                and (policy.adaptive_enabled or policy.business_content_profile == 'verified_business')):
+            limit_reason, retry = await guard.adaptive_check(scope, policy, ip)
+            if limit_reason:
+                reason, source, rule_id = limit_reason, 'rate_limit', ''
+                blocked = policy.mode == 'enforce'
+        challenged = bool(not blocked and pow_service and await needs_proof(pow_service, scope, guard.routes))
+        if challenged:
+            state['pow_result'] = 'required'
+            if not fingerprint:
+                reason = 'risk_ip' if risk_ip else 'risk_user_agent' if risk_ua else 'pow_required'
+                source = 'pow'
+        if (not blocked and not challenged and policy.mode != 'off'
+                and (policy.sqli_mode != 'off' or policy.xss_mode != 'off')):
             match, receive = await inspect_request(scope, receive, policy)
             if match in ('sqli', 'xss'):
                 mode = policy.sqli_mode if match == 'sqli' else policy.xss_mode
                 if not reason or (policy.mode == 'enforce' and mode == 'enforce'):
                     reason, blocked = match, policy.mode == 'enforce' and mode == 'enforce'
+                    source, rule_id = 'content', ''
             elif match and not reason:
-                reason = match
+                reason, source = match, 'content'
         status = 500
         bytes_out = 0
         content_length = 0
 
         async def send_counted(message):
             nonlocal status, bytes_out, content_length
+            if message['type'] == 'http.response.start':
+                headers = list(message.get('headers', ()))
+                headers.append((b'x-request-id', edge['request_id'].encode('ascii')))
+                message = {**message, 'headers': headers}
             await send(message)
             if message['type'] == 'http.response.start':
                 status = message['status']
@@ -460,19 +560,10 @@ class HttpGuardMiddleware:
                 response = JSONResponse({'detail': '请求过于频繁' if code == 429 else '请求被防护策略拦截'},
                                         status_code=code, headers=headers)
                 return await response(scope, receive, send_counted)
+            if challenged:
+                return await required_response(scope)(scope, receive, send_counted)
             return await self.app(scope, receive, send_counted)
         finally:
             # A route template never includes arbitrary submitted paths, query
             # strings or the archive download ticket occupying a path segment.
-            route = getattr(scope.get('route'), 'path', None)
-            if not route and blocked and guard.routes is not None and (retry or reason in ('sqli', 'xss')):
-                _, route = guard.routes.match(scope['method'], scope['path'])
-            route = route or ('<blocked>' if blocked else '<unmatched>')
-            state = scope.get('state', {})
-            if ip not in ('127.0.0.1', '::1'):
-                guard.offer({'ts': time.time(), 'ip': ip, 'country': country,
-                             'method': scope['method'][:16], 'route': route[:256],
-                             'status': status, 'duration_ms': round((time.monotonic() - started) * 1000, 2),
-                             'bytes_out': bytes_out, 'decision': 'blocked' if blocked else 'observed' if reason else 'pass',
-                             'reason': reason, 'actor': state.get('actor') or '',
-                             'actor_label': state.get('actor_label') or '', 'actor_kind': state.get('actor_kind') or ''})
+            record(status, bytes_out, challenged)

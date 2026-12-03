@@ -3,6 +3,7 @@ import { Alert, App, Card, Form, InputNumber, Popconfirm, Radio, Select, Space, 
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
+import { HttpGuardFingerprints } from './HttpGuardFingerprints'
 import { ApiError, send, useResource } from './api'
 import { useUnsavedChanges } from './useNavigation'
 import { countryName, dateTime, formatExpiry, guardApi, type ManagedIp, type Mode, type Policy, type Status } from './httpGuardData'
@@ -16,7 +17,7 @@ const modes = [
 const modeHelp: Record<Mode, string> = {
   off: '暂停请求采集与防护。',
   observe: '采集请求并记录规则命中，流量继续放行。',
-  enforce: '执行来源、限流和敏感路径策略。内容检测按照各自的模式处理。',
+  enforce: '执行来源、限流、TLS 指纹和敏感路径策略。内容检测按照各自的模式处理。',
 }
 const contentProfiles = [
   { value: 'uniform', label: '统一按规则处理' },
@@ -161,7 +162,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
     }
   }
 
-  const ipOptions = [...new Set([...policy.allow_ips, ...policy.deny_ips, ...policy.managed_ips.map(row => row.ip)])].map(value => ({
+  const ipOptions = [...new Set([...policy.allow_ips, ...policy.deny_ips, ...(policy.risk_ips || []), ...policy.managed_ips.map(row => row.ip)])].map(value => ({
     value,
     label: value,
   }))
@@ -191,6 +192,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
           onFinish={save}
           initialValues={{
             ...policy,
+            risk_ips: policy.risk_ips || [],
             business_content_profile: policy.business_content_profile ?? 'uniform',
             adaptive_enabled: policy.adaptive_enabled ?? false,
             anonymous_rate_per_minute: policy.anonymous_rate_per_minute ?? 120,
@@ -235,6 +237,16 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
                           />
                         </Form.Item>
                       ))}
+                      <Form.Item name="risk_ips" label="风险 IP / 网段" extra="命中时使用约 20 秒的访问验证。">
+                        <Select
+                          mode="tags"
+                          aria-label="风险 IP"
+                          options={ipOptions}
+                          tokenSeparators={[' ', ',', '，', '\n']}
+                          maxTagCount={6}
+                          placeholder="选择或添加 IP / CIDR"
+                        />
+                      </Form.Item>
                       {(['allow_countries', 'deny_countries'] as const).map((key, i) => (
                         <Form.Item
                           key={key}
@@ -443,6 +455,8 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
           ]}
         />
       </Card>
+
+      <HttpGuardFingerprints />
 
       <Card title="近期策略变更" extra={<Button loading={history.loading} onClick={history.reload}>刷新</Button>}>
         <ErrorNotice error={history.error} retry={history.reload} />

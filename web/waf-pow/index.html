@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>安全验证 · 阅卷系统</title>
+</head>
+<body>
+  <main class="verification" aria-labelledby="title">
+    <p class="site">阅卷系统</p>
+    <h1 id="title">安全验证</h1>
+    <p id="status" role="status">正在准备验证，请稍候。</p>
+    <label for="progress" class="visually-hidden">验证进度</label>
+    <progress id="progress" max="1"></progress>
+    <button id="retry" type="button" hidden>重新验证</button>
+    <noscript><p>请启用 JavaScript 后刷新此页面。</p></noscript>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

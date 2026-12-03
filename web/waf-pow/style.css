@@ -1,0 +1,92 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif;
+  background: #f4f7fb;
+  color: #182536;
+  --card: #fff;
+  --border: #d7e0ea;
+  --secondary: #465872;
+  --accent: #215d9f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #121922;
+    color: #edf3f9;
+    --card: #1b2734;
+    --border: #354556;
+    --secondary: #b8c7d9;
+    --accent: #86bfff;
+  }
+}
+
+body {
+  display: grid;
+  min-block-size: 100svh;
+  margin: 0;
+  padding: 20px;
+  place-items: center;
+  box-sizing: border-box;
+}
+
+.verification {
+  box-sizing: border-box;
+  inline-size: min(100%, 420px);
+  padding: clamp(22px, 7vw, 36px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.site {
+  margin: 0 0 0.25rem;
+  color: var(--secondary);
+  font-size: 0.875rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.5rem, 5vw, 1.875rem);
+  line-height: 1.25;
+}
+
+#status {
+  min-block-size: 3.3em;
+  margin: 0.75rem 0;
+  color: var(--secondary);
+}
+
+progress {
+  display: block;
+  inline-size: 100%;
+  block-size: 0.625rem;
+  accent-color: var(--accent);
+}
+
+button {
+  min-block-size: 44px;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--card);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+[hidden] { display: none; }
+
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -107,7 +107,7 @@ class WebStaticFiles(StaticFiles):
         for folder, directories, names in os.walk(root):
             base = Path(folder)
             directories[:] = [name for name in directories if not name.startswith('.')
-                              and not (base / name).is_symlink() and (base != root or name != 'api')]
+                              and not (base / name).is_symlink() and (base != root or name not in ('api', 'waf-pow'))]
             for name in names:
                 path = base / name
                 if name.startswith('.') or path.is_symlink() or not path.is_file():

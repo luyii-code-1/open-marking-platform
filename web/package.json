@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "node tools/check-icon-assets.mjs && tsc --noEmit && vite build && node tools/check-icon-assets.mjs --built && node tools/build-worker.mjs && node tools/precompress-assets.mjs",
+    "build": "node tools/check-icon-assets.mjs && tsc --noEmit && vite build && vite build --config vite.pow.config.ts && node tools/check-icon-assets.mjs --built && node tools/build-worker.mjs && node tools/precompress-assets.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test:pwa": "node tools/test-worker.mjs",
     "test:navigation": "node tools/test-exam-navigation.mjs",
@@ -13,6 +13,7 @@
     "test:mobile-marking": "node tools/test-mobile-marking-zoom.mjs",
     "test:mobile-lesson": "node tools/test-mobile-lesson.mjs",
     "test:http-guard": "node tools/test-http-guard.mjs",
+    "test:waf-pow": "node tools/test-waf-pow.mjs",
     "test:objective": "node tools/test-objective-layout.mjs",
     "test:review-interaction": "node tools/test-review-interaction.mjs",
     "test:review-offline": "node tools/test-review-offline.mjs",
@@ -33,6 +34,7 @@
     "@fluentui/svg-icons": "1.1.346",
     "antd": "^5.27.0",
     "antd-mobile": "^5.43.0",
+    "hash-wasm": "4.13.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

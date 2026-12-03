@@ -6,7 +6,7 @@ const root=path.resolve('dist')
 async function files(folder) {
   const output=[]
   for(const item of await readdir(folder,{withFileTypes:true})) {
-    if(item.name.startsWith('.'))continue
+    if(item.name.startsWith('.')||folder===root&&item.name==='waf-pow')continue
     const full=path.join(folder,item.name)
     if(item.isDirectory())output.push(...await files(full))
     else if(/\.(html|js|css|png|svg|webmanifest|ico)$/.test(item.name)&&item.name!=='worker.js')output.push(full)
@@ -58,7 +58,26 @@ const PREFIX='omp-shell-',VERSION=${JSON.stringify(version)},CACHE=PREFIX+VERSIO
 const SHELL=new Set(${JSON.stringify(shell)}),CORE=${JSON.stringify(core)},REVIEW=${JSON.stringify(review)};
 const CORE_MARK='/.omp-split-shell',REVIEW_MARK='/.omp-offline-review';
 const readyClients=new Set();
-let pending=null,warmingReview;
+let pending=null,warmingCore,warmingReview;
+async function prepareCore(){
+  if(warmingCore)return warmingCore;
+  warmingCore=(async()=>{
+    const cache=await caches.open(CACHE);
+    if(await cache.match(CORE_MARK))return true;
+    try{await cache.addAll(CORE)}catch(error){
+      const response=await fetch('/index.html',{cache:'no-store',headers:{Accept:'application/json'}});
+      if(response.status===401&&(await response.json()).code==='pow_required')return false;
+      throw error;
+    }
+    for(const url of ['/index.html','/scanner.html']){
+      const html=await (await cache.match(url)).text();
+      if(!html.includes('<meta name="omp-build" content="'+VERSION+'">'))throw Error('Shell version mismatch');
+    }
+    await cache.put(CORE_MARK,new Response('ready'));
+    return true;
+  })().finally(()=>{warmingCore=null});
+  return warmingCore;
+}
 async function prepareReview(){
   if(warmingReview)return warmingReview;
   warmingReview=(async()=>{
@@ -82,16 +101,12 @@ async function previousReview(){
   }
   return false;
 }
-self.addEventListener('install',event=>event.waitUntil((async()=>{
-  const cache=await caches.open(CACHE);
-  await cache.addAll(CORE);
-  for(const url of ['/index.html','/scanner.html']){
-    const html=await (await cache.match(url)).text();
-    if(!html.includes('<meta name="omp-build" content="'+VERSION+'">'))throw Error('Shell version mismatch');
-  }
-  await cache.put(CORE_MARK,new Response('ready'));
+async function prepareShell(){
+  if(!await prepareCore())return false;
   if(await previousReview())await prepareReview();
-})()));
+  return true;
+}
+self.addEventListener('install',event=>event.waitUntil(prepareShell()));
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
 async function windows(){return (await self.clients.matchAll({type:'window',includeUncontrolled:true})).filter(client=>new URL(client.url).origin===self.location.origin)}
 async function prune(){
@@ -102,7 +117,7 @@ async function prune(){
 }
 async function prepare(event,legacy){
   if(pending||!event.source?.id)return;
-  if(await previousReview()){
+  if(await (await caches.open(CACHE)).match(CORE_MARK)&&await previousReview()){
     try{await prepareReview()}catch{event.source.postMessage({type:'UPDATE_ABORTED'});return;}
   }
   const clients=await windows();
@@ -143,14 +158,26 @@ self.addEventListener('message',event=>{
   else if(value?.type==='UPDATE_READY'&&pending&&pending.requestId===value.requestId&&pending.remaining.has(event.source?.id)){
     if(value.ready!==true)pending.finish(false);
     else {pending.remaining.delete(event.source.id);if(!pending.remaining.size)pending.finish(true);}
-  }else if(value?.type==='CLIENT_READY'&&value.build===VERSION&&event.source?.id){readyClients.add(event.source.id);event.waitUntil(prune());}
+  }else if(value?.type==='CLIENT_READY'&&value.build===VERSION&&event.source?.id){
+    readyClients.add(event.source.id);
+    event.waitUntil(prepareShell().then(warm=>{if(warm)return prune()}).catch(()=>{}));
+  }
 });
 self.addEventListener('fetch',event=>{
   const request=event.request,url=new URL(request.url);
   if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname==='/api'||url.pathname.startsWith('/api/'))return;
   if(['/docs','/redoc','/openapi.json'].includes(url.pathname))return;
   if(request.mode==='navigate'){
-    event.respondWith(caches.open(CACHE).then(async cache=>(await cache.match(url.pathname==='/scanner.html'?'/scanner.html':'/index.html'))||fetch(request)));
+    event.respondWith(fetch(request).catch(async error=>{
+      const entry=url.pathname==='/scanner.html'?'/scanner.html':'/index.html';
+      const current=await (await caches.open(CACHE)).match(entry);
+      if(current)return current;
+      for(const key of (await caches.keys()).reverse())if(key.startsWith(PREFIX)&&key!==CACHE){
+        const previous=await (await caches.open(key)).match(entry);
+        if(previous)return previous;
+      }
+      throw error;
+    }));
     return;
   }
   if(url.search||request.headers?.has('range')||(!SHELL.has(url.pathname)&&!url.pathname.startsWith('/assets/')))return;

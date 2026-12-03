@@ -71,7 +71,10 @@ def test_stream_metadata_deny_observe_rate_off_and_socket_handshake(tmp_path):
         with pytest.raises(WebSocketDisconnect) as error:
             with client.websocket_connect('/socket'):
                 pass
-        assert error.value.code == 1008 and guard._events.empty()
+        assert error.value.code == 1008
+        event = guard._events.get_nowait()
+        assert event['method'] == 'WS' and event['status'] == 403
+        assert event['decision'] == 'blocked' and event['reason'] == 'deny_ip'
         guard.policy = Policy.compile({'mode': 'enforce', 'rate_per_minute': 1})
         assert client.get('/.env').status_code == 403
         assert guard._events.get_nowait()['reason'] == 'sensitive_path'

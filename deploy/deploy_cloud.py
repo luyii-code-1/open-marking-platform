@@ -151,9 +151,14 @@ def verify_separate_assistant_access(http, url):
 
 
 def main():
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from deploy.waf_release import verify_pow, wait_for_pow_pool
+
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-verify',action='store_true',help='Use only after deploy/verify.ps1 passed for this commit')
     parser.add_argument('--clear-existing-archives',action='store_true',help='Restore referenced originals then remove all existing generated archives')
+    parser.add_argument('--pow', choices=('on', 'off'), help='Set enforcement after compatible scanner clients are published. Defaults to previous deployment setting.')
     parser.add_argument('--domain',help='Set the primary ingress hostname. The old hostname remains an alias unless aliases are specified.')
     parser.add_argument('--domain-aliases',help='Set the entire comma-separated hostname alias list. An empty value clears aliases.')
     parser.add_argument('--health-domain',help='Check this configured hostname and any newly added hostnames during deployment.')
@@ -200,11 +205,14 @@ def main():
 
     def phase(name,**values):print(json.dumps({'phase':name,**values},ensure_ascii=False),flush=True)
     release=BASE+'/releases/'+revision[:10]
+    pool_changed=False
     try:
         old=command('readlink -f '+BASE+'/current')
         if not old.startswith(BASE+'/releases/'):raise RuntimeError('Unexpected active release path')
         with sftp.file(BASE+'/deployment.json') as stream:prior=json.load(stream)
         old_revision=prior.get('commit') or prior['source_commit']
+        previous_pow=bool(prior.get('pow_enabled',False))
+        enable_pow=previous_pow if args.pow is None else args.pow=='on'
         subprocess.run(['git','merge-base','--is-ancestor',old_revision,revision],cwd=REPO,check=True)
         old_compose=compose(old,exists(old+'/'+DOMAIN_OVERRIDE))
         active_values={}
@@ -221,12 +229,12 @@ def main():
         config_only=old_revision==revision
         recovery_id=revision
         if config_only:
-            if domains==previous_domains:
+            if domains==previous_domains and enable_pow==previous_pow:
                 raise RuntimeError('This source commit and configuration are already deployed')
             if args.clear_existing_archives:
                 raise RuntimeError('Archive cleanup requires a code release')
-            recovery_id=hashlib.sha256(f'{revision}:domains:{time.time_ns()}'.encode()).hexdigest()[:40]
-            release+='.domains-'+recovery_id[:12]
+            recovery_id=hashlib.sha256(f'{revision}:configuration:{time.time_ns()}'.encode()).hexdigest()[:40]
+            release+='.config-'+recovery_id[:12]
             local_build=json.loads(command('docker exec omp-production-api-1 cat /app/web/dist/version.json'))
             deployed_commit=local_build.get('commit','')
             if not re.fullmatch(r'[0-9a-f]{10,40}',deployed_commit) or not revision.startswith(deployed_commit):
@@ -235,15 +243,34 @@ def main():
         if not re.fullmatch('[a-zA-Z0-9./:_-]+',image):raise RuntimeError('Invalid image reference')
         tag=image if config_only else 'openmarkingplatform/api:workspace-'+revision[:10]
         command('install -d -m 0755 '+shlex.quote(release+'/deploy'))
-        for relative in ('compose.yaml','deploy/compose.production.yaml'):
-            with sftp.file(old+'/'+relative) as stream:content=stream.read()
+        for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql'):
+            if config_only and exists(old+'/'+relative):
+                with sftp.file(old+'/'+relative) as stream:content=stream.read()
+            else:
+                content=(REPO/relative).read_bytes()
             write(release+'/'+relative,content)
-        with sftp.file(old+'/deploy/Caddyfile') as stream:content=proxy_caddyfile(stream.read())
+        if config_only:
+            with sftp.file(old+'/deploy/Caddyfile') as stream:content=proxy_caddyfile(stream.read())
+            caddy_tag=None
+            if exists(old+'/deploy/Dockerfile.caddy'):
+                with sftp.file(old+'/deploy/Dockerfile.caddy') as stream:
+                    write(release+'/deploy/Dockerfile.caddy',stream.read())
+        else:
+            content=proxy_caddyfile((REPO/'deploy/Caddyfile').read_bytes())
+            caddy_dockerfile=(REPO/'deploy/Dockerfile.caddy').read_bytes()
+            caddy_tag='openmarkingplatform/caddy:'+hashlib.sha256(caddy_dockerfile).hexdigest()[:12]
+            write(release+'/deploy/Dockerfile.caddy',caddy_dockerfile)
+            command('docker image inspect '+shlex.quote(caddy_tag)+' >/dev/null 2>&1 || docker build -q -t '
+                    +shlex.quote(caddy_tag)+' -f '+shlex.quote(release+'/deploy/Dockerfile.caddy')+' '
+                    +shlex.quote(release+'/deploy'),timeout=600)
         write(release+'/deploy/Caddyfile',content)
         write(release+'/'+DOMAIN_OVERRIDE,domain_override(domains))
         release_compose=compose(release,include_domains=True)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
-        values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),'OMP_API_DOCS':'off'}
+        values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
+                'OMP_API_DOCS':'off','OMP_POW_ENABLED':'on' if enable_pow else 'off'}
+        if caddy_tag:
+            values['OMP_CADDY_IMAGE']=caddy_tag
         if domains[0]!=previous_domains[0] and not active_values.get('OMP_RP_ID'):
             values['OMP_RP_ID']=previous_domains[0]
         write(release+'/.env',set_environment(env,values))
@@ -275,6 +302,10 @@ def main():
         phase('backup_verified',backup=backup['backup'])
         if command('readlink -f '+BASE+'/current')!=old:raise RuntimeError('Active release changed during preparation')
         changed=True
+        if enable_pow:
+            pool_changed=True
+            command(release_compose+'up -d --no-build --no-deps pow-pool',timeout=45)
+            phase('pow_pool_ready',counts=wait_for_pow_pool(command,release_compose))
         proxy_changed=True
         # The API resolves its trusted proxy address at startup.
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
@@ -282,7 +313,11 @@ def main():
         url='https://'+selected
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
             for domain in checked_domains:
+                if enable_pow:
+                    verify_pow(http,'https://'+domain)
                 verify_domain(http,domain,local_build)
+            if enable_pow and checked_domains[-1]!=selected:
+                verify_pow(http,url)
             route_inventory='from server.main import app; import json; print(json.dumps(sorted(app.openapi()["paths"])))'
             routes=set(json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory))))
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
@@ -315,7 +350,10 @@ def main():
         command('ln -sfn '+shlex.quote(release)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
         published=True
         image_id=command("docker image inspect --format '{{.Id}}' "+shlex.quote(tag))
-        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'pow_enabled':enable_pow,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        if previous_pow and not enable_pow:
+            pool_changed=True
+            command(release_compose+'stop pow-pool',timeout=45)
         write(release+'/deployment.before.json',json.dumps(prior))
         write(BASE+'/deployment.json',json.dumps(metadata))
         # Verify the recovery point again, then remove every older database backup.
@@ -340,12 +378,14 @@ def main():
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
-        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, build identity, configured HTTPS domains, route inventory, disabled API reference and isolated assistant OAuth'}
+        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'pow_enabled':enable_pow,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, build identity, configured HTTPS domains, route inventory, disabled API reference and isolated assistant OAuth'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:
         if changed and old:
             try:
+                if pool_changed and previous_pow:
+                    command(old_compose+'up -d --no-build --no-deps pow-pool',timeout=45)
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
                 if proxy_changed:
                     command(previous_up+'proxy',timeout=240)
@@ -353,6 +393,8 @@ def main():
                 if published and command('readlink -f '+BASE+'/current')==release:
                     command('ln -sfn '+shlex.quote(old)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
                     write(BASE+'/deployment.json',json.dumps(prior))
+                if pool_changed and not previous_pow:
+                    command(release_compose+'stop pow-pool',timeout=45)
             except Exception as rollback_error:
                 print('Cloud rollback needs attention: '+str(rollback_error),file=sys.stderr)
         raise

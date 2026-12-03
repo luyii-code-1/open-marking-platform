@@ -25,6 +25,9 @@ services:
       OMP_REDIS_URL: redis://redis:6379/0
       OMP_HTTP_TRUSTED_PROXIES: ${OMP_HTTP_TRUSTED_PROXIES-proxy}
       OMP_HTTPS_PROBE_TARGET: proxy
+      OMP_POW_ENABLED: ${OMP_POW_ENABLED:-off}
+      OMP_POW_STANDARD_SEARCH: ${OMP_POW_STANDARD_SEARCH:-240}
+      OMP_POW_ELEVATED_SEARCH: ${OMP_POW_ELEVATED_SEARCH:-960}
     volumes:
       - ${OMP_HOST_DATA:-./data}:/data
     depends_on:
@@ -71,6 +74,19 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+  pow-pool:
+    build: .
+    profiles: [pow]
+    restart: unless-stopped
+    command: [python, -m, server.waf_pow]
+    environment:
+      OMP_REDIS_URL: redis://redis:6379/0
+      OMP_POW_POOL_SIZE: ${OMP_POW_POOL_SIZE:-512}
+      OMP_POW_STANDARD_SEARCH: ${OMP_POW_STANDARD_SEARCH:-240}
+      OMP_POW_ELEVATED_SEARCH: ${OMP_POW_ELEVATED_SEARCH:-960}
+    depends_on:
+      redis:
+        condition: service_healthy
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -83,7 +99,9 @@ services:
       timeout: 3s
       retries: 5
   proxy:
-    image: caddy:2-alpine
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.caddy
     restart: unless-stopped
     environment:
       OMP_DOMAIN: ${OMP_DOMAIN:-localhost}
@@ -106,6 +124,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

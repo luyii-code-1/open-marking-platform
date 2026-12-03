@@ -514,9 +514,11 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
                     <Space direction="vertical">
                       <Space wrap>
                         <Tag color={info.geo.ready ? 'green' : 'default'}>{info.geo.ready ? '已就绪' : '待下载'}</Tag>
+                        <Tag color={info.geo.asn_ready ? 'green' : 'default'}>{info.geo.asn_ready ? 'ASN 已就绪' : 'ASN 待配置'}</Tag>
                         {info.geo.updated_at && <span>最近更新 {dateTime(info.geo.updated_at)}</span>}
                       </Space>
                       {info.geo.source && <Typography.Text type="secondary" className="http-guard-source">数据源 {info.geo.source}</Typography.Text>}
+                      {info.geo.asn_ready && <Typography.Link href="https://db-ip.com" target="_blank" rel="noreferrer">ASN 数据来源 DB-IP</Typography.Link>}
                       {updateError && <Alert type="error" showIcon message={updateError} />}
                     </Space>
                   </Card>

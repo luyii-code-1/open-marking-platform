@@ -14,6 +14,7 @@ HISTORY = """CREATE TABLE IF NOT EXISTS policy_change (
 )"""
 LABELS = {
     'mode': '运行模式', 'retention_days': '保留天数', 'allow_ips': 'IP 放行名单',
+    'risk_ips': '风险 IP 名单',
     'deny_ips': 'IP 封禁名单', 'allow_countries': '允许地区', 'deny_countries': '封禁地区',
     'rate_per_minute': 'IP 限流', 'block_sensitive_paths': '敏感路径',
     'sqli_mode': 'SQL 注入检测', 'xss_mode': 'XSS 检测',

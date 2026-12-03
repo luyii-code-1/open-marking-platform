@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { ApiError,announceChanges,currentToken,request,setSessionNotice,updateSession,watchChanges,type AuthSession,type User } from './api'
+import { ApiError,announceChanges,currentToken,recoverSiteProof,request,setSessionNotice,updateSession,watchChanges,type AuthSession,type User } from './api'
 
 export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:()=>void;onProfile:(user:User)=>void}) {
   const callbacks=useRef({onExpired,onProfile});callbacks.current={onExpired,onProfile}
@@ -36,6 +36,11 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
       active.onclose=event=>{
         if(stopped||socket!==active)return
         socket=null
+        if(event.code===4403){
+          stopped=true
+          recoverSiteProof(signedToken)
+          return
+        }
         if(event.code===4401){
           if(currentToken()!==signedToken)return
           void request<AuthSession>('/auth/session').then(value=>{

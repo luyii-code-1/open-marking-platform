@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Alert, App, Card, Input, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Card, Descriptions, Drawer, Input, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
@@ -20,7 +20,7 @@ import {
   type Policy,
 } from './httpGuardData'
 
-const decisions: Record<Decision, string> = { pass: '放行', observed: '观察命中', blocked: '已拦截' }
+const decisions: Record<Decision, string> = { pass: '放行', observed: '观察命中', blocked: '已拦截', challenge: '要求验证' }
 const reasons: Record<string, string> = {
   allow_ip: 'IP 放行',
   deny_ip: 'IP 封禁',
@@ -35,6 +35,27 @@ const reasons: Record<string, string> = {
   xss: '跨站脚本',
   sqli_business: '业务文本 SQLi 观察',
   xss_business: '业务文本 XSS 观察',
+  tls_fingerprint: 'TLS 指纹规则',
+  pow_required: '访问验证',
+}
+const searchFields = {
+  route: '脱敏路由 · 包含',
+  method: 'HTTP 方法',
+  status: '精确状态码',
+  country: '地区代码',
+  asn: 'ASN',
+  user_agent: 'User-Agent · 包含',
+  ja3: 'JA3',
+  ja4: 'JA4',
+  request_id: '请求 ID',
+  rule_id: '规则 ID',
+  source: '策略或情报来源',
+  fingerprint_source: '指纹采集来源',
+} as const
+type SearchField = keyof typeof searchFields
+const powOutcomes: Record<string, string> = {
+  required: '要求验证', issued: '已签发', passed: '已通过', failed: '验证失败',
+  expired: '已过期', unavailable: '暂时不可用', limited: '已限流',
 }
 const lifetimes = [
   { value: 1, label: '1 小时' },
@@ -91,6 +112,11 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
   const [reason, setReason] = useState('')
   const [statusGroup, setStatusGroup] = useState('')
   const [decision, setDecision] = useState<Decision | ''>('')
+  const [field, setField] = useState<SearchField>('route')
+  const [fieldInput, setFieldInput] = useState('')
+  const [filters, setFilters] = useState<Partial<Record<SearchField, string>>>({})
+  const [powOutcome, setPowOutcome] = useState('')
+  const [detail, setDetail] = useState<AccessEvent | null>(null)
   const [pages, setPages] = useState<number[]>([])
   const [selection, setSelection] = useState<AccessEvent[]>([])
   const [open, setOpen] = useState(false)
@@ -112,6 +138,8 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
   if (actor) query.set('actor', actor)
   if (reason) query.set('reason', reason)
   if (statusGroup) query.set('status_group', statusGroup)
+  if (powOutcome) query.set('pow_outcome', powOutcome)
+  for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
   const before = pages.at(-1)
   if (before) query.set('before', String(before))
 
@@ -123,7 +151,7 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
 
   const sources = useMemo(() => selectedSources(selection), [selection])
   const denyingSelf = action === 'deny' && !!clientIp && sources.some(row => row.ip === clientIp)
-  const hasFilters = !!(ip || actor || decision || reason || statusGroup)
+  const hasFilters = !!(ip || actor || decision || reason || statusGroup || powOutcome || Object.keys(filters).length)
 
   const existingIpState = useMemo(() => {
     const map = new Map<string, string>()
@@ -161,6 +189,21 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
     setReason('')
     setStatusGroup('')
     setDecision('')
+    setFilters({})
+    setFieldInput('')
+    setPowOutcome('')
+    resetPagination()
+  }
+
+  function applySearch(key: SearchField, value: string) {
+    const text = value.trim()
+    setFilters(previous => {
+      const next = { ...previous }
+      if (text) next[key] = text
+      else delete next[key]
+      return next
+    })
+    if (key === field) setFieldInput(text)
     resetPagination()
   }
 
@@ -201,6 +244,13 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
   return (
     <Card title="请求记录" extra={<Button onClick={events.reload} loading={events.loading}>刷新</Button>}>
       <div className="http-guard-stack">
+        <Radio.Group
+          aria-label="请求记录视图"
+          value={decision === 'blocked' ? 'blocked' : 'access'}
+          onChange={e => { setDecision(e.target.value === 'blocked' ? 'blocked' : ''); resetPagination() }}
+          optionType="button"
+          options={[{ value: 'access', label: '访问日志' }, { value: 'blocked', label: '拦截日志' }]}
+        />
         {range && (
           <div>
             <Typography.Text strong>统计时段</Typography.Text>
@@ -220,8 +270,8 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
             options={range ? [{ value: 'range', label: '所选统计时段' }, ...periods] : periods}
           />
           <Input.Search
-            aria-label="按来源 IP 精确查询"
-            placeholder="精确 IPv4 / IPv6"
+            aria-label="按来源 IP 或网段查询"
+            placeholder="来源 IP / CIDR"
             allowClear
             value={input}
             onChange={e => {
@@ -280,6 +330,31 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
             }))}
           />
         </div>
+        <Space wrap>
+          <Space.Compact>
+            <Select
+              aria-label="添加搜索字段"
+              value={field}
+              onChange={value => { setField(value); setFieldInput(filters[value] || '') }}
+              options={Object.entries(searchFields).map(([value, label]) => ({ value, label }))}
+            />
+            <Input.Search
+              aria-label={searchFields[field]}
+              value={fieldInput}
+              allowClear
+              placeholder="输入筛选值"
+              onChange={e => setFieldInput(e.target.value)}
+              onSearch={value => applySearch(field, value)}
+            />
+          </Space.Compact>
+          <Select
+            aria-label="PoW 结果"
+            value={powOutcome}
+            onChange={value => { setPowOutcome(value); resetPagination() }}
+            options={[{ value: '', label: '全部 PoW 结果' },
+              ...Object.entries(powOutcomes).map(([value, label]) => ({ value, label }))]}
+          />
+        </Space>
 
         {hasFilters && (
           <div className="guard-active-filters">
@@ -301,6 +376,12 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
                 状态码：{statusGroup}xx
               </Tag>
             )}
+            {Object.entries(filters).map(([key, value]) => (
+              <Tag key={key} closable onClose={() => applySearch(key as SearchField, '')}>
+                {searchFields[key as SearchField]} · {value}
+              </Tag>
+            ))}
+            {powOutcome && <Tag closable onClose={() => { setPowOutcome(''); resetPagination() }}>PoW · {powOutcomes[powOutcome]}</Tag>}
             <Button type="link" size="small" onClick={clearAllFilters}>重置筛选</Button>
           </div>
         )}
@@ -388,7 +469,7 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
               title: '处理结果',
               dataIndex: 'decision',
               render: (value: Decision) => (
-                <Tag color={value === 'blocked' ? 'red' : value === 'observed' ? 'gold' : 'default'}>
+                <Tag color={value === 'blocked' ? 'red' : value === 'observed' ? 'gold' : value === 'challenge' ? 'blue' : 'default'}>
                   {decisions[value]}
                 </Tag>
               ),
@@ -406,6 +487,7 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
               align: 'right',
               render: (v: number) => <span className="guard-mono">{bytes(v)}</span>,
             },
+            { title: '详情', render: (_value: unknown, row: AccessEvent) => <Button type="link" size="small" onClick={() => setDetail(row)}>查看</Button> },
           ]}
         />
 
@@ -429,6 +511,27 @@ function LogRecords({ hours, setHours, initialIp, clientIp, policy, onSaved, rel
           </Space>
         </div>
       </div>
+
+      <Drawer title="请求详情" open={!!detail} onClose={() => setDetail(null)}>
+        {detail && <Descriptions
+          bordered
+          size="small"
+          column={1}
+          items={[
+            { key: 'request', label: '请求 ID', children: detail.request_id ? <Typography.Text copyable>{detail.request_id}</Typography.Text> : '—' },
+            { key: 'action', label: '处理结果', children: decisions[detail.decision] },
+            { key: 'reason', label: '规则', children: reasons[detail.reason] || detail.reason || '—' },
+            { key: 'rule', label: '规则 ID', children: detail.rule_id || '—' },
+            { key: 'source', label: '策略或情报来源', children: detail.source || '—' },
+            { key: 'pow', label: 'PoW 结果', children: powOutcomes[detail.pow_outcome] || detail.pow_outcome || '—' },
+            { key: 'asn', label: 'ASN', children: detail.asn ? <Space wrap>{detail.asn}<Typography.Link href="https://db-ip.com" target="_blank" rel="noreferrer">数据来源 DB-IP</Typography.Link></Space> : '—' },
+            { key: 'ua', label: 'User-Agent', children: detail.user_agent || '—' },
+            { key: 'tls', label: '指纹采集来源', children: detail.fingerprint_source || '—' },
+            { key: 'ja3', label: 'JA3', children: detail.ja3 ? <Typography.Text copyable>{detail.ja3}</Typography.Text> : '—' },
+            { key: 'ja4', label: 'JA4', children: detail.ja4 ? <Typography.Text copyable>{detail.ja4}</Typography.Text> : '—' },
+          ]}
+        />}
+      </Drawer>
 
       <Modal
         title="批量添加来源策略"

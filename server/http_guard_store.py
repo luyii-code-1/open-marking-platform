@@ -2,6 +2,7 @@
 from collections import defaultdict
 from bisect import bisect_left
 from contextlib import closing, contextmanager
+from ipaddress import IPv6Address, ip_address
 import json
 from math import ceil
 from pathlib import Path
@@ -9,9 +10,10 @@ import sqlite3
 import threading
 import time
 
+from .http_guard_intel import FingerprintIntelligence, RULES_SCHEMA
 
 DEFAULT_SETTINGS = {
-    'mode': 'observe', 'retention_days': 60, 'allow_ips': [], 'deny_ips': [],
+    'mode': 'observe', 'retention_days': 60, 'allow_ips': [], 'deny_ips': [], 'risk_ips': [],
     'allow_countries': [], 'deny_countries': [], 'rate_per_minute': 0,
     'block_sensitive_paths': True, 'sqli_mode': 'observe', 'xss_mode': 'observe', 'managed_ips': [],
     'business_content_profile': 'uniform', 'adaptive_enabled': False,
@@ -21,6 +23,19 @@ BUCKET_SECONDS = {1: 60, 24: 1800, 168: 10800, 720: 43200}
 LATENCY_BOUNDS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000)
 MONITORING_ROUTES = {'/api/v1/health', '/api/v1/system/build', '/api/v1/telemetry/page-view',
                      '/api/v1/auth/activity', '/api/v1/auth/session'}
+EVENT_TEXT = {'actor': 160, 'actor_label': 160, 'actor_kind': 20, 'request_id': 64,
+              'user_agent': 400, 'ja3': 32, 'ja4': 40, 'source': 64, 'rule_id': 64,
+              'fingerprint_source': 48, 'pow_outcome': 32}
+
+
+def ip_key(value):
+    try:
+        ip = ip_address(value)
+    except ValueError:
+        return None
+    if isinstance(ip, IPv6Address):
+        ip = ip.ipv4_mapped or ip
+    return bytes((ip.version,)) + ip.packed
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS policy (
@@ -77,6 +92,13 @@ class GuardStore:
         self.path = Path(root) / 'http-guard' / 'traffic.sqlite3'
         self._ready = False
         self._init_lock = threading.Lock()
+        self.intel = FingerprintIntelligence(self.connection, self.path.parent)
+
+    def refresh_intelligence(self):
+        self.intel.refresh()
+
+    def match_fingerprint(self, ja3, ja4):
+        return self.intel.match(ja3, ja4)
 
     @contextmanager
     def connection(self):
@@ -86,14 +108,17 @@ class GuardStore:
                     self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     with closing(sqlite3.connect(self.path, timeout=4)) as setup, setup:
                         setup.execute('PRAGMA journal_mode=WAL')
-                        setup.executescript(SCHEMA)
+                        setup.executescript(SCHEMA + RULES_SCHEMA)
                         # API processes can start concurrently against a database from an earlier release.
                         setup.execute('BEGIN IMMEDIATE')
                         columns = {row[1] for row in setup.execute('PRAGMA table_info(event)')}
-                        for name in ('actor', 'actor_label', 'actor_kind'):
+                        for name in EVENT_TEXT:
                             if name not in columns:
                                 setup.execute(f"ALTER TABLE event ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
-                        for name in ('actor', 'actor_label', 'reason'):
+                        for name, kind in (('asn', 'INTEGER'), ('ip_key', 'BLOB')):
+                            if name not in columns:
+                                setup.execute(f'ALTER TABLE event ADD COLUMN {name} {kind}')
+                        for name in ('actor', 'actor_label', 'reason', 'request_id', 'ja3', 'ja4', 'rule_id', 'pow_outcome'):
                             setup.execute(f"CREATE INDEX IF NOT EXISTS event_{name}_lookup ON event({name},id) WHERE {name}<>''")
                         setup.execute("CREATE INDEX IF NOT EXISTS event_user_time ON event(ts,actor) WHERE actor_kind='user' AND actor<>''")
                         setup.execute('INSERT OR IGNORE INTO policy VALUES (1, 1, ?)',
@@ -129,8 +154,10 @@ class GuardStore:
         accounts = {}
         routes = defaultdict(lambda: [0, 0, 0.0, 0.0])
         for event in events:
-            for field in ('actor', 'actor_label', 'actor_kind'):
-                event[field] = event.get(field) or ''
+            for field, limit in EVENT_TEXT.items():
+                event[field] = str(event.get(field) or '')[:limit]
+            event['ip_key'] = ip_key(event['ip'])
+            event['asn'] = event.get('asn')
             ts = int(event['ts'])
             minute = minutes[ts - ts % 60]
             source = sources[(ts - ts % 3600, event['ip'], event['country'])]
@@ -155,10 +182,9 @@ class GuardStore:
                 counts[2] += duration
                 counts[3] = max(counts[3], duration)
         with self.connection() as db:
-            db.executemany("""
-                INSERT INTO event(ts,ip,country,method,route,status,duration_ms,bytes_out,decision,reason,actor,actor_label,actor_kind)
-                VALUES (:ts,:ip,:country,:method,:route,:status,:duration_ms,:bytes_out,:decision,:reason,:actor,:actor_label,:actor_kind)
-            """, events)
+            fields = ('ts', 'ip', 'country', 'method', 'route', 'status', 'duration_ms', 'bytes_out',
+                      'decision', 'reason', 'asn', 'ip_key', *EVENT_TEXT)
+            db.executemany(f"INSERT INTO event({','.join(fields)}) VALUES ({','.join(':'+key for key in fields)})", events)
             db.executemany("""
                 INSERT INTO minute VALUES (?,?,?,?,?,?,?) ON CONFLICT(ts) DO UPDATE SET
                 requests=requests+excluded.requests, blocked=blocked+excluded.blocked,
@@ -246,7 +272,8 @@ class GuardStore:
                 'pages': [dict(page) for page in pages],
                 'routes': sorted(routes.values(), key=lambda item: (-item['requests'], item['route'], item['method']))}
 
-    def events(self, hours, ip, decision, before, limit, actor='', reason='', status_group=0, start=None, end=None):
+    def events(self, hours, ip, decision, before, limit, actor='', reason='', status_group=0, start=None, end=None,
+               filters=None, network=None):
         clauses = ['ts>=?']
         args = []
         if end is not None:
@@ -263,14 +290,32 @@ class GuardStore:
         if status_group:
             clauses.append('status>=? AND status<?')
             args.extend((status_group * 100, (status_group + 1) * 100))
+        filters = filters or {}
+        for field in ('country', 'asn', 'method', 'status', 'source', 'fingerprint_source'):
+            if (value := filters.get(field)) not in (None, ''):
+                clauses.append(f'{field}=?')
+                args.append(value)
+        for field in ('request_id', 'ja3', 'ja4', 'rule_id', 'pow_outcome'):
+            if value := filters.get(field):
+                clauses.append(f"{field}<>'' AND {field}=?")
+                args.append(value)
+        for field in ('route', 'user_agent'):
+            if value := filters.get(field):
+                clauses.append(f'instr(lower({field}), lower(?))>0')
+                args.append(value)
+        if network:
+            clauses.append('coalesce(ip_key, guard_ip_key(ip)) BETWEEN ? AND ?')
+            args.extend((ip_key(network.network_address), ip_key(network.broadcast_address)))
         with self.connection() as db:
+            if network:
+                db.create_function('guard_ip_key', 1, ip_key, deterministic=True)
             retention = json.loads(db.execute('SELECT body FROM policy WHERE id=1').fetchone()[0])['retention_days'] * 24
             now = time.time()
             start = (now - min(hours or retention, retention) * 3600 if start is None
                      else max(start, now - retention * 3600))
             rows = db.execute('SELECT * FROM event WHERE ' + ' AND '.join(clauses)
                               + ' ORDER BY id DESC LIMIT ?', [start, *args, limit + 1]).fetchall()
-        items = [dict(row) for row in rows[:limit]]
+        items = [{key: row[key] for key in row.keys() if key != 'ip_key'} for row in rows[:limit]]
         return {'items': items, 'next_before': items[-1]['id'] if len(rows) > limit else None}
 
     def overview(self, hours):
