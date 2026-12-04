@@ -14,6 +14,7 @@ from .lifecycle import RESULTS_REVIEW_GUIDE
 from . import paper
 from .db import connect,get,find,objects,put
 from .dependencies import admin,user,require
+from .asset_access import authorized_assets
 from .template_checks import issues,asset_ids
 from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
@@ -168,7 +169,7 @@ def save_to_library(identifier:str,body:dict,current=Depends(admin)):
         if errors:raise HTTPException(422,'；'.join(errors))
         try:assets=asset_ids(source)
         except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
-        for asset in assets:require(db,asset,'assets')
+        authorized_assets(db, assets, current, for_template=True)
         definition=deepcopy({k:source[k] for k in DEFINITION_FIELDS if k in source})
         if source.get('statistics_mode'):
             definition['statistics_mode']=True
@@ -201,7 +202,7 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         return put(db,'templates',definition,current['id'])
 
 
-def _asset_problem(template):
+def _asset_problem(template,current):
     try:
         values = asset_ids(template)
     except TemplateValidationError as error:
@@ -209,20 +210,22 @@ def _asset_problem(template):
     except (ValueError, KeyError, TypeError):
         return 422, '题卡图片配置无效'
     with connect() as db:
-        if any(get(db, value, 'assets') is None for value in values):
-            return 404, '记录不存在'
+        try:
+            authorized_assets(db,values,current,for_template=True)
+        except HTTPException as error:
+            return error.status_code,error.detail
     return None
 
 
-def check_assets(template):
-    if problem := _asset_problem(template):
+def check_assets(template,current):
+    if problem := _asset_problem(template,current):
         raise HTTPException(*problem)
 
 
 @router.post('/templates/check')
 def check_template(body:dict,current=Depends(user)):
     errors=issues(body,complete=True,require_answers=False)
-    if not errors and (problem := _asset_problem(body)):
+    if not errors and (problem := _asset_problem(body,current)):
         errors.append(problem[1])
     return {'valid':not errors,'issues':errors}
 
@@ -263,7 +266,7 @@ def preview_template(body:dict,page:int=1,current=Depends(user)):
     errors=issues(body)
     if errors:raise HTTPException(422,'；'.join(errors))
     if not 1<=page<=body['sides']:raise HTTPException(422,'预览页码超出题卡范围')
-    check_assets(body)
+    check_assets(body,current)
     template={**body,'id':body.get('id') or str(uuid4()),'revision':body.get('revision',0),'layout_version':body.get('layout_version',3)}
     return render_preview(template,page)
 

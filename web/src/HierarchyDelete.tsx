@@ -11,6 +11,7 @@ export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' 
   const [job, setJob] = useState<Row | null>(null), done = useRef(''), callback = useRef(onDeleted)
   callback.current = onDeleted
   const executing = !!plan && plan.status !== 'preview', jobId = plan?.job_id
+  const removesScores = plan?.target.kind === 'projects' && plan.deleted_score_history != null
   useEffect(() => {
     if (!jobId) return
     let active = true, loading = false
@@ -24,7 +25,7 @@ export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' 
         if (current.status === 'completed' && done.current !== jobId) {
           done.current = jobId; setPlan(null)
           announceChanges(['projects', 'subjects', 'groups', 'templates', 'scan-batches', 'submissions', 'assignments', 'tasks', 'review-progress', 'exceptions', 'results', 'analysis', 'jobs', 'archives', 'dashboard'])
-          message.success('归档及扫描图片清理完成，业务记录已删除'); await callback.current()
+          message.success('删除完成'); await callback.current()
         }
       } catch (e) { if (active) setError((e as Error).message) }
       finally { loading = false }
@@ -52,7 +53,7 @@ export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' 
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>
         {executing ? <>
-          <Alert type={job?.status === 'failed' ? 'error' : 'info'} showIcon message={job?.status === 'failed' ? '删除任务中断，请核查后重试。业务记录保留，考试暂停写入。' : '正在生成归档、校验并清理扫描图片，完成后移除业务记录。'} description="关闭此窗口后任务仍会继续，可从考试的更多操作中重新查看。" />
+          <Alert type={job?.status === 'failed' ? 'error' : 'info'} showIcon message={job?.status === 'failed' ? '删除任务中断，请核查后重试。业务记录保留，考试暂停写入。' : plan.skip_archive ? '正在清理扫描图片和业务记录。' : '正在生成归档、校验并清理扫描图片，完成后移除业务记录。'} description="关闭此窗口后任务仍会继续，可从考试的更多操作中重新查看。" />
           <Typography.Text>{job?.phase || '等待执行'}{job?.progress_total ? ` · ${job.progress_current || 0}/${job.progress_total}` : ''}</Typography.Text>
           <Progress percent={job?.progress_total ? Math.round(100 * (job.progress_current || 0) / job.progress_total) : 0} status={job?.status === 'failed' ? 'exception' : 'active'} />
           {error && <Alert type="warning" message={error} />}
@@ -62,15 +63,16 @@ export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' 
         <Alert type="warning" showIcon message="以下业务记录将从日常功能中移除，已领取的相关阅卷任务也将失效。" />
         <Table rowKey="kind" size="middle" pagination={false} dataSource={plan.counts} columns={[{ title: '涉及记录', dataIndex: 'label' }, { title: '数量', dataIndex: 'count', width: 100 }]} />
         <Descriptions size="small" column={2} items={[
-          { label: '永久退役题目编号', children: plan.question_count },
-          { label: '保留评分流水', children: plan.retained_score_history },
+          { label: '涉及题目编号', children: plan.question_count },
+          { label: removesScores ? '删除评分流水' : '保留评分流水', children: removesScores ? plan.deleted_score_history : plan.retained_score_history },
+          { label: removesScores ? '删除结分记录' : '保留结分记录', children: removesScores ? plan.deleted_score_results : plan.retained_score_results },
           { label: '取消待执行后台任务', children: plan.cancel_pending_jobs },
           { label: '清除重阅队列', children: plan.runtime_regrades },
           { label: '失效文件释放清单', children: plan.invalidate_release_plans },
           { label: '保留项目归档', children: plan.retained_archives },
           { label: '清理扫描页', children: plan.scan_pages },
         ]} />
-        <Typography.Paragraph type="secondary">确认后将暂停本考试写入，生成并校验最新项目归档，再清理以上范围内的本地及远端扫描图片。原始评分记录、审计、永久编号与共享底图保留，归档可从“归档文件”下载。清理中断可重试。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">确认后将暂停本考试写入，清理以上范围内的业务记录和扫描图片。{skipArchive?'本次跳过归档。':'系统会先生成并校验项目归档，可在“归档文件”下载。'}清理中断可重试。</Typography.Paragraph>
         <Button onClick={async () => { try { await download(`/deletion-plans/${plan.id}/manifest`, '删除影响清单.json') } catch (e) { setError((e as Error).message) } }}>下载完整影响清单</Button>
         {plan.blockers.map((item: Row) => <Alert key={item.id} type="warning" message={item.reason} />)}
         {plan.expires_at < Date.now() / 1000 && <Alert type="warning" message="预览已过期，请重新预览。" />}

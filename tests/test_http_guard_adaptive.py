@@ -43,10 +43,15 @@ def guarded(tmp_path, monkeypatch):
 
     class Database:
         def execute(self, sql, params):
+            if 'session-revocations' in sql:
+                return self
             digest, _ = params
             calls.append(digest)
             self.name = rows.get(digest)
             return self
+
+        def fetchall(self):
+            return []
 
         def fetchone(self):
             return ({'id': self.name, 'name': self.name, 'username': self.name, 'role': 'teacher'}

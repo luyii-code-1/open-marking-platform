@@ -87,7 +87,7 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
         for page in range(1,sides+1):
             preview=client.post(f'/api/v1/templates/preview?page={page}',json=template,headers=headers)
             assert preview.status_code==200,preview.text
-            assert preview.headers['content-type']=='image/png' and preview.headers['cache-control']=='private, no-store'
+            assert preview.headers['content-type'] in ('image/jpeg','image/png') and preview.headers['cache-control']=='private, no-store'
             prefix=tmp_path/f'print-{page}'
             subprocess.run([renderer,'-r','220','-f',str(page),'-l',str(page),'-singlefile','-png',str(source),str(prefix)],capture_output=True,check=True)
             draft_prefix=tmp_path/f'draft-{page}'
@@ -95,7 +95,11 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
             with Image.open(draft_prefix.with_suffix('.png')) as early_page,Image.open(prefix.with_suffix('.png')) as final_page:
                 assert early_page.size==final_page.size
                 assert ImageChops.difference(early_page.convert('RGB'),final_page.convert('RGB')).getbbox() is None
-            with Image.open(io.BytesIO(preview.content)) as actual,Image.open(prefix.with_suffix('.png')) as expected:
+            preview_prefix=tmp_path/f'expected-preview-{page}'
+            jpeg=preview.headers['content-type']=='image/jpeg'
+            encoding=['-jpeg','-jpegopt','quality=88'] if jpeg else ['-png']
+            subprocess.run([renderer,'-r','140','-f',str(page),'-l',str(page),'-singlefile',*encoding,str(source),str(preview_prefix)],capture_output=True,check=True)
+            with Image.open(io.BytesIO(preview.content)) as actual,Image.open(preview_prefix.with_suffix('.jpg' if jpeg else '.png')) as expected:
                 assert actual.size==expected.size
                 assert ImageChops.difference(actual.convert('RGB'),expected.convert('RGB')).getbbox() is None
             assert paper.decode(preview.content)[1]==''
@@ -155,7 +159,7 @@ def test_default_group_library_snapshot_new_ids_and_used_group_publish_guard(tmp
         token=client.post('/api/v1/auth/login',json={'username':'teacher','password':'teacher-password'}).json()['token']
         restricted={'Authorization':'Bearer '+token}
         assert client.get('/api/v1/template-library',headers=restricted).status_code==403
-        assert client.post('/api/v1/templates/preview',json=source,headers=restricted).status_code==403
+        assert client.post('/api/v1/templates/preview',json=source,headers=restricted).status_code==200
 
 
 def test_template_check_catches_scoring_and_layout_errors_before_publication(tmp_path,monkeypatch):

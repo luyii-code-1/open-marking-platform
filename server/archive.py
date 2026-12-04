@@ -65,6 +65,11 @@ def extract_file(identifier,relative,entry=None,package=None):
     return target
 
 
+RETIRED_SCORE_OWNERS = """SELECT o.id FROM objects o JOIN objects p
+    ON p.id=json_extract(o.body,'$.deletion_plan_id') AND p.kind='deletion-plans'
+    WHERE o.deleted=1 AND o.kind IN ('tasks','submissions') AND json_extract(p.body,'$.project_id')=?"""
+
+
 def collect(db,identifier):
     project=require(db,identifier,'projects')
     items=[(r['kind'],json.loads(r['body'])) for r in db.execute('SELECT kind,body FROM objects WHERE deleted=0')]
@@ -95,13 +100,14 @@ def collect(db,identifier):
         assets.update(o['asset_id'] for o in item.get('region_overrides',{}).values() if o.get('asset_id'))
         selected.update(assets)
     records=[{'kind':kind,'data':item} for kind,item in items if item['id'] in selected]
-    scores=[dict(r) for r in db.execute('SELECT * FROM scores') if r['task_id'] in selected]
+    score_owners=selected | {row[0] for row in db.execute(RETIRED_SCORE_OWNERS,(identifier,))}
+    scores=[dict(r) for r in db.execute('SELECT * FROM scores') if r['task_id'] in score_owners]
     audit=[dict(r) for r in db.execute('SELECT * FROM audit') if r['object_id'] in selected]
     user_ids={r['user_id'] for r in scores}|{r['actor'] for r in audit}
     for record in records:
         if record['kind']=='assignments':user_ids.update(record['data'].get('user_ids',[])+record['data'].get('arbitrator_ids',[]))
     people=[dict(r) for r in db.execute('SELECT id,username,name,role FROM users') if r['id'] in user_ids]
-    results=[dict(r) for r in db.execute('SELECT * FROM review_results') if r['submission_id'] in selected]
+    results=[dict(r) for r in db.execute('SELECT * FROM review_results') if r['submission_id'] in score_owners]
     return project,records,{'format':'omp-project-2','project_id':identifier,'records':records,'score_history':scores,'review_results':results,'audit':audit,'people':people,'identifiers':[]}
 
 

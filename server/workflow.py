@@ -38,8 +38,8 @@ def batch_progress(db,batch,*,anonymous=None,include_receipts=False):
     return _page_progress(rows, batch_admitted_pages(db,batch,anonymous), include_receipts)
 
 
-def group_receipt_progress(db, group_id, batches):
-    # A scanner can create one batch per sheet. Read receipt metadata for its visible batches together.
+def batches_progress(db, batches, *, include_receipts=False):
+    """Read pages and legacy admission links once for all visible batches."""
     by_batch = {b['id']: [] for b in batches}
     if not by_batch:
         return {}
@@ -51,9 +51,10 @@ def group_receipt_progress(db, group_id, batches):
         by_batch[batch_id].append({'id':pid, 'side':side, 'status':status, 'excluded':excluded=='true', 'linked_submission_id':submission})
     records = db.execute("""SELECT json_extract(body,'$.pages') FROM objects WHERE deleted=0 AND
                             ((kind='statistics-responses' AND json_extract(body,'$.batch_id')=ANY(?))
-                             OR (kind='submissions' AND json_extract(body,'$.group_id')=?))""", (ids,group_id))
+                             OR (kind='submissions' AND json_extract(body,'$.group_id')=ANY(?)))""",
+                         (ids, list({batch['group_id'] for batch in batches})))
     linked = {pid for (raw,) in records if raw for pid in json.loads(raw)}
-    return {bid:_page_progress(rows,linked,True) for bid,rows in by_batch.items()}
+    return {bid:_page_progress(rows,linked,include_receipts) for bid,rows in by_batch.items()}
 
 
 def _page_progress(rows, linked, include_receipts):
@@ -79,7 +80,8 @@ def overview(db,group,current):
     from .review import results_for
     rows=results_for(db,group['id'],current) if group.get('template_id') and not statistics else []
     counts={status:sum(r['status']==status for r in rows) for status in ('unscanned','absent','pending','completed')}
-    details=[{**b,**batch_progress(db,b)} for b in batches]
+    progress_by_batch=batches_progress(db,batches)
+    details=[{**b,**progress_by_batch[b['id']]} for b in batches]
     signature=hashlib.sha256(json.dumps({'members':sorted(s['id'] for s in roster['students']),'batches':sorted((b['id'],b.get('status'),b['received_pages'],b['linked_pages']) for b in details),'rooms':sorted((r['id'],r.get('expected_students')) for r in rooms),'submissions':sorted((s['id'],s.get('status'),s.get('pages',[])) for s in submissions)},sort_keys=True).encode()).hexdigest()
     closed=group.get('scan_close',{}).get('signature')==signature
     regrades=db.execute("SELECT COUNT(*) FROM regrade_queue r JOIN objects t ON t.id=r.task_id JOIN objects s ON s.id=json_extract(t.body,'$.submission_id') WHERE s.deleted=0 AND json_extract(s.body,'$.group_id')=?",(group['id'],)).fetchone()[0]
@@ -178,7 +180,8 @@ def workflow(identifier:str,current=Depends(admin)):
         group=require(db,identifier,'groups')
         if group.get('statistics_group'):
             batches=find(db,'scan-batches',group_id=identifier)
-            return {'group_id':identifier,'batches':[{**batch,**batch_progress(db,batch,anonymous=True)} for batch in batches]}
+            progress=batches_progress(db,batches)
+            return {'group_id':identifier,'batches':[{**batch,**progress[batch['id']]} for batch in batches]}
         return overview(db,group,current)
 
 

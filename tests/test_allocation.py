@@ -77,8 +77,8 @@ def test_personal_review_projects_and_scoped_progress(tmp_path, monkeypatch):
         assert catalog(reviewer[1])[first]['exam_status'] == 'in_progress'
         with db.connect() as conn:
             db.put(conn, 'groups', {'subject_id':hidden_subject['id'], 'frozen':True})
-        assert catalog(reviewer[1])[first]['exam_status'] == 'completed'
-        for mode, expected in [('in_progress','in_progress'), ('auto','completed')]:
+        assert catalog(reviewer[1])[first]['exam_status'] == 'pending_review'
+        for mode, expected in [('in_progress','in_progress'), ('auto','pending_review')]:
             client.put(f'/api/v1/projects/{first}/exam-status', headers=admin, json={'mode':mode}).raise_for_status()
             assert catalog(reviewer[1])[first]['exam_status'] == expected
         client.put(f'/api/v1/projects/{other}/exam-status', headers=admin, json={'mode':'completed'}).raise_for_status()

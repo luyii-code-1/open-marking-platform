@@ -61,9 +61,12 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
       </div>
     </Card>
   )
+  const metrics = admin
+    ? [['projects', '考试项目'], ['groups', '题卡'], ['students', '学生'], ['pending_tasks', '待评作答'], ['exceptions', '待处理异常']]
+    : [['groups', '分配给我的题卡'], ['pending_tasks', '我的待评作答']]
   const statGrid = (
     <div className="stat-grid">
-      {[['projects', '考试项目'], ['groups', '题卡'], ['students', '学生'], ['pending_tasks', '待评作答'], ['exceptions', '待处理异常']].map(([key, label]) => (
+      {metrics.map(([key, label]) => (
         <Card key={key}>
           <Statistic loading={resource.loading} title={label} value={resource.data[key] ?? '—'} />
         </Card>

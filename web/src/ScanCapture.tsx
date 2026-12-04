@@ -13,7 +13,8 @@ import {rowNavigation} from './rowNavigation'
 
 export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,selectedBatch:externalBatch,onBatchChange,onOpenCorrection}:{groupId?:string;selectedGroup?:string;onGroupChange?:(id:string)=>void;selectedBatch?:string;onBatchChange?:(id:string)=>void;onOpenCorrection?:(batchId:string)=>void}){
   const {message}=App.useApp(),[chosenGroup,setChosenGroup]=useState(externalGroup||''),group=groupId||(externalGroup??chosenGroup)
-  const projects=useResource<Row[]>('/projects',[]),groups=useResource<Row[]>('/groups',[]),subjects=useResource<Row[]>('/subjects',[]),batches=useResource<Row[]>('/scan-batches',[])
+  const projects=useResource<Row[]>('/projects',[]),groups=useResource<Row[]>('/groups',[]),subjects=useResource<Row[]>('/subjects',[])
+  const batches=useResource<Row[]>(group?`/scan-batches?group_id=${encodeURIComponent(group)}`:'/scan-batches',[])
   const grades=useResource<Row[]>('/grades',[])
   const [localBatch,setLocalBatch]=useState(externalBatch||''),selectedId=externalBatch??localBatch,[status,setStatus]=useState<string>(),[saving,setSaving]=useState(false)
   const [gradeScope,setGradeScope]=useState<{groupId:string,gradeId:string}>()
@@ -39,7 +40,8 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const selectedGrade=gradeIds.includes(requestedGrade)?requestedGrade:''
   const gradeName=(id:string)=>grades.data.find(g=>g.id===id)?.name||''
   const batchGradeName=(row:Row)=>row.statistics_grade_name||gradeName(row.statistics_grade_id)
-  const rows=batches.data.map(b=>({...b,...workflow.data.batches?.find((v:Row)=>v.id===b.id)})).filter(b=>(!group||b.group_id===group)&&(!status||b.status===status)&&(!selectedGrade||b.statistics_grade_id===selectedGrade))
+  const workflowBatches=new Map<string,Row>((workflow.data.batches||[]).map((b:Row)=>[b.id,b]))
+  const rows=batches.data.map(b=>({...b,...workflowBatches.get(b.id)})).filter(b=>(!group||b.group_id===group)&&(!status||b.status===status)&&(!selectedGrade||b.statistics_grade_id===selectedGrade))
   const label=(id:string)=>cardScopeLabel(groups.data.find(g=>g.id===id),subjects.data,projects.data,grades.data)
   useEffect(()=>{if(!pages.loading)setSequence(Math.max(0,...pageRows.filter(p=>p.side===side).map(p=>p.sequence))+1)},[selectedId,side,pages.data,pages.loading])
   function openImport(){

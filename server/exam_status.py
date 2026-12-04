@@ -1,5 +1,6 @@
 """Exam progress derived from all subjects' current result publications."""
 from datetime import datetime, timezone
+import math
 import time
 from typing import Literal
 from fastapi import APIRouter, Depends
@@ -22,6 +23,14 @@ def _parse_utc(value):
         return datetime.strptime(value, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
         return None
+
+
+def _timestamp(value):
+    try:
+        seconds=float(value)
+    except (TypeError,ValueError,OverflowError):
+        return _parse_utc(value)
+    return seconds if math.isfinite(seconds) else None
 
 
 def _audit_times(db, project_ids):
@@ -57,8 +66,9 @@ def project_views(db, projects, subjects=None, groups=None):
         pid = subject.get('project_id')
         project_subjects.setdefault(pid, []).append(complete)
         for card in cards:
-            if card.get('published_at'):
-                project_published.setdefault(pid, []).append(card['published_at'])
+            published_at=_timestamp(card.get('published_at'))
+            if published_at is not None:
+                project_published.setdefault(pid, []).append(published_at)
     need_audit = [p['id'] for p in projects if not p.get('created_at') or not p.get('completed_at')]
     created_map, updated_map = _audit_times(db, need_audit)
     now = time.time()
@@ -68,10 +78,10 @@ def project_views(db, projects, subjects=None, groups=None):
         automatic = ('completed' if project.get('category')=='statistics' else 'pending_review') if publications and all(publications) else 'in_progress'
         mode = project.get('exam_status_mode', 'auto')
         status = automatic if mode == 'auto' else mode
-        created_at = project.get('created_at') or created_map.get(project['id'])
+        created_at = _timestamp(project.get('created_at')) or created_map.get(project['id'])
         if status == 'completed':
             pub_times = project_published.get(project['id'], [])
-            completed_at = project.get('completed_at') or (max(pub_times) if mode == 'auto' and pub_times else updated_map.get(project['id']) or created_at)
+            completed_at = _timestamp(project.get('completed_at')) or (max(pub_times) if mode == 'auto' and pub_times else updated_map.get(project['id']) or created_at)
         else:
             completed_at = None
         recently_completed = status == 'completed' and completed_at is not None and (now - completed_at) <= RECENT_COMPLETED_SECONDS

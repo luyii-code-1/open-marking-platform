@@ -55,7 +55,7 @@ def test_upgrade_preserves_policy_and_events_and_analytics_uses_new_data(tmp_pat
 
 def test_public_collector_origin_shape_off_and_identity():
     events = []
-    service = SimpleNamespace(policy=SimpleNamespace(mode='observe'), offer=events.append)
+    service = SimpleNamespace(policy=SimpleNamespace(mode='observe'), offer=events.append, client_ip=lambda scope:scope['client'][0])
     app = FastAPI()
     app.include_router(router)
     app.state.http_guard = service

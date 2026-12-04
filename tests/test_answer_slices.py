@@ -84,4 +84,4 @@ def test_scanned_answer_ids_and_historical_images_survive_replacement_and_color_
             assert {f"assets/{asset['id']}.png",f"assets/{second_asset['id']}.png"}<=set(package.namelist())
             data=json.loads(package.read('data.json'))
             assert len([r for r in data['records'] if r['kind']=='answer-slices'])==6
-            assert set(original.values()) <= {r['id'] for r in data['identifiers']}
+            assert set(original.values()) <= {r['data']['id'] for r in data['records'] if r['kind']=='answer-slices'}

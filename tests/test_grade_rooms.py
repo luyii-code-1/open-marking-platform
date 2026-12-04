@@ -22,7 +22,7 @@ def school(tmp_path,monkeypatch):
         cls=post('classes',{'name':'一班','grade_id':grade['id']});other_cls=post('classes',{'name':'二班','grade_id':other_grade['id']})
         students=[post('students',{'name':'学生'+str(n),'candidate_number':str(n).zfill(9),'class_id':cls['id']}) for n in (1,2,3)]
         project=post('projects',{'name':'学情诊断'});subject=post('subjects',{'name':'语文','project_id':project['id'],'group_mode':'custom'})
-        groups=[post('groups',{'name':name,'subject_id':subject['id'],'grade_id':g['id']}) for name,g in (('高一组',grade),('高二组',other_grade))]
+        groups=[post('groups',{'name':name,'subject_id':subject['id'],'grade_id':g['id'],'roster_mode':'grade'}) for name,g in (('高一组',grade),('高二组',other_grade))]
         templates=[]
         for group in groups:
             template=post('templates',{'group_id':group['id'],'name':'题卡','paper':'A4','sides':1,'questions':[{'number':1,'type':'single','options':4,'answer':['A'],'points':2,'regions':[{'page':1,'x':15,'y':100,'width':60,'height':16}]}]})
@@ -205,6 +205,7 @@ def test_existing_group_can_explicitly_adopt_grade_membership(school):
         db.put(connection,'submissions',{'group_id':group['id'],'student_id':f['students'][0]['id'],'template_id':f['templates'][0]['id'],'candidate_number':f['students'][0]['candidate_number'],'status':'absent','pages':[]})
     changed=r('PUT','groups/'+group['id']+'/grade',{'grade_id':f['grade']['id']})
     assert changed['grade_id']==f['grade']['id']
+    r('PUT','groups/'+group['id']+'/roster',{'mode':'grade'})
     assert len(r('GET','groups/'+group['id']+'/roster')['students'])==3
 
 def test_workflow_membership_changes_and_capture_progress(school):
@@ -216,8 +217,11 @@ def test_workflow_membership_changes_and_capture_progress(school):
     assert not r('GET',base+'/workflow')['roster_needs_review']
     batch,page,_=f['pair'](f['students'][0])
     r('PUT','students/'+f['students'][0]['id'],{'class_id':f['other_cls']['id']})
+    r('PUT','students/'+f['students'][2]['id'],{'class_id':f['other_cls']['id']})
     changes=r('GET',base+'/roster/changes')
-    assert len(changes['removed'])==1 and len(changes['retained'])==1 and not changes['needs_review']
+    assert {s['id'] for s in changes['removed']}=={f['students'][2]['id']}
+    assert f['students'][0]['id'] in {s['id'] for s in changes['students']}
+    assert not changes['needs_review']
     newcomer=f['post']('students',{'name':'新生','candidate_number':'000000004','class_id':f['cls']['id']})
     assert r('GET',base+'/roster/changes')['added'][0]['id']==newcomer['id']
     state=r('GET',base+'/workflow')
@@ -347,6 +351,8 @@ def test_catalog_exam_creation_and_roster_snapshot(school):
     card=r('POST','groups',{'name':'物理题卡','subject_id':subjects[0]['id'],'grade_id':grade})
     base='groups/'+card['id']+'/roster'
     def roster():return {s['id'] for s in r('GET',base)['students']}
+    assert roster()==set()
+    r('POST',base+'/elective')
     assert roster()==set(students[:1])
     r('POST',base+'/add-students',{'student_ids':[students[2]]})
     r('PUT','electives',{**body,'student_ids':students[1:2]})

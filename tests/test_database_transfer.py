@@ -46,7 +46,7 @@ def test_legacy_migration_preserves_data_cursors_scan_lock_and_rollback(tmp_path
         assert db.execute('SELECT score FROM scores WHERE id=?', (score,)).fetchone()[0] == 850
         assert db.execute('SELECT rowid FROM audit').fetchone()[0] == 45
         assert db.execute('SELECT rowid FROM objects').fetchone()[0] == 18
-        assert db.execute('SELECT retired FROM identifiers WHERE id=?', (student,)).fetchone()[0] == 1
+        assert db.execute('SELECT deleted FROM objects WHERE id=?', (student,)).fetchone()[0] == 1
         assert db.execute('SELECT group_id FROM scanned_groups').fetchone()[0] == group
         assert db.raw.execute("SELECT nextval(pg_get_serial_sequence('request_log','seq'))").fetchone()[0] == 90
     with pytest.raises(ValueError, match='空库'):

@@ -61,10 +61,11 @@ const socketProof=Promise.withResolvers()
 let socketRenewals=0
 class MockSocket {
   static OPEN=1
+  static CLOSING=2
   static CLOSED=3
   readyState=0
   constructor(){sockets.push(this)}
-  close(){assert.equal(this.readyState,MockSocket.OPEN,'Finish the handshake before closing');this.readyState=3}
+  close(){this.readyState=MockSocket.CLOSED;this.onclose?.({code:1006})}
   send(){assert.fail('A retired connection must not authenticate')}
 }
 const realtime={exports:{}}
@@ -81,12 +82,20 @@ const startSocket=subscriptions.at(-1)
 startSocket()()
 assert.equal(timers.size,0,'A remount before the scheduled connection leaves no socket')
 const stopSocket=startSocket()
-for(const run of timers.values())run()
-assert.equal(sockets.length,1);stopSocket()
-sockets[0].readyState=MockSocket.OPEN;sockets[0].onopen()
-assert.equal(sockets[0].readyState,MockSocket.CLOSED)
-const stopAfterRenewal=startSocket()
 function nextSocketTimer(){const [id,work]=[...timers].at(-1);timers.delete(id);work()}
+nextSocketTimer()
+assert.equal(sockets.length,1);stopSocket()
+assert.equal(sockets[0].readyState,MockSocket.CLOSED)
+assert.equal(timers.size,0,'Unmounting a connecting socket clears its deadline')
+const stopStalled=startSocket()
+nextSocketTimer()
+const stalled=sockets.at(-1)
+nextSocketTimer()
+assert.equal(stalled.readyState,MockSocket.CLOSED)
+nextSocketTimer()
+assert.notEqual(sockets.at(-1),stalled,'A stalled handshake reconnects with the current session')
+stopStalled()
+const stopAfterRenewal=startSocket()
 nextSocketTimer()
 const beforeRenewal=sockets.length
 sockets.at(-1).onclose({code:4403})

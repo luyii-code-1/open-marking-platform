@@ -12,8 +12,9 @@ import { HierarchyPicker } from './HierarchyPicker'
 import { readLocation,examPath,unassignedGrade } from './examNavigation'
 
 export function Corrections({groupId,selectedGroup:externalGroup,onGroupChange,selectedBatch:externalBatch,onBatchChange,onOpenCapture}:{groupId?:string;selectedGroup?:string;onGroupChange?:(id:string)=>void;selectedBatch?:string;onBatchChange?:(id:string)=>void;onOpenCapture?:(batchId:string)=>void}) {
-  const groups=useResource<Row[]>('/groups',[]),batches=useResource<Row[]>('/scan-batches',[]),templates=useResource<Template[]>('/templates',[]),students=useResource<Row[]>('/students',[])
+  const groups=useResource<Row[]>('/groups',[]),templates=useResource<Template[]>('/templates',[]),students=useResource<Row[]>('/students',[])
   const [localGroup,setLocalGroup]=useState(groupId||externalGroup||''),group=groupId||(externalGroup??localGroup),[localBatch,setLocalBatch]=useState(externalBatch||''),batch=externalBatch??localBatch,[page,setPage]=useState<Row|null>(null),[submission,setSubmission]=useState<Row|null>(null),[reason,setReason]=useState(''),[candidate,setCandidate]=useState(''),[sequence,setSequence]=useState(1),[excluded,setExcluded]=useState(false),[absentMark,setAbsentMark]=useState(false),[replacementBack,setReplacementBack]=useState(''),[question,setQuestion]=useState(''),[regions,setRegions]=useState('[]'),[asset,setAsset]=useState(''),[replacement,setReplacement]=useState(''),[face,setFace]=useState('1'),[busy,setBusy]=useState(false)
+  const batches=useResource<Row[]>(group?`/scan-batches?group_id=${encodeURIComponent(group)}`:null,[])
   const card=groups.data.find(g=>g.id===group),frozen=!!card?.frozen
   const activeTemplate=templates.data.find(t=>t.id===card?.template_id)
   const anonymous=!!card?.statistics_group||activeTemplate?.candidate_enabled===false

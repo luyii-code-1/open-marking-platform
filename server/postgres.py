@@ -198,7 +198,7 @@ class Connection:
             # snapshot. They never modify a shared row in that transaction.
             local_scope = self._snapshot and re.match(
                 r'^(?:CREATE TEMP TABLE|DROP TABLE IF EXISTS TEMP\.|INSERT(?: OR IGNORE)? INTO )'
-                r'\s*DELETION_(?:SCOPE|QUESTIONS|JOBS)\b', command,
+                r'\s*DELETION_(?:SCOPE|SCORE_SCOPE|QUESTIONS|JOBS)\b', command,
             )
             if not local_scope:
                 self._begin_write()

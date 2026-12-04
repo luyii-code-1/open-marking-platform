@@ -74,6 +74,21 @@ def inspect(path):
         return {table: source.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in CORE}
 
 
+DAILY_RETENTION = 5
+
+
+def prune_daily(actor):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows=[r for r in inventory(db) if r['origin']=='automatic' and r['available']]
+        for row in rows[DAILY_RETENTION:]:
+            path=database.ROOT/'backups'/backup_filename(row)
+            if not path.is_symlink():
+                path.unlink(missing_ok=True)
+                record=get(db,row['id'],'database-backups')
+                put(db,'database-backups',{**record,'status':'deleted','deleted_at':time.time()},actor)
+
+
 def create(actor, scheduled=None, ownership=None):
     directory=database.ROOT/'backups';directory.mkdir(parents=True,exist_ok=True)
     identifier = scheduled['backup_id'] if scheduled else str(uuid4())
@@ -81,12 +96,18 @@ def create(actor, scheduled=None, ownership=None):
     if scheduled:
         with connect() as db:
             current = policy(db)
-            if not current['enabled'] or current['generation'] != scheduled['generation'] or get(db, identifier, 'database-backups'):
+            if not current['enabled'] or current['generation'] != scheduled['generation']:
                 return
+            existing=get(db,identifier,'database-backups')
+        if existing:
+            prune_daily(actor)
+            return existing
     with TemporaryDirectory(dir=directory, prefix='.snapshot-') as staging:
         from .database_transfer import export_file
         temporary = Path(staging) / 'snapshot.ompdb'
         counts = export_file(temporary, os.environ['OMP_DATABASE_URL'])
+        if inspect(temporary)!=counts:
+            raise ValueError('数据库备份记录数校验失败')
         digest = checksum(temporary)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -97,7 +118,10 @@ def create(actor, scheduled=None, ownership=None):
                 if not current['enabled'] or current['generation'] != scheduled['generation'] or get(db, identifier, 'database-backups'):
                     return
             temporary.replace(target)
-            return put(db,'database-backups',{'id':identifier,'status':'created','format':'omp-postgresql-copy-v1','filename':target.name,'origin':'automatic' if scheduled else 'manual','created_at':time.time(),'size':target.stat().st_size,'sha256':digest,'counts':counts,'download_url':f'/api/v1/system/backups/{identifier}/download'},actor)
+            result=put(db,'database-backups',{'id':identifier,'status':'created','format':'omp-postgresql-copy-v1','filename':target.name,'origin':'automatic' if scheduled else 'manual','created_at':time.time(),'size':target.stat().st_size,'sha256':digest,'counts':counts,'download_url':f'/api/v1/system/backups/{identifier}/download'},actor)
+    if scheduled:
+        prune_daily(actor)
+    return result
 
 
 def backup_filename(record):

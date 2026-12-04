@@ -196,14 +196,14 @@ def list_route(kind):
             if group_id:filters['group_id']=group_id
             if current['role']=='scanner':filters['scanner_device_id']=current['id']
             response.headers['Cache-Control']='private, no-store'
-            from .room_tags import view as room_view
-            from .workflow import batch_progress, group_receipt_progress
+            from .room_tags import batch_tag_views
+            from .workflow import batches_progress
             with connect() as db:
                 db.execute('BEGIN')
                 batches=find(db,kind,**filters) if filters else objects(db,kind)
-                progress=group_receipt_progress(db,group_id,batches) if group_id and include_receipts else None
-                return [{**b,'room_tags':room_view(db,b.get('room_tags',[])),
-                         **(progress[b['id']] if progress is not None else batch_progress(db,b))} for b in batches]
+                progress=batches_progress(db,batches,include_receipts=bool(group_id and include_receipts))
+                tags=batch_tag_views(db,batches)
+                return [{**b,'room_tags':tags[b['id']],**progress[b['id']]} for b in batches]
         return batches_endpoint
 
     def endpoint(current=Depends(scan_user if kind in ('projects','subjects','groups','templates') else user)):
@@ -415,7 +415,10 @@ def dashboard(current=Depends(user)):
             templates=[t for t in objects(db,'templates') if t['id'] in assigned]
             pending=db.execute("SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed'",(current['id'],)).fetchone()[0]
             return {'groups':len({t['group_id'] for t in templates}),'pending_tasks':pending}
-        counts=dict(db.execute("SELECT kind,COUNT(*) FROM objects WHERE deleted=0 AND kind IN ('projects','groups','students','exceptions') GROUP BY kind").fetchall())
+        counts=dict(db.execute("""SELECT kind,COUNT(*) FROM objects WHERE deleted=0 AND
+                   (kind IN ('projects','groups','students') OR (kind='exceptions' AND
+                   json_extract(body,'$.status')='open' AND COALESCE(json_extract(body,'$.kind'),'')!='excellent'))
+                   GROUP BY kind""").fetchall())
         pending=db.execute("SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND COALESCE(json_extract(body,'$.status'),'')!='completed'").fetchone()[0]
         return {
             'projects':counts.get('projects',0),
@@ -476,7 +479,8 @@ def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
             if not trials_current(template):raise HTTPException(422,'请对当前标定配置逐面试扫并核对识读结果')
         try:assets=asset_ids(template)
         except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
-        for asset_id in assets:require(db,asset_id,'assets')
+        from .asset_access import authorized_assets
+        authorized_assets(db, assets, current, for_template=True)
         if template['status']!='published':
             versions=find(db,'templates',group_id=group['id'])
             if group.get('template_id'):
@@ -514,7 +518,7 @@ def print_template(identifier:str,current=Depends(admin)):
         if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后导出')
         errors=issues(template,complete=True,require_answers=False)
         if errors:raise HTTPException(422,'；'.join(errors))
-        check_assets(template)
+        check_assets(template,current)
     elif template['status'] not in ('published','superseded'):
         raise HTTPException(409,'当前版式无法导出')
     try:content=paper.pdf(template)

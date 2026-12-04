@@ -1,5 +1,6 @@
 """Site entry check and the isolated browser verification document."""
 from ipaddress import ip_address
+from functools import lru_cache
 from pathlib import Path
 import re
 from urllib.parse import quote, urlencode
@@ -15,7 +16,6 @@ from .waf_pow import POW_ENDPOINTS, STATUS_PATH
 PAGE = '/api/waf-pow/'
 ASSETS = PAGE + 'assets/'
 _BUILD = Path(__file__).resolve().parents[1] / 'web' / 'dist' / 'waf-pow'
-_ASSET_NAME = re.compile(r'[A-Za-z0-9_-]+(?:\.worker-[A-Za-z0-9_-]+)?\.(?:css|js|wasm)\Z')
 _HEADERS = {
     'Cache-Control': 'private, no-store',
     'Referrer-Policy': 'no-referrer',
@@ -32,6 +32,14 @@ _AUTOMATION = re.compile(r'(?:^|[ /])(?:curl|wget|python-requests|python-httpx|a
 router = APIRouter(include_in_schema=False)
 
 
+@lru_cache(maxsize=4)
+def _built_assets(directory):
+    if not directory.is_dir():
+        return {}
+    return {path.name:path for path in directory.iterdir()
+            if path.suffix in ('.css','.js','.wasm') and not path.is_symlink() and path.is_file()}
+
+
 @router.api_route(PAGE, methods=['GET', 'HEAD'])
 def challenge_page(request: Request):
     if getattr(request.app.state, 'waf_pow', None) is None:
@@ -44,10 +52,10 @@ def challenge_page(request: Request):
 
 @router.api_route(ASSETS + '{filename}', methods=['GET', 'HEAD'])
 def challenge_asset(filename: str, request: Request):
-    if getattr(request.app.state, 'waf_pow', None) is None or not _ASSET_NAME.fullmatch(filename):
+    if getattr(request.app.state, 'waf_pow', None) is None:
         return Response(status_code=404, headers=_HEADERS)
-    path = _BUILD / 'assets' / filename
-    if not path.is_file():
+    path = _built_assets(_BUILD / 'assets').get(filename)
+    if path is None:
         return Response(status_code=404, headers=_HEADERS)
     media_type = 'application/wasm' if path.suffix == '.wasm' else None
     return FileResponse(path, media_type=media_type,
@@ -69,7 +77,7 @@ def _bootstrap(scope, headers):
             # Existing workers use the release identity to authenticate a waiting shell update.
             or (method == 'GET' and path in (_WORKER_BUILD, STATUS_PATH))
             or (method in ('GET', 'HEAD') and (path in (PAGE, '/worker.js') or (
-                path.startswith(ASSETS) and _ASSET_NAME.fullmatch(path[len(ASSETS):]))))
+                path.startswith(ASSETS) and path[len(ASSETS):] in _built_assets(_BUILD / 'assets'))))
             or (method == 'POST' and path in POW_ENDPOINTS))
 
 

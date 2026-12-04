@@ -163,6 +163,10 @@ def supplement(identifier:str,body:dict,current=Depends(admin)):
         students={s['id']:s for s in group_students(db,group) or []}
         new_ids=set(ids)-students.keys()
         if not new_ids:return {'count':len(students),'added':0}
+        from .school import group_grade_ids
+        grades=set(group_grade_ids(group))
+        if grades and any(s['id'] in new_ids and s.get('grade_id') not in grades for s in added):
+            raise HTTPException(422,'补加的学生超出题卡所选年级')
         extra=set(old.get('supplemental_ids',[]))|new_ids
         students.update({s['id']:s for s in added})
         return {**save_members(db,group,list(students.values()),old.get('source','manual'),extra,current['id']),'added':len(new_ids)}

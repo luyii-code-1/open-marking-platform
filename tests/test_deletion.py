@@ -94,7 +94,8 @@ def test_archive_remove_scans_retire_owned_records_keep_shared_files_scores_and_
     with db.connect() as connection:
         audit_before = {r[0] for r in connection.execute('SELECT id FROM audit')}
     plan = post(client, f"{kind}/{target['id']}/deletion-preview", None, headers)
-    assert plan['retained_score_history'] == plan['retained_score_results'] == 1
+    assert plan['retained_score_history'] == plan['retained_score_results'] == int(kind!='projects')
+    assert plan['deleted_score_history'] == plan['deleted_score_results'] == int(kind=='projects')
     assert plan['runtime_regrades'] == 1 and plan['cancel_pending_jobs'] == 1 and plan['question_count'] == 1
     exported = client.get(f"/api/v1/deletion-plans/{plan['id']}/manifest", headers=headers)
     assert exported.status_code == 200, exported.text
@@ -111,14 +112,14 @@ def test_archive_remove_scans_retire_owned_records_keep_shared_files_scores_and_
         for identifier in (f['asset']['id'], f['library']['id'], f['config']['id'], f['student']['id'], f['cls']['id'], f['other']['id'], f['archive']['id']): assert db.get(connection, identifier)
         if kind != 'projects': assert db.get(connection, f['project']['id'])
         if kind == 'groups': assert db.get(connection, f['subject']['id']) and db.get(connection, f['sibling']['id'])
-        assert connection.execute('SELECT score FROM scores').fetchone()[0] == 800
-        assert connection.execute('SELECT final_cents FROM review_results').fetchone()[0] == 800
+        expected=[] if kind=='projects' else [800]
+        assert [r[0] for r in connection.execute('SELECT score FROM scores')]==expected
+        assert [r[0] for r in connection.execute('SELECT final_cents FROM review_results')]==expected
         assert connection.execute('SELECT COUNT(*) FROM regrade_queue').fetchone()[0] == 0
         assert connection.execute('SELECT COUNT(*) FROM review_allocations').fetchone()[0] == 0
         assert audit_before <= {r[0] for r in connection.execute('SELECT id FROM audit')}
         assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='delete'").fetchone()[0] == len(owned)
-        assert connection.execute('SELECT retired FROM identifiers WHERE id=?', (f['question']['id'],)).fetchone()[0] == 1
-        for identifier in owned: assert connection.execute('SELECT retired FROM identifiers WHERE id=?', (identifier,)).fetchone()[0] == 1
+        assert {r[0] for r in connection.execute('SELECT id FROM objects WHERE deleted=1')} >= owned
         with pytest.raises(IdentifierConflict): db.put(connection, kind, {**target, 'name': '复用旧编号'})
         cancelled = db.get(connection, f['job']['id']); assert cancelled['status'] == 'failed' and cancelled['cancelled_by_deletion'] == plan['id']
         assert db.get(connection, f['release']['id'])['invalidated_by_deletion'] == plan['id']
@@ -138,6 +139,22 @@ def test_archive_remove_scans_retire_owned_records_keep_shared_files_scores_and_
     assert client.post(f"/api/v1/projects/{f['project']['id']}/release", json={'plan_id': f['release']['id'], 'confirm': True}, headers=headers).status_code == 409
     jobs.execute(f['job']['id'])
     assert jobs.queue('process-page', {'page_id': f['page']['id']}) is None
+
+
+def test_project_deletes_scores_from_previously_removed_group(populated):
+    f = populated
+    for kind, target in [('groups', f['group']), ('projects', f['project'])]:
+        plan = post(f['client'], f"{kind}/{target['id']}/deletion-preview", None, f['headers'])
+        assert plan['deleted_score_history'] == plan['deleted_score_results'] == int(kind == 'projects')
+        completed = post(f['client'], f"deletion-plans/{plan['id']}/confirm",
+                         {'confirm': True, 'reason': '验证分阶段删除'}, f['headers'])
+    from server.archive import verify
+    _, _, saved = verify(completed['archive_id'])
+    assert len(saved['score_history']) == len(saved['review_results']) == 1
+    with db.connect() as connection:
+        assert connection.execute('SELECT COUNT(*) FROM scores').fetchone()[0] == 0
+        assert connection.execute('SELECT COUNT(*) FROM review_results').fetchone()[0] == 0
+        assert db.get(connection, f['other']['id'])
 
 
 def test_preview_rejects_wrong_owner_expiry_running_work_and_changed_scores(populated):
@@ -178,7 +195,7 @@ def test_delete_failure_rolls_back_records_audit_identifiers_and_runtime(populat
         assert db.get(connection, f['group']['id']) and db.get(connection, f['task']['id'])
         assert connection.execute('SELECT COUNT(*) FROM objects WHERE deleted=1').fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='delete'").fetchone()[0] == 0
-        assert connection.execute('SELECT COUNT(*) FROM identifiers WHERE retired=1').fetchone()[0] == 0
+        assert connection.execute('SELECT COUNT(*) FROM objects WHERE deleted=1').fetchone()[0] == 0
         assert connection.execute('SELECT COUNT(*) FROM regrade_queue').fetchone()[0] == 1
         assert db.get(connection, plan['id'])['status'] == 'preview'
         assert db.get(connection, f['job']['id'])['status'] == 'pending'
@@ -309,7 +326,7 @@ def test_retirement_transaction_failure_can_resume_after_files_removed(populated
     with db.connect() as connection:
         assert db.get(connection,f['task']['id']) and db.get(connection,f['group']['id'])
         assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='delete'").fetchone()[0]==0
-        assert connection.execute('SELECT COUNT(*) FROM identifiers WHERE retired=1').fetchone()[0]==0
+        assert connection.execute('SELECT COUNT(*) FROM objects WHERE deleted=1').fetchone()[0]==0
         assert connection.execute('SELECT COUNT(*) FROM deletion_locks').fetchone()[0]==1
     assert not (f['tmp_path']/'pages'/(f['page']['id']+'.image')).exists()
     monkeypatch.setattr(deletion,'put',original);retry_delete(f,plan)

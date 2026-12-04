@@ -39,7 +39,7 @@ CHILDREN = (
     ('result-snapshots', ('group_id',)),
 )
 FILE_JOBS = ('archive-project', 'preview-release', 'release-project', 'restore-archive', 'delete-hierarchy')
-POLICY = 'archive-and-remove-scans-v1'
+POLICY = 'archive-and-delete-project-scores-v2'
 
 
 def scope(db, kind, identifier):
@@ -73,14 +73,21 @@ def scope(db, kind, identifier):
     return target, project, subject, path
 
 
-def information(db, kind, identifier):
+def information(db, kind, identifier, policy=POLICY):
     target, project, subject, path = scope(db, kind, identifier)
+    delete_scores=kind=='projects' and policy==POLICY
+    db.execute('DROP TABLE IF EXISTS temp.deletion_score_scope')
+    db.execute('CREATE TEMP TABLE deletion_score_scope(id TEXT PRIMARY KEY)')
+    db.execute("INSERT INTO deletion_score_scope SELECT id FROM deletion_scope WHERE kind IN ('tasks','submissions')")
+    if delete_scores:
+        from .archive import RETIRED_SCORE_OWNERS
+        db.execute('INSERT OR IGNORE INTO deletion_score_scope '+RETIRED_SCORE_OWNERS,(identifier,))
     digest = hashlib.sha256()
     counts = {row['kind']: row['n'] for row in db.execute('SELECT kind,COUNT(*) AS n FROM deletion_scope GROUP BY kind')}
     tables = (
         ('objects', 'SELECT o.id,o.kind,o.body FROM objects o JOIN deletion_scope s ON s.id=o.id ORDER BY o.id'),
-        ('scores', 'SELECT * FROM scores WHERE task_id IN (SELECT id FROM deletion_scope) ORDER BY id'),
-        ('review_results', 'SELECT * FROM review_results WHERE submission_id IN (SELECT id FROM deletion_scope) ORDER BY submission_id,question_id'),
+        ('scores', 'SELECT * FROM scores WHERE task_id IN (SELECT id FROM deletion_score_scope) ORDER BY id'),
+        ('review_results', 'SELECT * FROM review_results WHERE submission_id IN (SELECT id FROM deletion_score_scope) ORDER BY submission_id,question_id'),
         ('review_allocations', 'SELECT * FROM review_allocations WHERE template_id IN (SELECT id FROM deletion_scope) ORDER BY submission_id,question_id,round'),
         ('allocation_state', 'SELECT * FROM allocation_state WHERE question_id IN (SELECT id FROM deletion_questions) ORDER BY question_id'),
         ('regrade_queue', 'SELECT * FROM regrade_queue WHERE template_id IN (SELECT id FROM deletion_scope) ORDER BY task_id'),
@@ -114,7 +121,8 @@ def information(db, kind, identifier):
         'target': {'id': identifier, 'kind': kind, 'name': target['name']}, 'project_id': project['id'], 'path': path,
         'counts': [{'kind': key, 'label': label, 'count': counts[key]} for key, label in LABELS.items() if counts.get(key)],
         'record_count': totals['objects'], 'question_count': db.execute('SELECT COUNT(*) FROM deletion_questions').fetchone()[0],
-        'retained_score_history': totals['scores'], 'retained_score_results': totals['review_results'],
+        'retained_score_history': 0 if delete_scores else totals['scores'], 'retained_score_results': 0 if delete_scores else totals['review_results'],
+        'deleted_score_history': totals['scores'] if delete_scores else 0, 'deleted_score_results': totals['review_results'] if delete_scores else 0,
         'runtime_allocations': totals['review_allocations'], 'runtime_regrades': totals['regrade_queue'],
         'retained_archives': db.execute("SELECT COUNT(*) FROM objects WHERE kind='archives' AND deleted=0 AND json_extract(body,'$.project_id')=?", (project['id'],)).fetchone()[0],
         'scan_pages': counts.get('pages',0),
@@ -205,8 +213,8 @@ def confirm(identifier: str, body: dict, current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         plan = require(db, identifier, 'deletion-plans')
         if plan['actor'] != current['id']: raise HTTPException(403, '请由生成预览的管理员确认删除')
-        if plan.get('policy') != POLICY: raise HTTPException(409,'删除策略已更新，请重新预览并核对扫描文件清理范围')
         if plan['status'] != 'preview': return public(plan)
+        if plan.get('policy') != POLICY: raise HTTPException(409,'删除策略已更新，请重新预览并核对评分与文件范围')
         if plan['expires_at'] < time.time(): raise HTTPException(409, '删除预览已过期，请重新预览')
         value, release_plans, subject = information(db, plan['target']['kind'], plan['target']['id'])
         if value['blockers']: raise HTTPException(409, value['blockers'][0]['reason'])
@@ -232,8 +240,8 @@ def validate_archive(db,plan,data):
         if not item or item['kind']!=row['kind'] or item['data']!=json.loads(row['body']):
             raise HTTPException(409,'归档未覆盖当前业务记录：'+row['id'])
     for name,key,sql in (
-        ('score_history','id','SELECT * FROM scores WHERE task_id IN (SELECT id FROM deletion_scope)'),
-        ('review_results',None,'SELECT * FROM review_results WHERE submission_id IN (SELECT id FROM deletion_scope)'),
+        ('score_history','id','SELECT * FROM scores WHERE task_id IN (SELECT id FROM deletion_score_scope)'),
+        ('review_results',None,'SELECT * FROM review_results WHERE submission_id IN (SELECT id FROM deletion_score_scope)'),
     ):
         evidence={r[key] if key else (r['submission_id'],r['question_id']):r for r in data.get(name,[])}
         for row in db.execute(sql):
@@ -244,7 +252,7 @@ def validate_archive(db,plan,data):
 def unchanged(db,plan,ownership):
     from .jobs import guard
     guard(db,ownership)
-    value,_,subject=information(db,plan['target']['kind'],plan['target']['id'])
+    value,_,subject=information(db,plan['target']['kind'],plan['target']['id'],plan.get('policy'))
     if value['fingerprint']!=plan['locked_fingerprint']:raise HTTPException(409,'删除期间业务快照已变化，请核查原任务')
     lock=db.execute('SELECT plan_id FROM deletion_locks WHERE project_id=?',(plan['project_id'],)).fetchone()
     if not lock or lock['plan_id']!=plan['id']:raise HTTPException(409,'删除任务锁已失效')
@@ -300,6 +308,9 @@ def retire(db,plan,subject):
     db.execute('DELETE FROM review_allocations WHERE template_id IN (SELECT id FROM deletion_scope)')
     db.execute('DELETE FROM allocation_state WHERE question_id IN (SELECT id FROM deletion_questions)')
     if plan['target']['kind'] == 'projects':
+        if plan.get('policy')==POLICY:
+            db.execute('DELETE FROM scores WHERE task_id IN (SELECT id FROM deletion_score_scope)')
+            db.execute('DELETE FROM review_results WHERE submission_id IN (SELECT id FROM deletion_score_scope)')
         for row in db.execute("SELECT body FROM objects WHERE kind='archives' AND deleted=0 AND json_extract(body,'$.project_id')=?", (plan['project_id'],)).fetchall():
             archive = json.loads(row['body'])
             archive.update(project_deleted=True, project_name=plan['target']['name'])

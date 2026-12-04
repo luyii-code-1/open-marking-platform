@@ -16,6 +16,7 @@ from .identifiers import prepare_questions
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .sheet_style import defaults as apply_sheet_defaults
 from .template_checks import asset_ids, issues
+from .asset_access import authorized_assets
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter(prefix='/api/v1')
@@ -264,8 +265,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            for aid in asset_ids(definition):
-                require(db, aid, 'assets')
+            authorized_assets(db,asset_ids(definition),current,for_template=True)
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
         record = {
@@ -318,8 +318,7 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
             fallback = str(body.get('name') or row.get('name') or '未命名题卡')
             clean = _clean_definition(raw_def, fallback)
             try:
-                for aid in asset_ids(clean):
-                    require(db, aid, 'assets')
+                authorized_assets(db,asset_ids(clean),current,for_template=True)
             except (ValueError, KeyError, TypeError) as err:
                 raise HTTPException(422, str(err))
             updated['definition'] = clean
@@ -365,8 +364,7 @@ def submit_teacher_template(identifier: str, body: dict | None = None, current=D
         if errors:
             raise HTTPException(422, '提交审核前请完善以下内容：' + '；'.join(errors))
         try:
-            for aid in asset_ids(definition):
-                require(db, aid, 'assets')
+            authorized_assets(db,asset_ids(definition),current,for_template=True)
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
         now = time.time()
@@ -413,8 +411,7 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
         definition = deepcopy(entry.get('definition') or {})
         try:
-            for aid in asset_ids(definition):
-                require(db, aid, 'assets')
+            authorized_assets(db,asset_ids(definition),current,for_template=True)
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
         for q in definition.get('questions', []):
@@ -457,6 +454,7 @@ def print_teacher_template(identifier: str, current=Depends(user)):
     with connect() as db:
         entry = require(db, identifier, 'teacher-templates')
         _check_read_access(entry, current)
+        authorized_assets(db,asset_ids(entry.get('definition') or {}),current,for_template=True)
     definition = deepcopy(entry.get('definition') or {})
     definition.update(id=entry['id'], revision=0, layout_version=3)
     try:

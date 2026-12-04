@@ -21,7 +21,7 @@ def roster_school(tmp_path,monkeypatch):
         cls=post('classes',{'name':'一班','grade_id':grade['id']});other_cls=post('classes',{'name':'二班','grade_id':other['id']})
         students=[post('students',{'name':name,'candidate_number':number,'class_id':class_id}) for name,number,class_id in [('甲','000000001',cls['id']),('乙','000000002',cls['id']),('丙','000000003',other_cls['id'])]]
         project=post('projects',{'name':'期中'});subject=post('subjects',{'name':'物理','project_id':project['id']})
-        group=post('groups',{'name':'物理题卡','subject_id':subject['id'],'grade_id':grade['id']})
+        group=post('groups',{'name':'物理题卡','subject_id':subject['id'],'grade_id':grade['id'],'roster_mode':'grade'})
         path='/api/v1/groups/'+group['id']+'/roster'
         def preview(content,filename='students.csv',**data):
             return client.post(path+'/import',files={'file':(filename,content)},data=data)
@@ -42,9 +42,11 @@ def test_selected_membership_is_live_and_reaches_results_and_scanner(roster_scho
     rows=c.get('/api/v1/results',params={'group_id':group['id']}).json()
     assert len(rows)==1 and rows[0]['student_id']==student['id'] and rows[0]['status']=='unscanned'
     package=c.get('/api/v1/scanner/projects/'+f['project']['id']+'/package');assert package.status_code==200,package.text
-    assert [s['id'] for s in package.json()['groups'][0]['roster']]==[student['id']]
+    directory=package.json()['groups'][0]['roster']
+    assert [s['id'] for s in directory if s['in_roster']]==[student['id']]
+    assert all(not s['in_roster'] for s in directory if s['id']!=student['id'])
     excluded=c.post('/api/v1/groups/'+group['id']+'/absent',json={'student_id':f['students'][1]['id'],'reason':'核实缺考'})
-    assert excluded.status_code==422
+    assert excluded.status_code==409 and '未扫描' in excluded.json()['detail']
     assert c.put('/api/v1/students/'+student['id'],json={'name':'新姓名','class_id':f['other_cls']['id']}).status_code==200
     roster=c.get(path).json();assert len(roster['students'])==1 and roster['students'][0]['name']=='新姓名' and roster['students'][0]['grade']=='高二'
     assert c.put(path,json={'mode':'grade'}).status_code==200

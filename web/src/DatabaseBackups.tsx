@@ -46,7 +46,7 @@ export function DatabaseBackups() {
         <Switch id="automatic-database-backup" checked={!!policy.data?.enabled} loading={busy === 'policy'}
           disabled={!!busy || !policy.data || !!policy.error}
           onChange={enabled => run('policy', () => setAutomatic(enabled))} />
-        <Typography.Text type="secondary">每天 03:00（北京时间）{policy.data?.next_run ? '，下次备份 ' + date(policy.data.next_run) : ''}</Typography.Text>
+        <Typography.Text type="secondary">每天北京时间 03:00，保留最近 5 份。{policy.data?.next_run ? '下次备份 ' + date(policy.data.next_run) : ''}</Typography.Text>
       </Space>
       <Table<Backup> rowKey="id" size="small" loading={backups.loading} dataSource={backups.data}
         pagination={{ defaultPageSize: 50, hideOnSinglePage: true }} scroll={{ x: 760 }} columns={[

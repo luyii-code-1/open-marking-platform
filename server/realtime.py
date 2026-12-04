@@ -8,7 +8,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass,field
 from fastapi import APIRouter,WebSocket,WebSocketDisconnect
-from .db import connect,objects
+from .db import connect
 
 router=APIRouter(prefix='/api/v1')
 logger=logging.getLogger(__name__)
@@ -36,17 +36,27 @@ ADMIN_ROOTS={
 
 def permissions(db,people):
     scopes={uid:{k:set() for k in ('templates','groups','subjects','projects','classes')} for uid in people}
-    templates={t['id']:t for t in objects(db,'templates')}
-    groups={g['id']:g for g in objects(db,'groups')}
-    subjects={s['id']:s for s in objects(db,'subjects')}
-    for assignment in objects(db,'assignments'):
-        for uid in set(assignment.get('user_ids',[])+assignment.get('arbitrator_ids',[]))&scopes.keys():
-            scope=scopes[uid];tid=assignment['template_id'];scope['templates'].add(tid)
-            gid=templates.get(tid,{}).get('group_id');scope['groups'].add(gid)
-            sid=groups.get(gid,{}).get('subject_id');scope['subjects'].add(sid)
-            scope['projects'].add(subjects.get(sid,{}).get('project_id'))
-    for cls in objects(db,'classes'):
-        for uid in set(cls.get('teacher_ids',[]))&scopes.keys():scopes[uid]['classes'].add(cls['id'])
+    if not scopes:
+        return scopes
+    users=list(scopes)
+    assignments=db.execute("""SELECT p.uid,a.body::jsonb->>'template_id',t.body::jsonb->>'group_id',
+                       g.body::jsonb->>'subject_id',s.body::jsonb->>'project_id'
+        FROM objects a CROSS JOIN LATERAL jsonb_array_elements_text(
+            COALESCE(a.body::jsonb->'user_ids','[]'::jsonb) ||
+            COALESCE(a.body::jsonb->'arbitrator_ids','[]'::jsonb)) AS p(uid)
+        LEFT JOIN objects t ON t.id=a.body::jsonb->>'template_id' AND t.kind='templates' AND t.deleted=0
+        LEFT JOIN objects g ON g.id=t.body::jsonb->>'group_id' AND g.kind='groups' AND g.deleted=0
+        LEFT JOIN objects s ON s.id=g.body::jsonb->>'subject_id' AND s.kind='subjects' AND s.deleted=0
+        WHERE a.kind='assignments' AND a.deleted=0 AND p.uid=ANY(?)""",(users,))
+    for uid,template,group,subject,project in assignments:
+        scope=scopes[uid]
+        for key,value in zip(('templates','groups','subjects','projects'),(template,group,subject,project)):
+            if value:
+                scope[key].add(value)
+    for uid,cls in db.execute("""SELECT p.uid,c.id FROM objects c
+        CROSS JOIN LATERAL jsonb_array_elements_text(c.body::jsonb->'teacher_ids') AS p(uid)
+        WHERE c.kind='classes' AND c.deleted=0 AND p.uid=ANY(?)""",(users,)):
+        scopes[uid]['classes'].add(cls)
     return scopes
 
 
@@ -101,11 +111,11 @@ class Client:
 def authenticate(token):
     digest=hashlib.sha256(token.encode()).hexdigest()
     with connect() as db:
-        row=db.execute('SELECT u.id,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?',(digest,time.time())).fetchone()
+        row=db.execute('SELECT u.id,u.name,u.role,(SELECT COALESCE(MAX(rowid),0) FROM audit) AS cursor FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?',(digest,time.time())).fetchone()
         if not row or row['role'] not in ('admin','manager','teacher'):return None
         person=dict(row)
+        cursor=person.pop('cursor')
         scope=permissions(db,{person['id']})[person['id']]
-        cursor=db.execute('SELECT COALESCE(MAX(rowid),0) FROM audit').fetchone()[0]
         return Client(digest,person,scope,start_cursor=cursor)
 
 

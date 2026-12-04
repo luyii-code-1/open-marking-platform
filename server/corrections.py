@@ -301,7 +301,7 @@ def upload_asset(file:UploadFile=File(),current=Depends(user)):
     identifier=str(uuid4()); directory=database.ROOT/'assets'; directory.mkdir(parents=True,exist_ok=True)
     normalized.save(directory/(identifier+'.png'))
     with (directory/(identifier+'.png')).open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
-    with connect() as db: result=put(db,'assets',{'id':identifier,'width':normalized.width,'height':normalized.height,'sha256':digest,'image_url':f'/api/v1/assets/{identifier}'},current['id'])
+    with connect() as db: result=put(db,'assets',{'id':identifier,'owner_id':current['id'],'purpose':'template_image','width':normalized.width,'height':normalized.height,'sha256':digest,'image_url':f'/api/v1/assets/{identifier}'},current['id'])
     from .jobs import queue
     queue('mirror',{'relative':'assets/'+identifier+'.png'})
     return result
@@ -309,9 +309,10 @@ def upload_asset(file:UploadFile=File(),current=Depends(user)):
 
 @router.get('/assets/{identifier}')
 def asset(identifier:str,current=Depends(user)):
-    with connect() as db: asset_record=require(db,identifier,'assets')
+    from .asset_access import authorized_assets
+    with connect() as db: asset_record=authorized_assets(db,[identifier],current)[identifier]
     from .storage import materialize
-    return FileResponse(materialize('assets/'+asset_record['id']+'.png'))
+    return FileResponse(materialize('assets/'+asset_record['id']+'.png'),headers={'Cache-Control':'private, no-store'})
 
 
 @router.put('/submissions/{identifier}/regions/{question_id}')
@@ -325,7 +326,9 @@ def override_regions(identifier:str,question_id:str,body:dict,current=Depends(ad
         question=next((q for q in template['questions'] if q['id']==question_id),None)
         if not question or question['type']!='subjective': raise HTTPException(422,'请选择主观题')
         if body.get('asset_id'):
-            require(db,body['asset_id'],'assets')
+            image=require(db,body['asset_id'],'assets')
+            if image.get('purpose')!='answer_image':
+                put(db,'assets',{**image,'purpose':'answer_image'},current['id'])
             override={'asset_id':body['asset_id']}
         else:
             from .paper import dimensions

@@ -1,4 +1,4 @@
-"""Verify this checkout once, deploy to the existing cloud stack, keep one backup.
+"""Verify this checkout, deploy to the existing cloud stack and rotate its release recovery point.
 
 Authentication: OMP_DEPLOY_ACCESS_DIR may point to a private secure_access module.
 Otherwise set OMP_DEPLOY_HOST, OMP_DEPLOY_USER and OMP_DEPLOY_KEY or
@@ -262,7 +262,7 @@ def main():
         parser.error('Health check hostname cannot be empty')
     revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip()
     if not re.fullmatch('[a-f0-9]{40}',revision):raise RuntimeError('Invalid source revision')
-    if subprocess.check_output(['git','status','--porcelain','--untracked-files=normal','--','server','web','deploy','compose.yaml'],cwd=REPO,text=True).strip():
+    if subprocess.check_output(['git','status','--porcelain','--untracked-files=normal','--','server','web','deploy','compose.yaml','Dockerfile','requirements.txt','third_party/libinjection'],cwd=REPO,text=True).strip():
         raise RuntimeError('Commit the intended source changes before deploying')
     remote=subprocess.check_output(['git','ls-remote','origin','refs/heads/main'],cwd=REPO,text=True).split()[0]
     if remote!=revision:raise RuntimeError('Push or merge the current main revision before deploying')
@@ -394,11 +394,19 @@ def main():
         if not config_only:
             base_image=command("if docker image inspect openmarkingplatform/api:base >/dev/null 2>&1; then echo openmarkingplatform/api:base; else echo "+shlex.quote(image)+"; fi")
             if not re.fullmatch('[a-zA-Z0-9./:_-]+',base_image):raise RuntimeError('Invalid application base image reference')
-            dockerfile=out/'Dockerfile'
-            dockerfile.write_text('FROM '+base_image+'\nRUN rm -rf /app/server /app/web/dist\nCOPY server/ /app/server/\nCOPY web/dist/ /app/web/dist/\nLABEL org.opencontainers.image.revision='+revision+'\n',encoding='utf-8')
+            wheels=out/'wheels'
+            wheels.mkdir(exist_ok=True)
+            dependencies=[sys.executable,'-m','pip','download','--disable-pip-version-check','--only-binary=:all:',
+                          '--no-deps','--require-hashes','-r',str(REPO/'deploy/cloud-wheels.txt'),'--dest',str(wheels)]
+            cached=subprocess.run([*dependencies,'--no-index','--find-links',str(wheels)],capture_output=True)
+            if cached.returncode:
+                subprocess.run(dependencies,check=True)
             bundle=out/'context.tar.gz'
             with tarfile.open(bundle,'w:gz') as archive:
-                archive.add(dockerfile,arcname='Dockerfile')
+                archive.add(REPO/'Dockerfile',arcname='Dockerfile')
+                archive.add(REPO/'requirements.txt',arcname='requirements.txt')
+                archive.add(REPO/'third_party/libinjection',arcname='third_party/libinjection')
+                archive.add(wheels,arcname='wheels')
                 archive.add(REPO/'server',arcname='server',filter=lambda entry:None if '__pycache__' in Path(entry.name).parts or entry.name.endswith('.pyc') else entry)
                 archive.add(REPO/'web/dist',arcname='web/dist')
             command('install -d -m 0755 '+shlex.quote(release+'/build'))
@@ -406,7 +414,12 @@ def main():
             if command('sha256sum '+shlex.quote(release+'/build/context.tar.gz')).split()[0]!=hashlib.sha256(bundle.read_bytes()).hexdigest():raise RuntimeError('Upload checksum mismatch')
             phase('building_cloud_image',commit=revision)
             command('tar -xzf '+shlex.quote(release+'/build/context.tar.gz')+' -C '+shlex.quote(release+'/build'))
-            command('docker build --network=none --pull=false -q -t '+shlex.quote(tag)+' '+shlex.quote(release+'/build'),timeout=240)
+            command(shlex.join(['docker','build','--pull=false','--target','cloud-release','--build-arg',
+                                'CLOUD_BASE='+base_image,'--build-arg','DEBIAN_MIRROR=https://mirrors.cloud.tencent.com',
+                                '--build-arg','OMP_BUILD_COMMIT='+revision,
+                                '-q','-t',tag,release+'/build']),timeout=600)
+            native_check="from pathlib import Path; from server.http_guard_inspection import VERSION,engine_status; assert engine_status()=={'ready':True,'version':VERSION} and Path('/usr/local/share/licenses/libinjection/COPYING').is_file()"
+            command(shlex.join(['docker','run','--rm','--network=none','--entrypoint','python',tag,'-c',native_check]))
             command('rm -rf '+shlex.quote(release+'/build'))
         # Always take one validated recovery point before a deployment.
         backup_script=(REPO/'deploy/database_backup.py').read_text(encoding='utf-8')
@@ -424,6 +437,7 @@ def main():
         # The API resolves its trusted proxy address at startup.
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 api worker scheduler',timeout=240)
+        command("docker exec omp-production-api-1 python -c "+shlex.quote("from server.http_guard_inspection import engine_status; assert engine_status()['ready'], 'HTTP inspection engine unavailable'"))
         if cdn_domain:
             verify_cdn_origin(command,release,local_build,enable_pow,cdn_domain,origin_address)
             phase('cdn_origin_verified',domain=cdn_domain,origin_host=cdn_origin_host,port=8088)
@@ -473,7 +487,7 @@ def main():
             command(release_compose+'stop pow-pool',timeout=45)
         write(release+'/deployment.before.json',json.dumps(prior))
         write(BASE+'/deployment.json',json.dumps(metadata))
-        # Verify the recovery point again, then remove every older database backup.
+        # Rotate only recovery points registered by this release tool.
         command('docker cp '+shlex.quote(release+'/deploy/database_backup.py')+' omp-production-api-1:/tmp/omp-deployment-backup.py')
         rotation=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-deployment-backup.py complete '+recovery_id))
         changed=False

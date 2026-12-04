@@ -65,6 +65,7 @@ def https_ready(domain: str) -> bool:
     target = domain if domain == cdn_domain() else os.getenv('OMP_HTTPS_PROBE_TARGET') or domain
     try:
         context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((target, 443), timeout=2) as connection:
             with context.wrap_socket(connection, server_hostname=domain):
                 return True

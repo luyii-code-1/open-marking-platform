@@ -37,7 +37,7 @@ def test_websocket_origin_auth_no_query_token_and_revocation(tmp_path,monkeypatc
             response=client.post('/api/v1/projects',json={'name':'项目'},headers={'Authorization':'Bearer '+token})
             assert response.status_code==200
             event=socket.receive_json()
-            assert event=={'type':'invalidate','roots':['exam-catalog','projects']}
+            assert event=={'type':'invalidate','roots':sorted(realtime.ADMIN_ROOTS['projects'])}
             assert token not in json.dumps(event) and response.json()['id'] not in json.dumps(event)
             assert client.post('/api/v1/auth/logout',headers={'Authorization':'Bearer '+token}).status_code==200
             with pytest.raises(WebSocketDisconnect) as revoked:socket.receive_json()
@@ -59,8 +59,8 @@ def test_teacher_scope_assignment_removal_and_queue_coalescing(tmp_path,monkeypa
     person={'id':uid,'role':'teacher','name':'教师'}
     assert 'templates' in realtime.topics(person,current[uid],previous[uid],'assignments',assignment)
     task={'template_id':template['id'],'user_id':other,'score':10,'candidate_number':'123'}
-    assert realtime.topics(person,previous[uid],previous[uid],'tasks',task)=={'review-progress','dashboard','results','analysis'}
-    assert realtime.topics({'id':other,'role':'teacher'},previous[other],previous[other],'tasks',task)=={'review-progress','dashboard','results','analysis','tasks'}
+    assert realtime.topics(person,previous[uid],previous[uid],'tasks',task)=={'review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
+    assert realtime.topics({'id':other,'role':'teacher'},previous[other],previous[other],'tasks',task)=={'review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings','tasks'}
     foreign={**task,'template_id':str(uuid4()),'user_id':str(uuid4())}
     assert realtime.topics(person,previous[uid],previous[uid],'tasks',foreign)==set()
     async def coalesce():
@@ -104,7 +104,7 @@ def test_grouped_review_updates_keep_teacher_scope(tmp_path, monkeypatch):
             db.put(conn, 'tasks', {'template_id': template['id'], 'user_id': teacher_ids[0]})
     _, changes = hub.collect(clients)
     roots = {client.person['id']: updated for client, _, _, updated in changes}
-    assert roots[teacher_ids[0]] == {'tasks', 'dashboard', 'review-progress', 'results', 'analysis'}
-    assert roots[teacher_ids[1]] == {'dashboard', 'review-progress', 'results', 'analysis'}
+    assert roots[teacher_ids[0]] == {'tasks', 'dashboard', 'review-progress', 'results', 'analysis', 'gradebook', 'comparison', 'workspace', 'conversion-bindings'}
+    assert roots[teacher_ids[1]] == {'dashboard', 'review-progress', 'results', 'analysis', 'gradebook', 'comparison', 'workspace', 'conversion-bindings'}
     assert roots[teacher_ids[2]] == set()
 

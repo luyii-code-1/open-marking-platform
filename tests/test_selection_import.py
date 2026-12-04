@@ -65,6 +65,8 @@ def test_subject_rename_and_required_roster_snapshot(selection):
     group=f['create']('groups',{'name':'高一物理','subject_id':subject['id'],'grade_id':f['g1']['id']})
     path='/api/v1/groups/'+group['id']+'/roster'
     roster=lambda:client.get(path,headers=auth).json()['students']
+    assert roster()==[]
+    assert client.post(path+'/elective',headers=auth).status_code==200
     assert len(roster())==1
     f['create']('students',{'name':'新生','candidate_number':'0000124','class_id':f['c1']['id']})
     assert len(roster())==1

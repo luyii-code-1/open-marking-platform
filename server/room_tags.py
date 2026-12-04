@@ -1,6 +1,7 @@
 """Project-scoped labels with snapshots on scan batches and submissions."""
 import csv
 import io
+import json
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from .db import connect, find, get, objects, put
@@ -14,15 +15,32 @@ def project_for_group(db,group_id):
     return subject['project_id']
 
 
-def view(db,tags):
+def format_tags(tags, lookup_tag, lookup_grade):
     result=[]
     for saved in tags:
-        tag=get(db,saved['id'],'room-tags') or saved
+        tag=lookup_tag(saved['id']) or saved
         if not tag.get('group_id'):
             result.append(saved);continue
-        grade=get(db,tag.get('grade_id'),'grades') or {}
+        grade=lookup_grade(tag.get('grade_id')) or {}
         result.append({**tag,'grade_name':grade.get('name',''),'label':f"{grade.get('name','')}－{tag['name']}"})
     return result
+
+
+def view(db,tags):
+    return format_tags(tags,lambda identifier:get(db,identifier,'room-tags'),lambda identifier:get(db,identifier,'grades'))
+
+
+def batch_tag_views(db,batches):
+    def fetch(kind,ids):
+        if not ids:
+            return {}
+        rows=db.execute('SELECT id,body FROM objects WHERE kind=? AND deleted=0 AND id=ANY(?)',(kind,list(ids)))
+        return {identifier:json.loads(body) for identifier,body in rows}
+    saved=[tag for batch in batches for tag in batch.get('room_tags',[])]
+    tags=fetch('room-tags',{tag['id'] for tag in saved})
+    effective=[tags.get(tag['id'],tag) for tag in saved]
+    grades=fetch('grades',{tag['grade_id'] for tag in effective if tag.get('group_id') and tag.get('grade_id')})
+    return {batch['id']:format_tags(batch.get('room_tags',[]),tags.get,grades.get) for batch in batches}
 
 
 def progress(db,tag):

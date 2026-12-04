@@ -195,7 +195,7 @@ def review_projects(current=Depends(user)):
         db.execute('BEGIN')
         rows = db.execute("""
             SELECT p.id, json_extract(p.body,'$.name'), json_extract(p.body,'$.exam_status_mode'),
-                   json_extract(p.body,'$.created_at'), json_extract(p.body,'$.completed_at'),
+                   p.body::jsonb->'created_at', p.body::jsonb->'completed_at',
                    json_extract(s.body,'$.name'), t.id, count(*)
         """ + _PERSONAL_PROJECT_ASSIGNMENTS + ' GROUP BY p.id,p.body,s.id,s.body,t.id ORDER BY max(p.rowid) DESC,s.id,t.id',
             (current['id'], current['id']))

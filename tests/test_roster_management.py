@@ -22,6 +22,7 @@ def test_candidates_include_existing_and_available_students_and_keep_grade_scope
     r('PUT','electives',{'grade_id':f['grade']['id'],'subject':f['subject']['name'],'kind':'elective','student_ids':[f['students'][0]['id']]})
     group=f['post']('groups',{'name':'选科题卡','subject_id':f['subject']['id'],'grade_id':f['grade']['id']})
     base='groups/'+group['id']+'/roster'
+    r('POST',base+'/elective')
     candidates=r('GET',base+'/candidates')['students']
     assert len(candidates)==3 and sum(s['in_roster'] for s in candidates)==1
     outcome=r('POST',base+'/add-students',{'student_ids':[f['students'][0]['id'],f['students'][1]['id']]})
@@ -35,7 +36,7 @@ def test_candidates_include_existing_and_available_students_and_keep_grade_scope
 
 def test_remove_members_keeps_scanned_and_scored_business_records(school):
     f=school;r=f['request']
-    group=f['post']('groups',{'name':'名单管理题卡','subject_id':f['subject']['id'],'grade_id':f['grade']['id']})
+    group=f['post']('groups',{'name':'名单管理题卡','subject_id':f['subject']['id'],'grade_id':f['grade']['id'],'roster_mode':'grade'})
     template=f['post']('templates',{'group_id':group['id'],'name':'主观题卡','paper':'A4','sides':1,'questions':[{'number':1,'type':'subjective','points':10,'review_mode':'single','regions':[{'page':1,'x':15,'y':100,'width':60,'height':16}]}]})
     template=f['post']('templates/'+template['id']+'/publish')
     account={'username':'roster-reviewer','name':'阅卷教师','password':'teacher-password','role':'teacher'}

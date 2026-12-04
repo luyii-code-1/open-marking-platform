@@ -12,6 +12,8 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
   useEffect(()=>{
     let stopped=false,awaitingProof=false,socket:WebSocket|null=null,retryTimer:ReturnType<typeof setTimeout>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined,attempt=0,all=false
     const pending=new Set<string>()
+    let handshakeTimer:ReturnType<typeof setTimeout>|undefined
+    function finishHandshake(){if(handshakeTimer)clearTimeout(handshakeTimer);handshakeTimer=undefined}
     function flush(){flushTimer=undefined;if(stopped)return;announceChanges(all?undefined:[...pending]);pending.clear();all=false}
     function changed(roots?:string[]){if(!roots)all=true;else roots.forEach(root=>pending.add(root));if(!flushTimer)flushTimer=setTimeout(flush,1000)}
     function connect(){
@@ -19,11 +21,12 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
       if(!navigator.onLine){return}
       const target=new URL('/api/v1/events',location.href);target.protocol=location.protocol==='https:'?'wss:':'ws:'
       const signedToken=currentToken(),active=new WebSocket(target.href);socket=active
+      handshakeTimer=setTimeout(()=>{if(socket===active)active.close()},15000)
       active.onopen=()=>{if(stopped||currentToken()!==signedToken)active.close();else active.send(JSON.stringify({type:'auth',token:signedToken}))}
       active.onmessage=event=>{
         if(stopped||socket!==active)return
         let value:{type:string;roots?:string[];reason?:string;detail?:string};try{value=JSON.parse(event.data)}catch{return}
-        if(value.type==='ready'){attempt=0;changed()}
+        if(value.type==='ready'){finishHandshake();attempt=0;changed()}
         else if(value.type==='invalidate')changed(value.roots)
         else if(value.type==='sync')changed()
         else if(value.type==='ping')active.send('{"type":"pong"}')
@@ -36,6 +39,7 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
       }
       active.onclose=event=>{
         if(stopped||socket!==active)return
+        finishHandshake()
         socket=null
         if(event.code===4403){
           if(currentToken()!==signedToken)return
@@ -58,8 +62,8 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
     }
     function online(){if(retryTimer)clearTimeout(retryTimer);if(!socket||socket.readyState===WebSocket.CLOSED)connect()}
     function visibility(){if(document.visibilityState==='visible'){changed();online()}}
-    window.addEventListener('online',online);document.addEventListener('visibilitychange',visibility);retryTimer=setTimeout(connect,0)
-    return()=>{stopped=true;if(retryTimer)clearTimeout(retryTimer);if(flushTimer)clearTimeout(flushTimer);window.removeEventListener('online',online);document.removeEventListener('visibilitychange',visibility);if(socket?.readyState===WebSocket.OPEN)socket.close()}
+    window.addEventListener('online',online);document.addEventListener('visibilitychange',visibility);retryTimer=setTimeout(connect,Math.random()*750)
+    return()=>{stopped=true;finishHandshake();if(retryTimer)clearTimeout(retryTimer);if(flushTimer)clearTimeout(flushTimer);window.removeEventListener('online',online);document.removeEventListener('visibilitychange',visibility);if(socket&&socket.readyState<WebSocket.CLOSING)socket.close()}
   },[user.id])
   return null
 }

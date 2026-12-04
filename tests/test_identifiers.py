@@ -1,7 +1,6 @@
 import json
 import multiprocessing
 from uuid import uuid4
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from server import db
@@ -39,16 +38,16 @@ def test_simultaneous_api_and_worker_startup(tmp_path,populated):
             if process.is_alive():process.terminate();process.join()
     with db.connect(tmp_path) as con:
         assert con.execute("SELECT COUNT(*) FROM schema_migrations WHERE name='postgres-v1'").fetchone()[0]==1
-        assert con.execute("SELECT COUNT(*) FROM schema_migrations WHERE name='identifiers-v1'").fetchone()[0]==1
+        assert con.execute("SELECT COUNT(*) FROM schema_migrations WHERE name='drop-identifiers-v1'").fetchone()[0]==1
         assert con.execute('SELECT COUNT(*) FROM scanned_groups').fetchone()[0]==0
         if populated:
-            assert con.execute('SELECT retired FROM identifiers WHERE id=?',(question,)).fetchone()[0]==1
+            assert con.execute("SELECT to_regclass(current_schema()||'.identifiers')").fetchone()[0] is None
             assert db.get(con,template['id'])['questions']==[]
             grades=db.objects(con,'grades')
             assert len(grades)==1 and db.get(con,cls['id'])['grade_id']==grades[0]['id']
 
 
-def test_question_ids_global_retired_and_transactional_through_api(tmp_path,monkeypatch):
+def test_template_scoped_question_ids_and_transactional_edits(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path)
     with TestClient(app) as client:
         account={'username':'admin','password':'administrator-password','name':'管理员'}
@@ -64,9 +63,9 @@ def test_question_ids_global_retired_and_transactional_through_api(tmp_path,monk
         def create(value):return client.post('/api/v1/templates',json=value,headers=headers)
         saved=create(body);assert saved.status_code==200,saved.text
         tid=saved.json()['id'];url='/api/v1/templates/'+tid
-        assert create(body).status_code==409
-        assert create({**body,'questions':[{**question,'id':login['user']['id']}]}).status_code==409
-        assert create({**body,'questions':[{**question,'id':project['id']}]}).status_code==409
+        copied=create(body)
+        assert copied.status_code==200 and copied.json()['id']!=tid
+        assert copied.json()['questions'][0]['id']==question['id']
         assert create({**body,'questions':[question,question]}).status_code==409
         assert create({**body,'questions':[None]}).status_code==422
         assert create({**body,'questions':[{**question,'id':'invalid'}]}).status_code==422
@@ -74,66 +73,54 @@ def test_question_ids_global_retired_and_transactional_through_api(tmp_path,monk
         assert edited.status_code==200
         version=edited.json()['draft_version']
         unused=str(uuid4())
-        failed=client.put(url,json={'draft_version':version,'questions':[{**question,'id':unused},{**question,'id':project['id']}]},headers=headers)
+        failed=client.put(url,json={'draft_version':version,'questions':[{**question,'id':unused},{**question,'id':unused,'number':2}]},headers=headers)
         assert failed.status_code==409
         with db.connect() as connection:
-            assert not connection.execute('SELECT 1 FROM identifiers WHERE id=?',(unused,)).fetchone()
             assert db.get(connection,tid)['questions']==[question]
         copied=create({**body,'name':'副本','questions':[{**question,'id':str(uuid4())}]})
         assert copied.status_code==200
         removed=client.put(url,json={'draft_version':version,'questions':[]},headers=headers)
         assert removed.status_code==200
-        assert client.put(url,json={'draft_version':removed.json()['draft_version'],'questions':[question]},headers=headers).status_code==409
-        assert create(body).status_code==409
-    # A restart cannot make a removed question available again.
+        restored=client.put(url,json={'draft_version':removed.json()['draft_version'],'questions':[question]},headers=headers)
+        assert restored.status_code==200
     db.initialize()
     with db.connect() as connection:
-        row=connection.execute('SELECT retired FROM identifiers WHERE id=?',(question['id'],)).fetchone()
-        assert row['retired']==1
+        assert db.get(connection,tid)['questions'][0]['id']==question['id']
 
 
-def test_user_object_delete_tombstones_and_direct_sql_collision(tmp_path,monkeypatch):
-    monkeypatch.setattr(db,'ROOT',tmp_path);db.initialize()
-    for invalid in (None,'invalid',str(uuid4()).upper()):
-        with pytest.raises(psycopg.IntegrityError), db.connect() as connection:
-            connection.execute('INSERT INTO users VALUES(?,?,?,?,?)',(invalid,'bad','name','teacher','hash'))
+def test_deleted_business_record_keeps_object_id_reserved(tmp_path,monkeypatch):
+    from server.identifiers import InvalidIdentifier
+    monkeypatch.setattr(db,'ROOT',tmp_path)
+    db.initialize()
     with db.connect() as connection:
         obj=db.put(connection,'groups',{'name':'组'})
-    with pytest.raises(psycopg.IntegrityError), db.connect() as connection:
-        connection.execute('INSERT INTO users VALUES(?,?,?,?,?)',(obj['id'],'user','name','teacher','hash'))
+    for invalid in ('invalid',str(uuid4()).upper()):
+        with pytest.raises(InvalidIdentifier), db.connect() as connection:
+            db.put(connection,'groups',{'id':invalid})
+    with pytest.raises(IdentifierConflict), db.connect() as connection:
+        db.put(connection,'subjects',{'id':obj['id']})
     with db.connect() as connection:
         connection.execute('UPDATE objects SET deleted=1 WHERE id=?',(obj['id'],))
-    with db.connect() as connection:
-        with pytest.raises(IdentifierConflict):db.put(connection,'groups',obj)
-    with pytest.raises(psycopg.IntegrityError), db.connect() as connection:
-        connection.execute('UPDATE objects SET deleted=0 WHERE id=?',(obj['id'],))
-    with db.connect() as connection:
-        identifier=str(uuid4())
-        connection.execute('INSERT INTO users VALUES(?,?,?,?,?)',(identifier,'user','name','teacher','hash'))
-        connection.execute('DELETE FROM users WHERE id=?',(identifier,))
-    with pytest.raises(psycopg.IntegrityError), db.connect() as connection:
-        connection.execute('INSERT INTO users VALUES(?,?,?,?,?)',(identifier,'new','name','teacher','hash'))
-    with db.connect() as connection:
-        connection.execute('DELETE FROM objects WHERE id=?',(obj['id'],))
-    with db.connect() as connection:
-        with pytest.raises(IdentifierConflict):db.put(connection,'projects',{'id':obj['id']})
+    with pytest.raises(IdentifierConflict), db.connect() as connection:
+        db.put(connection,'groups',obj)
 
 
-def test_migration_reserves_removed_questions_from_template_history(tmp_path,monkeypatch):
-    monkeypatch.setattr(db,'ROOT',tmp_path);db.initialize()
-    removed=str(uuid4());active=str(uuid4())
+def test_legacy_identifier_registry_migration_preserves_template_history(tmp_path,monkeypatch):
+    monkeypatch.setattr(db,'ROOT',tmp_path)
+    db.initialize()
+    question=str(uuid4())
     with db.connect() as connection:
-        template=db.put(connection,'templates',{'questions':[{'id':removed},{'id':active}]})
-        template['questions']=[{'id':active}];db.put(connection,'templates',template)
-        # Reconstruct an earlier schema with template history but no identifier registry.
-        connection.execute('DELETE FROM identifiers')
-        from server.identifiers import backfill_identifiers
-        backfill_identifiers(connection)
-    db.initialize();db.initialize()
+        template=db.put(connection,'templates',{'questions':[{'id':question}]})
+        db.put(connection,'templates',{**template,'questions':[]})
+        connection.execute('CREATE TABLE identifiers(id text PRIMARY KEY, retired integer)')
+        connection.execute('INSERT INTO identifiers VALUES(?,1)',(question,))
+        connection.execute("DELETE FROM schema_migrations WHERE name='drop-identifiers-v1'")
+    db.initialize()
+    db.initialize()
     with db.connect() as connection:
-        rows={r['id']:r['retired'] for r in connection.execute("SELECT * FROM identifiers WHERE kind='questions'")}
-        assert rows=={removed:1,active:0}
-        with pytest.raises(IdentifierConflict):db.put(connection,'groups',{'id':removed,'name':'不可复用'})
+        assert connection.execute("SELECT to_regclass(current_schema()||'.identifiers')").fetchone()[0] is None
+        entries=[json.loads(row[0]) for row in connection.execute('SELECT body FROM audit WHERE object_id=? ORDER BY rowid',(template['id'],))]
+        assert [entry['questions'] for entry in entries]==[[{'id':question}],[]]
 
 
 def test_account_events_record_actor_without_password_or_token(tmp_path,monkeypatch):

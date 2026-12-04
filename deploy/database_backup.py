@@ -126,21 +126,14 @@ def deployment_backup(root, action, release):
             raise ValueError('该版本尚无已验证的部署备份')
         live_identity = verify(snapshot, info['sha256'])
 
-        # A completed deployment keeps exactly its verified database recovery point.
-        # Preview every candidate, reject links, and fence paths to this backup root.
+        # The deployment journal owns only the snapshots it created.
         obsolete = {}
-        for path in backups.rglob('*'):
-            if directory in path.parents or path == snapshot or path.is_dir():
+        for old, metadata in records.items():
+            if old == release:
                 continue
-            if path.is_symlink() or not path.resolve().is_relative_to(backups.resolve()):
-                raise ValueError('备份清理路径超出备份目录')
-            if path.suffix.lower() in ('.ompdb','.sqlite3','.sqlite3-shm','.sqlite3-wal','.sqlite','.db','.dump','.sql','.bak','.zip','.gz'):
-                obsolete[path] = identity(path.stat(follow_symlinks=False))
-        if os.environ.get('OMP_DATABASE_URL','').startswith(('postgresql:','postgres:')):
-            for name in ('omp.sqlite3','omp.sqlite3-wal','omp.sqlite3-shm'):
-                path=root/name
-                if path.is_symlink():raise ValueError('旧数据库路径是符号链接')
-                if path.is_file() and path.resolve().parent==root.resolve():obsolete[path]=identity(path.stat(follow_symlinks=False))
+            path = backups / f'pre-deploy-{release_id(old)}.ompdb'
+            if path.exists() or path.is_symlink():
+                obsolete[path] = verify(path, metadata['sha256'])
         with rotation_transaction() as db:
             if identity(snapshot.stat(follow_symlinks=False)) != live_identity:
                 raise ValueError('当前发布恢复点已变化，请重新校验')
@@ -149,16 +142,11 @@ def deployment_backup(root, action, release):
                 if identity(path.stat(follow_symlinks=False)) != old_identity:
                     raise ValueError(f'备份文件已变化：{path.name}')
                 removed.append(path)
-            state.update(current=release, records={release: info}, retire=[])
-            write_json(state_path, state)
             for path in removed:
                 path.unlink()
-            from server.db import objects,put
-            removed_names={path.name for path in removed}
-            for record in objects(db,'database-backups'):
-                if record.get('filename') in removed_names:
-                    record['status']='deleted';put(db,'database-backups',record)
             sync_directory(backups)
+            state.update(current=release, records={release: info}, retire=[])
+            write_json(state_path, state)
         return {'backup': str(snapshot), 'removed': [path.name for path in removed]}
 
 

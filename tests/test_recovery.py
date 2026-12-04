@@ -233,3 +233,22 @@ def test_automatic_backup_is_singleton_skips_disabled_jobs_and_keeps_manual_back
         backups.create(None, scheduled={**scheduled['payload'], 'backup_id': str(uuid4())})
         assert client.get('/api/v1/system/backups', headers=headers).json() == []
         assert client.post('/api/v1/system/backup', headers=headers).json()['origin'] == 'manual'
+
+
+def test_daily_rotation_keeps_latest_five_and_leaves_other_backups_intact(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        _, headers, *_ = seed(client, tmp_path)
+        manual = client.post('/api/v1/system/backup', headers=headers).json()
+        directory = tmp_path / 'backups'
+        deployment = directory / 'pre-release.ompdb'
+        shutil.copyfile(directory / manual['filename'], deployment)
+        schedule = backups.set_enabled(True, None)
+        assert backups.datetime.fromtimestamp(schedule['next_run'], backups.BEIJING).strftime('%H:%M') == '03:00'
+        daily = [backups.create(None, {'backup_id': str(uuid4()), 'generation': schedule['generation']}) for _ in range(7)]
+        rows = client.get('/api/v1/system/backups', headers=headers).json()
+        assert {row['id'] for row in rows if row['origin'] == 'automatic'} == {row['id'] for row in daily[-5:]}
+        assert all(not (directory / row['filename']).exists() for row in daily[:2])
+        for row in [manual, *daily[-5:]]:
+            assert backups.checksum(directory / row['filename']) == row['sha256']
+        assert backups.checksum(deployment) == manual['sha256']
