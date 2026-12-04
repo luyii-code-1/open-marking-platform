@@ -148,3 +148,6 @@ html, body, #root { height: 100%; margin: 0; }
   .scanner-content.ant-layout-content { padding-block: 6px; }
   .scan-workspace { gap: 6px; }
 }
+.scan-choice-results { display: flex; flex-wrap: wrap; gap: 5px; }
+.scan-choice-editor { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0 12px; }
+.scan-pending-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }

@@ -172,6 +172,30 @@ internal static class ScannerBridgeSelfTest
             "The timeout interrupted an in-flight page save or lost an acknowledged page.");
     }
 
+    private static async Task CheckReviewQueue(string settingsRoot)
+    {
+        var queue=new LocalQueue(Path.Combine(settingsRoot,"recognition-review"));
+        var batch=new BatchRow {Id=Guid.NewGuid().ToString(),ServerUrl="https://review.example/api/v1/",
+            ProjectId=Guid.NewGuid().ToString(),GroupId=Guid.NewGuid().ToString(),LocalGroupId=Guid.NewGuid().ToString(),Sides=1,
+            TemplateJson="""{"candidate_length":3}"""};
+        queue.AddBatch(batch);queue.SaveDesktopBatch(batch);
+        using var image=new System.Drawing.Bitmap(48,64);
+        var captured=queue.AddPage(batch,"front",image,deferInspection:true);
+        const string before="""{"candidate_number":"123","selections":{"q":["A","C"]}}""";
+        const string after="""{"candidate_number":"123","selections":{"q":["C"]},"recognition_review_id":"review"}""";
+        queue.PageRecognized(captured.CaptureId,before);
+        var original=queue.Pages(batch.Id).Single();
+        queue.SaveCorrection(batch,original,after);
+        Check(queue.Pages(batch.Id).Single().RecognitionJson==after && queue.Batches().Single().Status=="local_paired","Approved result lost.");
+        var rejected=false;
+        try {queue.SaveCorrection(batch,original,before);}
+        catch(InvalidOperationException){rejected=true;}
+        Check(rejected && queue.Pages(batch.Id).Single().RecognitionJson==after,"Stale edit replaced an approved result.");
+        using var controller=new DesktopController(queue,selfTest:true);
+        var targets=JsonSerializer.SerializeToElement(await controller.Invoke("pendingTasks",JsonSerializer.SerializeToElement(new{})));
+        Check(targets.GetArrayLength()==1 && targets[0].GetProperty("scope_key").GetString()==OnlineWorkspace.ScopeKeyForLocal(batch),"Exit target lost its batch scope.");
+    }
+
     private static async Task CheckCaptureResume(string settingsRoot)
     {
         const string feederStop = "Simulated feeder skew";
@@ -394,6 +418,7 @@ internal static class ScannerBridgeSelfTest
             await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
+            await CheckReviewQueue(settingsRoot);
             await CheckStatisticsUnitPool(settingsRoot);
             var oldStatisticsBatch = new BatchRow {
                 Id = Guid.NewGuid().ToString(), ConfigSha256 = "statistics-old-hash",

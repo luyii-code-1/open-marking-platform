@@ -13,8 +13,8 @@
 [Setup]
 AppId={{91DE2170-7F7E-4ED0-A384-E0956AEB5E8F}
 AppName={#ScannerName}
-AppVersion=0.1.29
-VersionInfoVersion=0.1.29.0
+AppVersion=0.1.30
+VersionInfoVersion=0.1.30.0
 VersionInfoProductName={#ScannerName}
 SetupIconFile=..\omp.ico
 AppPublisher=Open Marking Platform

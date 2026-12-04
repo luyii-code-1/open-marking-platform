@@ -8,12 +8,14 @@ import { Alert, App, Card, Drawer, Empty, Form, Input, Modal, Radio, Segmented, 
 import { Button } from './Button'
 import { describeCandidateMatch, type SnapshotIndex } from './ScanDesk'
 import { scannerCall } from './scanner-bridge'
-import { paperFaces, type DeskFace, type DeskPaper } from './scannerWorkflow'
+import { paperFaces, type DeskFace, type DeskPaper, type ScanQuestion } from './scannerWorkflow'
+import { ScannerRecognition } from './ScannerRecognition'
 
 type Group = {
+  id: string
   template: {
     candidate_length?: number
-    questions?: { id: string; number: number; regions: { page: number }[] }[]
+    questions?: ScanQuestion[]
   }
 }
 type Answer = {
@@ -25,6 +27,8 @@ type Answer = {
   sides: { id: string }[]
 }
 type ReviewProps = {
+  reviewApi: boolean
+  scopeKey: string
   paper: DeskPaper
   group: Group
   rosterByNumber: SnapshotIndex
@@ -43,19 +47,21 @@ type DrawerProps = ReviewProps & {
   onClose: () => void
 }
 
-function PageImage({ face, view, zoom }: { face: DeskFace; view: 'original' | 'corrected'; zoom: number }) {
+function PageImage({ face, view, zoom, online }: { face: DeskFace; view: 'original' | 'corrected'; zoom: number; online: boolean }) {
   const [image, setImage] = useState<{ url: string; corrected: boolean }>()
   const [error, setError] = useState('')
   useEffect(() => {
     let active = true
-    if (face.local_file_available !== false) {
-      scannerCall<{ url: string; corrected: boolean }>('originalPage', { batch_id: face.batch_id, page_id: face.id, view })
+    setImage(undefined); setError('')
+    const cloud = face.local_file_available === false
+    if (!cloud || online && face.synced && face.review_editable !== undefined) {
+      scannerCall<{ url: string; corrected: boolean }>('originalPage', { batch_id: face.batch_id, page_id: face.id, view, cloud })
         .then(result => { if (active) setImage(result) })
         .catch(reason => { if (active) setError(reason.message) })
     }
     return () => { active = false }
-  }, [face.batch_id, face.id, face.local_file_available, view])
-  if (face.local_file_available === false) return <Empty description="本机未保留此面图像" />
+  }, [face.batch_id, face.id, face.local_file_available, face.synced, face.review_editable, online, view])
+  if (face.local_file_available === false && !(online && face.synced && face.review_editable !== undefined)) return <Empty description="本机未保留此面图像" />
   if (error) return <Alert type="warning" showIcon message={error} />
   if (!image) return <Spin aria-label="正在读取答卷图像" />
   return <>
@@ -85,7 +91,7 @@ function CutPreview({ face, group, onClose }: { face: DeskFace; group: Group; on
   </Modal>
 }
 
-function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, online, legacy, locked, action, onExclude, excludeFaceOnly, nextBlocked }: ReviewProps & {
+function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attendance, online, reviewApi, legacy, locked, action, onExclude, excludeFaceOnly, nextBlocked }: ReviewProps & {
   nextBlocked: () => void
 }) {
   const { message, modal } = App.useApp()
@@ -101,7 +107,7 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
   const faces = paperFaces(paper)
   const face = faces.find(item => item.side === side) || faces[0]
   const front = paper.front
-  const editable = !anonymous && !!front && (front.editable ?? (legacy && !front.synced && front.status !== 'excluded'))
+  const editable = !anonymous && !!front && (!reviewApi || front.review_editable === undefined) && (front.editable ?? (legacy && !front.synced && front.status !== 'excluded'))
   const batchId = front?.batch_id
   const frontId = front?.id
   useEffect(() => {
@@ -167,7 +173,7 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
           {face && <Segmented size="small" aria-label="答卷面" value={face.side} onChange={value => setSide(String(value))}
             options={faces.map(item => ({ value: item.side, label: item.side === 'front' ? '正面' : '背面',
               icon: item.side === 'front' ? <FileOutlined /> : <CopyOutlined /> }))} />}
-          <Segmented size="small" aria-label="图像版本" value={view} disabled={!face || face.local_file_available === false}
+          <Segmented size="small" aria-label="图像版本" value={view} disabled={!face || (face.local_file_available === false && !(online && reviewApi && face.synced && face.review_editable !== undefined))}
             onChange={value => setView(value as 'original' | 'corrected')}
             options={[{ value: 'original', label: '原图', icon: <PictureOutlined /> }, { value: 'corrected', label: '校正图', icon: <ScanOutlined /> }]} />
           {face?.local_cut_available && <Button size="small" icon={<ScissorOutlined />} onClick={() => setPreview(true)}>查看切题</Button>}
@@ -179,7 +185,7 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
         </Space.Compact>
       </div>
       <div className="scan-review-canvas" tabIndex={0} aria-label="答卷图像">
-        {face ? <PageImage key={face.id + view + face.local_file_available} face={face} view={view} zoom={zoom} /> : <Empty description="暂无图像" />}
+        {face ? <PageImage key={face.id + view + face.local_file_available} face={face} view={view} zoom={zoom} online={online && reviewApi} /> : <Empty description="暂无图像" />}
       </div>
     </div>
     <div className="scan-review-aside">
@@ -187,6 +193,8 @@ function PaperReview({ paper, group, rosterByNumber, anonymous, attendance, onli
         {paper.stage_label}
       </Tag></div>
       {paper.issue_detail && <Alert type={paper.stage_group === 'blocked' ? 'warning' : 'info'} showIcon message={paper.issue_detail} />}
+      {face && <ScannerRecognition key={face.id} face={face} questions={group.template.questions || []} anonymous={anonymous} attendance={attendance}
+        groupId={group.id} scopeKey={scopeKey} online={online} locked={locked || !reviewApi} action={action} />}
       {reviewError && <Alert type="warning" showIcon message="无法读取身份核对记录" description={reviewError} />}
       {editable && answer?.editable && <Card size="small" title={<Space><IdcardOutlined />身份核对</Space>}>
         <Form layout="vertical" disabled={locked} onFinish={() => void save(true)}>

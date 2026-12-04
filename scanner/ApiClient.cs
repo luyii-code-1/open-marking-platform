@@ -213,6 +213,38 @@ public sealed partial class ApiClient : IDisposable
         return await Read(response, cancel);
     }
 
+    internal async Task<object> CloudPagePreview(Guid batch,Guid page,bool corrected,CancellationToken cancel)
+    {
+        await EnsureIdentity(cancel);
+        using var response=await _http.GetAsync($"scanner/batches/{batch}/pages/{page}/preview?corrected={(corrected?"true":"false")}",HttpCompletionOption.ResponseHeadersRead,cancel);
+        if(!response.IsSuccessStatusCode)await Read(response,cancel);
+        await response.Content.LoadIntoBufferAsync(40*1024*1024,cancel);
+        var bytes=await response.Content.ReadAsByteArrayAsync(cancel);
+        var mime=bytes.AsSpan().StartsWith(new byte[]{137,80,78,71})?"image/png":"image/jpeg";
+        return new{url=$"data:{mime};base64,"+Convert.ToBase64String(bytes),
+            corrected=response.Headers.TryGetValues("X-OMP-Corrected",out var values)&&values.FirstOrDefault()=="1"};
+    }
+
+    // The human session is independent of the scanner device session.
+    internal async Task<JsonElement> SubmitAdministratorReview(string username, string password, Guid? cloudPage,
+        object body, CancellationToken cancel)
+    {
+        var login = await RegisterRequest("auth/login", new { username, password, portal = "system_admin" }, cancel);
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.GetProperty("token").GetString());
+        try
+        {
+            if (cloudPage is not Guid page) return await PostCore("scanner/recognition-reviews", body, cancel);
+            using var response = await _http.PutAsJsonAsync($"pages/{page}", body, cancel);
+            return await Read(response, cancel);
+        }
+        finally
+        {
+            try { await PostCore("auth/logout", new { }, cancel); }
+            catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ApiException) { }
+            _http.DefaultRequestHeaders.Authorization = null;
+        }
+    }
+
     public async Task<JsonElement> Post(string route, object? value = null, CancellationToken cancel = default)
     {
         await EnsureIdentity(cancel);

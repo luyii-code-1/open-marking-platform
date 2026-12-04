@@ -148,7 +148,8 @@ def login(body: Login,request:Request=None):
         stored=row['password'] if row else password_hash('invalid-password')
         if not hmac.compare_digest(stored,password_hash(body.password,stored.split(':')[0])) or row is None:
             raise HTTPException(401,'账号或密码错误')
-        if body.portal not in (None,'admin','marking'):raise HTTPException(422,'登录入口无效')
+        if body.portal not in (None,'admin','marking','system_admin'):raise HTTPException(422,'登录入口无效')
+        if body.portal=='system_admin' and row['role']!='admin':raise HTTPException(403,'扫描台覆盖识读结果需要系统管理员权限')
         if body.portal=='admin' and row['role'] not in ('admin','manager'):raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
         from .accounts import session
         db.execute('BEGIN IMMEDIATE')
@@ -645,6 +646,10 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if not fronts or (template['sides']==2 and len(fronts)!=len(backs)): raise HTTPException(409,'正反面数量不符')
         if any(p['status']=='received' for p in page_list):raise HTTPException(425,'页面正在后台识别，请稍后重试')
         if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
+        if body and body.get('normal_only') is True:
+            from .scanner_reviews import has_single_overmark
+            if has_single_overmark(template,page_list):
+                raise HTTPException(409,'单选题存在多涂，请核对后再确认正常卷')
         if anonymous:
             from .statistics_projects import confirm
             page_sets=[[front]+([backs[i]] if template['sides']==2 else []) for i,front in enumerate(fronts)]
@@ -740,6 +745,8 @@ from .deletion import router as deletion_router
 app.include_router(deletion_router)
 from .scanner_pipeline import router as scanner_pipeline_router
 app.include_router(scanner_pipeline_router)
+from .scanner_reviews import router as scanner_reviews_router
+app.include_router(scanner_reviews_router)
 from .room_tags import router as room_tags_router
 app.include_router(room_tags_router)
 from .scanner_workbench import router as scanner_workbench_router

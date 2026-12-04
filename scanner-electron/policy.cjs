@@ -20,5 +20,14 @@ function validateRequest(value) {
   if (!value || typeof value.id !== 'string' || !value.id.length || value.id.length > 100 || value.protocol !== protocol || !methods.has(value.method) || !value.args || typeof value.args !== 'object' || Array.isArray(value.args) || JSON.stringify(value).length > 2 * 1024 * 1024) throw new Error('客户端请求无效。')
   return value
 }
-module.exports = { protocol, serverUrl, pageUrl, allowed, validateRequest, localUrl: file => pathToFileURL(file).href }
+function navigationAllowed(url, server, localPage) {
+  if (allowed(url, server, localPage)) return true
+  try {
+    const target = new URL(url)
+    return !!server && !target.username && !target.password && target.origin === new URL(server).origin && target.pathname === '/api/waf-pow/'
+  } catch { return false }
+}
+methods.add('reviewRecognition')
+methods.add('pendingTasks')
+module.exports = { protocol, serverUrl, pageUrl, allowed, navigationAllowed, validateRequest, localUrl: file => pathToFileURL(file).href }
 

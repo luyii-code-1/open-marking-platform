@@ -108,6 +108,29 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
         subjects = find(db, 'subjects', project_id=identifier); subject_ids = {s['id'] for s in subjects}
         groups = [g for g in objects(db, 'groups') if g.get('subject_id') in subject_ids]
         packaged = []
+        candidate_flags = {}
+        if 'recognition-review-1' in capability.split(','):
+            # Return numbers and counts within this project. Images and page IDs stay scoped to the device.
+            rows = db.execute("""
+                SELECT json_extract(g.body,'$.subject_id') AS subject, json_extract(p.body,'$.candidate_number') AS number,
+                       COUNT(*) AS total,
+                       SUM(CASE WHEN COALESCE(json_extract(b.body,'$.scanner_device_id'),'') <> ?
+                                AND COALESCE(json_extract(p.body,'$.linked_submission_id'),'')=''
+                                AND json_extract(b.body,'$.status') <> 'paired' THEN 1 ELSE 0 END) AS other_pending
+                FROM objects s JOIN objects g ON json_extract(g.body,'$.subject_id')=s.id
+                JOIN objects b ON json_extract(b.body,'$.group_id')=g.id
+                JOIN objects p ON json_extract(p.body,'$.batch_id')=b.id
+                WHERE s.kind='subjects' AND s.deleted=0 AND json_extract(s.body,'$.project_id')=?
+                  AND g.kind='groups' AND g.deleted=0 AND b.kind='scan-batches' AND b.deleted=0 AND p.kind='pages' AND p.deleted=0
+                  AND json_extract(p.body,'$.side')='front' AND COALESCE(json_extract(p.body,'$.excluded'),'false') <> 'true'
+                GROUP BY json_extract(g.body,'$.subject_id'),json_extract(p.body,'$.candidate_number')
+            """,(current.get('device_id') or current['id'],identifier))
+            for row in rows:
+                number = row['number']
+                if number and number.isascii() and number.isdigit() and (row['total'] > 1 or row['other_pending']):
+                    flags = candidate_flags.setdefault(row['subject'], {'duplicates': [], 'other_pending': []})
+                    if row['total'] > 1: flags['duplicates'].append(number)
+                    if row['other_pending']: flags['other_pending'].append(number)
         school_directory = {s['id']: s for s in objects(db, 'students')}
         grade_names = {g['id']: g['name'] for g in objects(db, 'grades')}
         for group in groups:
@@ -149,7 +172,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
         from .room_tags import view,progress
         rooms=[] if statistics else [{**view(db,[t])[0],**progress(db,t)} for t in find(db,'room-tags',project_id=identifier)]
         return {'protocol': 'omp-scanner-4', 'engine_version': ENGINE_VERSION,
-                'room_tags':rooms,
+                'room_tags':rooms, 'subject_candidate_flags':candidate_flags, 'recognition_review':True,
                 'project': {k: project[k] for k in ('id', 'name', 'status', 'category', 'required_scanner_capability', *STATUS_FIELDS) if k in project},
                 'subjects': [{k: s[k] for k in ('id', 'name', 'default_group_id') if k in s} for s in subjects], 'groups': packaged}
 
@@ -340,6 +363,12 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
             try: verify_result(template, side, result, original, corrected, packed)
             except (TypeError, KeyError, cv2.error): raise HTTPException(422, '本地识读清单结构无效')
             existing = get(db, capture_id, 'pages')
+            review = None
+            if 'recognition_review_id' in result:
+                from .scanner_reviews import approved_review
+                review = approved_review(db, result['recognition_review_id'], batch, capture_id, side, result)
+                if existing and existing.get('recognition_review_id') != result['recognition_review_id']:
+                    raise HTTPException(409, '此页已上传，请在云端核对')
             correction=result.get('operator_correction')
             matched_student = None
             if 'operator_correction' in result:
@@ -373,7 +402,10 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
                                    **({'upload_format':'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts':result['cuts']}),
                                    **({'operator_correction':correction,'corrected_by':current['id']} if correction else {}),
                                    'candidate_number': result['candidate_number'], 'selections': result['selections'],
-                                   'absent_mark': verified_absence(template,side,result,corrected), 'recognition_engine': result['engine_version'], 'recognition_source': 'device',
+                                   **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
+                                       'correction_reason': review['reason']} if review else {}),
+                                   'absent_mark': result['absent_mark'] if review and review['absence_changed'] else verified_absence(template,side,result,corrected),
+                                   'recognition_engine': result['engine_version'], 'recognition_source': 'device',
                                    'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
             from .anomalies import check_candidate
             check_candidate(db, page, current['id'])

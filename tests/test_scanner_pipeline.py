@@ -57,6 +57,63 @@ def pipeline(tmp_path,monkeypatch):
         yield dict(locals())
 
 
+def test_scanner_admin_review_and_cloud_conflicts(pipeline):
+    f = pipeline
+    page = f['pages'][0]
+    original = page['result']
+    qid = f['template']['questions'][0]['id']
+    changes = {'selections': {qid: ['C']}}
+    before = {k: original[k] for k in ('candidate_number', 'absent_mark', 'selections')}
+    body = {'group_id': f['group_id'], 'batch_id': f['batch_id'], 'page_id': page['id'], 'side': page['side'],
+            'template_id': f['template']['id'], 'revision': f['template']['revision'], 'sha256': original['source_sha256'],
+            'before': before, 'changes': changes, 'reason': '核对原图'}
+    path = '/api/v1/scanner/recognition-reviews'
+    assert f['client'].post(path,json=body).status_code == 401
+    manager = {'username':'review-manager','name':'管理教师','password':'manager-password-fixture','role':'manager'}
+    f['post']('users',manager)
+    manager_token = f['client'].post('/api/v1/auth/login',json=manager).json()['token']
+    manager_headers = {'Authorization':'Bearer '+manager_token}
+    assert f['client'].post('/api/v1/auth/login',json={**manager,'portal':'system_admin'}).status_code == 403
+    assert f['client'].post(path,headers=manager_headers,json=body).status_code == 403
+    assert f['client'].post(path,headers=f['headers'],json={**body,'changes':{'selections':{qid:['A','C']}}}).status_code == 422
+    approved = f['client'].post(path,headers=f['headers'],json=body)
+    assert approved.status_code == 200, approved.text
+    result = {**original, **changes, 'recognition_review_id':approved.json()['receipt']}
+    assert f['upload'](page, {**result,'selections':{qid:['A']}}).status_code == 409
+    saved = f['upload'](page,result)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['reviewed_by'] == f['logged']['user']['id'] and saved.json()['selections'][qid] == ['C']
+    preview = '/api/v1/scanner/batches/'+f['batch_id']+'/pages/'+page['id']+'/preview'
+    assert f['client'].get(preview).status_code == 401
+    image = f['client'].get(preview,headers=f['headers'])
+    assert image.status_code == 200 and image.content.startswith(b'\x89PNG') and image.headers['X-OMP-Corrected']=='1'
+    assert f['client'].get(preview.replace(f['batch_id'],str(uuid4())),headers=f['headers']).status_code == 404
+    assert f['upload'](page,result).json()['id'] == page['id']
+    assert f['client'].post(path,headers=f['headers'],json=body).status_code == 409
+    remote = '/api/v1/pages/' + page['id']
+    def correct(snapshot):
+        return f['client'].put(remote,headers=f['headers'],json={'review_snapshot':snapshot,'batch_id':f['batch_id'],
+            'group_id':f['group_id'],'reason':'再次核对','selections':{qid:['A']}})
+    snapshot = {k:saved.json()[k] for k in before}
+    assert correct(snapshot).status_code == 409
+    with db.connect() as conn:
+        db.put(conn,'exceptions',{'batch_id':f['batch_id'],'page_id':page['id'],'kind':'scan_quality','source':'scanner','status':'open'})
+    assert correct(snapshot).json()['selections'][qid] == ['A']
+    assert correct(snapshot).status_code == 409
+    with db.connect() as conn:
+        row = db.get(conn,page['id'],'pages')
+        row['linked_submission_id'] = str(uuid4())
+        db.put(conn,'pages',row)
+        second_batch = db.put(conn,'scan-batches',{**db.get(conn,f['batch_id'],'scan-batches'),
+            'id':str(uuid4()),'scanner_device_id':'another-scanner'})
+        db.put(conn,'pages',{**row,'id':str(uuid4()),'batch_id':second_batch['id'],'linked_submission_id':None})
+    assert correct({**snapshot,'selections':{qid:['A']}}).status_code == 409
+    package = f['client'].get('/api/v1/scanner/projects/'+f['project']['id']+'/package?capability=recognition-review-1',headers=f['headers'])
+    assert package.status_code == 200, package.text
+    flags = package.json()['subject_candidate_flags'][f['subject']['id']]
+    assert flags['duplicates'] == [original['candidate_number']] and flags['other_pending'] == flags['duplicates']
+
+
 def test_local_pipeline_grading_cuts_archive_release_and_deletion(pipeline,monkeypatch):
     f=pipeline;client=f['client'];headers=f['headers'];post=f['post'];pages=f['pages']
     assert 'answer' not in f['config']['template']['questions'][0] and 'points' not in f['config']['template']['questions'][0]

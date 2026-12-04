@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, session, screen, protocol: electron
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const path = require('node:path')
-const { protocol, serverUrl, pageUrl, allowed, validateRequest, localUrl } = require('./policy.cjs')
+const { protocol, serverUrl, pageUrl, allowed, navigationAllowed, validateRequest, localUrl } = require('./policy.cjs')
 
 const base = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'dist', 'scanner-electron', 'resources')
 electronProtocol.registerSchemesAsPrivileged([{ scheme: 'omp-scanner-ui', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
@@ -11,7 +11,7 @@ let window, host, server = '', quitting = false, ready = false, sequence = 0, pa
 const pending = new Map()
 const activations = process.argv.filter(value => value.startsWith('omp-scanner:'))
 function send(value) { if (window && !window.isDestroyed() && allowed(window.webContents.getURL(), server, localPage)) window.webContents.send('scanner:message', value) }
-function invoke(method, args = {}, timeout = method === 'connect' && (args.pairing_code || args.username) ? 370_000 : 120_000) {
+function invoke(method, args = {}, timeout = method === 'reviewRecognition' || method === 'connect' && (args.pairing_code || args.username) ? 370_000 : 120_000) {
   return new Promise((resolve, reject) => {
     if (!host || host.killed || !ready) return reject(new Error('扫描服务尚未就绪。'))
     const id = 'host-' + ++sequence
@@ -76,7 +76,11 @@ async function closeWindow() {
     if (status.pending) {
       const choice = await dialog.showMessageBox(window, { type: 'warning', title: status.title, message: status.message,
         buttons: ['继续处理', '保留队列并退出'], defaultId: 0, cancelId: 0 })
-      if (choice.response !== 1) return
+      if (choice.response !== 1) {
+        if (allowed(window.webContents.getURL(),server,localPage)) send({ event: 'pendingTasks', protocol })
+        else await navigate(localPage+'#pending-tasks')
+        return
+      }
     }
     const result = await invoke('close', { keep_pending: status.pending })
     if (result.closed) finish()
@@ -109,8 +113,8 @@ else {
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } })
     window.removeMenu()
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    window.webContents.on('will-navigate', (event, url) => { if (!allowed(url, server, localPage)) event.preventDefault() })
-    window.webContents.on('will-redirect', (event, url) => { if (!allowed(url, server, localPage)) event.preventDefault() })
+    window.webContents.on('will-navigate', (event, url) => { if (!navigationAllowed(url, server, localPage)) event.preventDefault() })
+    window.webContents.on('will-redirect', (event, url) => { if (!navigationAllowed(url, server, localPage)) event.preventDefault() })
     window.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => { if (mainFrame) pageGeneration++ })
     window.on('close', event => {
       if (quitting) return

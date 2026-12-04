@@ -27,7 +27,8 @@ import {
 } from 'antd'
 import { Button } from './Button'
 import zhCN from 'antd/locale/zh_CN'
-import { hasScannerHost, scannerCall, watchScanner } from './scanner-bridge'
+import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks } from './scanner-bridge'
+import { useScannerInterfaceUpdate } from './scannerInterfaceUpdate'
 import { uiTheme } from './uiTheme'
 import { Brand } from './Brand'
 import { cardName } from './examNavigation'
@@ -135,6 +136,7 @@ function Scanner() {
   const [startIssue, setStartIssue] = useState<{ group_id: string; scope_key: string; message: string }>()
   const [connection, setConnection] = useState(false)
   const [inProject, setInProject] = useState(false)
+  const [pendingRows, setPendingRows] = useState<Row[] | null>(null)
   const [groupId, setGroup] = useState('')
   const [batchId, setBatch] = useState('')
   const [scopeKey, setScopeKey] = useState('')
@@ -173,6 +175,7 @@ function Scanner() {
   const currentGroup = useRef(groupId)
   const currentScope = useRef(scopeKey)
   const reloadBusy = useRef(false)
+  const reloadQueued = useRef(false)
   const mounted = useRef(true)
 
   currentBatch.current = batchId
@@ -192,7 +195,9 @@ function Scanner() {
   }
 
   const reload = useCallback(async (): Promise<void> => {
-    if (reloadBusy.current || !hasScannerHost) return
+    if (!hasScannerHost) return
+    if (reloadBusy.current) { reloadQueued.current = true; return }
+    reloadQueued.current = false
     reloadBusy.current = true
     const reqBatch = currentBatch.current
     const reqGroup = currentGroup.current
@@ -225,7 +230,7 @@ function Scanner() {
       if (mounted.current) setError((e as Error).message)
     } finally {
       reloadBusy.current = false
-      if (mounted.current && (reqGroup !== currentGroup.current || reqBatch !== currentBatch.current || reqScope !== currentScope.current || reqRun !== activeRun.current)) {
+      if (mounted.current && (reloadQueued.current || reqGroup !== currentGroup.current || reqBatch !== currentBatch.current || reqScope !== currentScope.current || reqRun !== activeRun.current)) {
         void reload()
       }
     }
@@ -243,10 +248,12 @@ function Scanner() {
       }, 250)
     })
     const poll = setInterval(reload, 3000)
+    window.addEventListener('focus', reload)
     return () => {
       mounted.current = false
       stop()
       clearInterval(poll)
+      window.removeEventListener('focus', reload)
       if (scheduled) clearTimeout(scheduled)
     }
   }, [reload])
@@ -328,6 +335,74 @@ function Scanner() {
 
   const candidateLength: number | undefined = group?.template?.candidate_length
   const locked = busy || !!state?.capturing || !!state?.syncing
+  const working = locked || !!state?.processing || !!state?.batch_job?.running
+  const newInterface = useScannerInterfaceUpdate(online, state?.server_url)
+  const pendingLink = useRef(() => {})
+  pendingLink.current = () => { void showPending(true) }
+  useEffect(() => watchPendingTasks(() => pendingLink.current()), [])
+  useEffect(() => {
+    if (!state || location.hash !== '#pending-tasks') return
+    history.replaceState(null,'',location.pathname+location.search)
+    pendingLink.current()
+  },[state])
+  async function showPending(fromExit: boolean) {
+    try {
+      const rows = state?.capabilities?.recognition_review ? await scannerCall<Row[]>('pendingTasks') : localRecovery
+      if (fromExit && rows.length === 1 && !working) await openPending(rows[0])
+      else setPendingRows(rows)
+    } catch (e) { message.error((e as Error).message) }
+  }
+  async function openPending(row: Row) {
+    if (working) return
+    const server = row.server_url || state?.server_url
+    if (server !== state?.server_url || (!online && !recoveryOnly) || !sessionOpen) {
+      if (!await action('enterRecovery', {server_url:server})) return
+    }
+    const targetScope = row.scope_key || scannerBatchScope(state?.batches?.find((b:Row) => b.id === row.batch_id) || {id:row.batch_id})
+    const opened = await action('openProject', {project_id:row.project_id,group_id:row.group_id,scope_key:targetScope})
+    if (!opened || opened.project_id !== row.project_id) return
+    setInProject(true); setGroup(row.group_id); setBatch(row.batch_id); setScopeKey(targetScope); setScanView('room')
+    setScanRun(null); setDrawerPaperId(''); setPendingRows(null)
+  }
+  const syncTarget = useRef({ allowed:false, group:'', scope:'' })
+  syncTarget.current = {allowed:online && inProject && !working && !drawerPaperId, group:groupId, scope:scopeKey}
+  useEffect(() => {
+    if (!hostCaps.onlineWorkflow) return
+    let active = true, running = false
+    const synchronize = async () => {
+      const target = syncTarget.current
+      if (running || !target.allowed || !target.group || document.hidden) return
+      running = true
+      try {
+        await scannerCall('syncGroup',{group_id:target.group,scope_key:target.scope,force:false})
+        if (active) await reload()
+      } catch { /* connection state is reported by the host */ }
+      finally { running = false }
+    }
+    const timer = window.setInterval(synchronize,30000)
+    window.addEventListener('focus',synchronize)
+    return () => { active=false; clearInterval(timer); window.removeEventListener('focus',synchronize) }
+  },[hostCaps.onlineWorkflow,reload])
+  function updateInterface() {
+    if (working || drawerPaperId || newBatchOpen || editBatchOpen) return
+    try { sessionStorage.setItem('scanner-update-location',JSON.stringify({server:state.server_url,project:state.project_id,inProject,groupId,batchId,scopeKey})) } catch {}
+    void action('onlinePage')
+  }
+  useEffect(() => {
+    if (!sessionOpen || !state?.server_url) return
+    try {
+      const raw=sessionStorage.getItem('scanner-update-location')
+      if (!raw) return
+      sessionStorage.removeItem('scanner-update-location')
+      const saved=JSON.parse(raw)
+      if (saved.server!==state.server_url || saved.project!==state.project_id || !saved.inProject) return
+      setInProject(true)
+      if (state.package?.groups?.some((g:Row)=>g.id===saved.groupId)) {
+        setGroup(saved.groupId);setBatch(saved.batchId);setScopeKey(saved.scopeKey)
+        if (online) void scannerCall('syncGroup',{group_id:saved.groupId,scope_key:saved.scopeKey}).then(reload).catch(()=>{})
+      }
+    } catch {}
+  },[sessionOpen,state?.server_url,state?.project_id,state?.package,online,reload])
 
   // Active batch group directory (server-merged when available, fallback to local batches for legacy host)
   const groupBatchesMerged: Row[] = useMemo(() => {
@@ -687,12 +762,14 @@ function Scanner() {
       return
     }
     try {
+      const targetScope = scopeKey || scannerBatchScope(batch || { id: batchId })
       await scannerCall('uploadNormal', {
         batch_id: batchId,
         group_id: groupId,
-        scope_key: scopeKey,
-        job_key: `uploadNormal:${scopeKey}:${Date.now()}:${(retryBatchIds || []).join(',')}`,
+        scope_key: targetScope,
+        job_key: `uploadNormal:${targetScope}:${Date.now()}`,
         retry_batch_ids: retryBatchIds || [],
+        automatic,
       })
     } catch (e) {
       if (!automatic) message.error((e as Error).message)
@@ -700,7 +777,7 @@ function Scanner() {
       throw e
     }
     await reload().catch(() => {})
-  }, [hostCaps.normalUpload, batchId, groupId, scopeKey, message, reload])
+  }, [hostCaps.normalUpload, batch, batchId, groupId, scopeKey, message, reload])
 
   function confirmBatchUpload() {
     if (!online) {
@@ -808,6 +885,9 @@ function Scanner() {
           {sessionOpen && <Breadcrumb className="scan-breadcrumb" items={crumbs} />}
         </div>
         <div className="scanner-header-actions">
+          {(state?.capabilities?.recognition_review || localRecovery.length>0) && <Button size="small" icon={<HistoryOutlined />}
+            onClick={() => void showPending(false)}>待办批次</Button>}
+          {newInterface && <Button size="small" disabled={working || !!drawerPaperId || newBatchOpen || editBatchOpen} onClick={updateInterface}>更新工作台界面</Button>}
           {sessionOpen && <Button size="small" className={deviceReady ? 'scanner-device' : 'scanner-device is-warning'}
             title={`扫描设置 · ${deviceLabel}`} icon={<ScanOutlined />} onClick={() => setDeviceOpen(true)}>
             <span>{deviceLabel}</span>
@@ -821,7 +901,7 @@ function Scanner() {
           {sessionOpen && <Dropdown trigger={['click']} menu={{items: [
             { key: 'connect', icon: <CloudServerOutlined />, label: '切换服务器', disabled: locked, onClick: () => setConnection(true) },
             { key: 'update', icon: <ReloadOutlined />, label: '检查更新', onClick: () => void checkClientUpdate(true) },
-            { key: 'online', icon: <GlobalOutlined />, label: '打开管理网页', disabled: !state?.server_url || locked, onClick: () => action('onlinePage') },
+            { key: 'online', icon: <GlobalOutlined />, label: '打开在线工作台', disabled: !state?.server_url || working || !!drawerPaperId, onClick: updateInterface },
             { key: 'local', icon: <DesktopOutlined />, label: '打开随包本地页', disabled: locked, onClick: () => action('offlinePage') },
           ]}}>
             <Button size="small" icon={<SettingOutlined />}>连接设置</Button>
@@ -938,6 +1018,9 @@ function Scanner() {
             anonymous={anonymous}
             candidateLength={candidateLength}
             papers={deskPapers}
+            questions={group.template?.questions}
+            reviewing={!!drawerPaperId}
+            liveNormalUpload={state.capabilities?.live_normal_upload === true}
             batchJob={currentJob}
             normalUpload={normalPlan?.scope_key === deskScope ? normalPlan : null}
             hostCaps={hostCaps}
@@ -1076,8 +1159,18 @@ function Scanner() {
             />
           </Drawer>
 
+          <Modal open={pendingRows!==null} title="待办批次" footer={null} onCancel={()=>setPendingRows(null)}>
+            {pendingRows?.length === 0 && <p>本机答卷均已处理。</p>}
+            {pendingRows?.map(row=><div className="scan-pending-row" key={row.server_url + row.batch_id}>
+              <div><strong>{row.label || '扫描批次'}</strong><div>{row.server_url && row.server_url!==state?.server_url ? new URL(row.server_url).host+' · ' : ''}
+                待上传 {row.pending || 0} 面 · 需核对 {row.blocked || 0} 面 · 待确认 {row.unconfirmed ?? row.uploaded ?? 0} 面</div></div>
+              <Button size="small" disabled={working} onClick={()=>void openPending(row)}>进入批次</Button>
+            </div>)}
+          </Modal>
           {drawerPaper && group && sessionOpen && inProject && (batchId || scopeKey) && (
             <ScanPaperDrawer
+              reviewApi={pack?.recognition_review === true}
+              scopeKey={deskScope}
               paper={drawerPaper}
               rosterByNumber={rosterByNumber}
               papers={drawerPapers}

@@ -144,4 +144,18 @@ const currentHost = mod.describeHostCapabilities({
 assert.equal(currentHost.normalUpload, true)
 assert.equal(currentHost.needsUpgradeBanner, false)
 
+const questions = ['single','multiple'].map((type, i) => ({type,id:type,number:i+1,regions:[{page:1}]}))
+const attempts = new Map()
+assert.deepEqual(mod.dueNormalUploads(attempts,['a','a'],0),['a'])
+assert.deepEqual(mod.dueNormalUploads(attempts,['a','b'],10),['b'])
+for (let i=1;i<=7;i++) assert.deepEqual(mod.dueNormalUploads(attempts,['a'],i*30000),['a'])
+assert.deepEqual(mod.dueNormalUploads(attempts,[],220000),[])
+assert.deepEqual(mod.dueNormalUploads(attempts,['a'],220001),['a'])
+const annotated = samplePapers.slice(0,2).map((p,i) => ({...p,duplicate_candidate:i===1,
+  front:{...p.front,side:'front',selections:{single:i ? ['C'] : ['A','B'],multiple:['A','C']}}}))
+assert.deepEqual(mod.filterDeskPapers(annotated,{tab:'all',query:'',mark:'overmarked',questions}).filtered.map(p=>p.id),['p1'])
+assert.deepEqual(mod.filterDeskPapers(annotated,{tab:'all',query:'',mark:'duplicate',questions}).filtered.map(p=>p.id),['p2'])
+assert.deepEqual(mod.filterDeskPapers(annotated,{tab:'all',query:'10001 1:AB',questions}).filtered.map(p=>p.id),['p1'])
+assert.deepEqual(mod.filterDeskPapers(annotated,{tab:'all',query:'1:A',questions}).filtered,[])
+assert.deepEqual(mod.filterDeskPapers(annotated,{tab:'all',query:'缺考',questions}).filtered,[])
 console.log('test-scanner-workflow: all assertions passed')

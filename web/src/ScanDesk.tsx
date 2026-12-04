@@ -4,12 +4,13 @@ import {
   CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
   FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, App, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableRef } from 'antd/es/table'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
 import {
   describeHostCapabilities,
+  dueNormalUploads,
   filterDeskPapers,
   isAtQueueEnd,
   paperFaces,
@@ -19,6 +20,8 @@ import {
   type BatchPreflightSummary,
   type DeskFace,
   type DeskFilterTab,
+  type MarkFilter,
+  type ScanQuestion,
   type DeskPaper,
   type NormalUploadSkippedItem,
   type NormalUploadSummary,
@@ -202,6 +205,9 @@ type Props = {
   anonymous: boolean
   candidateLength?: number
   papers: DeskPaper[]
+  questions?: ScanQuestion[]
+  reviewing?: boolean
+  liveNormalUpload?: boolean
   batchJob?: BatchJobState | null
   normalUpload?: NormalUploadSummary | null
   hostCaps: ReturnType<typeof describeHostCapabilities>
@@ -246,6 +252,7 @@ function faceTag(side: string, face?: DeskFace | null) {
 export function ScanDesk(p: Props) {
   const [tab, setTab] = useState<DeskFilterTab>('todo')
   const [search, setSearch] = useState('')
+  const [mark, setMark] = useState<MarkFilter>('all')
   const [followLatest, setFollowLatest] = useState(true)
   const [queueHeight, setQueueHeight] = useState(240)
   const queueWrap = useRef<HTMLDivElement>(null)
@@ -261,9 +268,8 @@ export function ScanDesk(p: Props) {
     try { return localStorage.getItem('omp-auto-upload-normal') === 'true' } catch { return false }
   })
   const { message } = App.useApp()
-  const autoUploadFailures = useRef(new Map<string, number>())
-  const acceptedAutoUploads = useRef(new Set<string>())
-  const [autoUploadRetry, setAutoUploadRetry] = useState(0)
+  const autoAttempts = useRef(new Map<string, { count: number; next: number }>())
+  const autoInFlight = useRef(false)
 
   useEffect(() => {
     if (p.capturing) {
@@ -286,8 +292,8 @@ export function ScanDesk(p: Props) {
   }, [p.papers])
 
   const view = useMemo(
-    () => filterDeskPapers(p.papers, { tab, query: search }),
-    [p.papers, tab, search],
+    () => filterDeskPapers(p.papers, { tab, query: search, mark, questions: p.questions }),
+    [p.papers, p.questions, tab, search, mark],
   )
 
   const lastPaper = view.filtered.at(-1)?.id
@@ -443,42 +449,28 @@ export function ScanDesk(p: Props) {
     : !p.hostCaps.normalUpload ? '确认上传'
     : p.uploadCount ? `确认并上传 (${p.uploadCount})` : '确认并上传'
   const uploadIds = p.normalUpload?.uploadable_batch_ids
-  const autoUploadIds = autoUpload && canOperateBatch && p.online && !p.processing && !submittingBatch
-    && !confirmOpen && !normalConfirmOpen && !p.normalUpload?.group_frozen ? uploadIds?.join(',') : undefined
-  const startNormalUpload = useRef(p.onStartNormalUpload)
-  startNormalUpload.current = p.onStartNormalUpload
+  const autoRequest = useRef({ ids: uploadIds, allowed: false, start: p.onStartNormalUpload })
+  autoRequest.current = {
+    ids: uploadIds,
+    allowed: p.hostCaps.normalUpload && p.online && !p.groupFrozen && (p.liveNormalUpload || !p.capturing && !p.processing) && !p.syncing
+      && !p.batchJobRunning && !p.busy && !p.reviewing && !submittingBatch && !confirmOpen && !normalConfirmOpen,
+    start: p.onStartNormalUpload,
+  }
   useEffect(() => {
-    if (!p.online || !autoUpload) {
-      autoUploadFailures.current.clear()
-      acceptedAutoUploads.current.clear()
-    }
-  }, [p.online, autoUpload])
-  useEffect(() => {
-    if (!autoUploadIds || !startNormalUpload.current) return
-    const delays = [1000, 2500, 6000, 12000]
-    const ids = autoUploadIds.split(',').filter(id => !acceptedAutoUploads.current.has(id)
-      && (autoUploadFailures.current.get(id) || 0) < delays.length)
-    if (!ids.length) return
-    const delay = Math.max(...ids.map(id => delays[autoUploadFailures.current.get(id) || 0]))
-    const timer = window.setTimeout(() => {
-      const upload = startNormalUpload.current
-      if (!upload) return
-      setSubmittingBatch(true)
-      void upload(ids, true).then(() => {
-        for (const id of ids) acceptedAutoUploads.current.add(id)
-      }).catch(() => {
-        let exhausted = false
-        for (const id of ids) {
-          const count = (autoUploadFailures.current.get(id) || 0) + 1
-          autoUploadFailures.current.set(id, count)
-          exhausted ||= count >= delays.length
-        }
-        if (exhausted) message.warning('自动上传暂不可用，可点击上传重试。')
-        setAutoUploadRetry(previous => previous + 1)
-      }).finally(() => setSubmittingBatch(false))
-    }, delay)
-    return () => window.clearTimeout(timer)
-  }, [autoUploadIds, autoUploadRetry, message])
+    const attempts = autoAttempts.current
+    attempts.clear()
+    if (!autoUpload) return
+    const timer = window.setInterval(() => {
+      const { ids, allowed, start } = autoRequest.current
+      if (!allowed || !ids || !start || autoInFlight.current) return
+      const ready = dueNormalUploads(attempts,ids,Date.now())
+      if (!ready.length) return
+      autoInFlight.current = true
+      // The host accepts a background job. Only its next queue snapshot confirms completion.
+      void start(ready, true).catch(() => {}).finally(() => { autoInFlight.current = false })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [autoUpload, p.scopeKey])
   const { batchJob: job } = p
   const metrics = [
     { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
@@ -572,8 +564,10 @@ export function ScanDesk(p: Props) {
           </div>
           <div className="scan-toolbar-right">
             {p.scopeControl}
+            <Select size="small" aria-label="填涂筛查" value={mark} onChange={value => { setMark(value); if (value !== 'all') setTab('all') }}
+              options={[{value:'all',label:'全部填涂'}, {value:'overmarked',label:'单选多涂'}, {value:'duplicate',label:'同科重复考号'}]} />
             <Input size="small" value={search} allowClear prefix={<SearchOutlined />} className="scan-table-search"
-              placeholder="搜张号、考号、姓名或问题" aria-label="搜索答卷" onChange={e => setSearch(e.target.value)} />
+              placeholder="搜考号、题号:选项、状态等" aria-label="搜索答卷" onChange={e => setSearch(e.target.value)} />
           </div>
         </div>
 

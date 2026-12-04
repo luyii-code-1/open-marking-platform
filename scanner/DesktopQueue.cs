@@ -166,20 +166,28 @@ public sealed partial class LocalQueue
         catch(UnauthorizedAccessException){return false;}
     }
 
-    public void SaveCorrection(BatchRow batch,PageRow page,string recognition)
+    public void SaveCorrection(BatchRow batch,PageRow page,string recognition,bool keepBlocked=false)
     {
         var pages=Pages(batch.Id).Where(p=>p.Status!="excluded").ToList();
         var front=pages.Single(p=>p.CaptureId==page.CaptureId);
-        front.RecognitionJson=recognition;front.Status="pending";
+        front.RecognitionJson=recognition;front.Status=keepBlocked?"blocked":"pending";
         string pairs="[]",status="local_paired",error="";
         try{pairs=BuildPairs(batch,pages);}
         catch(InvalidOperationException issue){status="frozen";error=issue.Message;}
         using var db=Open();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();
         cmd.Transaction=tx;cmd.CommandText="""
-            UPDATE pages SET recognition_json=$recognition,status='pending',error='' WHERE capture_id=$page;
-            UPDATE batches SET local_pairs_json=$pairs,status=$status,error=$error WHERE id=$batch;
+            UPDATE pages SET recognition_json=$recognition,status=$pageStatus,error=$pageError WHERE capture_id=$page AND batch_id=$batch
+              AND status=$oldStatus AND recognition_json=$old AND EXISTS(SELECT 1 FROM batches WHERE id=$batch AND status=$oldBatchStatus AND error=$oldBatchError);
             """;
         foreach(var (key,value) in new[]{("$recognition",recognition),("$page",page.CaptureId),("$pairs",pairs),("$status",status),("$error",error),("$batch",batch.Id)})cmd.Parameters.AddWithValue(key,value);
+        cmd.Parameters.AddWithValue("$pageStatus",front.Status);
+        cmd.Parameters.AddWithValue("$pageError",keepBlocked?page.Error:"");
+        cmd.Parameters.AddWithValue("$oldStatus",page.Status);
+        cmd.Parameters.AddWithValue("$oldBatchStatus",batch.Status);
+        cmd.Parameters.AddWithValue("$oldBatchError",batch.Error);
+        cmd.Parameters.AddWithValue("$old",page.RecognitionJson);
+        if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("页面状态已变化，请刷新后重新核对。");
+        cmd.CommandText="UPDATE batches SET local_pairs_json=$pairs,status=$status,error=$error WHERE id=$batch";
         cmd.ExecuteNonQuery();tx.Commit();
     }
 

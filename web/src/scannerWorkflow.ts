@@ -25,6 +25,29 @@ export type DeskFace = {
   batch_error?: string
   roster_mode?: string
   editable?: boolean
+  review_editable?: boolean
+  cloud_review_pending?: boolean
+  pending_marks?: { questions: string[]; absent: boolean } | null
+  selections?: Record<string, string[]> | null
+}
+
+export type ScanQuestion = { id: string; number: number; type: string; options?: number; regions: { page: number }[] }
+export type MarkFilter = 'all' | 'overmarked' | 'duplicate'
+
+export function dueNormalUploads(attempts: Map<string,{count:number; next:number}>, ids: string[], now: number) {
+  const pending = new Set(ids)
+  for (const id of attempts.keys()) if (!pending.has(id)) attempts.delete(id)
+  const ready = [...pending].filter(id => now >= (attempts.get(id)?.next ?? 0))
+  for (const id of ready) {
+    const count = Math.min(5,(attempts.get(id)?.count ?? 0) + 1)
+    attempts.set(id,{count,next:now + Math.min(30000,1500 * 2 ** count)})
+  }
+  return ready
+}
+
+export function faceQuestions(face: DeskFace, questions: ScanQuestion[]) {
+  const page = face.side === 'back' ? 2 : 1
+  return questions.filter(q => q.type !== 'subjective' && q.regions?.some(r => r.page === page))
 }
 
 export type DeskPaper = {
@@ -43,6 +66,7 @@ export type DeskPaper = {
   created_at: string
   front?: DeskFace | null
   back?: DeskFace | null
+  duplicate_candidate?: boolean
 }
 
 export type DeskFilterTab = 'todo' | 'upload' | 'blocked' | 'uploaded' | 'excluded' | 'all'
@@ -185,7 +209,7 @@ export function summarizeDeskTabs(papers: DeskPaper[]): Record<DeskFilterTab, nu
 
 export function filterDeskPapers(
   papers: DeskPaper[],
-  options: { tab: DeskFilterTab; query: string },
+  options: { tab: DeskFilterTab; query: string; mark?: MarkFilter; questions?: ScanQuestion[] },
 ) {
   const counts = summarizeDeskTabs(papers)
   const term = options.query.trim().toLocaleLowerCase()
@@ -208,10 +232,21 @@ export function filterDeskPapers(
     }
   })
 
-  const filtered = term
-    ? byTab.filter(paper => {
+  const terms = term.split(/\s+/).filter(Boolean)
+  const questions = options.questions ?? []
+  const filtered = byTab.filter(paper => {
+        if (options.mark === 'duplicate' && !paper.duplicate_candidate) return false
+        if (!terms.length && options.mark !== 'overmarked') return true
         const faces = paperFaces(paper)
+        const marks = faces.flatMap(face => faceQuestions(face, questions).map(q => {
+          const selected = face.selections?.[q.id]
+          return { q, selected, over: q.type === 'single' && new Set(selected).size > 1 }
+        }))
+        if (options.mark === 'overmarked' && !marks.some(m => m.over)) return false
+        if (!terms.length) return true
         const haystack = [
+          paper.id, paper.batch_id, paper.source, paper.stage_group, paper.created_at,
+          paper.duplicate_candidate ? '同科重复考号' : '', marks.some(m => m.over) ? '单选多涂' : '',
           `第${paper.number}张`,
           paper.number,
           paper.stage_label,
@@ -219,6 +254,12 @@ export function filterDeskPapers(
           paper.action_hint,
           paper.conflict_reason,
           ...faces.flatMap(f => [
+            f.id, f.batch_id, f.sequence, f.sheet_number, f.status, f.side, f.server_status, f.batch_status, f.linked_submission_id, f.created_at, f.roster_mode,
+            f.in_roster ? '应考名单' : '', f.ambiguous_number ? '考号歧义' : '', f.excluded ? '已排除' : '',
+            f.recognized ? '已识读' : '待识读', f.review_editable ? '可核对' : '', f.local_file_available ? '本机有原图' : '',
+            f.absent == null ? '缺考标记未知' : f.absent ? '缺考' : '未标缺考',
+            f.cloud_review_pending ? '云端待处理' : '', f.synced ? '已上传' : '本地',
+            ...Object.entries(f.selections ?? {}).map(([id, choices]) => id + ' ' + choices.join('')),
             f.candidate,
             f.student_name,
             f.error,
@@ -226,10 +267,22 @@ export function filterDeskPapers(
             f.exclusion_reason,
             f.side === 'front' ? '正面' : '背面',
           ]),
+          ...marks.flatMap(({ q, selected }) => {
+            const answer = selected == null ? '未识读' : selected.join('') || '空白'
+            return [q.id, '第' + q.number + '题 ' + answer, q.number + ':' + answer, q.type === 'single' ? '单选' : '多选']
+          }),
         ]
-        return haystack.some(v => String(v ?? '').toLocaleLowerCase().includes(term))
+        const searchable = haystack.join(' ').toLocaleLowerCase()
+        return terms.every(word => {
+          if (word === '缺考' || word === '缺考:是') return paper.front?.absent === true
+          if (word === '未标缺考' || word === '缺考:否') return paper.front?.absent === false
+          if (word.startsWith('考号:') || word.startsWith('考号：')) return paper.front?.candidate === word.slice(3)
+          const mark = /^(?:第)?(\d+)(?:题)?[:：]([a-z]+|空白|未识读)$/.exec(word)
+          if (mark) return marks.some(({q,selected}) => String(q.number) === mark[1] &&
+            (selected == null ? '未识读' : selected.join('').toLowerCase() || '空白') === mark[2])
+          return searchable.includes(word)
+        })
       })
-    : byTab
 
   return { counts, filtered: filtered.sort((a, b) => a.number - b.number) }
 }

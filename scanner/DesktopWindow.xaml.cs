@@ -52,7 +52,12 @@ public partial class DesktopWindow : Window
             Browser.CoreWebView2.Settings.IsPasswordAutosaveEnabled=false;
             Browser.CoreWebView2.Settings.IsGeneralAutofillEnabled=false;
             Browser.CoreWebView2.NewWindowRequested+=(_,e)=>e.Handled=true;
-            Browser.CoreWebView2.NavigationStarting+=(_,e)=>{if(!Allowed(e.Uri))e.Cancel=true;};
+            Browser.CoreWebView2.NavigationStarting+=(_,e)=>{
+                var proofPage = Uri.TryCreate(e.Uri,UriKind.Absolute,out var target) && _controller.Server.Length>0
+                    && target.UserInfo.Length==0 && target.AbsolutePath=="/api/waf-pow/"
+                    && target.GetLeftPart(UriPartial.Authority)==new Uri(_controller.Server).GetLeftPart(UriPartial.Authority);
+                if(!Allowed(e.Uri)&&!proofPage)e.Cancel=true;
+            };
             Browser.CoreWebView2.NavigationCompleted+=(_,e)=>
             {
                 if((!e.IsSuccess||e.HttpStatusCode>=400)&&Browser.Source?.GetLeftPart(UriPartial.Path)!=LocalPage){Browser.CoreWebView2.Navigate(LocalPage);return;}
@@ -101,13 +106,8 @@ public partial class DesktopWindow : Window
                 Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=new{}}));Browser.CoreWebView2.Navigate(LocalPage);return;
             }
             var result=await _controller.Invoke(method,body);
-            if(method=="connect"&&result is not null)
-            {
-                var connected=JsonSerializer.SerializeToElement(result);
-                if(connected.TryGetProperty("page_url",out var target)&&Allowed(target.GetString()??"")){Browser.CoreWebView2.Navigate(target.GetString());return;}
-            }
-            if(!Allowed(args.Source)||Browser.Source?.GetLeftPart(UriPartial.Path)!=new Uri(args.Source).GetLeftPart(UriPartial.Path))return;
-            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result}));
+            if((method!="connect"&&!Allowed(args.Source))||Browser.Source?.GetLeftPart(UriPartial.Path)!=new Uri(args.Source).GetLeftPart(UriPartial.Path))return;
+            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=method=="connect"?new{connected=true}:result}));
             if((method is "connect" or "onlinePage")&&result is not null)
             {
                 var navigation=JsonSerializer.SerializeToElement(result);
@@ -134,8 +134,19 @@ public partial class DesktopWindow : Window
                 System.Windows.MessageBox.Show(this,status.Message,status.Title,MessageBoxButton.OK,MessageBoxImage.Information);
                 return;
             }
-            if (status.HasPending && System.Windows.MessageBox.Show(this,status.Message + "\n\n是否保留队列并退出？",status.Title,
-                MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (status.HasPending)
+            {
+                var choice=System.Windows.MessageBox.Show(this,status.Message + "\n\n是否现在查看待办批次？选择“否”将保留队列并退出。",status.Title,
+                    MessageBoxButton.YesNoCancel,MessageBoxImage.Warning,MessageBoxResult.Yes);
+                if(choice==MessageBoxResult.Cancel)return;
+                if(choice==MessageBoxResult.Yes)
+                {
+                    if(Allowed(Browser.Source?.AbsoluteUri??""))
+                        Browser.CoreWebView2.PostWebMessageAsJson("{\"event\":\"pendingTasks\",\"protocol\":\"omp-scanner-4\"}");
+                    else Browser.CoreWebView2.Navigate(LocalPage+"#pending-tasks");
+                    return;
+                }
+            }
 
             _timer.Stop();
             if (await _controller.TryClose(keepPending: status.HasPending) is { } changed)

@@ -89,7 +89,26 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             raise HTTPException(422,'请核对统计答卷的选项或页面顺序')
         from .lifecycle import writable
         writable(db,'pages',page)
-        if batch['status']=='paired': raise HTTPException(409,'已配对页面请使用答卷补扫替换')
+        if (batch['status']=='paired' or page.get('linked_submission_id') or
+                anonymous and any(identifier in row.get('pages',[]) for row in find(db,'statistics-responses',batch_id=batch['id']))):
+            raise HTTPException(409,'已入库答卷请走成绩复核')
+        if 'review_snapshot' in body:
+            from .scanner_reviews import validated_changes, has_single_overmark
+            if current['role'] != 'admin':
+                raise HTTPException(403,'扫描台覆盖识读结果需要系统管理员权限')
+            if (body.get('batch_id') != batch['id'] or body.get('group_id') != batch['group_id'] or page.get('excluded')
+                    or page.get('status') in ('quarantined','received') or require(db,batch['group_id'],'groups').get('frozen')):
+                raise HTTPException(409,'该页面当前无法在扫描台更正')
+            pending_quality = any(i.get('kind') == 'scan_quality' and i.get('source') == 'scanner'
+                                  for i in find(db,'exceptions',page_id=identifier,status='open'))
+            if not (pending_quality or page.get('external_mark_review') or page.get('status') in ('needs_review','exception') or has_single_overmark(template,[page])):
+                raise HTTPException(409,'此页已结束待复核状态，请刷新')
+            snapshot = {'candidate_number': page.get('candidate_number') or None, 'absent_mark': page.get('absent_mark'),
+                        'selections': page.get('selections') or {}}
+            if body['review_snapshot'] != snapshot:
+                raise HTTPException(409,'识读结果已更新，请刷新后重新核对')
+            changes = validated_changes(template, page['side'], {'changes': {k:body[k] for k in ('selections','candidate_number','absent_mark') if k in body}})
+            body = {**changes, 'reason': body['reason']}
         if 'excluded' in body: page['excluded']=bool(body['excluded'])
         if 'sequence' in body:
             number=body['sequence']
@@ -107,7 +126,7 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             page['candidate_number']=candidate
         if 'selections' in body:
             by_id={q['id']:q for q in template['questions'] if q['type']!='subjective'
-                   and (not (anonymous or template.get('statistics_mode')) or q['regions'][0]['page']==(1 if page['side']=='front' else 2))}
+                   and any(r['page']==(1 if page['side']=='front' else 2) for r in q.get('regions',[]))}
             selections=body['selections']
             if not isinstance(selections,dict): raise HTTPException(422,'选项数据无效')
             for qid,answers in selections.items():
