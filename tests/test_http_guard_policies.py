@@ -61,11 +61,16 @@ def test_pending_policy_can_be_saved_after_inspection_recovers(tmp_path, monkeyp
     monkeypatch.setattr(inspection, '_retry_after', 0)
     library = None
     now = 100.
-    monkeypatch.setattr(inspection, '_load_library', lambda: library)
+    attempts = []
+    def load():
+        attempts.append(now)
+        return library
+    monkeypatch.setattr(inspection, '_load_library', load)
     monkeypatch.setattr(inspection, 'monotonic', lambda: now)
     api = '/api/v1/system/http-guard'
     account = {'username':'operator','password':'operator-password-for-test','name':'管理员'}
     with TestClient(app) as client:
+        assert attempts == [now]
         client.post('/api/v1/auth/bootstrap', json=account).raise_for_status()
         token = client.post('/api/v1/auth/login', json=account).json()['token']
         headers = {'Authorization': 'Bearer ' + token}
@@ -82,6 +87,8 @@ def test_pending_policy_can_be_saved_after_inspection_recovers(tmp_path, monkeyp
         assert settings() == original
         library = Detector()
         now += inspection._RETRY_SECONDS
+        app.state.http_guard._maintain(refresh_proxies=False)
+        assert inspection._library is library
         assert engine() == {'ready':True, 'version':inspection.VERSION}
         saved = client.put(api+'/settings', headers=headers, json=edited).raise_for_status().json()
         assert settings() == saved

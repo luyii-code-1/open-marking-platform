@@ -3,6 +3,7 @@ from collections import deque
 import ctypes
 from itertools import islice
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ _library = None
 _library_lock = Lock()
 _retry_after = 0.0
 _RETRY_SECONDS = 15
+log = logging.getLogger(__name__)
 BODY_LIMIT = 32 * 1024
 QUERY_LIMIT = 8 * 1024
 VALUE_LIMIT = 4096
@@ -99,7 +101,11 @@ def _engine():
             if _library is None and monotonic() >= _retry_after:
                 _library = _load_library()
                 if _library is None:
+                    if not _retry_after:
+                        log.warning('HTTP 内容检测引擎加载失败，将自动重试')
                     _retry_after = monotonic() + _RETRY_SECONDS
+                elif _retry_after:
+                    log.info('HTTP 内容检测引擎已恢复')
     return _library
 
 

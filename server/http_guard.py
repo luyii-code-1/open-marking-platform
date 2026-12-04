@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 
 from .http_geoip import GeoIP
 from .http_guard_adaptive import AdaptiveLimiter, RouteIndex, credential, verify
-from .http_guard_inspection import business_fields, inspect_request
+from .http_guard_inspection import business_fields, engine_status, inspect_request
 from .http_guard_store import DEFAULT_SETTINGS, GuardStore
 from .waf_pow_gate import POW_ENDPOINTS, elevated_user_agent, needs_proof, required_response
 
@@ -238,6 +238,9 @@ class Guard:
             self._settings_errors += 1
             if self._settings_errors == 1:
                 log.exception('HTTP 防护设置读取失败')
+        policy = self.policy
+        if policy.mode != 'off' and (policy.sqli_mode != 'off' or policy.xss_mode != 'off'):
+            engine_status()
         try:
             self.geo.refresh()
         except Exception:
