@@ -27,7 +27,7 @@ function show(state: keyof typeof titles, message: string) {
 }
 
 class VerificationError extends Error {
-  constructor(message: string, readonly retryAfter = 0, readonly canRetry = true) { super(message) }
+  constructor(message: string, readonly retryAfter = 0, readonly canRetry = true, readonly poolBusy = false) { super(message) }
 }
 
 async function post<T>(action: string, body: object): Promise<T> {
@@ -38,7 +38,7 @@ async function post<T>(action: string, body: object): Promise<T> {
   })
   if (response.status === 429 || response.status === 503) {
     const delay = Number(response.headers.get('Retry-After'))
-    throw new VerificationError('验证服务繁忙，请稍后重试。', Number.isFinite(delay) && delay > 0 ? Math.min(120, delay) : 3)
+    throw new VerificationError('验证服务繁忙，请稍后重试。', Number.isFinite(delay) && delay > 0 ? Math.min(120, delay) : 3, true, response.status === 503)
   }
   if (!response.ok) {
     const failure = await response.json().catch(() => null)
@@ -51,6 +51,17 @@ async function post<T>(action: string, body: object): Promise<T> {
     throw new VerificationError(response.status === 403 ? '请重新验证。' : '验证服务暂不可用，请重试。')
   }
   return response.json()
+}
+
+async function requestChallenge() {
+  for (let attempt = 0; ; attempt++) {
+    try { return await post<Challenge>('challenge', {client:'browser', ...(handoff ? {handoff_id:handoff} : {})}) }
+    catch (error) {
+      if (!(error instanceof VerificationError) || !error.poolBusy || error.retryAfter > 8 || attempt >= 2) throw error
+      show('working', '正在准备验证，请稍候。')
+      await new Promise(resolve => window.setTimeout(resolve, error.retryAfter * 1000))
+    }
+  }
 }
 
 function calculate(challenge: Challenge) {
@@ -79,10 +90,10 @@ async function verify() {
   progress.removeAttribute('value')
   show('working', renewed ? '登录已过期，验证后请重新登录。' : '正在连接验证服务。')
   try {
-    const challenge = await post<Challenge>('challenge', { client: 'browser', ...(handoff ? { handoff_id: handoff } : {}) })
+    const challenge = await requestChallenge()
     progress.max = challenge.search_space
     progress.value = 0
-    const estimate = challenge.estimated_seconds === 20 ? 20 : 5
+    const estimate = Math.max(1, Math.min(120, Math.round(challenge.estimated_seconds) || 1))
     status.textContent = renewed
       ? `通常需要约 ${estimate} 秒，完成后请重新登录。`
       : `通常需要约 ${estimate} 秒，请保持此页面打开。`

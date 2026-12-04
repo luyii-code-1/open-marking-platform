@@ -17,14 +17,14 @@ TOKEN = re.compile(r'[A-Za-z0-9_-]{32}\Z')
 
 _POOL_CHECK = """
 import asyncio
-from server.waf_pow import Pow
+from server.waf_pow import Pow, pool_status
 
 async def check():
     service = Pow.from_env()
     if service is None:
         raise SystemExit('PoW is disabled in the API container')
     try:
-        print(*(await asyncio.gather(*(service.redis.llen(tier.pool_key) for tier in service.difficulties))))
+        print(*(await pool_status(service))['counts'])
     finally:
         await service.close()
 

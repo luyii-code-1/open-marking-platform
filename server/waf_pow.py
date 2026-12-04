@@ -38,6 +38,8 @@ TOKEN = re.compile(TOKEN_PATTERN)
 PROOF_PATTERN = r'^[a-f0-9]{64}$'
 NO_STORE = {'Cache-Control': 'private, no-store'}
 LOGGER = logging.getLogger(__name__)
+POOL_POLICY = 'omp:pow:v1:pool-policy'
+PROFILES = ('quick', 'standard', 'strict')
 
 # Check every bucket before spending any quota. Each bucket measures a fixed
 # window from the first admitted request and cannot retain inactive identities.
@@ -189,6 +191,43 @@ def _pool_config():
     return (Difficulty(0, 5, normal), Difficulty(1, 20, elevated))
 
 
+def profile_tiers(profile, baseline):
+    normal, elevated = baseline
+    if profile == 'standard':
+        return baseline
+    def resize(tier, size):
+        seconds = max(1, round(tier.estimated_seconds * size / tier.search_space))
+        return Difficulty(tier.level, seconds, size, tier.memory_kib, tier.time_cost, tier.parallelism)
+    if profile == 'quick':
+        return (resize(normal, max(16, normal.search_space // 4)), elevated)
+    return (resize(normal, min(2048, normal.search_space * 2)), resize(elevated, min(8192, elevated.search_space * 2)))
+
+
+async def pool_policy(redis):
+    active, requested, capacity, revision = await redis.hmget(POOL_POLICY, 'active', 'requested', 'capacity', 'revision')
+    return {
+        'active': active.decode() if active else 'quick',
+        'requested': requested.decode() if requested else 'quick',
+        'capacity': int(capacity) if capacity else _integer('OMP_POW_POOL_SIZE', 512, 16, 10000),
+        'revision': int(revision or 0),
+    }
+
+
+async def pool_status(service):
+    policy = await pool_policy(service.redis)
+    tiers = profile_tiers(policy['active'], service.difficulties)
+    counts = await asyncio.gather(*(service.redis.llen(t.pool_key) for t in tiers))
+    return {**policy, 'available': True, 'counts': counts, 'estimates': [t.estimated_seconds for t in tiers]}
+
+
+async def set_pool_policy(redis, profile, capacity, revision):
+    return await redis.eval("""
+        if tonumber(redis.call('HGET',KEYS[1],'revision') or 0) ~= tonumber(ARGV[3]) then return 0 end
+        redis.call('HSET',KEYS[1],'requested',ARGV[1],'capacity',ARGV[2])
+        return redis.call('HINCRBY',KEYS[1],'revision',1)
+    """, 1, POOL_POLICY, profile, capacity, revision)
+
+
 class Pow:
     def __init__(self, redis, difficulties=None):
         self.redis = redis
@@ -254,7 +293,8 @@ class Pow:
 
     async def assign(self, level, binding, handoff=''):
         identifier = _token()
-        difficulty = self.difficulties[level]
+        policy = await pool_policy(self.redis)
+        difficulty = profile_tiers(policy['active'], self.difficulties)[level]
         payload = await self.redis.eval(_ASSIGN, 2, difficulty.pool_key, self.challenge_key(identifier),
                                         binding, handoff, CHALLENGE_TTL)
         if not payload:
@@ -467,19 +507,44 @@ async def redeem(body: RedeemInput, request: Request):
     return _response(request, 'redeemed', {'status': 'passed', 'pass_token': token, 'expires_in': API_TTL})
 
 
+async def refill_pools(redis, baseline):
+    policy = await pool_policy(redis)
+    active = profile_tiers(policy['active'], baseline)
+    requested = profile_tiers(policy['requested'], baseline)
+    capacity = policy['capacity']
+    reserve = min(16, max(4, capacity // 16))
+    targets = {tier: capacity for tier in active}
+    for tier in requested:
+        targets.setdefault(tier, reserve)
+    counts = await asyncio.gather(*(redis.llen(t.pool_key) for t in targets))
+    produced = False
+    for tier, count in sorted(zip(targets, counts), key=lambda item: item[1]):
+        if count > capacity:
+            await redis.ltrim(tier.pool_key, 0, capacity - 1)
+        elif count and await redis.ttl(tier.pool_key) < 86400:
+            await redis.expire(tier.pool_key, 172800)
+        for _ in range(min(4, targets[tier] - count)):
+            entry = await asyncio.to_thread(tier.entry)
+            await redis.eval(_ADD_TO_POOL, 1, tier.pool_key, targets[tier], entry)
+            produced = True
+    if policy['active'] != policy['requested']:
+        await redis.eval("""
+            if redis.call('HGET',KEYS[1],'requested') == ARGV[1]
+               and tonumber(redis.call('HGET',KEYS[1],'revision')) == tonumber(ARGV[2])
+               and redis.call('LLEN',KEYS[2]) >= tonumber(ARGV[3]) and redis.call('LLEN',KEYS[3]) >= tonumber(ARGV[3]) then
+                redis.call('HSET',KEYS[1],'active',ARGV[1])
+            end
+        """, 3, POOL_POLICY, *(t.pool_key for t in requested), policy['requested'], policy['revision'], reserve)
+    return produced
+
+
 async def _produce():
-    difficulties = _pool_config()
-    size = _integer('OMP_POW_POOL_SIZE', 512, 16, 10000)
+    baseline = _pool_config()
     redis = Pow.redis_from_env()
-    # Fail startup visibly if the installed native crypto library is unavailable.
     try:
         while True:
-            produced = False
             try:
-                for difficulty in difficulties:
-                    if await redis.llen(difficulty.pool_key) < size:
-                        await redis.eval(_ADD_TO_POOL, 1, difficulty.pool_key, size, difficulty.entry())
-                        produced = True
+                produced = await refill_pools(redis, baseline)
             except RedisError:
                 LOGGER.warning('PoW producer could not reach Redis')
                 await asyncio.sleep(3)

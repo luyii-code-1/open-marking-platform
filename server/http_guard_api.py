@@ -4,10 +4,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 
 from .dependencies import system_admin
 from .http_geoip import UpdateInProgress
 from . import http_guard_policy
+from .waf_pow import pool_status, set_pool_policy
 from .http_guard_inspection import engine_status
 from .http_guard_intel import StaleFingerprintRule, fingerprint_value
 from .http_guard_store import BUCKET_SECONDS, RevisionConflict
@@ -22,6 +24,38 @@ router = APIRouter(prefix='/api/v1/system/http-guard', dependencies=[Depends(sys
 Service = Annotated[object, Depends(guard_service)]
 Rules = Annotated[list[Annotated[str, Field(max_length=100)]], Field(max_length=512)]
 Mode = Literal['off', 'observe', 'enforce']
+
+
+class PowSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    profile: Literal['quick', 'standard', 'strict']
+    capacity: int = Field(ge=16, le=10000)
+    revision: int = Field(ge=0, le=2**53-1)
+
+
+@router.get('/pow')
+async def pow_settings(request: Request, response: Response):
+    response.headers['Cache-Control'] = 'private, no-store'
+    service = getattr(request.app.state, 'waf_pow', None)
+    if service is None:
+        return {'available': False}
+    try:
+        return await pool_status(service)
+    except RedisError as exc:
+        raise HTTPException(503, '暂时无法读取验证池') from exc
+
+
+@router.put('/pow')
+async def save_pow_settings(body: PowSettings, request: Request, response: Response):
+    service = getattr(request.app.state, 'waf_pow', None)
+    if service is None:
+        raise HTTPException(409, '本部署尚未启用工作量验证')
+    try:
+        if not await set_pool_policy(service.redis, body.profile, body.capacity, body.revision):
+            raise HTTPException(409, '配置已被其他管理员更新，请刷新后重试')
+    except RedisError as exc:
+        raise HTTPException(503, '验证池暂时无法保存配置') from exc
+    return await pow_settings(request, response)
 
 
 class Settings(BaseModel):

@@ -8,6 +8,7 @@ import { send, useResource } from './api'
 import type { GuardView } from './examNavigation'
 import { HttpGuardLog } from './HttpGuardLog'
 import { HttpGuardRules } from './HttpGuardRules'
+import { HttpGuardProof } from './HttpGuardProof'
 import {
   bytes,
   countryName,
@@ -498,6 +499,7 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
           {view === 'performance' && <Performance hours={hours} setHours={setHours} />}
           {view === 'policies' && (
             <>
+              <HttpGuardProof />
               {policy.data && !policy.error ? (
                 <HttpGuardRules key={policy.data.revision} policy={policy.data} onSaved={policy.setData} reload={policy.reload} status={info} />
               ) : policy.loading && <Spin />}

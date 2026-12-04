@@ -82,6 +82,9 @@ def test_admin_policy_access_conflict_and_own_ip(tmp_path, monkeypatch):
         teacher = {**account, 'username': 'teacher', 'role': 'teacher'}
         client.post('/api/v1/users', json=teacher, headers=headers).raise_for_status()
         other = client.post('/api/v1/auth/login', json=teacher).json()['token']
+        assert client.get(root + '/pow', headers={'Authorization':'Bearer '+other}).status_code == 403
+        assert client.get(root + '/pow', headers=headers).json() == {'available':False}
+        assert client.put(root + '/pow',json={'profile':'quick','capacity':0,'revision':0},headers=headers).status_code == 422
         assert client.post(root + '/geoip/update', headers={'Authorization': 'Bearer ' + other}).status_code == 403
         settings = client.get(root + '/settings', headers=headers).json()
         assert settings['mode'] == 'observe' and settings['retention_days'] == 60
