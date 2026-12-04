@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .db import connect, get, put
 from .dependencies import system_admin, user
-from .site_domains import configured_domains, loopback_origin, normalize_domain
+from .site_domains import cdn_domain, configured_domains, loopback_origin, normalize_domain
 
 
 _POLICY_ID = '65ace3c6-29cf-42ab-b086-5007e14a447d'
@@ -49,7 +49,11 @@ def _selected_domain(db, domains):
 
 
 def public_origin(db, request):
-    """Generate an absolute URL from the configured and persisted domain policy."""
+    """Keep CDN callers on their public route and use the selected origin elsewhere."""
+    edge = cdn_domain()
+    hosts = request.headers.getlist('host')
+    if edge and len(hosts) == 1 and hosts[0].lower() in (edge, edge + ':443'):
+        return 'https://' + edge
     selected = _selected_domain(db, configured_domains())
     if selected == 'localhost':
         return loopback_origin(request.url)
@@ -57,8 +61,8 @@ def public_origin(db, request):
 
 
 def https_ready(domain: str) -> bool:
-    """Require a trusted certificate for the configured hostname at our TLS ingress."""
-    target = os.getenv('OMP_HTTPS_PROBE_TARGET') or domain
+    """Check the certificate where HTTPS terminates for this public hostname."""
+    target = domain if domain == cdn_domain() else os.getenv('OMP_HTTPS_PROBE_TARGET') or domain
     try:
         context = ssl.create_default_context()
         with socket.create_connection((target, 443), timeout=2) as connection:

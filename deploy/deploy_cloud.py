@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import socket
 import subprocess
@@ -24,14 +25,15 @@ import paramiko
 REPO=Path(__file__).resolve().parents[1]
 BASE='/opt/openmarkingplatform'
 DOMAIN_OVERRIDE='deploy/compose.domains.yaml'
-DOMAIN_ENV_KEYS={'OMP_DOMAIN','OMP_DOMAIN_ALIASES','OMP_RP_ID'}
+DOMAIN_ENV_KEYS={'OMP_DOMAIN','OMP_DOMAIN_ALIASES','OMP_RP_ID','OMP_CDN_DOMAIN','OMP_CDN_ORIGIN_HOST','OMP_CDN_ORIGIN_TOKEN'}
 
 
 def site_domains(environ):
     if str(REPO) not in sys.path:
         sys.path.insert(0,str(REPO))
     from server.site_domains import configured_domains
-    return configured_domains(environ)
+    # Origin TLS names are a separate inventory from names terminating at the CDN.
+    return configured_domains({key:environ.get(key,'') for key in ('OMP_DOMAIN','OMP_DOMAIN_ALIASES')})
 
 
 def deployment_domains(old_values,primary=None,aliases=None):
@@ -64,13 +66,40 @@ def proxy_caddyfile(content):
     return old.sub(lambda match:match[1]+multiple+match[2],content,count=1)
 
 
-def domain_override(domains):
+def cdn_configuration(active, domains, name=None, origin_host=None):
+    from server.site_domains import normalize_domain
+    candidate=active.get('OMP_CDN_DOMAIN','') if name is None else name
+    if not candidate:
+        if origin_host is not None:
+            raise ValueError('Configure a CDN domain before setting its origin Host')
+        return '', '', ''
+    public=normalize_domain(candidate)
+    if public in domains or public=='localhost' or re.fullmatch(r'[0-9.]+',public):
+        raise ValueError('Use a separate public DNS name for the CDN endpoint')
+    wire_host=normalize_domain(origin_host if origin_host is not None else active.get('OMP_CDN_ORIGIN_HOST') or domains[0])
+    token=active.get('OMP_CDN_ORIGIN_TOKEN') or secrets.token_urlsafe(32)
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,128}',token):
+        raise ValueError('The stored CDN origin credential is invalid')
+    return public, wire_host, token
+
+
+def domain_override(domains, cdn_domain='', cdn_origin_host=''):
     primary,*aliases=domains
     shared={'OMP_DOMAIN':primary,'OMP_DOMAIN_ALIASES':','.join(aliases)}
-    return json.dumps({'services':{
+    services={
         'api':{'environment':{**shared,'OMP_HTTPS_PROBE_TARGET':'proxy'}},
         'proxy':{'environment':{**shared,'OMP_CADDY_ALIASES':' '.join(aliases)}},
-    }},indent=2)+'\n'
+    }
+    if cdn_domain:
+        services['api']['environment'].update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_TOKEN='')
+        for service in ('worker','scheduler'):
+            services[service]={'environment':{'OMP_CDN_ORIGIN_TOKEN':''}}
+        services['proxy']['environment'].update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_HOST=cdn_origin_host,
+                                                OMP_CDN_ORIGIN_TOKEN='${OMP_CDN_ORIGIN_TOKEN:?Set the CDN origin credential}')
+        services['proxy']['ports']=['8088:8088/tcp']
+        services['proxy']['volumes']=['./deploy/edge-origin.caddy:/etc/caddy/edge-origin/site.caddy:ro',
+                                      f'{BASE}/cdn-validation/{cdn_domain}:/srv/edge-validation:ro']
+    return json.dumps({'services':services},indent=2)+'\n'
 
 
 @contextmanager
@@ -150,6 +179,64 @@ def verify_separate_assistant_access(http, url):
         raise RuntimeError('Assistant OAuth did not reject an unregistered client')
 
 
+def verify_cdn_origin(command,release,build,enable_pow,cdn_domain):
+    # Read the generated values directly on the origin. The credential stays
+    # out of process arguments, deployment receipts and HTTP errors.
+    probe = """import json, pathlib, sys, urllib.request, urllib.error
+envfile, expected, pow_mode, validation_file = sys.argv[1:]
+settings = dict(line.split('=',1) for line in pathlib.Path(envfile).read_text().splitlines() if '=' in line)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def fetch(headers, path='/api/v1/system/build', data=None, port=8088, method=None):
+    req = urllib.request.Request(f'http://127.0.0.1:{port}'+path, headers=headers, data=data, method=method)
+    try:
+        with opener.open(req, timeout=8) as response:
+            assert response.geturl()==req.full_url, 'Unexpected origin redirect'
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, b''
+headers = {'Host':settings['OMP_CDN_ORIGIN_HOST'], 'EO-Connecting-IP':'192.0.2.1'}
+assert fetch(headers)[0] == 403, 'CDN origin requires its credential'
+file_path = pathlib.Path(validation_file)
+file_result = (200,file_path.read_bytes()) if file_path.is_file() else (404,b'')
+path='/.well-known/pki-validation/fileauth.txt'
+for port,host in ((80,settings['OMP_CDN_DOMAIN']), (8088,settings['OMP_CDN_DOMAIN']), (8088,settings['OMP_CDN_ORIGIN_HOST'])):
+    public={'Host':host}
+    assert fetch(public,path,port=port)==file_result, 'Incorrect public certificate validation file'
+    assert fetch(public,path,port=port,method='HEAD')==(file_result[0],b''), 'Incorrect validation HEAD'
+    denied=404 if port==80 else 403
+    assert fetch(public,path,port=port,method='POST')[0]==denied, 'Unexpected validation method allowed'
+    assert fetch(public,'/.well-known/pki-validation/other.txt',port=port)[0]==denied, 'Unexpected validation path allowed'
+headers['X-OMP-Origin-Token'] = settings['OMP_CDN_ORIGIN_TOKEN']
+status, data = fetch(headers)
+assert status == 200 and json.loads(data)['commit'] == expected, 'CDN origin build mismatch'
+if pow_mode == 'on':
+    headers.update({'Origin':'https://'+settings['OMP_CDN_DOMAIN'], 'Content-Type':'application/json'})
+    status, data = fetch(headers, '/api/waf-pow/challenge', b'{"client":"browser"}')
+    assert status == 200 and json.loads(data).get('id'), 'CDN browser origin validation failed'
+"""
+    command(shlex.join(['python3','-c',probe,release+'/.env',build['commit'],'on' if enable_pow else 'off',
+                        BASE+'/cdn-validation/'+cdn_domain+'/fileauth.txt']),timeout=30)
+
+
+def verify_public_cdn():
+    from deploy.waf_release import verify_pow
+    with connect() as ssh, ssh.open_sftp() as sftp:
+        with sftp.file(BASE+'/deployment.json') as stream:
+            metadata=json.load(stream)
+        domain=metadata.get('cdn_domain')
+        if not domain:
+            raise RuntimeError('No CDN domain is configured on the active deployment')
+        _,out,err=ssh.exec_command('docker exec omp-production-api-1 cat /app/web/dist/version.json',timeout=15)
+        build=json.loads(out.read())
+        if out.channel.recv_exit_status() or not metadata['commit'].startswith(build['commit']):
+            raise RuntimeError('Cannot verify the deployed build identity')
+    with httpx.Client(timeout=12,trust_env=False) as http:
+        if metadata.get('pow_enabled'):
+            verify_pow(http,'https://'+domain)
+        verify_domain(http,domain,build)
+    print(json.dumps({'phase':'cdn_verified','domain':domain,'build':build}),flush=True)
+
+
 def main():
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
@@ -161,10 +248,19 @@ def main():
     parser.add_argument('--pow', choices=('on', 'off'), help='Set enforcement after compatible scanner clients are published. Defaults to previous deployment setting.')
     parser.add_argument('--domain',help='Set the primary ingress hostname. The old hostname remains an alias unless aliases are specified.')
     parser.add_argument('--domain-aliases',help='Set the entire comma-separated hostname alias list. An empty value clears aliases.')
+    parser.add_argument('--cdn-domain',help='Configure the public HTTPS name terminating at the CDN. An empty value removes the HTTP origin.')
+    parser.add_argument('--cdn-origin-host',help='Set the Host sent by the CDN on HTTP port 8088. Defaults to the primary origin name on first setup.')
+    parser.add_argument('--verify-cdn',action='store_true',help='Verify the deployed CDN over public DNS and HTTPS after edge onboarding.')
     parser.add_argument('--health-domain',help='Check this configured hostname and any newly added hostnames during deployment.')
     parser.add_argument('--connect-address',type=ipaddress.ip_address,
                         help='Connect to this IP for HTTPS verification with the original hostname and certificate checks.')
     args=parser.parse_args()
+    if args.verify_cdn:
+        if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
+                                               args.health_domain,args.connect_address,args.pow)) or args.clear_existing_archives:
+            parser.error('--verify-cdn is a separate public acceptance check')
+        verify_public_cdn()
+        return
     if args.health_domain is not None and not args.health_domain.strip():
         parser.error('Health check hostname cannot be empty')
     revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip()
@@ -181,11 +277,15 @@ def main():
         raise RuntimeError('Frontend build does not match HEAD. Run deploy/verify.ps1 after committing, then retry.')
     out=REPO/'dist'/'cloud-release';out.mkdir(parents=True,exist_ok=True)
     ssh=connect();sftp=ssh.open_sftp();changed=False;proxy_changed=False;published=False;old=None
+    cdn_token=''
 
     def command(value,timeout=180):
         _,stdout,stderr=ssh.exec_command(value,timeout=timeout)
         content=stdout.read().decode();error=stderr.read().decode();status=stdout.channel.recv_exit_status()
-        if status:raise RuntimeError('Cloud command failed: '+error[-1800:])
+        if status:
+            if cdn_token:
+                error=error.replace(cdn_token,'[redacted]')
+            raise RuntimeError('Cloud command failed: '+error[-1800:])
         return content.strip()
 
     def write(path,value,mode=0o600):
@@ -221,6 +321,8 @@ def main():
             if separator and key in DOMAIN_ENV_KEYS:
                 active_values[key]=value
         previous_domains,domains=deployment_domains(active_values,args.domain,args.domain_aliases)
+        cdn_domain,cdn_origin_host,cdn_token=cdn_configuration(active_values,domains,args.cdn_domain,args.cdn_origin_host)
+        cdn_changed=(cdn_domain,cdn_origin_host)!=(active_values.get('OMP_CDN_DOMAIN',''),active_values.get('OMP_CDN_ORIGIN_HOST',''))
         selected=domains[0] if args.health_domain is None else site_domains({'OMP_DOMAIN':args.health_domain})[0]
         if selected not in domains:
             raise RuntimeError('Health check hostname must be a configured site domain')
@@ -229,7 +331,7 @@ def main():
         config_only=old_revision==revision
         recovery_id=revision
         if config_only:
-            if domains==previous_domains and enable_pow==previous_pow:
+            if domains==previous_domains and enable_pow==previous_pow and not cdn_changed:
                 raise RuntimeError('This source commit and configuration are already deployed')
             if args.clear_existing_archives:
                 raise RuntimeError('Archive cleanup requires a code release')
@@ -264,11 +366,15 @@ def main():
                     +shlex.quote(caddy_tag)+' -f '+shlex.quote(release+'/deploy/Dockerfile.caddy')+' '
                     +shlex.quote(release+'/deploy'),timeout=600)
         write(release+'/deploy/Caddyfile',content)
-        write(release+'/'+DOMAIN_OVERRIDE,domain_override(domains))
+        if cdn_domain:
+            command(shlex.join(['install','-d','-m','0755',BASE+'/cdn-validation/'+cdn_domain]))
+            write(release+'/deploy/edge-origin.caddy',(REPO/'deploy/edge-origin.caddy').read_bytes())
+        write(release+'/'+DOMAIN_OVERRIDE,domain_override(domains,cdn_domain,cdn_origin_host))
         release_compose=compose(release,include_domains=True)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
                 'OMP_API_DOCS':'off','OMP_POW_ENABLED':'on' if enable_pow else 'off'}
+        values.update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_HOST=cdn_origin_host,OMP_CDN_ORIGIN_TOKEN=cdn_token)
         if caddy_tag:
             values['OMP_CADDY_IMAGE']=caddy_tag
         if domains[0]!=previous_domains[0] and not active_values.get('OMP_RP_ID'):
@@ -276,7 +382,7 @@ def main():
         write(release+'/.env',set_environment(env,values))
         write(release+'/source-commit.txt',revision+'\n',0o644)
         command(release_compose+'config --quiet')
-        command(release_compose+'run --rm -T --no-deps --entrypoint caddy proxy adapt --config /etc/caddy/Caddyfile --adapter caddyfile')
+        command(release_compose+'run --rm -T --no-deps --entrypoint caddy proxy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null')
         if not config_only:
             base_image=command("if docker image inspect openmarkingplatform/api:base >/dev/null 2>&1; then echo openmarkingplatform/api:base; else echo "+shlex.quote(image)+"; fi")
             if not re.fullmatch('[a-zA-Z0-9./:_-]+',base_image):raise RuntimeError('Invalid application base image reference')
@@ -310,6 +416,9 @@ def main():
         # The API resolves its trusted proxy address at startup.
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 api worker scheduler',timeout=240)
+        if cdn_domain:
+            verify_cdn_origin(command,release,local_build,enable_pow,cdn_domain)
+            phase('cdn_origin_verified',domain=cdn_domain,origin_host=cdn_origin_host,port=8088)
         url='https://'+selected
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
             for domain in checked_domains:
@@ -350,7 +459,7 @@ def main():
         command('ln -sfn '+shlex.quote(release)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
         published=True
         image_id=command("docker image inspect --format '{{.Id}}' "+shlex.quote(tag))
-        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'pow_enabled':enable_pow,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'pow_enabled':enable_pow,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
         if previous_pow and not enable_pow:
             pool_changed=True
             command(release_compose+'stop pow-pool',timeout=45)
@@ -378,7 +487,7 @@ def main():
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
-        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'pow_enabled':enable_pow,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, build identity, configured HTTPS domains, route inventory, disabled API reference and isolated assistant OAuth'}
+        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'pow_enabled':enable_pow,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'syntax, frontend build, build identity, configured HTTPS domains, route inventory, disabled API reference and isolated assistant OAuth'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:

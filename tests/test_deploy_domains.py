@@ -3,7 +3,7 @@ import socket
 
 import pytest
 
-from deploy.deploy_cloud import deployment_domains, domain_override, https_connect_address, proxy_caddyfile, set_environment
+from deploy.deploy_cloud import cdn_configuration, deployment_domains, domain_override, https_connect_address, proxy_caddyfile, set_environment
 
 
 def test_domain_configuration_preserves_old_host_until_explicit_retirement():
@@ -51,6 +51,32 @@ def test_release_dotenv_preserves_unrelated_values():
         "PORT=5432\nSECRET='a # value'\nOMP_RP_ID=unchanged.example.net\n"
         "OMP_DOMAIN=next.example.org\nOMP_DOMAIN_ALIASES=\n"
     )
+
+
+def test_edge_origin_is_independent_of_direct_tls_and_survives_releases():
+    direct=('marking.example.com','old.example.com')
+    public,wire_host,token=cdn_configuration({},direct,'Intl.Example.net.')
+    assert (public,wire_host)==('intl.example.net',direct[0])
+    assert len(token)>=32
+    active={'OMP_DOMAIN':direct[0],'OMP_DOMAIN_ALIASES':direct[1],'OMP_CDN_DOMAIN':public,
+            'OMP_CDN_ORIGIN_HOST':wire_host,'OMP_CDN_ORIGIN_TOKEN':token}
+    assert deployment_domains(active)==(direct,direct)
+    assert cdn_configuration(active,('next.example.com',))==(public,wire_host,token)
+    assert cdn_configuration(active,direct,'')==('','','')
+    with pytest.raises(ValueError):
+        cdn_configuration(active,direct,direct[1])
+    with pytest.raises(ValueError):
+        cdn_configuration(active,direct,'bad.example:8088')
+    with pytest.raises(ValueError):
+        cdn_configuration({**active,'OMP_CDN_ORIGIN_TOKEN':'bad value'},direct)
+    generated=json.loads(domain_override(direct,public,wire_host))['services']
+    assert generated['proxy']['ports']==['8088:8088/tcp']
+    assert '/opt/openmarkingplatform/cdn-validation/intl.example.net:/srv/edge-validation:ro' in generated['proxy']['volumes']
+    assert generated['api']['environment']['OMP_CDN_DOMAIN']==public
+    assert generated['proxy']['environment']['OMP_CADDY_ALIASES']==direct[1]
+    assert generated['proxy']['environment']['OMP_CDN_ORIGIN_HOST']==wire_host
+    assert all(generated[name]['environment']['OMP_CDN_ORIGIN_TOKEN']=='' for name in ('api','worker','scheduler'))
+    assert not json.loads(domain_override(direct))['services']['proxy'].get('ports')
 
 
 def test_https_override_scopes_resolution_to_configured_hosts_and_port(monkeypatch):

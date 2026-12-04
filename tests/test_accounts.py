@@ -113,8 +113,10 @@ def test_passkey_domains_scope_legacy_credentials_and_bind_challenges(tmp_path, 
     primary = 'original.exam.example'
     sibling = 'shared.exam.example'
     secondary = 'new.example.net'
+    edge = 'int.marking.example.net'
     monkeypatch.setenv('OMP_DOMAIN', primary)
     monkeypatch.setenv('OMP_DOMAIN_ALIASES', f'{sibling},{secondary}')
+    monkeypatch.setenv('OMP_CDN_DOMAIN', edge)
     monkeypatch.setenv('OMP_RP_ID', 'exam.example')
     monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS', f'https://{primary},https://{sibling}')
     passkey_path = '/api/v1/auth/passkeys'
@@ -152,3 +154,8 @@ def test_passkey_domains_scope_legacy_credentials_and_bind_challenges(tmp_path, 
                                    json={'password': 'administrator-password'}).raise_for_status().json()
         assert registration['options']['rp']['id'] == secondary
         assert registration['options']['excludeCredentials'] == []
+        edge_path = 'https://' + edge + passkey_path
+        assert client.get(edge_path, headers=headers).raise_for_status().json() == []
+        registration = client.post(edge_path + '/register/options', headers={**headers, 'Origin': 'https://' + edge},
+                                   json={'password': 'administrator-password'}).raise_for_status().json()
+        assert registration['options']['rp']['id'] == edge

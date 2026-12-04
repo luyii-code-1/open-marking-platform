@@ -24,12 +24,22 @@ def normalize_domain(value: str) -> str:
     return name
 
 
+def cdn_domain(environ=None) -> str:
+    settings = os.environ if environ is None else environ
+    value = settings.get('OMP_CDN_DOMAIN', '').strip()
+    return normalize_domain(value) if value else ''
+
+
 def configured_domains(environ=None) -> tuple[str, ...]:
     """The first entry is the deployment default, followed by its accepted aliases."""
     settings = os.environ if environ is None else environ
     primary = normalize_domain(settings.get('OMP_DOMAIN') or 'localhost')
     aliases = re.split(r'[\s,]+', settings.get('OMP_DOMAIN_ALIASES', '').strip())
-    return tuple(dict.fromkeys([primary, *(normalize_domain(alias) for alias in aliases if alias)]))
+    edge = cdn_domain(settings)
+    domains = [primary, *(normalize_domain(alias) for alias in aliases if alias)]
+    if edge:
+        domains.append(edge)
+    return tuple(dict.fromkeys(domains))
 
 
 def configured_origins(environ=None) -> tuple[str, ...]:

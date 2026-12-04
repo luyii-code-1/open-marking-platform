@@ -16,29 +16,51 @@ BASE = '/api/v1/system'
 OLD = 'marking.example.test'
 NEW = 'exams.example.test'
 PENDING = 'pending.example.test'
+EDGE = 'international.example.net'
 
 
 def test_configured_hosts_are_canonical_and_realtime_rejects_unregistered_origins(monkeypatch):
     assert configured_domains({'OMP_DOMAIN': 'Marking.Example.Test.',
                                'OMP_DOMAIN_ALIASES': 'exams.example.test, marking.example.test'}) == (OLD, NEW)
+    assert configured_domains({'OMP_DOMAIN': OLD, 'OMP_DOMAIN_ALIASES': NEW,
+                               'OMP_CDN_DOMAIN': EDGE.upper() + '.'}) == (OLD, NEW, EDGE)
     for invalid in ('https://redirect.example.test', '*.example.test', 'host.example.test/other',
                     'host.example.test:8443', 'user@host.example.test'):
         with pytest.raises(ValueError):
             normalize_domain(invalid)
     monkeypatch.setenv('OMP_DOMAIN', OLD)
     monkeypatch.setenv('OMP_DOMAIN_ALIASES', NEW)
+    monkeypatch.setenv('OMP_CDN_DOMAIN', EDGE)
     monkeypatch.setenv('OMP_WS_ORIGINS', 'https://frontend.example.test')
     assert realtime.allowed_origin('https://' + OLD)
     assert realtime.allowed_origin('https://' + NEW)
+    assert realtime.allowed_origin('https://' + EDGE)
+    assert not realtime.allowed_origin('http://' + EDGE)
     assert realtime.allowed_origin('https://frontend.example.test')
     assert not realtime.allowed_origin('http://' + NEW)
     assert not realtime.allowed_origin('https://unknown.example.test')
+
+
+def test_edge_tls_probe_resolves_public_cdn_and_direct_probe_uses_internal_proxy(monkeypatch):
+    monkeypatch.setenv('OMP_HTTPS_PROBE_TARGET', 'proxy')
+    monkeypatch.setenv('OMP_CDN_DOMAIN', EDGE)
+    connections = []
+
+    def record_connection(address, timeout):
+        connections.append(address)
+        raise TimeoutError
+
+    monkeypatch.setattr(site_domain_settings.socket, 'create_connection', record_connection)
+    assert not site_domain_settings.https_ready(OLD)
+    assert not site_domain_settings.https_ready(EDGE)
+    assert connections == [('proxy', 443), (EDGE, 443)]
 
 
 def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_selection(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     monkeypatch.setenv('OMP_DOMAIN', OLD)
     monkeypatch.setenv('OMP_DOMAIN_ALIASES', f'{NEW}, {PENDING}')
+    monkeypatch.setenv('OMP_CDN_DOMAIN', EDGE)
     monkeypatch.setenv('OMP_API_DOCS', 'off')
     checked = []
 
@@ -67,14 +89,15 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
         initial = client.get(settings, headers=admin).raise_for_status().json()
         assert initial['current_domain'] == OLD
         assert {item['domain']: item['https_ready'] for item in initial['domains']} == {
-            OLD: True, NEW: True, PENDING: False,
+            OLD: True, NEW: True, PENDING: False, EDGE: True,
         }
         assert client.put(settings, headers=admin, json={'domain': PENDING}).status_code == 409
         assert client.get(origin, headers=manager).raise_for_status().json()['origin'] == 'https://' + OLD
 
         changed = client.put(settings, headers=admin, json={'domain': NEW}).raise_for_status()
         assert changed.json()['current_domain'] == NEW and 'no-store' in changed.headers['Cache-Control']
-        assert client.get(origin, headers={**manager, 'Host': 'unknown.example.test'}).raise_for_status().json() == {
+        assert client.get(origin, headers={**manager, 'Host': 'unknown.example.test',
+                                           'X-Forwarded-Host': EDGE}).raise_for_status().json() == {
             'origin': 'https://' + NEW,
         }
         # The TestClient can cancel the server task while closing a ready socket.
@@ -88,6 +111,14 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
         assert _begin_device(client, 'management')['verification_uri'] == 'https://' + NEW + '/#/assistant-oauth'
         pairing = client.post('/api/v1/scanner/pairings', headers=manager).raise_for_status().json()
         assert pairing['server_origin'] == 'https://' + NEW
+
+        with monkeypatch.context() as edge:
+            edge.setitem(client.headers, 'Host', EDGE)
+            assert client.get(origin, headers=manager).raise_for_status().json()['origin'] == 'https://' + EDGE
+            assert _begin_device(client, 'management')['verification_uri'] == 'https://' + EDGE + '/#/assistant-oauth'
+            pairing = client.post('/api/v1/scanner/pairings', headers=manager).raise_for_status().json()
+            assert pairing['server_origin'] == 'https://' + EDGE
+            assert client.get(settings, headers=admin).raise_for_status().json()['current_domain'] == NEW
 
         monkeypatch.setenv('OMP_DOMAIN_ALIASES', PENDING)
         assert client.get(origin, headers=manager).raise_for_status().json()['origin'] == 'https://' + OLD

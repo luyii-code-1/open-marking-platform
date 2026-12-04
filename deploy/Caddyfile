@@ -2,6 +2,8 @@
     default_sni {$OMP_DOMAIN:localhost}
 }
 
+import /etc/caddy/edge-origin/*.caddy
+
 {$OMP_DOMAIN:localhost} {$OMP_CADDY_ALIASES} {
     ja3_ja4 {
         max_entries 16000
