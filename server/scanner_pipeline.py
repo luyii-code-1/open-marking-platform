@@ -435,10 +435,12 @@ def exclude(identifier: str, body: dict, current=Depends(scan_admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE'); batch, _, _ = batch_context(db, identifier, current)
         if batch['status'] == 'paired': raise HTTPException(409, '批次已配页，请在管理端补扫替换')
+        from .workflow import batch_admitted_pages
+        admitted = batch_admitted_pages(db, batch)
         for value in ids:
             page = get(db, value, 'pages')
             if page is None: continue
-            if page['batch_id'] != identifier or page.get('linked_submission_id'): raise HTTPException(409, '页面已关联其他业务记录')
+            if page['batch_id'] != identifier or page.get('linked_submission_id') or value in admitted: raise HTTPException(409, '页面已关联其他业务记录')
             page.update(excluded=True, exclusion_reason=reason.strip()); put(db, 'pages', page, current['id'])
     return {'excluded': ids}
 

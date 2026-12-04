@@ -191,16 +191,19 @@ from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_
 
 def list_route(kind):
     if kind=='scan-batches':
-        def batches_endpoint(response:Response,group_id:str|None=None,current=Depends(scan_admin)):
+        def batches_endpoint(response:Response,group_id:str|None=None,include_receipts:bool=False,current=Depends(scan_admin)):
             filters={}
             if group_id:filters['group_id']=group_id
             if current['role']=='scanner':filters['scanner_device_id']=current['id']
             response.headers['Cache-Control']='private, no-store'
             from .room_tags import view as room_view
-            from .workflow import batch_progress
+            from .workflow import batch_progress, group_receipt_progress
             with connect() as db:
+                db.execute('BEGIN')
                 batches=find(db,kind,**filters) if filters else objects(db,kind)
-                return [{**b,'room_tags':room_view(db,b.get('room_tags',[])),**batch_progress(db,b)} for b in batches]
+                progress=group_receipt_progress(db,group_id,batches) if group_id and include_receipts else None
+                return [{**b,'room_tags':room_view(db,b.get('room_tags',[])),
+                         **(progress[b['id']] if progress is not None else batch_progress(db,b))} for b in batches]
         return batches_endpoint
 
     def endpoint(current=Depends(scan_user if kind in ('projects','subjects','groups','templates') else user)):
@@ -523,7 +526,10 @@ def print_template(identifier:str,current=Depends(admin)):
 def pages(identifier:str,response:Response,current=Depends(scan_admin)):
     response.headers['Cache-Control']='private, no-store'
     with connect() as db:
-        scan_batch(db,identifier,current)
+        db.execute('BEGIN')
+        batch=scan_batch(db,identifier,current)
+        from .workflow import batch_admitted_pages
+        admitted=batch_admitted_pages(db,batch)
         open_reasons={}
         pending_reviews=set()
         for exc in find(db,'exceptions',batch_id=identifier,status='open'):
@@ -533,7 +539,8 @@ def pages(identifier:str,response:Response,current=Depends(scan_admin)):
             if pid and exc.get('kind')=='scan_quality' and exc.get('source')=='scanner':pending_reviews.add(pid)
         rows=find(db,'pages',batch_id=identifier)
         rows.sort(key=lambda p:(p['side'],p['sequence']))
-        return [{**p,**({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {}),
+        return [{**p,'admitted':not p.get('excluded') and (p['id'] in admitted or bool(p.get('linked_submission_id'))),
+                 **({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {}),
                  **({'cloud_review_pending':True} if p['id'] in pending_reviews else {})} for p in rows]
 
 
@@ -628,8 +635,14 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         batch=scan_batch(db,identifier,current)
+        def receipt(closed):
+            if not body or body.get('include_receipts') is not True:
+                return closed
+            from .workflow import batch_progress
+            return {**closed, **batch_progress(db, closed, include_receipts=True)}
+
         if batch['status']=='frozen': raise HTTPException(409,'批次已冻结，请处理异常')
-        if batch['status']=='paired': return batch
+        if batch['status']=='paired': return receipt(batch)
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         template=require(db,batch['template_id'],'templates')
         all_pages=[p for p in find(db,'pages',batch_id=identifier) if not p.get('excluded')]
@@ -640,7 +653,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             confirmed_pages = {page_id for response in responses for page_id in response.get('pages', [])}
         page_list=[p for p in all_pages if not p.get('linked_submission_id') and p['id'] not in confirmed_pages]
         if all_pages and not page_list:
-            batch['status']='paired';return put(db,'scan-batches',batch,current['id'])
+            batch['status']='paired';return receipt(put(db,'scan-batches',batch,current['id']))
         fronts=sorted([p for p in page_list if p['side']=='front'],key=lambda p:p['sequence'])
         backs=sorted([p for p in page_list if p['side']=='back'],key=lambda p:p['sequence'],reverse=batch.get('back_order')=='reverse')
         if not fronts or (template['sides']==2 and len(fronts)!=len(backs)): raise HTTPException(409,'正反面数量不符')
@@ -657,7 +670,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             if body and 'local_pairs' in body and body['local_pairs']!=local:
                 raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
             confirm(db,batch,template,page_sets,current['id'])
-            return put(db,'scan-batches',{**batch,'status':'paired'},current['id'])
+            return receipt(put(db,'scan-batches',{**batch,'status':'paired'},current['id']))
         numbers=[p['candidate_number'] for p in fronts]
         from .candidate_numbers import valid_scan_number, resolve_scanned_students
         if any(not valid_scan_number(n, template) for n in numbers):
@@ -688,7 +701,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             from .anomalies import check_submission
             check_submission(db,submission,current['id'])
         batch['status']='paired'
-        return put(db,'scan-batches',batch,current['id'])
+        return receipt(put(db,'scan-batches',batch,current['id']))
 
 
 from .review import router as review_router

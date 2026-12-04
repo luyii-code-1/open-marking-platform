@@ -107,7 +107,7 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
   const faces = paperFaces(paper)
   const face = faces.find(item => item.side === side) || faces[0]
   const front = paper.front
-  const editable = !anonymous && !!front && (!reviewApi || front.review_editable === undefined) && (front.editable ?? (legacy && !front.synced && front.status !== 'excluded'))
+  const editable = paper.stage_group !== 'uploaded' && !anonymous && !!front && (!reviewApi || front.review_editable === undefined) && (front.editable ?? (legacy && !front.synced && front.status !== 'excluded'))
   const batchId = front?.batch_id
   const frontId = front?.id
   useEffect(() => {
@@ -162,9 +162,9 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
     })
   }
 
-  const canRetry = !!face && face.local_file_available !== false && !face.synced && face.status !== 'excluded'
+  const canRetry = paper.stage_group !== 'uploaded' && !!face && !face.admitted && face.local_file_available !== false && !face.synced && face.status !== 'excluded'
   const canSend = canRetry && paper.stage_group === 'blocked' && !paper.conflict
-  const canExclude = !!face && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded' && paper.source !== 'server'
+  const canExclude = !!face && !faces.some(f => f.admitted) && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded' && paper.source !== 'server'
   const excludeTitle = excludeFaceOnly ? '排除当前面' : '排除整张并重扫'
   return <div className="scan-review-layout">
     <div className="scan-review-images">
@@ -194,7 +194,7 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
       </Tag></div>
       {paper.issue_detail && <Alert type={paper.stage_group === 'blocked' ? 'warning' : 'info'} showIcon message={paper.issue_detail} />}
       {face && <ScannerRecognition key={face.id} face={face} questions={group.template.questions || []} anonymous={anonymous} attendance={attendance}
-        groupId={group.id} scopeKey={scopeKey} online={online} locked={locked || !reviewApi} action={action} />}
+        groupId={group.id} scopeKey={scopeKey} online={online} locked={locked || !reviewApi || paper.stage_group === 'uploaded'} action={action} />}
       {reviewError && <Alert type="warning" showIcon message="无法读取身份核对记录" description={reviewError} />}
       {editable && answer?.editable && <Card size="small" title={<Space><IdcardOutlined />身份核对</Space>}>
         <Form layout="vertical" disabled={locked} onFinish={() => void save(true)}>

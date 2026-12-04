@@ -196,6 +196,47 @@ internal static class ScannerBridgeSelfTest
         Check(targets.GetArrayLength()==1 && targets[0].GetProperty("scope_key").GetString()==OnlineWorkspace.ScopeKeyForLocal(batch),"Exit target lost its batch scope.");
     }
 
+    private static async Task CheckStatisticsReceipts(string settingsRoot)
+    {
+        var queue = new LocalQueue(Path.Combine(settingsRoot,"statistics-receipts"));
+        var batch = new BatchRow { Id=Guid.NewGuid().ToString(), GroupId="stats", ProjectId="project",
+            LocalGroupId="shared", StatisticsGradeId="grade-a", ServerUrl="https://school.example/",
+            Sides=1, TemplateJson="""{"statistics_sheet":true,"sides":1}""" };
+        queue.AddBatch(batch);
+        queue.SaveDesktopBatch(batch);
+        using var image = new System.Drawing.Bitmap(48,64);
+        var first = queue.AddPage(batch,"front",image,deferInspection:true);
+        var second = queue.AddPage(batch,"front",image,deferInspection:true);
+        foreach(var p in new[]{first,second})queue.PageRecognized(p.CaptureId,"""{"candidate_number":null,"selections":{}}""");
+        queue.PairLocally(batch);
+        queue.SaveReceivedRecognition(first.CaptureId,queue.Pages(batch.Id).Single(p=>p.CaptureId==first.CaptureId).RecognitionJson);
+        JsonElement Papers(LocalQueue source,RemoteGroupSnapshot? snapshot=null) => JsonSerializer.SerializeToElement(
+            OnlineWorkspace.BuildMergedScopePapers("stats",OnlineWorkspace.ScopeKeyForLocal(batch),source.Batches().ToArray(),
+                snapshot,source.Pages,source.Root,[],"",0,true,false,"",0,"",[]));
+        string Stage(JsonElement rows,string capture) => rows.EnumerateArray().Single(r=>r.GetProperty("front").GetProperty("id").GetString()==capture).GetProperty("stage_group").GetString()!;
+        Check(Stage(Papers(queue),first.CaptureId)=="received" && Stage(Papers(queue),second.CaptureId)=="pending",
+            "A statistics upload receipt was counted as a pending image.");
+        queue.ApplyAdmissionReceipt("another-batch",[second.CaptureId],[],true);
+        queue.ApplyAdmissionReceipt(batch.Id,[first.CaptureId],[],true);
+        var reopened = new LocalQueue(queue.Root);
+        var partial=Papers(reopened);
+        Check(Stage(partial,first.CaptureId)=="uploaded" && Stage(partial,second.CaptureId)=="pending"
+            && reopened.ExitPageCounts()==(1,0), "Admission leaked across captures or was lost on restart.");
+        queue.PageReceived(second.CaptureId,true);
+        Check(queue.ExitPageCounts()==(0,1),"Cloud review was counted as a missing upload.");
+        queue.ApplyAdmissionReceipt(batch.Id,[first.CaptureId,second.CaptureId],[],true);
+        queue.ApplyAdmissionReceipt(batch.Id,[first.CaptureId,second.CaptureId],[],true);
+        var stale = new RemoteGroupSnapshot("stats",0,new Dictionary<string,RemoteBatchData>{
+            [batch.Id]=new(JsonSerializer.SerializeToElement(new{id=batch.Id,status="front"}),[]) });
+        var directory=JsonSerializer.SerializeToElement(OnlineWorkspace.BuildMergedGroupBatches("stats",queue.Batches().ToArray(),stale,queue.Pages,null,[],anonymous:true));
+        Check(Papers(queue,stale).EnumerateArray().All(r=>r.GetProperty("stage_group").GetString()=="uploaded")
+            && directory[0].GetProperty("pending_sheets").GetInt32()==0 && directory[0].GetProperty("confirmed_sheets").GetInt32()==2,
+            "A stale server summary reset admitted statistics sheets.");
+        using var controller=new DesktopController(reopened,selfTest:true);
+        var pending=JsonSerializer.SerializeToElement(await controller.Invoke("pendingTasks",JsonSerializer.SerializeToElement(new{})));
+        Check(pending.GetArrayLength()==0 && reopened.ExitPageCounts()==(0,0),"Finished statistics sheets remained in exit tasks.");
+    }
+
     private static async Task CheckCaptureResume(string settingsRoot)
     {
         const string feederStop = "Simulated feeder skew";
@@ -419,6 +460,7 @@ internal static class ScannerBridgeSelfTest
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
             await CheckReviewQueue(settingsRoot);
+            await CheckStatisticsReceipts(settingsRoot);
             await CheckStatisticsUnitPool(settingsRoot);
             var oldStatisticsBatch = new BatchRow {
                 Id = Guid.NewGuid().ToString(), ConfigSha256 = "statistics-old-hash",

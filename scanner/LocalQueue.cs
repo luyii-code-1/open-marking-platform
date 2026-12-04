@@ -43,6 +43,7 @@ public sealed partial class LocalQueue
         EnsureColumn(db, "batches", "local_group_id", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "statistics_grade_id", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "expected_count", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, "pages", "admitted", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "pages", "recognition_json", "TEXT NOT NULL DEFAULT '{}'");
         EnsureColumn(db, "pages", "jpeg_quality", "INTEGER");
         EnsureColumn(db, "pages", "upload_sha256", "TEXT NOT NULL DEFAULT ''");
@@ -124,31 +125,84 @@ public sealed partial class LocalQueue
         return counts;
     }
 
-    internal (int Unuploaded, int Unconfirmed) ExitPageCounts()
+    internal sealed record PendingPages(int Pending, int LocalBlocked, int CloudBlocked, int ToConfirm);
+
+    internal Dictionary<string, PendingPages> PendingByBatch()
     {
         using var db = Open();
         using var command = db.CreateCommand();
         command.CommandText = """
-            SELECT COUNT(CASE WHEN pages.status NOT IN ('uploaded', 'excluded') THEN 1 END),
-                   COUNT(CASE WHEN pages.status = 'uploaded' AND batches.status <> 'paired' THEN 1 END)
-            FROM pages JOIN batches ON batches.id = pages.batch_id
+            WITH unfinished AS (
+                SELECT p.batch_id, p.status = 'blocked' AS blocked,
+                       (p.server_id IS NOT NULL OR p.status = 'uploaded') AS received
+                FROM pages p JOIN batches b ON b.id=p.batch_id
+                WHERE p.status <> 'excluded' AND p.admitted = 0
+                  AND NOT (b.status = 'paired' AND p.status = 'uploaded')
+            )
+            SELECT batch_id, SUM(NOT received AND NOT blocked), SUM(NOT received AND blocked),
+                   SUM(received AND blocked), SUM(received AND NOT blocked)
+            FROM unfinished GROUP BY batch_id
             """;
         using var row = command.ExecuteReader();
-        row.Read();
-        return (row.GetInt32(0), row.GetInt32(1));
+        var result = new Dictionary<string, PendingPages>();
+        while (row.Read()) result[row.GetString(0)] = new(row.GetInt32(1),row.GetInt32(2),row.GetInt32(3),row.GetInt32(4));
+        return result;
     }
+
+    internal (int Unuploaded, int Unconfirmed) ExitPageCounts()
+    {
+        var pending = PendingByBatch().Values;
+        return (pending.Sum(p => p.Pending + p.LocalBlocked), pending.Sum(p => p.ToConfirm + p.CloudBlocked));
+    }
+
+    // The result records identify individual captures. A closed batch alone cannot acknowledge an extra local page.
+    internal void ApplyAdmissionReceipt(string batchId, IEnumerable<string> admitted, IEnumerable<string> excluded, bool paired)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$batch", batchId);
+        var id = cmd.Parameters.Add("$id", SqliteType.Text);
+        cmd.CommandText = """
+            UPDATE pages SET admitted=1,status='uploaded',error='',server_id=capture_id
+            WHERE batch_id=$batch AND capture_id=$id AND (admitted=0 OR status<>'uploaded')
+            """;
+        foreach (var capture in admitted) { id.Value = capture; cmd.ExecuteNonQuery(); }
+        cmd.CommandText = """
+            UPDATE pages SET status='excluded',server_id=capture_id,error='管理员已排除该页，原始文件保留'
+            WHERE batch_id=$batch AND capture_id=$id AND admitted=0 AND status<>'excluded'
+            """;
+        foreach (var capture in excluded) { id.Value = capture; cmd.ExecuteNonQuery(); }
+        if (paired)
+        {
+            cmd.Parameters.Remove(id);
+            cmd.CommandText = """
+                UPDATE batches SET status='paired',error='' WHERE id=$batch AND status<>'paired'
+                AND NOT EXISTS (SELECT 1 FROM pages WHERE batch_id=$batch AND status<>'excluded' AND admitted=0)
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    internal void PageReceived(string id, bool review) => Execute("""
+        UPDATE pages SET server_id=capture_id,status=CASE WHEN $review THEN 'blocked' ELSE status END
+        WHERE capture_id=$id AND admitted=0 AND status<>'excluded'
+        """, ("$id",id), ("$review",review));
 
     public List<PageRow> Pages(string batchId)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT capture_id,batch_id,side,sequence,path,sha256,status,error,quality_report,recognition_json,jpeg_quality,upload_sha256,upload_normalized_sha256,created_at FROM pages WHERE batch_id=$batch ORDER BY CASE side WHEN 'front' THEN 0 ELSE 1 END,sequence";
+        cmd.CommandText = "SELECT capture_id,batch_id,side,sequence,path,sha256,status,error,quality_report,recognition_json,jpeg_quality,upload_sha256,upload_normalized_sha256,created_at,server_id IS NOT NULL,admitted FROM pages WHERE batch_id=$batch ORDER BY CASE side WHEN 'front' THEN 0 ELSE 1 END,sequence";
         cmd.Parameters.AddWithValue("$batch", batchId);
         using var row = cmd.ExecuteReader();
         var list = new List<PageRow>();
         while (row.Read()) list.Add(new PageRow { CaptureId = row.GetString(0), BatchId = row.GetString(1), Side = row.GetString(2), Sequence = row.GetInt32(3), Path = row.GetString(4), Sha256 = row.GetString(5), Status = row.GetString(6), Error = row.GetString(7), QualityJson = row.GetString(8), RecognitionJson = row.GetString(9),
             LegacyJpeg = row.IsDBNull(10), JpegQuality = row.IsDBNull(10) ? 80 : row.GetInt32(10),
-            UploadSha256 = row.GetString(11), UploadNormalizedSha256 = row.GetString(12), CreatedAt = row.GetString(13) });
+            UploadSha256 = row.GetString(11), UploadNormalizedSha256 = row.GetString(12), CreatedAt = row.GetString(13),
+            CloudReceived = row.GetBoolean(14) || row.GetString(6) == "uploaded", Admitted = row.GetBoolean(15) });
         return list;
     }
 
@@ -231,10 +285,16 @@ public sealed partial class LocalQueue
     }
 
     public void PageUploaded(string id, string serverId) => Execute("UPDATE pages SET status='uploaded',error='',server_id=$server WHERE capture_id=$id", ("$id", id), ("$server", serverId));
+    internal void SaveReceivedRecognition(string id, string result) => Execute("""
+        UPDATE pages SET recognition_json=$result,status='uploaded',error='',server_id=capture_id
+        WHERE capture_id=$id AND status<>'excluded'
+          AND (status<>'uploaded' OR recognition_json<>$result OR server_id IS NULL)
+        """, ("$id",id), ("$result",result));
+
     public void UpdateQualityReport(string id, QualityReport report) =>
         Execute("UPDATE pages SET quality_report=$report WHERE capture_id=$id AND status='blocked'",
             ("$id", id), ("$report", System.Text.Json.JsonSerializer.Serialize(report, System.Text.Json.JsonSerializerOptions.Web)));
-    public void PageExcluded(string id) => Execute("UPDATE pages SET status='excluded',error='管理员已排除该页，原始文件保留' WHERE capture_id=$id", ("$id", id));
+    public void PageExcluded(string id) => Execute("UPDATE pages SET status='excluded',error='管理员已排除该页，原始文件保留' WHERE capture_id=$id AND admitted=0", ("$id", id));
     public void ExcludePages(IEnumerable<string> ids, string reason = "操作员已排除该页，原始文件保留")
     {
         var list = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
@@ -243,7 +303,7 @@ public sealed partial class LocalQueue
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "UPDATE pages SET status='excluded',error=$reason WHERE capture_id=$id";
+        cmd.CommandText = "UPDATE pages SET status='excluded',error=$reason WHERE capture_id=$id AND admitted=0";
         foreach (var id in list)
         {
             cmd.Parameters.Clear();
@@ -253,8 +313,8 @@ public sealed partial class LocalQueue
         }
         tx.Commit();
     }
-    public void PageError(string id, string error, bool blocked = false) => Execute("UPDATE pages SET error=$error,status=$status WHERE capture_id=$id", ("$id", id), ("$error", error), ("$status", blocked ? "blocked" : "pending"));
-    public void RetryBlocked(string batchId) => Execute("UPDATE pages SET status='pending',error='' WHERE batch_id=$batch AND status='blocked'", ("$batch", batchId));
+    public void PageError(string id, string error, bool blocked = false) => Execute("UPDATE pages SET error=$error,status=$status WHERE capture_id=$id AND admitted=0 AND server_id IS NULL", ("$id", id), ("$error", error), ("$status", blocked ? "blocked" : "pending"));
+    public void RetryBlocked(string batchId) => Execute("UPDATE pages SET status='pending',error='' WHERE batch_id=$batch AND status='blocked' AND server_id IS NULL AND admitted=0", ("$batch", batchId));
     private static string CaptureTimestamp() => DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture);
     public void BatchStatus(string id, string status, string error = "") => Execute("UPDATE batches SET status=$status,error=$error WHERE id=$id", ("$id", id), ("$status", status), ("$error", error));
     public void MarkCaptureIncomplete(string id) => Execute("UPDATE batches SET status='frozen',error='双面缺页，请核对原图' WHERE id=$id AND status='open'", ("$id", id));

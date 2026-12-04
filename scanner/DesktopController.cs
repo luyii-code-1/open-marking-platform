@@ -213,7 +213,7 @@ public sealed class DesktopController : IDisposable
                 rosterByGroup[gid]=entries=OnlineWorkspace.ReadRoster(groupLookup.GetValueOrDefault(gid));
             return entries;
         }
-        var localRecovery=OnlineWorkspace.BuildLocalRecovery(serverBatches,counts,catalogProjectIds);
+        var localRecovery=OnlineWorkspace.BuildLocalRecovery(serverBatches,_queue.PendingByBatch(),catalogProjectIds);
         RemoteGroupSnapshot? remoteSnapshot=selectedGroupId.Length>0&&_remoteGroups.TryGetValue(selectedGroupId,out var rg)?rg:null;
         JsonElement? activeGroupPkg=selectedGroupId.Length>0&&groupLookup.TryGetValue(selectedGroupId,out var agp)?agp:null;
         var deletedIds=new HashSet<string>(_deletedServerBatches.Keys);
@@ -262,6 +262,7 @@ public sealed class DesktopController : IDisposable
                 group_frozen=normalPlan.GroupFrozen,
                 uploadable_sheets=normalPlan.UploadableSheets,
                 uploadable_batches=normalPlan.UploadableBatches,
+                upload_pages=normalPlan.Units.Sum(unit=>unit.PendingFaceCount),
                 uploadable_batch_ids=normalPlan.Units.Select(unit=>unit.BatchId).ToArray(),
                 remaining_pending_sheets=normalPlan.RemainingPendingSheets,
                 confirmed_sheets=normalPlan.ConfirmedSheets,
@@ -673,7 +674,7 @@ public sealed class DesktopController : IDisposable
                     throw new InvalidOperationException("请先核对本批次的异常或未完成答卷。");
                 var ready=roomSheets.Where(b=>b.Status=="local_paired").ToArray();
                 if(ready.Length==0)throw new InvalidOperationException("本批次暂无待上传答卷。");
-                if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId,ready[0]);
+                if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId,ready[0],opensFreshUnit:true);
                 _roomUploadTask=UploadRoom(ready);return new{started=true};
             case "uploadNormal":
                 return await StartNormalUploadAsync(args);
@@ -693,7 +694,7 @@ public sealed class DesktopController : IDisposable
             case "retryPage":
                 if(Capturing || _uploadGate.CurrentCount==0)throw new InvalidOperationException("请等待当前采集或上传完成。");
                 var retryBatch=Batch(Text(args,"batch_id"));var retryPage=_queue.Pages(retryBatch.Id).First(p=>p.CaptureId==Text(args,"page_id"));
-                if(retryPage.Status is "uploaded" or "excluded" || retryBatch.Status=="paired" ||
+                if(retryPage.CloudReceived || retryPage.Status is "uploaded" or "excluded" || retryBatch.Status=="paired" ||
                    retryBatch.Error.StartsWith("原图已送交") || retryBatch.Error.StartsWith("同步被服务器拒绝"))
                     throw new InvalidOperationException("此页请通过异常核查处理。");
                 var quality=JsonSerializer.Deserialize<QualityReport>(retryPage.QualityJson,new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
@@ -724,7 +725,11 @@ public sealed class DesktopController : IDisposable
                 var excludeBatch=Batch(Text(args,"batch_id"));if(excludeBatch.Status=="paired")throw new InvalidOperationException("批次已提交，请在管理端处理补扫。");
                 var excludePage=_queue.Pages(excludeBatch.Id).First(p=>p.CaptureId==Text(args,"page_id"));
                 var linkedExclude=_queue.Pages(excludeBatch.Id).Where(p=>excludeBatch.CaptureMode=="duplex"?p.Sequence==excludePage.Sequence:p.CaptureId==excludePage.CaptureId).Select(p=>p.CaptureId).ToArray();
-                if(_online&&_api?.LoggedIn==true&&_remoteGroups.TryGetValue(excludeBatch.GroupId,out var exSnap)&&exSnap.Batches.ContainsKey(excludeBatch.Id))
+                var excludeFaces=_queue.Pages(excludeBatch.Id).Where(p=>linkedExclude.Contains(p.CaptureId)).ToArray();
+                if(excludeFaces.Any(p=>p.Admitted))throw new InvalidOperationException("题卡已入库，请在后台处理。");
+                var remoteExclude=excludeFaces.Any(p=>p.CloudReceived) || (_remoteGroups.TryGetValue(excludeBatch.GroupId,out var exSnap)&&exSnap.Batches.ContainsKey(excludeBatch.Id));
+                if(remoteExclude && (!_online || _api?.LoggedIn!=true))throw new InvalidOperationException("请连接云端后排除已上传页面。");
+                if(remoteExclude && _api is not null)
                 {
                     await _api.Post($"scanner/batches/{excludeBatch.Id}/exclude",new{page_ids=linkedExclude,reason="操作员在扫描台排除并保留原图"},_lifetime.Token);
                 }
@@ -746,14 +751,13 @@ public sealed class DesktopController : IDisposable
                 return new{url=$"data:{mime};base64,"+Convert.ToBase64String(await File.ReadAllBytesAsync(path)),corrected};
             case "preview":return Preview(Text(args,"batch_id"),Text(args,"page_id"),Text(args,"question_id"));
             case "pendingTasks":
-                var pendingCounts = _queue.Counts();
-                return _queue.Batches().Where(b => pendingCounts.TryGetValue(b.Id,out var c) &&
-                        (c.Pending+c.Blocked>0 || b.Status!="paired" && c.Uploaded>0))
+                var pendingCounts = _queue.PendingByBatch();
+                return _queue.Batches().Where(b => pendingCounts.ContainsKey(b.Id))
                     .GroupBy(b => (b.ServerUrl,b.ProjectId,b.GroupId,Scope:OnlineWorkspace.ScopeKeyForLocal(b)))
                     .Select(g => new { server_url=g.Key.ServerUrl,project_id=g.Key.ProjectId,group_id=g.Key.GroupId,scope_key=g.Key.Scope,
                         batch_id=g.First().Id,label=OnlineWorkspace.BatchDisplayName(g.First(),null),
-                        pending=g.Sum(b=>pendingCounts[b.Id].Pending),blocked=g.Sum(b=>pendingCounts[b.Id].Blocked),
-                        unconfirmed=g.Sum(b=>b.Status=="paired"?0:pendingCounts[b.Id].Uploaded) }).ToArray();
+                        pending=g.Sum(b=>pendingCounts[b.Id].Pending),blocked=g.Sum(b=>pendingCounts[b.Id].LocalBlocked+pendingCounts[b.Id].CloudBlocked),
+                        unconfirmed=g.Sum(b=>pendingCounts[b.Id].ToConfirm) }).ToArray();
             case "onlinePage":
                 if(Capturing || Processing || _uploadGate.CurrentCount==0 || _batchJobTask is { IsCompleted:false })
                     throw new InvalidOperationException("请等待采集、识读和上传完成后更新工作台。");
@@ -1185,7 +1189,7 @@ public sealed class DesktopController : IDisposable
             if(!await _uploadGate.WaitAsync(0,_lifetime.Token))throw new InvalidOperationException("上传通道正忙，请稍后重试。");
             try
             {
-                Notify("正在上传已核对的答卷。");
+                Notify("正在提交题卡并核对入库回执。");
                 foreach(var batch in requested)
                 {
                     var pages=_queue.Pages(batch.Id);
@@ -1217,16 +1221,18 @@ public sealed class DesktopController : IDisposable
         }
     }
 
-    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage)
+    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false)
     {
-        var registered=await api.RegisterBatch(batch,cancel);
+        var registered=confirmOnly ? await api.Get($"scan-batches/{batch.Id}",cancel) : await api.RegisterBatch(batch,cancel);
         if(Text(registered,"status")!="paired")
         {
+            if(confirmOnly && pages.Any(p=>p.Status!="excluded" && !p.CloudReceived))
+                throw new InvalidOperationException("入库清单已变化，请核对剩余扫描面。");
             foreach(var page in pages.Where(p=>p.Status=="excluded"))
                 await api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=new[]{page.CaptureId},reason="操作员排除页面并保留本地原图"},cancel);
 
             Dictionary<string,JsonElement>? previousUploads=null;
-            foreach(var page in pages.Where(p=>p.Status=="pending"&&p.RecognitionJson!="{}"))
+            foreach(var page in pages.Where(p=>!p.CloudReceived && p.Status=="pending"&&p.RecognitionJson!="{}"))
             {
                 JsonElement? legacyRemote=null;
                 if(page.LegacyJpeg&&page.UploadSha256.Length==0&&File.Exists(SheetPath(page)))
@@ -1245,11 +1251,37 @@ public sealed class DesktopController : IDisposable
 
             if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
                 return false;
-            var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",new{local_pairs=Json(batch.LocalPairsJson),normal_only=normalOnly},cancel);
+            var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",new{local_pairs=Json(batch.LocalPairsJson),normal_only=normalOnly,include_receipts=true},cancel);
             if(Text(confirmed,"status")!="paired")return false;
+            if(confirmed.TryGetProperty("admitted_page_ids",out var ids))
+                _queue.ApplyAdmissionReceipt(batch.Id,ids.EnumerateArray().Select(v=>v.GetString()!),
+                    confirmed.GetProperty("excluded_page_ids").EnumerateArray().Select(v=>v.GetString()!),true);
+            else await ReadClosedBatchReceipt(api,batch,cancel);
         }
-        _queue.BatchStatus(batch.Id,"paired");
-        return true;
+        else
+        {
+            await ReadClosedBatchReceipt(api,batch,cancel);
+        }
+        return _queue.Pages(batch.Id).All(p=>p.Admitted || p.Status=="excluded");
+    }
+
+    private async Task ReadClosedBatchReceipt(ApiClient api,BatchRow batch,CancellationToken cancel)
+    {
+        var remote=await api.Get($"scan-batches/{batch.Id}/pages",cancel);
+        var pages=remote.EnumerateArray().ToArray();
+        var local=_queue.Pages(batch.Id).ToDictionary(p=>p.CaptureId);
+        foreach(var page in pages)
+            if(local.TryGetValue(Text(page,"id"),out var row))ApplyRemote(row,page);
+        RecordPageAdmissions(batch.Id,pages,true);
+    }
+
+    private void RecordPageAdmissions(string batchId,IReadOnlyList<JsonElement> pages,bool paired)
+    {
+        var admitted=pages.Where(p=>!p.TryGetProperty("excluded",out var ex) || ex.ValueKind!=JsonValueKind.True)
+            .Where(p=>p.TryGetProperty("admitted",out var flag) ? flag.ValueKind==JsonValueKind.True : paired || Text(p,"linked_submission_id").Length>0)
+            .Select(p=>Text(p,"id"));
+        var excluded=pages.Where(p=>p.TryGetProperty("excluded",out var ex) && ex.ValueKind==JsonValueKind.True).Select(p=>Text(p,"id"));
+        _queue.ApplyAdmissionReceipt(batchId,admitted,excluded,paired);
     }
 
     private string SheetPath(PageRow page) => Path.Combine(_queue.Root, "processed", page.CaptureId, "sheet.jpg");
@@ -1292,11 +1324,17 @@ public sealed class DesktopController : IDisposable
     private void ApplyRemote(PageRow page,JsonElement remote)
     {
         if(remote.TryGetProperty("excluded",out var excluded)&&excluded.ValueKind==JsonValueKind.True){_queue.PageExcluded(page.CaptureId);return;}
-        if(Text(remote,"status")!="recognized"||remote.TryGetProperty("cloud_review_pending",out var pending)&&pending.ValueKind==JsonValueKind.True)return;
+        var review=remote.TryGetProperty("cloud_review_pending",out var pending)&&pending.ValueKind==JsonValueKind.True;
+        var status=Text(remote,"status");
+        if(status!="recognized"||review)
+        {
+            if(!page.Admitted)_queue.PageReceived(page.CaptureId,review || status is "quarantined" or "needs_review" or "exception" or "error");
+            return;
+        }
         var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(page.RecognitionJson)!;
         foreach(var key in new[]{"candidate_number","selections","absent_mark"})if(remote.TryGetProperty(key,out var value))data[key]=value.Clone();
         if(!data.ContainsKey("cuts"))data["cuts"]=Json("[]");
-        _queue.PageRecognized(page.CaptureId,JsonSerializer.Serialize(data));_queue.PageUploaded(page.CaptureId,page.CaptureId);
+        _queue.SaveReceivedRecognition(page.CaptureId,JsonSerializer.Serialize(data));
     }
 
     private async Task SendPagesForReviewAsync(BatchRow batch,IReadOnlyList<PageRow> pages,CancellationToken cancel)
@@ -1304,7 +1342,7 @@ public sealed class DesktopController : IDisposable
         var api=_api;
         if(Capturing||!_online||api is not {LoggedIn:true}||_revoked)
             throw new InvalidOperationException("请停止采集并连接服务器。");
-        if(batch.Status=="paired"||pages.Any(p=>p.Status is "excluded" or "uploaded"))
+        if(batch.Status=="paired"||pages.Any(p=>p.CloudReceived || p.Status is "excluded" or "uploaded"))
             throw new InvalidOperationException("已确认或已排除的页面不能上传待处理。");
         if(!await _uploadGate.WaitAsync(0,cancel))throw new InvalidOperationException("正在上传同步，请稍后操作。");
         try
@@ -1313,7 +1351,9 @@ public sealed class DesktopController : IDisposable
             var submitted=false;
             foreach(var page in pages)
             {
-                await api.Upload(page,cancel,pendingReview:true);
+                var receipt=await api.Upload(page,cancel,pendingReview:true);
+                if(Text(receipt,"id")!=page.CaptureId)throw new InvalidDataException("云端回执与扫描面不一致。");
+                _queue.PageReceived(page.CaptureId,true);
                 if(!submitted)
                 {
                     Freeze(batch,"原图已送交管理员核查，处理后刷新服务端状态。");
@@ -1327,7 +1367,7 @@ public sealed class DesktopController : IDisposable
     {
         if(_api?.LoggedIn!=true)throw new InvalidOperationException("请先连接服务器。");
         var remote=await _api.Get($"scan-batches/{batch.Id}",_lifetime.Token);
-        if(Text(remote,"status")=="paired"){_queue.BatchStatus(batch.Id,"paired");return;}
+        if(Text(remote,"status")=="paired"){await ReadClosedBatchReceipt(_api,batch,_lifetime.Token);return;}
         if(remote.TryGetProperty("group_frozen",out var frozen)&&frozen.GetBoolean())throw new InvalidOperationException("成绩已发布。如需补扫，请联系系统管理员或管理教师，在管理后台打开该题卡的「成绩」，点击「发起成绩复核」。");
         if(Text(remote,"status")=="frozen")throw new InvalidOperationException("服务端批次仍被冻结，请先完成核查。");
         var pages=_queue.Pages(batch.Id).ToDictionary(p=>p.CaptureId);
@@ -1591,8 +1631,9 @@ public sealed class DesktopController : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            var list=await api.Get($"scan-batches?group_id={Uri.EscapeDataString(groupId)}",timeout.Token);
+            var list=await api.Get($"scan-batches?group_id={Uri.EscapeDataString(groupId)}&include_receipts=true",timeout.Token);
             if(_disposed||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server||!ReferenceEquals(_api,api))return;
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             var batches=new Dictionary<string,RemoteBatchData>(StringComparer.Ordinal);
             var localMap=_queue.Batches().Where(b=>b.ServerUrl==server&&b.GroupId==groupId).ToDictionary(b=>b.Id);
             foreach(var rb in list.EnumerateArray())
@@ -1606,13 +1647,26 @@ public sealed class DesktopController : IDisposable
                 var inTargetScope=!string.IsNullOrEmpty(targetScopeKey)&&rbScope==targetScopeKey;
                 RemoteBatchData? cached=null;
                 prior?.Batches.TryGetValue(bid,out cached);
+                localMap.TryGetValue(bid,out var localBatch);
+                var hasReceipt=rb.TryGetProperty("admitted_page_ids",out var ids) && ids.ValueKind==JsonValueKind.Array;
+                var admitted=hasReceipt ? ids.EnumerateArray().Select(v=>v.GetString()!).ToHashSet(StringComparer.Ordinal) : [];
+                var excluded=rb.TryGetProperty("excluded_page_ids",out var ex) && ex.ValueKind==JsonValueKind.Array
+                    ? ex.EnumerateArray().Select(v=>v.GetString()!).ToHashSet(StringComparer.Ordinal) : [];
+                var localPages=localBatch is null ? null : _queue.Pages(bid).ToDictionary(p=>p.CaptureId);
+                // Settled local units carry the full recognition result and need no per-unit HTTP request.
+                var settledLocal=rbStatus=="paired" && hasReceipt && localPages is not null
+                    && admitted.Count==rbReceived && admitted.All(id=>localPages.TryGetValue(id,out var page) && page.Status=="uploaded" && page.RecognitionJson!="{}")
+                    && excluded.All(localPages.ContainsKey)
+                    && localPages.Values.All(p=>p.Status=="excluded" || admitted.Contains(p.CaptureId));
+                if(localPages is not null && hasReceipt && (localBatch!.Status!="paired" || localPages.Values.Any(p=>!p.Admitted && p.Status!="excluded")))
+                    _queue.ApplyAdmissionReceipt(bid,admitted,excluded,rbStatus=="paired");
                 IReadOnlyList<JsonElement> pages;
-                if(!inTargetScope)
+                if(!inTargetScope || settledLocal || rbReceived==0 && excluded.Count==0 && hasReceipt)
                 {
-                    // Avoid fetching /pages for every historical batch in the group unless its scope is active.
-                    pages=cached is not null&&cached.Pages.Count==rbReceived?cached.Pages:Array.Empty<JsonElement>();
+                    pages=cached is not null && Text(cached.Batch,"status")==rbStatus && cached.Pages.Count==rbReceived+excluded.Count
+                        ? cached.Pages : Array.Empty<JsonElement>();
                 }
-                else if(!force&&cached is not null&&Text(cached.Batch,"status")=="paired"&&rbStatus=="paired"&&cached.Pages.Count==rbReceived&&cached.Pages.Count>0)
+                else if(!force&&cached is not null&&Text(cached.Batch,"status")=="paired"&&rbStatus=="paired"&&cached.Pages.Count==rbReceived+excluded.Count&&cached.Pages.Count>0)
                 {
                     pages=cached.Pages;
                 }
@@ -1620,7 +1674,10 @@ public sealed class DesktopController : IDisposable
                 {
                     try
                     {
+                        timeout.CancelAfter(TimeSpan.FromSeconds(10));
                         var pageArray=await api.Get($"scan-batches/{bid}/pages",timeout.Token);
+                        if(_disposed || epoch!=Interlocked.Read(ref _projectEpoch) || !ReferenceEquals(api,_api))return;
+                        timeout.CancelAfter(Timeout.InfiniteTimeSpan);
                         pages=pageArray.EnumerateArray().Select(p=>p.Clone()).ToArray();
                     }
                     catch(ApiException err)when(err.StatusCode==404)
@@ -1630,13 +1687,11 @@ public sealed class DesktopController : IDisposable
                     }
                 }
                 batches[bid]=new RemoteBatchData(rb.Clone(),pages);
-                if(pages.Count>0&&localMap.TryGetValue(bid,out var localBatch))
+                if(pages.Count>0 && localPages is not null && !settledLocal)
                 {
-                    var localPages=_queue.Pages(bid).ToDictionary(p=>p.CaptureId);
                     foreach(var p in pages)
                         if(localPages.TryGetValue(Text(p,"id"),out var lp))ApplyRemote(lp,p);
-                    if(rbStatus=="paired"&&_queue.Pages(bid).All(p=>p.Status is "uploaded" or "excluded"))
-                        _queue.BatchStatus(bid,"paired");
+                    if(!hasReceipt)RecordPageAdmissions(bid,pages,rbStatus=="paired");
                 }
             }
             foreach(var localBatch in localMap.Values)
@@ -1837,6 +1892,10 @@ public sealed class DesktopController : IDisposable
                         {
                             itemStatus="skipped";itemReason="未找到对应的本机捕获页";
                         }
+                        else if(selectedPages.Any(p=>p.Admitted))
+                        {
+                            itemStatus="skipped";itemReason="已入库的题卡可在后台查看结果";
+                        }
                         else if(operation=="exclude")
                         {
                             if(selectedPages.All(p=>p.Status=="excluded"))
@@ -1854,7 +1913,7 @@ public sealed class DesktopController : IDisposable
                                 {
                                     itemStatus="skipped";itemReason="该纸张无可排除页面";
                                 }
-                                else if(remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out _))
+                                else if(selectedPages.Any(p=>p.CloudReceived) || remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out _))
                                 {
                                     if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("需要在线连接以同步服务端排除记录。");
                                     await _api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=relatedIds,reason="操作员在扫描台批量排除并保留原图"},cancel);
@@ -1883,7 +1942,7 @@ public sealed class DesktopController : IDisposable
                             }
                             else
                             {
-                                var reviewCandidates=selectedPages.Where(p=>p.Status!="excluded"&&p.Status!="uploaded"&&File.Exists(p.Path)&&
+                                var reviewCandidates=selectedPages.Where(p=>!p.CloudReceived&&p.Status!="excluded"&&p.Status!="uploaded"&&File.Exists(p.Path)&&
                                     !(remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out var synced)&&
                                       synced.Pages.Any(remotePage=>Text(remotePage,"id")==p.CaptureId))).ToArray();
                                 if(reviewCandidates.Length==0)
@@ -1903,7 +1962,7 @@ public sealed class DesktopController : IDisposable
                             {
                                 itemStatus="skipped";itemReason="服务端核查或拒收批次请先刷新状态或核对考号";
                             }
-                            else if(selectedPages.Any(p=>p.Status is "uploaded" or "excluded"))
+                            else if(selectedPages.Any(p=>p.CloudReceived || p.Status is "uploaded" or "excluded"))
                             {
                                 itemStatus="skipped";itemReason="已上传或已排除页面不可重新识别";
                             }
@@ -2005,6 +2064,10 @@ public sealed class DesktopController : IDisposable
             if(ids.Count>0)retryBatchIds=ids;
         }
 
+        var requestedIds=retryBatchIds;
+        if(args.TryGetProperty("batch_ids",out var requested) && requested.ValueKind==JsonValueKind.Array)
+            requestedIds=requested.EnumerateArray().Select(v=>v.GetString()??"").ToHashSet(StringComparer.Ordinal);
+        var confirmOnly=args.TryGetProperty("confirm_only",out var intent) && intent.ValueKind==JsonValueKind.True;
         if(!_selfTest)await EnsureGroupWritableOnlineAsync(uploadGroupId);
         if(_online&&!_recoveryOnly&&!_revoked)
             await SyncGroupAsync(uploadGroupId,force:false,targetScopeKey:uploadScopeKey);
@@ -2031,9 +2094,8 @@ public sealed class DesktopController : IDisposable
             uploadGroupId,uploadScopeKey,projectBatches,_queue.Pages,remoteSnap,
             activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,automatic ? null : retryBatchIds);
 
-        var selectedUnits=retryBatchIds is null
-            ?plan.Units
-            :plan.Units.Where(u=>retryBatchIds.Contains(u.BatchId)).ToArray();
+        IReadOnlyList<NormalUploadUnit> selectedUnits=plan.Units.Where(u=>
+            (requestedIds is null || requestedIds.Contains(u.BatchId)) && (!confirmOnly || u.PendingFaceCount==0)).ToArray();
 
         if (automatic && (Capturing || Processing))
         {
@@ -2045,6 +2107,13 @@ public sealed class DesktopController : IDisposable
 
         if(selectedUnits.Count==0)
         {
+            var targets=projectBatches.Where(b=>b.GroupId==uploadGroupId && OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey
+                && (requestedIds is null || requestedIds.Contains(b.Id))).ToArray();
+            if(targets.Length>0 && targets.All(b=>b.Status=="paired"))
+            {
+                Notify("所选题卡已入库。");
+                return new{started=false,already_admitted=true};
+            }
             if(plan.Skipped.Count>0)
                 throw new InvalidOperationException($"当前批次暂无可上传的正常卷，其余 {plan.RemainingPendingSheets} 张仍需核对：{plan.Skipped[0].Reason}");
             throw new InvalidOperationException("当前批次暂无待上传的正常答卷。");
@@ -2083,7 +2152,7 @@ public sealed class DesktopController : IDisposable
                 uploadScopeKey,
                 plan.RemainingPendingSheets);
             _batchJob=snapshot;
-            _batchJobTask=Task.Run(()=>RunNormalUploadAsync(snapshot.JobId,uploadGroupId,uploadScopeKey,selectedUnits,plan.RemainingPendingSheets,epoch,server,automatic,token));
+            _batchJobTask=Task.Run(()=>RunNormalUploadAsync(snapshot.JobId,uploadGroupId,uploadScopeKey,selectedUnits,plan.RemainingPendingSheets,epoch,server,automatic,confirmOnly,token));
         }
         Changed?.Invoke();
         return new{started=true,duplicate=false,job=snapshot,uploadable_sheets=selectedUnits.Sum(u=>u.SheetCount),remaining_pending_sheets=plan.RemainingPendingSheets};
@@ -2098,6 +2167,7 @@ public sealed class DesktopController : IDisposable
         long epoch,
         string server,
         bool automatic,
+        bool confirmOnly,
         CancellationToken cancel)
     {
         var items=new List<BatchJobItem>(units.Count);
@@ -2121,7 +2191,7 @@ public sealed class DesktopController : IDisposable
         _diagnostics.Record(diagnosticScope,"upload_started",pages:units.Sum(unit=>unit.PendingFaceCount));
         try
         {
-            Notify("正在上传可独立确认的正常答卷。");
+            Notify(confirmOnly ? "正在确认题卡入库。" : "正在提交正常题卡。");
             for(var idx=0;idx<units.Count;idx++)
             {
                 var unit=units[idx];
@@ -2188,7 +2258,7 @@ public sealed class DesktopController : IDisposable
                         {
                             itemStatus="skipped";itemReason="该单元页面已全部排除";
                         }
-                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel,()=>uploadedPages++))
+                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel,()=>uploadedPages++,confirmOnly))
                         {
                             itemStatus="succeeded";itemReason=$"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
                         }

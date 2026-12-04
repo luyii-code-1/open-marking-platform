@@ -12,6 +12,7 @@ export type DeskFace = {
   excluded?: boolean
   exclusion_reason?: string
   linked_submission_id?: string
+  admitted?: boolean
   synced?: boolean
   local_file_available?: boolean
   recognized?: boolean
@@ -55,7 +56,7 @@ export type DeskPaper = {
   batch_id: string
   number: number
   duplex: boolean
-  stage_group: 'blocked' | 'pending' | 'uploaded' | 'excluded'
+  stage_group: 'blocked' | 'preparing' | 'pending' | 'received' | 'uploaded' | 'excluded'
   stage_label: string
   stage_color: 'orange' | 'blue' | 'green' | 'default'
   issue_detail: string
@@ -69,7 +70,7 @@ export type DeskPaper = {
   duplicate_candidate?: boolean
 }
 
-export type DeskFilterTab = 'todo' | 'upload' | 'blocked' | 'uploaded' | 'excluded' | 'all'
+export type DeskFilterTab = 'todo' | 'upload' | 'preparing' | 'received' | 'blocked' | 'uploaded' | 'excluded' | 'all'
 
 export type BatchOperationKind = 'retry' | 'sendForReview' | 'exclude'
 
@@ -84,6 +85,7 @@ export type NormalUploadSummary = {
   scope_key: string
   group_frozen: boolean
   uploadable_sheets: number
+  upload_pages?: number
   uploadable_batches: number
   uploadable_batch_ids?: string[]
   remaining_pending_sheets: number
@@ -182,27 +184,57 @@ export function paperFaces(paper: DeskPaper): DeskFace[] {
   return [paper.front, paper.back].filter((f): f is DeskFace => !!f)
 }
 
+// Older desktop hosts expose the local acknowledgement and the server snapshot separately.
+export function normalizePaperProgress(paper: DeskPaper, localBatchStatus?: string): DeskPaper {
+  const normalizeFace = (face?: DeskFace | null) => {
+    if (!face) return face
+    const synced = !!(face.synced || face.status === 'uploaded' || face.linked_submission_id || face.admitted)
+    const admitted = face.admitted ?? (!!face.linked_submission_id || (synced && (face.batch_status === 'paired' || localBatchStatus === 'paired')))
+    return { ...face, synced, admitted, editable: face.editable && !synced, review_editable: admitted ? false : face.review_editable }
+  }
+  const row = { ...paper, front: normalizeFace(paper.front), back: normalizeFace(paper.back) }
+  const faces = paperFaces(row).filter(f => !f.excluded && f.status !== 'excluded')
+  if (!faces.length || paper.stage_group === 'excluded') return row
+  if (paper.stage_group === 'uploaded' || (!paper.conflict && faces.every(f => f.admitted))) {
+    return { ...row, stage_group: 'uploaded', stage_label: '已入库', stage_color: 'green', issue_detail: '', action_hint: '可在后台查看结果' }
+  }
+  if (paper.stage_group !== 'pending') return row
+  if (!row.front || (row.duplex && (!row.back || faces.length < 2))) return { ...row, stage_group: 'preparing' }
+  if (faces.every(f => f.synced)) {
+    const processing = faces.some(f => f.server_status === 'received')
+    return { ...row, stage_group: 'received', stage_label: processing ? '已上传 · 云端识读中' : '已上传 · 待入库',
+      action_hint: processing ? '等待云端完成识读' : '云端已收到全部扫描面' }
+  }
+  if (faces.some(f => f.recognized === false)) return { ...row, stage_group: 'preparing' }
+  if (faces.some(f => f.synced)) return { ...row, stage_label: '部分已上传', action_hint: '继续上传剩余面' }
+  return row
+}
+
+export function normalSubmitLabel(count: number, uploadPages?: number) {
+  if (uploadPages === 0) return `确认入库（${count} 张）`
+  if (uploadPages === undefined) return `提交正常题卡（${count} 张）`
+  return `上传并入库（${count} 张）`
+}
+
+function paperTab(paper: DeskPaper) {
+  return paper.stage_group === 'pending' ? 'upload' : paper.stage_group
+}
+
 export function summarizeDeskTabs(papers: DeskPaper[]): Record<DeskFilterTab, number> {
   const counts: Record<DeskFilterTab, number> = {
     todo: 0,
     upload: 0,
+    received: 0,
+    preparing: 0,
     blocked: 0,
     uploaded: 0,
     excluded: 0,
     all: papers.length,
   }
   for (const paper of papers) {
-    if (paper.stage_group === 'blocked') {
-      counts.blocked++
-      counts.todo++
-    } else if (paper.stage_group === 'pending') {
-      counts.upload++
-      counts.todo++
-    } else if (paper.stage_group === 'uploaded') {
-      counts.uploaded++
-    } else if (paper.stage_group === 'excluded') {
-      counts.excluded++
-    }
+    const tab = paperTab(paper)
+    counts[tab]++
+    if (tab !== 'uploaded' && tab !== 'excluded') counts.todo++
   }
   return counts
 }
@@ -216,19 +248,9 @@ export function filterDeskPapers(
 
   const byTab = papers.filter(paper => {
     switch (options.tab) {
-      case 'todo':
-        return paper.stage_group === 'blocked' || paper.stage_group === 'pending'
-      case 'upload':
-        return paper.stage_group === 'pending'
-      case 'blocked':
-        return paper.stage_group === 'blocked'
-      case 'uploaded':
-        return paper.stage_group === 'uploaded'
-      case 'excluded':
-        return paper.stage_group === 'excluded'
-      case 'all':
-      default:
-        return true
+      case 'todo': return paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded'
+      case 'all': return true
+      default: return paperTab(paper) === options.tab
     }
   })
 
@@ -318,7 +340,7 @@ export function preflightBatchOperation(
       skipReason = '缺少捕获页面标识'
     } else if (paper.stage_group === 'excluded') {
       skipReason = '该纸张已处于排除状态'
-    } else if (paper.stage_group === 'uploaded') {
+    } else if (paper.stage_group === 'uploaded' || faces.some(f => f.admitted)) {
       skipReason = '已在服务器确认入库，不能在扫描台修改'
     } else if (context.groupFrozen) {
       skipReason = '本题卡成绩已发布锁定'

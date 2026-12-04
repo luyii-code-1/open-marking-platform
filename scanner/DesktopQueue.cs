@@ -177,7 +177,7 @@ public sealed partial class LocalQueue
         using var db=Open();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();
         cmd.Transaction=tx;cmd.CommandText="""
             UPDATE pages SET recognition_json=$recognition,status=$pageStatus,error=$pageError WHERE capture_id=$page AND batch_id=$batch
-              AND status=$oldStatus AND recognition_json=$old AND EXISTS(SELECT 1 FROM batches WHERE id=$batch AND status=$oldBatchStatus AND error=$oldBatchError);
+              AND admitted=0 AND server_id IS NULL AND status=$oldStatus AND recognition_json=$old AND EXISTS(SELECT 1 FROM batches WHERE id=$batch AND status=$oldBatchStatus AND error=$oldBatchError);
             """;
         foreach(var (key,value) in new[]{("$recognition",recognition),("$page",page.CaptureId),("$pairs",pairs),("$status",status),("$error",error),("$batch",batch.Id)})cmd.Parameters.AddWithValue(key,value);
         cmd.Parameters.AddWithValue("$pageStatus",front.Status);

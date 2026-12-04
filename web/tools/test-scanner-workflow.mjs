@@ -105,7 +105,7 @@ const samplePapers = [
 
 // Queue chronology does not change when a newer sheet is blocked or an earlier sheet is confirmed.
 const todo = mod.filterDeskPapers([...samplePapers].reverse(), { tab: 'todo', query: '' })
-assert.deepEqual(todo.counts, { todo: 2, upload: 1, blocked: 1, uploaded: 1, excluded: 1, all: 4 })
+assert.deepEqual(todo.counts, { todo: 2, upload: 1, preparing: 0, received: 0, blocked: 1, uploaded: 1, excluded: 1, all: 4 })
 assert.deepEqual(todo.filtered.map(paper => paper.id), ['p1', 'p3'])
 const all = mod.filterDeskPapers([...samplePapers].reverse(), { tab: 'all', query: '' })
 assert.deepEqual(all.filtered.map(paper => paper.number), [1, 2, 3, 4])
@@ -113,6 +113,28 @@ const search = mod.filterDeskPapers(samplePapers, { tab: 'todo', query: '张三'
 assert.deepEqual(search.filtered.map(paper => paper.id), ['p1'])
 assert.equal(mod.isAtQueueEnd(180, 200, 385), true)
 assert.equal(mod.isAtQueueEnd(160, 200, 385), false)
+
+// Reconcile older hosts using durable per-face receipts, including anonymous statistics cards.
+const localPaper = {...samplePapers[0], duplex: false, back: null}
+const localFace = {...localPaper.front, recognized: true, candidate: ''}
+const receivedFace = {...localFace, status: 'uploaded', synced: false}
+const received = mod.normalizePaperProgress({...localPaper, front: receivedFace}, 'local_paired')
+const admitted = mod.normalizePaperProgress({...localPaper, front: receivedFace}, 'paired')
+const processing = mod.normalizePaperProgress({...localPaper, front: {...localFace,recognized:false}})
+const partial = mod.normalizePaperProgress({...samplePapers[0], front: receivedFace, back: {...samplePapers[0].back,recognized:true}})
+assert.equal(received.stage_group, 'received')
+assert.equal(admitted.stage_label, '已入库')
+assert.equal(mod.normalizePaperProgress({...localPaper, front: localFace}, 'paired').stage_group, 'pending')
+assert.equal(mod.normalizePaperProgress({...localPaper, front: {...receivedFace,admitted:false}}, 'paired').stage_group, 'received')
+assert.equal(partial.stage_label,'部分已上传')
+const statuses = [processing,received,admitted,partial]
+assert.deepEqual(mod.filterDeskPapers(statuses,{tab:'upload',query:''}).filtered, [partial])
+assert.deepEqual(mod.filterDeskPapers(statuses,{tab:'received',query:''}).filtered, [received])
+assert.deepEqual(mod.filterDeskPapers(statuses,{tab:'uploaded',query:''}).filtered, [admitted])
+assert.equal(mod.summarizeDeskTabs(statuses).todo,3)
+assert.equal(mod.normalSubmitLabel(3,0),'确认入库（3 张）')
+assert.equal(mod.normalSubmitLabel(2,1),'上传并入库（2 张）')
+assert.equal(mod.normalSubmitLabel(1),'提交正常题卡（1 张）')
 
 // 3. Batch preflight checks eligibility and captureIds (both front + back included for duplex)
 const retryPreflight = mod.preflightBatchOperation([samplePapers[0], samplePapers[1], samplePapers[2], samplePapers[3]], 'retry', {

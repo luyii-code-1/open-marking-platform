@@ -323,10 +323,22 @@ def test_statistics_reuses_exam_roster_and_scanner(monkeypatch, tmp_path, mode, 
                       'cuts': ('cuts.zip', (processed/'cuts.zip').read_bytes())})
             assert uploaded.is_success, uploaded.text
             assert uploaded.json()['absent_mark'] is False
+        scope = {'group_id': group['id']}
+        receipt_query = {**scope, 'include_receipts': True}
+        page_url = f"/api/v1/scan-batches/{batch['id']}/pages"
+        def receipt():
+            batches = client.get('/api/v1/scan-batches', params=receipt_query).raise_for_status().json()
+            return next(item for item in batches if item['id'] == batch['id'])
+        assert receipt()['admitted_page_ids'] == []
+        assert all(not p['admitted'] for p in client.get(page_url).raise_for_status().json())
         paired = client.post(f"/api/v1/scan-batches/{batch['id']}/pair",
                              json={'local_pairs': [{'candidate_number': candidate, 'pages': pages}]})
         assert paired.is_success, paired.text
-        scope = {'group_id': group['id']}
+        assert set(receipt()['admitted_page_ids']) == set(pages)
+        assert {p['id'] for p in client.get(page_url).raise_for_status().json() if p['admitted']} == set(pages)
+        replay = client.post(f"/api/v1/scan-batches/{batch['id']}/pair", json={'include_receipts': True,
+                             'local_pairs': [{'candidate_number': candidate, 'pages': [str(uuid4())]}]})
+        assert set(replay.raise_for_status().json()['admitted_page_ids']) == set(pages)
         stats = f"/api/v1/projects/{project['id']}/statistics"
         detail = client.get(stats+'/results', params=scope).raise_for_status().json()
         assert detail['total'] == 1

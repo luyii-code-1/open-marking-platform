@@ -78,7 +78,7 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
 
   function cardRow(group: Row, subject: Row, unit = false) {
     const pending = pendingGroups.has(group.id)
-    const disabled = locked || (group.frozen && !pendingGroups.has(group.id))
+    const disabled = locked
     const open = () => onOpen(group)
     return (
       <div key={group.id} className={disabled ? 'scan-tree-row' : 'scan-tree-row navigable-row'} onClick={disabled ? undefined : open}>
@@ -89,10 +89,10 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
           <Tag>{group.template.paper} · {group.template.sides === 2 ? '双面' : '单面'}</Tag>
           {group.frozen ? <Tag icon={<InfoCircleOutlined />}>{group.statistics_mode ? '收集已结束' : '成绩已发布'}</Tag>
             : <Tag color="green" icon={<CheckCircleOutlined />}>可扫描</Tag>}
-          {pending && <Tag color="orange" icon={<HistoryOutlined />}>有待传记录</Tag>}
+          {pending && <Tag color="orange" icon={<HistoryOutlined />}>有待处理记录</Tag>}
         </Space>
         <Button size="small" type="link" icon={<ScanOutlined />} disabled={disabled}
-          onClick={e => { e.stopPropagation(); open() }}>进入扫描</Button>
+          onClick={e => { e.stopPropagation(); open() }}>{group.frozen ? '查看批次' : '进入扫描'}</Button>
       </div>
     )
   }
@@ -121,7 +121,7 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, stor
                 <Space wrap size={8}>
                   <BookOutlined /><Typography.Text strong>{subject.name}</Typography.Text>
                   <Typography.Text type="secondary">{gradeCount ? `${gradeCount} 个年级 · ` : ''}{cardCount} 份题卡</Typography.Text>
-                  {pendingSubjects.has(subject.id) && <Tag icon={<HistoryOutlined />} color="orange">本机有待传记录</Tag>}
+                  {pendingSubjects.has(subject.id) && <Tag icon={<HistoryOutlined />} color="orange">本机有待处理记录</Tag>}
                 </Space>
               ),
               children: grades.length || unitCards.length ? <>

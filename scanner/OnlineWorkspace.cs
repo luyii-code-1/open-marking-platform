@@ -159,15 +159,13 @@ internal static class OnlineWorkspace
 
     public static IReadOnlyList<object> BuildLocalRecovery(
         IEnumerable<BatchRow> serverBatches,
-        Dictionary<string, (int Total, int Front, int Back, int Pending, int Blocked, int Uploaded, int Scanned)> counts,
+        IReadOnlyDictionary<string,LocalQueue.PendingPages> counts,
         HashSet<string> catalogProjectIds)
     {
         var result = new List<object>();
         foreach (var b in serverBatches)
         {
-            if (b.Status == "paired") continue;
-            var c = counts.GetValueOrDefault(b.Id);
-            if (c.Pending == 0 && c.Blocked == 0 && c.Scanned == 0) continue;
+            if (!counts.TryGetValue(b.Id,out var c)) continue;
             result.Add(new
             {
                 batch_id = b.Id,
@@ -180,9 +178,8 @@ internal static class OnlineWorkspace
                 status = b.Status,
                 error = b.Error,
                 pending = c.Pending,
-                blocked = c.Blocked,
-                uploaded = c.Uploaded,
-                scanned_sheets = c.Scanned,
+                blocked = c.LocalBlocked+c.CloudBlocked,
+                unconfirmed = c.ToConfirm,
                 in_catalog = catalogProjectIds.Contains(b.ProjectId),
                 created_at = b.CreatedAt,
             });
@@ -234,7 +231,7 @@ internal static class OnlineWorkspace
                 foreach (var page in remote.Pages.Where(p => Text(p, "side") == "front" && !Bool(p, "excluded")))
                 {
                     var number = Text(page, "candidate_number");
-                    if (Text(page, "linked_submission_id").Length > 0 || Text(remote.Batch, "status") == "paired")
+                    if (Bool(page,"admitted") || Text(page, "linked_submission_id").Length > 0 || Text(remote.Batch, "status") == "paired")
                     {
                         if (number.Length > 0) serverConfirmed.Add(number);
                     }
@@ -259,7 +256,8 @@ internal static class OnlineWorkspace
                     continue; // The server snapshot already supplies the current identity for this face.
                 }
                 var cand = Text(ParseJson(p.RecognitionJson), "candidate_number");
-                AddOccurrence(cand, b.Id, p.CaptureId);
+                if(p.Admitted)serverConfirmed.Add(cand);
+                else AddOccurrence(cand, b.Id, p.CaptureId);
             }
         }
 
@@ -322,6 +320,8 @@ internal static class OnlineWorkspace
             var scannedSheets = 0;
             var blockedSheets = 0;
             var pendingUploadSheets = 0;
+            var receivedSheets = 0;
+            var preparingSheets = 0;
             var confirmedSheets = 0;
             var excludedSheets = 0;
             var hasRemote = false;
@@ -367,7 +367,7 @@ internal static class OnlineWorkspace
                 if (remote is not null && remotePages.Count == 0 && Int(remote.Batch, "received_pages") > 0 && localPages.Count == 0)
                 {
                     // Summary-only remote batch (pages are loaded on demand when entering this scope).
-                    var sidesCount = Math.Max(1, Int(remote.Batch, "sides", 2));
+                    var sidesCount = Math.Max(1, Int(remote.Batch, "sides", Int(activeTemplate,"sides",2)));
                     var frontCount = Int(remote.Batch, "front_pages");
                     var backCount = Int(remote.Batch, "back_pages");
                     var totalSheets = Math.Max(frontCount, backCount);
@@ -378,12 +378,13 @@ internal static class OnlineWorkspace
                     }
                     var linkedPages = Int(remote.Batch, "linked_pages");
                     var excPages = Int(remote.Batch, "exception_pages");
-                    var confirmedEst = remoteStatus == "paired" ? totalSheets : (sidesCount == 2 ? linkedPages / 2 : linkedPages);
-                    var blockedEst = remoteStatus == "frozen" ? Math.Max(1, excPages) : excPages;
+                    var confirmedEst = remoteStatus == "paired" && !remote.Batch.TryGetProperty("linked_pages",out _)
+                        ? totalSheets : Math.Min(totalSheets,sidesCount == 2 ? linkedPages / 2 : linkedPages);
+                    var blockedEst = Math.Min(totalSheets-confirmedEst,remoteStatus == "frozen" ? Math.Max(1, excPages) : excPages);
                     scannedSheets += totalSheets;
                     confirmedSheets += confirmedEst;
                     blockedSheets += blockedEst;
-                    pendingUploadSheets += Math.Max(0, totalSheets - confirmedEst - blockedEst);
+                    receivedSheets += Math.Max(0, totalSheets - confirmedEst - blockedEst);
                 }
                 else
                 {
@@ -396,6 +397,8 @@ internal static class OnlineWorkspace
                             scannedSheets++;
                             if (sheet.StageGroup == "blocked") blockedSheets++;
                             else if (sheet.StageGroup == "uploaded") confirmedSheets++;
+                            else if (sheet.StageGroup == "received") receivedSheets++;
+                            else if (sheet.StageGroup == "preparing") preparingSheets++;
                             else pendingUploadSheets++;
                         }
                     }
@@ -414,6 +417,8 @@ internal static class OnlineWorkspace
 
             var tagStatus = blockedSheets > 0 || hasConflict ? "blocked"
                 : pendingUploadSheets > 0 ? "local_paired"
+                : receivedSheets > 0 ? "received"
+                : preparingSheets > 0 ? "preparing"
                 : confirmedSheets > 0 ? "paired"
                 : "open";
 
@@ -431,6 +436,8 @@ internal static class OnlineWorkspace
                 scanned_sheets = scannedSheets,
                 blocked_sheets = blockedSheets,
                 pending_sheets = pendingUploadSheets,
+                received_sheets = receivedSheets,
+                preparing_sheets = preparingSheets,
                 confirmed_sheets = confirmedSheets,
                 excluded_sheets = excludedSheets,
                 has_remote = hasRemote,
@@ -459,6 +466,7 @@ internal static class OnlineWorkspace
         bool Excluded,
         string ExclusionReason,
         string LinkedSubmissionId,
+        bool Admitted,
         bool Synced,
         bool CloudReviewPending,
         bool LocalFileAvailable,
@@ -618,6 +626,7 @@ internal static class OnlineWorkspace
         exclusion_reason = f.ExclusionReason,
         linked_submission_id = f.LinkedSubmissionId,
         synced = f.Synced,
+        admitted = f.Admitted,
         local_file_available = f.LocalFileAvailable,
         recognized = f.Recognized,
         local_cut_available = f.LocalCutAvailable,
@@ -654,15 +663,17 @@ internal static class OnlineWorkspace
         var singles = template.ValueKind == JsonValueKind.Object && template.TryGetProperty("questions",out var qs) ?
             qs.EnumerateArray().Where(q=>Text(q,"type")=="single").Select(q=>Text(q,"id")).ToHashSet(StringComparer.Ordinal) : [];
         var remoteStatus = remote is not null ? Text(remote.Batch, "status") : "";
-        var batchStatus = remoteStatus.Length > 0 ? remoteStatus : (local?.Status ?? "open");
+        var batchStatus = remoteStatus is "paired" or "frozen" ? remoteStatus : (local?.Status ?? (remoteStatus.Length > 0 ? remoteStatus : "open"));
         var batchError = local?.Error ?? "";
         var rosterMode = local?.RosterMode is { Length: > 0 } ? local.RosterMode : (groupRosterMode ?? "");
-        var duplex = (local?.Sides ?? (remote is not null && remotePages.Any(p => Text(p, "side") == "back") ? 2 : 1)) == 2;
+        var duplex = (local?.Sides ?? Int(template, "sides", remotePages.Any(p => Text(p, "side") == "back") ? 2 : 1)) == 2;
         var captureMode = local?.CaptureMode ?? (remote is not null ? Text(remote.Batch, "capture_mode", "duplex") : "duplex");
         var backOrder = local?.BackOrder ?? (remote is not null ? Text(remote.Batch, "back_order", "same") : "same");
 
         var localByCapture = localPages.ToDictionary(p => p.CaptureId);
         var remoteByCapture = remotePages.ToDictionary(p => Text(p, "id"));
+        HashSet<string>? receiptIds = remote is not null && remote.Batch.TryGetProperty("admitted_page_ids",out var receipts) && receipts.ValueKind==JsonValueKind.Array
+            ? receipts.EnumerateArray().Select(v=>v.GetString()!).ToHashSet(StringComparer.Ordinal) : null;
         var allCaptures = localByCapture.Keys.Union(remoteByCapture.Keys).ToArray();
         var mergedFaces = new Dictionary<string, MergedFace>(StringComparer.Ordinal);
 
@@ -696,6 +707,10 @@ internal static class OnlineWorkspace
 
             var exceptionReason = hasRemote ? Text(rp, "exception_reason") : "";
             var cloudReviewPending = hasRemote && rp.TryGetProperty("cloud_review_pending", out var pendingReview) && pendingReview.ValueKind == JsonValueKind.True;
+            var admittedByReceipt = receiptIds?.Contains(cid) == true;
+            var received = hasRemote || admittedByReceipt || lp?.CloudReceived == true || lp?.Status == "uploaded";
+            var admitted = lp?.Admitted == true || admittedByReceipt || linkedSubId.Length > 0 || (hasRemote && Bool(rp, "admitted"))
+                || (received && batchStatus == "paired" && (receiptIds is null || remoteStatus!="paired") && (!hasRemote || !rp.TryGetProperty("admitted", out _)));
             var status = lp?.Status ?? "pending";
             var error = lp?.Error ?? "";
             if (hasRemote)
@@ -727,7 +742,7 @@ internal static class OnlineWorkspace
 
             var localFileAvailable = lp is not null && File.Exists(lp.Path);
             var localCutAvailable = lp is not null && !string.IsNullOrEmpty(queueRoot) && File.Exists(Path.Combine(queueRoot, "processed", lp.CaptureId, "cuts.zip"));
-            var editable = !anonymous && !groupFrozen && !hasRemote && lp is not null && side == "front" && localRecognized && status is "pending" or "blocked" && batchStatus != "paired"
+            var editable = !anonymous && !groupFrozen && !received && lp is not null && side == "front" && localRecognized && status is "pending" or "blocked" && batchStatus != "paired"
                 && !batchError.StartsWith("同步被服务器拒绝") && !batchError.StartsWith("原图已送交");
 
             var recognizedData = hasRemote ? rp : localRec;
@@ -746,8 +761,9 @@ internal static class OnlineWorkspace
                 Excluded: excluded,
                 ExclusionReason: exclusionReason,
                 LinkedSubmissionId: linkedSubId,
-                Synced: hasRemote,
-                CloudReviewPending: cloudReviewPending,
+                Admitted: admitted,
+                Synced: received,
+                CloudReviewPending: cloudReviewPending || (!hasRemote && received && status == "blocked"),
                 LocalFileAvailable: localFileAvailable,
                 Recognized: hasRemote ? serverStatus != "received" : localRecognized,
                 LocalCutAvailable: localCutAvailable,
@@ -760,9 +776,9 @@ internal static class OnlineWorkspace
                 Editable: editable,
                 Selections: answers,
                 SingleOvermark: overmarked,
-                ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !excluded && linkedSubId.Length == 0 && batchStatus != "paired"
+                ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !admitted && !excluded && linkedSubId.Length == 0 && batchStatus != "paired"
                     && (hasRemote ? serverStatus is not ("received" or "quarantined") && (cloudReviewPending || overmarked || serverStatus is "needs_review" or "exception" || rp.TryGetProperty("external_mark_review", out _))
-                        : localRecognized && status is "pending" or "blocked" && !batchError.StartsWith("原图已送交") && !batchError.StartsWith("同步被服务器拒绝")),
+                        : !received && localRecognized && status is "pending" or "blocked" && !batchError.StartsWith("原图已送交") && !batchError.StartsWith("同步被服务器拒绝")),
                 PendingMarks: hasRemote && rp.TryGetProperty("external_mark_review",out var pendingMarks) ? pendingMarks : null
             );
         }
@@ -868,10 +884,15 @@ internal static class OnlineWorkspace
             return ("excluded", "已排除", "default", reason, "原图已保留，不计入配页");
         }
 
+        if (active.Count > 0 && active.All(f => f.Admitted) && !conflictReason.Contains("不存在"))
+            return ("uploaded", "已入库", "green", "", "可在后台查看结果");
         if (conflictReason.Length > 0)
         {
             return ("blocked", "版本/状态冲突", "orange", conflictReason, "不可直接上传，请核对或清理");
         }
+
+        if (batchStatus == "paired")
+            return ("blocked", "需核对入库记录", "orange", "云端批次已结束，仍有扫描面缺少入库回执", "请核对该张题卡的正反面");
 
         var errors = faces.Select(f => f.Error).Where(s => s.Length > 0).Distinct().ToList();
         if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
@@ -883,20 +904,15 @@ internal static class OnlineWorkspace
             return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫");
         }
 
-        if (active.All(f => f.Synced && (batchStatus == "paired" || f.LinkedSubmissionId.Length > 0)))
-        {
-            return ("uploaded", "服务端已确认", "green", "", "已入库确认，无需操作");
-        }
-
         if (duplex && (front is null || back is null || front.Excluded != back.Excluded))
         {
-            return ("pending", front is not null ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫");
+            return ("preparing", front is not null && !front.Excluded ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫");
         }
 
         if (active.Any(f => !f.Recognized))
         {
             var serverProc = active.Any(f => f.Synced && f.ServerStatus == "received");
-            return ("pending", serverProc ? "服务端识别中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候");
+            return (active.All(f => f.Synced) ? "received" : "preparing", serverProc ? "已上传 · 云端识读中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候");
         }
 
         if (active.Any(f=>f.SingleOvermark)) return ("blocked","单选多涂","orange","单选题识别到多个选项","查看识别结果并核对原图");
@@ -921,9 +937,11 @@ internal static class OnlineWorkspace
 
         if (active.All(f => f.Synced))
         {
-            return ("pending", pendingRosterMatch ? "已传待匹配确认" : "已传待确认", "blue", "", "等待确认配页入库");
+            return ("received", "已上传 · 待入库", "blue", "", pendingRosterMatch ? "入库时按全校学生库核对考号" : "云端已收到全部扫描面");
         }
 
+        if (active.Any(f => f.Synced))
+            return ("pending", "部分已上传", "blue", "", $"已收到 {active.Count(f => f.Synced)}/{active.Count} 面，继续上传剩余面");
         if (pendingRosterMatch)
         {
             return ("pending", "待上传匹配纳入", "blue", "", "确认上传后按全校学生库匹配并纳入本题卡名单");
@@ -999,11 +1017,10 @@ internal static class OnlineWorkspace
 
             if (entry.Local is null)
             {
-                var remoteStatus = entry.Remote is not null ? Text(entry.Remote.Batch, "status") : "";
                 foreach (var p in papers)
                 {
                     if (p.StageGroup == "excluded") continue;
-                    if (p.StageGroup == "uploaded" || remoteStatus == "paired") confirmedSheets++;
+                    if (p.StageGroup == "uploaded") confirmedSheets++;
                     else
                     {
                         remainingPending++;
@@ -1019,9 +1036,15 @@ internal static class OnlineWorkspace
             var activePages = lp.Where(p => p.Status != "excluded").ToList();
             if (activePages.Count == 0) continue;
 
-            if (b.Status == "paired" || rStatus == "paired" || papers.Where(p => p.StageGroup != "excluded").All(p => p.StageGroup == "uploaded"))
+            var settledPapers = papers.Count(p => p.StageGroup == "uploaded");
+            if (b.Status == "paired" || rStatus == "paired" || settledPapers == papers.Count(p => p.StageGroup != "excluded"))
             {
-                confirmedSheets += Math.Max(1, papers.Count(p => p.StageGroup != "excluded"));
+                confirmedSheets += settledPapers;
+                foreach(var paper in papers.Where(p => p.StageGroup != "excluded" && p.StageGroup != "uploaded"))
+                {
+                    remainingPending++;
+                    skipped.Add(new(paper.Key,b.Id,sheetNumbers[paper.Key],"请核对云端批次中的入库记录"));
+                }
                 continue;
             }
 
@@ -1039,6 +1062,7 @@ internal static class OnlineWorkspace
             else if (activeGroupPackage is null || activeTplId.Length == 0) batchBlocker = "当前题卡未发布或配置不可用";
             else if (b.TemplateId != activeTplId || b.TemplateRevision != activeTplRev || (activeConfigSha.Length > 0 && b.ConfigSha256.Length > 0 && b.ConfigSha256 != activeConfigSha))
                 batchBlocker = "题卡版式或配置已更新，当前记录不可上传到新版本";
+            else if (rStatus == "frozen") batchBlocker = "云端批次需先核对";
             else if (b.Status == "frozen")
             {
                 var allowRejectedRetry = retryRejectedBatchIds is not null
@@ -1062,12 +1086,12 @@ internal static class OnlineWorkspace
                 var batchSeenCandidates = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var p in activePages)
                 {
-                    if (remotePageMap.TryGetValue(p.CaptureId, out var rPage) && (Text(rPage, "status") == "quarantined" || Text(rPage, "exception_reason").Length > 0))
+                    if (remotePageMap.TryGetValue(p.CaptureId, out var rPage) && (Bool(rPage,"cloud_review_pending") || Text(rPage, "status") != "recognized" || Text(rPage, "exception_reason").Length > 0))
                     {
                         unitReasons.Add(Text(rPage, "exception_reason", "服务端已隔离该页，请人工核查"));
                         continue;
                     }
-                    if (p.Status == "blocked")
+                    if (p.Status == "blocked" || (p.CloudReceived && p.Status != "uploaded"))
                     {
                         unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在异常页面，需核对原图");
                         continue;
@@ -1184,7 +1208,7 @@ internal static class OnlineWorkspace
             }
             else
             {
-                var pendingFaceCount = activePages.Count(p => p.Status != "uploaded");
+                var pendingFaceCount = activePages.Count(p => !p.CloudReceived && p.Status != "uploaded" && !remotePageMap.ContainsKey(p.CaptureId));
                 units.Add(new NormalUploadUnit(b.Id, primaryKey, firstNumber, paperCount, pendingFaceCount, modeLabel));
                 uploadableSheets += paperCount;
             }

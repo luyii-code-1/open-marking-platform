@@ -55,6 +55,8 @@ public sealed class PageRow
     public string DisplaySide => Side == "front" ? "正面" : "背面";
     public string QualityJson { get; set; } = "{}";
     public string RecognitionJson { get; set; } = "{}";
+    public bool CloudReceived { get; set; }
+    public bool Admitted { get; set; }
     public int JpegQuality { get; set; } = 80;
     public bool LegacyJpeg { get; set; }
     public string UploadSha256 { get; set; } = "";

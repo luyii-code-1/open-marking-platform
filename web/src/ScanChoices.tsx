@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import {
   ArrowRightOutlined, CheckCircleOutlined, ClockCircleOutlined, ExclamationCircleOutlined, HistoryOutlined,
-  InfoCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, UploadOutlined,
+  InfoCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import { Alert, Card, Empty, Flex, Form, Input, InputNumber, List, Modal, Segmented, Select, Space, Table, Tag, Typography } from 'antd'
 import { Button } from './Button'
@@ -38,7 +38,7 @@ export function ScanProjectList({
   )
   const pending = new Map<string, number>()
   for (const record of localRecovery) {
-    pending.set(record.project_id, (pending.get(record.project_id) || 0) + (record.pending || 0) + (record.blocked || 0))
+    pending.set(record.project_id, (pending.get(record.project_id) || 0) + (record.pending || 0) + (record.blocked || 0) + (record.unconfirmed ?? record.uploaded ?? 0))
   }
   const canOpen = !locked && (online || recoveryOnly)
   return (
@@ -89,7 +89,7 @@ export function ScanProjectList({
                   <Button size="small" key="open" icon={<HistoryOutlined />} disabled={locked} onClick={() => onOpen(item.project_id)}>查看本地记录</Button>,
                 ] : undefined}>
                   <List.Item.Meta title={item.label || item.batch_id.slice(0, 8)}
-                    description={`待传 ${item.pending || 0} 页 · 异常 ${item.blocked || 0} 页`} />
+                    description={`待上传 ${item.pending || 0} 面 · 需核对 ${item.blocked || 0} 面 · 已上传待入库 ${item.unconfirmed ?? item.uploaded ?? 0} 面`} />
                 </List.Item>
               )} />
           </Card>
@@ -107,22 +107,21 @@ type BatchListProps = {
   batches: Row[]
   online: boolean
   locked: boolean
-  processing: boolean
   upgradeRequired?: boolean
   onCreate: () => void
   onRefresh: () => void
   onOpen: (batch: Row) => void
-  onUpload: (batch: Row) => void
   renderStatus: (value: string) => ReactNode
 }
 
-export function ScanBatchList({ group, subject, statistics, grades = [], batches, online, locked, processing, upgradeRequired, onCreate, onRefresh, onOpen, onUpload, renderStatus }: BatchListProps) {
+export function ScanBatchList({ group, subject, statistics, grades = [], batches, online, locked, upgradeRequired, onCreate, onRefresh, onOpen, renderStatus }: BatchListProps) {
   const [keyword, setKeyword] = useState('')
   const query = keyword.trim().toLowerCase()
   const batchName = (batch: Row) => batch.name || `批次 ${String(batch.id).slice(0, 8)}`
   const showBatchGrades = !!statistics && (grades.length > 0 || batches.some(batch => !!batch.statistics_grade_id))
   const visible = batches.filter(batch => String(batchName(batch)).toLowerCase().includes(query)
     || (showBatchGrades && scannerBatchGradeName(batch, grades).toLowerCase().includes(query)))
+  const splitCounts = batches.every(batch => batch.received_sheets !== undefined)
   const searchLabel = showBatchGrades ? '搜索批次或年级' : '搜索批次名称'
   return (
     <section className="scan-directory">
@@ -168,18 +167,15 @@ export function ScanBatchList({ group, subject, statistics, grades = [], batches
               { title: '已扫 / 预计', width: 108, render: (_, batch) => batch.expected_count > 0 ?
                 `${batch.scanned_sheets || 0} / ${batch.expected_count}` : `${batch.scanned_sheets || 0} 张` },
               { title: '待核对', dataIndex: 'blocked_sheets', width: 72, align: 'right', render: value => value > 0 ? <Tag color="orange">{value}</Tag> : 0 },
-              { title: '待上传', dataIndex: 'pending_sheets', width: 72, align: 'right' },
-              { title: '已确认', dataIndex: 'confirmed_sheets', width: 72, align: 'right' },
-              { title: '操作', key: 'actions', width: 180, render: (_, batch) => (
-                <Space size={0} wrap onClick={e => e.stopPropagation()}>
-                  <Button type="link" size="small" icon={<ArrowRightOutlined />} disabled={locked} onClick={() => onOpen(batch)}>进入工作台</Button>
-                  {(batch.pending_sheets > 0 || batch.retryable) && online && !batch.conflict && !group.frozen && (
-                    <Button type="link" size="small" icon={batch.retryable ? <ReloadOutlined /> : <UploadOutlined />}
-                      disabled={locked || processing} onClick={() => onUpload(batch)}>
-                      {batch.retryable ? '重传失败' : '上传待传'}
-                    </Button>
-                  )}
-                </Space>
+              { title: splitCounts ? '待上传' : '处理中', key: 'pending', width: 72, align: 'right', render: (_, b) =>
+                splitCounts ? b.pending_sheets : (b.pending_sheets || 0) + (b.received_sheets || 0) + (b.preparing_sheets || 0) },
+              ...(splitCounts ? [{ title: '待入库', dataIndex: 'received_sheets', width: 72, align: 'right' as const }] : []),
+              { title: '已入库', dataIndex: 'confirmed_sheets', width: 72, align: 'right' },
+              { title: '操作', key: 'actions', width: 108, render: (_, batch) => (
+                <Button type="link" size="small" icon={<ArrowRightOutlined />} disabled={locked}
+                  onClick={e => { e.stopPropagation(); onOpen(batch) }}>
+                  {batch.status === 'paired' ? '查看记录' : '打开批次'}
+                </Button>
               ) },
             ]} />
         </Card>

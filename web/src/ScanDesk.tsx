@@ -4,13 +4,14 @@ import {
   CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
   FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, App, Badge, Card, Checkbox, Dropdown, Empty, Input, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Card, Checkbox, Empty, Input, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableRef } from 'antd/es/table'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
 import {
   describeHostCapabilities,
   dueNormalUploads,
+  normalSubmitLabel,
   filterDeskPapers,
   isAtQueueEnd,
   paperFaces,
@@ -187,7 +188,7 @@ type Props = {
   batchSpec: string
   gradeTags?: { id: string; name: string }[]
   batchGradeName?: string
-  counts: { scanned: number; expected: number | null; blocked: number; pending: number; confirmed: number }
+  counts: { scanned: number; expected: number | null; blocked: number; pending?: number; received?: number; confirmed: number }
   needsReview: boolean
   uploadCount: number
   busy: boolean
@@ -217,14 +218,14 @@ type Props = {
   feedbackBanner?: ReactNode
   onOpenPaper: (paper: DeskPaper, list: DeskPaper[]) => void
   onStartBatchOp: (operation: BatchOperationKind, items: BatchPreflightItem[], jobKey: string) => Promise<void>
-  onStartNormalUpload?: (retryBatchIds?: string[], automatic?: boolean) => Promise<void>
+  onStartNormalUpload?: (batchIds?: string[], automatic?: boolean, intent?: 'upload' | 'confirm') => Promise<void>
 }
 
 const opLabels: Record<BatchOperationKind | 'uploadNormal', string> = {
   retry: '重新识别',
   sendForReview: '上传云端待处理',
   exclude: '排除并保留原图',
-  uploadNormal: '上传正常卷',
+  uploadNormal: '正常题卡入库',
 }
 
 function faceTag(side: string, face?: DeskFace | null) {
@@ -236,21 +237,22 @@ function faceTag(side: string, face?: DeskFace | null) {
   } else if (face.excluded || face.status === 'excluded') {
     label = '已排除'
     color = 'default'
+  } else if (face.admitted) {
+    label = '已入库'
+    color = 'green'
   } else if (face.status === 'blocked' || face.server_status === 'quarantined') {
-    label = '异常'
+    label = face.synced ? '已上传待核对' : '待核对'
     color = 'volcano'
   }
   else if (!face.recognized) label = face.synced ? '服务端识别中' : '识读中'
   else if (face.synced) {
-    const confirmed = !!face.linked_submission_id || face.batch_status === 'paired'
-    label = confirmed ? '已确认' : '已上传'
-    color = confirmed ? 'green' : 'blue'
+    label = '已上传'
   }
   return <Tag color={color}>{side} · {label}</Tag>
 }
 
 export function ScanDesk(p: Props) {
-  const [tab, setTab] = useState<DeskFilterTab>('todo')
+  const [tab, setTab] = useState<DeskFilterTab>('all')
   const [search, setSearch] = useState('')
   const [mark, setMark] = useState<MarkFilter>('all')
   const [followLatest, setFollowLatest] = useState(true)
@@ -261,7 +263,8 @@ export function ScanDesk(p: Props) {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [preflight, setPreflight] = useState<BatchPreflightSummary | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
-  const [normalConfirmOpen, setNormalConfirmOpen] = useState(false)
+  const [normalConfirmation, setNormalConfirmation] = useState<NormalUploadSummary | null>(null)
+  const normalConfirmOpen = !!normalConfirmation
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [jobModalOpen, setJobModalOpen] = useState(false)
   const [autoUpload, setAutoUpload] = useState(() => {
@@ -274,7 +277,7 @@ export function ScanDesk(p: Props) {
   useEffect(() => {
     if (p.capturing) {
       setConfirmOpen(false)
-      setNormalConfirmOpen(false)
+      setNormalConfirmation(null)
       setJobModalOpen(false)
     }
   }, [p.capturing])
@@ -399,11 +402,12 @@ export function ScanDesk(p: Props) {
   }
 
   async function executeNormalUploadConfirm() {
-    if (!p.onStartNormalUpload || !useNormalUpload || uploadDisabledReason || submittingBatch) return
+    if (!p.onStartNormalUpload || !normalConfirmation || !useNormalUpload || uploadDisabledReason || submittingBatch) return
     setSubmittingBatch(true)
     try {
-      await p.onStartNormalUpload()
-      setNormalConfirmOpen(false)
+      const intent = normalConfirmation.upload_pages === undefined ? undefined : normalConfirmation.upload_pages === 0 ? 'confirm' : 'upload'
+      await p.onStartNormalUpload(normalConfirmation.uploadable_batch_ids, false, intent)
+      setNormalConfirmation(null)
       setJobModalOpen(false)
     } finally {
       setSubmittingBatch(false)
@@ -436,18 +440,17 @@ export function ScanDesk(p: Props) {
   }
   const uploadableNormalCount = p.normalUpload?.uploadable_sheets ?? 0
   const remainingNormalCount = p.normalUpload?.remaining_pending_sheets ?? 0
-  const useNormalUpload = p.needsReview && p.hostCaps.normalUpload && !!p.onStartNormalUpload && uploadableNormalCount > 0
+  const useNormalUpload = p.hostCaps.normalUpload && !!p.onStartNormalUpload && !!p.normalUpload
+  const actionableCount = useNormalUpload ? uploadableNormalCount : p.uploadCount
   const uploadDisabledReason =
     !p.online ? '请连接服务器后上传' :
     p.groupFrozen ? '题卡成绩已发布，需先发起成绩复核' :
     p.capturing ? '请先停止扫描' :
     p.processing ? '正在识读，请稍候' :
     p.syncing || p.batchJobRunning || p.busy || submittingBatch ? '请等待当前操作完成' :
-    p.needsReview && !useNormalUpload ? '请先处理本批需核对的答卷' :
-    !useNormalUpload && !p.uploadCount ? '本批没有可上传的答卷' : ''
-  const uploadLabel = useNormalUpload ? `先上传正常卷 (${uploadableNormalCount})`
-    : !p.hostCaps.normalUpload ? '确认上传'
-    : p.uploadCount ? `确认并上传 (${p.uploadCount})` : '确认并上传'
+    p.needsReview && !useNormalUpload ? '请先处理本批需核对的题卡' :
+    !actionableCount ? '当前没有可提交的题卡' : ''
+  const uploadLabel = normalSubmitLabel(actionableCount, p.normalUpload?.upload_pages)
   const uploadIds = p.normalUpload?.uploadable_batch_ids
   const autoRequest = useRef({ ids: uploadIds, allowed: false, start: p.onStartNormalUpload })
   autoRequest.current = {
@@ -475,8 +478,9 @@ export function ScanDesk(p: Props) {
   const metrics = [
     { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
     { key: 'blocked', label: '需核对', value: p.counts.blocked, icon: <ExclamationCircleOutlined /> },
-    { key: 'upload', label: '待上传', value: p.counts.pending, icon: <CloudUploadOutlined /> },
-    { key: 'uploaded', label: '已确认', value: p.counts.confirmed, icon: <CheckCircleOutlined /> },
+    { key: 'upload', label: '待上传', value: p.counts.pending ?? '—', icon: <CloudUploadOutlined /> },
+    { key: 'received', label: '已上传待入库', value: p.counts.received ?? '—', icon: <InfoCircleOutlined /> },
+    { key: 'uploaded', label: '已入库', value: p.counts.confirmed, icon: <CheckCircleOutlined /> },
   ] as const
   const chooseTab = (next: DeskFilterTab) => {
     setTab(next)
@@ -506,19 +510,10 @@ export function ScanDesk(p: Props) {
                 </Button>
               </Tooltip>
             )}
-            <Space.Compact>
-              <Tooltip title={uploadDisabledReason || undefined}>
-                <Button type="primary" icon={<CloudUploadOutlined />} disabled={!!uploadDisabledReason}
-                  onClick={useNormalUpload ? () => setNormalConfirmOpen(true) : p.onConfirmUpload}>{uploadLabel}</Button>
-              </Tooltip>
-              {useNormalUpload && (
-                <Dropdown trigger={['click']} menu={{ items: [
-                  { key: 'batch', label: '整批确认上传（尚有异常待核对）', icon: <CloudUploadOutlined />, disabled: true },
-                ] }}>
-                  <Button type="primary" icon={<DownOutlined />} aria-label="更多上传方式" />
-                </Dropdown>
-              )}
-            </Space.Compact>
+            {actionableCount > 0 && <Tooltip title={uploadDisabledReason || undefined}>
+              <Button icon={p.normalUpload?.upload_pages === 0 ? <CheckOutlined /> : <CloudUploadOutlined />} disabled={!!uploadDisabledReason}
+                onClick={useNormalUpload ? () => setNormalConfirmation(p.normalUpload!) : p.onConfirmUpload}>{uploadLabel}</Button>
+            </Tooltip>}
             {p.moreActions}
           </Space>
         </div>
@@ -535,7 +530,7 @@ export function ScanDesk(p: Props) {
             </Button>
           ))}
         </div>
-        {uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
+        {!p.groupFrozen && uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
           const enabled = event.target.checked
           setAutoUpload(enabled)
           try { localStorage.setItem('omp-auto-upload-normal', String(enabled)) } catch {}
@@ -554,12 +549,14 @@ export function ScanDesk(p: Props) {
         <div className="scan-desk-toolbar">
           <div className="scan-toolbar-left">
             <Segmented<DeskFilterTab> size="small" aria-label="答卷状态" value={tab} onChange={v => chooseTab(v)} options={[
+              { value: 'all', label: `全部 (${view.counts.all})` },
               { value: 'todo', label: `待处理 (${view.counts.todo})` },
+              ...(view.counts.preparing || tab === 'preparing' ? [{ value: 'preparing' as const, label: `识读或补扫 (${view.counts.preparing})` }] : []),
               { value: 'blocked', label: `需核对 (${view.counts.blocked})` },
               { value: 'upload', label: `待上传 (${view.counts.upload})` },
-              { value: 'uploaded', label: `已确认 (${view.counts.uploaded})` },
+              { value: 'received', label: `待入库 (${view.counts.received})` },
+              { value: 'uploaded', label: `已入库 (${view.counts.uploaded})` },
               { value: 'excluded', label: `已排除 (${view.counts.excluded})` },
-              { value: 'all', label: `全部 (${view.counts.all})` },
             ]} />
           </div>
           <div className="scan-toolbar-right">
@@ -696,22 +693,18 @@ export function ScanDesk(p: Props) {
                   render: (_, row) => (
                     <Space size={4} className="scan-row-actions">
                       <Button size="small" type="link" icon={<FileSearchOutlined />} onClick={() => p.onOpenPaper(row, view.filtered)}>
-                        核对原图
+                        查看详情
                       </Button>
-                      <Button
+                      {row.stage_group !== 'uploaded' && row.stage_group !== 'excluded' && !paperFaces(row).some(f => f.admitted) && <Button
                         size="small"
                         danger
                         icon={<CloseCircleOutlined />}
                         type="text"
-                        disabled={
-                          !canOperateBatch ||
-                          row.stage_group === 'uploaded' ||
-                          row.stage_group === 'excluded'
-                        }
+                        disabled={!canOperateBatch}
                         onClick={() => openBatchConfirm('exclude', [row])}
                       >
                         排除
-                      </Button>
+                      </Button>}
                     </Space>
                   ),
                 },
@@ -731,7 +724,7 @@ export function ScanDesk(p: Props) {
               >
                 {tab === 'todo' && view.counts.all > 0 && !search.trim() && (
                   <Space>
-                    <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('uploaded')}>查看已确认 ({view.counts.uploaded})</Button>
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('uploaded')}>查看已入库 ({view.counts.uploaded})</Button>
                     <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('all')}>查看全部 ({view.counts.all})</Button>
                   </Space>
                 )}
@@ -794,12 +787,12 @@ export function ScanDesk(p: Props) {
       </Modal>
 
       <Modal
-        title={`确认上传正常卷 · ${p.batchTitle}`}
+        title={`提交正常题卡 · ${p.batchTitle}`}
         open={normalConfirmOpen}
-        onCancel={() => !submittingBatch && setNormalConfirmOpen(false)}
+        onCancel={() => !submittingBatch && setNormalConfirmation(null)}
         onOk={() => void executeNormalUploadConfirm().catch(() => {})}
         confirmLoading={submittingBatch}
-        okText={`先上传正常卷（${uploadableNormalCount} 张）`}
+        okText={normalSubmitLabel(normalConfirmation?.uploadable_sheets || 0, normalConfirmation?.upload_pages)}
         okButtonProps={{
           type: 'primary',
           disabled: !useNormalUpload || !!uploadDisabledReason,
@@ -807,22 +800,24 @@ export function ScanDesk(p: Props) {
         }}
         cancelButtonProps={{ disabled: submittingBatch, icon: <CloseOutlined /> }}
       >
-        {p.normalUpload && (
+        {normalConfirmation && (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Alert
               type={uploadableNormalCount > 0 ? 'info' : 'warning'}
               showIcon
-              message={`作用域：${p.batchTitle}（${p.batchSpec}）`}
-              description={`可先上传正常卷 ${p.normalUpload.uploadable_sheets} 张（${p.normalUpload.uploadable_batches} 个独立可配页单元）；其余 ${p.normalUpload.remaining_pending_sheets} 张仍需核对或补全，将继续留在待处理列表中。已确认的 ${p.normalUpload.confirmed_sheets} 张与重复考号不会重复发送。`}
+              message={p.batchTitle}
+              description={normalConfirmation.upload_pages === 0
+                ? `云端已收到这 ${normalConfirmation.uploadable_sheets} 张题卡的全部扫描面，可以确认入库。`
+                : `本次提交 ${normalConfirmation.uploadable_sheets} 张正常题卡。${normalConfirmation.upload_pages === undefined ? '云端收到剩余扫描面后确认入库。' : `还需上传 ${normalConfirmation.upload_pages} 面，上传完成后确认入库。`}`}
             />
-            {p.normalUpload.skipped.length > 0 && (
+            {normalConfirmation.skipped.length > 0 && (
               <Table<NormalUploadSkippedItem>
                 size="small"
                 pagination={{ pageSize: 5 }}
                 rowKey="paper_key"
-                dataSource={p.normalUpload.skipped}
+                dataSource={normalConfirmation.skipped}
                 columns={[
-                  { title: '暂不上传纸张', width: 105, render: (_, r) => `第 ${r.sheet_number} 张` },
+                  { title: '待处理题卡', width: 105, render: (_, r) => `第 ${r.sheet_number} 张` },
                   { title: '保留原因（需核对/未就绪）', dataIndex: 'reason' },
                 ]}
               />

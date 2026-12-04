@@ -36,7 +36,9 @@ import { scannerRoomState, type Paper, type ScanRun } from './scannerRoomPages'
 import { summarizeScannerUpdate } from './scannerUpdate'
 import {
   describeHostCapabilities,
+  normalizePaperProgress,
   preflightBatchOperation,
+  summarizeDeskTabs,
   scannerBatchGradeName,
   scannerBatchGradePolicy,
   scannerBatchScope,
@@ -59,7 +61,10 @@ const statusLabels: Record<string, string> = {
   open: '待扫描',
   frozen: '待核查',
   local_paired: '待上传',
-  paired: '已上传确认',
+  paired: '已入库',
+  preparing: '识读或补扫中',
+  received: '已上传待入库',
+  unresolved: '待处理',
   pending: '待上传',
   recognizing: '正在识别',
   uploaded: '已上传',
@@ -143,7 +148,6 @@ function Scanner() {
   const [firstSide, setFirstSide] = useState(localStorage.getItem('duplex-order-v2') || 'front')
   const [side, setSide] = useState('front')
   const [deviceOpen, setDeviceOpen] = useState(false)
-  const devicePrompt = useRef('')
   const [projectStatus, setProjectStatus] = useState('in_progress')
   const [newBatchOpen, setNewBatchOpen] = useState(false)
   const [newBatchName, setNewBatchName] = useState('')
@@ -313,13 +317,6 @@ function Scanner() {
   const online = state?.online === true && !recoveryOnly && !revoked
   const deviceReady = !!device && (driver !== 'external' || prefs?.plugins?.some((p: Row) => p.id === prefs.plugin_id && p.available))
 
-  useEffect(() => {
-    if (sessionOpen && (batchId || scopeKey) && !deviceReady && devicePrompt.current !== (batchId || scopeKey)) {
-      devicePrompt.current = batchId || scopeKey
-      setDeviceOpen(true)
-    }
-  }, [sessionOpen, batchId, scopeKey, deviceReady])
-
   const cachedMap = new Map((state?.projects || []).map((p: Row) => [p.id, p]))
   const catalogProjects: Row[] = state?.catalog?.projects || []
   const projects: Row[] = recoveryOnly
@@ -407,7 +404,19 @@ function Scanner() {
   // Active batch group directory (server-merged when available, fallback to local batches for legacy host)
   const groupBatchesMerged: Row[] = useMemo(() => {
     if (!groupId) return []
-    if (Array.isArray(state?.group_batches_merged)) return state.group_batches_merged
+    if (Array.isArray(state?.group_batches_merged)) {
+      const local = new Map<string, Row>((state.batches || []).map((b: Row) => [b.id, b]))
+      return state.group_batches_merged.map((item: Row) => {
+        if (item.received_sheets !== undefined) return item
+        const ids: string[] = item.batch_ids || []
+        const settled = !item.conflict && ids.length > 0 && ids.every(id => {
+          const b = local.get(id)
+          return b && (!b.total || b.status === 'paired' && !b.pending && !b.blocked)
+        })
+        if (settled && item.scanned_sheets) return { ...item, pending_sheets: 0, received_sheets: 0, confirmed_sheets: item.scanned_sheets, blocked_sheets: 0, status: 'paired' }
+        return { ...item, status: item.status === 'local_paired' ? 'unresolved' : item.status }
+      })
+    }
     const raw = ((state?.batches || []).filter((b: Row) => b.group_id === groupId)) as Row[]
     const map: Record<string, { anchor: Row; sheets: Row[] }> = {}
     for (const row of raw) {
@@ -457,22 +466,24 @@ function Scanner() {
 
   const rosterByNumber = useMemo(() => indexScannerRoster(group?.roster || []), [group?.roster])
   const deskPapers: DeskPaper[] = useMemo(() => {
+    const batchStatuses = new Map<string, string>(roomSheets.map(b => [b.id,b.status]))
     if (hostCaps.onlineWorkflow && Array.isArray(state?.merged_papers)) {
       return (state.merged_papers as DeskPaper[]).map(paper => {
         const front = resolveSnapshotFace(paper.front, rosterByNumber)
         const back = resolveSnapshotFace(paper.back, rosterByNumber)
         const awaitingIdentity = front?.ambiguous_number && paper.stage_group === 'pending' &&
           ['待上传', '待上传匹配纳入', '已传待匹配确认', '已传待确认'].includes(paper.stage_label)
-        return awaitingIdentity
+        return normalizePaperProgress(awaitingIdentity
           ? { ...paper, front, back, stage_label: '考号待核验', stage_color: 'orange', action_hint: '准考证号对应多个学生，请先核对学生资料' }
-          : { ...paper, front, back }
+          : { ...paper, front, back }, batchStatuses.get(paper.batch_id))
       })
     }
     const legacyPapers = (state?.papers || []).map((paper: Paper) => ({
       ...paper, front: resolveSnapshotFace<Row>(paper.front, rosterByNumber), back: resolveSnapshotFace<Row>(paper.back, rosterByNumber),
     }))
-    return legacyPapersToDeskPapers(legacyPapers, { online, candidateLength })
-  }, [hostCaps.onlineWorkflow, state?.merged_papers, state?.papers, online, candidateLength, rosterByNumber])
+    return legacyPapersToDeskPapers(legacyPapers, { online, candidateLength }).map(paper => normalizePaperProgress(paper,batchStatuses.get(paper.batch_id)))
+  }, [hostCaps.onlineWorkflow, state?.merged_papers, state?.papers, online, candidateLength, rosterByNumber, roomSheets])
+  const visibleCounts = useMemo(() => summarizeDeskTabs(deskPapers), [deskPapers])
 
   const drawerPapers = useMemo(() => {
     if (!drawerPaperId) return []
@@ -756,7 +767,7 @@ function Scanner() {
     }
   }
 
-  const startNormalUpload = useCallback(async (retryBatchIds?: string[], automatic = false) => {
+  const startNormalUpload = useCallback(async (batchIds?: string[], automatic = false, intent?: 'upload' | 'confirm') => {
     if (!hostCaps.normalUpload) {
       message.warning('当前客户端宿主暂不支持仅上传正常卷，请更新安装包后使用。')
       return
@@ -768,7 +779,7 @@ function Scanner() {
         group_id: groupId,
         scope_key: targetScope,
         job_key: `uploadNormal:${targetScope}:${Date.now()}`,
-        retry_batch_ids: retryBatchIds || [],
+        ...(intent ? { batch_ids: batchIds, confirm_only: intent === 'confirm' } : { retry_batch_ids: batchIds || [] }),
         automatic,
       })
     } catch (e) {
@@ -790,9 +801,9 @@ function Scanner() {
     }
     const retry = retryableUploadSheets.length > 0
     modal.confirm({
-      title: `确认并上传本批答卷（${batchLabel}）？`,
-      content: `将向当前服务器确认并上传本批次共 ${uploadCount} 份待传答卷。仅未确认答卷会上传，已确认记录不重复提交。`,
-      okText: retry ? '重传失败并确认上传' : '确认并上传',
+      title: `提交本批题卡 · ${batchLabel}`,
+      content: `提交 ${uploadCount} 张题卡。云端收到剩余扫描面后确认入库。`,
+      okText: '提交题卡',
       onOk: () =>
         action('upload', {
           batch_id: batchId,
@@ -858,12 +869,15 @@ function Scanner() {
   }
 
   const currentBatchExpected = expectedForBatch(activeMergedBatch || batch)
-  const counts = {
+  const fullDetail = scanView === 'room' && hostCaps.onlineWorkflow && Array.isArray(state?.merged_papers)
+    const splitCounts = activeMergedBatch?.received_sheets !== undefined
+    const counts = {
     scanned: activeMergedBatch?.scanned_sheets ?? deskPapers.filter(p => p.stage_group !== 'excluded').length,
     expected: currentBatchExpected,
-    blocked: activeMergedBatch?.blocked_sheets ?? deskPapers.filter(p => p.stage_group === 'blocked').length,
-    pending: activeMergedBatch?.pending_sheets ?? deskPapers.filter(p => p.stage_group === 'pending').length,
-    confirmed: activeMergedBatch?.confirmed_sheets ?? deskPapers.filter(p => p.stage_group === 'uploaded').length,
+    blocked: fullDetail ? visibleCounts.blocked : activeMergedBatch?.blocked_sheets ?? visibleCounts.blocked,
+    pending: splitCounts ? activeMergedBatch?.pending_sheets : fullDetail ? visibleCounts.upload : undefined,
+    received: splitCounts ? activeMergedBatch?.received_sheets : fullDetail ? visibleCounts.received : undefined,
+    confirmed: fullDetail ? visibleCounts.uploaded : activeMergedBatch?.confirmed_sheets ?? visibleCounts.uploaded,
   }
   const liveLabel = state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
     : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '离线') : needsReview ? '需核对' : '就绪'
@@ -975,12 +989,9 @@ function Scanner() {
         ) : !(batchId || scopeKey) ? (
           <ScanBatchList key={group.id} group={group} subject={subject} statistics={statistics} grades={statisticsGrades}
             batches={groupBatchesMerged} online={online} locked={locked} upgradeRequired={gradePolicy.upgradeRequired}
-            processing={!!state.processing} renderStatus={value => <Status value={value} />}
+            renderStatus={value => <Status value={value} />}
             onCreate={openNewBatch}
             onRefresh={() => hostCaps.onlineWorkflow ? void action('syncGroup', { group_id: group.id, force: true }) : void reload()}
-            onUpload={item => void action('upload', {
-              batch_id: item.id, group_id: group.id, scope_key: item.scope_key, retry_failed: item.retryable,
-            })}
             onOpen={item => {
               setScanView('room')
               setScanRun(null)
@@ -1030,7 +1041,7 @@ function Scanner() {
                 { label: '本次扫描', value: 'run', disabled: !scanRun },
               ]} />
             }
-            captureActions={<>
+            captureActions={(state.capturing || !group.frozen) && <>
               {state.capturing
                 ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
                     onClick={() => void action('stop')}>停止扫描</Button>
@@ -1041,10 +1052,10 @@ function Scanner() {
                 onClick={() => void action('import', { batch_id: batchId, side })}>导入图像</Button>
             </>}
             moreActions={<>
-              <Tooltip title="刷新批次状态"><Button icon={<ReloadOutlined />} aria-label="刷新批次状态"
+              <Button icon={<ReloadOutlined />}
                 disabled={deskLocked || !online} onClick={() => hostCaps.onlineWorkflow
                   ? void action('syncGroup', { group_id: groupId, scope_key: deskScope, batch_id: batchId, force: true })
-                  : void reload()} /></Tooltip>
+                  : void reload()}>刷新状态</Button>
               <Dropdown trigger={['click']} menu={{ items: [
                 {
                   key: 'round', label: '新建下一批', icon: <PlusOutlined />,
@@ -1071,7 +1082,7 @@ function Scanner() {
             feedbackBanner={<>
               {captureIssue && <Alert type="warning" showIcon message="扫描中断" description={captureIssue}
                 action={<Button size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
-              {!deviceReady && <Alert type="warning" showIcon message={device ? '当前扫描插件不可用' : '未选择扫描仪'}
+              {!group.frozen && !deviceReady && <Alert type="warning" showIcon message={device ? '当前扫描插件不可用' : '未选择扫描仪'}
                 action={<Button icon={<SettingOutlined />} size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
               {batch?.error && <Alert type="warning" showIcon message={batch.error} />}
               {state.group_sync_error && <Alert type="warning" showIcon message={state.group_sync_error} />}
@@ -1163,7 +1174,7 @@ function Scanner() {
             {pendingRows?.length === 0 && <p>本机答卷均已处理。</p>}
             {pendingRows?.map(row=><div className="scan-pending-row" key={row.server_url + row.batch_id}>
               <div><strong>{row.label || '扫描批次'}</strong><div>{row.server_url && row.server_url!==state?.server_url ? new URL(row.server_url).host+' · ' : ''}
-                待上传 {row.pending || 0} 面 · 需核对 {row.blocked || 0} 面 · 待确认 {row.unconfirmed ?? row.uploaded ?? 0} 面</div></div>
+                待上传 {row.pending || 0} 面 · 需核对 {row.blocked || 0} 面 · 已上传待入库 {row.unconfirmed ?? row.uploaded ?? 0} 面</div></div>
               <Button size="small" disabled={working} onClick={()=>void openPending(row)}>进入批次</Button>
             </div>)}
           </Modal>
