@@ -25,14 +25,14 @@ from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 
 PREFIX = '/api/waf-pow'
+STATUS_PATH = PREFIX + '/status'
 POW_ENDPOINTS = frozenset(PREFIX + '/' + name for name in ('challenge', 'verify', 'handoff', 'redeem'))
 CLEARANCE_COOKIE = 'omp_pow'
 SEED_COOKIE = 'omp_pow_seed'
 PASS_HEADER = 'x-omp-pow'
-CHALLENGE_TTL = 120
-BROWSER_TTL = 12 * 60 * 60
-API_TTL = 30 * 60
-HANDOFF_TTL = 5 * 60
+CHALLENGE_TTL = 5 * 60
+CLEARANCE_TTL = 12 * 60 * 60
+HANDOFF_TTL = 10 * 60
 TOKEN_PATTERN = r'^[A-Za-z0-9_-]{32}$'
 TOKEN = re.compile(TOKEN_PATTERN)
 PROOF_PATTERN = r'^[a-f0-9]{64}$'
@@ -248,27 +248,33 @@ class Pow:
     async def close(self):
         await self.redis.aclose()
 
-    async def clearance(self, scope):
+    async def read_clearance(self, scope):
         client = clearance_kind(scope)
         if client is None:
-            return None
+            return None, 0
         if client == 'api':
             token = Headers(scope=scope).get(PASS_HEADER, '')
         else:
             token = _cookies(scope).get(CLEARANCE_COOKIE, '')
         if not _looks_like_token(token):
-            return None
-        try:
-            raw = await self.redis.get(self.pass_key(token))
-        except RedisError:
-            return None
-        if raw is None:
-            return None
+            return None, 0
+        key = self.pass_key(token)
+        async with self.redis.pipeline(transaction=False) as pipe:
+            raw, remaining_ms = await pipe.get(key).pttl(key).execute()
+        if raw is None or not 0 < remaining_ms <= CLEARANCE_TTL * 1000:
+            return None, 0
         data = json.loads(raw)
         if (data['level'] >= _tier(scope)
                 and hmac.compare_digest(data['binding'], _binding(scope, client))):
-            return client
-        return None
+            return client, (remaining_ms + 999) // 1000
+        return None, 0
+
+    async def clearance(self, scope):
+        try:
+            kind, _ = await self.read_clearance(scope)
+            return kind
+        except RedisError:
+            return None
 
     @staticmethod
     def pass_key(token):
@@ -313,8 +319,7 @@ class Pow:
     async def mint(self, scope, client, level):
         token = _token()
         payload = json.dumps({'binding': _binding(scope, client), 'level': level})
-        if not await self.redis.set(self.pass_key(token), payload, nx=True,
-                                    ex=BROWSER_TTL if client == 'browser' else API_TTL):
+        if not await self.redis.set(self.pass_key(token), payload, nx=True, ex=CLEARANCE_TTL):
             raise RedisError('PoW clearance identifier allocation failed')
         return token
 
@@ -391,6 +396,20 @@ def _service(request):
     return service
 
 
+@router.get('/status')
+async def clearance_status(request: Request):
+    if getattr(request.app.state, 'waf_pow', None) is None:
+        return JSONResponse({'status': 'disabled'}, headers=NO_STORE)
+    pow = _service(request)
+    if isinstance(pow, JSONResponse):
+        return pow
+    try:
+        kind, ttl = await pow.read_clearance(request.scope)
+    except RedisError:
+        return _unavailable(request)
+    return JSONResponse({'status': 'passed' if kind else 'required', 'expires_in': ttl}, headers=NO_STORE)
+
+
 @router.post('/challenge')
 async def issue(body: ChallengeInput, request: Request):
     pow = _service(request)
@@ -458,12 +477,12 @@ async def verify(body: ProofInput, request: Request):
         token = await pow.mint(scope, body.client, entry['level'])
     except RedisError:
         return _unavailable(request)
-    payload = {'status': 'passed', 'expires_in': BROWSER_TTL if browser else API_TTL}
+    payload = {'status': 'passed', 'expires_in': CLEARANCE_TTL}
     if not browser:
         payload['pass_token'] = token
     response = _response(request, 'passed', payload)
     if browser:
-        _cookie(response, request, CLEARANCE_COOKIE, token, BROWSER_TTL)
+        _cookie(response, request, CLEARANCE_COOKIE, token, CLEARANCE_TTL)
     return response
 
 
@@ -497,14 +516,14 @@ async def redeem(body: RedeemInput, request: Request):
         if retry := await pow.rate('redeem', scope, 3000, 360, identity=_digest(body.handoff_id), identity_limit=24):
             return _throttled(request, retry)
         result = await pow.redis.eval(_REDEEM, 2, pow.handoff_key(body.handoff_id), pow.pass_key(token),
-                                      _binding(scope, 'api'), _digest(body.poll_token), API_TTL)
+                                      _binding(scope, 'api'), _digest(body.poll_token), CLEARANCE_TTL)
     except RedisError:
         return _unavailable(request)
     if result == 1:
         return _response(request, 'pending', {'status': 'pending'}, 202, 5)
     if result != 2:
         return _expired(request)
-    return _response(request, 'redeemed', {'status': 'passed', 'pass_token': token, 'expires_in': API_TTL})
+    return _response(request, 'redeemed', {'status': 'passed', 'pass_token': token, 'expires_in': CLEARANCE_TTL})
 
 
 async def refill_pools(redis, baseline):

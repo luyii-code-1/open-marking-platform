@@ -35,4 +35,36 @@ for (const value of ['//external.test/', '/\\external.test', '/api/waf-pow/?next
   assert.equal(returnTarget(value, origin, ''), origin + '/')
 }
 assert.equal(new URL(returnTarget('/.//external.test/', origin, '')).origin, origin)
-console.log('PoW verifier passed: Python/WASM proof, bounded parameters, mobile and admin return routes, same-origin redirects')
+
+const { verifySiteAccess } = await load('verifyBrowser')
+const nativeFetch = globalThis.fetch, navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+let passed = false, acceptCookies = true, expireFirst = true, issued = 0, attempts = 0
+const newWorker = () => ({ terminate() {}, postMessage() { queueMicrotask(() => this.onmessage({ data: { proof: 'fixture' } })) } })
+try {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} })
+  globalThis.fetch = async path => {
+    if (path.endsWith('/status')) return Response.json(passed ? { status: 'passed', expires_in: 43200 } : { status: 'required', expires_in: 0 })
+    if (path.endsWith('/challenge')) { issued++; return Response.json({ ...challenge, expires_in: 300 }) }
+    assert.ok(path.endsWith('/verify'))
+    attempts++
+    if (expireFirst) { expireFirst = false; return Response.json({ code: 'pow_expired' }, { status: 403 }) }
+    passed = acceptCookies
+    return Response.json({ status: 'passed', expires_in: 43200 })
+  }
+  assert.equal((await verifySiteAccess(newWorker, () => {})).expires_in, 43200)
+  assert.equal(issued, 2); assert.equal(attempts, 2, 'An expired computation is replaced with a fresh challenge')
+  await verifySiteAccess(newWorker, () => {})
+  assert.equal(issued, 2, 'A usable clearance is reused')
+  passed = false
+  navigator.locks = { request: async (_name, _options, run) => { passed = true; return run() } }
+  assert.equal((await verifySiteAccess(newWorker, () => {})).status, 'passed')
+  assert.equal(issued, 2, 'A tab reuses the clearance set by the holder of the browser lock')
+  delete navigator.locks
+  passed = false; acceptCookies = false
+  await assert.rejects(verifySiteAccess(newWorker, () => {}), /Cookie/)
+} finally {
+  globalThis.fetch = nativeFetch
+  if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+  else delete globalThis.navigator
+}
+console.log('PoW verifier passed: Python/WASM proof, expiry recovery, cookie confirmation, cross-tab reuse and return routes')

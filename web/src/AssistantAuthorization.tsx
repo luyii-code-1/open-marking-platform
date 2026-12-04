@@ -68,7 +68,7 @@ export default function AssistantAuthorization({ code, home, mobile, offline, on
     setError('')
     try {
       setVerification(await request<Verification>('/assistant-oauth/decision', {
-        method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+        method: 'POST', cache: 'no-store', timeoutMs:12_000,
         body: JSON.stringify({ user_code: verification.user_code, decision: value }),
       }))
     } catch (failure) {

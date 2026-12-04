@@ -1,5 +1,9 @@
 @import './base.css';
 
+.site-proof-notice{position:fixed;z-index:2100;bottom:max(16px,env(safe-area-inset-bottom));inset-inline:16px;margin-inline:auto;width:fit-content;max-width:min(32rem,calc(100% - 32px));padding:12px 16px;border:1px solid #c2ccd8;border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 2px 12px #17202d1a;font-size:14px}
+.site-proof-notice progress{display:block;width:100%;height:5px;margin-top:8px;accent-color:#0866ff}
+.site-proof-notice button{margin-top:8px;min-height:32px;padding:2px 12px;border:1px solid currentColor;border-radius:5px;background:Canvas;color:LinkText;cursor:pointer}
+
 .login-screen{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 .login-content,.screen-center{display:grid;place-items:center}
 .login-content{flex:1;width:100%;padding:32px 20px}

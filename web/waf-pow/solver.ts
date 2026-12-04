@@ -9,6 +9,7 @@ export type Challenge = {
   parallelism: number
   search_space: number
   estimated_seconds: number
+  expires_in: number
 }
 
 export async function solveChallenge(challenge: Challenge, progress: (attempted: number) => void) {

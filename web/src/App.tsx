@@ -5,6 +5,8 @@ import { apiDocsLoginPath, assistantOAuthPath, guardView, markingPath, readLocat
 import { usePageViews } from './usePageViews'
 import { Login, type Portal } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
+import { VerificationError } from '../waf-pow/verifyBrowser'
+import { proofState } from './siteProof'
 import { loadPage, PageLoading } from './loadPage'
 import { resolvePostLoginHash, usePlatform } from './mobilePlatform'
 
@@ -16,12 +18,20 @@ export function App() {
   const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
   const [sessionNotice,setSessionNoticeState]=useState(currentSessionNotice)
+  const [proofBlocked,setProofBlocked]=useState(false),[authAttempt,setAuthAttempt]=useState(0)
   const { location, navigate } = useNavigation()
   const { platform, setPlatform } = usePlatform()
   function endSession(){if(!clearSession(authToken)&&currentToken())return;sessionStorage.removeItem('omp-review-user');setExamContextOwner('');setUser(null);setOfflineAccess(false)}
   function acceptUser(person:User,expected=authToken){if(currentToken()!==expected)return;setExamContextOwner(person.id);setUser(person);setVerifiedToken(expected);setOfflineAccess(false);void rememberReviewUser(person).catch(()=>{})}
   useEffect(()=>watchSession(value=>setAuthToken(value?.token||'')),[])
   useEffect(()=>watchSessionNotice(setSessionNoticeState),[])
+  useEffect(()=>{
+    if(!proofBlocked)return
+    const resume=()=>setAuthAttempt(value=>value+1)
+    window.addEventListener('omp-proof-restored',resume)
+    if(proofState().state==='idle')resume()
+    return()=>window.removeEventListener('omp-proof-restored',resume)
+  },[proofBlocked])
   useEffect(()=>{
     if (!authToken) return
     const initialPage = readLocation(window.location.hash).page
@@ -35,15 +45,17 @@ export function App() {
   }, [authToken, platform])
   useEffect(()=>{
     let active=true
+    setProofBlocked(false)
     if(!authToken){setExamContextOwner('');setUser(null);setOfflineAccess(false);setChecking(false);return}
     setChecking(true);setUser(null);setOfflineAccess(false)
     void (async()=>{
       try{
-        const value=await request<AuthSession>('/auth/session',{signal:AbortSignal.timeout(8000)})
+        const value=await request<AuthSession>('/auth/session',{timeoutMs:8000})
         if(active&&currentToken()===authToken){updateSession(authToken,value);acceptUser(value.user)}
       }catch(error){
         if(!active||currentToken()!==authToken)return
-        if(error instanceof ApiError&&[401,403].includes(error.status))endSession()
+        if(error instanceof VerificationError)setProofBlocked(true)
+        else if(error instanceof ApiError&&[401,403].includes(error.status))endSession()
         else{
           const stored=currentSession(),id=stored?.user_id
           const cached=id&&stored?.deadline&&stored.deadline>Date.now()?await cachedReviewUser(id).catch(()=>undefined):undefined
@@ -56,7 +68,7 @@ export function App() {
       }finally{if(active)setChecking(false)}
     })()
     return()=>{active=false}
-  },[authToken])
+  },[authToken,authAttempt])
   useEffect(()=>{
     if(!user||offlineAccess)return
     if(user.role==='admin'){
@@ -90,6 +102,7 @@ export function App() {
     </section>
   </main>
   if (waiting) return <div className="screen-center"><PageLoading/></div>
+  if (proofBlocked && authToken) return <main className="screen-center" role="status">等待安全验证后打开工作台。</main>
   if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
     if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
   }} onLogin={(person,selected)=>{

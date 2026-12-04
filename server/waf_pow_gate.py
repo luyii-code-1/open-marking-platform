@@ -9,7 +9,7 @@ from starlette.datastructures import Headers
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from .http_guard_adaptive import credential, verify
-from .waf_pow import POW_ENDPOINTS
+from .waf_pow import POW_ENDPOINTS, STATUS_PATH
 
 
 PAGE = '/api/waf-pow/'
@@ -67,7 +67,7 @@ def _bootstrap(scope, headers):
     path, method = scope['path'], scope.get('method')
     return (_local_health(scope, headers)
             # Existing workers use the release identity to authenticate a waiting shell update.
-            or (method == 'GET' and path == _WORKER_BUILD)
+            or (method == 'GET' and path in (_WORKER_BUILD, STATUS_PATH))
             or (method in ('GET', 'HEAD') and (path in (PAGE, '/worker.js') or (
                 path.startswith(ASSETS) and _ASSET_NAME.fullmatch(path[len(ASSETS):]))))
             or (method == 'POST' and path in POW_ENDPOINTS))
@@ -109,4 +109,4 @@ def required_response(scope):
             next_page += '?' + query.decode('ascii', 'replace')
         return RedirectResponse(PAGE + '?' + urlencode({'next': next_page}), status_code=303, headers=_HEADERS)
     return JSONResponse({'code': 'pow_required', 'detail': '请先完成安全验证', 'verification_url': PAGE},
-                        status_code=401, headers=_HEADERS)
+                        status_code=401, headers={**_HEADERS, 'X-OMP-PoW-Required': '1'})

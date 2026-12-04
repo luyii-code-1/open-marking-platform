@@ -12,7 +12,7 @@ export async function loadReviewSheet(taskId:string):Promise<ReviewSheet>{
   return loadImageSheet(`/tasks/${taskId}/image`)
 }
 export async function loadImageSheet(imagePath:string):Promise<ReviewSheet>{
-  const manifest=await request<ImageManifest>(imagePath.replace(/\/image$/,'/image-manifest'),{signal:AbortSignal.timeout(15000)})
+  const manifest=await request<ImageManifest>(imagePath.replace(/\/image$/,'/image-manifest'),{timeoutMs:15000})
   return downloadReviewSheet(manifest)
 }
 export async function downloadReviewSheet(manifest:ImageManifest):Promise<ReviewSheet>{
@@ -20,7 +20,7 @@ export async function downloadReviewSheet(manifest:ImageManifest):Promise<Review
   for(const source of manifest.pages){
     let page:ReviewSheet['pages'][number]|undefined
     if(source.direct_url){try{const response=await fetch(source.direct_url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)});if(!response.ok)throw new Error('直连图片不可用');page=await validatePage(await response.blob(),source)}catch{/* A fresh authenticated proxy request handles CORS, expiry and provider failures. */}}
-    if(!page)page=await validatePage(await requestBlob(source.proxy_url,{signal:AbortSignal.timeout(30000)}),source)
+    if(!page)page=await validatePage(await requestBlob(source.proxy_url,{timeoutMs:30000}),source)
     pages.push(page)
   }
   for(const region of manifest.regions){const page=pages[region.page];if(!page)throw new Error('题目图片缺页');if(region.rect&&(region.rect.length!==4||region.rect.some(v=>!Number.isFinite(v))||region.rect[0]<0||region.rect[1]<0||region.rect[2]<=0||region.rect[3]<=0||region.rect[0]+region.rect[2]>page.width||region.rect[1]+region.rect[3]>page.height))throw new Error('题目区域超出题卡')}

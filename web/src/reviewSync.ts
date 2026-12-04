@@ -1,5 +1,5 @@
 import { blockReview, confirmReview, listReviews, pruneConfirmedReviews, recordUploadFailure } from './reviewStore'
-import type { Row, User } from './api'
+import type { ApiInit, Row, User } from './api'
 
 export type SyncResponse={status:number;body:any}
 export type ReviewTransport=(path:string,body?:unknown)=>Promise<SyncResponse>
@@ -45,13 +45,13 @@ export async function syncReviewRecords(owner:string,transport:ReviewTransport,n
   return {state:'ready',sent,profile:me.body}
 }
 
-export function reviewTransport(token:string,alive:()=>boolean,onSessionEnded?:(reason:string,detail?:string)=>void):ReviewTransport{
+export function reviewTransport(token:string,alive:()=>boolean,send:(path:string,init:ApiInit)=>Promise<Response>,onSessionEnded?:(reason:string,detail?:string)=>void):ReviewTransport{
   return async(path,body)=>{
     if(!alive())return {status:401,body:{}}
-    const response=await fetch('/api/v1'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(8000)})
+    const response=await send(path,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',timeoutMs:8000})
     const data=await response.json().catch(()=>({}))
     if(response.status===401&&alive()){
-      const reason=data?.code==='pow_required'?'pow_required':response.headers?.get?.('X-OMP-Session-Ended')
+      const reason=response.headers.get('X-OMP-Session-Ended')
       if(reason)onSessionEnded?.(reason,typeof data?.detail==='string'?data.detail:undefined)
     }
     return alive()?{status:response.status,body:data}:{status:401,body:{}}

@@ -1,4 +1,5 @@
 import {resilientFetch} from './networkPolicy'
+import { withSiteProof } from './siteProof'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginMutation, hasPendingMutations, watchMutations } from './updatePolicy'
 import { ResourceReads } from './resourceReads'
@@ -55,20 +56,6 @@ export const updateSession=(token:string,lease:SessionLease)=>session.update(tok
 export const clearSession=(expected?:string)=>session.clear(expected)
 export type AuthSession=SessionLease&{user:User;token?:string}
 
-let powNavigation = false
-export function recoverSiteProof(expected = currentToken()){
-  if (powNavigation || expected !== currentToken()) return
-  powNavigation = true
-  const next = location.pathname + location.search + location.hash
-  const query = new URLSearchParams({ next })
-  if (expected) {
-    query.set('renew', '1')
-    setSessionNotice('登录已过期，完成安全验证后请重新登录')
-    clearSession(expected)
-  }
-  location.replace('/api/waf-pow/?' + query)
-}
-
 function expired(response:Response,path:string,authorization:string|null){
   const publicAuth=path==='/auth/login'||path==='/auth/bootstrap'||path==='/auth/recovery-reset'||path.startsWith('/auth/passkeys/login/')
   if(response.status===401&&!publicAuth&&authorization?.startsWith('Bearer ')){
@@ -82,28 +69,43 @@ const resourceEvents=new EventTarget()
 const resourceReads = new ResourceReads()
 watchMutations(() => resourceReads.invalidate())
 export function announceChanges(roots?:string[]){resourceReads.invalidate();resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
+window.addEventListener('omp-proof-restored',()=>announceChanges())
 export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message) } }
 async function apiFailure(response: Response, path: string, authorization: string | null) {
   const data = await response.json().catch(() => ({}))
-  if (response.status === 401 && data?.code === 'pow_required') {
-    recoverSiteProof(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '')
-  } else {
-    expired(response, path, authorization)
-  }
+  expired(response, path, authorization)
   return data?.detail
 }
 
-export async function request<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+export type ApiInit = RequestInit & { timeoutMs?: number }
+export function apiResponse(path: string, init: ApiInit = {}) {
+  const { timeoutMs, ...options } = init
+  const owner = currentToken()
+  const headers = new Headers(options.headers)
+  if (owner && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + owner)
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
+  const authorization = headers.get('Authorization')
+  const current = () => {
+    session.refresh()
+    return currentToken() === owner && (!authorization?.startsWith('Bearer ') || authorization.slice(7) === owner)
+  }
+  const send = () => {
+    const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
+    const signal = timeout && options.signal ? AbortSignal.any([options.signal, timeout]) : options.signal || timeout
+    return resilientFetch('/api/v1' + path, { ...options, headers, signal })
+  }
+  const replayable = typeof ReadableStream === 'undefined' || !(options.body instanceof ReadableStream)
+  return { response: withSiteProof(send, current, options.signal, replayable), authorization }
+}
+
+export async function request<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const finish=beginMutation(init.method)
   try{
-    const headers = new Headers(init.headers)
-    const token=currentToken()
-    if (token&&!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
-    if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-    const response = await resilientFetch(`/api/v1${path}`, { ...init, headers })
+    const call = apiResponse(path, init)
+    const response = await call.response
     if (!response.ok) {
-      const failure = await apiFailure(response, path, headers.get('Authorization'))
+      const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
       throw new ApiError(detail || `请求失败（${response.status}）`, response.status)
     }
@@ -112,33 +114,24 @@ export async function request<T = any>(path: string, init: RequestInit = {}): Pr
   }finally{finish()}
 }
 export const send = <T = any>(path: string, value?: unknown, method = 'POST') => request<T>(path, { method, body: value === undefined ? undefined : JSON.stringify(value) })
-export async function requestBlobWithHeaders(path:string,init:RequestInit={}):Promise<{blob:Blob;headers:Headers}> {
+export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promise<{blob:Blob;headers:Headers}> {
   const finish=beginMutation(init.method)
   try{
-    const headers=new Headers(init.headers)
-    const token=currentToken()
-    if(token&&!headers.has('Authorization'))headers.set('Authorization',`Bearer ${token}`)
-    if(init.body&&!(init.body instanceof FormData))headers.set('Content-Type','application/json')
-    const response=await resilientFetch(`/api/v1${path}`,{...init,headers,cache:'no-store'})
+    const call = apiResponse(path, {...init, cache:'no-store'})
+    const response = await call.response
     if(!response.ok){
-      const detail = await apiFailure(response, path, headers.get('Authorization'))
+      const detail = await apiFailure(response, path, call.authorization)
       throw new ApiError(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status)
     }
     return {blob:await response.blob(),headers:response.headers}
   }finally{finish()}
 }
 
-export async function requestBlob(path:string,init:RequestInit={}):Promise<Blob> {
+export async function requestBlob(path:string,init:ApiInit={}):Promise<Blob> {
   return (await requestBlobWithHeaders(path,init)).blob
 }
 export async function download(path: string, filename: string) {
-  const token=currentToken()
-  const response = await resilientFetch(`/api/v1${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-  if (!response.ok) {
-    const detail = await apiFailure(response, path, token ? 'Bearer '+token : null)
-    throw new Error(typeof detail === 'string' ? detail : `下载失败（${response.status}）`)
-  }
-  const url = URL.createObjectURL(await response.blob()); const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  const url = URL.createObjectURL(await requestBlob(path)); const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 export async function downloadArchive(identifier:string,filename:string) {
   const result=await send<{url:string}>(`/archives/${identifier}/download-link`)

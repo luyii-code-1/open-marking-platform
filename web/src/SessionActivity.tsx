@@ -14,7 +14,7 @@ export function SessionActivity({token}:{token:string}){
       if(stopped||checking||currentToken()!==token)return
       checking=true
       try{
-        const lease=await request<AuthSession>('/auth/session',{signal:AbortSignal.timeout(8000)})
+        const lease=await request<AuthSession>('/auth/session',{timeoutMs:8000})
         if(!stopped)updateSession(token,lease)
       }catch(error){
         if(!stopped&&currentToken()===token&&(error instanceof ApiError&&error.status===401||!navigator.onLine))clearSession(token)

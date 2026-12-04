@@ -25,7 +25,7 @@ export default function ApiDocsAccess({ target, authToken, offline }: {
     if (flight.current?.attempt !== attempt) {
       flight.current = { attempt, result: request('/auth/api-docs-session', {
         method: 'POST', headers: { Authorization: `Bearer ${authToken}` }, body: '{}', cache: 'no-store',
-        signal: AbortSignal.timeout(8000),
+        timeoutMs:8000,
       }) }
     }
     void flight.current.result.then(result => {

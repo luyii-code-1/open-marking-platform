@@ -101,7 +101,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   const initialized = useRef(''), handledRoute = useRef<string | undefined>(undefined), { message, modal } = App.useApp()
   const saverRef=useRef<DraftSaver<Template>|null>(null)
   const [,renderSave]=useState(0)
-  if(!saverRef.current)saverRef.current=new DraftSaver(value,({value,request_id,base_version})=>request<Template>(`/groups/${value.group_id}/drafts/${value.id}`,{method:'PUT',body:JSON.stringify({value,request_id,base_version}),signal:AbortSignal.timeout(20000)}),()=>{setValue({...saverRef.current!.value});setDirty(saverRef.current!.dirty);renderSave(n=>n+1)})
+  if(!saverRef.current)saverRef.current=new DraftSaver(value,({value,request_id,base_version})=>request<Template>(`/groups/${value.group_id}/drafts/${value.id}`,{method:'PUT',body:JSON.stringify({value,request_id,base_version}),timeoutMs:20000}),()=>{setValue({...saverRef.current!.value});setDirty(saverRef.current!.dirty);renderSave(n=>n+1)})
   const saver=saverRef.current
   useEffect(()=>{if(saver.savedAt)void templates.reload()},[saver.savedAt])
   const saved = templates.data.filter(t => !groupId || t.group_id === groupId)
