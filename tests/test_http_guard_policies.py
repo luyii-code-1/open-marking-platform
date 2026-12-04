@@ -51,6 +51,44 @@ def test_bulk_ip_policy_atomicity_expiry_and_history(tmp_path, monkeypatch):
         assert set(changes[-1]['ips']) == {ips[0], ips[2]}
 
 
+def test_pending_policy_can_be_saved_after_inspection_recovers(tmp_path, monkeypatch):
+    class Detector:
+        def libinjection_sqli(self, *args): return 0
+        def libinjection_xss(self, *args): return 0
+
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setattr(inspection, '_library', None)
+    monkeypatch.setattr(inspection, '_retry_after', 0)
+    library = None
+    now = 100.
+    monkeypatch.setattr(inspection, '_load_library', lambda: library)
+    monkeypatch.setattr(inspection, 'monotonic', lambda: now)
+    api = '/api/v1/system/http-guard'
+    account = {'username':'operator','password':'operator-password-for-test','name':'管理员'}
+    with TestClient(app) as client:
+        client.post('/api/v1/auth/bootstrap', json=account).raise_for_status()
+        token = client.post('/api/v1/auth/login', json=account).json()['token']
+        headers = {'Authorization': 'Bearer ' + token}
+        def settings():
+            return client.get(api+'/settings', headers=headers).raise_for_status().json()
+        def engine():
+            return client.get(api+'/status', headers=headers).raise_for_status().json()['engine']
+        original = settings()
+        edited = {**original, 'mode':'enforce', 'sqli_mode':'enforce', 'xss_mode':'enforce'}
+        assert engine()['ready'] is False
+        failed = client.put(api+'/settings', headers=headers, json=edited)
+        assert failed.status_code == 422 and '引擎' in failed.json()['detail']
+        assert failed.headers['X-OMP-Error-Code'] == 'inspection_engine_unavailable'
+        assert settings() == original
+        library = Detector()
+        now += inspection._RETRY_SECONDS
+        assert engine() == {'ready':True, 'version':inspection.VERSION}
+        saved = client.put(api+'/settings', headers=headers, json=edited).raise_for_status().json()
+        assert settings() == saved
+        assert saved['mode'] == saved['xss_mode'] == saved['sqli_mode'] == 'enforce'
+        assert saved['revision'] == original['revision'] + 1
+
+
 def test_verified_business_profile_on_protected_preview(tmp_path, monkeypatch):
     class Markers:
         def libinjection_sqli(self, value, *args): return int(value == b'content-marker')

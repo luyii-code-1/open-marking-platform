@@ -123,9 +123,27 @@ def test_verified_business_fields_and_strict_priority(monkeypatch):
 
 def test_missing_native_library_is_visible_and_keeps_stream_intact(tmp_path, monkeypatch):
     monkeypatch.setenv('OMP_LIBINJECTION_PATH', str(tmp_path / 'absent'))
-    inspection._engine.cache_clear()
-    try:
-        assert inspection.engine_status() == {'ready': False, 'version': None}
-        assert check() == ('', 0)
-    finally:
-        inspection._engine.cache_clear()
+    monkeypatch.setattr(inspection, '_library', None)
+    monkeypatch.setattr(inspection, '_retry_after', 0)
+    assert inspection.engine_status() == {'ready': False, 'version': None}
+    assert check() == ('', 0)
+
+
+def test_engine_recovers_after_a_failed_load_without_restarting(monkeypatch):
+    now = 100.
+    attempts = []
+    library = object()
+    def load():
+        attempts.append(now)
+        return None if len(attempts) == 1 else library
+    monkeypatch.setattr(inspection, '_library', None)
+    monkeypatch.setattr(inspection, '_retry_after', 0)
+    monkeypatch.setattr(inspection, '_load_library', load)
+    monkeypatch.setattr(inspection, 'monotonic', lambda: now)
+    assert not inspection.engine_status()['ready']
+    now += inspection._RETRY_SECONDS - 1
+    assert inspection._engine() is None and len(attempts) == 1
+    now += 1
+    assert inspection.engine_status() == {'ready': True, 'version': inspection.VERSION}
+    now += 60
+    assert inspection._engine() is library and len(attempts) == 2

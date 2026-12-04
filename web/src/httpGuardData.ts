@@ -20,6 +20,13 @@ export type AccessEvent = {
 }
 export type Geo = { ready: boolean; asn_ready?: boolean; updated_at: number | null; source: string }
 export type Status = { client_ip: string; geo: Geo; engine: { ready: boolean; version: string | null }; runtime: { queued: number; dropped: number; write_errors: number; settings_errors: number } }
+
+export function engineIndicator(engine: Status['engine'] | undefined, loaded: boolean, error: string) {
+  if (error) return { color: 'warning', label: '引擎状态读取失败' }
+  if (engine?.ready === true) return { color: 'green', label: '检测引擎已就绪' }
+  if (engine?.ready === false) return { color: 'warning', label: '检测引擎未就绪' }
+  return loaded ? { color: 'default', label: '引擎状态未知' } : { color: 'default', label: '正在读取引擎状态' }
+}
 export type Analytics = {
   pv: number; uv: number; active_accounts: number; since: number | null
   series: { ts: number; pv: number }[]; pages: { page: string; pv: number }[]

@@ -57,7 +57,8 @@ def save(guard, revision, actor, new_values, client_ip, engine_ready):
             if (proposed['allow_countries'] or proposed['deny_countries']) and not guard.geo.status()['ready']:
                 raise HTTPException(422, '启用地区拦截前，请先下载 GeoIP 数据库')
             if 'enforce' in (proposed['sqli_mode'], proposed['xss_mode']) and not engine_ready:
-                raise HTTPException(422, '内容检测引擎尚未就绪')
+                raise HTTPException(422, '内容检测引擎尚未就绪',
+                                    headers={'X-OMP-Error-Code': 'inspection_engine_unavailable'})
             if guard.source_reason(proposed, client_ip):
                 raise HTTPException(422, '这组规则会拦截你当前的来源 IP，请先调整来源规则')
         changes = []

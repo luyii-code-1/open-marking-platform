@@ -71,7 +71,7 @@ watchMutations(() => resourceReads.invalidate())
 export function announceChanges(roots?:string[]){resourceReads.invalidate();resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
 window.addEventListener('omp-proof-restored',()=>announceChanges())
 export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
-export class ApiError extends Error { constructor(message: string, public status: number) { super(message) } }
+export class ApiError extends Error { constructor(message: string, public status: number, public code: string | null = null) { super(message) } }
 async function apiFailure(response: Response, path: string, authorization: string | null) {
   const data = await response.json().catch(() => ({}))
   expired(response, path, authorization)
@@ -107,7 +107,7 @@ export async function request<T = any>(path: string, init: ApiInit = {}): Promis
     if (!response.ok) {
       const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
-      throw new ApiError(detail || `请求失败（${response.status}）`, response.status)
+      throw new ApiError(detail || `请求失败（${response.status}）`, response.status, response.headers.get('X-OMP-Error-Code'))
     }
     if (response.status === 204) return undefined as T
     return await response.json()
@@ -121,7 +121,7 @@ export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promis
     const response = await call.response
     if(!response.ok){
       const detail = await apiFailure(response, path, call.authorization)
-      throw new ApiError(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status)
+      throw new ApiError(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status, response.headers.get('X-OMP-Error-Code'))
     }
     return {blob:await response.blob(),headers:response.headers}
   }finally{finish()}
@@ -137,7 +137,7 @@ export async function downloadArchive(identifier:string,filename:string) {
   const result=await send<{url:string}>(`/archives/${identifier}/download-link`)
   const link=document.createElement('a');link.href=result.url;link.download=filename;link.rel='noreferrer';link.click()
 }
-export function useResource<T>(path: string | null, initial: T, options:{live?:boolean}={}) {
+export function useResource<T>(path: string | null, initial: T, options:{live?:boolean; timeoutMs?:number}={}) {
   const [data, setData] = useState<T>(initial), [loading, setLoading] = useState(false), [loaded, setLoaded] = useState(false), [error, setError] = useState('')
   const version=useRef(0),currentPath=useRef(path),initialData=useRef(initial);currentPath.current=path
   const load = useCallback(async (refresh: boolean) => {
@@ -147,13 +147,13 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
     const active=()=>sequence===version.current&&path===currentPath.current&&currentToken()===owner
     setLoading(true); setError('')
     try {
-      const fetchData=()=>request<T>(path)
+      const fetchData=()=>request<T>(path, {timeoutMs: options.timeoutMs})
       const next=await (hasPendingMutations()?fetchData():resourceReads.read(owner,path,fetchData,refresh))
       if(active())setData(next)
     } catch(e) {
       if(active()){setError(e instanceof Error?e.message:'请求失败');if(e instanceof ApiError&&[401,403,404].includes(e.status))setData(initialData.current)}
     } finally {if(active()){setLoading(false);setLoaded(true)}}
-  }, [path])
+  }, [path,options.timeoutMs])
   const reload=useCallback(()=>load(true),[load])
   useEffect(() => { setLoaded(false);if(!path){setData(initialData.current);setLoading(false);setError('')}else void load(false);return()=>{version.current++} }, [path,load])
   useEffect(()=>watchChanges(roots=>{if(options.live!==false&&path&&(!roots||roots.includes(path.split('/')[1].split('?')[0])))void load(false)}),[path,load,options.live])

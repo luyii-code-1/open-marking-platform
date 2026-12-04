@@ -4,7 +4,12 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/httpGuardData.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { selectedSources, checkedLogRows, removeSelectedIp, formatRate, formatExpiry, summarizePerformance } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { selectedSources, checkedLogRows, removeSelectedIp, formatRate, formatExpiry, summarizePerformance, engineIndicator } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+assert.equal(engineIndicator(undefined, false, '').label, '正在读取引擎状态')
+assert.equal(engineIndicator(undefined, true, '').label, '引擎状态未知')
+assert.equal(engineIndicator({ ready: false }, true, '').label, '检测引擎未就绪')
+assert.equal(engineIndicator({ ready: false }, true, '超时').label, '引擎状态读取失败')
+assert.equal(engineIndicator({ ready: true, version: '4.0.2' }, true, '').label, '检测引擎已就绪')
 const first = [{ id: 9, ip: '192.0.2.4' }, { id: 8, ip: '2001:db8::2' }, { id: 7, ip: '' }]
 const second = [{ id: 5, ip: '192.0.2.4' }, { id: 4, ip: '192.0.2.5' }]
 const pageOne = checkedLogRows([], first, [9, 8, 7])

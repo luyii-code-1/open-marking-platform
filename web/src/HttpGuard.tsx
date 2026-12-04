@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Alert, App, Card, Segmented, Select, Space, Spin, Tag, Typography } from 'antd'
 import { ApartmentOutlined, ArrowLeftOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, ReadOutlined, SettingOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -13,6 +13,7 @@ import {
   bytes,
   countryName,
   dateTime,
+  engineIndicator,
   formatRate,
   guardApi,
   modeNames,
@@ -421,8 +422,23 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
   const [updating, setUpdating] = useState(false)
   const [updateError, setUpdateError] = useState('')
   const policy = useResource<Policy | null>(guardApi + '/settings', null, { live: false })
-  const status = useResource<Status | null>(guardApi + '/status', null, { live: false })
+  const status = useResource<Status | null>(guardApi + '/status', null, { live: false, timeoutMs: 10000 })
   const { message } = App.useApp()
+  const { loading: readingStatus, reload: reloadStatus } = status
+  useEffect(() => {
+    if (readingStatus) return
+    function refresh() {
+      if (!document.hidden && navigator.onLine) void reloadStatus()
+    }
+    const timer = window.setInterval(refresh, 30000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [readingStatus, reloadStatus])
 
   async function updateGeo() {
     setUpdating(true)
@@ -440,6 +456,8 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
   }
 
   const info = status.data
+  const engine = engineIndicator(info?.engine, status.loaded, status.error)
+  const engineTag = <Tag color={engine.color}>{engine.label}</Tag>
   const currentMode = policy.data?.mode
 
   return (
@@ -477,7 +495,7 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
           </div>
           <Space wrap className="guard-header-meta">
             {currentMode && <Tag color={modeColors[currentMode]}>{modeNames[currentMode]}</Tag>}
-            {info && <Tag color={info.engine?.ready ? 'green' : 'default'}>{info.engine?.ready ? '检测引擎就绪' : '检测引擎未就绪'}</Tag>}
+            {engineTag}
             <span className="guard-account-pill">{account}</span>
           </Space>
         </header>
@@ -501,7 +519,7 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
             <>
               <HttpGuardProof />
               {policy.data && !policy.error ? (
-                <HttpGuardRules key={policy.data.revision} policy={policy.data} onSaved={policy.setData} reload={policy.reload} status={info} />
+                <HttpGuardRules key={policy.data.revision} policy={policy.data} onSaved={policy.setData} reload={policy.reload} status={status.error ? null : info} engineTag={engineTag} reloadStatus={reloadStatus} />
               ) : policy.loading && <Spin />}
               {info && (
                 <div className="http-guard-rankings">

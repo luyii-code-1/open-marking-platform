@@ -1,18 +1,23 @@
 """Bounded SQLi/XSS heuristics over HTTP parameters, backed by libinjection."""
 from collections import deque
 import ctypes
-from functools import lru_cache
 from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from threading import Lock
+from time import monotonic
 from urllib.parse import unquote_plus
 from starlette.routing import compile_path
 
 
 VERSION = '4.0.2'
+_library = None
+_library_lock = Lock()
+_retry_after = 0.0
+_RETRY_SECONDS = 15
 BODY_LIMIT = 32 * 1024
 QUERY_LIMIT = 8 * 1024
 VALUE_LIMIT = 4096
@@ -62,8 +67,7 @@ def business_fields(method, path, role=None):
     return frozenset()
 
 
-@lru_cache(maxsize=1)
-def _engine():
+def _load_library():
     configured = os.getenv('OMP_LIBINJECTION_PATH')
     if configured:
         paths = [Path(configured)]
@@ -86,6 +90,17 @@ def _engine():
         except (OSError, AttributeError):
             continue
     return None
+
+
+def _engine():
+    global _library, _retry_after
+    if _library is None and monotonic() >= _retry_after:
+        with _library_lock:
+            if _library is None and monotonic() >= _retry_after:
+                _library = _load_library()
+                if _library is None:
+                    _retry_after = monotonic() + _RETRY_SECONDS
+    return _library
 
 
 def engine_status():

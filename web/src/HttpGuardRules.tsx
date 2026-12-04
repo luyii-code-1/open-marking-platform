@@ -42,7 +42,7 @@ const countryOptions = countryCodes
 
 type PolicyForm = Omit<Policy, 'managed_ips' | 'revision'>
 type Change = { id: number; ts: number; actor: string; summary: string; ips: string[] }
-type Props = { policy: Policy; onSaved: (policy: Policy) => void; reload: () => Promise<void>; status: Status | null }
+type Props = { policy: Policy; onSaved: (policy: Policy) => void; reload: () => Promise<void>; status: Status | null; engineTag: React.ReactNode; reloadStatus: () => Promise<void> }
 
 function PresetNumber({
   value,
@@ -99,15 +99,17 @@ function PresetNumber({
   )
 }
 
-export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
+export function HttpGuardRules({ policy, onSaved, reload, status, engineTag, reloadStatus }: Props) {
   const [form] = Form.useForm<PolicyForm>()
   const { message } = App.useApp()
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState('')
-  const [error, setError] = useState('')
+  const [saveFailure, setSaveFailure] = useState<{ cause: Error; statusAtFailure: Status | null } | null>(null)
   const [removeError, setRemoveError] = useState('')
-  const [conflict, setConflict] = useState(false)
+  const apiError = saveFailure?.cause instanceof ApiError ? saveFailure.cause : null
+  const conflict = apiError?.status === 409
+  const engineRecovered = apiError?.code === 'inspection_engine_unavailable' && status?.engine?.ready && status !== saveFailure?.statusAtFailure
   const mode: Mode = Form.useWatch('mode', form) || policy.mode
   const profile = Form.useWatch('business_content_profile', form) ?? policy.business_content_profile ?? 'uniform'
   const adaptive = Form.useWatch('adaptive_enabled', form) ?? policy.adaptive_enabled ?? false
@@ -120,16 +122,15 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
 
   async function save(values: PolicyForm) {
     setSaving(true)
-    setError('')
-    setConflict(false)
+    setSaveFailure(null)
     try {
       const next = await send<Policy>(guardApi + '/settings', { ...values, revision: policy.revision }, 'PUT')
       setDirty(false)
       onSaved(next)
       message.success('防护策略已保存')
     } catch (e) {
-      setError((e as Error).message)
-      setConflict(e instanceof ApiError && e.status === 409)
+      setSaveFailure({ cause: e instanceof Error ? e : new Error(String(e)), statusAtFailure: status })
+      void reloadStatus()
     } finally {
       setSaving(false)
     }
@@ -138,8 +139,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
   function resetForm() {
     form.resetFields()
     setDirty(false)
-    setError('')
-    setConflict(false)
+    setSaveFailure(null)
   }
 
   function addSelfToAllowList() {
@@ -266,7 +266,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
                         </Form.Item>
                       ))}
                     </div>
-                    {!status?.geo.ready && (
+                    {status?.geo.ready === false && (
                       <Alert className="http-guard-form-note" type="info" showIcon message="启用地区拦截前，请先在下方下载 GeoIP 数据库。" />
                     )}
                   </div>
@@ -280,9 +280,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
                   <div className="http-guard-stack">
                     <div className="guard-engine-banner">
                       <Space wrap>
-                        <Tag color={status?.engine?.ready ? 'green' : 'default'}>
-                          {status?.engine?.ready ? '检测引擎已就绪' : '检测引擎未就绪'}
-                        </Tag>
+                        {engineTag}
                         {status?.engine?.version && <span className="guard-mono">libinjection {status.engine.version}</span>}
                       </Space>
                       <Typography.Text type="secondary">全局观察模式仅记录命中。全局拦截模式按各规则及业务文本策略处理。</Typography.Text>
@@ -386,12 +384,13 @@ export function HttpGuardRules({ policy, onSaved, reload, status }: Props) {
             ]}
           />
 
-          {error && (
+          {saveFailure && (
             <Alert
               className="http-guard-form-note"
-              type="error"
+              type={engineRecovered ? 'info' : 'error'}
               showIcon
-              message={error}
+              message={engineRecovered ? '检测引擎已恢复，可重新保存策略' : '上次保存未成功'}
+              description={engineRecovered ? undefined : saveFailure.cause.message}
               action={conflict && <Button size="small" onClick={reload}>载入最新策略</Button>}
             />
           )}
