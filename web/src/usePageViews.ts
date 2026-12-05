@@ -1,6 +1,4 @@
 import { useEffect, useRef } from 'react'
-import { currentToken } from './api'
-import { withSiteProof } from './siteProof'
 
 const visitorKey = 'omp-web-visitor'
 let visitor = ''
@@ -38,13 +36,12 @@ export function usePageViews(page: string | null, navigationKey = page || '') {
     const timer = window.setTimeout(() => {
       previous.current = key
       if (!navigator.onLine) return
-      const token = currentToken()
       const body = JSON.stringify({ id: randomId(), visitor: browserId(), page })
-      void withSiteProof(() => fetch('/api/v1/telemetry/page-view', {
+      void fetch('/api/v1/telemetry/page-view', {
         method: 'POST', mode: 'same-origin', credentials: 'same-origin', keepalive: true, cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body,
-      }), () => currentToken() === token).catch(() => {})
+      }).catch(() => {})
     }, 0)
     return () => window.clearTimeout(timer)
   }, [page, navigationKey])

@@ -1,5 +1,4 @@
 import {resilientFetch} from './networkPolicy'
-import { withSiteProof } from './siteProof'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginMutation, hasPendingMutations, watchMutations } from './updatePolicy'
 import { ResourceReads } from './resourceReads'
@@ -86,17 +85,12 @@ export function apiResponse(path: string, init: ApiInit = {}) {
   if (owner && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + owner)
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const authorization = headers.get('Authorization')
-  const current = () => {
-    session.refresh()
-    return currentToken() === owner && (!authorization?.startsWith('Bearer ') || authorization.slice(7) === owner)
-  }
   const send = () => {
     const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
     const signal = timeout && options.signal ? AbortSignal.any([options.signal, timeout]) : options.signal || timeout
     return resilientFetch('/api/v1' + path, { ...options, headers, signal })
   }
-  const replayable = typeof ReadableStream === 'undefined' || !(options.body instanceof ReadableStream)
-  return { response: withSiteProof(send, current, options.signal, replayable), authorization }
+  return { response: send(), authorization }
 }
 
 export async function request<T = any>(path: string, init: ApiInit = {}): Promise<T> {

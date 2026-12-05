@@ -48,13 +48,11 @@ async def lifespan(app):
         recovery=threading.Thread(target=resume_local,daemon=True,name='omp-local-recovery');recovery.start()
     from .review_writes import ReviewWriter
     review_writer = ReviewWriter(database.ROOT, persistent=True)
-    from .http_guard import Guard
-    guard = Guard(database.ROOT)
+    from .http_access import AccessLog
+    guard = AccessLog(database.ROOT)
     await asyncio.to_thread(guard.prepare_routes, app)
     await asyncio.to_thread(guard.start)
     app.state.http_guard = guard
-    from .waf_pow import Pow
-    app.state.waf_pow = Pow.from_env()
     try:yield {'review_writer': review_writer}
     finally:
         stop.set()
@@ -63,8 +61,6 @@ async def lifespan(app):
         await app.state.event_hub.stop()
         await asyncio.to_thread(app.state.request_journal.close)
         await asyncio.to_thread(guard.close)
-        if app.state.waf_pow is not None:
-            await app.state.waf_pow.close()
 
 
 app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan,
@@ -80,12 +76,25 @@ from .paper_fonts import router as paper_fonts_router
 app.include_router(paper_fonts_router)
 from .request_log import RequestLogMiddleware
 app.add_middleware(RequestLogMiddleware)
-from .http_guard import HttpGuardMiddleware
-app.add_middleware(HttpGuardMiddleware)
-from .waf_pow import router as waf_pow_router
-from .waf_pow_gate import router as waf_pow_assets
-app.include_router(waf_pow_router)
-app.include_router(waf_pow_assets)
+from .http_access import AccessLogMiddleware
+app.add_middleware(AccessLogMiddleware)
+
+
+# Older installed clients can finish their startup check during a rolling update.
+@app.get('/api/waf-pow/status', include_in_schema=False)
+def retired_verification_status():
+    return JSONResponse({'status': 'disabled'}, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/waf-pow/challenge', include_in_schema=False)
+def retired_verification_challenge():
+    return JSONResponse({'code': 'pow_disabled'}, status_code=404, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/waf-pow/', include_in_schema=False)
+def retired_verification_page():
+    return RedirectResponse('/', status_code=303, headers={'Cache-Control': 'no-store'})
+
 
 from .identifiers import InvalidIdentifier,IdentifierConflict,prepare_questions
 
@@ -800,8 +809,8 @@ from .exam_status import router as exam_status_router
 app.include_router(exam_status_router)
 from .selection_import import router as selection_import_router
 app.include_router(selection_import_router)
-from .http_guard_api import router as http_guard_router
-app.include_router(http_guard_router)
+from .http_access_api import router as http_access_router
+app.include_router(http_access_router)
 from .http_guard_analytics import router as http_analytics_router
 app.include_router(http_analytics_router)
 

@@ -1,0 +1,21 @@
+# Private origin for SafeLine. The public listeners belong to the edge stack.
+services:
+  proxy:
+    ports: !reset []
+    networks:
+      default: {}
+      safeline:
+        ipv4_address: 172.22.222.12
+    volumes:
+      - ./deploy/safeline-origin.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/geo:/etc/caddy/geo:ro
+  api:
+    environment:
+      OMP_HTTPS_PROBE_TARGET: omp-waf-ingress
+      OMP_POW_ENABLED: "off"
+    extra_hosts:
+      - "omp-waf-ingress:host-gateway"
+networks:
+  safeline:
+    name: safeline-ce
+    external: true

@@ -121,9 +121,8 @@ export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
     {view === 'api' ? <>
       <Card title="外部 AI 接入">
         <ErrorNotice error={site.error} retry={site.reload} />
-        <Typography.Paragraph>外部工具完成安全验证后发起授权，由用户在系统中登录并确认。工具随后取得短期访问令牌和操作目录。</Typography.Paragraph>
+        <Typography.Paragraph>外部工具发起 OAuth 授权，由用户在系统中登录并确认。工具随后取得短期访问令牌和操作目录。</Typography.Paragraph>
         <Descriptions size="small" column={1} items={[
-          { key: 'pow', label: '安全验证', children: <Typography.Text code copyable={copyEndpoint('/api/waf-pow/challenge')}>POST /api/waf-pow/challenge</Typography.Text> },
           { key: 'method', label: '授权方式', children: 'OAuth 2.0 设备授权' },
           { key: 'client', label: '客户端 ID', children: <Typography.Text code copyable>{resource.data?.client_id ?? 'openmarking-assistant'}</Typography.Text> },
           { key: 'device', label: '请求授权', children: <Typography.Text code copyable={copyEndpoint(base + '/device-authorization')}>POST {base}/device-authorization</Typography.Text> },

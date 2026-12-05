@@ -1,30 +1,22 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { Alert, App, Card, Segmented, Select, Space, Spin, Tag, Typography } from 'antd'
-import { ApartmentOutlined, ArrowLeftOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, ReadOutlined, SettingOutlined } from '@ant-design/icons'
+import { lazy, Suspense, useMemo, useState } from 'react'
+import { Card, Segmented, Select, Space, Spin, Tag, Typography } from 'antd'
+import { ApartmentOutlined, ArrowLeftOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, ReadOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
-import { send, useResource } from './api'
+import { useResource } from './api'
 import type { GuardView } from './examNavigation'
 import { HttpGuardLog } from './HttpGuardLog'
-import { HttpGuardRules } from './HttpGuardRules'
-import { HttpGuardProof } from './HttpGuardProof'
 import {
   bytes,
   countryName,
   dateTime,
-  engineIndicator,
   formatRate,
   guardApi,
-  modeNames,
   numberFormat,
   periods,
   summarizePerformance,
   type Analytics,
-  type Geo,
-  type Mode,
-  type Policy,
-  type Status,
 } from './httpGuardData'
 import './http-guard.css'
 const HttpGuardTraffic = lazy(() => import('./HttpGuardTraffic'))
@@ -39,21 +31,19 @@ type Overview = {
 type PerfFilter = 'all' | 'slow' | 'errors'
 
 const views = [
-  { key: 'overview', name: '防护概览', icon: <ApartmentOutlined /> },
+  { key: 'overview', name: '访问概览', icon: <ApartmentOutlined /> },
   { key: 'traffic', name: '访问统计', icon: <BarChartOutlined /> },
   { key: 'events', name: '访问日志', icon: <FileSearchOutlined /> },
-  { key: 'policies', name: '防护策略', icon: <SettingOutlined /> },
   { key: 'performance', name: '接口性能', icon: <ReadOutlined /> },
 ] as const
 
-const modeColors: Record<Mode, string> = { off: 'default', observe: 'blue', enforce: 'green' }
 const methodColors: Record<string, string> = { GET: 'blue', POST: 'green', PUT: 'gold', PATCH: 'orange', DELETE: 'red' }
 
 const pageNames: Record<string, string> = {
   dashboard: '工作概览', scanner: '扫描台', 'subject-catalog': '科目管理', electives: '选科管理', exams: '考试项目', marking: '阅卷中心',
   exceptions: '异常总览', results: '成绩分析', people: '人员与班级', conversions: '赋分方案', settings: '系统设置',
   account: '个人账号', login: '登录', 'login/admin': '管理员登录', 'login/marking': '教师端登录', archives: '归档文件',
-  ...Object.fromEntries(views.map(view => ['http-guard/' + view.key, '防护工作台 / ' + view.name])),
+  ...Object.fromEntries(views.map(view => ['http-guard/' + view.key, '站点统计 / ' + view.name])),
 }
 
 function Period({ hours, onChange }: { hours: number; onChange: (hours: number) => void }) {
@@ -65,8 +55,6 @@ function TrendChart({ series, visits = false }: { series: Bucket[]; visits?: boo
   const hasData = series.some(bucket => bucket.requests > 0)
   const max = Math.max(1, ...series.map(bucket => bucket.requests))
   const total = series.reduce((sum, b) => sum + b.requests, 0)
-  const totalBlocked = series.reduce((sum, b) => sum + b.blocked, 0)
-  const totalObserved = series.reduce((sum, b) => sum + b.observed, 0)
 
   if (!hasData) {
     return <Typography.Text type="secondary">{visits ? '所选时段暂无页面浏览记录。' : '所选时段暂无请求。'}</Typography.Text>
@@ -82,16 +70,7 @@ function TrendChart({ series, visits = false }: { series: Bucket[]; visits?: boo
         <div className="guard-trend-summary">
           <span>{visits ? '总浏览 ' : '总请求 '}<strong>{numberFormat.format(total)}</strong></span>
           <span>峰值 <strong>{numberFormat.format(max)}</strong> / 时段</span>
-          {!visits && totalBlocked > 0 && <span className="guard-text-danger">已拦截 <strong>{numberFormat.format(totalBlocked)}</strong></span>}
-          {!visits && totalObserved > 0 && <span className="guard-text-warn">观察命中 <strong>{numberFormat.format(totalObserved)}</strong></span>}
         </div>
-        {!visits && (
-          <span className="http-guard-legend">
-            <i className="pass" />放行
-            <i className="observed" />观察命中
-            <i className="blocked" />已拦截
-          </span>
-        )}
       </figcaption>
 
       <div className="guard-trend-readout" aria-live="polite">
@@ -104,9 +83,6 @@ function TrendChart({ series, visits = false }: { series: Bucket[]; visits?: boo
               ) : (
                 <>
                   请求 <strong>{numberFormat.format(activeBucket.requests)}</strong>
-                  <span>放行 {numberFormat.format(Math.max(0, activeBucket.requests - activeBucket.observed - activeBucket.blocked))}</span>
-                  {activeBucket.observed > 0 && <span className="guard-text-warn">观察 {numberFormat.format(activeBucket.observed)}</span>}
-                  {activeBucket.blocked > 0 && <span className="guard-text-danger">拦截 {numberFormat.format(activeBucket.blocked)}</span>}
                 </>
               )}
             </span>
@@ -123,10 +99,8 @@ function TrendChart({ series, visits = false }: { series: Bucket[]; visits?: boo
         <div className="guard-chart-plot">
           <div className="http-guard-bars" role="img" aria-label={(visits ? '页面浏览趋势' : '请求趋势') + '，峰值 ' + max}>
             {series.map(bucket => {
-              const passed = Math.max(0, bucket.requests - bucket.observed - bucket.blocked)
+              const passed = bucket.requests
               const passPct = (passed / max) * 100
-              const obsPct = (bucket.observed / max) * 100
-              const blkPct = (bucket.blocked / max) * 100
               const isActive = activeTs === bucket.ts
               return (
                 <button
@@ -135,11 +109,9 @@ function TrendChart({ series, visits = false }: { series: Bucket[]; visits?: boo
                   key={bucket.ts}
                   onMouseEnter={() => setActiveTs(bucket.ts)}
                   onFocus={() => setActiveTs(bucket.ts)}
-                  aria-label={dateTime(bucket.ts) + ' 起，' + bucket.requests + (visits ? ' 次浏览' : ` 次请求，观察命中 ${bucket.observed} 次，拦截 ${bucket.blocked} 次`)}
+                  aria-label={dateTime(bucket.ts) + ' 起，' + bucket.requests + (visits ? ' 次浏览' : ` 次请求`)}
                 >
                   {passed > 0 && <i className="pass" style={{ height: passPct + '%' }} />}
-                  {bucket.observed > 0 && <i className="observed" style={{ height: `max(2px, ${obsPct}%)` }} />}
-                  {bucket.blocked > 0 && <i className="blocked" style={{ height: `max(2px, ${blkPct}%)` }} />}
                 </button>
               )
             })}
@@ -246,15 +218,13 @@ function TrafficOverview({ hours, setHours, inspectIp }: TimeProps & { inspectIp
         </div>
       )}
 
-      <Card title="HTTP 流量与拦截">
+      <Card title="HTTP 流量">
         <ErrorNotice error={resource.error} retry={resource.reload} />
         {data ? (
           <KpiGrid
             items={[
               { label: 'HTTP 请求', value: data.requests, tone: 'primary' },
               { label: '来源 IP', value: data.unique_ips, tone: 'neutral' },
-              { label: '已拦截', value: data.blocked, hint: '占比 ' + formatRate(data.blocked, data.requests), tone: data.blocked > 0 ? 'danger' : 'neutral' },
-              { label: '观察命中', value: data.observed, hint: '占比 ' + formatRate(data.observed, data.requests), tone: data.observed > 0 ? 'warn' : 'neutral' },
               { label: '服务端错误（5xx）', value: data.server_errors, hint: '占比 ' + formatRate(data.server_errors, data.requests), tone: data.server_errors > 0 ? 'danger' : 'neutral' },
               { label: '平均耗时', value: numberFormat.format(data.avg_ms) + ' ms', tone: data.avg_ms >= 200 ? 'warn' : 'neutral' },
               { label: '响应流量', value: bytes(data.bytes_out), tone: 'neutral' },
@@ -288,12 +258,6 @@ function TrafficOverview({ hours, setHours, inspectIp }: TimeProps & { inspectIp
                   },
                   { title: 'IP 归属地', dataIndex: 'country', render: countryName },
                   { title: '请求数', dataIndex: 'requests', align: 'right', width: 120, render: (req: number) => <RankValue value={req} max={maxIpReq} /> },
-                  {
-                    title: '拦截数',
-                    dataIndex: 'blocked',
-                    align: 'right',
-                    render: (blk: number) => blk > 0 ? <Tag color="red">{numberFormat.format(blk)}</Tag> : <span className="guard-muted">0</span>,
-                  },
                 ]}
               />
             </Card>
@@ -419,58 +383,16 @@ function Performance({ hours, setHours }: TimeProps) {
 export default function HttpGuard({ view, onView, onExit, account }: { view: GuardView; onView: (view: GuardView) => void; onExit: () => void; account: string }) {
   const [hours, setHours] = useState(24)
   const [initialIp, setInitialIp] = useState('')
-  const [updating, setUpdating] = useState(false)
-  const [updateError, setUpdateError] = useState('')
-  const policy = useResource<Policy | null>(guardApi + '/settings', null, { live: false })
-  const status = useResource<Status | null>(guardApi + '/status', null, { live: false, timeoutMs: 10000 })
-  const { message } = App.useApp()
-  const { loading: readingStatus, reload: reloadStatus } = status
-  useEffect(() => {
-    if (readingStatus) return
-    function refresh() {
-      if (!document.hidden && navigator.onLine) void reloadStatus()
-    }
-    const timer = window.setInterval(refresh, 30000)
-    document.addEventListener('visibilitychange', refresh)
-    window.addEventListener('online', refresh)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
-      window.removeEventListener('online', refresh)
-    }
-  }, [readingStatus, reloadStatus])
-
-  async function updateGeo() {
-    setUpdating(true)
-    setUpdateError('')
-    try {
-      const geo = await send<Geo>(guardApi + '/geoip/update')
-      status.setData(value => value ? { ...value, geo } : value)
-      await status.reload()
-      message.success('GeoIP 数据库已更新')
-    } catch (e) {
-      setUpdateError((e as Error).message)
-    } finally {
-      setUpdating(false)
-    }
-  }
-
-  const info = status.data
-  const engine = engineIndicator(info?.engine, status.loaded, status.error)
-  const engineTag = <Tag color={engine.color}>{engine.label}</Tag>
-  const currentMode = policy.data?.mode
-
   return (
     <div className="guard-workspace">
       <aside className="guard-rail">
         <div className="guard-identity">
           <AuditOutlined />
           <div className="guard-identity-text">
-            <strong>HTTP 防护工作台</strong>
-            {currentMode && <span className={'guard-rail-mode is-' + currentMode}>{modeNames[currentMode]}</span>}
+            <strong>站点访问统计</strong>
           </div>
         </div>
-        <nav aria-label="防护导航">
+        <nav aria-label="统计导航">
           {views.map(item => (
             <a
               key={item.key}
@@ -494,13 +416,10 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
             <h1>{views.find(item => item.key === view)?.name}</h1>
           </div>
           <Space wrap className="guard-header-meta">
-            {currentMode && <Tag color={modeColors[currentMode]}>{modeNames[currentMode]}</Tag>}
-            {engineTag}
             <span className="guard-account-pill">{account}</span>
           </Space>
         </header>
         <section className="http-guard-stack">
-          <ErrorNotice error={policy.error || status.error} retry={() => { void policy.reload(); void status.reload() }} />
           {view === 'overview' && <TrafficOverview hours={hours} setHours={setHours} inspectIp={ip => { setInitialIp(ip); onView('events') }} />}
           {view === 'traffic' && <Suspense fallback={<Spin aria-label="加载访问统计" />}><HttpGuardTraffic /></Suspense>}
           {view === 'events' && (
@@ -508,52 +427,9 @@ export default function HttpGuard({ view, onView, onExit, account }: { view: Gua
               hours={hours}
               setHours={setHours}
               initialIp={initialIp}
-              clientIp={info?.client_ip}
-              policy={policy.data}
-              onSaved={policy.setData}
-              reloadPolicy={policy.reload}
             />
           )}
           {view === 'performance' && <Performance hours={hours} setHours={setHours} />}
-          {view === 'policies' && (
-            <>
-              <HttpGuardProof />
-              {policy.data && !policy.error ? (
-                <HttpGuardRules key={policy.data.revision} policy={policy.data} onSaved={policy.setData} reload={policy.reload} status={status.error ? null : info} engineTag={engineTag} reloadStatus={reloadStatus} />
-              ) : policy.loading && <Spin />}
-              {info && (
-                <div className="http-guard-rankings">
-                  <Card
-                    title="GeoIP 数据库"
-                    extra={
-                      <Button disabled={updating} loading={updating} onClick={updateGeo}>
-                        {info.geo.ready ? '更新数据库' : '下载数据库'}
-                      </Button>
-                    }
-                  >
-                    <Space direction="vertical">
-                      <Space wrap>
-                        <Tag color={info.geo.ready ? 'green' : 'default'}>{info.geo.ready ? '已就绪' : '待下载'}</Tag>
-                        <Tag color={info.geo.asn_ready ? 'green' : 'default'}>{info.geo.asn_ready ? 'ASN 已就绪' : 'ASN 待配置'}</Tag>
-                        {info.geo.updated_at && <span>最近更新 {dateTime(info.geo.updated_at)}</span>}
-                      </Space>
-                      {info.geo.source && <Typography.Text type="secondary" className="http-guard-source">数据源 {info.geo.source}</Typography.Text>}
-                      {info.geo.asn_ready && <Typography.Link href="https://db-ip.com" target="_blank" rel="noreferrer">ASN 数据来源 DB-IP</Typography.Link>}
-                      {updateError && <Alert type="error" showIcon message={updateError} />}
-                    </Space>
-                  </Card>
-                  <Card title="当前进程日志写入" extra={<Button loading={status.loading} onClick={status.reload}>刷新</Button>}>
-                    <Space wrap size="large">
-                      <span>排队 {info.runtime.queued} 条</span>
-                      <span>已丢弃 {info.runtime.dropped} 条</span>
-                      <span>写入失败 {info.runtime.write_errors} 次</span>
-                      {info.runtime.settings_errors > 0 && <span>配置刷新失败 {info.runtime.settings_errors} 次</span>}
-                    </Space>
-                  </Card>
-                </div>
-              )}
-            </>
-          )}
         </section>
       </main>
     </div>

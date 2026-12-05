@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { ApiError,announceChanges,currentToken,request,setSessionNotice,updateSession,watchChanges,type AuthSession,type User } from './api'
-import { ensureSiteProof } from './siteProof'
 
 export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:()=>void;onProfile:(user:User)=>void}) {
   const callbacks=useRef({onExpired,onProfile});callbacks.current={onExpired,onProfile}
@@ -10,14 +9,14 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
     return()=>{active=false;unwatch()}
   },[])
   useEffect(()=>{
-    let stopped=false,awaitingProof=false,socket:WebSocket|null=null,retryTimer:ReturnType<typeof setTimeout>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined,attempt=0,all=false
+    let stopped=false,socket:WebSocket|null=null,retryTimer:ReturnType<typeof setTimeout>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined,attempt=0,all=false
     const pending=new Set<string>()
     let handshakeTimer:ReturnType<typeof setTimeout>|undefined
     function finishHandshake(){if(handshakeTimer)clearTimeout(handshakeTimer);handshakeTimer=undefined}
     function flush(){flushTimer=undefined;if(stopped)return;announceChanges(all?undefined:[...pending]);pending.clear();all=false}
     function changed(roots?:string[]){if(!roots)all=true;else roots.forEach(root=>pending.add(root));if(!flushTimer)flushTimer=setTimeout(flush,1000)}
     function connect(){
-      if(stopped||awaitingProof||!currentToken()||socket)return
+      if(stopped||!currentToken()||socket)return
       if(!navigator.onLine){return}
       const target=new URL('/api/v1/events',location.href);target.protocol=location.protocol==='https:'?'wss:':'ws:'
       const signedToken=currentToken(),active=new WebSocket(target.href);socket=active
@@ -41,14 +40,6 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
         if(stopped||socket!==active)return
         finishHandshake()
         socket=null
-        if(event.code===4403){
-          if(currentToken()!==signedToken)return
-          awaitingProof=true
-          const reconnect=(delay:number)=>{awaitingProof=false;if(!stopped&&currentToken()===signedToken)retryTimer=setTimeout(connect,delay)}
-          const delay=Math.min(60000,1000*2**Math.min(attempt++,6))
-          void ensureSiteProof().then(()=>reconnect(delay),()=>reconnect(Math.max(delay,15000)))
-          return
-        }
         if(event.code===4401){
           if(currentToken()!==signedToken)return
           void request<AuthSession>('/auth/session').then(value=>{

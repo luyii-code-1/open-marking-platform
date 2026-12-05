@@ -55,7 +55,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode()
   const setPage = (page: string) => navigate('#/' + page)
   if (location.page === 'http-guard') {
-    if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 HTTP 防护工作台" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
+    if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 站点访问统计" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
     return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
         <HttpGuard view={guardView(location.section)} onView={view => navigate('#/http-guard/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
     </>
@@ -73,7 +73,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
     ...(management ? [{ type: 'group' as const, key: 'management', label: '基础管理', children: [
       { key: 'people', icon: <TeamOutlined />, label: '人员与班级' },
       { key: 'archives', icon: <BookOutlined />, label: '文件管理' },
-      ...(user.role==='admin'?[{ key: 'http-guard', icon: <AuditOutlined />, label: 'HTTP 防护' },{ key: 'settings', icon: <SettingOutlined />, label: '系统设置' }]:[]),
+      ...(user.role==='admin'?[{ key: 'http-guard', icon: <AuditOutlined />, label: '站点访问统计' },{ key: 'settings', icon: <SettingOutlined />, label: '系统设置' }]:[]),
     ] }] : []),
     { key: 'account', icon: <SettingOutlined />, label: '个人账号' },
   ]

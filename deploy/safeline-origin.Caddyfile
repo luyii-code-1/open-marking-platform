@@ -1,0 +1,30 @@
+{
+    auto_https off
+    servers {
+        trusted_proxies static 172.22.222.1/32 {$OMP_WAF_STAGING_PROXY}
+        trusted_proxies_strict
+        client_ip_headers X-Forwarded-For
+    }
+}
+
+:8080 {
+    bind 172.22.222.12
+    @unknown not host {$OMP_DOMAIN:localhost} {$OMP_CADDY_ALIASES}
+    @untrusted not remote_ip 172.22.222.1/32 {$OMP_WAF_STAGING_PROXY}
+    import /etc/caddy/geo/mainland.caddy
+    route {
+        respond @unknown 421
+        respond @untrusted 403
+        respond @outside_mainland "仅限中国大陆访问" 403
+        request_body {
+            max_size 96MB
+        }
+        reverse_proxy api:8000 {
+            header_up X-Forwarded-For {client_ip}
+            header_up X-Forwarded-Proto https
+            header_up -X-OMP-JA3
+            header_up -X-OMP-JA4
+            header_up -X-OMP-Request-ID
+        }
+    }
+}

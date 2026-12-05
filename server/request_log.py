@@ -92,7 +92,7 @@ class RequestLogMiddleware:
             nonlocal logged
             logged=True
             if journal is None:return
-            peer=request.client.host if request.client else None
+            peer=request.scope.get('state', {}).get('access_client_ip') or (request.client.host if request.client else None)
             if peer in ('127.0.0.1','::1') and not request.headers.get('x-forwarded-for'):
                 return
             route=getattr(request.scope.get('route'),'path',None) or '<unmatched>'

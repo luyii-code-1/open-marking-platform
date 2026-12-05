@@ -111,7 +111,7 @@ export function scannerPath(logDeviceId?: string) {
   return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
 const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
-export const guardViews = ['overview', 'traffic', 'events', 'policies', 'performance'] as const
+export const guardViews = ['overview', 'traffic', 'events', 'performance'] as const
 export type GuardView = typeof guardViews[number]
 export function guardView(section?: string): GuardView {
   return guardViews.find(view => view === section) ?? 'overview'

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 
 from .dependencies import system_admin
+from .http_access_api import Service, overview, events
 from .http_geoip import UpdateInProgress
 from . import http_guard_policy
 from .waf_pow import pool_status, set_pool_policy
@@ -15,13 +16,7 @@ from .http_guard_intel import StaleFingerprintRule, fingerprint_value
 from .http_guard_store import BUCKET_SECONDS, RevisionConflict
 
 
-def guard_service(request: Request, response: Response):
-    response.headers['Cache-Control'] = 'private, no-store'
-    return request.app.state.http_guard
-
-
 router = APIRouter(prefix='/api/v1/system/http-guard', dependencies=[Depends(system_admin)])
-Service = Annotated[object, Depends(guard_service)]
 Rules = Annotated[list[Annotated[str, Field(max_length=100)]], Field(max_length=512)]
 Mode = Literal['off', 'observe', 'enforce']
 
@@ -131,7 +126,7 @@ def storage_call(fn, *args):
     try:
         return fn(*args)
     except (OSError, sqlite3.Error) as error:
-        raise HTTPException(503, 'HTTP 防护数据库暂时不可用') from error
+        raise HTTPException(503, '访问日志数据库暂时不可用') from error
     except (RevisionConflict, StaleFingerprintRule) as error:
         raise HTTPException(409, '策略已由其他管理员更新，请刷新后再提交') from error
     except ValueError as error:
@@ -186,50 +181,6 @@ def update_geoip(guard: Service):
         raise HTTPException(502, 'GeoIP 更新失败，请检查数据源连接及文件写入权限') from error
 
 
-@router.get('/overview')
-def overview(guard: Service, hours: int = Depends(window)):
-    return storage_call(guard.store.overview, hours)
-
-
-@router.get('/events')
-def events(guard: Service, hours: int = Depends(window), ip: str = Query('', max_length=64),
-           decision: Literal['', 'pass', 'observed', 'blocked', 'challenge'] = '',
-           actor: str = Query('', max_length=160), reason: str = Query('', max_length=40),
-           status_group: int | None = Query(None, ge=2, le=5),
-           before: int | None = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-           start: int | None = Query(None, ge=0, le=2**63 - 1), end: int | None = Query(None, ge=0, le=2**63 - 1),
-           country: str = Query('', max_length=2), asn: int | None = Query(None, ge=1, le=2**32 - 1),
-           method: str = Query('', max_length=16), route: str = Query('', max_length=256),
-           status: int | None = Query(None, ge=100, le=599), user_agent: str = Query('', max_length=400),
-           ja3: str = Query('', max_length=32), ja4: str = Query('', max_length=40),
-           request_id: str = Query('', max_length=64), source: str = Query('', max_length=64),
-           fingerprint_source: str = Query('', max_length=48), rule_id: str = Query('', max_length=64),
-           pow_outcome: str = Query('', max_length=32)):
-    if start is not None or end is not None:
-        if start is None or end is None or start >= end or start % 60 or end % 60:
-            raise HTTPException(422, '请选择完整的起止时间，精确到分钟，结束时间须晚于开始时间')
-    network = None
-    ip = ip.strip()
-    if ip:
-        try:
-            if '/' in ip:
-                network = ip_network(ip, strict=False)
-                if isinstance(network, IPv6Network) and network.prefixlen >= 96 and network.network_address.ipv4_mapped:
-                    network = ip_network((network.network_address.ipv4_mapped, network.prefixlen - 96))
-                ip = ''
-            else:
-                address = ip_address(ip)
-                ip = str(address.ipv4_mapped or address) if isinstance(address, IPv6Address) else str(address)
-        except ValueError as error:
-            raise HTTPException(422, '请输入有效的 IPv4、IPv6 或 CIDR 网段') from error
-    filters = {'country': country.upper(), 'asn': asn, 'method': method.strip().upper(),
-               'route': route.strip(), 'status': status, 'user_agent': user_agent.strip(), 'ja3': ja3.strip().lower(),
-               'ja4': ja4.strip().lower(), 'request_id': request_id.strip(), 'source': source.strip(),
-               'fingerprint_source': fingerprint_source.strip(), 'rule_id': rule_id.strip(), 'pow_outcome': pow_outcome.strip()}
-    return storage_call(guard.store.events, hours, ip, decision, before, limit, actor.strip(), reason, status_group,
-                        start, end, filters, network)
-
-
 def prepare_fingerprint(rule, request):
     data = rule.model_dump(exclude={'revision'})
     data['value'] = storage_call(fingerprint_value, rule.kind, rule.value)
@@ -268,7 +219,7 @@ def refresh_sslbl(guard: Service, admin=Depends(system_admin)):
     except (OSError, ValueError) as error:
         raise HTTPException(502, 'SSLBL 情报暂时无法下载或解析') from error
     except sqlite3.Error as error:
-        raise HTTPException(503, 'HTTP 防护数据库暂时不可用') from error
+        raise HTTPException(503, '访问日志数据库暂时不可用') from error
 
 
 @router.put('/fingerprints/{identifier}')
@@ -281,3 +232,7 @@ def edit_fingerprint(identifier: RuleId, body: FingerprintUpdate, request: Reque
 @router.delete('/fingerprints/{identifier}')
 def delete_fingerprint(identifier: RuleId, guard: Service, revision: int = Query(ge=1, le=2**31 - 1)):
     return storage_call(guard.store.intel.delete_local, identifier, revision)
+
+
+router.add_api_route('/overview', overview, methods=['GET'])
+router.add_api_route('/events', events, methods=['GET'])

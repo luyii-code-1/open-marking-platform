@@ -1,13 +1,10 @@
 """HTTP source policy and bounded, asynchronous access metrics."""
-from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
-from ipaddress import collapse_addresses, ip_address, ip_network, IPv6Address, IPv6Network
+from ipaddress import ip_address, ip_network, IPv6Address, IPv6Network
 import logging
 import os
-import queue
 import re
-import socket
 import threading
 import time
 from uuid import uuid4
@@ -15,10 +12,10 @@ from uuid import uuid4
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
-from .http_geoip import GeoIP
+from .http_access import AccessLog, Networks, _address, _network, _WEB_ENTRY_PATHS
 from .http_guard_adaptive import AdaptiveLimiter, RouteIndex, credential, verify
 from .http_guard_inspection import business_fields, engine_status, inspect_request
-from .http_guard_store import DEFAULT_SETTINGS, GuardStore
+from .http_guard_store import DEFAULT_SETTINGS
 from .waf_pow_gate import POW_ENDPOINTS, elevated_user_agent, needs_proof, required_response
 
 
@@ -28,30 +25,9 @@ _SENSITIVE = re.compile(
     r'\.aws/(?:credentials|config)(?:/|$)|\.ssh/(?:id_[^/]+|authorized_keys)(?:/|$))',
     re.IGNORECASE | re.ASCII,
 )
-_HOST = re.compile(r'(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.?$')
 _EDGE_FORMATS = {'x-omp-ja3': re.compile(r'[0-9a-f]{32}'),
                  'x-omp-ja4': re.compile(r'[a-z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}'),
                  'x-omp-request-id': re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')}
-_WEB_ENTRY_PATHS = frozenset({'/', '/index.html', '/scanner.html', '/worker.js', '/version.json', '/manifest.webmanifest'})
-
-
-def _network(text):
-    if '%' in text:
-        raise ValueError('不支持带接口标识的地址')
-    net = ip_network(text, strict=False)
-    if isinstance(net, IPv6Network) and net.prefixlen >= 96 and net.network_address.ipv4_mapped:
-        return ip_network((net.network_address.ipv4_mapped, net.prefixlen - 96))
-    return net
-
-
-def _address(text):
-    try:
-        if '%' in text:
-            return None
-        parsed = ip_address(text)
-        return (parsed.ipv4_mapped or parsed) if isinstance(parsed, IPv6Address) else parsed
-    except (ValueError, TypeError):
-        return None
 
 
 def validate_settings(settings):
@@ -110,25 +86,6 @@ def validate_settings(settings):
     return result
 
 
-class Networks:
-    """Binary search over disjoint, merged IPv4 and IPv6 address ranges."""
-    def __init__(self, networks):
-        self.ranges = {}
-        networks = tuple(networks)
-        for version in (4, 6):
-            merged = list(collapse_addresses(net for net in networks if net.version == version))
-            self.ranges[version] = ([int(net.network_address) for net in merged],
-                                    [int(net.broadcast_address) for net in merged])
-
-    def contains(self, address):
-        if address is None:
-            return False
-        starts, ends = self.ranges[address.version]
-        number = int(address)
-        index = bisect_right(starts, number) - 1
-        return index >= 0 and number <= ends[index]
-
-
 @dataclass(frozen=True)
 class Policy:
     mode: str
@@ -173,49 +130,17 @@ class Policy:
         return '', False
 
 
-class Guard:
+class Guard(AccessLog):
     def __init__(self, root):
-        self.root = root
-        self.store = GuardStore(root)
-        self.geo = GeoIP(root)
+        super().__init__(root)
         self.policy = Policy.compile(DEFAULT_SETTINGS)
         self._settings = None
         self._reload_lock = threading.Lock()
-        self._proxies = Networks(())
-        self._proxy_entries = os.getenv('OMP_HTTP_TRUSTED_PROXIES', '').split(',')
         self._rates = OrderedDict()
         self._rate_minute = None
         self._rate_lock = threading.Lock()
         self.routes = None
         self.adaptive = AdaptiveLimiter()
-        self._events = queue.Queue(maxsize=4096)
-        self._stop = threading.Event()
-        self._thread = None
-        self._updater = None
-        self._dropped = self._write_errors = self._settings_errors = 0
-
-    def start(self):
-        self._maintain(refresh_proxies=True)
-        self._updater = threading.Thread(target=self._refresh_loop, name='omp-http-policy', daemon=True)
-        self._thread = threading.Thread(target=self._run, name='omp-http-guard', daemon=True)
-        self._updater.start()
-        self._thread.start()
-
-    def prepare_routes(self, app):
-        self.routes = RouteIndex(app)
-
-    def close(self):
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=8)
-        if self._updater:
-            self._updater.join(timeout=1)
-        if not self._updater or not self._updater.is_alive():
-            self.geo.close()
-
-    def status(self):
-        return {'queued': self._events.qsize(), 'dropped': self._dropped,
-                'writer_errors': self._write_errors, 'settings_errors': self._settings_errors}
 
     def reload(self):
         with self._reload_lock:
@@ -228,6 +153,7 @@ class Guard:
                 if (self.policy.adaptive_enabled, self.policy.anonymous_rate_per_minute, self.policy.authenticated_rate_per_minute) != (
                         policy.adaptive_enabled, policy.anonymous_rate_per_minute, policy.authenticated_rate_per_minute):
                     self.adaptive = AdaptiveLimiter()
+                self.retention_days = policy.retention_days
                 self.policy = policy
                 self._settings = settings
 
@@ -254,25 +180,7 @@ class Guard:
             if self._settings_errors == 1:
                 log.exception('TLS 指纹规则读取失败')
         if refresh_proxies:
-            networks = []
-            for entry in self._proxy_entries:
-                entry = entry.strip()
-                if not entry:
-                    continue
-                try:
-                    networks.append(_network(entry))
-                    continue
-                except ValueError:
-                    if not _HOST.fullmatch(entry):
-                        continue
-                try:
-                    for answer in socket.getaddrinfo(entry, None, type=socket.SOCK_STREAM):
-                        addr = _address(answer[4][0])
-                        if addr is not None:
-                            networks.append(ip_network(addr))
-                except OSError:
-                    log.warning('可信代理域名解析失败：%s', entry)
-            self._proxies = Networks(networks)
+            self._refresh_proxies()
 
     def _refresh_loop(self):
         next_dns = time.monotonic() + 60
@@ -281,74 +189,6 @@ class Guard:
             self._maintain(now >= next_dns)
             if now >= next_dns:
                 next_dns = now + 60
-
-    def _run(self):
-        next_purge = 0
-        last_retention = None
-        while True:
-            now = time.monotonic()
-            retention = self.policy.retention_days
-            if not self._stop.is_set() and (now >= next_purge or retention != last_retention):
-                try:
-                    self.store.purge(retention)
-                    next_purge = now + 3600
-                except Exception:
-                    self._write_errors += 1
-                    next_purge = now + 60
-                last_retention = retention
-            try:
-                event = self._events.get(timeout=0.2)
-            except queue.Empty:
-                if self._stop.is_set():
-                    return
-                continue
-            batch = [event]
-            deadline = time.monotonic() + 0.2
-            while len(batch) < 256:
-                try:
-                    remaining = max(0, deadline - time.monotonic())
-                    batch.append(self._events.get(timeout=0 if self._stop.is_set() else remaining))
-                except queue.Empty:
-                    break
-            try:
-                self.store.append(batch)
-            except Exception:
-                self._write_errors += 1
-                self._dropped += len(batch)
-                if self._write_errors == 1:
-                    log.exception('HTTP 安全日志写入失败')
-
-    def offer(self, event):
-        try:
-            self._events.put_nowait(event)
-        except queue.Full:
-            self._dropped += 1
-
-    def _client_address(self, scope):
-        client = scope.get('client')
-        peer = _address(client[0]) if client else None
-        if not self._proxies.contains(peer):
-            return peer
-        # Trust only hops vouched for by the peer on their right. Multiple XFF
-        # header instances are equivalent to a single comma-delimited chain.
-        address = peer
-        for key, value in reversed(scope.get('headers', [])):
-            if key.lower() != b'x-forwarded-for':
-                continue
-            for hop in reversed(value.split(b',')):
-                if not self._proxies.contains(address):
-                    return address
-                try:
-                    address = _address(hop.strip().decode('ascii'))
-                except UnicodeDecodeError:
-                    return None
-                if address is None:
-                    return None
-        return address
-
-    def client_ip(self, scope):
-        address = self._client_address(scope)
-        return str(address) if address is not None else ''
 
     def edge_fields(self, scope):
         headers = Headers(scope=scope)
@@ -364,14 +204,6 @@ class Guard:
         if result['ja3'] or result['ja4']:
             result['fingerprint_source'] = 'caddy'
         return result
-
-    def _country(self, ip):
-        if not ip or self.geo is None:
-            return ''
-        try:
-            return self.geo.country(ip) or ''
-        except Exception:
-            return ''
 
     def source_reason(self, settings, ip):
         return Policy.compile(settings).source(_address(ip), self._country(ip))[0]
