@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { Alert, App, Modal, Select, Space, Tag, Typography, type TableColumnsType } from 'antd'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Alert, App, Input, Modal, Select, Space, Tag, Typography, type TableColumnsType } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
@@ -60,6 +60,16 @@ type ExportPreviewModalProps = {
   renderCell?: (value: unknown, row: Row, key: string) => ReactNode
 }
 
+export function sanitizeExportFilename(raw: string, fallback = '导出表格') {
+  const cleaned = raw
+    .trim()
+    .replace(/\.(xlsx|csv|zip)$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '－')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned || fallback
+}
+
 const emptyPreview: PreviewPayload = { rows: [], columns: [], total: 0, version: '' }
 
 export function ExportPreviewModal({
@@ -79,9 +89,17 @@ export function ExportPreviewModal({
   const [selected, setSelected] = useState(() => columns.map(c => c.key))
   const [page, setPage] = useState(1)
   const [format, setFormat] = useState<'xlsx' | 'csv'>(initialFormat)
+  const [filename, setFilename] = useState(() => sanitizeExportFilename(filenameBase))
+  const [filenameEdited, setFilenameEdited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [staleNotice, setStaleNotice] = useState('')
   const { message } = App.useApp()
+
+  useEffect(() => {
+    if (!filenameEdited) {
+      setFilename(sanitizeExportFilename(filenameBase))
+    }
+  }, [filenameBase, filenameEdited])
 
   const params = new URLSearchParams(baseParams)
   params.set('columns', selected.join(','))
@@ -101,7 +119,8 @@ export function ExportPreviewModal({
       const downloadParams = new URLSearchParams(params)
       downloadParams.set('format', format)
       downloadParams.set('preview_version', version)
-      await download(`${previewPath}?${downloadParams}`, `${filenameBase}.${format}`)
+      const finalBase = sanitizeExportFilename(filename, sanitizeExportFilename(filenameBase))
+      await download(`${previewPath}?${downloadParams}`, `${finalBase}.${format}`)
     } catch (e) {
       const errorMessage = e instanceof Error ? e.message : '下载失败'
       if (e instanceof ApiError && e.status === 409) {
@@ -174,6 +193,19 @@ export function ExportPreviewModal({
               { value: 'xlsx', label: 'Excel（.xlsx）' },
               { value: 'csv', label: 'CSV（.csv）' },
             ]}
+          />
+          <Input
+            aria-label="导出文件名称"
+            addonBefore="文件名"
+            addonAfter={`.${format}`}
+            value={filename}
+            placeholder={sanitizeExportFilename(filenameBase)}
+            disabled={busy}
+            style={{ minWidth: 280, maxWidth: 420 }}
+            onChange={e => {
+              setFilename(e.target.value)
+              setFilenameEdited(true)
+            }}
           />
           <Button size="small" disabled={busy || !selected.length} loading={preview.loading} onClick={() => void preview.reload()}>
             刷新预览

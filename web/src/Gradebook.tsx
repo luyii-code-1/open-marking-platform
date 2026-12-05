@@ -77,10 +77,11 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
 }
 
 export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
-  const projects = useResource<Row[]>(projectId ? null : '/projects', [])
+  const projects = useResource<Row[]>('/projects', [])
   const [chosen, setChosen] = useState('')
   const selectable = projects.data.filter(p => p.category !== 'statistics')
   const project = projectId || chosen || selectable[0]?.id || ''
+  const projectName = projects.data.find(p => p.id === project)?.name || ''
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {!projectId && (
@@ -108,6 +109,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
         <GradebookScope
           key={[project, subjectId, gradeId, groupId].join(':')}
           projectId={project}
+          projectName={projectName}
           subjectId={subjectId}
           gradeId={gradeId}
           groupId={groupId}
@@ -121,7 +123,13 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
   )
 }
 
-function GradebookScope({ projectId, subjectId, gradeId, groupId }: Scope) {
+function summarizeNames(names: string[], limit = 2) {
+  const clean = [...new Set(names.map(s => String(s || '').trim()).filter(Boolean))]
+  if (!clean.length) return ''
+  return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
+}
+
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }: Scope & { projectName?: string }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [page, setPage] = useState(1)
@@ -209,6 +217,33 @@ function GradebookScope({ projectId, subjectId, gradeId, groupId }: Scope) {
   }, [data.data.columns, activeMetric])
 
   const searchPending = text.trim() !== q.trim()
+
+  const defaultFilenameBase = useMemo(() => {
+    const opts = data.data.options || {}
+    const pickNames = (ids: string[] | undefined, list: Row[] | undefined) =>
+      (ids || []).map(id => list?.find(o => o.id === id)?.name || id)
+    const gradeNames = pickNames(filters.grade_ids?.length ? filters.grade_ids : gradeId ? [gradeId] : [], opts.grades)
+    const tagNames = [...(filters.class_tags || []), ...(filters.tags || [])]
+    const subjectNames = pickNames(filters.subject_ids?.length ? filters.subject_ids : subjectId ? [subjectId] : [], opts.subjects)
+    const classNames = pickNames(filters.class_ids, opts.classes)
+    const viewLabel =
+      view === 'options'
+        ? '选项分布'
+        : view === 'items'
+          ? '小题分'
+          : activeMetric === 'converted'
+            ? '成绩(赋分)'
+            : '成绩(原始分)'
+    const parts = [
+      summarizeNames(gradeNames),
+      summarizeNames(tagNames),
+      projectName || '',
+      summarizeNames(subjectNames),
+      summarizeNames(classNames),
+      viewLabel,
+    ].filter(Boolean)
+    return parts.join('-') || '成绩'
+  }, [data.data.options, filters, gradeId, subjectId, projectName, view, activeMetric])
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -414,7 +449,7 @@ function GradebookScope({ projectId, subjectId, gradeId, groupId }: Scope) {
           previewPath="/gradebook"
           baseParams={baseParams}
           rowKey={view === 'options' ? 'row_key' : 'student_id'}
-          filenameBase={view === 'options' ? '选项分布' : '成绩'}
+          filenameBase={defaultFilenameBase}
           renderCell={(value, row, key) => formatCell(value, row, key, activeMetric, false)}
         />
       )}
