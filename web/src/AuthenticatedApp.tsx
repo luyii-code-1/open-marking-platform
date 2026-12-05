@@ -1,6 +1,6 @@
 import { WorkspaceNotificationButton, WorkspaceNotificationsProvider } from './WorkspaceNotifications'
 import { useState } from 'react'
-import { Alert, App as AntApp, Avatar, ConfigProvider, Dropdown, Layout, Menu, Space, Tag, Typography } from 'antd'
+import { Alert, App as AntApp, Avatar, ConfigProvider, Dropdown, Layout, Menu, Space, Typography } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { ScanOutlined, ApartmentOutlined, AuditOutlined, BarChartOutlined, BookOutlined, FileSearchOutlined, LogoutOutlined, MobileOutlined, ReadOutlined, SettingOutlined, TeamOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -84,7 +84,19 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       <Menu theme={resolvedTheme} mode="inline" items={items} selectedKeys={[page]} onClick={({ key }) => setPage(key)} />
     </Layout.Sider>
     <Layout>
-      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions">{!management && onSwitchPlatform && <Button size="small" type="text" icon={<MobileOutlined />} onClick={() => onSwitchPlatform('mobile')}>手机版</Button>}<Dropdown trigger={['click']} menu={{ selectedKeys: [themeMode], onClick: ({ key }) => setThemeMode(key as ThemeMode), items: [{ key: 'light', label: '浅色模式' }, { key: 'dark', label: '深色模式' }, { key: 'system', label: '跟随系统' }] }}><Button size="small" type="text">{THEME_MODE_LABELS[themeMode]}</Button></Dropdown><WorkspaceNotificationButton/>{user.role==='manager' && <Button type="text" onClick={()=>{if(!confirmLeaving())return;const next:Portal=management?'marking':'admin';setPortal(next);sessionStorage.setItem('omp-portal',next);navigate('#/dashboard')}}>{management?'进入教师端':'进入管理后台'}</Button>}<Tag className="account-tag">{user.role==='admin'?'系统管理员':user.role==='manager'?'管理教师':'阅卷教师'}</Tag><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text><Button type="text" icon={<LogoutOutlined />} onClick={async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession() }}>退出</Button></Space></Layout.Header>
+      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions">{user.role==='manager' && <Button size="small" type="text" onClick={()=>{if(!confirmLeaving())return;const next:Portal=management?'marking':'admin';setPortal(next);sessionStorage.setItem('omp-portal',next);navigate('#/dashboard')}}>{management?'切至教师端':'切至管理后台'}</Button>}<WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{ items: [
+        { key: 'role-info', disabled: true, label: <span>{user.name}（{user.role==='admin'?'系统管理员':user.role==='manager'?'管理教师':'阅卷教师'}）</span> },
+        { type: 'divider' as const },
+        { key: 'account', icon: <SettingOutlined />, label: '个人账号', onClick: () => setPage('account') },
+        { key: 'theme', label: `界面主题：${THEME_MODE_LABELS[themeMode]}`, children: [
+          { key: 'light', label: '浅色模式', onClick: () => setThemeMode('light') },
+          { key: 'dark', label: '深色模式', onClick: () => setThemeMode('dark') },
+          { key: 'system', label: '跟随系统', onClick: () => setThemeMode('system') },
+        ] },
+        ...(!management && onSwitchPlatform ? [{ key: 'mobile', icon: <MobileOutlined />, label: '切换手机版', onClick: () => onSwitchPlatform('mobile') }] : []),
+        { type: 'divider' as const },
+        { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession() } },
+      ] }}><Button type="text" style={{ paddingInline: 6 }}><Space size={6}><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text></Space></Button></Dropdown></Space></Layout.Header>
       <Layout.Content className={page==='marking'?'page-content marking-content':'page-content'}>
         {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : 'teaching'} />}
         {page === 'subject-catalog'&&management&&<SubjectCatalog/>}

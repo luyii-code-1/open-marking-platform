@@ -1659,8 +1659,6 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           <Button size="small" icon={<ZoomOutOutlined />} aria-label="缩小画布" disabled={!showCanvas || zoom <= 50} onClick={() => setZoom(z => Math.max(50, z - 25))} />
           <Button size="small" disabled={!showCanvas} onClick={() => setZoom(100)}>{zoom}%</Button>
           <Button size="small" icon={<ZoomInOutlined />} aria-label="放大画布" disabled={!showCanvas || zoom >= 250} onClick={() => setZoom(z => Math.min(250, z + 25))} />
-          <Select aria-label="纸面" value={page} disabled={busy} onChange={nextPage => switchPage(nextPage)}
-            options={[{ value: 1, label: '正面' }, ...(value.sides === 2 ? [{ value: 2, label: '背面' }] : [])]} />
         </Space>}
       >
         {canEditOnCanvas && activeMark && activeBox && <div className="compatible-selection-bar">

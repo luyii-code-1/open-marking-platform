@@ -72,7 +72,7 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const frontCount=pageRows.filter(p=>p.side==='front'&&!p.excluded).length
   const backCount=pageRows.filter(p=>p.side==='back'&&!p.excluded).length
   const recordTitle=(row:Row)=>`记录 ${row.id.slice(0,8)}`
-  return <Space direction="vertical" size={24} style={{width:'100%'}}>
+  return <Space direction="vertical" size={12} style={{width:'100%'}}>
     <ErrorNotice error={projects.error||groups.error||subjects.error||grades.error||batches.error} retry={batches.reload}/>
     {!selected?<Card title={<Space wrap>扫描记录{gradeIds.map(id=>gradeName(id)&&<Tag color="blue" key={id}>{gradeName(id)}</Tag>)}</Space>} extra={<Space wrap><Button onClick={()=>download(`/exports/scans?${new URLSearchParams({...group?{group_id:group}:{},...selectedGrade?{statistics_grade_id:selectedGrade}:{}})}`,'扫描记录.csv').catch(e=>message.error(e.message))}>导出记录</Button><Button icon={<ReloadOutlined/>} onClick={batches.reload}>刷新</Button><Button type="primary" disabled={saving||!currentGroup||!currentProject||!!currentGroup.frozen} loading={saving&&!createOpen} onClick={openImport}>导入扫描图像</Button></Space>}>
       <div className="scan-filters">{!groupId&&<HierarchyPicker value={group} grades={grades.data} allowClear statisticsUnits onChange={setGroup}/>}
@@ -91,7 +91,7 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
         {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=><Space><Button onClick={()=>setSelected(row.id)}>{row.status==='paired'?'查看记录':row.status==='frozen'?'查看异常':'续扫 / 配页'}</Button>{row.status==='frozen'&&onOpenCorrection&&<Button type="link" onClick={()=>onOpenCorrection(row.id)}>纠正与补扫</Button>}</Space>},
       ]}/>
     </Card>:<Card title={<Space><Button icon={<ArrowLeftOutlined/>} disabled={saving} onClick={()=>setSelected('')}>扫描记录</Button><span>{recordTitle(selected)}</span><Tag>{describeStatus(selected.status)}</Tag></Space>} extra={<Space wrap><Button onClick={()=>{void pages.reload();void batches.reload();void workflow.reload()}}>刷新批次状态</Button>{onOpenCorrection&&<Button onClick={()=>onOpenCorrection(selected.id)}>前往纠正与补扫</Button>}{!readOnly&&!pageRows.length&&<Popconfirm title="确认该记录无需接收页面？" description={statistics?'结束该记录的页面接收。':'结束空记录后不再阻塞成绩发布。'} onConfirm={finishEmpty}><Button loading={saving}>结束空记录</Button></Popconfirm>}{!readOnly && !!pageRows.length && <Popconfirm title="确认当前页面数量与正反面顺序正确？" description={anonymous?'确认后的每张完整题卡计为一份。':'确认后配对并关联考生入库。'} onConfirm={pair}><Button type="primary" loading={saving}>确认配对并入库</Button></Popconfirm>}</Space>}>
-      <Space direction="vertical" size={24} style={{width:'100%'}}>
+      <Space direction="vertical" size={12} style={{width:'100%'}}>
         <Space wrap><Typography.Text>{label(selected.group_id)}</Typography.Text>{batchGradeName(selected)&&<Tag>{batchGradeName(selected)}</Tag>}<Typography.Text type="secondary">背面{selected.back_order==='reverse'?'逆序':'同序'}</Typography.Text></Space>
         <ErrorNotice error={pages.error} retry={pages.reload}/>
         {selectedGroup?.frozen&&<Alert type="info" showIcon message={statistics?'统计收集已结束，当前记录只读。':'该题卡成绩已发布，当前记录只读。如需更正页面或补扫，请先发起成绩复核。'} action={!anonymous&&selectedSubject&&<Button href={examPath({projectId:selectedSubject.project_id,subjectId:selectedSubject.id,gradeId:selectedGroup.grade_id||unassignedGrade,groupId:selectedGroup.id,section:'results'})}>{statistics?'查看统计结果':'前往成绩复核'}</Button>}/>}

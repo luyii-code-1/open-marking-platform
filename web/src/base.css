@@ -1,4 +1,4 @@
-:root{font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;color:#141414;background:#f5f7fa;font-size:14px;line-height:1.5714285714;color-scheme:light}
+:root{--bg:#f5f7fa;--surface:#ffffff;--surface-elevated:#ffffff;--surface-muted:#f8fafc;--surface-hover:#f7faff;--border-subtle:#e3e7ed;--border-strong:#d0d7e2;--text-primary:#141414;--text-secondary:#595959;--text-tertiary:#667085;font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;color:var(--text-primary);background:var(--bg);font-size:14px;line-height:1.5714285714;color-scheme:light}
 :root[data-theme='dark']{color:#e6edf3;background:#0b0f16;color-scheme:dark}
 :root[data-theme='dark'] .brand-commit{color:#9fb0c3}
 :root[data-theme='dark'] .brand-name{color:#e6edf3}

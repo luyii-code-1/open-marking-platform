@@ -5,8 +5,23 @@ import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
+import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
 import { useResource } from './api'
+
+const EMPTY_TEACHER_WORKSPACE: TeacherWorkspaceData = {
+  summary: {
+    class_count: 0,
+    homeroom_count: 0,
+    student_count: 0,
+    exam_count: 0,
+    assigned_groups: 0,
+    pending_tasks: 0,
+  },
+  subjects: [],
+  classes: [],
+  recent_exams: [],
+}
 
 const eventKinds: Record<string, string> = {
   tasks: '评阅任务',
@@ -34,6 +49,11 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     return seconds < 60 ? `${seconds}秒前` : seconds < 3600 ? `${Math.floor(seconds / 60)}分钟前` : `${Math.floor(seconds / 3600)}小时前`
   }
   const resource = useResource<Record<string, number>>('/dashboard', {})
+  const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE)
+  const reloadDashboard = () => {
+    void resource.reload()
+    if (!admin) void teacherWorkspace.reload()
+  }
   const shortcuts: [string, string, string][] = admin
     ? [
         ['exams', '管理考试题卡', '名单、考场与阅卷分配'],
@@ -50,7 +70,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
       ]
   const inProgressExams = exams.filter(e => e.exam_status !== 'completed')
   const quickActionsCard = (
-    <Card title="快捷操作" extra={<Button onClick={resource.reload} loading={resource.loading}>刷新</Button>}>
+    <Card title="快捷操作" extra={<Button onClick={reloadDashboard} loading={resource.loading || (!admin && teacherWorkspace.loading)}>刷新</Button>}>
       <div className="workflow-grid">
         {shortcuts.map(([key, label, detail]) => (
           <button type="button" className="workflow-item" key={key} onClick={() => onNavigate(key)}>
@@ -61,21 +81,34 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
       </div>
     </Card>
   )
+  const teacherPending = teacherWorkspace.loaded ? teacherWorkspace.data.summary.pending_tasks : (resource.data.pending_tasks ?? 0)
   const metrics = admin
-    ? [['projects', '考试项目'], ['groups', '题卡'], ['students', '学生'], ['pending_tasks', '待评作答'], ['exceptions', '待处理异常']]
-    : [['groups', '分配给我的题卡'], ['pending_tasks', '我的待评作答']]
+    ? [
+        { key: 'projects', label: '考试项目', value: resource.data.projects ?? '—', loading: resource.loading },
+        { key: 'groups', label: '题卡', value: resource.data.groups ?? '—', loading: resource.loading },
+        { key: 'students', label: '学生', value: resource.data.students ?? '—', loading: resource.loading },
+        { key: 'pending_tasks', label: '待评作答', value: resource.data.pending_tasks ?? '—', loading: resource.loading },
+        { key: 'exceptions', label: '待处理异常', value: resource.data.exceptions ?? '—', loading: resource.loading },
+      ]
+    : [
+        { key: 'class_count', label: '任教班级', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.class_count : '—', loading: teacherWorkspace.loading },
+        { key: 'student_count', label: '覆盖学生', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.student_count : '—', loading: teacherWorkspace.loading },
+        { key: 'exam_count', label: '历史已发布考试', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.exam_count : '—', loading: teacherWorkspace.loading },
+        { key: 'groups', label: '分配给我的题卡', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.assigned_groups : (resource.data.groups ?? '—'), loading: resource.loading && teacherWorkspace.loading },
+        { key: 'pending_tasks', label: '我的待评作答', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.pending_tasks : (resource.data.pending_tasks ?? '—'), loading: resource.loading && teacherWorkspace.loading },
+      ]
   const statGrid = (
     <div className="stat-grid">
-      {metrics.map(([key, label]) => (
-        <Card key={key}>
-          <Statistic loading={resource.loading} title={label} value={resource.data[key] ?? '—'} />
+      {metrics.map(item => (
+        <Card key={item.key}>
+          <Statistic loading={item.loading} title={item.label} value={item.value} />
         </Card>
       ))}
     </div>
   )
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <ErrorNotice error={resource.error} retry={resource.reload} />
+      <ErrorNotice error={resource.error || (!admin ? teacherWorkspace.error : '')} retry={reloadDashboard} />
       {admin && (resource.data.exceptions > 0 || resource.data.pending_tasks > 0) && (
         <Alert
           type="info"
@@ -89,10 +122,25 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           }
         />
       )}
+      {!admin && teacherPending > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          message={`当前有 ${teacherPending} 份作答待评阅`}
+          action={<Button size="small" onClick={() => onNavigate('marking')}>前往阅卷中心</Button>}
+        />
+      )}
       {aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
-      {!admin && quickActionsCard}
       {statGrid}
-      {admin && quickActionsCard}
+      {!admin && (
+        <TeacherWorkspacePanel
+          data={teacherWorkspace.data}
+          loading={teacherWorkspace.loading}
+          onReload={() => void teacherWorkspace.reload()}
+          onNavigate={onNavigate}
+        />
+      )}
+      {quickActionsCard}
       {canViewActivity && (
         <>
           <ErrorNotice error={activityError} retry={reloadActivity} />
@@ -129,7 +177,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           </Card>
         </>
       )}
-      {!resource.loading && !Object.keys(resource.data).length && !resource.error && <Empty description="尚无工作数据" />}
+      {admin && !resource.loading && !Object.keys(resource.data).length && !resource.error && <Empty description="尚无工作数据" />}
     </Space>
   )
 }

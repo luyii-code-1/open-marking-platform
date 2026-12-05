@@ -1,4 +1,4 @@
-import { Tabs } from 'antd'
+import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
 import { Gradebook } from './Gradebook'
@@ -17,10 +17,10 @@ type ResultsProps = {
 export function Results({ admin, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
   if (projectId || groupId) {
     return (
-      <>
+      <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {admin && groupId && <CardWorkflow groupId={groupId} />}
         <Gradebook projectId={projectId} subjectId={subjectId} gradeId={gradeId} groupId={groupId} />
-      </>
+      </Space>
     )
   }
 

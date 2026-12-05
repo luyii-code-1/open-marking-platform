@@ -228,3 +228,193 @@ def import_relations(file: UploadFile = File(), commit: bool = False, decisions:
             for item in pairs.values():
                 save(db, item, current['id'])
         return {'relations':[r.model_dump() for r in pairs.values()], 'count': len(pairs), 'errors': errors, 'saved': commit and not errors}
+
+
+def _natural_class_key(cls_row: dict):
+    import re
+    parts = [int(p) if p.isdigit() else p for p in re.split(r'(\d+)', str(cls_row.get('name') or ''))]
+    return (str(cls_row.get('grade') or ''), parts)
+
+
+def build_teacher_workspace(db, user_id: str) -> dict:
+    """Build teaching classes, student counts, and published exam history for the signed-in teacher."""
+    from .school import group_students
+    from .visibility import permits, result_groups
+
+    grades = {g['id']: g['name'] for g in objects(db, 'grades')}
+    all_classes = objects(db, 'classes')
+    taught_classes = []
+    for cls in all_classes:
+        teaching_map = cls.get('teaching') or {}
+        if user_id in (cls.get('teacher_ids') or []) or user_id in teaching_map:
+            taught_classes.append(cls)
+    taught_by_id = {c['id']: c for c in taught_classes}
+
+    students = objects(db, 'students')
+    student_by_id = {s['id']: s for s in students}
+    student_counts: dict[str, int] = {}
+    for s in students:
+        cid = s.get('class_id')
+        if cid in taught_by_id:
+            student_counts[cid] = student_counts.get(cid, 0) + 1
+
+    visible_group_ids = result_groups(db, user_id) if taught_by_id else set()
+    subjects_by_id = {s['id']: s for s in objects(db, 'subjects')}
+    submissions = objects(db, 'submissions') if visible_group_ids else []
+    subs_by_group: dict[str, list[dict]] = {}
+    for sub in submissions:
+        gid = sub.get('group_id')
+        if gid in visible_group_ids:
+            subs_by_group.setdefault(gid, []).append(sub)
+
+    cards_by_project: dict[str, list[dict]] = {}
+    for card in objects(db, 'groups'):
+        if not card.get('template_id') or card['id'] not in visible_group_ids:
+            continue
+        subj = subjects_by_id.get(card.get('subject_id'))
+        if not subj:
+            continue
+        subj_name = str(subj.get('name') or '').strip()
+        members = group_students(db, card) or []
+        cids = {s.get('class_id') for s in members if s.get('class_id') in taught_by_id}
+        for sub in subs_by_group.get(card['id'], []):
+            stu = student_by_id.get(sub.get('student_id'), {}) if card.get('grade_id') else sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})
+            cid = stu.get('class_id')
+            if cid in taught_by_id:
+                cids.add(cid)
+        allowed_cids = sorted(cid for cid in cids if permits(taught_by_id[cid], user_id, subj_name))
+        if not allowed_cids:
+            continue
+        cards_by_project.setdefault(subj['project_id'], []).append({
+            'id': card['id'],
+            'name': card.get('name') or '',
+            'subject': subj_name,
+            'grade': grades.get(card.get('grade_id'), ''),
+            'class_ids': allowed_cids,
+            'published': bool(card.get('frozen')),
+            'conversion_enabled': bool(card.get('conversion_id')),
+        })
+
+    exams_by_class: dict[str, list[dict]] = {cid: [] for cid in taught_by_id}
+    recent_exams: list[dict] = []
+    for project in reversed(objects(db, 'projects')):
+        if project.get('category') == 'statistics':
+            continue
+        project_cards = cards_by_project.get(project['id'])
+        if not project_cards:
+            continue
+        involved_cids: list[str] = []
+        involved_subjects: list[str] = []
+        for cid in taught_by_id:
+            cls_cards = [c for c in project_cards if cid in c['class_ids']]
+            if not cls_cards:
+                continue
+            involved_cids.append(cid)
+            for c in cls_cards:
+                if c['subject'] and c['subject'] not in involved_subjects:
+                    involved_subjects.append(c['subject'])
+            exams_by_class[cid].append({
+                'project_id': project['id'],
+                'project_name': project.get('name') or '',
+                'card_count': len(cls_cards),
+                'cards': [
+                    {
+                        'id': c['id'],
+                        'name': c['name'],
+                        'subject': c['subject'],
+                        'published': c['published'],
+                        'conversion_enabled': c['conversion_enabled'],
+                    }
+                    for c in cls_cards
+                ],
+            })
+        if involved_cids:
+            ordered_cids = sorted(
+                involved_cids,
+                key=lambda cid: _natural_class_key({
+                    'grade': grades.get(taught_by_id[cid].get('grade_id'), taught_by_id[cid].get('grade', '')),
+                    'name': taught_by_id[cid].get('name', ''),
+                }),
+            )
+            recent_exams.append({
+                'project_id': project['id'],
+                'project_name': project.get('name') or '',
+                'classes': [
+                    {
+                        'id': cid,
+                        'name': taught_by_id[cid].get('name', ''),
+                        'grade': grades.get(taught_by_id[cid].get('grade_id'), taught_by_id[cid].get('grade', '')),
+                    }
+                    for cid in ordered_cids
+                ],
+                'subjects': involved_subjects,
+                'card_count': len(project_cards),
+            })
+
+    profile = get(db, user_id, 'teacher-profiles') or {}
+    all_subjects: list[str] = []
+    for s in profile.get('subjects') or []:
+        text = str(s).strip()
+        if text and text not in all_subjects:
+            all_subjects.append(text)
+
+    class_items = []
+    homeroom_count = 0
+    for cls in taught_classes:
+        cid = cls['id']
+        role_info = (cls.get('teaching') or {}).get(user_id) or {}
+        is_homeroom = role_info.get('homeroom') is True
+        if is_homeroom:
+            homeroom_count += 1
+        cls_subjects = [str(s).strip() for s in (role_info.get('subjects') or []) if str(s).strip()]
+        for s in cls_subjects:
+            if s not in all_subjects:
+                all_subjects.append(s)
+        cls_exams = exams_by_class.get(cid, [])
+        grade_label = grades.get(cls.get('grade_id'), cls.get('grade', '')) or ''
+        class_items.append({
+            'id': cid,
+            'name': cls.get('name') or '',
+            'grade_id': cls.get('grade_id') or '',
+            'grade': grade_label,
+            'tags': list(cls.get('tags') or []),
+            'homeroom': is_homeroom,
+            'subjects': cls_subjects,
+            'student_count': student_counts.get(cid, 0),
+            'exam_count': len(cls_exams),
+            'latest_exam': cls_exams[0] if cls_exams else None,
+            'exams': cls_exams,
+        })
+    class_items.sort(key=_natural_class_key)
+
+    assigned_templates = {
+        a['template_id']
+        for a in objects(db, 'assignments')
+        if user_id in ((a.get('user_ids') or []) + (a.get('arbitrator_ids') or []))
+    }
+    assigned_groups = len({t['group_id'] for t in objects(db, 'templates') if t['id'] in assigned_templates})
+    pending_tasks = db.execute(
+        "SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed'",
+        (user_id,),
+    ).fetchone()[0]
+
+    return {
+        'summary': {
+            'class_count': len(class_items),
+            'homeroom_count': homeroom_count,
+            'student_count': sum(item['student_count'] for item in class_items),
+            'exam_count': len(recent_exams),
+            'assigned_groups': assigned_groups,
+            'pending_tasks': pending_tasks,
+        },
+        'subjects': all_subjects,
+        'classes': class_items,
+        'recent_exams': recent_exams,
+    }
+
+
+@router.get('/my-workspace')
+def my_workspace(current=Depends(user)):
+    with connect() as db:
+        db.execute('BEGIN')
+        return build_teacher_workspace(db, current['id'])

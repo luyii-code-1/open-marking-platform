@@ -133,19 +133,23 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
         </Space>
         {(actionError || ai.error) && <Alert type="warning" showIcon message={actionError || ai.error} />}
         <Typography.Text type="secondary">把提示词和需要修改的内容发给外部 AI，再打开它提供的链接确认授权。</Typography.Text>
-        <Space wrap>
-          <Button type="primary" icon={<CopyOutlined />} loading={pending === 'copy'}
-            disabled={!loaded || disabled || !!pending && pending !== 'copy'} onClick={() => void preparePrompt('copy')}>复制提示词</Button>
-          <Button loading={pending === 'show'} disabled={!loaded || disabled || !!pending && pending !== 'show'}
-            onClick={() => void preparePrompt('show')}>查看提示词</Button>
-          {ai.enabled && <Button icon={<ReloadOutlined />} loading={ai.refreshing && !pending} disabled={!!pending}
-            onClick={() => void checkForChanges()}>检查草稿更新</Button>}
-          {current && validUntil && <Button loading={pending === 'revoke'} disabled={disabled || !!pending && pending !== 'revoke'}
-            onClick={() => void stopTask('revoke')}>撤销授权</Button>}
-          {current && <Popconfirm title="结束协作任务？" description="之后可以从当前草稿发起新任务。" onConfirm={() => stopTask('close')}>
-            <Button loading={pending === 'close'} disabled={disabled || !!pending && pending !== 'close'}>结束任务</Button>
-          </Popconfirm>}
-        </Space>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Space wrap size={8}>
+            <Button type="primary" icon={<CopyOutlined />} loading={pending === 'copy'}
+              disabled={!loaded || disabled || !!pending && pending !== 'copy'} onClick={() => void preparePrompt('copy')}>复制提示词</Button>
+            <Button loading={pending === 'show'} disabled={!loaded || disabled || !!pending && pending !== 'show'}
+              onClick={() => void preparePrompt('show')}>查看提示词</Button>
+            {ai.enabled && <Button icon={<ReloadOutlined />} loading={ai.refreshing && !pending} disabled={!!pending}
+              onClick={() => void checkForChanges()}>检查草稿更新</Button>}
+          </Space>
+          {current && <Space wrap size={4}>
+            {validUntil && <Button type="text" loading={pending === 'revoke'} disabled={disabled || !!pending && pending !== 'revoke'}
+              onClick={() => void stopTask('revoke')}>撤销授权</Button>}
+            <Popconfirm title="结束协作任务？" description="之后可以从当前草稿发起新任务。" onConfirm={() => stopTask('close')}>
+              <Button type="text" danger loading={pending === 'close'} disabled={disabled || !!pending && pending !== 'close'}>结束任务</Button>
+            </Popconfirm>
+          </Space>}
+        </div>
         {showPrompt && <Input.TextArea aria-label="AI 修改提示词" rows={9} readOnly
           value={showPrompt} onFocus={event => event.target.select()} />}
       </Space>

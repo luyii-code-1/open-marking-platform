@@ -14,14 +14,14 @@ export function TemplateCreationField({ id, value = 'native', onChange }: {
   value?: Creation
   onChange?: (value: Creation) => void
 }) {
-  return <Space direction="vertical" style={{ width: '100%' }}>
+  return <div style={value !== 'native' ? { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 } : undefined}>
     <Select id={id} style={{ width: '100%' }} value={value === 'native' ? 'native' : 'compatible'} options={[
       { value: 'native', label: '系统制卡' },
       { value: 'compatible', label: '已有题卡兼容制版' },
     ]} onChange={method => onChange?.(method === 'native' ? 'native' : 'blank')} />
     {value !== 'native' && <Select style={{ width: '100%' }} aria-label="样张来源" value={value}
       options={compatibleSourceOptions} onChange={mode => onChange?.(mode)} />}
-  </Space>
+  </div>
 }
 
 export function StatisticsCandidateSetting({ enabled, onChange, disabled, saved = false }: {

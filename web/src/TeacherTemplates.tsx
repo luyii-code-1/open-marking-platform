@@ -540,12 +540,7 @@ export function TeacherTemplates({
             {
               title: '内部链接',
               dataIndex: 'internal_link',
-              render: (link: string, row) => (
-                <Space size={4}>
-                  <Text code copyable={{ text: link }}>{link}</Text>
-                  <Button size="small" type="text" icon={<CopyOutlined />} aria-label="复制内部链接" onClick={() => void copyLink(row)} />
-                </Space>
-              ),
+              render: (link: string) => <Text code copyable={{ text: link }}>{link}</Text>,
             },
             {
               title: '更新时间',
@@ -557,23 +552,25 @@ export function TeacherTemplates({
               render: (_, row) => {
                 const canTeacherSubmit = !management && (row.status === 'draft' || row.status === 'rejected')
                 return (
-                  <Space size={6} wrap>
-                    <Button size="small" onClick={() => setEditingRow(row)}>
+                  <Space size={4} wrap>
+                    <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => setEditingRow(row)}>
                       {management ? '审核与编辑' : canTeacherSubmit ? '编辑设置' : '查看'}
                     </Button>
                     {canTeacherSubmit && (
-                      <Button size="small" type="primary" loading={actionBusy} onClick={() => void submitForReview(row)}>
-                        推送给管理员
+                      <Button size="small" type="link" style={{ paddingInline: 4 }} loading={actionBusy} onClick={() => void submitForReview(row)}>
+                        推送审核
                       </Button>
                     )}
                     {management && (
                       <>
-                        <Button size="small" type="primary" onClick={() => openAdopt(row)}>
+                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => openAdopt(row)}>
                           采用到考试
                         </Button>
                         {row.status === 'submitted' && (
                           <Button
                             size="small"
+                            type="link"
+                            style={{ paddingInline: 4 }}
                             onClick={() => {
                               setRejectTarget(row)
                               setRejectReason('')
@@ -586,7 +583,9 @@ export function TeacherTemplates({
                     )}
                     <Button
                       size="small"
+                      type="link"
                       danger
+                      style={{ paddingInline: 4 }}
                       onClick={() =>
                         modal.confirm({
                           title: `删除独立题卡「${row.name}」？`,

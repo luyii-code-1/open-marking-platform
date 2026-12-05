@@ -674,8 +674,8 @@ export function Personnel({
                     title: '操作',
                     render: (_, row) => (
                       <Space>
-                        <Button disabled={!systemAdmin && row.role !== 'teacher'} onClick={() => edit('users', row)}>
-                          编辑 / 任教设置
+                        <Button size="small" type="link" style={{ paddingInline: 4 }} disabled={!systemAdmin && row.role !== 'teacher'} onClick={() => edit('users', row)}>
+                          编辑 / 任教
                         </Button>
                         {row.role === 'teacher' && (
                           <DeleteRecord
@@ -799,7 +799,7 @@ export function Personnel({
                     title: '操作',
                     render: (_, row) => (
                       <Space>
-                        <Button onClick={() => edit('classes', row)}>编辑</Button>
+                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => edit('classes', row)}>编辑</Button>
                         <DeleteRecord
                           kind="classes"
                           row={row}
@@ -902,7 +902,7 @@ export function Personnel({
                     title: '操作',
                     render: (_, row) => (
                       <Space>
-                        <Button onClick={() => edit('students', row)}>编辑</Button>
+                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => edit('students', row)}>编辑</Button>
                         <DeleteRecord
                           kind="students"
                           row={row}
@@ -936,7 +936,7 @@ export function Personnel({
       />
       <Modal
         title={kind === 'users' ? '编辑教师与任教设置' : '编辑信息'}
-        width={640}
+        width={720}
         open={!!selected}
         onCancel={() => setSelected(null)}
         onOk={save}

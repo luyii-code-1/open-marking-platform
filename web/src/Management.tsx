@@ -43,5 +43,5 @@ export function Settings({ tab, onTab }: { tab?: string; onTab?: (key: string) =
     { key: 'backups', label: '数据库备份', children: <DatabaseBackups /> },
     { key: 'audit', label: '操作记录', children: <AuditLog /> },
   ]
-  return <Tabs activeKey={items.some(item => item.key === tab) ? tab : 'login'} onChange={onTab} items={items} />
+  return <Tabs tabPosition="left" activeKey={items.some(item => item.key === tab) ? tab : 'login'} onChange={onTab} items={items} />
 }

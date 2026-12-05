@@ -612,19 +612,18 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
             <Button type={hasMissingObjectiveAnswers ? 'default' : 'primary'} icon={<CopyOutlined />} disabled={switchBusy}
               onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>
           )}
-          {canExportTemplatePdf(value, groupId) && (
-            <Button icon={<DownloadOutlined />} disabled={saving || (!readOnly && !!draftConflict)} loading={saveAction === 'export'} onClick={exportPaper}>导出题卡 PDF</Button>
-          )}
           <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
             onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template, true) }}
             renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{ items: [
+              ...(canExportTemplatePdf(value, groupId) ? [{ key: 'export-pdf', label: '导出题卡 PDF', icon: <DownloadOutlined />, disabled: saving || (!readOnly && !!draftConflict), onClick: exportPaper }] : []),
+              ...(canExportTemplatePdf(value, groupId) ? [{ type: 'divider' as const }] : []),
               ...creationActions(lib),
               { type: 'divider' },
               { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)) },
               { key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave },
               { type: 'divider' },
               { key: 'delete', label: '删除当前版式', icon: <DeleteOutlined />, danger: true, disabled: !!group?.frozen || (templateLocked && value.id === official), onClick: removeVersion },
-            ] }}><Button disabled={switchBusy} icon={<DownOutlined />} iconPosition="end">更多操作</Button></Dropdown>} />
+            ] }}><Button disabled={switchBusy} loading={saveAction === 'export'} icon={<DownOutlined />} iconPosition="end">更多操作</Button></Dropdown>} />
         </Space>
       </div> : <div className="template-version-overview">
         <div className="template-actions">
@@ -696,22 +695,19 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
         {paperAi.error && <Alert type="warning" showIcon message={paperAi.error} />}
       </Space>
     </Card>}
-    {banner && <Alert className="template-state-banner" type={banner.type} showIcon message={banner.message} action={<Space wrap size={6}>
-      {banner.switchDraft && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchDraft!)}>编辑草稿</Button>}
-      {banner.switchOfficial && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchOfficial!)}>切回当前发布版</Button>}
-      {banner.canCopyDraft && !banner.switchDraft && !group?.frozen && <Button size="small" disabled={switchBusy} onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>}
-    </Space>} />}
-    {layoutError&&<Alert type="error" showIcon message="题区需要调整" description={layoutError} action={<Button disabled={editDisabled||layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>重新排版</Button>}/>}
-    {draftConflict && <DraftConflictReview conflicts={saver.conflicts(draftConflict)} disabled={switchBusy}
-      onResolve={choices => acceptAiDraft(draftConflict, choices)} />}
-    {saver.error && !draftConflict && <Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space wrap>
-      <Button onClick={()=>void flushWithLatest().catch(()=>{})}>重试保存</Button><Button onClick={async()=>{
+    {draftConflict ? <DraftConflictReview conflicts={saver.conflicts(draftConflict)} disabled={switchBusy}
+      onResolve={choices => acceptAiDraft(draftConflict, choices)} /> : saver.error ? <Alert type="error" showIcon message="草稿未保存" description={saver.error} action={<Space wrap>
+      <Button size="small" onClick={()=>void flushWithLatest().catch(()=>{})}>重试保存</Button><Button size="small" onClick={async()=>{
         try {
           const latest=await latestDraft(value.id)
           if(latest&&(latest.draft_version??0)>(saver.value.draft_version??0))acceptAiDraft(latest)
           else message.info('服务器暂无更新，可重试保存')
         } catch (error) { message.error((error as Error).message) }
-      }}>核对服务器版本</Button></Space>} />}
+      }}>核对服务器版本</Button></Space>} /> : layoutError ? <Alert type="error" showIcon message="题区需要调整" description={layoutError} action={<Button size="small" disabled={editDisabled||layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>重新排版</Button>}/> : banner && <Alert className="template-state-banner" type={banner.type} showIcon message={banner.message} action={<Space wrap size={6}>
+      {banner.switchDraft && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchDraft!)}>编辑草稿</Button>}
+      {banner.switchOfficial && <Button size="small" type="primary" disabled={switchBusy} onClick={() => load(banner.switchOfficial!)}>切回当前发布版</Button>}
+      {banner.canCopyDraft && !banner.switchDraft && !group?.frozen && <Button size="small" disabled={switchBusy} onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>}
+    </Space>} />}
     {value.external_sheet ? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving} persistedVersion={persistedVersion}
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? flushWithLatest() : Promise.reject(new Error('版式已切换'))}

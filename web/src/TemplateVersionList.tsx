@@ -79,16 +79,16 @@ export function TemplateVersionList({ versions, officialId, onSelect, disabled, 
       },
     },
   ]
-  return <Space direction="vertical" size={12} style={{ display: 'flex', minWidth: 0 }}>
-    {(versions.length > 1 || filtered) && <Space wrap size={[10, 8]}>
-      <Input aria-label="搜索版式名称或副标题" placeholder="搜索版式" prefix={<SearchOutlined />} allowClear
+  return <Space direction="vertical" size={12} style={{ width: '100%' }}>
+    {(versions.length > 1 || filtered) && <div className="entity-toolbar">
+      <Input className="entity-search" aria-label="搜索版式名称或副标题" placeholder="搜索版式" prefix={<SearchOutlined />} allowClear
         value={keyword} onChange={event => onViewChange({...view, keyword: event.target.value, page: 1})} />
       {showStatus && <Segmented<VersionListStatus> aria-label="筛选版式状态" value={status}
         onChange={status => onViewChange({...view, status, page: 1})} options={[
           { value: 'all', label: '全部' }, { value: 'draft', label: '草稿' },
           { value: 'published', label: '已发布' }, { value: 'superseded', label: '历史版本' },
         ]} />}
-    </Space>}
+    </div>}
     <Table<Template>
       rowKey="id"
       size="middle"
