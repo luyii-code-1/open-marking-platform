@@ -5,18 +5,6 @@ import pytest
 from deploy.cdn_origin_credentials import initialize
 
 from deploy.deploy_cloud import cdn_configuration, deployment_domains, domain_override, https_connect_address, proxy_caddyfile, set_environment
-from deploy.deploy_cloud import production_domains
-
-
-def test_production_defaults_retire_gfzx_and_preserve_other_aliases():
-    active = {'OMP_DOMAIN': 'omp.gfzx.com', 'OMP_DOMAIN_ALIASES': 'backup.example.org'}
-    assert production_domains(active) == (
-        ('omp.gfzx.com', 'backup.example.org'), ('omp.suda288.com', 'backup.example.org')
-    )
-    with pytest.raises(ValueError):
-        production_domains(active, primary='omp.gfzx.com')
-    with pytest.raises(ValueError):
-        production_domains(active, aliases='om.gfzx.com')
 
 
 def test_domain_configuration_preserves_old_host_until_explicit_retirement():

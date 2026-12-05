@@ -21,10 +21,9 @@ import httpx
 
 REPO=Path(__file__).resolve().parents[1]
 BASE='/opt/openmarkingplatform'
-PRODUCTION_DOMAIN = 'omp.suda288.com'
-RETIRED_DOMAINS = frozenset({'om.gfzx.com', 'omp.gfzx.com'})
 DOMAIN_OVERRIDE='deploy/compose.domains.yaml'
 DOMAIN_ENV_KEYS={'OMP_DOMAIN','OMP_DOMAIN_ALIASES','OMP_RP_ID','OMP_CDN_DOMAIN','OMP_CDN_ORIGIN_HOST'}
+STANDARD_COMPOSE_FILES={'compose.yaml','deploy/compose.production.yaml',DOMAIN_OVERRIDE}
 
 
 def site_domains(environ):
@@ -45,17 +44,6 @@ def deployment_domains(old_values,primary=None,aliases=None):
     else:
         requested['OMP_DOMAIN_ALIASES']=aliases
     return previous,site_domains(requested)
-
-
-def production_domains(active, primary=None, aliases=None):
-    if primary is not None and site_domains({'OMP_DOMAIN': primary})[0] in RETIRED_DOMAINS:
-        raise ValueError('A retired production hostname cannot be the primary domain')
-    previous, requested = deployment_domains(active, PRODUCTION_DOMAIN if primary is None else primary, aliases)
-    if aliases is None:
-        requested = tuple(domain for domain in requested if domain not in RETIRED_DOMAINS)
-    if RETIRED_DOMAINS.intersection(requested):
-        raise ValueError('A retired production hostname cannot be registered')
-    return previous, requested
 
 
 def set_environment(text,values):
@@ -206,7 +194,6 @@ def verify_public_cdn():
 def main():
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
-    from deploy import safeline_release as edge
 
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-verify',action='store_true',help='Use only after deploy/verify.ps1 passed for this commit')
@@ -218,7 +205,7 @@ def main():
     parser.add_argument('--cdn-origin-host',help='Legacy CDN setting for the previous deployment.')
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument('--verify-cdn',action='store_true',help='Verify the deployed CDN over public DNS and HTTPS after edge onboarding.')
-    parser.add_argument('--health-domain',help=f'Use this verification hostname in place of {PRODUCTION_DOMAIN}.')
+    parser.add_argument('--health-domain',help='Check this configured hostname and any newly added hostnames during deployment.')
     parser.add_argument('--connect-address',type=ipaddress.ip_address,
                         help='Connect to this IP for HTTPS verification with the original hostname and certificate checks.')
     maintenance.add_argument('--prune-scanner-installers', action='store_true',
@@ -271,11 +258,12 @@ def main():
         with sftp.file(path,'w') as stream:stream.write(value)
         sftp.chmod(path,mode)
 
-    def compose(path,include_domains=False):
+    def compose(path,include_domains=False,extra_overrides=()):
         base='cd '+shlex.quote(path)+' && docker compose -p omp-production -f compose.yaml -f deploy/compose.production.yaml '
         base+=('-f '+DOMAIN_OVERRIDE+' ' if include_domains else '')
-        if exists(path+'/'+edge.OVERRIDE):
-            base+='-f '+edge.OVERRIDE+' '
+        for override in extra_overrides:
+            if exists(path+'/'+override):
+                base+='-f '+shlex.quote(override)+' '
         return base
 
     def exists(path):
@@ -288,27 +276,32 @@ def main():
     def phase(name,**values):print(json.dumps({'phase':name,**values},ensure_ascii=False),flush=True)
     release=BASE+'/releases/'+revision[:10]
     pool_changed=False
-    edge_promoted=False
     try:
         old=command('readlink -f '+BASE+'/current')
         if not old.startswith(BASE+'/releases/'):raise RuntimeError('Unexpected active release path')
         with sftp.file(BASE+'/deployment.json') as stream:prior=json.load(stream)
         old_revision=prior.get('commit') or prior['source_commit']
         previous_pow=bool(prior.get('pow_enabled',False))
-        migrating=prior.get('ingress')!='safeline'
         subprocess.run(['git','merge-base','--is-ancestor',old_revision,revision],cwd=REPO,check=True)
-        old_compose=compose(old,exists(old+'/'+DOMAIN_OVERRIDE))
+        # Preserve any server-local compose override files attached to the running proxy.
+        raw_configs=command("docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.config_files\"}}' omp-production-proxy-1 2>/dev/null || true")
+        local_overrides=[]
+        old_prefix=old.rstrip('/')+'/'
+        for entry in [item.strip() for item in raw_configs.split(',') if item.strip()]:
+            if entry.startswith(old_prefix):
+                rel=entry[len(old_prefix):]
+                if rel not in STANDARD_COMPOSE_FILES and rel not in local_overrides:
+                    local_overrides.append(rel)
+        old_compose=compose(old,exists(old+'/'+DOMAIN_OVERRIDE),local_overrides)
         active_values={}
         for line in command(old_compose+'config --environment').splitlines():
             key,separator,value=line.partition('=')
             if separator and key in DOMAIN_ENV_KEYS:
                 active_values[key]=value
-        previous_domains,domains=production_domains(active_values,args.domain,args.domain_aliases)
+        previous_domains,domains=deployment_domains(active_values,args.domain,args.domain_aliases)
         cdn_domain,cdn_origin_host=cdn_configuration(active_values,domains,args.cdn_domain,args.cdn_origin_host)
-        if cdn_domain:
-            raise RuntimeError('Configure the public CDN at the SafeLine ingress and retire the old dedicated origin before deployment.')
         cdn_changed=(cdn_domain,cdn_origin_host)!=(active_values.get('OMP_CDN_DOMAIN',''),active_values.get('OMP_CDN_ORIGIN_HOST',''))
-        selected=site_domains({'OMP_DOMAIN':args.health_domain or PRODUCTION_DOMAIN})[0]
+        selected=domains[0] if args.health_domain is None else site_domains({'OMP_DOMAIN':args.health_domain})[0]
         if selected not in domains:
             raise RuntimeError('Health check hostname must be a configured site domain')
         checked_domains=domains if args.health_domain is None else tuple(dict.fromkeys(
@@ -316,7 +309,7 @@ def main():
         config_only=old_revision==revision
         recovery_id=revision
         if config_only:
-            if domains==previous_domains and not previous_pow and not cdn_changed and not migrating:
+            if domains==previous_domains and not previous_pow and not cdn_changed:
                 raise RuntimeError('This source commit and configuration are already deployed')
             if args.clear_existing_archives:
                 raise RuntimeError('Archive cleanup requires a code release')
@@ -330,13 +323,21 @@ def main():
         if not re.fullmatch('[a-zA-Z0-9./:_-]+',image):raise RuntimeError('Invalid image reference')
         tag=image if config_only else 'openmarkingplatform/api:workspace-'+revision[:10]
         command('install -d -m 0755 '+shlex.quote(release+'/deploy'))
-        for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql',
-                         edge.OVERRIDE,edge.ORIGIN,edge.STAGE,edge.MATCHER):
+        managed_deploy_files={'compose.production.yaml','init-postgres.sql','Caddyfile','Dockerfile.caddy',
+                              'compose.domains.yaml','database_backup.py','reset_archives.py'}
+        for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql'):
             if config_only and exists(old+'/'+relative):
                 with sftp.file(old+'/'+relative) as stream:content=stream.read()
             else:
                 content=(REPO/relative).read_bytes()
             write(release+'/'+relative,content)
+        # Carry forward any operator-managed local files under old/deploy (such as host-specific overrides).
+        for name in sftp.listdir(old+'/deploy'):
+            if name in managed_deploy_files:
+                continue
+            src=old+'/deploy/'+name
+            dst=release+'/deploy/'+name
+            command('cp -a '+shlex.quote(src)+' '+shlex.quote(dst))
         if config_only:
             with sftp.file(old+'/deploy/Caddyfile') as stream:content=proxy_caddyfile(stream.read())
             caddy_tag=None
@@ -353,11 +354,13 @@ def main():
                     +shlex.quote(release+'/deploy'),timeout=600)
         write(release+'/deploy/Caddyfile',content)
         write(release+'/'+DOMAIN_OVERRIDE,domain_override(domains,cdn_domain,cdn_origin_host))
-        release_compose=compose(release,include_domains=True)
+        release_compose=compose(release,include_domains=True,extra_overrides=local_overrides)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
                 'OMP_API_DOCS':'off','OMP_POW_ENABLED':'off'}
-        values.update(OMP_CDN_DOMAIN='',OMP_CDN_ORIGIN_HOST='',OMP_CDN_ORIGIN_TOKEN='')
+        values.update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_HOST=cdn_origin_host)
+        if not cdn_domain:
+            values['OMP_CDN_ORIGIN_TOKEN']=''
         if caddy_tag:
             values['OMP_CADDY_IMAGE']=caddy_tag
         if domains[0]!=previous_domains[0] and not active_values.get('OMP_RP_ID'):
@@ -365,10 +368,6 @@ def main():
         write(release+'/.env',set_environment(env,values))
         write(release+'/source-commit.txt',revision+'\n',0o644)
         command(release_compose+'config --quiet')
-        current_proxy_image=caddy_tag or command("docker inspect -f '{{.Config.Image}}' omp-production-proxy-1")
-        origin_options=edge.origin_configuration(command,release,domains,current_proxy_image)
-        edge.preflight(command,release,domains,origin_options,migrating)
-        phase('safeline_preflight_verified',domains=domains)
         if not config_only:
             base_image=command("if docker image inspect openmarkingplatform/api:base >/dev/null 2>&1; then echo openmarkingplatform/api:base; else echo "+shlex.quote(image)+"; fi")
             if not re.fullmatch('[a-zA-Z0-9./:_-]+',base_image):raise RuntimeError('Invalid application base image reference')
@@ -407,11 +406,7 @@ def main():
         proxy_changed=True
         # The API resolves its trusted proxy address at startup.
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
-        if migrating:
-            edge_promoted=True
-            edge.start_edge(command)
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 api worker scheduler',timeout=240)
-        edge.verify_private_origin(command)
         url='https://'+selected
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
             for domain in checked_domains:
@@ -454,7 +449,7 @@ def main():
         command('ln -sfn '+shlex.quote(release)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
         published=True
         image_id=command("docker image inspect --format '{{.Id}}' "+shlex.quote(tag))
-        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'ingress':'safeline','pow_enabled':False,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'pow_enabled':False,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
         if previous_pow:
             pool_changed=True
             command(release_compose+'stop pow-pool',timeout=45)
@@ -484,14 +479,12 @@ def main():
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
-        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'ingress':'safeline','pow_enabled':False,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'SafeLine TLS and both traffic paths, unexposed origin, access analytics, disabled browser challenge, core routes and assistant OAuth'}
+        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'pow_enabled':False,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'HTTPS health, build identity, access analytics, disabled browser challenge, core routes and assistant OAuth'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:
         if changed and old:
             try:
-                if edge_promoted:
-                    edge.start_edge(command,stage=True)
                 if pool_changed and previous_pow:
                     command(old_compose+'up -d --no-build --no-deps pow-pool',timeout=45)
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
