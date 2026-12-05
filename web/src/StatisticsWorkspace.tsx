@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, App, Card, Dropdown, Empty, Input, InputNumber, Popconfirm, Progress, Segmented, Select, Space, Spin, Statistic, Tabs, Tag, Typography } from 'antd'
+import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Spin, Statistic, Tabs, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { MultipleRecordSelect } from './RecordSelect'
-import { FilterSummaryBar, type FilterChip } from './ReportToolkit'
+import { FilterSummaryBar, sanitizeExportFilename, type FilterChip } from './ReportToolkit'
 import { ClassTags } from './SchoolTags'
 import { MultiTagPicker } from './TagPicker'
 import { announceChanges, download, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
@@ -464,6 +464,12 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
   const [filterQuestion, setFilterQuestion] = useState<number>()
   const [filterOption, setFilterOption] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportView, setExportView] = useState<'summary' | 'records' | 'classes'>('summary')
+  const [exportFormat, setExportFormat] = useState<'xlsx' | 'csv'>('xlsx')
+  const [exportFilename, setExportFilename] = useState('')
+  const [exportFilenameEdited, setExportFilenameEdited] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
   const { message } = App.useApp()
   const changeGrades = useCallback((ids: string[]) => {
     setGradeIds(ids)
@@ -539,12 +545,57 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
     setFilterOption(undefined)
   }
 
-  function exportTable(exportView: 'summary' | 'records' | 'classes', format: 'xlsx' | 'csv') {
+  const buildExportFilename = useCallback((targetView: 'summary' | 'records' | 'classes') => {
+    const summarize = (list: string[], limit = 2, unit = '项') => {
+      const clean = [...new Set(list.map(s => String(s || '').trim()).filter(Boolean))]
+      if (!clean.length) return ''
+      return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}${unit}`
+    }
+    const gradeNames = gradeIds.map(id => availableGrades.find(item => item.id === id)?.name || '').filter(Boolean)
+    const classNames = classIds.map(id => availableClasses.find(c => c.id === id)?.name || '').filter(Boolean)
+    const suffix = targetView === 'records' ? '作答明细' : targetView === 'classes' ? '分班统计' : '选项统计'
+    const parts = [
+      summarize(gradeNames),
+      summarize(classTags, 2, '个标签'),
+      summarize(classNames, 2, '班'),
+      name,
+      suffix,
+    ].filter(Boolean)
+    return sanitizeExportFilename(parts.join('-'), `${name}-${suffix}`)
+  }, [gradeIds, availableGrades, classTags, classIds, availableClasses, name])
+
+  const defaultExportFilename = useMemo(() => buildExportFilename(exportView), [buildExportFilename, exportView])
+
+  useEffect(() => {
+    if (exportOpen && !exportFilenameEdited) {
+      setExportFilename(defaultExportFilename)
+    }
+  }, [exportOpen, exportFilenameEdited, defaultExportFilename])
+
+  function openExportModal(targetView: 'summary' | 'records' | 'classes', format: 'xlsx' | 'csv' = 'xlsx') {
+    const safeView = targetView === 'classes' && !usesCandidate ? 'summary' : targetView
+    setExportView(safeView)
+    setExportFormat(format)
+    setExportFilename(buildExportFilename(safeView))
+    setExportFilenameEdited(false)
+    setExportOpen(true)
+  }
+
+  async function runExport() {
+    if (exportBusy) return
     const params = new URLSearchParams(queryString)
     params.set('view', exportView)
-    params.set('format', format)
-    const suffix = exportView === 'records' ? '作答明细' : exportView === 'classes' ? '分班统计' : '选项统计'
-    void download(`${endpoint}/export?${params.toString()}`, `${name} ${suffix}.${format}`).catch(error => message.error(error.message))
+    params.set('format', exportFormat)
+    const finalName = sanitizeExportFilename(exportFilename, defaultExportFilename)
+    setExportBusy(true)
+    try {
+      await download(`${endpoint}/export?${params.toString()}`, `${finalName}.${exportFormat}`)
+      setExportOpen(false)
+    } catch (error) {
+      message.error((error as Error).message)
+    } finally {
+      setExportBusy(false)
+    }
   }
 
   async function changeCollection() {
@@ -645,13 +696,13 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
   ], [usesCandidate, showRecordGrade, rows])
 
   const exportMenuItems = [
-    { key: 'summary-xlsx', label: '选项汇总表（Excel）', onClick: () => exportTable('summary', 'xlsx') },
-    { key: 'summary-csv', label: '选项汇总表（CSV）', onClick: () => exportTable('summary', 'csv') },
-    { key: 'records-xlsx', label: '作答明细表（Excel）', onClick: () => exportTable('records', 'xlsx') },
-    { key: 'records-csv', label: '作答明细表（CSV）', onClick: () => exportTable('records', 'csv') },
+    { key: 'summary-xlsx', label: '选项汇总表（Excel）', onClick: () => openExportModal('summary', 'xlsx') },
+    { key: 'summary-csv', label: '选项汇总表（CSV）', onClick: () => openExportModal('summary', 'csv') },
+    { key: 'records-xlsx', label: '作答明细表（Excel）', onClick: () => openExportModal('records', 'xlsx') },
+    { key: 'records-csv', label: '作答明细表（CSV）', onClick: () => openExportModal('records', 'csv') },
     ...(usesCandidate ? [
-      { key: 'classes-xlsx', label: '分班统计对比表（Excel）', onClick: () => exportTable('classes', 'xlsx') },
-      { key: 'classes-csv', label: '分班统计对比表（CSV）', onClick: () => exportTable('classes', 'csv') },
+      { key: 'classes-xlsx', label: '分班统计对比表（Excel）', onClick: () => openExportModal('classes', 'xlsx') },
+      { key: 'classes-csv', label: '分班统计对比表（CSV）', onClick: () => openExportModal('classes', 'csv') },
     ] : []),
   ]
 
@@ -669,7 +720,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
           )}
           <Button loading={data.loading} onClick={() => void data.reload()}>刷新</Button>
           <Dropdown menu={{ items: exportMenuItems }} disabled={!rows.length}>
-            <Button type="primary" icon={<DownloadOutlined />} disabled={!rows.length}>导出结果</Button>
+            <Button type="primary" icon={<DownloadOutlined />} disabled={!rows.length} onClick={() => openExportModal(view, 'xlsx')}>导出结果</Button>
           </Dropdown>
         </Space>
       }
@@ -921,6 +972,59 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
           />
         </Space>
       )}
+      <Modal
+        title="导出统计结果"
+        open={exportOpen}
+        width={560}
+        okText="下载文件"
+        cancelText="取消"
+        confirmLoading={exportBusy}
+        maskClosable={!exportBusy}
+        keyboard={!exportBusy}
+        closable={!exportBusy}
+        cancelButtonProps={{ disabled: exportBusy }}
+        onCancel={() => !exportBusy && setExportOpen(false)}
+        onOk={() => void runExport()}
+      >
+        <Form layout="vertical" component="div">
+          <Form.Item label="导出内容">
+            <Radio.Group
+              value={exportView}
+              disabled={exportBusy}
+              onChange={e => setExportView(e.target.value)}
+              options={[
+                { label: '选项汇总表', value: 'summary' },
+                { label: '作答明细表', value: 'records' },
+                ...(usesCandidate ? [{ label: '分班统计对比表', value: 'classes' }] : []),
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="文件格式">
+            <Radio.Group
+              value={exportFormat}
+              disabled={exportBusy}
+              onChange={e => setExportFormat(e.target.value)}
+              options={[
+                { label: 'Excel（.xlsx）', value: 'xlsx' },
+                { label: 'CSV（.csv）', value: 'csv' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="导出文件名称" extra="默认自动带上当前筛选的年级、标签、班级与统计项目名称，可直接修改">
+            <Input
+              aria-label="导出文件名称"
+              value={exportFilename}
+              placeholder={defaultExportFilename}
+              disabled={exportBusy}
+              addonAfter={`.${exportFormat}`}
+              onChange={e => {
+                setExportFilename(e.target.value)
+                setExportFilenameEdited(true)
+              }}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
     </Card>
   )
 }
