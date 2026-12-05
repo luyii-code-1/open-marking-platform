@@ -1,8 +1,7 @@
 """Verify this checkout, deploy to the existing cloud stack and rotate its release recovery point.
 
-Authentication: OMP_DEPLOY_ACCESS_DIR may point to a private secure_access module.
-Otherwise set OMP_DEPLOY_HOST, OMP_DEPLOY_USER and OMP_DEPLOY_KEY or
-OMP_DEPLOY_PASSWORD. Credentials are never packaged or printed.
+Authentication defaults to the operator's local SSH deployment profile.
+OMP_DEPLOY_ACCESS_DIR or OMP_DEPLOY_HOST can override it.
 """
 import argparse
 from contextlib import contextmanager
@@ -19,10 +18,11 @@ import sys
 import tarfile
 import time
 import httpx
-import paramiko
 
 REPO=Path(__file__).resolve().parents[1]
 BASE='/opt/openmarkingplatform'
+PRODUCTION_DOMAIN = 'omp.suda288.com'
+RETIRED_DOMAINS = frozenset({'om.gfzx.com', 'omp.gfzx.com'})
 DOMAIN_OVERRIDE='deploy/compose.domains.yaml'
 DOMAIN_ENV_KEYS={'OMP_DOMAIN','OMP_DOMAIN_ALIASES','OMP_RP_ID','OMP_CDN_DOMAIN','OMP_CDN_ORIGIN_HOST'}
 
@@ -45,6 +45,17 @@ def deployment_domains(old_values,primary=None,aliases=None):
     else:
         requested['OMP_DOMAIN_ALIASES']=aliases
     return previous,site_domains(requested)
+
+
+def production_domains(active, primary=None, aliases=None):
+    if primary is not None and site_domains({'OMP_DOMAIN': primary})[0] in RETIRED_DOMAINS:
+        raise ValueError('A retired production hostname cannot be the primary domain')
+    previous, requested = deployment_domains(active, PRODUCTION_DOMAIN if primary is None else primary, aliases)
+    if aliases is None:
+        requested = tuple(domain for domain in requested if domain not in RETIRED_DOMAINS)
+    if RETIRED_DOMAINS.intersection(requested):
+        raise ValueError('A retired production hostname cannot be registered')
+    return previous, requested
 
 
 def set_environment(text,values):
@@ -138,15 +149,13 @@ def verify_domain(http,domain,build):
 
 
 def connect():
-    private=os.getenv('OMP_DEPLOY_ACCESS_DIR')
-    if private:
-        sys.path.insert(0,private)
-        from secure_access import connect as authenticated_connect
-        return authenticated_connect()[0]
-    client=paramiko.SSHClient();client.load_system_host_keys()
-    client.connect(os.environ['OMP_DEPLOY_HOST'],username=os.environ['OMP_DEPLOY_USER'],
-                   key_filename=os.getenv('OMP_DEPLOY_KEY'),password=os.getenv('OMP_DEPLOY_PASSWORD'),timeout=20)
-    return client
+    from deploy.deployment_access import connect as open_connection
+    return open_connection()
+
+
+def prune_scanner_installers(command):
+    script = REPO.joinpath('deploy/scanner_distribution.py').read_text(encoding='utf-8')
+    return json.loads(command(shlex.join(['docker', 'exec', 'omp-production-api-1', 'python', '-c', script]), timeout=120))
 
 
 def verify_separate_assistant_access(http, url):
@@ -207,11 +216,27 @@ def main():
     parser.add_argument('--domain-aliases',help='Set the entire comma-separated hostname alias list. An empty value clears aliases.')
     parser.add_argument('--cdn-domain',help='Pass an empty value to retire a previously configured HTTP origin during migration.')
     parser.add_argument('--cdn-origin-host',help='Legacy CDN setting for the previous deployment.')
-    parser.add_argument('--verify-cdn',action='store_true',help='Verify the deployed CDN over public DNS and HTTPS after edge onboarding.')
-    parser.add_argument('--health-domain',help='Check this configured hostname and any newly added hostnames during deployment.')
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument('--verify-cdn',action='store_true',help='Verify the deployed CDN over public DNS and HTTPS after edge onboarding.')
+    parser.add_argument('--health-domain',help=f'Use this verification hostname in place of {PRODUCTION_DOMAIN}.')
     parser.add_argument('--connect-address',type=ipaddress.ip_address,
                         help='Connect to this IP for HTTPS verification with the original hostname and certificate checks.')
+    maintenance.add_argument('--prune-scanner-installers', action='store_true',
+                             help='Prune previous scanner installers using the running service and current manifests.')
     args=parser.parse_args()
+    if args.prune_scanner_installers:
+        if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
+                                               args.health_domain,args.connect_address,args.pow)) or args.clear_existing_archives:
+            parser.error('--prune-scanner-installers is a separate maintenance action')
+        with connect() as ssh:
+            def remote_command(cmd, timeout):
+                _, stdout, stderr = ssh.exec_command(cmd, timeout=timeout)
+                data, errors = stdout.read(), stderr.read()
+                if stdout.channel.recv_exit_status():
+                    raise RuntimeError(errors.decode('utf-8', 'replace')[-1800:])
+                return data.decode('utf-8')
+            print(json.dumps(prune_scanner_installers(remote_command), ensure_ascii=False))
+        return
     if args.verify_cdn:
         if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
                                                args.health_domain,args.connect_address,args.pow)) or args.clear_existing_archives:
@@ -278,12 +303,12 @@ def main():
             key,separator,value=line.partition('=')
             if separator and key in DOMAIN_ENV_KEYS:
                 active_values[key]=value
-        previous_domains,domains=deployment_domains(active_values,args.domain,args.domain_aliases)
+        previous_domains,domains=production_domains(active_values,args.domain,args.domain_aliases)
         cdn_domain,cdn_origin_host=cdn_configuration(active_values,domains,args.cdn_domain,args.cdn_origin_host)
         if cdn_domain:
             raise RuntimeError('Configure the public CDN at the SafeLine ingress and retire the old dedicated origin before deployment.')
         cdn_changed=(cdn_domain,cdn_origin_host)!=(active_values.get('OMP_CDN_DOMAIN',''),active_values.get('OMP_CDN_ORIGIN_HOST',''))
-        selected=domains[0] if args.health_domain is None else site_domains({'OMP_DOMAIN':args.health_domain})[0]
+        selected=site_domains({'OMP_DOMAIN':args.health_domain or PRODUCTION_DOMAIN})[0]
         if selected not in domains:
             raise RuntimeError('Health check hostname must be a configured site domain')
         checked_domains=domains if args.health_domain is None else tuple(dict.fromkeys(
@@ -440,6 +465,8 @@ def main():
         rotation=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-deployment-backup.py complete '+recovery_id))
         changed=False
         phase('backup_rotation',**rotation)
+        installers = prune_scanner_installers(command)
+        phase('scanner_installer_retention', **installers)
         # Prune older release directories (keep current and previous) and unused images/build cache.
         keep_releases={Path(release).name,Path(old).name}
         keep_images={'openmarkingplatform/api:base',tag,image}
