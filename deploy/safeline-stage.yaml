@@ -2,6 +2,14 @@
 services:
   tengine:
     network_mode: !reset null
+    volumes:
+      # The host's systemd-resolved loopback listener is outside this network namespace.
+      - type: bind
+        source: /run/systemd/resolve/resolv.conf
+        target: /etc/resolv.conf
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       safeline-ce:
         ipv4_address: 172.22.222.11
