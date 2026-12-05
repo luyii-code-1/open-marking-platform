@@ -103,6 +103,81 @@ def store(body:Selection,current=Depends(admin)):
         return put(db,'electives',{**item,'kind_of_subject':body.kind,'student_ids':sorted(ids) if body.kind=='elective' else []},current['id'])
 
 
+def clean_elective_subjects(raw):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(422, '选课标签列表无效')
+    subjects = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise HTTPException(422, '选课标签名称无效')
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > 100:
+            raise HTTPException(422, '科目名称不能超过 100 字')
+        if text not in subjects:
+            subjects.append(text)
+    if len(subjects) > 30:
+        raise HTTPException(422, '单个学生最多设置 30 个选课标签')
+    return subjects
+
+
+def sync_student_electives(db, student_id: str, target_grade_id: str | None, subjects, actor: str, previous_grade_id: str | None = None):
+    """Synchronize a single student's elective memberships in the electives table."""
+    if previous_grade_id and previous_grade_id != target_grade_id:
+        for el in find(db, 'electives', grade_id=previous_grade_id):
+            if el.get('kind_of_subject') == 'required':
+                continue
+            cur_ids = list(el.get('student_ids') or [])
+            if student_id in cur_ids:
+                put(db, 'electives', {**el, 'student_ids': sorted(i for i in cur_ids if i != student_id)}, actor)
+
+    if subjects is None:
+        return
+    if not target_grade_id:
+        raise HTTPException(422, '学生所属班级未关联年级，无法设置选课标签')
+    require(db, target_grade_id, 'grades')
+
+    desired = clean_elective_subjects(subjects)
+    desired_set = set(desired)
+    grade_electives = find(db, 'electives', grade_id=target_grade_id)
+    by_subject = {}
+    for el in grade_electives:
+        subj_name = str(el.get('subject') or '').strip()
+        if subj_name:
+            by_subject[subj_name] = el
+
+    for subj_name, el in by_subject.items():
+        if el.get('kind_of_subject') == 'required':
+            continue
+        cur_ids = set(el.get('student_ids') or [])
+        should_include = subj_name in desired_set
+        if should_include and student_id not in cur_ids:
+            cur_ids.add(student_id)
+            put(db, 'electives', {**el, 'student_ids': sorted(cur_ids)}, actor)
+        elif not should_include and student_id in cur_ids:
+            cur_ids.discard(student_id)
+            put(db, 'electives', {**el, 'student_ids': sorted(cur_ids)}, actor)
+
+    for subj_name in desired:
+        if subj_name in by_subject:
+            continue
+        subject_tag(db, subj_name, actor)
+        put(
+            db,
+            'electives',
+            {
+                'grade_id': target_grade_id,
+                'subject': subj_name,
+                'kind_of_subject': 'elective',
+                'student_ids': [student_id],
+            },
+            actor,
+        )
+
+
 @router.post('/groups/{identifier}/roster/elective')
 def use_elective(identifier:str,current=Depends(admin)):
     with connect() as db:

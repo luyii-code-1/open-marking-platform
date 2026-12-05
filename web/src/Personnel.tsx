@@ -28,6 +28,7 @@ export function Personnel({
   const grades = useResource<Row[]>('/grades', [])
   const subjects = useResource<Row[]>('/subjects', [])
   const subjectTags = useResource<Row[]>('/subject-tags', [])
+  const electives = useResource<Row[]>('/electives', [])
   const tagMap = useResource<{ tags: Row[]; by_student: Record<string, string[]>; colors: Record<string, string> }>(
     '/tags/student-map',
     { tags: [], by_student: {}, colors: {} },
@@ -46,6 +47,7 @@ export function Personnel({
   const [roles, setRoles] = useState<Record<string, { subjects: string[]; homeroom: boolean | null }>>({})
   const [classTags, setClassTags] = useState<string[]>([])
   const [studentTags, setStudentTags] = useState<string[]>([])
+  const [studentElectives, setStudentElectives] = useState<string[]>([])
   const [teacherSubjects, setTeacherSubjects] = useState<string[]>([])
   const [teacherGradeIds, setTeacherGradeIds] = useState<string[]>([])
   const [teacherCustomTags, setTeacherCustomTags] = useState<string[]>([])
@@ -134,6 +136,41 @@ export function Personnel({
     [tagMap.data.tags, customTagNames],
   )
   const studentAllTags = (s: Row) => tagMap.data.by_student?.[s.id] || [...(classes.data.find(c => c.id === s.class_id)?.tags || []), ...(s.tags || [])]
+  const editingStudentGradeId = useMemo(
+    () => classes.data.find(c => c.id === classId)?.grade_id || '',
+    [classes.data, classId],
+  )
+  const requiredSubjectNames = useMemo(
+    () =>
+      [
+        ...new Set(
+          electives.data
+            .filter(el => el.grade_id === editingStudentGradeId && el.kind_of_subject === 'required')
+            .map(el => String(el.subject || '').trim())
+            .filter(Boolean),
+        ),
+      ],
+    [electives.data, editingStudentGradeId],
+  )
+  const electiveSubjectOptions = useMemo(() => {
+    const requiredSet = new Set(requiredSubjectNames)
+    const names = [
+      ...new Set(
+        [
+          ...subjectTags.data.map(t => String(t.name || '').trim()),
+          ...electives.data
+            .filter(el => el.grade_id === editingStudentGradeId)
+            .map(el => String(el.subject || '').trim()),
+          ...SUBJECT_PRESETS,
+        ].filter(name => Boolean(name) && !requiredSet.has(name)),
+      ),
+    ]
+    return names.map(value => ({
+      value,
+      label: value,
+      color: tagColors[value] || 'geekblue',
+    }))
+  }, [subjectTags.data, electives.data, editingStudentGradeId, requiredSubjectNames, tagColors])
   const gradeName = (id: string) => grades.data.find(g => g.id === id)?.name
   const classLabel = (id: string) => {
     const c = classes.data.find(item => item.id === id)
@@ -271,7 +308,7 @@ export function Personnel({
   )
 
   const reloadAll = async () => {
-    await Promise.all([classes.reload(), students.reload(), users.reload(), grades.reload(), tagMap.reload()])
+    await Promise.all([classes.reload(), students.reload(), users.reload(), grades.reload(), subjectTags.reload(), electives.reload(), tagMap.reload()])
   }
 
   async function save() {
@@ -291,7 +328,15 @@ export function Personnel({
               previous_teacher_ids: selected.teacher_ids || [],
             }
           : kind === 'students'
-            ? { name, candidate_number: candidate, class_id: classId, tags: studentTags }
+            ? {
+                name,
+                candidate_number: candidate,
+                class_id: classId,
+                tags: studentTags,
+                ...(electives.loaded && !electives.error && editingStudentGradeId
+                  ? { elective_subjects: studentElectives.filter(s => !requiredSubjectNames.includes(s)) }
+                  : {}),
+              }
             : { name, ...(systemAdmin ? { role } : {}) },
         'PUT',
       )
@@ -402,6 +447,26 @@ export function Personnel({
     setRoles(row.teaching || {})
     setClassTags(Array.isArray(row.tags) ? row.tags.map(String) : [])
     setStudentTags(Array.isArray(row.tags) ? row.tags.map(String) : [])
+    if (type === 'students') {
+      const studentGradeId = classes.data.find(c => c.id === row.class_id)?.grade_id || ''
+      const currentElectives = [
+        ...new Set(
+          electives.data
+            .filter(
+              el =>
+                el.grade_id === studentGradeId &&
+                el.kind_of_subject !== 'required' &&
+                Array.isArray(el.student_ids) &&
+                el.student_ids.includes(row.id),
+            )
+            .map(el => String(el.subject || '').trim())
+            .filter(Boolean),
+        ),
+      ]
+      setStudentElectives(currentElectives)
+    } else {
+      setStudentElectives([])
+    }
     if (type === 'users') {
       const meta = teacherMetaById.get(row.id)
       const taughtIds = (meta?.classes || []).map(c => c.id)
@@ -425,7 +490,7 @@ export function Personnel({
 
   return (
     <>
-      <ErrorNotice error={classes.error || students.error || users.error || grades.error} retry={reloadAll} />
+      <ErrorNotice error={classes.error || students.error || users.error || grades.error || electives.error} retry={reloadAll} />
       <Tabs
         activeKey={tab === 'teaching' ? 'users' : tab}
         onChange={onTab}
@@ -963,7 +1028,33 @@ export function Personnel({
                   ]}
                 />
               </Form.Item>
-              <Form.Item label="个人自定义标签（班级/年级/选科标签自动继承）">
+              <Form.Item
+                label="选课标签"
+                extra={
+                  !editingStudentGradeId ? (
+                    '请先选择行政班后再设置选课标签'
+                  ) : requiredSubjectNames.length > 0 ? (
+                    <Space size={4} wrap style={{ marginTop: 4 }}>
+                      <span>该年级必考科目（自动继承）：</span>
+                      {requiredSubjectNames.map(s => (
+                        <Tag key={s} color={tagColors[s] || 'geekblue'} style={{ marginInlineEnd: 0 }}>
+                          {s}
+                        </Tag>
+                      ))}
+                    </Space>
+                  ) : undefined
+                }
+              >
+                <MultiTagPicker
+                  allowCustom
+                  disabled={!editingStudentGradeId || !electives.loaded || !!electives.error}
+                  value={studentElectives.filter(s => !requiredSubjectNames.includes(s))}
+                  onChange={setStudentElectives}
+                  options={electiveSubjectOptions}
+                  customPlaceholder="输入自定义科目后按回车添加"
+                />
+              </Form.Item>
+              <Form.Item label="个人自定义标签（班级/年级标签自动继承）">
                 <MultiTagPicker
                   allowCustom
                   value={studentTags}
