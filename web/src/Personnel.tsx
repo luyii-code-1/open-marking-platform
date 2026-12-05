@@ -657,7 +657,7 @@ export function Personnel({
                     render: (_, row) => {
                       const cls = teacherMetaById.get(row.id)?.classes || []
                       if (!cls.length) return '—'
-                      const labels = cls.map(c => (c.homeroom ? `${c.label}（班主任）` : c.label))
+                      const labels = cls.map(c => c.label)
                       const labelToId = new Map(cls.map((c, idx) => [labels[idx], c.id]))
                       return (
                         <ClassTags
