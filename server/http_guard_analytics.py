@@ -83,19 +83,23 @@ def _enrich_accounts_and_roles(result):
     accounts = result.get('accounts') or []
     user_ids = {item['actor'] for item in accounts if item.get('actor_kind') == 'user' and item.get('actor')}
     profiles = {}
+    profiles_by_username = {}
     if user_ids:
         try:
             with database.connect() as db:
-                for row in database.find(db, 'user'):
-                    uid = row.get('id')
-                    if uid in user_ids:
-                        profiles[uid] = {
-                            'username': row.get('username') or '',
-                            'name': row.get('name') or '',
-                            'role': row.get('role') or 'teacher',
-                        }
+                for row in db.execute('SELECT id, username, name, role FROM users').fetchall():
+                    entry = {
+                        'username': row['username'] or '',
+                        'name': row['name'] or '',
+                        'role': row['role'] or 'teacher',
+                    }
+                    if row['id']:
+                        profiles[row['id']] = entry
+                    if entry['username']:
+                        profiles_by_username[entry['username']] = entry
         except Exception:
             profiles = {}
+            profiles_by_username = {}
 
     role_buckets = {}
 
@@ -114,7 +118,7 @@ def _enrich_accounts_and_roles(result):
             item['name'] = item.get('actor_label') or item['actor']
             add_role('scanner', 1, item['requests'], item['errors_4xx'] + item['errors_5xx'], item['bytes_out'])
         else:
-            profile = profiles.get(item['actor'])
+            profile = profiles.get(item['actor']) or profiles_by_username.get(item.get('actor_label') or item['actor'])
             role = profile['role'] if profile else 'unknown'
             item['role'] = role
             item['username'] = (profile['username'] if profile else '') or item.get('actor_label') or item['actor']
