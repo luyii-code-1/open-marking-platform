@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { App as AntApp, ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
+  Badge,
   Button,
   CapsuleTabs,
   ConfigProvider as AdmConfigProvider,
@@ -13,30 +14,32 @@ import {
   NoticeBar,
   Popup,
   ProgressBar,
+  PullToRefresh,
   SafeArea,
   SearchBar,
-  Selector,
   Space,
   TabBar,
   Tag,
 } from 'antd-mobile'
 import admZhCN from 'antd-mobile/es/locales/zh-CN'
-import { AuditOutlined, BarChartOutlined, DesktopOutlined, LogoutOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
-import { request, useResource, watchChanges, type User } from './api'
+import { AuditOutlined, BarChartOutlined, DesktopOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
+import { useResource, watchChanges, type User } from './api'
 import { lessonPath, markingPath } from './examNavigation'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { loadPage } from './loadPage'
 import type { Portal } from './Login'
 import { questionLabel } from './mergeQuestions'
+import { MobileAccountPanel } from './MobileAccountPanel'
 import { MobileMarking } from './MobileMarking'
 import { readMobileTask, type Platform } from './mobilePlatform'
+import { MobileTeacherWorkspace } from './MobileTeacherWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { localProjectId, projectQuestions, questionKey, withCachedProjects, type AssignedQuestion, type ProjectFilter, type ReviewProject } from './reviewProjects'
-import { hasUnsentReview, settleReviewWrites } from './reviewStore'
+import { hasUnsentReview } from './reviewStore'
 import { ReviewWorkspace, useReviewWorkspace } from './ReviewWorkspace'
 import { SessionActivity } from './SessionActivity'
-import { THEME_MODE_LABELS, useThemeMode, type ThemeMode } from './themeMode'
+import { useThemeMode } from './themeMode'
 import { getUiTheme } from './uiTheme'
 import { confirmLeaving, type useNavigation } from './useNavigation'
 import { WorkspaceNotificationButton, WorkspaceNotificationsProvider, useWorkspaceNotifications } from './WorkspaceNotifications'
@@ -45,8 +48,6 @@ import './mobile-adm.css'
 
 const MobilePaperLesson = loadPage(() => import('./MobilePaperLesson'))
 const MobileClassResults = loadPage(() => import('./MobileClassResults'))
-const Account = loadPage(() => import('./Account').then(module => ({ default: module.Account })))
-const TeacherWorkspacePanel = loadPage(() => import('./TeacherWorkspacePanel').then(module => ({ default: module.TeacherWorkspacePanel })))
 import type { TeacherWorkspaceData } from './TeacherWorkspacePanel'
 
 type Props = ReturnType<typeof useNavigation> & {
@@ -241,7 +242,9 @@ export default function MobileTeacherApp(props: Props) {
 
 function MobileWorkspace({ user, authToken, page, location, navigate, setPortal, acceptUser, endSession, onSwitchPlatform }: Props) {
   const [filter, setFilter] = useState<ProjectFilter>('in_progress')
-  const { offline } = useReviewWorkspace()
+  const { offline, pendingCount } = useReviewWorkspace()
+  const notifications = useWorkspaceNotifications()
+  const noticeCount = notifications.templateNotices.length + (notifications.slow ? 1 : 0)
   const isLessonSection = location.page === 'lesson' || location.page === 'results'
   const isFullscreenMarking = page === 'marking' && !!location.templateId && !!location.questionId
 
@@ -324,10 +327,10 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
             else if (key === 'account') navigate('#/account')
           }}
         >
-          <TabBar.Item key="marking" icon={<AuditOutlined />} title="我的阅卷" />
+          <TabBar.Item key="marking" icon={<AuditOutlined />} title="我的阅卷" badge={pendingCount > 0 ? pendingCount : undefined} />
           {!offline && <TabBar.Item key="results" icon={<BarChartOutlined />} title="成绩总览" />}
           {!offline && <TabBar.Item key="lesson" icon={<ReadOutlined />} title="试卷讲评" />}
-          <TabBar.Item key="account" icon={<UserOutlined />} title="我的" />
+          <TabBar.Item key="account" icon={<UserOutlined />} title="我的" badge={!offline && noticeCount > 0 ? Badge.dot : undefined} />
         </TabBar>
         <SafeArea position="bottom" />
       </div>
@@ -462,8 +465,14 @@ function MobileHome({
             <div className="m-adm-nav-right">
               {!workspace.offline && <WorkspaceNotificationButton compact />}
               {!workspace.offline && (
-                <button type="button" className="m-adm-nav-btn" aria-label="刷新任务" disabled={catalog.loading} onClick={() => void catalog.reload()}>
-                  <ReloadOutlined spin={catalog.loading} />
+                <button
+                  type="button"
+                  className="m-adm-nav-btn"
+                  aria-label="刷新任务"
+                  disabled={catalog.loading || teacherWorkspace.loading}
+                  onClick={() => void Promise.all([catalog.reload(), teacherWorkspace.reload()])}
+                >
+                  <ReloadOutlined spin={catalog.loading || teacherWorkspace.loading} />
                 </button>
               )}
               <button type="button" className="m-adm-nav-btn" aria-label="切换桌面版" onClick={onSwitchDesktop}>
@@ -476,6 +485,12 @@ function MobileHome({
         </NavBar>
       </div>
 
+      <PullToRefresh
+        disabled={workspace.offline}
+        onRefresh={async () => {
+          if (!workspace.offline) await Promise.all([catalog.reload(), teacherWorkspace.reload()])
+        }}
+      >
       <main className="m-adm-body">
         {workspace.offline && <NoticeBar color="info" wrap content="当前处于离线模式，仅展示本机已缓存的阅卷任务。" />}
         {workspace.pendingCount > 0 && (
@@ -555,14 +570,14 @@ function MobileHome({
         )}
 
         {!workspace.offline && (
-          <TeacherWorkspacePanel
+          <MobileTeacherWorkspace
             data={teacherWorkspace.data}
             loading={teacherWorkspace.loading}
-            onReload={() => void teacherWorkspace.reload()}
             onNavigate={onNavigate}
           />
         )}
       </main>
+      </PullToRefresh>
     </>
   )
 }
@@ -612,6 +627,12 @@ function MobileProjectQuestions({
         </NavBar>
       </div>
 
+      <PullToRefresh
+        disabled={!path}
+        onRefresh={async () => {
+          if (path) await progress.reload()
+        }}
+      >
       <main className="m-adm-body">
         {(progress.error || catalogError) && (
           <ErrorBlock status="default" title="题目任务加载失败" description={progress.error || catalogError}>
@@ -672,6 +693,7 @@ function MobileProjectQuestions({
           </List>
         )}
       </main>
+      </PullToRefresh>
     </>
   )
 }
@@ -691,25 +713,6 @@ function MobileAccount({
   onEnterManagement: () => void
   onLogout: () => void
 }) {
-  const { mode, setMode } = useThemeMode()
-  const workspace = useReviewWorkspace()
-  const notifications = useWorkspaceNotifications()
-  const [loggingOut, setLoggingOut] = useState(false)
-
-  async function handleLogout() {
-    if (!confirmLeaving() || loggingOut) return
-    const ok = await Dialog.confirm({ content: '确认退出当前账号？', confirmText: '退出登录', cancelText: '取消' })
-    if (!ok) return
-    setLoggingOut(true)
-    try {
-      await settleReviewWrites()
-      await request('/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + authToken } }).catch(() => {})
-      onLogout()
-    } finally {
-      setLoggingOut(false)
-    }
-  }
-
   return (
     <>
       <div className="m-adm-header-sticky">
@@ -717,59 +720,14 @@ function MobileAccount({
       </div>
 
       <main className="m-adm-body">
-        <List mode="card" header="账号信息">
-          <List.Item
-            prefix={<div className="m-avatar" aria-hidden="true">{user.name.slice(0, 1)}</div>}
-            title={
-              <div className="m-adm-tag-row">
-                <strong>{user.name}</strong>
-                <Tag color="primary" fill="outline">{user.role === 'manager' ? '管理教师' : '阅卷教师'}</Tag>
-              </div>
-            }
-            description={`账号：${user.username}`}
-          />
-        </List>
-
-        {workspace.offline && (
-          <List mode="card" header="外观主题">
-            <List.Item>
-              <Selector
-                columns={3}
-                value={[mode]}
-                options={(['light', 'dark', 'system'] as ThemeMode[]).map(value => ({ label: THEME_MODE_LABELS[value], value }))}
-                onChange={arr => arr[0] && setMode(arr[0] as ThemeMode)}
-              />
-            </List.Item>
-          </List>
-        )}
-
-        <List mode="card" header="工作区与数据">
-          {workspace.pendingCount > 0 && (
-            <List.Item title="本地待传评分" extra={<Tag color="warning">{workspace.pendingCount} 份</Tag>} arrow onClick={workspace.openQueueModal} />
-          )}
-          {!workspace.offline && (
-            <List.Item title="重要通知" extra={notifications.templateNotices.length + (notifications.slow ? 1 : 0) || '查看'} arrow onClick={() => notifications.setOpen(true)} />
-          )}
-          <List.Item prefix={<DesktopOutlined />} title="切换为桌面版界面" arrow onClick={onSwitchDesktop} />
-          {user.role === 'manager' && (
-            <List.Item title="进入管理后台（桌面版）" arrow onClick={onEnterManagement} />
-          )}
-        </List>
-
-        {!workspace.offline && (
-          <Account user={user} onProfile={onProfile} onLogout={onLogout} />
-        )}
-
-        <Button
-          block
-          color="danger"
-          fill="outline"
-          size="large"
-          loading={loggingOut}
-          onClick={() => void handleLogout()}
-        >
-          <LogoutOutlined /> 退出登录
-        </Button>
+        <MobileAccountPanel
+          user={user}
+          authToken={authToken}
+          onProfile={onProfile}
+          onSwitchDesktop={onSwitchDesktop}
+          onEnterManagement={onEnterManagement}
+          onLogout={onLogout}
+        />
       </main>
     </>
   )
