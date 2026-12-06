@@ -81,7 +81,7 @@ def _browser_record(db, owner_id, browser_token_hash, portal):
 
 
 def _check_portal(current, portal):
-    if is_manager(current) or (portal == 'teaching' and current['role'] == 'teacher'):
+    if is_manager(current):
         return
     raise _error(403, '当前账号没有此助手入口的权限')
 

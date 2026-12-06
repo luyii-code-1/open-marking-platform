@@ -98,7 +98,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession() } },
       ] }}><Button type="text" style={{ paddingInline: 6 }}><Space size={6}><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text></Space></Button></Dropdown></Space></Layout.Header>
       <Layout.Content className={page==='marking'?'page-content marking-content':'page-content'}>
-        {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : 'teaching'} />}
+        {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : user.role === 'teacher' ? undefined : 'teaching'} />}
         {page === 'subject-catalog'&&management&&<SubjectCatalog/>}
         {page === 'electives'&&management&&<Personnel systemAdmin={user.role==='admin'} tab="tags" onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'exams' && <Exams location={location} navigate={navigate} />}

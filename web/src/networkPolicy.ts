@@ -13,7 +13,9 @@ export async function resilientFetch(url:string,init:RequestInit={}){
     let response:Response
     try{response=await fetch(url,{...init,signal:init.signal||AbortSignal.timeout(slow?60000:30000)})}
     catch(error){if(attempt>=2||init.signal?.aborted)throw error;await pause(1000*2**attempt+Math.random()*500,init.signal);continue}
-    if(attempt>=2||![429,502,503,504].includes(response.status))return response
+    const contentType=(response.headers?.get?.('content-type')||'').toLowerCase()
+    const isHtml=contentType.includes('text/html')||contentType.includes('application/xhtml+xml')
+    if(attempt>=2||isHtml||![429,502,503,504].includes(response.status))return response
     const retry=response.headers.get('Retry-After'),seconds=Number(retry)
     const delay=retry?(Number.isFinite(seconds)?seconds*1000:Date.parse(retry)-Date.now()):1000*2**attempt
     if(delay>30000)return response

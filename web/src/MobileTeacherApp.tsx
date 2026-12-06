@@ -290,7 +290,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
       ) : page === 'dashboard' || page === 'marking' || (isLessonSection && offline) ? (
         <MobileHome
           projectId={location.projectId}
-          aiPortal={offline ? undefined : 'teaching'}
+          aiPortal={offline || user.role === 'teacher' ? undefined : 'teaching'}
           filter={filter}
           onFilter={setFilter}
           onProject={id => navigate(markingPath(id))}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginMutation, hasPendingMutations, watchMutations } from './updatePolicy'
 import { ResourceReads } from './resourceReads'
 import { SharedSession,sessionEndedMessage,sessionKey,sessionNoticeKey,type SessionLease } from './sharedSession'
+import { isWafChallengeResponse, notifyWafChallenge, WAF_CHALLENGE_CODE, WAF_CHALLENGE_MESSAGE, watchWafChallengeResolved } from './wafChallenge'
 
 export type Row = Record<string, any> & { id: string }
 export type User = { id: string; username: string; name: string; role: string }
@@ -69,6 +70,7 @@ const resourceReads = new ResourceReads()
 watchMutations(() => resourceReads.invalidate())
 export function announceChanges(roots?:string[]){resourceReads.invalidate();resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
 window.addEventListener('omp-proof-restored',()=>announceChanges())
+window.addEventListener('omp-waf-restored',()=>announceChanges())
 export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
 export class ApiError extends Error { constructor(message: string, public status: number, public code: string | null = null) { super(message) } }
 async function apiFailure(response: Response, path: string, authorization: string | null) {
@@ -98,6 +100,10 @@ export async function request<T = any>(path: string, init: ApiInit = {}): Promis
   try{
     const call = apiResponse(path, init)
     const response = await call.response
+    if (isWafChallengeResponse(response)) {
+      notifyWafChallenge()
+      throw new ApiError(WAF_CHALLENGE_MESSAGE, response.status, WAF_CHALLENGE_CODE)
+    }
     if (!response.ok) {
       const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
@@ -113,6 +119,10 @@ export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promis
   try{
     const call = apiResponse(path, {...init, cache:'no-store'})
     const response = await call.response
+    if (isWafChallengeResponse(response)) {
+      notifyWafChallenge()
+      throw new ApiError(WAF_CHALLENGE_MESSAGE, response.status, WAF_CHALLENGE_CODE)
+    }
     if(!response.ok){
       const detail = await apiFailure(response, path, call.authorization)
       throw new ApiError(typeof detail === 'string' ? detail : `请求失败（${response.status}）`, response.status, response.headers.get('X-OMP-Error-Code'))
@@ -145,12 +155,14 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
       const next=await (hasPendingMutations()?fetchData():resourceReads.read(owner,path,fetchData,refresh))
       if(active())setData(next)
     } catch(e) {
-      if(active()){setError(e instanceof Error?e.message:'请求失败');if(e instanceof ApiError&&[401,403,404].includes(e.status))setData(initialData.current)}
+      if(active()){setError(e instanceof Error?e.message:'请求失败');if(e instanceof ApiError&&e.code!==WAF_CHALLENGE_CODE&&[401,403,404].includes(e.status))setData(initialData.current)}
     } finally {if(active()){setLoading(false);setLoaded(true)}}
   }, [path,options.timeoutMs])
   const reload=useCallback(()=>load(true),[load])
+  const failedRef=useRef(false);failedRef.current=!!error||!loaded
   useEffect(() => { setLoaded(false);if(!path){setData(initialData.current);setLoading(false);setError('')}else void load(false);return()=>{version.current++} }, [path,load])
   useEffect(()=>watchChanges(roots=>{if(options.live!==false&&path&&(!roots||roots.includes(path.split('/')[1].split('?')[0])))void load(false)}),[path,load,options.live])
+  useEffect(()=>watchWafChallengeResolved(()=>{if(path&&failedRef.current)void load(true)}),[path,load])
   return { data, loading, loaded, error, reload, setData }
 }
 export function newQuestion(number: number): Question { return { id: crypto.randomUUID(), number, type: 'subjective', options: 4, answer: [], points: 10, regions: [], rule: { mode: 'exact' }, review_mode: 'single', threshold: 2, threshold_inclusive:false } }
