@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from PIL import Image
 
 from . import db as database
+from .ai_question_units import validate_draft_subjective_labels
 from .compatible_ai_assets import FIGURE_UPLOAD_LIMIT, attach_backgrounds, attach_figure, prepare_figure
 from .compatible_ai_layout import (
     build_draft,
@@ -705,6 +706,11 @@ def _edit_definition(template, changes):
         ids = [q.get('id') if isinstance(q, dict) else None for q in questions]
         if any(not _valid_uuid(identifier) for identifier in ids) or len(set(ids)) != len(ids):
             raise _error(422, '请为每道题保留或填写唯一的标准 UUID')
+        if not template.get('statistics_mode') and not template.get('statistics_sheet'):
+            try:
+                validate_draft_subjective_labels(questions)
+            except ValueError as exc:
+                raise _error(422, str(exc)) from exc
     definition = {**template, **changes}
     if definition.get('paper') not in ('A3', 'A4') or type(definition.get('sides')) is not int or definition['sides'] not in (1, 2):
         raise _error(422, '请选择有效的纸型和面数')
@@ -963,7 +969,7 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
         if _TOKEN_RE.search(encoded):
             raise ValueError('请将凭据放在请求头中，制卡数据只提交题目信息')
         proposal = validate_paper_spec(body, statistics=bool(state.get('statistics')),
-                                       require_subjective_units=bool(state.get('major_subjective_units')))
+                                       require_subjective_units=not bool(state.get('statistics')))
         signature = hashlib.sha256(json.dumps(
             proposal, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False,
         ).encode()).hexdigest()

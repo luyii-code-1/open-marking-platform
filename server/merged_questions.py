@@ -71,6 +71,8 @@ def print_blocks(question):
         if not matched:
             raise TemplateValidationError(f'第{question["number"]}题缺少第{index}项印刷作答区')
         item={**base,**part,'regions':matched}
+        if len(parts)>1:
+            item['_shared_major_frame']=question['id']
         if index==1 and 'print_label' in question:
             item.setdefault('print_label',question['print_label'])
         yield item

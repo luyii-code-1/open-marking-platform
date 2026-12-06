@@ -43,9 +43,16 @@ assert.deepEqual(compactGroups.map(group => {
   const { x, y, width } = group[0].regions[0]
   assert.ok(group.every(q => q.regions[0].x === x && q.regions[0].width === width && q.regions[0].page === 1))
   return [x, y, width]
-}), [[12, 100, 22], [37, 100, 22], [62, 100, 22], [87, 100, 22], [112, 100, 27], [142, 100, 27],
-  [12, 127, 27], [42, 127, 42], [87, 127, 27], [117, 127, 27], [147, 127, 27]])
-assert.deepEqual(choiceCenters(compact[39], compact[39].regions[0]).map(bubble => bubble.x), [51, 56, 61, 66, 71, 76, 81])
+}), [[12, 100, 26.833], [41.833, 100, 26.833], [71.666, 100, 26.833], [101.499, 100, 26.833], [131.332, 100, 31.833], [166.165, 100, 31.835],
+  [12, 127, 31.8], [46.8, 127, 46.8], [96.6, 127, 31.8], [131.4, 127, 31.8], [166.2, 127, 31.8]])
+assert.deepEqual(choiceCenters(compact[39], compact[39].regions[0]).map(bubble => bubble.x), [55.8, 60.8, 65.8, 70.8, 75.8, 80.8, 85.8])
+const trailingLeft = addObjective({ ...template, sides: 1 }, { ...config, numbers: '1-32', columns: 0, options: 4 }, uuid)
+const trailingGroups = [...Map.groupBy(trailingLeft, q => q.choice_group).values()]
+assert.equal(trailingGroups.length, 7)
+assert.equal(trailingGroups[0][0].regions[0].x, 12)
+assert.ok(Math.abs((trailingGroups[5][0].regions[0].x + trailingGroups[5][0].regions[0].width) - 198) < 0.01)
+assert.equal(trailingGroups[6][0].regions[0].x, trailingGroups[0][0].regions[0].x)
+assert.equal(trailingGroups[6][0].regions[0].width, trailingGroups[0][0].regions[0].width)
 
 const partialObstacle = { page: 1, x: 40, y: 109, width: 16, height: 3 }
 const compactWithObstacle = addObjective({ ...template, print_notes: [partialObstacle] },

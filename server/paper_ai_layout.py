@@ -235,32 +235,58 @@ def _new_questions(template, spec, statistics):
 
 
 def _place_choices(choices, slots, panel_width):
+    if not choices:
+        return 0, slots[0][2]
+    groups = [choices[start:start + _CHOICE_ROWS] for start in range(0, len(choices), _CHOICE_ROWS)]
+    min_widths = [12 + (max(question['options'] for question in group) - 1) * 5 for group in groups]
+    if any(width > panel_width for width in min_widths):
+        return None
+    full_width = floor((panel_width + 1e-8) * 1000) / 1000
     slot, y = 0, slots[0][2]
-    offset, band_height = 0, 0
-    for start in range(0, len(choices), _CHOICE_ROWS):
-        group = choices[start:start + _CHOICE_ROWS]
-        width = 12 + (max(question['options'] for question in group) - 1) * 5
-        if width > panel_width:
-            return None
-        height = (len(group) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT
-        if offset + width > panel_width:
-            y += _CHOICE_GROUP_PITCH
-            offset, band_height = 0, 0
-        while y + height > _BOTTOM:
+    slot_columns = {}
+    band_height = 0
+    index = 0
+    while index < len(groups):
+        band = []
+        used = 0.0
+        while index < len(groups):
+            min_w = min_widths[index]
+            needed = min_w if not band else used + _CHOICE_COLUMN_GAP + min_w
+            if needed > full_width + 1e-8:
+                break
+            band.append((groups[index], min_w))
+            used = needed
+            index += 1
+        band_height = max((len(group) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT for group, _ in band)
+        while y + band_height > _BOTTOM:
             slot += 1
             if slot == len(slots):
                 return None
             y = slots[slot][2]
-            offset, band_height = 0, 0
         page, left, _ = slots[slot]
-        for row, question in enumerate(group):
-            question['choice_group'] = group[0]['id']
-            question['shared_choice_frame'] = True
-            question['regions'] = [dict(page=page, x=round(left + offset, 3),
-                                        y=round(y + row * _CHOICE_ROW_PITCH, 3), width=width, height=_CHOICE_HEIGHT)]
-        offset += width + _CHOICE_COLUMN_GAP
-        band_height = max(band_height, height)
-    return slot, y + band_height + 4 if choices else y
+        prev = slot_columns.get(slot)
+        is_trailing = index == len(groups)
+        if prev and is_trailing and len(band) < len(prev) and all(min_w <= prev[i][1] + 1e-8 for i, (_, min_w) in enumerate(band)):
+            placements = [(prev[i][0], prev[i][1]) for i in range(len(band))]
+        else:
+            extra = max(0.0, full_width - used)
+            add = extra / len(band)
+            placements = []
+            cursor = 0.0
+            for i, (_, min_w) in enumerate(band):
+                width = round(full_width - cursor, 3) if i == len(band) - 1 else round(min_w + add, 3)
+                placements.append((round(left + cursor, 3), width))
+                cursor += width + _CHOICE_COLUMN_GAP
+            slot_columns[slot] = placements
+        for (group, _), (col_x, col_width) in zip(band, placements):
+            for row, question in enumerate(group):
+                question['choice_group'] = group[0]['id']
+                question['shared_choice_frame'] = True
+                question['regions'] = [dict(page=page, x=col_x,
+                                            y=round(y + row * _CHOICE_ROW_PITCH, 3), width=col_width, height=_CHOICE_HEIGHT)]
+        if index < len(groups):
+            y += _CHOICE_GROUP_PITCH
+    return slot, y + band_height + 4
 
 
 def _blank_content(widths, available, labels=None):
@@ -326,7 +352,7 @@ def _place_major(question, spec, slots, start, y, width, template, figures):
             return None
         blocks.append(block)
         heights.append(height)
-    slot = _find_column(slots, start, y, sum(heights) + 2 * (len(heights) - 1))
+    slot = _find_column(slots, start, y, sum(heights))
     if slot is None:
         return None
     page, left, top = slots[slot]
@@ -334,9 +360,9 @@ def _place_major(question, spec, slots, start, y, width, template, figures):
     regions = []
     for index, height in enumerate(heights, 1):
         regions.append({**_subjective_region(page, left, position, width, height), 'print_part': index})
-        position += height + 2
+        position += height
     question.update(print_parts=blocks, regions=regions, review_layout='paper')
-    return slot, position
+    return slot, position + 2
 
 
 def _place(template, proposed, figures):

@@ -170,3 +170,25 @@
 .paper-text-editor .rich-editor [data-line-leading]::after{content:'';position:absolute;inset:auto 0 0;border-bottom:1px dashed #abb8c8;pointer-events:none}
 
 .template-version-overview{display:grid;gap:14px;min-width:0}
+.template-hub{display:grid;gap:18px;max-width:1360px;width:100%;margin:0 auto;min-width:0}
+.template-hub-header{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.template-hub-section{display:grid;gap:12px;min-width:0}
+.template-hub-section-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.template-create-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.template-create-card{height:100%;border-color:var(--border-subtle,var(--ant-color-border-secondary,#e3e7ed));transition:border-color .2s ease,box-shadow .2s ease}
+.template-create-card.is-featured{border-color:var(--ant-color-primary-border,#91caff)}
+.template-create-card:hover{border-color:var(--ant-color-primary,#1677ff);box-shadow:0 4px 14px rgba(22,119,255,.08)}
+.template-create-card>.ant-card-body{height:100%;padding:18px}
+.template-create-card-body{display:flex;flex-direction:column;height:100%;gap:8px}
+.template-create-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.template-create-card-icon{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:8px;font-size:18px;color:var(--ant-color-primary,#1677ff);background:var(--ant-color-primary-bg,#e6f4ff)}
+.template-create-card-title{margin:0!important}
+.template-create-card-desc{margin:0!important;flex:1;font-size:13px;line-height:1.65}
+.template-create-card-footer{margin-top:8px}
+.template-reuse-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.template-reuse-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--border-subtle,var(--ant-color-border-secondary,#e3e7ed));border-radius:8px;background:var(--bg-surface,var(--ant-color-bg-container,#fff))}
+.template-reuse-card-main{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.template-reuse-card-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex-shrink:0;border-radius:6px;font-size:15px;color:var(--ant-color-text-secondary,#595959);background:var(--bg-muted,var(--ant-color-fill-quaternary,#f5f7fa))}
+.template-reuse-card-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.template-reuse-card-desc{font-size:12px;line-height:1.5}
+@media(max-width:960px){.template-create-grid{grid-template-columns:1fr}}

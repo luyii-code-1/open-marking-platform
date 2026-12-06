@@ -6,10 +6,12 @@ from unicodedata import normalize
 # Only standalone part markers count here. Section titles may end in a
 # parenthesized number range or a score.
 _NESTED = re.compile(
-    r'^(?:第\s*)?(?:\d+(?:\s*[.、:])?\s*)?'
-    r'\(\s*(?:[0-9]{1,4}|[a-z]|[ivxlcdm]{1,8}|[一二三四五六七八九十甲乙丙丁]{1,4})\s*\)',
+    r'^(?:第\s*)?(?:\d+(?:\s*[.、:_-])?\s*)?'
+    r'(?:\(\s*(?:[0-9]{1,4}|[a-z]|[ivxlcdm]{1,8}|[一二三四五六七八九十甲乙丙丁]{1,4})\s*\)'
+    r'|第\s*(?:[0-9]{1,4}|[一二三四五六七八九十]{1,4})\s*(?:小?问|小题))',
     re.IGNORECASE,
 )
+_SUB_DECIMAL = re.compile(r'^(?:第\s*)?\d+\s*(?:[.．_-]\s*\d+|题\s*(?:\(\s*[0-9一二三四五六七八九十a-z]+\s*\)|第\s*[0-9一二三四五六七八九十]+\s*小?问|问\s*\d+))', re.IGNORECASE)
 _CIRCLED = re.compile(r'^(?:(?:第\s*)?\d+(?:\s*[.．、:：])?\s*)?[①-⑳㉑-㉟㊱-㊿❶-❿]')
 _PRINTED_NUMBER = re.compile(r'(?:第\s*)?(\d{1,6})(?=\s*[.、:题]|\s|$)')
 _NUMBER_ONLY = re.compile(r'(?:第\s*)?\d{1,6}\s*[.、:题]?')
@@ -23,12 +25,24 @@ def major_subjective_label(value, number):
     if not 1 <= len(text) <= 40:
         raise ValueError(f'第 {number} 题的主编号或独立节名称须为 1 至 40 个字符')
     normalized = normalize('NFKC', text)
-    if _NESTED.match(normalized) or _CIRCLED.match(text):
+    if _NESTED.match(normalized) or _SUB_DECIMAL.match(normalized) or _CIRCLED.match(text):
         raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分')
     printed = _PRINTED_NUMBER.match(normalized)
     if printed and int(printed[1]) != number:
         raise ValueError(f'第 {number} 题须沿用原卷主编号 {printed[1]}')
     return text
+
+
+def validate_draft_subjective_labels(questions):
+    """Reject split sub-question labels when editing subjective items in drafts."""
+    for question in questions:
+        if not isinstance(question, dict) or question.get('type') != 'subjective':
+            continue
+        label = question.get('print_label')
+        if isinstance(label, str) and label.strip():
+            number = question.get('number')
+            if type(number) is int and number >= 1:
+                major_subjective_label(label, number)
 
 
 def _part_label(value):

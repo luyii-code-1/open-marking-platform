@@ -89,25 +89,84 @@ export function arrangeObjective(template: Template, ids: string[], { columns, s
       const panelLeft = 12 + panel * (panelWidth + 8)
       const panelRight = panelLeft + panelWidth
       const minHeight = packGroups ? compactChoice.rowHeight : blockHeight
+      let prevBandColumns: { x: number; width: number }[] | undefined
       for (let blockIndex = 0; top + blockIndex * blockPitch + minHeight <= bottom && positions.size < target.length; blockIndex++) {
         const y = Math.round((top + blockIndex * blockPitch) * 1000) / 1000
-        let nextX = Math.ceil((panelLeft - 1e-8) * 1000) / 1000
-        for (let column = 0; (packGroups || column < columns) && positions.size < target.length; column++) {
-          const members = target.slice(positions.size, positions.size + rowsPerBlock)
-          const count = members.length
-          const width = packGroups ? Math.max(...members.map(q => choiceWidth(q.options))) : fixedWidth
-          const height = (count - 1) * compactChoice.pitch + compactChoice.rowHeight
-          if (y + height > bottom) break
-          const block = { page, x: packGroups ? nextX : Math.round((panelLeft + column * (width + gap)) * 1000) / 1000, y, width, height }
-          let obstacle = occupied.find(region => overlaps(region, block))
-          if (packGroups) {
-            while (obstacle && block.x + width <= panelRight + 1e-8) {
+        if (packGroups) {
+          const bandStart = Math.ceil((panelLeft - 1e-8) * 1000) / 1000
+          const bandEnd = Math.floor((panelRight + 1e-8) * 1000) / 1000
+          const band: { members: Question[]; minWidth: number; height: number; x: number }[] = []
+          let cursor = bandStart
+          let nextIndex = positions.size
+          let hadObstacle = false
+          while (nextIndex < target.length) {
+            const members = target.slice(nextIndex, nextIndex + rowsPerBlock)
+            const count = members.length
+            const minWidth = Math.max(...members.map(q => choiceWidth(q.options)))
+            const height = (count - 1) * compactChoice.pitch + compactChoice.rowHeight
+            if (y + height > bottom) break
+            const block = { page, x: cursor, y, width: minWidth, height }
+            let obstacle = occupied.find(region => overlaps(region, block))
+            while (obstacle && block.x + minWidth <= panelRight + 1e-8) {
+              hadObstacle = true
               block.x = Math.ceil((obstacle.x + obstacle.width + gap - 1e-8) * 1000) / 1000
               obstacle = occupied.find(region => overlaps(region, block))
             }
-            if (block.x + width > panelRight + 1e-8) break
-            nextX = block.x + width + gap
-          } else if (obstacle) continue
+            if (block.x + minWidth > panelRight + 1e-8) break
+            band.push({ members, minWidth, height, x: block.x })
+            cursor = block.x + minWidth + gap
+            nextIndex += count
+          }
+          if (!band.length) continue
+          let placements: { x: number; width: number }[]
+          if (!hadObstacle) {
+            const bandHeight = Math.max(...band.map(item => item.height))
+            const fullBandClear = !occupied.some(region => overlaps(region, { page, x: bandStart, y, width: bandEnd - bandStart, height: bandHeight }))
+            const isTrailing = nextIndex === target.length
+            if (prevBandColumns && isTrailing && band.length < prevBandColumns.length
+                && band.every((item, i) => item.minWidth <= prevBandColumns![i].width + 1e-8)) {
+              placements = band.map((_, i) => prevBandColumns![i])
+            } else if (fullBandClear) {
+              const totalWidth = Math.round((bandEnd - bandStart) * 1000) / 1000
+              const used = band.reduce((sum, item) => sum + item.minWidth, 0) + (band.length - 1) * gap
+              const add = Math.max(0, totalWidth - used) / band.length
+              let offset = 0
+              placements = band.map((item, i) => {
+                const width = i === band.length - 1
+                  ? Math.round((totalWidth - offset) * 1000) / 1000
+                  : Math.round((item.minWidth + add) * 1000) / 1000
+                const col = { x: Math.round((bandStart + offset) * 1000) / 1000, width }
+                offset += width + gap
+                return col
+              })
+              prevBandColumns = placements
+            } else {
+              placements = band.map(item => ({ x: item.x, width: item.minWidth }))
+              prevBandColumns = undefined
+            }
+          } else {
+            placements = band.map(item => ({ x: item.x, width: item.minWidth }))
+            prevBandColumns = undefined
+          }
+          for (let i = 0; i < band.length; i++) {
+            const { members } = band[i]
+            const { x, width } = placements[i]
+            const group = `rows-${members[0].id}`
+            for (let row = 0; row < members.length; row++) {
+              const rowY = Math.round((y + row * compactChoice.pitch) * 1000) / 1000
+              positions.set(members[row].id, { region: { page, x, y: rowY, width, height: compactChoice.rowHeight }, group })
+            }
+          }
+          continue
+        }
+        for (let column = 0; column < columns && positions.size < target.length; column++) {
+          const members = target.slice(positions.size, positions.size + rowsPerBlock)
+          const count = members.length
+          const width = fixedWidth
+          const height = (count - 1) * compactChoice.pitch + compactChoice.rowHeight
+          if (y + height > bottom) break
+          const block = { page, x: Math.round((panelLeft + column * (width + gap)) * 1000) / 1000, y, width, height }
+          if (occupied.find(region => overlaps(region, block))) continue
           const group = order === 'row' ? target[0].id : `rows-${members[0].id}`
           for (let row = 0; row < count; row++) {
             const rowY = Math.round((y + row * compactChoice.pitch) * 1000) / 1000

@@ -257,7 +257,9 @@ def pdf(template, only_page=None):
                     c.rect((x-1.6)*mm,(h-y-1.2)*mm,3.2*mm,2.4*mm)
                     c.setFont('Helvetica',5); c.drawCentredString(x*mm,(h-y-.6)*mm,str(digit))
             if standard_notices:sheet_notices.draw(c,template)
+        major_frames={}
         for question in template.get('questions',[]):
+            shared_major=question.get('_shared_major_frame')
             for region_index,region in enumerate(question['regions']):
                 if int(region['page'])!=page: continue
                 x,y,rw,rh=(region[k] for k in ('x','y','width','height'))
@@ -266,7 +268,12 @@ def pdf(template, only_page=None):
                     c.setFillColorRGB(1,1,1);c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm,fill=1,stroke=0);c.setFillColorRGB(0,0,0)
                 tight=question.get('choice_style')=='compact'
                 bracket=question['type']!='subjective' and question.get('choice_style') in ('bracket','compact')
-                if not bracket:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
+                if shared_major:
+                    box=major_frames.get(shared_major)
+                    major_frames[shared_major]=(
+                        min(box[0],x),min(box[1],y),max(box[2],x+rw),max(box[3],y+rh)
+                    ) if box else (x,y,x+rw,y+rh)
+                elif not bracket:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
                 if bracket:c.setFont('Helvetica',2.8*mm)
                 number=question.get('print_label') if question['type']=='subjective' else None
                 number=number or str(question['number'])
@@ -329,6 +336,8 @@ def pdf(template, only_page=None):
                             c.drawImage(str(asset),(x+ix)*mm,(h-(y+iy+ih))*mm,width=iw*mm,height=ih*mm,preserveAspectRatio=True,anchor='c',mask='auto')
                         else:
                             c.drawImage(str(asset),(x+3)*mm,(h-y-rh+3)*mm,width=(rw-6)*mm,height=min(rh-12,question.get('image_height',25))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+        for left,top,right,bottom in major_frames.values():
+            c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
         if template.get('column_frame'):
             sheet_style.draw_choice_frames(c,template,page,h,panels(template),w)
         printed_forbidden = forbidden_regions(template, page)
@@ -343,8 +352,10 @@ def pdf(template, only_page=None):
                     top=sheet_style.body_top(template,page,panel)-(3 if page==1 and panel==0 else 4)
                     c.roundRect((left-1.5)*mm,17*mm,(pw+3)*mm,(h-top-17)*mm,2.5*mm)
             else:
+                for left,top,right,bottom in major_frames.values():
+                    c.roundRect((left-1)*mm,(h-bottom-1)*mm,(right-left+2)*mm,(bottom-top+2)*mm,2*mm)
                 for q in template.get('questions',[]):
-                    if q['type']!='subjective':continue
+                    if q['type']!='subjective' or q.get('_shared_major_frame'):continue
                     for r in q['regions']:
                         if r['page']==page:c.roundRect((r['x']-1)*mm,(h-r['y']-r['height']-1)*mm,(r['width']+2)*mm,(r['height']+2)*mm,2*mm)
             size=min(9,(pw-4)*mm/pdfmetrics.stringWidth(sheet_style.FOOTER,FONT,1))

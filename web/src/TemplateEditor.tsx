@@ -1,17 +1,18 @@
 import { DraftSaver, type DraftConflictResolution } from './draftSaver'
 import {ScoringChanges} from './ScoringChanges'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload, type MenuProps } from 'antd'
+import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Table } from './DataTable'
 import { Button } from './Button'
-import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { ApiError, request, download, newQuestion, send, useResource, type Question, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
 import { canExportTemplatePdf, versionStatusMeta, workbenchBanner } from './templateWorkflow'
 import { Paper, type TextTarget } from './PrintPaper'
-import { TemplateLibrary, type TemplateLibraryActions } from './TemplateLibrary'
-import { TemplateVersionList, type TemplateVersionView } from './TemplateVersionList'
+import { TemplateLibrary } from './TemplateLibrary'
+import { TemplateCreateHub } from './TemplateCreateHub'
+import { type TemplateVersionView } from './TemplateVersionList'
 import { DraftAiActions } from './DraftAiActions'
 import { DraftConflictReview } from './DraftConflictReview'
 import { HierarchyPicker } from './HierarchyPicker'
@@ -114,7 +115,6 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   const saving = !!saveAction || waitingForVersions
   const canStartCompatible = !!(groupId || value.group_id) && !group?.frozen && !templateLocked
   const canStartPaper = !!group && canStartCompatible
-  const paperActionLabel = statistics ? '用原卷生成统计题卡' : '用原卷生成题卡'
   const aiPath = '/groups/' + (groupId || value.group_id) + '/compatible/ai-sessions'
   const aiEditEnabled = hasVersion && !!group && !readOnly && !(statistics && templateLocked)
   const editAi = useExternalTemplateAi(aiPath, value.id, aiEditEnabled && !!value.draft_version, undefined, 'edit')
@@ -566,20 +566,11 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   const hasMissingObjectiveAnswers = !statistics && value.questions.some(q => q.type !== 'subjective' && !q.answer?.length)
   const banner = ready ? workbenchBanner({ value, saved, officialId: official, templateLocked, groupFrozen: !!group?.frozen }) : null
   const libraryDirty = dirty || (!saved.some(t => t.id === value.id) && !saver.savedAt)
-  const creationActions = (lib: TemplateLibraryActions): NonNullable<MenuProps['items']> => [
-    { key: 'new', label: '新建系统题卡', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: () => load(emptyTemplate(groupId, statistics)) },
-    { key: 'paper', label: paperActionLabel, icon: <ImportOutlined />, disabled: !canStartPaper || calibrationPending, onClick: openPaperCreation },
-    { key: 'compatible', label: '已有题卡兼容制版', icon: <ImportOutlined />, disabled: !canStartCompatible, onClick: chooseCompatibleSource },
-    { type: 'divider' },
-    { key: 'lib-use', label: '从题卡库创建', disabled: lib.disabled || lib.groupLocked, onClick: lib.openUse },
-    ...(lib.canTeacher ? [{ key: 'lib-teacher', label: '导入教师题卡或链接', disabled: lib.disabled || lib.groupLocked, onClick: lib.openTeacher }] : []),
-    ...(lib.canAssign ? [{ key: 'lib-assign', label: '创建任务题卡', disabled: lib.disabled || lib.groupLocked, onClick: lib.openAssign }] : []),
-  ]
   return <div className="template-workspace">
     <ErrorNotice error={templates.error || groups.error} retry={() => { void templates.reload(); void groups.reload() }} />
     {waitingForVersions && !templates.error && !groups.error && <Card><Spin /></Card>}
-    {!waitingForVersions && <Card className="template-action-bar" size="small">
-      {ready ? <div className="template-actions">
+    {!waitingForVersions && (ready ? <Card className="template-action-bar" size="small">
+      <div className="template-actions">
         <Space wrap size={8}>
           {groupId && !onVersionChange && <Button disabled={switchBusy} onClick={backToList}>返回版式列表</Button>}
           <Text strong>{value.name || '未命名题卡'}</Text>
@@ -617,28 +608,34 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
             renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{ items: [
               ...(canExportTemplatePdf(value, groupId) ? [{ key: 'export-pdf', label: '导出题卡 PDF', icon: <DownloadOutlined />, disabled: saving || (!readOnly && !!draftConflict), onClick: exportPaper }] : []),
               ...(canExportTemplatePdf(value, groupId) ? [{ type: 'divider' as const }] : []),
-              ...creationActions(lib),
-              { type: 'divider' },
               { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)) },
               { key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave },
+              ...(groupId ? [{ key: 'new-hub', label: '新建其他版式', icon: <PlusOutlined />, disabled: !!group?.frozen, onClick: backToList }] : []),
               { type: 'divider' },
               { key: 'delete', label: '删除当前版式', icon: <DeleteOutlined />, danger: true, disabled: !!group?.frozen || (templateLocked && value.id === official), onClick: removeVersion },
             ] }}><Button disabled={switchBusy} loading={saveAction === 'export'} icon={<DownOutlined />} iconPosition="end">更多操作</Button></Dropdown>} />
         </Space>
-      </div> : <div className="template-version-overview">
-        <div className="template-actions">
-          <Typography.Title level={5} style={{ margin: 0 }}>题卡版式</Typography.Title>
-          <TemplateLibrary hasVersion={false} disabled={switchBusy} value={value} dirty={false} groupId={groupId}
-            onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template, true) }}
-            renderActions={lib => <Dropdown trigger={['click']} menu={{ items: creationActions(lib) }} disabled={switchBusy || !!group?.frozen}>
-              <Button type="primary" icon={<PlusOutlined />} disabled={switchBusy || !!group?.frozen}>新建版式</Button>
-            </Dropdown>} />
-        </div>
-        {group?.frozen && <Alert type="info" showIcon message="本题卡成绩已发布，可查看现有版式" />}
-        <TemplateVersionList versions={saved} officialId={official} disabled={switchBusy} readOnly={!!group?.frozen}
-          view={versionView} onViewChange={setVersionView} onSelect={load} />
-      </div>}
-    </Card>}
+      </div>
+    </Card> : <TemplateLibrary hasVersion={false} disabled={switchBusy} value={value} dirty={false} groupId={groupId}
+      onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template, true) }}
+      renderActions={lib => <TemplateCreateHub
+        groupName={group?.name}
+        statistics={statistics}
+        frozen={!!group?.frozen}
+        disabled={switchBusy}
+        canStartPaper={canStartPaper}
+        canStartCompatible={canStartCompatible}
+        calibrationPending={calibrationPending}
+        versions={saved}
+        officialId={official}
+        view={versionView}
+        onViewChange={setVersionView}
+        onSelect={load}
+        onCreateNative={() => load(emptyTemplate(groupId, statistics))}
+        onCreatePaper={openPaperCreation}
+        onCreateCompatible={chooseCompatibleSource}
+        library={lib}
+      />} />)}
     <Modal title="已有题卡兼容制版" open={sourceOpen} okText="开始制版" onCancel={() => setSourceOpen(false)}
       okButtonProps={{ disabled: switchBusy || !canStartCompatible }}
       onOk={() => { setSourceOpen(false); load(externalTemplate(groupId || value.group_id, source, group?.name, statistics)) }}>
