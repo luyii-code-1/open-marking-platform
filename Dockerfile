@@ -8,14 +8,17 @@ ARG OMP_BUILD_COMMIT=source
 RUN npm run build
 
 FROM ${CLOUD_BASE} AS cloud-release
-ARG OMP_BUILD_COMMIT
 WORKDIR /app
 COPY wheels/ /tmp/cloud-wheels/
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --no-index --find-links=/tmp/cloud-wheels -r requirements.txt \
-    && pip check && rm -rf /tmp/cloud-wheels /app/server /app/web/dist
-COPY server/ /app/server/
+    && pip check && rm -rf /tmp/cloud-wheels
+COPY server/fonts/ /app/server/fonts/
+RUN find /app/server -maxdepth 1 -mindepth 1 ! -name fonts -exec rm -rf {} + \
+    && rm -rf /app/web/dist
+COPY server-code/ /app/server/
 COPY web/dist/ /app/web/dist/
+ARG OMP_BUILD_COMMIT
 LABEL org.opencontainers.image.revision=$OMP_BUILD_COMMIT
 
 FROM python:3.13-slim

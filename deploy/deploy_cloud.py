@@ -172,6 +172,83 @@ def verify_separate_assistant_access(http, url):
         raise RuntimeError('Assistant OAuth did not reject an unregistered client')
 
 
+def fonts_digest(fonts_dir: Path) -> str:
+    """Compute a deterministic short digest over all bundled font files."""
+    hasher = hashlib.sha256()
+    if fonts_dir.is_dir():
+        for path in sorted(p for p in fonts_dir.rglob('*') if p.is_file()):
+            rel = path.relative_to(fonts_dir).as_posix()
+            hasher.update(rel.encode('utf-8'))
+            hasher.update(b'\0')
+            hasher.update(hashlib.sha256(path.read_bytes()).digest())
+    return hasher.hexdigest()[:16]
+
+
+def ensure_remote_fonts(command, sftp, exists, fonts_dir: Path, digest: str, out_dir: Path) -> str:
+    """Reuse or seed the remote font cache so code-only releases avoid re-uploading ~100 MB of fonts."""
+    cache_root = BASE + '/cache/fonts'
+    target = f'{cache_root}/{digest}'
+    ready_flag = f'{target}/.ready'
+    if exists(ready_flag):
+        return target
+
+    command('install -d -m 0755 ' + shlex.quote(cache_root))
+    staging = f'{cache_root}/.{digest}.tmp.{int(time.time())}'
+    verify_py = (
+        'import hashlib, pathlib, sys\n'
+        'root = pathlib.Path(sys.argv[1])\n'
+        'h = hashlib.sha256()\n'
+        'for p in sorted(x for x in root.rglob("*") if x.is_file() and x.name != ".ready"):\n'
+        '    h.update(p.relative_to(root).as_posix().encode())\n'
+        '    h.update(b"\\x00")\n'
+        '    h.update(hashlib.sha256(p.read_bytes()).digest())\n'
+        'print(h.hexdigest()[:16])\n'
+    )
+    seeded = False
+    try:
+        command('rm -rf ' + shlex.quote(staging) + ' && docker cp omp-production-api-1:/app/server/fonts ' + shlex.quote(staging))
+        remote_digest = command('python3 -c ' + shlex.quote(verify_py) + ' ' + shlex.quote(staging)).strip()
+        if remote_digest == digest:
+            command(
+                'touch ' + shlex.quote(staging + '/.ready') + ' && rm -rf ' + shlex.quote(target)
+                + ' && mv ' + shlex.quote(staging) + ' ' + shlex.quote(target)
+            )
+            seeded = True
+        else:
+            command('rm -rf ' + shlex.quote(staging))
+    except Exception:
+        try:
+            command('rm -rf ' + shlex.quote(staging))
+        except Exception:
+            pass
+
+    if not seeded:
+        fonts_tar = out_dir / 'fonts.tar'
+        with tarfile.open(fonts_tar, 'w') as archive:
+            if fonts_dir.is_dir():
+                for path in sorted(p for p in fonts_dir.rglob('*') if p.is_file()):
+                    archive.add(path, arcname=path.relative_to(fonts_dir).as_posix())
+        remote_tar = f'{cache_root}/.{digest}.tar'
+        sftp.put(str(fonts_tar), remote_tar)
+        if command('sha256sum ' + shlex.quote(remote_tar)).split()[0] != hashlib.sha256(fonts_tar.read_bytes()).hexdigest():
+            raise RuntimeError('Font cache upload checksum mismatch')
+        command(
+            'rm -rf ' + shlex.quote(staging) + ' && mkdir -p ' + shlex.quote(staging)
+            + ' && tar -xf ' + shlex.quote(remote_tar) + ' -C ' + shlex.quote(staging)
+            + ' && rm -f ' + shlex.quote(remote_tar)
+            + ' && touch ' + shlex.quote(staging + '/.ready')
+            + ' && rm -rf ' + shlex.quote(target)
+            + ' && mv ' + shlex.quote(staging) + ' ' + shlex.quote(target)
+        )
+
+    command(
+        'for d in ' + shlex.quote(cache_root) + '/*; do '
+        'if [ -d "$d" ] && [ "$(basename "$d")" != ' + shlex.quote(digest) + ' ]; then rm -rf "$d"; fi; '
+        'done'
+    )
+    return target
+
+
 def verify_public_cdn():
     from deploy.waf_release import verify_pow
     with connect() as ssh, ssh.open_sftp() as sftp:
@@ -352,8 +429,25 @@ def main():
             command('docker image inspect '+shlex.quote(caddy_tag)+' >/dev/null 2>&1 || docker build -q -t '
                     +shlex.quote(caddy_tag)+' -f '+shlex.quote(release+'/deploy/Dockerfile.caddy')+' '
                     +shlex.quote(release+'/deploy'),timeout=600)
+        domain_override_json=domain_override(domains,cdn_domain,cdn_origin_host)
         write(release+'/deploy/Caddyfile',content)
-        write(release+'/'+DOMAIN_OVERRIDE,domain_override(domains,cdn_domain,cdn_origin_host))
+        write(release+'/'+DOMAIN_OVERRIDE,domain_override_json)
+        old_caddy_content=b''
+        old_domain_override=''
+        if exists(old+'/deploy/Caddyfile'):
+            with sftp.file(old+'/deploy/Caddyfile') as stream:old_caddy_content=stream.read()
+        if exists(old+'/'+DOMAIN_OVERRIDE):
+            with sftp.file(old+'/'+DOMAIN_OVERRIDE) as stream:old_domain_override=stream.read().decode()
+        running_proxy_image=command("docker inspect --format '{{.Config.Image}}' omp-production-proxy-1 2>/dev/null || true")
+        running_proxy_state=command("docker inspect --format '{{.State.Running}}' omp-production-proxy-1 2>/dev/null || true")
+        proxy_needs_update=(
+            running_proxy_state!='true'
+            or domains!=previous_domains
+            or cdn_changed
+            or old_caddy_content!=content
+            or old_domain_override!=domain_override_json
+            or (caddy_tag is not None and running_proxy_image!=caddy_tag)
+        )
         release_compose=compose(release,include_domains=True,extra_overrides=local_overrides)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
@@ -378,21 +472,35 @@ def main():
             cached=subprocess.run([*dependencies,'--no-index','--find-links',str(wheels)],capture_output=True)
             if cached.returncode:
                 subprocess.run(dependencies,check=True)
+            fonts_dir=REPO/'server'/'fonts'
+            f_digest=fonts_digest(fonts_dir)
+            remote_fonts_dir=ensure_remote_fonts(command,sftp,exists,fonts_dir,f_digest,out)
+            phase('fonts_cached',digest=f_digest)
             bundle=out/'context.tar.gz'
+            def _server_filter(entry):
+                parts=Path(entry.name).parts
+                if '__pycache__' in parts or entry.name.endswith('.pyc'):
+                    return None
+                if len(parts)>=2 and parts[1]=='fonts':
+                    return None
+                return entry
             with tarfile.open(bundle,'w:gz') as archive:
                 archive.add(REPO/'Dockerfile',arcname='Dockerfile')
                 archive.add(REPO/'requirements.txt',arcname='requirements.txt')
                 archive.add(wheels,arcname='wheels')
-                archive.add(REPO/'server',arcname='server',filter=lambda entry:None if '__pycache__' in Path(entry.name).parts or entry.name.endswith('.pyc') else entry)
+                archive.add(REPO/'server',arcname='server-code',filter=_server_filter)
                 archive.add(REPO/'web/dist',arcname='web/dist')
             command('install -d -m 0755 '+shlex.quote(release+'/build'))
             sftp.put(str(bundle),release+'/build/context.tar.gz')
             if command('sha256sum '+shlex.quote(release+'/build/context.tar.gz')).split()[0]!=hashlib.sha256(bundle.read_bytes()).hexdigest():raise RuntimeError('Upload checksum mismatch')
-            phase('building_cloud_image',commit=revision)
-            command('tar -xzf '+shlex.quote(release+'/build/context.tar.gz')+' -C '+shlex.quote(release+'/build'))
+            phase('building_cloud_image',commit=revision,context_bytes=bundle.stat().st_size)
+            command(
+                'tar -xzf '+shlex.quote(release+'/build/context.tar.gz')+' -C '+shlex.quote(release+'/build')
+                +' && mkdir -p '+shlex.quote(release+'/build/server')
+                +' && cp -al '+shlex.quote(remote_fonts_dir)+' '+shlex.quote(release+'/build/server/fonts')
+            )
             command(shlex.join(['docker','build','--pull=false','--target','cloud-release','--build-arg',
-                                'CLOUD_BASE='+base_image,'--build-arg','DEBIAN_MIRROR=https://mirrors.cloud.tencent.com',
-                                '--build-arg','OMP_BUILD_COMMIT='+revision,
+                                'CLOUD_BASE='+base_image,'--build-arg','OMP_BUILD_COMMIT='+revision,
                                 '-q','-t',tag,release+'/build']),timeout=600)
             command('rm -rf '+shlex.quote(release+'/build'))
         # Always take one validated recovery point before a deployment.
@@ -403,9 +511,10 @@ def main():
         phase('backup_verified',backup=backup['backup'])
         if command('readlink -f '+BASE+'/current')!=old:raise RuntimeError('Active release changed during preparation')
         changed=True
-        proxy_changed=True
-        # The API resolves its trusted proxy address at startup.
-        command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
+        if proxy_needs_update:
+            proxy_changed=True
+            # The API resolves its trusted proxy address at startup.
+            command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 api worker scheduler',timeout=240)
         url='https://'+selected
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
@@ -475,7 +584,7 @@ def main():
             'if [ "$img" != "openmarkingplatform/api:base" ] && [ "$img" != '+shlex.quote(tag)+' ] && [ "$img" != '+shlex.quote(image)+' ] && [ "$img" != "openmarkingplatform/api:<none>" ]; then docker rmi "$img" >/dev/null 2>&1 || true; fi; '
             'done; '
             'docker image prune -f >/dev/null 2>&1 || true; '
-            'docker builder prune -f --keep-storage=500MB >/dev/null 2>&1 || true'
+            'docker builder prune -f --keep-storage=2GB >/dev/null 2>&1 || true'
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
