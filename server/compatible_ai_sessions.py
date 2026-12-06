@@ -708,7 +708,7 @@ def _edit_definition(template, changes):
             raise _error(422, '请为每道题保留或填写唯一的标准 UUID')
         if not template.get('statistics_mode') and not template.get('statistics_sheet'):
             try:
-                validate_draft_subjective_labels(questions)
+                validate_draft_subjective_labels(questions, template.get('questions'))
             except ValueError as exc:
                 raise _error(422, str(exc)) from exc
     definition = {**template, **changes}

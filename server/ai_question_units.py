@@ -33,13 +33,21 @@ def major_subjective_label(value, number):
     return text
 
 
-def validate_draft_subjective_labels(questions):
-    """Reject split sub-question labels when editing subjective items in drafts."""
+def validate_draft_subjective_labels(questions, previous_questions=None):
+    """Reject split sub-question labels newly introduced or modified by external AI."""
+    previous = {
+        item.get('id'): item.get('print_label')
+        for item in (previous_questions or [])
+        if isinstance(item, dict) and item.get('id')
+    }
     for question in questions:
         if not isinstance(question, dict) or question.get('type') != 'subjective':
             continue
         label = question.get('print_label')
         if isinstance(label, str) and label.strip():
+            qid = question.get('id')
+            if qid in previous and previous[qid] == label:
+                continue
             number = question.get('number')
             if type(number) is int and number >= 1:
                 major_subjective_label(label, number)
