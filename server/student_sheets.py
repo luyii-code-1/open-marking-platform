@@ -150,7 +150,12 @@ def _authorize_student_sheet(db, group_id: str, student_id: str, current: dict):
         _deny(404, '所属考试或科目不存在')
 
     if not group.get('frozen'):
-        _deny(403, '成绩尚未发布，暂不可查看答题卡')
+        allow_unpublished = False
+        if current['role'] not in ('admin', 'manager'):
+            from .visibility import class_scope
+            allow_unpublished = bool(class_scope(db, current['id'], group.get('subject_id'), published=False))
+        if not allow_unpublished:
+            _deny(403, '成绩尚未发布，暂不可查看答题卡')
 
     try:
         allowed_classes = result_class_scope(db, group, current)

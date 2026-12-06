@@ -21,27 +21,30 @@ STATUSES = {'completed':'已完成','pending':'待结分','absent':'缺考','uns
 
 @router.get('/class-catalog')
 def class_catalog(current=Depends(user)):
-    from .school import group_students
-    from .visibility import result_groups, permits
+    from .school import entity_school_tags, group_students, school_tag_names
+    from .visibility import resolve_teacher_permissions, result_groups
     with connect() as db:
         db.execute('BEGIN')
         admin=current['role'] in ('admin','manager')
-        visible=None if admin else result_groups(db,current['id'])
+        ctx=None if admin else resolve_teacher_permissions(db,current['id'])
+        visible=None if admin else result_groups(db,current['id'],ctx=ctx)
         classes={c['id']:c for c in objects(db,'classes')};subjects={s['id']:s for s in objects(db,'subjects')}
         students={s['id']:s for s in objects(db,'students')};submissions=objects(db,'submissions');grades={g['id']:g['name'] for g in objects(db,'grades')}
+        school_names=school_tag_names(db)
         cards=[]
         for card in objects(db,'groups'):
             if not card.get('template_id') or (visible is not None and card['id'] not in visible):continue
             subject=subjects.get(card['subject_id'])
             if not subject:continue
+            is_pub=bool(card.get('frozen'))
             members=group_students(db,card)
             ids={s['class_id'] for s in members or []}
             for sub in submissions:
                 if sub['group_id']!=card['id']:continue
                 student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
                 if student.get('class_id'):ids.add(student['class_id'])
-            ids={cid for cid in ids if cid in classes and (admin or permits(classes[cid],current['id'],subject['name'].strip()))}
-            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(card.get('conversion_id')),'published':bool(card.get('frozen'))})
+            ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip(),published=is_pub))}
+            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(card.get('conversion_id')),'published':is_pub})
         projects=[]
         for project in reversed(objects(db,'projects')):
             if project.get('category')=='statistics':continue
@@ -51,7 +54,9 @@ def class_catalog(current=Depends(user)):
             rows=[]
             for cid in ids:
                 cls=classes[cid];grade=grades.get(cls.get('grade_id'),cls.get('grade',''))
-                rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'all_subjects':admin or cls.get('teaching',{}).get(current['id'],{}).get('homeroom') is True})
+                schools=entity_school_tags(cls.get('tags',[]),school_names)
+                all_subj=admin or ctx.all_subjects_for_class(cid,published=True) or ctx.all_subjects_for_class(cid,published=False)
+                rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj})
             projects.append({'id':project['id'],'name':project['name'],'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
         return {'projects':projects}
 

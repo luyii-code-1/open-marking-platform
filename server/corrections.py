@@ -197,6 +197,18 @@ def enroll_replacement_student(db, group, submission, template, actor):
     enroll_students_in_group(db, group, [student], actor)
 
 
+def _page_matches_submission_number(db, submission, page_number):
+    if page_number == submission.get('candidate_number'):
+        return True
+    if not page_number:
+        return False
+    student = get(db, submission.get('student_id'), 'students')
+    if not student:
+        return False
+    from .candidate_numbers import all_numbers
+    return page_number in all_numbers(student)
+
+
 @router.post('/submissions/{identifier}/replace-page')
 def replace_page(identifier:str,body:dict,current=Depends(admin)):
     reason(body)
@@ -209,7 +221,7 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
         if not 0<=index<len(submission['pages']): raise HTTPException(422,'页码超出范围')
         page=require(db,body.get('page_id'),'pages'); batch=require(db,page['batch_id'],'scan-batches')
         if batch['template_id']!=submission['template_id'] or page['status']!='recognized' or page.get('excluded') or page['side']!=('front' if index==0 else 'back'): raise HTTPException(409,'替换页与答卷版式或面不一致')
-        if index==0 and page.get('candidate_number')!=submission['candidate_number']: raise HTTPException(409,'替换页考号不符')
+        if index==0 and not _page_matches_submission_number(db, submission, page.get('candidate_number')): raise HTTPException(409,'替换页考号不符')
         if any(page['id'] in s['pages'] for s in objects(db,'submissions')): raise HTTPException(409,'替换页面已被其他答卷使用')
         template=require(db,submission['template_id'],'templates')
         if index == 0:
@@ -254,7 +266,7 @@ def attach_pages(identifier:str,body:dict,current=Depends(admin)):
         for index,pid in enumerate(ids):
             page=require(db,pid,'pages');batch=require(db,page['batch_id'],'scan-batches')
             if pid in used or batch['template_id']!=template['id'] or page['status']!='recognized' or page.get('excluded') or page['side']!=('front' if index==0 else 'back'):raise HTTPException(409,'补齐页面的题卡、面、状态或归属不符')
-            if index==0 and page.get('candidate_number')!=submission['candidate_number']:raise HTTPException(409,'补齐页面考号不符')
+            if index==0 and not _page_matches_submission_number(db, submission, page.get('candidate_number')):raise HTTPException(409,'补齐页面考号不符')
             page['linked_submission_id']=identifier;put(db,'pages',page,current['id'])
         enroll_replacement_student(db, group, submission, template, current['id'])
         invalidate(db,submission,{q['id'] for q in template['questions']},current['id'])

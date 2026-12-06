@@ -167,8 +167,9 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                              'confirmed_students':len({s['student_id'] for s in valid}),
                              'confirmed_sheets':sum(bool(s.get('pages')) for s in valid),
                              'unassigned_sheets':sum(bool(s.get('pages')) and not s.get('room_tags') for s in valid),
-                             'roster': [{'id': s['id'], 'candidate_number': s['candidate_number'], 'name': s['name'],
-                                         'in_roster': s['id'] in current_ids} for s in directory.values()]})
+                             'roster': [{'id': s['id'], 'candidate_number': s['candidate_number'],
+                                         'extra_candidate_numbers': list(s.get('extra_candidate_numbers') or []),
+                                         'name': s['name'], 'in_roster': s['id'] in current_ids} for s in directory.values()]})
         from .room_tags import view,progress
         rooms=[] if statistics else [{**view(db,[t])[0],**progress(db,t)} for t in find(db,'room-tags',project_id=identifier)]
         return {'protocol': 'omp-scanner-4', 'engine_version': ENGINE_VERSION,
@@ -382,7 +383,7 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
                     number = result['candidate_number']
                     matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
                         missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
-                    if any(s.get('pages') or s.get('status')=='absent' for s in find(db,'submissions',group_id=group['id'],candidate_number=result['candidate_number'])):
+                    if any((s.get('pages') or s.get('status')=='absent') and (s.get('student_id')==matched_student['id'] or s.get('candidate_number')==result['candidate_number']) for s in find(db,'submissions',group_id=group['id'])):
                         raise HTTPException(409,'此考生已有答卷')
             if existing:
                 fields = [('batch_id', identifier), ('side', side), ('sequence', sequence), ('sha256', result['source_sha256']), ('normalized_sha256', result['normalized_sha256']), ('upload_format', result.get('upload_format'))]

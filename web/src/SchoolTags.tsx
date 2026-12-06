@@ -21,6 +21,8 @@ export const TAG_COLOR_CHOICES = [
 
 const presetTagColors: Record<string, string> = {
   班主任: 'gold',
+  学科组长: 'cyan',
+  年级段长: 'volcano',
   直卓: 'purple',
   卓越: 'blue',
   重点: 'geekblue',

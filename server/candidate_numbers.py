@@ -1,26 +1,77 @@
 """Match candidate numbers to one student while preserving explicit leading zeros."""
-import json
+import re
 from fastapi import HTTPException
+from .db import objects
+
+MAX_EXTRA_NUMBERS = 20
 
 
-def validate(db, number, student_id=None):
-    if not isinstance(number,str) or not number.isascii() or not number.isdigit():
-        raise HTTPException(422,'准考证号应为数字字符串')
-    duplicate=db.execute("""SELECT 1 FROM objects WHERE kind='students' AND deleted=0
-        AND CAST(json_extract(body,'$.candidate_number') AS TEXT)=? AND id IS NOT ? LIMIT 1""",(number,student_id)).fetchone()
-    if duplicate:
-        raise HTTPException(409,'准考证号已存在')
+def all_numbers(student):
+    """Return primary candidate number followed by deduplicated extra numbers."""
+    primary = str(student.get('candidate_number') or '').strip()
+    seen = []
+    if primary:
+        seen.append(primary)
+    for item in student.get('extra_candidate_numbers') or []:
+        text = str(item or '').strip()
+        if text and text not in seen:
+            seen.append(text)
+    return seen
+
+
+def clean_extra_numbers(raw, primary=None):
+    """Normalize and validate extra candidate numbers as a deduplicated list."""
+    if raw is None or raw == '':
+        return []
+    if isinstance(raw, str):
+        items = [part for part in re.split(r'[,，、;/|\s]+', raw.strip()) if part]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        raise HTTPException(422, '附加准考证号格式无效')
+    primary_text = str(primary).strip() if primary is not None else None
+    cleaned = []
+    for item in items:
+        if not isinstance(item, str):
+            text = str(item).strip()
+        else:
+            text = item.strip()
+        if not text:
+            continue
+        if not text.isascii() or not text.isdigit() or not 1 <= len(text) <= 32:
+            raise HTTPException(422, '附加准考证号应为 1 至 32 位数字字符串')
+        if primary_text and text == primary_text:
+            continue
+        if text not in cleaned:
+            cleaned.append(text)
+    if len(cleaned) > MAX_EXTRA_NUMBERS:
+        raise HTTPException(422, f'单名学生最多设置 {MAX_EXTRA_NUMBERS} 个附加准考证号')
+    return cleaned
+
+
+def validate(db, number, student_id=None, extra_numbers=None):
+    if not isinstance(number, str) or not number.isascii() or not number.isdigit() or not 1 <= len(number) <= 32:
+        raise HTTPException(422, '准考证号应为数字字符串')
+    extras = clean_extra_numbers(extra_numbers, primary=number)
+    targets = {number, *extras}
+    for student in objects(db, 'students'):
+        if student_id is not None and student.get('id') == student_id:
+            continue
+        overlap = targets & set(all_numbers(student))
+        if overlap:
+            raise HTTPException(409, f'准考证号已存在：{sorted(overlap)[0]}')
+    return extras
 
 
 def by_number(students):
     """None denotes a number shared by different identities in a legacy dataset."""
-    result={}
+    result = {}
     for student in students:
-        number=str(student['candidate_number'])
-        if number in result and (result[number] is None or result[number]['id']!=student['id']):
-            result[number]=None
-        else:
-            result[number]=student
+        for number in all_numbers(student):
+            if number in result and (result[number] is None or result[number]['id'] != student['id']):
+                result[number] = None
+            else:
+                result[number] = student
     return result
 
 
@@ -34,7 +85,7 @@ def valid_scan_number(number, template):
 
 def scanner_student_index(db, group):
     """All school identities plus the original exam snapshot for legacy custom lists."""
-    from .db import get, objects
+    from .db import get
     students = objects(db, 'students')
     if not group.get('grade_id') and group.get('roster_mode') not in ('open', 'grade', 'selected'):
         roster = get(db, group.get('roster_id'), 'rosters') or {}
@@ -59,10 +110,16 @@ def resolve_scanned_students(db, group, numbers, *, missing_status=409,
     return resolved
 
 
-def check_scanned_numbers(db,numbers):
-    duplicate=db.execute("""SELECT 1 FROM objects WHERE kind='students' AND deleted=0
-        AND CAST(json_extract(body,'$.candidate_number') AS TEXT) IN (SELECT value FROM json_each(?))
-        GROUP BY CAST(json_extract(body,'$.candidate_number') AS TEXT) HAVING count(*)>1 LIMIT 1""",
-        (json.dumps(numbers),)).fetchone()
-    if duplicate:
-        raise HTTPException(409,'准考证号对应多个学生，请先核对学生资料')
+def check_scanned_numbers(db, numbers):
+    target = {str(n) for n in numbers if n}
+    if not target:
+        return
+    owners = {}
+    for student in objects(db, 'students'):
+        sid = student.get('id')
+        for num in all_numbers(student):
+            if num in target:
+                owner = owners.get(num)
+                if owner is not None and owner != sid:
+                    raise HTTPException(409, '准考证号对应多个学生，请先核对学生资料')
+                owners[num] = sid

@@ -43,6 +43,10 @@ export function MobileAccountPanel({
   const workspace = useReviewWorkspace()
   const notifications = useWorkspaceNotifications()
   const teaching = useResource<Row[]>(!workspace.offline && user.role === 'teacher' ? '/teaching/mine' : null, [])
+  const myPermissions = useResource<{ school_tags: string[]; permission_tags: Row[] }>(
+    !workspace.offline && user.role === 'teacher' ? '/teaching/my-permissions' : null,
+    { school_tags: [], permission_tags: [] },
+  )
   const passkeys = useResource<Row[]>(!workspace.offline ? '/auth/passkeys' : null, [])
 
   const [sheet, setSheet] = useState<ActiveSheet>(null)
@@ -335,6 +339,16 @@ export function MobileAccountPanel({
         </div>
         <div className="m-adm-popup-body">
           {teaching.error && <NoticeBar color="error" wrap content={teaching.error} />}
+          {(myPermissions.data.school_tags.length > 0 || myPermissions.data.permission_tags.length > 0) && (
+            <List mode="card" header="所属学校与权限标签">
+              {myPermissions.data.school_tags.length > 0 && (
+                <List.Item title="所属学校" extra={myPermissions.data.school_tags.join('、')} />
+              )}
+              {myPermissions.data.permission_tags.map(pt => (
+                <List.Item key={pt.id} title={pt.name} description={pt.summary} />
+              ))}
+            </List>
+          )}
           {teaching.data.length === 0 ? (
             <Empty description="暂无任教班级记录" />
           ) : (

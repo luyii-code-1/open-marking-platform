@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { App, Card, ColorPicker, Divider, Form, Input, Modal, Segmented, Select, Space, Tag, Typography } from 'antd'
+import { App, Card, Checkbox, ColorPicker, Divider, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import { Table } from './DataTable'
 import { Button } from './Button'
@@ -8,14 +8,44 @@ import { ErrorNotice } from './ErrorNotice'
 import { RecordPicker } from './RecordPicker'
 import { MultipleRecordSelect } from './RecordSelect'
 import { ClassTags, DEFAULT_CLASS_TAGS, TAG_COLOR_CHOICES, classTagColor, gradeColor } from './SchoolTags'
-import { TagPicker } from './TagPicker'
+import { MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { request, send, useResource, type Row } from './api'
 
-type CategoryFilter = 'all' | 'custom' | 'grade' | 'elective'
+type CategoryFilter = 'all' | 'role' | 'school' | 'custom' | 'grade' | 'elective'
+
+type PermissionConfig = {
+  enabled: boolean
+  school_mode: 'teacher' | 'all' | 'selected'
+  school_tags: string[]
+  grade_mode: 'teacher' | 'all' | 'selected'
+  grade_ids: string[]
+  class_mode: 'all' | 'tags' | 'selected' | 'taught'
+  class_tags: string[]
+  class_ids: string[]
+  subject_mode: 'all' | 'teacher' | 'selected'
+  subjects: string[]
+  include_unpublished: boolean
+}
+
+const DEFAULT_PERMS: PermissionConfig = {
+  enabled: false,
+  school_mode: 'teacher',
+  school_tags: [],
+  grade_mode: 'teacher',
+  grade_ids: [],
+  class_mode: 'all',
+  class_tags: [],
+  class_ids: [],
+  subject_mode: 'all',
+  subjects: [],
+  include_unpublished: true,
+}
 
 const categoryLabels: Record<string, string> = {
   grade: '内置 · 年级',
   elective: '内置 · 选科',
+  role: '内置 · 权限',
+  school: '学校标签',
   custom: '自定义标签',
 }
 
@@ -23,16 +53,22 @@ export function TagsManager({
   classes,
   students,
   grades,
+  users = [],
+  subjectNames = [],
   onChanged,
   onFilterByTag,
   onFilterClassesByTag,
+  onFilterTeachersByTag,
 }: {
   classes: Row[]
   students: Row[]
   grades: Row[]
+  users?: Row[]
+  subjectNames?: string[]
   onChanged: () => Promise<unknown>
   onFilterByTag?: (tagName: string) => void
   onFilterClassesByTag?: (row: Row) => void
+  onFilterTeachersByTag?: (tagName: string) => void
 }) {
   const tags = useResource<Row[]>('/tags', [])
   const electives = useResource<Row[]>('/electives', [])
@@ -41,11 +77,14 @@ export function TagsManager({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Row | null>(null)
+  const [createCategory, setCreateCategory] = useState<'custom' | 'school'>('custom')
   const [name, setName] = useState('')
   const [color, setColor] = useState('blue')
   const [description, setDescription] = useState('')
   const [classIds, setClassIds] = useState<string[]>([])
   const [studentIds, setStudentIds] = useState<string[]>([])
+  const [teacherIds, setTeacherIds] = useState<string[]>([])
+  const [perms, setPerms] = useState<PermissionConfig>(DEFAULT_PERMS)
   const [busy, setBusy] = useState(false)
 
   // Elective member editor state (for built-in elective tags)
@@ -64,11 +103,37 @@ export function TagsManager({
     return c ? [gradeName(c.grade_id), c.name].filter(Boolean).join(' · ') : ''
   }
 
+  const schoolTagOptions = useMemo(
+    () => tags.data.filter(t => t.category === 'school').map(t => ({ value: String(t.name), label: String(t.name), color: t.color || 'geekblue' })),
+    [tags.data],
+  )
+  const customClassTagOptions = useMemo(
+    () => [
+      ...new Set([
+        ...DEFAULT_CLASS_TAGS,
+        ...tags.data.filter(t => t.category === 'custom').map(t => String(t.name)),
+        ...classes.flatMap(c => (Array.isArray(c.tags) ? c.tags.map(String) : [])),
+      ].filter(Boolean)),
+    ].map(value => ({ value, label: value })),
+    [tags.data, classes],
+  )
+  const subjectOptions = useMemo(
+    () => [...new Set([...subjectNames, ...SUBJECT_PRESETS].filter(Boolean))].map(value => ({ value, label: value })),
+    [subjectNames],
+  )
+  const teacherRecords = useMemo(() => users.filter(u => u.role === 'teacher' || teacherIds.includes(u.id)), [users, teacherIds])
+
   const visibleTags = useMemo(() => {
     const q = search.trim().toLowerCase()
     return tags.data.filter(t => {
       if (category !== 'all' && t.category !== category) return false
-      if (q && !String(t.name || '').toLowerCase().includes(q) && !String(t.description || '').toLowerCase().includes(q)) return false
+      if (
+        q &&
+        !String(t.name || '').toLowerCase().includes(q) &&
+        !String(t.description || '').toLowerCase().includes(q) &&
+        !String(t.permission_summary || '').toLowerCase().includes(q)
+      )
+        return false
       return true
     })
   }, [tags.data, category, search])
@@ -85,13 +150,16 @@ export function TagsManager({
     setElectiveStudentIds(Array.isArray(entry?.student_ids) ? entry.student_ids : [])
   }
 
-  const openCreate = () => {
+  const openCreate = (initialCategory: 'custom' | 'school' = 'custom') => {
     setEditing(null)
+    setCreateCategory(initialCategory)
     setName('')
-    setColor('blue')
+    setColor(initialCategory === 'school' ? 'geekblue' : 'blue')
     setDescription('')
     setClassIds([])
     setStudentIds([])
+    setTeacherIds([])
+    setPerms(DEFAULT_PERMS)
     setModalOpen(true)
   }
 
@@ -102,6 +170,19 @@ export function TagsManager({
     setDescription(row.description || '')
     setClassIds(Array.isArray(row.class_ids) ? row.class_ids : [])
     setStudentIds(Array.isArray(row.direct_student_ids) ? row.direct_student_ids : [])
+    setTeacherIds(Array.isArray(row.teacher_ids) ? row.teacher_ids : [])
+    const rawPerms = row.permissions || {}
+    setPerms({
+      ...DEFAULT_PERMS,
+      ...rawPerms,
+      enabled: Boolean(rawPerms.enabled),
+      school_tags: Array.isArray(rawPerms.school_tags) ? rawPerms.school_tags : [],
+      grade_ids: Array.isArray(rawPerms.grade_ids) ? rawPerms.grade_ids : [],
+      class_tags: Array.isArray(rawPerms.class_tags) ? rawPerms.class_tags : [],
+      class_ids: Array.isArray(rawPerms.class_ids) ? rawPerms.class_ids : [],
+      subjects: Array.isArray(rawPerms.subjects) ? rawPerms.subjects : [],
+      include_unpublished: rawPerms.include_unpublished !== false,
+    })
     if (row.category === 'elective') {
       const firstGrade =
         electives.data.find(e => e.subject === row.name)?.grade_id ||
@@ -140,24 +221,35 @@ export function TagsManager({
     if (!name.trim() || busy) return
     setBusy(true)
     try {
+      const effectiveCategory = editing ? editing.category : createCategory
       if (!editing) {
         await send('/tags', {
           name: name.trim(),
+          category: createCategory,
           color,
           description: description.trim(),
           class_ids: classIds,
           student_ids: studentIds,
+          teacher_ids: teacherIds,
+          ...(createCategory === 'custom' ? { permissions: perms } : {}),
         })
         message.success('标签已创建')
       } else {
-        const body: Record<string, unknown> = {
-          name: name.trim(),
-          color,
+        const body: Record<string, unknown> = { color }
+        if (editing.category !== 'role') {
+          body.name = name.trim()
+        }
+        if (editing.id === 'role:subject_leader' || editing.id === 'role:grade_leader') {
+          body.teacher_ids = teacherIds
         }
         if (!editing.builtin) {
           body.description = description.trim()
           body.class_ids = classIds
           body.student_ids = studentIds
+          body.teacher_ids = teacherIds
+          if (effectiveCategory === 'custom') {
+            body.permissions = perms
+          }
         }
         await send(`/tags/${encodeURIComponent(editing.id)}`, body, 'PUT')
         message.success('标签已更新')
@@ -185,13 +277,16 @@ export function TagsManager({
   )
 
   const isHex = /^#[0-9a-fA-F]{6}$/.test(color)
+  const effectiveCategory = editing ? editing.category : createCategory
+  const canEditTeachers =
+    !editing?.builtin || editing?.id === 'role:subject_leader' || editing?.id === 'role:grade_leader'
 
   return (
     <Card>
       <ErrorNotice error={tags.error || electives.error} retry={() => Promise.all([tags.reload(), electives.reload()])} />
       {validSelectedIds.length > 0 && (
         <div className="selection-action-bar">
-          <span className="selection-action-summary">已选 {validSelectedIds.length} 个自定义标签</span>
+          <span className="selection-action-summary">已选 {validSelectedIds.length} 个标签</span>
           <Space size={8}>
             <BatchDeleteButton
               kind="tags"
@@ -222,7 +317,7 @@ export function TagsManager({
           <div className="entity-toolbar">
             <Input.Search
               className="entity-search"
-              placeholder="搜索标签名称或说明"
+              placeholder="搜索标签名称、说明或权限范围"
               allowClear
               value={search}
               onChange={e => setSearch(e.target.value)}
@@ -232,16 +327,19 @@ export function TagsManager({
                 value={category}
                 onChange={setCategory}
                 options={[
-                  { value: 'all', label: '全部标签' },
-                  { value: 'custom', label: '自定义标签' },
-                  { value: 'grade', label: '年级标签' },
-                  { value: 'elective', label: '选科标签' },
+                  { value: 'all', label: '全部' },
+                  { value: 'role', label: '权限标签' },
+                  { value: 'school', label: '学校标签' },
+                  { value: 'custom', label: '自定义' },
+                  { value: 'grade', label: '年级' },
+                  { value: 'elective', label: '选科' },
                 ]}
               />
               <Button onClick={() => void Promise.all([tags.reload(), electives.reload()])} loading={tags.loading}>
                 刷新
               </Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              <Button onClick={() => openCreate('school')}>新建学校标签</Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate('custom')}>
                 新建标签
               </Button>
             </Space>
@@ -249,21 +347,25 @@ export function TagsManager({
         }
         columns={[
           {
-            title: '标签（点击快速筛选学生）',
+            title: '标签',
             dataIndex: 'name',
             render: (value: string, row: Row) => (
               <Tag
                 color={row.color || 'blue'}
-                style={{ marginInlineEnd: 0, cursor: onFilterByTag ? 'pointer' : undefined }}
-                title={onFilterByTag ? `点击筛选包含「${value}」标签的学生` : undefined}
-                onClick={
-                  onFilterByTag
-                    ? e => {
-                        e.stopPropagation()
-                        onFilterByTag(value)
-                      }
-                    : undefined
-                }
+                style={{
+                  marginInlineEnd: 0,
+                  cursor: row.category === 'role' || (row.teacher_count && onFilterTeachersByTag) || onFilterByTag ? 'pointer' : undefined,
+                }}
+                onClick={e => {
+                  e.stopPropagation()
+                  if (row.category === 'role' && onFilterTeachersByTag) {
+                    onFilterTeachersByTag(value)
+                  } else if (row.category === 'school' && row.class_count && onFilterClassesByTag) {
+                    onFilterClassesByTag(row)
+                  } else if (onFilterByTag) {
+                    onFilterByTag(value)
+                  }
+                }}
               >
                 {value}
               </Tag>
@@ -273,14 +375,42 @@ export function TagsManager({
             title: '类别',
             dataIndex: 'category',
             render: (value: string, row: Row) => (
-              <Tag
-                style={{ cursor: 'pointer', marginInlineEnd: 0 }}
-                title="点击按此类别筛选"
-                onClick={() => setCategory(value === 'grade' || value === 'elective' || value === 'custom' ? value : 'all')}
-              >
-                {value === 'custom' && row.builtin ? '内置 · 自定义' : categoryLabels[value] || value}
-              </Tag>
+              <Space size={4} wrap>
+                <Tag
+                  style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                  title="点击按此类别筛选"
+                  onClick={() =>
+                    setCategory(
+                      value === 'grade' || value === 'elective' || value === 'custom' || value === 'school' || value === 'role'
+                        ? value
+                        : 'all',
+                    )
+                  }
+                >
+                  {categoryLabels[value] || value}
+                </Tag>
+                {row.permissions?.enabled && (
+                  <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                    含权限
+                  </Tag>
+                )}
+              </Space>
             ),
+          },
+          {
+            title: '关联教师',
+            dataIndex: 'teacher_count',
+            align: 'right',
+            render: (n: number, row: Row) =>
+              n && onFilterTeachersByTag ? (
+                <Button type="link" size="small" onClick={() => onFilterTeachersByTag(row.name)}>
+                  {n} 人
+                </Button>
+              ) : n ? (
+                `${n} 人`
+              ) : (
+                '—'
+              ),
           },
           {
             title: '关联班级',
@@ -302,25 +432,42 @@ export function TagsManager({
             dataIndex: 'student_count',
             align: 'right',
             render: (n: number, row: Row) =>
-              onFilterByTag ? (
+              n && onFilterByTag ? (
                 <Button type="link" size="small" onClick={() => onFilterByTag(row.name)}>
-                  {n || 0} 人
+                  {n} 人
                 </Button>
+              ) : n ? (
+                `${n} 人`
               ) : (
-                `${n || 0} 人`
+                '—'
               ),
           },
           {
-            title: '说明',
+            title: '说明 / 权限范围',
             dataIndex: 'description',
-            render: (v: string) => <Typography.Text type="secondary">{v || '—'}</Typography.Text>,
+            render: (v: string, row: Row) => (
+              <Space direction="vertical" size={2}>
+                {row.permission_summary && (
+                  <Typography.Text style={{ fontSize: 12 }}>{row.permission_summary}</Typography.Text>
+                )}
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {v || (row.permission_summary ? '' : '—')}
+                </Typography.Text>
+              </Space>
+            ),
           },
           {
             title: '操作',
             className: 'row-actions',
             render: (_: unknown, row: Row) => (
               <Space>
-                <Button onClick={() => openEdit(row)}>{row.category === 'elective' ? '编辑 / 选科成员' : '编辑'}</Button>
+                <Button onClick={() => openEdit(row)}>
+                  {row.category === 'elective'
+                    ? '编辑 / 选科成员'
+                    : row.id === 'role:subject_leader' || row.id === 'role:grade_leader'
+                      ? '编辑 / 授权教师'
+                      : '编辑'}
+                </Button>
                 {!row.builtin && (
                   <DeleteRecord
                     kind="tags"
@@ -338,30 +485,65 @@ export function TagsManager({
       />
 
       <Modal
-        title={editing ? `编辑标签 · ${editing.name}` : '新建自定义标签'}
+        title={
+          editing
+            ? `编辑标签 · ${editing.name}`
+            : createCategory === 'school'
+              ? '新建学校标签'
+              : '新建自定义标签'
+        }
         open={modalOpen}
-        width={640}
+        width={680}
         onCancel={() => !busy && setModalOpen(false)}
         onOk={() => void save()}
         confirmLoading={busy}
         okButtonProps={{ disabled: !name.trim() }}
       >
         <Form layout="vertical">
+          {!editing && (
+            <Form.Item label="标签类别">
+              <Segmented
+                value={createCategory}
+                onChange={v => {
+                  const next = v as 'custom' | 'school'
+                  setCreateCategory(next)
+                  setColor(next === 'school' ? 'geekblue' : 'blue')
+                }}
+                options={[
+                  { value: 'custom', label: '自定义标签（支持配置成绩权限）' },
+                  { value: 'school', label: '学校标签（用于多校联考）' },
+                ]}
+              />
+            </Form.Item>
+          )}
           <Form.Item
             label="标签名称"
-            extra={editing?.category === 'grade' ? '修改内置年级标签名称将同步更新全校对应年级名称，便于学年升级。' : undefined}
+            extra={
+              editing?.category === 'grade'
+                ? '修改内置年级标签名称将同步更新全校对应年级名称，便于学年升级。'
+                : editing?.category === 'role'
+                  ? '系统内置角色与权限标签名称不可更改。'
+                  : undefined
+            }
           >
-            {!editing ? (
+            {editing?.category === 'role' ? (
+              <Input value={name} disabled />
+            ) : !editing && createCategory === 'custom' ? (
               <TagPicker
                 allowCustom
                 maxLength={30}
                 value={name}
                 onChange={v => setName(v || '')}
                 options={DEFAULT_CLASS_TAGS.map(t => ({ label: t, value: t, color: classTagColor(t) }))}
-                customPlaceholder="点击上方标签快速填充，或输入自定义标签名称"
+                customPlaceholder="点击上方标签快速填充，或输入自定义标签名称（如：教研组长、实验班管理员）"
               />
             ) : (
-              <Input value={name} maxLength={30} onChange={e => setName(e.target.value)} placeholder="如：直卓、卓越、重点、实验、普通、竞赛班" />
+              <Input
+                value={name}
+                maxLength={30}
+                onChange={e => setName(e.target.value)}
+                placeholder={effectiveCategory === 'school' ? '如：本校、一中、二中' : '如：直卓、重点、教研组长'}
+              />
             )}
           </Form.Item>
           <Form.Item label="标签颜色">
@@ -396,7 +578,7 @@ export function TagsManager({
             <>
               <Divider style={{ margin: '12px 0' }} />
               <Typography.Text strong style={{ display: 'block', marginBottom: 10 }}>
-                各年级选科成员维护（原「选科管理」已整合至此）
+                各年级选科成员维护
               </Typography.Text>
               <Space direction="vertical" size={10} style={{ width: '100%' }}>
                 <TagPicker
@@ -433,6 +615,167 @@ export function TagsManager({
                 </Typography.Text>
               </Space>
             </>
+          )}
+
+          {effectiveCategory === 'custom' && !editing?.builtin && (
+            <>
+              <Divider style={{ margin: '12px 0' }} />
+              <Form.Item
+                label={
+                  <Space size={8}>
+                    <span>成绩查看权限设置</span>
+                    <Switch
+                      size="small"
+                      checked={perms.enabled}
+                      onChange={enabled => setPerms(prev => ({ ...prev, enabled }))}
+                    />
+                  </Space>
+                }
+                extra="启用后，拥有该标签的教师可按下方设置的学校、年级、班级与学科范围查看成绩、报表与讲评。"
+              >
+                {perms.enabled && (
+                  <Space direction="vertical" size={10} style={{ width: '100%', padding: 12, borderRadius: 8, border: '1px solid var(--border-subtle, #e8e8e8)' }}>
+                    <Form.Item label="学校范围" style={{ marginBottom: 4 }}>
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <Segmented
+                          size="small"
+                          value={perms.school_mode}
+                          onChange={v => setPerms(prev => ({ ...prev, school_mode: v as PermissionConfig['school_mode'] }))}
+                          options={[
+                            { value: 'teacher', label: '跟随教师所属学校' },
+                            { value: 'all', label: '全部学校' },
+                            { value: 'selected', label: '指定学校' },
+                          ]}
+                        />
+                        {perms.school_mode === 'selected' && (
+                          <MultiTagPicker
+                            compact
+                            value={perms.school_tags}
+                            onChange={school_tags => setPerms(prev => ({ ...prev, school_tags }))}
+                            options={schoolTagOptions}
+                          />
+                        )}
+                      </Space>
+                    </Form.Item>
+                    <Form.Item label="年级范围" style={{ marginBottom: 4 }}>
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <Segmented
+                          size="small"
+                          value={perms.grade_mode}
+                          onChange={v => setPerms(prev => ({ ...prev, grade_mode: v as PermissionConfig['grade_mode'] }))}
+                          options={[
+                            { value: 'teacher', label: '跟随任教年级' },
+                            { value: 'all', label: '全部年级' },
+                            { value: 'selected', label: '指定年级' },
+                          ]}
+                        />
+                        {perms.grade_mode === 'selected' && (
+                          <MultiTagPicker
+                            compact
+                            value={perms.grade_ids}
+                            onChange={grade_ids => setPerms(prev => ({ ...prev, grade_ids }))}
+                            options={grades.map(g => ({ value: g.id, label: g.name, color: gradeColor(g.name) }))}
+                          />
+                        )}
+                      </Space>
+                    </Form.Item>
+                    <Form.Item label="班级范围" style={{ marginBottom: 4 }}>
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <Segmented
+                          size="small"
+                          value={perms.class_mode}
+                          onChange={v => setPerms(prev => ({ ...prev, class_mode: v as PermissionConfig['class_mode'] }))}
+                          options={[
+                            { value: 'all', label: '全部班级' },
+                            { value: 'tags', label: '按班级标签' },
+                            { value: 'selected', label: '指定班级' },
+                            { value: 'taught', label: '仅任教班级' },
+                          ]}
+                        />
+                        {perms.class_mode === 'tags' && (
+                          <MultiTagPicker
+                            compact
+                            allowCustom
+                            value={perms.class_tags}
+                            onChange={class_tags => setPerms(prev => ({ ...prev, class_tags }))}
+                            options={customClassTagOptions}
+                            customPlaceholder="输入班级标签后按回车"
+                          />
+                        )}
+                        {perms.class_mode === 'selected' && (
+                          <MultipleRecordSelect
+                            title="选择授权班级"
+                            kind="classes"
+                            value={perms.class_ids}
+                            onChange={class_ids => setPerms(prev => ({ ...prev, class_ids }))}
+                            records={classes}
+                            label={c => classLabel(c.id)}
+                            fields={[{ key: 'grade', label: '年级', options: grades.map(g => ({ value: g.id, label: g.name })), values: c => [c.grade_id] }]}
+                            columns={[
+                              { title: '年级', render: (_, c) => gradeName(c.grade_id) },
+                              { title: '班级', dataIndex: 'name' },
+                            ]}
+                          />
+                        )}
+                      </Space>
+                    </Form.Item>
+                    <Form.Item label="学科范围" style={{ marginBottom: 4 }}>
+                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                        <Segmented
+                          size="small"
+                          value={perms.subject_mode}
+                          onChange={v => setPerms(prev => ({ ...prev, subject_mode: v as PermissionConfig['subject_mode'] }))}
+                          options={[
+                            { value: 'all', label: '全部学科' },
+                            { value: 'teacher', label: '跟随任课科目' },
+                            { value: 'selected', label: '指定学科' },
+                          ]}
+                        />
+                        {perms.subject_mode === 'selected' && (
+                          <MultiTagPicker
+                            compact
+                            allowCustom
+                            value={perms.subjects}
+                            onChange={subjects => setPerms(prev => ({ ...prev, subjects }))}
+                            options={subjectOptions}
+                            customPlaceholder="输入自定义学科后按回车"
+                          />
+                        )}
+                      </Space>
+                    </Form.Item>
+                    <Checkbox
+                      checked={perms.include_unpublished}
+                      onChange={e => setPerms(prev => ({ ...prev, include_unpublished: e.target.checked }))}
+                    >
+                      允许查看未发布成绩（包括未冻结题卡、讲评和答题卡）
+                    </Checkbox>
+                  </Space>
+                )}
+              </Form.Item>
+            </>
+          )}
+
+          {canEditTeachers && (
+            <Form.Item
+              label={
+                effectiveCategory === 'school'
+                  ? '所属教师（可选，关联后学科组长/年级段长默认按所属学校生效）'
+                  : '授权教师（可选）'
+              }
+            >
+              <MultipleRecordSelect
+                title="选择教师"
+                kind="users"
+                value={teacherIds}
+                onChange={setTeacherIds}
+                records={teacherRecords}
+                label={u => `${u.name}（${u.username}）`}
+                columns={[
+                  { title: '姓名', dataIndex: 'name' },
+                  { title: '账号', dataIndex: 'username' },
+                ]}
+              />
+            </Form.Item>
           )}
 
           {(!editing || !editing.builtin) && (

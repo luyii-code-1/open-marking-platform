@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Card, Drawer, Empty, Input, Space, Tag, Typography } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { Card, Drawer, Empty, Input, Segmented, Space, Tag, Typography } from 'antd'
 import { BarChartOutlined, BookOutlined, HistoryOutlined, ReadOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
@@ -27,12 +27,24 @@ export type TeacherClassItem = {
   grade_id: string
   grade: string
   tags: string[]
+  schools?: string[]
   homeroom: boolean
+  all_subjects?: boolean
   subjects: string[]
   student_count: number
   exam_count: number
   latest_exam: TeacherClassExam | null
   exams: TeacherClassExam[]
+}
+
+export type TeacherPermissionTag = {
+  id: string
+  name: string
+  color: string
+  builtin: boolean
+  include_unpublished: boolean
+  summary: string
+  class_count: number
 }
 
 export type TeacherRecentExam = {
@@ -46,6 +58,7 @@ export type TeacherRecentExam = {
 export type TeacherWorkspaceData = {
   summary: {
     class_count: number
+    scoped_class_count?: number
     homeroom_count: number
     student_count: number
     exam_count: number
@@ -53,7 +66,10 @@ export type TeacherWorkspaceData = {
     pending_tasks: number
   }
   subjects: string[]
+  school_tags?: string[]
+  permission_tags?: TeacherPermissionTag[]
   classes: TeacherClassItem[]
+  scoped_classes?: TeacherClassItem[]
   recent_exams: TeacherRecentExam[]
 }
 
@@ -78,10 +94,25 @@ export function TeacherWorkspacePanel({
 }) {
   const [activeClassId, setActiveClassId] = useState<string | null>(null)
   const [examQuery, setExamQuery] = useState('')
+  const [scopeTab, setScopeTab] = useState<'taught' | 'scoped'>('taught')
+
+  const scopedClasses = data.scoped_classes || []
+  const permissionTags = data.permission_tags || []
+  const schoolTags = data.school_tags || []
+
+  useEffect(() => {
+    if (data.classes.length === 0 && scopedClasses.length > 0) {
+      setScopeTab('scoped')
+    } else if (scopeTab === 'scoped' && scopedClasses.length === 0) {
+      setScopeTab('taught')
+    }
+  }, [data.classes.length, scopedClasses.length, scopeTab])
+
+  const displayedClasses = scopeTab === 'scoped' ? scopedClasses : data.classes
 
   const activeClass = useMemo(
-    () => data.classes.find(item => item.id === activeClassId) || null,
-    [data.classes, activeClassId],
+    () => [...data.classes, ...scopedClasses].find(item => item.id === activeClassId) || null,
+    [data.classes, scopedClasses, activeClassId],
   )
 
   const filteredExams = useMemo(() => {
@@ -110,11 +141,48 @@ export function TeacherWorkspacePanel({
 
   return (
     <>
+      {(schoolTags.length > 0 || permissionTags.length > 0) && (
+        <Card size="small" style={{ marginBottom: 12 }}>
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {schoolTags.length > 0 && (
+              <Space size={[6, 6]} wrap>
+                <Typography.Text type="secondary">所属学校：</Typography.Text>
+                {schoolTags.map(s => (
+                  <Tag key={s} color="geekblue" style={{ marginInlineEnd: 0 }}>
+                    {s}
+                  </Tag>
+                ))}
+              </Space>
+            )}
+            {permissionTags.length > 0 && (
+              <Space size={[8, 6]} wrap>
+                <Typography.Text type="secondary">成绩查看权限：</Typography.Text>
+                {permissionTags.map(pt => (
+                  <Tag key={pt.id} color={pt.color || 'cyan'} style={{ marginInlineEnd: 0 }}>
+                    {pt.name}：{pt.summary}
+                  </Tag>
+                ))}
+              </Space>
+            )}
+          </Space>
+        </Card>
+      )}
       <Card
         title={
           <Space size={8} wrap>
-            <span>我的任教班级</span>
-            {data.classes.length > 0 && (
+            <span>{scopeTab === 'scoped' ? '权限范围班级' : '我的任教班级'}</span>
+            {scopedClasses.length > 0 && (
+              <Segmented
+                size="small"
+                value={scopeTab}
+                onChange={v => setScopeTab(v as 'taught' | 'scoped')}
+                options={[
+                  { value: 'taught', label: `本人任教（${data.classes.length}）` },
+                  { value: 'scoped', label: `权限范围（${scopedClasses.length}）` },
+                ]}
+              />
+            )}
+            {displayedClasses.length > 0 && (
               <Typography.Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
                 点击班级查看历史考试记录与成绩
               </Typography.Text>
@@ -132,9 +200,9 @@ export function TeacherWorkspacePanel({
           </Space>
         }
       >
-        {data.classes.length > 0 ? (
+        {displayedClasses.length > 0 ? (
           <div className="teacher-class-grid">
-            {data.classes.map(cls => {
+            {displayedClasses.map(cls => {
               const latest = cls.latest_exam
               const latestPublishedCard = latest?.cards.find(c => c.published) || latest?.cards[0]
               return (
@@ -162,6 +230,11 @@ export function TeacherWorkspacePanel({
                           班主任
                         </Tag>
                       )}
+                      {cls.all_subjects && !cls.homeroom && (
+                        <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
+                          全科可查
+                        </Tag>
+                      )}
                       {cls.tags.length > 0 && <ClassTags tags={cls.tags} empty={null} />}
                     </Space>
                   </div>
@@ -175,7 +248,7 @@ export function TeacherWorkspacePanel({
                   {cls.subjects.length > 0 && (
                     <div className="teacher-class-card-subjects">
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        任教科目：
+                        {scopeTab === 'scoped' ? '可查科目：' : '任教科目：'}
                       </Typography.Text>
                       <ClassTags tags={cls.subjects} empty={null} />
                     </div>
@@ -188,7 +261,7 @@ export function TeacherWorkspacePanel({
                       </Typography.Text>
                     ) : (
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        暂无已发布的历史考试成绩
+                        暂无可查看的历史考试成绩
                       </Typography.Text>
                     )}
                   </div>
@@ -223,7 +296,7 @@ export function TeacherWorkspacePanel({
             })}
           </div>
         ) : (
-          <Empty description={loading ? '正在加载任教班级…' : '当前账号暂未绑定任教班级，请联系管理员在「人员与班级」中配置任教关系'} />
+          <Empty description={loading ? '正在加载班级…' : '当前账号暂未绑定任教班级或成绩权限范围，请联系管理员在「人员与班级」中配置'} />
         )}
       </Card>
 

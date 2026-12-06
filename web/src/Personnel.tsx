@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { App, Checkbox, Form, Input, Modal, Space, Tabs, Tag } from 'antd'
+import { App, Checkbox, Form, Input, Modal, Segmented, Select, Space, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { BatchDeleteButton, DeleteRecord } from './DeleteRecord'
 import { ClassTags, DEFAULT_CLASS_TAGS, GradeTag, classTagColor, gradeColor } from './SchoolTags'
 import { MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
@@ -12,6 +12,22 @@ import { send, useResource, type Row } from './api'
 import { EntityTable, ErrorNotice } from './EntityTable'
 import { MultipleRecordSelect, RecordSelect } from './RecordSelect'
 import type { FilterField, FilterValues } from './recordFilters'
+
+type LeaderScopeState = {
+  grade_ids: string[]
+  subjects?: string[]
+  school_mode: 'inherit' | 'all' | 'selected'
+  school_tags: string[]
+}
+
+const DEFAULT_LEADER_SCOPE: LeaderScopeState = {
+  grade_ids: [],
+  subjects: [],
+  school_mode: 'inherit',
+  school_tags: [],
+}
+
+const BUILTIN_ROLE_NAMES = new Set(['班主任', '学科组长', '年级段长'])
 
 export function Personnel({
   systemAdmin = false,
@@ -29,10 +45,13 @@ export function Personnel({
   const subjects = useResource<Row[]>('/subjects', [])
   const subjectTags = useResource<Row[]>('/subject-tags', [])
   const electives = useResource<Row[]>('/electives', [])
-  const tagMap = useResource<{ tags: Row[]; by_student: Record<string, string[]>; colors: Record<string, string> }>(
-    '/tags/student-map',
-    { tags: [], by_student: {}, colors: {} },
-  )
+  const tagMap = useResource<{
+    tags: Row[]
+    by_student: Record<string, string[]>
+    colors: Record<string, string>
+    school_tags?: string[]
+    permission_tags?: Row[]
+  }>('/tags/student-map', { tags: [], by_student: {}, colors: {}, school_tags: [], permission_tags: [] })
 
   const [selected, setSelected] = useState<Row | null>(null)
   const [kind, setKind] = useState('classes')
@@ -46,11 +65,18 @@ export function Personnel({
   const [teachers, setTeachers] = useState<string[]>([])
   const [roles, setRoles] = useState<Record<string, { subjects: string[]; homeroom: boolean | null }>>({})
   const [classTags, setClassTags] = useState<string[]>([])
+  const [classSchoolTags, setClassSchoolTags] = useState<string[]>([])
   const [studentTags, setStudentTags] = useState<string[]>([])
+  const [studentExtraNumbers, setStudentExtraNumbers] = useState<string[]>([])
   const [studentElectives, setStudentElectives] = useState<string[]>([])
   const [teacherSubjects, setTeacherSubjects] = useState<string[]>([])
   const [teacherGradeIds, setTeacherGradeIds] = useState<string[]>([])
+  const [teacherSchoolTags, setTeacherSchoolTags] = useState<string[]>([])
   const [teacherCustomTags, setTeacherCustomTags] = useState<string[]>([])
+  const [teacherIsSubjectLeader, setTeacherIsSubjectLeader] = useState(false)
+  const [subjectLeaderScope, setSubjectLeaderScope] = useState<LeaderScopeState>(DEFAULT_LEADER_SCOPE)
+  const [teacherIsGradeLeader, setTeacherIsGradeLeader] = useState(false)
+  const [gradeLeaderScope, setGradeLeaderScope] = useState<LeaderScopeState>(DEFAULT_LEADER_SCOPE)
   const [teacherClassIds, setTeacherClassIds] = useState<string[]>([])
   const [teacherIsHomeroom, setTeacherIsHomeroom] = useState(false)
   const [teacherHomeroomClassIds, setTeacherHomeroomClassIds] = useState<string[]>([])
@@ -94,13 +120,23 @@ export function Personnel({
   const applyClassTagFilter = (tagName: string) => applyClassFilter('tag', tagName)
   const applyStudentTagFilter = (tagName: string) => applyStudentFilter('tag', tagName)
   const jumpToStudentsByTag = (tagName: string) => {
-    if (tagName === '班主任') {
-      setTeacherFilters({ tag: ['班主任'] })
+    const matchedTag = (tagMap.data.tags || []).find(t => t.name === tagName)
+    if (tagName === '班主任' || matchedTag?.category === 'role') {
+      setTeacherFilters({ tag: [tagName] })
       onTab?.('users')
       return
     }
     setStudentFilters({ tag: [tagName] })
     onTab?.('students')
+  }
+  const jumpToTeachersByTag = (tagName: string) => {
+    const matchedTag = (tagMap.data.tags || []).find(t => t.name === tagName)
+    if (matchedTag?.category === 'school') {
+      setTeacherFilters({ school: [tagName] })
+    } else {
+      setTeacherFilters({ tag: [tagName] })
+    }
+    onTab?.('users')
   }
   const jumpToClassesByTag = (row: Row) => {
     if (row.category === 'grade' && row.ref_id) setClassFilters({ grade: [row.ref_id] })
@@ -115,18 +151,45 @@ export function Personnel({
     value: String(value),
   }))
   const tagColors = tagMap.data.colors || {}
+  const schoolTagNames = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...(tagMap.data.school_tags || []),
+          ...(tagMap.data.tags || []).filter(t => t.category === 'school').map(t => String(t.name)),
+        ].filter(Boolean)),
+      ],
+    [tagMap.data.school_tags, tagMap.data.tags],
+  )
+  const schoolTagSet = useMemo(() => new Set(schoolTagNames), [schoolTagNames])
+  const schoolTagOptions = useMemo(
+    () => schoolTagNames.map(value => ({ value, label: value, color: tagColors[value] || 'geekblue' })),
+    [schoolTagNames, tagColors],
+  )
   const customTagNames = useMemo(
     () =>
       [
         ...new Set([
           ...DEFAULT_CLASS_TAGS,
-          ...(tagMap.data.tags || []).filter(t => !t.builtin).map(t => String(t.name)),
+          ...(tagMap.data.tags || []).filter(t => !t.builtin && t.category !== 'school').map(t => String(t.name)),
           ...classes.data.flatMap(c => (Array.isArray(c.tags) ? c.tags.map(String) : [])),
-        ].filter(Boolean)),
+        ].filter(t => Boolean(t) && !schoolTagSet.has(t) && !BUILTIN_ROLE_NAMES.has(t))),
       ],
-    [tagMap.data.tags, classes.data],
+    [tagMap.data.tags, classes.data, schoolTagSet],
   )
   const classTagOptions = useMemo(() => customTagNames.map(value => ({ value, label: value })), [customTagNames])
+  const teacherTagOptions = useMemo(() => {
+    const customPermMeta = new Map(
+      (tagMap.data.tags || [])
+        .filter(t => !t.builtin && t.category === 'custom' && t.permissions?.enabled)
+        .map(t => [String(t.name), String(t.permission_summary || '')]),
+    )
+    return customTagNames.map(value => ({
+      value,
+      label: customPermMeta.has(value) ? `${value}（权限）` : value,
+      color: classTagColor(value, tagColors),
+    }))
+  }, [customTagNames, tagMap.data.tags, tagColors])
   const allTagOptions = useMemo(
     () =>
       [...new Set([...(tagMap.data.tags || []).map(t => String(t.name)), ...customTagNames].filter(Boolean))].map(value => ({
@@ -181,7 +244,10 @@ export function Personnel({
   const teacherOptions = users.data.filter(u => u.role === 'teacher').map(u => ({ value: u.id, label: u.name }))
   const classFields: FilterField<Row>[] = [
     { key: 'grade', label: '年级', options: gradeOptions, values: c => [c.grade_id] },
-    { key: 'tag', label: '班级标签', options: classTagOptions, values: c => c.tags || [] },
+    ...(schoolTagOptions.length
+      ? [{ key: 'school', label: '学校', options: schoolTagOptions, values: (c: Row) => (c.tags || []).filter((t: string) => schoolTagSet.has(t)) }]
+      : []),
+    { key: 'tag', label: '标签', options: [...schoolTagOptions, ...classTagOptions], values: c => c.tags || [] },
     { key: 'teacher', label: '任教教师', options: teacherOptions, values: c => c.teacher_ids || [] },
   ]
   const teacherMetaById = useMemo(() => {
@@ -191,6 +257,7 @@ export function Personnel({
       {
         subjects: string[]
         gradeIds: string[]
+        schoolTags: string[]
         tags: string[]
         classes: { id: string; label: string; homeroom: boolean }[]
         homeroomClasses: { id: string; label: string }[]
@@ -199,7 +266,7 @@ export function Personnel({
     const ensure = (uid: string) => {
       let item = map.get(uid)
       if (!item) {
-        item = { subjects: [], gradeIds: [], tags: [], classes: [], homeroomClasses: [] }
+        item = { subjects: [], gradeIds: [], schoolTags: [], tags: [], classes: [], homeroomClasses: [] }
         map.set(uid, item)
       }
       return item
@@ -212,8 +279,16 @@ export function Personnel({
       for (const gid of (u.grade_ids || []) as string[]) {
         if (gid && !meta.gradeIds.includes(gid)) meta.gradeIds.push(gid)
       }
+      for (const st of (u.school_tags || []) as string[]) {
+        if (st && !meta.schoolTags.includes(st)) meta.schoolTags.push(st)
+      }
       for (const t of (u.tags || []) as string[]) {
-        if (t && !meta.tags.includes(t)) meta.tags.push(t)
+        if (!t) continue
+        if (schoolTagSet.has(t)) {
+          if (!meta.schoolTags.includes(t)) meta.schoolTags.push(t)
+        } else if (!meta.tags.includes(t)) {
+          meta.tags.push(t)
+        }
       }
     }
     for (const c of classes.data) {
@@ -229,7 +304,9 @@ export function Personnel({
         }
         if (c.grade_id && !meta.gradeIds.includes(c.grade_id)) meta.gradeIds.push(c.grade_id)
         for (const t of (c.tags || []) as string[]) {
-          if (t && !meta.tags.includes(t)) meta.tags.push(t)
+          if (!t) continue
+          if (schoolTagSet.has(t)) continue
+          if (!meta.tags.includes(t)) meta.tags.push(t)
         }
         if (!meta.classes.some(item => item.id === c.id)) {
           meta.classes.push({ id: c.id, label, homeroom: roleInfo.homeroom === true })
@@ -241,7 +318,7 @@ export function Personnel({
       }
     }
     return map
-  }, [classes.data, grades.data, users.data])
+  }, [classes.data, grades.data, users.data, schoolTagSet])
 
   const taughtSubjectOptions = useMemo(() => {
     const names = new Set<string>()
@@ -263,6 +340,9 @@ export function Personnel({
       ],
       values: u => [u.role || 'teacher'],
     },
+    ...(schoolTagOptions.length
+      ? [{ key: 'school', label: '学校', options: schoolTagOptions, values: (u: Row) => teacherMetaById.get(u.id)?.schoolTags || [] }]
+      : []),
     {
       key: 'subject',
       label: '任课科目',
@@ -278,7 +358,12 @@ export function Personnel({
     {
       key: 'tag',
       label: '标签',
-      options: [{ value: '班主任', label: '班主任' }, ...classTagOptions.filter(o => o.value !== '班主任')],
+      options: [
+        { value: '班主任', label: '班主任' },
+        { value: '学科组长', label: '学科组长' },
+        { value: '年级段长', label: '年级段长' },
+        ...classTagOptions.filter(o => !BUILTIN_ROLE_NAMES.has(o.value)),
+      ],
       values: u => teacherMetaById.get(u.id)?.tags || [],
     },
     {
@@ -321,7 +406,7 @@ export function Personnel({
           ? {
               name,
               grade_id: grade,
-              tags: classTags,
+              tags: [...new Set([...classSchoolTags, ...classTags.filter(t => !schoolTagSet.has(t))])],
               teacher_ids: teachers,
               teaching: Object.fromEntries(teachers.filter(id => roles[id]).map(id => [id, roles[id]])),
               previous_teaching: selected.teaching || {},
@@ -331,6 +416,7 @@ export function Personnel({
             ? {
                 name,
                 candidate_number: candidate,
+                extra_candidate_numbers: studentExtraNumbers,
                 class_id: classId,
                 tags: studentTags,
                 ...(electives.loaded && !electives.error && editingStudentGradeId
@@ -342,12 +428,35 @@ export function Personnel({
       )
       if (kind === 'users' && password) await send(`/users/${selected.id}/reset-password`, { password })
       if (kind === 'users' && (role === 'teacher' || selected.role === 'teacher')) {
+        const mergedTags = [
+          ...teacherCustomTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)),
+          ...(teacherIsSubjectLeader ? ['学科组长'] : []),
+          ...(teacherIsGradeLeader ? ['年级段长'] : []),
+        ]
+        const permissionScopes: Record<string, unknown> = {}
+        if (teacherIsSubjectLeader) {
+          permissionScopes.subject_leader = {
+            grade_ids: subjectLeaderScope.grade_ids,
+            subjects: subjectLeaderScope.subjects || [],
+            school_mode: subjectLeaderScope.school_mode,
+            school_tags: subjectLeaderScope.school_mode === 'selected' ? subjectLeaderScope.school_tags : [],
+          }
+        }
+        if (teacherIsGradeLeader) {
+          permissionScopes.grade_leader = {
+            grade_ids: gradeLeaderScope.grade_ids,
+            school_mode: gradeLeaderScope.school_mode,
+            school_tags: gradeLeaderScope.school_mode === 'selected' ? gradeLeaderScope.school_tags : [],
+          }
+        }
         await send(
           `/teaching/teacher/${selected.id}`,
           {
             subjects: teacherSubjects,
             grade_ids: teacherGradeIds,
-            tags: teacherCustomTags,
+            school_tags: teacherSchoolTags,
+            tags: mergedTags,
+            permission_scopes: permissionScopes,
             class_ids: teacherClassIds,
             homeroom_class_ids: teacherIsHomeroom ? teacherHomeroomClassIds : [],
           },
@@ -445,8 +554,11 @@ export function Personnel({
   function edit(type: string, row: Row) {
     setTeachers(row.teacher_ids || [])
     setRoles(row.teaching || {})
-    setClassTags(Array.isArray(row.tags) ? row.tags.map(String) : [])
-    setStudentTags(Array.isArray(row.tags) ? row.tags.map(String) : [])
+    const rawTags = Array.isArray(row.tags) ? row.tags.map(String) : []
+    setClassSchoolTags(rawTags.filter(t => schoolTagSet.has(t)))
+    setClassTags(rawTags.filter(t => !schoolTagSet.has(t)))
+    setStudentTags(rawTags)
+    setStudentExtraNumbers(Array.isArray(row.extra_candidate_numbers) ? row.extra_candidate_numbers.map(String) : [])
     if (type === 'students') {
       const studentGradeId = classes.data.find(c => c.id === row.class_id)?.grade_id || ''
       const currentElectives = [
@@ -471,9 +583,26 @@ export function Personnel({
       const meta = teacherMetaById.get(row.id)
       const taughtIds = (meta?.classes || []).map(c => c.id)
       const hrIds = (meta?.homeroomClasses || []).map(c => c.id)
+      const rowTags = Array.isArray(row.tags) ? row.tags.map(String) : []
+      const rowSchools = Array.isArray(row.school_tags) ? row.school_tags.map(String) : []
+      const scopes = (row.permission_scopes || {}) as Record<string, Partial<LeaderScopeState>>
       setTeacherSubjects(meta?.subjects || [])
       setTeacherGradeIds(meta?.gradeIds || [])
-      setTeacherCustomTags(Array.isArray(row.tags) ? row.tags.map(String) : [])
+      setTeacherSchoolTags([...new Set([...rowSchools, ...rowTags.filter(t => schoolTagSet.has(t))])])
+      setTeacherIsSubjectLeader(rowTags.includes('学科组长'))
+      setSubjectLeaderScope({
+        grade_ids: Array.isArray(scopes.subject_leader?.grade_ids) ? scopes.subject_leader.grade_ids.map(String) : [],
+        subjects: Array.isArray(scopes.subject_leader?.subjects) ? scopes.subject_leader.subjects.map(String) : [],
+        school_mode: (scopes.subject_leader?.school_mode as LeaderScopeState['school_mode']) || 'inherit',
+        school_tags: Array.isArray(scopes.subject_leader?.school_tags) ? scopes.subject_leader.school_tags.map(String) : [],
+      })
+      setTeacherIsGradeLeader(rowTags.includes('年级段长'))
+      setGradeLeaderScope({
+        grade_ids: Array.isArray(scopes.grade_leader?.grade_ids) ? scopes.grade_leader.grade_ids.map(String) : [],
+        school_mode: (scopes.grade_leader?.school_mode as LeaderScopeState['school_mode']) || 'inherit',
+        school_tags: Array.isArray(scopes.grade_leader?.school_tags) ? scopes.grade_leader.school_tags.map(String) : [],
+      })
+      setTeacherCustomTags(rowTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)))
       setTeacherClassIds(taughtIds)
       setTeacherIsHomeroom(hrIds.length > 0)
       setTeacherHomeroomClassIds(hrIds)
@@ -512,6 +641,7 @@ export function Personnel({
                     u.role === 'admin' ? '系统管理员' : u.role === 'manager' ? '管理教师' : '阅卷教师',
                     ...(meta?.subjects || []),
                     ...(meta?.gradeIds.map(id => gradeName(id) || '') || []),
+                    ...(meta?.schoolTags || []),
                     ...(meta?.tags || []),
                     ...(meta?.classes.map(c => c.label) || []),
                   ]
@@ -612,6 +742,17 @@ export function Personnel({
                         >
                           {label}
                         </Tag>
+                      )
+                    },
+                  },
+                  {
+                    title: '所属学校',
+                    render: (_, row) => {
+                      const schools = teacherMetaById.get(row.id)?.schoolTags || []
+                      return schools.length ? (
+                        <ClassTags tags={schools} colorMap={tagColors} onTagClick={s => applyTeacherFilter('school', s)} />
+                      ) : (
+                        '—'
                       )
                     },
                   },
@@ -825,16 +966,21 @@ export function Personnel({
                 filterValues={studentFilters}
                 onFilterValuesChange={setStudentFilters}
                 resource={students}
-                searchText={s => [classLabel(s.class_id), ...studentAllTags(s)]}
                 allowImport={false}
                 extra={
                   <StudentImport
                     grades={grades.data}
+                    schoolTags={schoolTagNames}
                     onSaved={async () => {
                       await reloadAll()
                     }}
                   />
                 }
+                searchText={s => [
+                  classLabel(s.class_id),
+                  ...(Array.isArray(s.extra_candidate_numbers) ? s.extra_candidate_numbers.map(String) : []),
+                  ...studentAllTags(s),
+                ]}
                 path="/students"
                 title="学生"
                 rowSelection={{
@@ -885,9 +1031,43 @@ export function Personnel({
                     })),
                   },
                 ]}
+                creationFields={
+                  <>
+                    <Form.Item name="extra_candidate_numbers" label="附加准考证号（可选）">
+                      <Select
+                        mode="tags"
+                        tokenSeparators={[',', '，', '、', ';', ' ']}
+                        placeholder="输入数字考号后按回车添加"
+                      />
+                    </Form.Item>
+                    <Form.Item name="tags" label="标签（可选）">
+                      <MultiTagPicker
+                        allowCustom
+                        options={[...schoolTagOptions, ...classTagOptions.map(o => ({ ...o, color: classTagColor(o.value, tagColors) }))]}
+                        customPlaceholder="输入标签后按回车添加"
+                      />
+                    </Form.Item>
+                  </>
+                }
                 columns={[
                   { title: '姓名', dataIndex: 'name' },
-                  { title: '考号', dataIndex: 'candidate_number' },
+                  {
+                    title: '考号',
+                    dataIndex: 'candidate_number',
+                    render: (val: string, row: Row) => {
+                      const extras = Array.isArray(row.extra_candidate_numbers) ? row.extra_candidate_numbers.map(String) : []
+                      return extras.length ? (
+                        <Space size={4} wrap>
+                          <span>{val}</span>
+                          <Tooltip title={`附加考号：${extras.join('、')}`}>
+                            <Tag color="blue" style={{ marginInlineEnd: 0 }}>+{extras.length}</Tag>
+                          </Tooltip>
+                        </Space>
+                      ) : (
+                        val
+                      )
+                    },
+                  },
                   {
                     title: '年级',
                     dataIndex: 'class_id',
@@ -926,9 +1106,12 @@ export function Personnel({
                 classes={classes.data}
                 students={students.data}
                 grades={grades.data}
+                users={users.data}
+                subjectNames={subjectChoices.map(c => c.value)}
                 onChanged={reloadAll}
                 onFilterByTag={jumpToStudentsByTag}
                 onFilterClassesByTag={jumpToClassesByTag}
+                onFilterTeachersByTag={jumpToTeachersByTag}
               />
             ),
           },
@@ -956,6 +1139,15 @@ export function Personnel({
                   options={grades.data
                     .filter(g => !g.archived || g.id === grade)
                     .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name, tagColors) }))}
+                />
+              </Form.Item>
+              <Form.Item label="所属学校（多校联考标签，可选）">
+                <MultiTagPicker
+                  allowCustom
+                  value={classSchoolTags}
+                  onChange={setClassSchoolTags}
+                  options={schoolTagOptions}
+                  customPlaceholder="输入学校名称后按回车（如：一中、二中）"
                 />
               </Form.Item>
               <Form.Item label="自定义标签">
@@ -1011,6 +1203,18 @@ export function Personnel({
             <>
               <Form.Item label="准考证号">
                 <Input value={candidate} onChange={e => setCandidate(e.target.value)} />
+              </Form.Item>
+              <Form.Item
+                label="附加准考证号（可选）"
+                extra="支持为同一学生绑定多个联考或不同考次的准考证号；输入数字考号后按回车添加，扫描与名单导入均可识别任意一个考号。"
+              >
+                <Select
+                  mode="tags"
+                  tokenSeparators={[',', '，', '、', ';', ' ']}
+                  placeholder="输入附加数字准考证号后按回车"
+                  value={studentExtraNumbers}
+                  onChange={vals => setStudentExtraNumbers(vals.map(v => String(v).trim()).filter(Boolean))}
+                />
               </Form.Item>
               <Form.Item label="班级">
                 <RecordSelect
@@ -1141,12 +1345,138 @@ export function Personnel({
                   )}
                 </Space>
               </Form.Item>
-              <Form.Item label="教师自定义标签（如 2+4、产假、走班等）">
+              <Form.Item
+                label="所属学校（多校联考标签，可选）"
+                extra="设置所属学校后，「学科组长」「年级段长」默认按所属学校范围查看成绩。"
+              >
+                <MultiTagPicker
+                  allowCustom
+                  value={teacherSchoolTags}
+                  onChange={setTeacherSchoolTags}
+                  options={schoolTagOptions}
+                  customPlaceholder="输入学校名称后按回车添加"
+                />
+              </Form.Item>
+              <Form.Item label="职务与成绩权限标签">
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle, #e8e8e8)' }}>
+                    <Checkbox checked={teacherIsSubjectLeader} onChange={e => setTeacherIsSubjectLeader(e.target.checked)}>
+                      <Tag color={tagColors['学科组长'] || 'cyan'} style={{ marginInlineEnd: 6 }}>学科组长</Tag>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        查看负责学科与年级的全部成绩（含未发布）
+                      </Typography.Text>
+                    </Checkbox>
+                    {teacherIsSubjectLeader && (
+                      <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 10, paddingLeft: 22 }}>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            负责年级（留空默认继承上方任教年级）
+                          </Typography.Text>
+                          <MultiTagPicker
+                            compact
+                            value={subjectLeaderScope.grade_ids}
+                            onChange={grade_ids => setSubjectLeaderScope(prev => ({ ...prev, grade_ids }))}
+                            options={grades.data.filter(g => !g.archived || subjectLeaderScope.grade_ids.includes(g.id)).map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name, tagColors) }))}
+                          />
+                        </div>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            负责学科（留空默认继承上方任课科目）
+                          </Typography.Text>
+                          <MultiTagPicker
+                            compact
+                            allowCustom
+                            value={subjectLeaderScope.subjects || []}
+                            onChange={subjects => setSubjectLeaderScope(prev => ({ ...prev, subjects }))}
+                            options={subjectChoices}
+                            customPlaceholder="输入学科后按回车"
+                          />
+                        </div>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            可见学校范围
+                          </Typography.Text>
+                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            <Segmented
+                              size="small"
+                              value={subjectLeaderScope.school_mode}
+                              onChange={v => setSubjectLeaderScope(prev => ({ ...prev, school_mode: v as LeaderScopeState['school_mode'] }))}
+                              options={[
+                                { value: 'inherit', label: '跟随所属学校' },
+                                { value: 'all', label: '全部学校' },
+                                { value: 'selected', label: '指定学校' },
+                              ]}
+                            />
+                            {subjectLeaderScope.school_mode === 'selected' && (
+                              <MultiTagPicker
+                                compact
+                                value={subjectLeaderScope.school_tags}
+                                onChange={school_tags => setSubjectLeaderScope(prev => ({ ...prev, school_tags }))}
+                                options={schoolTagOptions}
+                              />
+                            )}
+                          </Space>
+                        </div>
+                      </Space>
+                    )}
+                  </div>
+
+                  <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle, #e8e8e8)' }}>
+                    <Checkbox checked={teacherIsGradeLeader} onChange={e => setTeacherIsGradeLeader(e.target.checked)}>
+                      <Tag color={tagColors['年级段长'] || 'volcano'} style={{ marginInlineEnd: 6 }}>年级段长</Tag>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        查看负责年级的全部学科成绩（含未发布）
+                      </Typography.Text>
+                    </Checkbox>
+                    {teacherIsGradeLeader && (
+                      <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 10, paddingLeft: 22 }}>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            负责年级（留空默认继承上方任教年级）
+                          </Typography.Text>
+                          <MultiTagPicker
+                            compact
+                            value={gradeLeaderScope.grade_ids}
+                            onChange={grade_ids => setGradeLeaderScope(prev => ({ ...prev, grade_ids }))}
+                            options={grades.data.filter(g => !g.archived || gradeLeaderScope.grade_ids.includes(g.id)).map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name, tagColors) }))}
+                          />
+                        </div>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            可见学校范围
+                          </Typography.Text>
+                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            <Segmented
+                              size="small"
+                              value={gradeLeaderScope.school_mode}
+                              onChange={v => setGradeLeaderScope(prev => ({ ...prev, school_mode: v as LeaderScopeState['school_mode'] }))}
+                              options={[
+                                { value: 'inherit', label: '跟随所属学校' },
+                                { value: 'all', label: '全部学校' },
+                                { value: 'selected', label: '指定学校' },
+                              ]}
+                            />
+                            {gradeLeaderScope.school_mode === 'selected' && (
+                              <MultiTagPicker
+                                compact
+                                value={gradeLeaderScope.school_tags}
+                                onChange={school_tags => setGradeLeaderScope(prev => ({ ...prev, school_tags }))}
+                                options={schoolTagOptions}
+                              />
+                            )}
+                          </Space>
+                        </div>
+                      </Space>
+                    )}
+                  </div>
+                </Space>
+              </Form.Item>
+              <Form.Item label="自定义权限标签与教师标签">
                 <MultiTagPicker
                   allowCustom
                   value={teacherCustomTags}
                   onChange={setTeacherCustomTags}
-                  options={classTagOptions.map(o => ({ ...o, color: classTagColor(o.value, tagColors) }))}
+                  options={teacherTagOptions}
                   customPlaceholder="输入标签后按回车添加"
                 />
               </Form.Item>

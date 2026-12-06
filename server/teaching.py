@@ -28,25 +28,77 @@ class TeacherProfileConfig(BaseModel):
     subjects: list[str] = Field(default_factory=list, max_length=100)
     grade_ids: list[str] = Field(default_factory=list, max_length=20)
     tags: list[str] = Field(default_factory=list, max_length=20)
+    school_tags: list[str] = Field(default_factory=list, max_length=20)
+    permission_scopes: dict | None = None
     class_ids: list[str] | None = None
     homeroom_class_ids: list[str] | None = None
     assignments: list[TeacherClassAssignment] | None = None
 
 
-def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, actor: str) -> dict:
+def _clean_leader_scope(raw: object, valid_grades: set[str], allow_subjects: bool) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    gids = [gid for gid in dict.fromkeys(raw.get('grade_ids') or []) if isinstance(gid, str) and gid in valid_grades]
+    school_mode = raw.get('school_mode', 'inherit')
+    if school_mode not in ('inherit', 'all', 'selected'):
+        raise HTTPException(422, '学校范围设置无效')
+    school_tags = sorted({str(s).strip() for s in (raw.get('school_tags') or []) if str(s).strip()})[:20] if school_mode == 'selected' else []
+    if school_mode == 'selected' and not school_tags:
+        raise HTTPException(422, '指定学校时请选择至少一个学校标签')
+    out: dict = {'grade_ids': gids, 'school_mode': school_mode, 'school_tags': school_tags}
+    if allow_subjects:
+        out['subjects'] = sorted({str(s).strip() for s in (raw.get('subjects') or []) if str(s).strip()})[:50]
+    return out
+
+
+def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, actor: str, actor_role: str = 'admin') -> dict:
     row = db.execute("SELECT id, username, name, role FROM users WHERE id=?", (teacher_id,)).fetchone()
     if not row:
         raise HTTPException(404, '教师账号不存在')
+    if actor_role == 'manager' and row['role'] != 'teacher':
+        raise HTTPException(403, '管理教师只能维护普通教师配置')
     clean_subjects = sorted({s.strip() for s in config.subjects if s and s.strip()})
     valid_grades = {g['id'] for g in objects(db, 'grades')}
     clean_grade_ids = [gid for gid in dict.fromkeys(config.grade_ids) if gid in valid_grades]
-    clean_tags = sorted({t.strip() for t in config.tags if t and t.strip()})[:20]
+    clean_school_tags = sorted({s.strip() for s in config.school_tags if s and s.strip()})[:20]
+
+    # Ensure any newly typed school tag exists in 'tags' with category='school'
+    existing_tags_by_name = {t['name']: t for t in objects(db, 'tags')}
+    for sname in clean_school_tags:
+        if len(sname) > 30:
+            raise HTTPException(422, '学校标签名称不能超过 30 字')
+        if sname not in existing_tags_by_name:
+            existing_tags_by_name[sname] = put(db, 'tags', {
+                'name': sname,
+                'category': 'school',
+                'color': 'geekblue',
+                'description': '多校联考学校标签',
+                'student_ids': [],
+            }, actor)
+
+    school_name_set = {t['name'] for t in existing_tags_by_name.values() if t.get('category') == 'school'}
+    for t in clean_school_tags:
+        school_name_set.add(t)
+    clean_tags = sorted({t.strip() for t in config.tags if t and t.strip() and t.strip() != '班主任' and t.strip() not in school_name_set})[:20]
+
+    existing_profile = get(db, teacher_id, 'teacher-profiles') or {}
+    if config.permission_scopes is not None:
+        raw_scopes = config.permission_scopes if isinstance(config.permission_scopes, dict) else {}
+        clean_scopes = {}
+        if 'subject_leader' in raw_scopes:
+            clean_scopes['subject_leader'] = _clean_leader_scope(raw_scopes['subject_leader'], valid_grades, allow_subjects=True)
+        if 'grade_leader' in raw_scopes:
+            clean_scopes['grade_leader'] = _clean_leader_scope(raw_scopes['grade_leader'], valid_grades, allow_subjects=False)
+    else:
+        clean_scopes = existing_profile.get('permission_scopes') or {}
 
     profile = {
         'id': teacher_id,
         'subjects': clean_subjects,
         'grade_ids': clean_grade_ids,
         'tags': clean_tags,
+        'school_tags': clean_school_tags,
+        'permission_scopes': clean_scopes,
     }
     put(db, 'teacher-profiles', profile, actor)
 
@@ -146,7 +198,7 @@ def edit(relation: Relation, current=Depends(admin)):
 def configure_teacher(teacher_id: str, body: TeacherProfileConfig, current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        result = save_teacher_profile(db, teacher_id, body, current['id'])
+        result = save_teacher_profile(db, teacher_id, body, current['id'], current.get('role', 'admin'))
     return {'saved': True, **result}
 
 
@@ -237,28 +289,28 @@ def _natural_class_key(cls_row: dict):
 
 
 def build_teacher_workspace(db, user_id: str) -> dict:
-    """Build teaching classes, student counts, and published exam history for the signed-in teacher."""
-    from .school import group_students
-    from .visibility import permits, result_groups
+    """Build teaching classes, permission-scoped classes, student counts, and exam history for the signed-in teacher."""
+    from .school import entity_school_tags, group_students
+    from .visibility import resolve_teacher_permissions, result_groups
 
     grades = {g['id']: g['name'] for g in objects(db, 'grades')}
     all_classes = objects(db, 'classes')
-    taught_classes = []
-    for cls in all_classes:
-        teaching_map = cls.get('teaching') or {}
-        if user_id in (cls.get('teacher_ids') or []) or user_id in teaching_map:
-            taught_classes.append(cls)
-    taught_by_id = {c['id']: c for c in taught_classes}
+    ctx = resolve_teacher_permissions(db, user_id)
+    taught_by_id = {c['id']: c for c in all_classes if c['id'] in ctx.taught_class_ids}
+    taught_classes = list(taught_by_id.values())
+    covered_ids = ctx.covered_class_ids()
+    scoped_only_ids = covered_ids - set(taught_by_id)
+    visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in covered_ids if cid in ctx.classes_by_id}
 
     students = objects(db, 'students')
     student_by_id = {s['id']: s for s in students}
     student_counts: dict[str, int] = {}
     for s in students:
         cid = s.get('class_id')
-        if cid in taught_by_id:
+        if cid in visible_classes_by_id:
             student_counts[cid] = student_counts.get(cid, 0) + 1
 
-    visible_group_ids = result_groups(db, user_id) if taught_by_id else set()
+    visible_group_ids = result_groups(db, user_id, ctx=ctx) if visible_classes_by_id else set()
     subjects_by_id = {s['id']: s for s in objects(db, 'subjects')}
     submissions = objects(db, 'submissions') if visible_group_ids else []
     subs_by_group: dict[str, list[dict]] = {}
@@ -275,14 +327,15 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if not subj:
             continue
         subj_name = str(subj.get('name') or '').strip()
+        is_published = bool(card.get('frozen'))
         members = group_students(db, card) or []
-        cids = {s.get('class_id') for s in members if s.get('class_id') in taught_by_id}
+        cids = {s.get('class_id') for s in members if s.get('class_id') in visible_classes_by_id}
         for sub in subs_by_group.get(card['id'], []):
             stu = student_by_id.get(sub.get('student_id'), {}) if card.get('grade_id') else sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})
             cid = stu.get('class_id')
-            if cid in taught_by_id:
+            if cid in visible_classes_by_id:
                 cids.add(cid)
-        allowed_cids = sorted(cid for cid in cids if permits(taught_by_id[cid], user_id, subj_name))
+        allowed_cids = sorted(cid for cid in cids if ctx.can_view(cid, subj_name, published=is_published))
         if not allowed_cids:
             continue
         cards_by_project.setdefault(subj['project_id'], []).append({
@@ -291,11 +344,11 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'subject': subj_name,
             'grade': grades.get(card.get('grade_id'), ''),
             'class_ids': allowed_cids,
-            'published': bool(card.get('frozen')),
+            'published': is_published,
             'conversion_enabled': bool(card.get('conversion_id')),
         })
 
-    exams_by_class: dict[str, list[dict]] = {cid: [] for cid in taught_by_id}
+    exams_by_class: dict[str, list[dict]] = {cid: [] for cid in visible_classes_by_id}
     recent_exams: list[dict] = []
     for project in reversed(objects(db, 'projects')):
         if project.get('category') == 'statistics':
@@ -305,7 +358,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             continue
         involved_cids: list[str] = []
         involved_subjects: list[str] = []
-        for cid in taught_by_id:
+        for cid in visible_classes_by_id:
             cls_cards = [c for c in project_cards if cid in c['class_ids']]
             if not cls_cards:
                 continue
@@ -332,8 +385,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             ordered_cids = sorted(
                 involved_cids,
                 key=lambda cid: _natural_class_key({
-                    'grade': grades.get(taught_by_id[cid].get('grade_id'), taught_by_id[cid].get('grade', '')),
-                    'name': taught_by_id[cid].get('name', ''),
+                    'grade': grades.get(visible_classes_by_id[cid].get('grade_id'), visible_classes_by_id[cid].get('grade', '')),
+                    'name': visible_classes_by_id[cid].get('name', ''),
                 }),
             )
             recent_exams.append({
@@ -342,8 +395,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                 'classes': [
                     {
                         'id': cid,
-                        'name': taught_by_id[cid].get('name', ''),
-                        'grade': grades.get(taught_by_id[cid].get('grade_id'), taught_by_id[cid].get('grade', '')),
+                        'name': visible_classes_by_id[cid].get('name', ''),
+                        'grade': grades.get(visible_classes_by_id[cid].get('grade_id'), visible_classes_by_id[cid].get('grade', '')),
                     }
                     for cid in ordered_cids
                 ],
@@ -358,34 +411,53 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if text and text not in all_subjects:
             all_subjects.append(text)
 
-    class_items = []
-    homeroom_count = 0
-    for cls in taught_classes:
+    def _build_class_item(cls: dict) -> dict:
         cid = cls['id']
         role_info = (cls.get('teaching') or {}).get(user_id) or {}
         is_homeroom = role_info.get('homeroom') is True
-        if is_homeroom:
-            homeroom_count += 1
         cls_subjects = [str(s).strip() for s in (role_info.get('subjects') or []) if str(s).strip()]
-        for s in cls_subjects:
-            if s not in all_subjects:
-                all_subjects.append(s)
         cls_exams = exams_by_class.get(cid, [])
         grade_label = grades.get(cls.get('grade_id'), cls.get('grade', '')) or ''
-        class_items.append({
+        cls_tags = list(cls.get('tags') or [])
+        schools = entity_school_tags(cls_tags, ctx.school_names)
+        all_subj = ctx.all_subjects_for_class(cid, published=True) or ctx.all_subjects_for_class(cid, published=False)
+        permitted_subjects: list[str] = list(cls_subjects)
+        if not all_subj:
+            for rule in ctx.rules:
+                if cid in rule.class_ids:
+                    for s in sorted(rule.subjects):
+                        if s not in permitted_subjects:
+                            permitted_subjects.append(s)
+        return {
             'id': cid,
             'name': cls.get('name') or '',
             'grade_id': cls.get('grade_id') or '',
             'grade': grade_label,
-            'tags': list(cls.get('tags') or []),
+            'tags': cls_tags,
+            'schools': schools,
             'homeroom': is_homeroom,
-            'subjects': cls_subjects,
+            'all_subjects': all_subj,
+            'subjects': permitted_subjects,
             'student_count': student_counts.get(cid, 0),
             'exam_count': len(cls_exams),
             'latest_exam': cls_exams[0] if cls_exams else None,
             'exams': cls_exams,
-        })
+        }
+
+    class_items = []
+    homeroom_count = 0
+    for cls in taught_classes:
+        item = _build_class_item(cls)
+        if item['homeroom']:
+            homeroom_count += 1
+        for s in item['subjects']:
+            if s not in all_subjects:
+                all_subjects.append(s)
+        class_items.append(item)
     class_items.sort(key=_natural_class_key)
+
+    scoped_class_items = [_build_class_item(visible_classes_by_id[cid]) for cid in scoped_only_ids]
+    scoped_class_items.sort(key=_natural_class_key)
 
     assigned_templates = {
         a['template_id']
@@ -401,6 +473,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
     return {
         'summary': {
             'class_count': len(class_items),
+            'scoped_class_count': len(scoped_class_items),
             'homeroom_count': homeroom_count,
             'student_count': sum(item['student_count'] for item in class_items),
             'exam_count': len(recent_exams),
@@ -408,9 +481,24 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'pending_tasks': pending_tasks,
         },
         'subjects': all_subjects,
+        'school_tags': ctx.teacher_schools,
+        'permission_tags': ctx.permission_tags,
         'classes': class_items,
+        'scoped_classes': scoped_class_items,
         'recent_exams': recent_exams,
     }
+
+
+@router.get('/my-permissions')
+def my_permissions(current=Depends(user)):
+    from .visibility import resolve_teacher_permissions
+    with connect() as db:
+        db.execute('BEGIN')
+        ctx = resolve_teacher_permissions(db, current['id'])
+        return {
+            'school_tags': ctx.teacher_schools,
+            'permission_tags': ctx.permission_tags,
+        }
 
 
 @router.get('/my-workspace')

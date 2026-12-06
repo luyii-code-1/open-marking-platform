@@ -81,7 +81,11 @@ def match_records(kind:str,file:UploadFile=File(),current=Depends(admin)):
             values={field:row[index] if index<len(row) else '' for index,field in enumerate(mapped) if field}
             key='id' if values.get('id') else identifier
             if not values.get(key):raise HTTPException(422,f'第{number}行缺少编号或匹配字段')
-            matches=[r for r in records if str(r.get(key,''))==values[key]]
+            if kind == 'students' and key == 'candidate_number':
+                from .candidate_numbers import all_numbers
+                matches = [r for r in records if values[key] in all_numbers(r)]
+            else:
+                matches = [r for r in records if str(r.get(key, '')) == values[key]]
             if kind=='classes' and values.get('grade'):
                 matches=[r for r in matches if grades.get(r.get('grade_id'),r.get('grade'))==values['grade']]
             if len(matches)!=1:raise HTTPException(422,f'第{number}行未能唯一匹配记录，请检查编号、名称或年级')

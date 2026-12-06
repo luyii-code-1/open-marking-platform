@@ -126,6 +126,8 @@ def edit_student(identifier:str,body:dict,current=Depends(admin)):
         old_grade_id=old_cls.get('grade_id') if old_cls else None
         for key in ('name','candidate_number','class_id'):
             if key in body: item[key]=body[key]
+        if 'extra_candidate_numbers' in body:
+            item['extra_candidate_numbers']=body['extra_candidate_numbers']
         if 'tags' in body:
             from .school import clean_class_tags
             item['tags']=clean_class_tags(body['tags'])
@@ -133,7 +135,7 @@ def edit_student(identifier:str,body:dict,current=Depends(admin)):
         new_grade_id=new_cls.get('grade_id')
         if not item.get('name') or not item.get('candidate_number'): raise HTTPException(422,'姓名及考号不能为空')
         from .candidate_numbers import validate
-        validate(db,item['candidate_number'],identifier)
+        item['extra_candidate_numbers']=validate(db,item['candidate_number'],identifier,item.get('extra_candidate_numbers'))
         saved=put(db,'students',item,current['id'])
         if 'elective_subjects' in body or (old_grade_id and old_grade_id != new_grade_id):
             from .electives import sync_student_electives

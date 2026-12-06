@@ -22,7 +22,8 @@ KIND_LABELS = {
     'users': '教师账号',
     'subject-tags': '全校科目',
     'electives': '选科名单',
-    'tags': '自定义标签',
+    'tags': '标签',
+    'teacher-profiles': '教师档案',
     'rosters': '应考名单',
     'scan-batches': '扫描批次',
     'submissions': '答卷',
@@ -177,6 +178,32 @@ def _apply_unlink_to_copy(okind, obj, unlink_spec):
         remove_students = unlink_spec.get('students', set())
         if remove_students:
             updated['student_ids'] = [sid for sid in updated.get('student_ids', []) if sid not in remove_students]
+        remove_perm_tags = unlink_spec.get('perm_tags', set())
+        if remove_perm_tags and isinstance(updated.get('permissions'), dict) and updated['permissions'].get('enabled'):
+            perms = dict(updated['permissions'])
+            for field in ('school_tags', 'class_tags'):
+                if field in perms:
+                    perms[field] = [t for t in (perms.get(field) or []) if t not in remove_perm_tags]
+            if (perms.get('school_mode') == 'selected' and not perms.get('school_tags')) or (
+                perms.get('class_mode') == 'tags' and not perms.get('class_tags')
+            ):
+                perms = {'enabled': False}
+            updated['permissions'] = perms
+    elif okind == 'teacher-profiles':
+        remove_tags = unlink_spec.get('tags', set())
+        if remove_tags:
+            updated['tags'] = [t for t in (updated.get('tags') or []) if t not in remove_tags]
+            updated['school_tags'] = [t for t in (updated.get('school_tags') or []) if t not in remove_tags]
+            scopes = dict(updated.get('permission_scopes') or {})
+            for key in ('subject_leader', 'grade_leader'):
+                sc = scopes.get(key)
+                if isinstance(sc, dict) and (remove_tags & set(sc.get('school_tags') or [])):
+                    sc = dict(sc)
+                    sc['school_tags'] = [t for t in sc.get('school_tags', []) if t not in remove_tags]
+                    if sc.get('school_mode') == 'selected' and not sc['school_tags']:
+                        sc['school_mode'] = 'inherit'
+                    scopes[key] = sc
+            updated['permission_scopes'] = scopes
     elif okind == 'electives':
         remove_students = unlink_spec.get('students', set())
         if remove_students:
@@ -350,6 +377,24 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
                 ):
                     mark_cascade_delete('students', stu)
                     delete_student_ids.add(stu['id'])
+        # Teacher profiles and other permission tags always unlink rather than deleting teachers.
+        for profile in objects(db, 'teacher-profiles'):
+            scope_schools = set()
+            for key in ('subject_leader', 'grade_leader'):
+                sc = (profile.get('permission_scopes') or {}).get(key) or {}
+                scope_schools.update(sc.get('school_tags') or [])
+            hit = tag_names & (set(profile.get('tags') or []) | set(profile.get('school_tags') or []) | scope_schools)
+            if hit:
+                mark_unlink('teacher-profiles', profile, 'tags', hit, f"从教师档案移除标签（{'、'.join(sorted(hit))}）")
+        for other_tag in objects(db, 'tags'):
+            if other_tag['id'] in target_rows:
+                continue
+            perms = other_tag.get('permissions') or {}
+            if not perms.get('enabled'):
+                continue
+            hit = tag_names & (set(perms.get('school_tags') or []) | set(perms.get('class_tags') or []))
+            if hit:
+                mark_unlink('tags', other_tag, 'perm_tags', hit, f"从权限标签规则移除引用（{'、'.join(sorted(hit))}）")
     elif kind == 'subject-tags':
         tag_names = {row['name'] for row in target_rows.values()}
         tag_ids = set(ids)

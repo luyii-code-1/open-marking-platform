@@ -14,6 +14,7 @@ import './result-overview.css'
 
 const kinds = [
   { value: 'subject', label: '科目' },
+  { value: 'school', label: '学校' },
   { value: 'grade', label: '年级' },
   { value: 'class', label: '班级' },
   { value: 'card', label: '题卡' },

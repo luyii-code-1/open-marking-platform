@@ -19,10 +19,14 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
   const [examQuery, setExamQuery] = useState('')
 
   const classes = data.classes || []
+  const scopedClasses = data.scoped_classes || []
+  const permissionTags = data.permission_tags || []
+  const schoolTags = data.school_tags || []
+  const allDisplayClasses = useMemo(() => [...classes, ...scopedClasses], [classes, scopedClasses])
   const summary = data.summary
   const selectedClass: TeacherClassItem | undefined = useMemo(
-    () => classes.find(item => item.id === selectedClassId),
-    [classes, selectedClassId],
+    () => allDisplayClasses.find(item => item.id === selectedClassId),
+    [allDisplayClasses, selectedClassId],
   )
   const filteredExams = useMemo(() => {
     if (!selectedClass) return []
@@ -34,7 +38,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
     )
   }, [selectedClass, examQuery])
 
-  if (!loading && classes.length === 0) return null
+  if (!loading && allDisplayClasses.length === 0 && permissionTags.length === 0) return null
 
   return (
     <>
@@ -58,11 +62,26 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
           </div>
         </div>
 
-        <List mode="card" header={`我的任教班级（${classes.length}）`}>
-          {loading && classes.length === 0 ? (
-            <List.Item description="正在加载任教班级…" />
+        {(schoolTags.length > 0 || permissionTags.length > 0) && (
+          <List mode="card" header="权限标签与所属学校">
+            {schoolTags.length > 0 && (
+              <List.Item title="所属学校" extra={<Space wrap>{schoolTags.map(s => <Tag key={s} color="primary" fill="outline">{s}</Tag>)}</Space>} />
+            )}
+            {permissionTags.map(pt => (
+              <List.Item
+                key={pt.id}
+                title={<Tag color="primary" fill="outline">{pt.name}</Tag>}
+                description={pt.summary}
+              />
+            ))}
+          </List>
+        )}
+
+        <List mode="card" header={classes.length > 0 ? `我的任教班级（${classes.length}）` : `权限范围班级（${scopedClasses.length}）`}>
+          {loading && allDisplayClasses.length === 0 ? (
+            <List.Item description="正在加载班级…" />
           ) : (
-            classes.map(cls => (
+            (classes.length > 0 ? classes : scopedClasses).map(cls => (
               <List.Item
                 key={cls.id}
                 arrow
@@ -75,6 +94,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                   <div className="m-adm-tag-row">
                     <strong>{cls.grade ? `${cls.grade} ` : ''}{cls.name}</strong>
                     {cls.homeroom && <Tag color="primary" fill="outline">班主任</Tag>}
+                    {cls.all_subjects && !cls.homeroom && <Tag color="warning" fill="outline">全科可查</Tag>}
                     {cls.subjects.map(sub => (
                       <Tag key={sub} fill="outline">{sub}</Tag>
                     ))}
@@ -89,6 +109,33 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
             ))
           )}
         </List>
+        {classes.length > 0 && scopedClasses.length > 0 && (
+          <List mode="card" header={`权限范围班级（${scopedClasses.length}）`}>
+            {scopedClasses.map(cls => (
+              <List.Item
+                key={cls.id}
+                arrow
+                onClick={() => {
+                  setExamQuery('')
+                  setSelectedClassId(cls.id)
+                }}
+                extra={<span className="m-app-item-hint">{cls.exam_count} 场考试</span>}
+                title={
+                  <div className="m-adm-tag-row">
+                    <strong>{cls.grade ? `${cls.grade} ` : ''}{cls.name}</strong>
+                    {cls.all_subjects && <Tag color="warning" fill="outline">全科可查</Tag>}
+                    {cls.schools?.map(s => <Tag key={s} fill="outline">{s}</Tag>)}
+                  </div>
+                }
+                description={
+                  cls.latest_exam
+                    ? `${cls.student_count} 名学生 · 最近：${cls.latest_exam.project_name}`
+                    : `${cls.student_count} 名学生 · 暂无考试记录`
+                }
+              />
+            ))}
+          </List>
+        )}
       </section>
 
       <Popup

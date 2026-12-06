@@ -8,7 +8,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from openpyxl import load_workbook
 from .db import connect, objects, put
-from .candidate_numbers import by_number
+from .candidate_numbers import all_numbers, by_number, clean_extra_numbers
 from .dependencies import admin
 
 router = APIRouter(prefix='/api/v1/student-import')
@@ -92,10 +92,34 @@ def inspect(file: UploadFile = File(), current=Depends(admin)):
                        for name, (headers, rows) in read_file(file).items()]}
 
 
+def _ensure_school_tag(db, name: str, actor: str) -> str:
+    clean = str(name or '').strip()
+    if not clean:
+        return ''
+    if len(clean) > 30:
+        raise HTTPException(422, '学校标签名称不能超过 30 字')
+    existing = next((t for t in objects(db, 'tags') if t.get('name') == clean), None)
+    if existing:
+        if existing.get('category') != 'school':
+            existing['category'] = 'school'
+            put(db, 'tags', existing, actor)
+    else:
+        put(db, 'tags', {
+            'name': clean,
+            'category': 'school',
+            'color': 'geekblue',
+            'description': '多校联考学校标签',
+            'student_ids': [],
+        }, actor)
+    return clean
+
+
 def plan(db, tables, settings, commit, actor):
+    from .school import school_tag_names
     grades = {g['name']: g for g in objects(db, 'grades') if not g.get('archived')}
     fixed_grade = next((g for g in grades.values() if g['id'] == settings.get('grade_id')), None)
-    existing = by_number(objects(db,'students'))
+    all_students = objects(db, 'students')
+    existing = by_number(all_students)
     classes = defaultdict(list)
     def class_key(name):
         cleaned = re.sub(r'^(?:高[一二三]|初[一二三]|[一二三四五六七八九十]+年级)\s*', '', str(name).strip())
@@ -103,75 +127,201 @@ def plan(db, tables, settings, commit, actor):
         return str(int(number[1])) + '班' if number else str(name).strip()
     for cls in objects(db, 'classes'):
         classes[(cls.get('grade_id'), class_key(cls['name']))].append(cls)
+    school_names = school_tag_names(db)
+    students_by_class_name = defaultdict(list)
+    for s in all_students:
+        students_by_class_name[(s.get('class_id'), s.get('name'))].append(s)
+
     policy = settings.get('conflicts', 'block')
     selected = settings.get('sheets')
     mapping = settings.get('mapping', {})
+    fixed_school = str(settings.get('school_tag') or '').strip()
+    merge_same_name = bool(settings.get('merge_same_name_in_class', False))
+    if len(fixed_school) > 30:
+        raise HTTPException(422, '学校标签名称不能超过 30 字')
     if policy not in ('block', 'skip', 'update') or not isinstance(selected, list) or not selected or any(n not in tables for n in selected) or not isinstance(mapping, dict):
         raise HTTPException(422, '请检查工作表和导入选项')
     report = dict(new=0, updated=0, skipped=0, duplicates=0, classes=0, errors=[], conflicts=[], sample=[])
     seen, actions, new_classes = {}, [], {}
+    class_schools_to_add = defaultdict(set)
+    schools_to_ensure = set()
+    if fixed_school:
+        schools_to_ensure.add(fixed_school)
+
     for sheet in dict.fromkeys(selected):
         headers, rows = tables[sheet]
-        fields = ['name', 'candidate_number']
+        required_fields = ['name', 'candidate_number']
         if not settings.get('class_name'):
-            fields.append('class_name')
+            required_fields.append('class_name')
         if not fixed_grade:
-            fields.append('grade')
-        if any(not mapping.get(f) or headers.count(mapping[f]) != 1 for f in fields) or len({mapping[f] for f in fields}) != len(fields):
+            required_fields.append('grade')
+        optional_fields = [f for f in ('extra_candidate_numbers', 'school') if mapping.get(f)]
+        mapped_fields = required_fields + optional_fields
+        if any(not mapping.get(f) or headers.count(mapping[f]) != 1 for f in required_fields) or any(headers.count(mapping[f]) != 1 for f in optional_fields) or len({mapping[f] for f in mapped_fields}) != len(mapped_fields):
             report['errors'].append(f'{sheet}：请为各字段选择唯一对应列')
             continue
-        indices = {f: headers.index(mapping[f]) for f in fields}
+        indices = {f: headers.index(mapping[f]) for f in mapped_fields}
         for line, row in rows:
             values = {f: row[i] if i < len(row) else '' for f, i in indices.items()}
             name, candidate = values['name'], values['candidate_number']
             cls_name = settings.get('class_name') or values.get('class_name')
             grade = fixed_grade or grades.get(values.get('grade'))
+            row_school = str(values.get('school') or fixed_school or '').strip()
             source = f'{sheet} 第 {line} 行'
-            if not grade or not name or not cls_name or not re.fullmatch('[0-9]+', candidate) or name.startswith('=') or cls_name.startswith('='):
-                report['errors'].append(source + '：请检查姓名、班级、已有年级和数字准考证号')
+            if not grade or not name or not cls_name or not re.fullmatch('[0-9]+', candidate) or name.startswith('=') or cls_name.startswith('=') or len(row_school) > 30 or row_school.startswith('='):
+                report['errors'].append(source + '：请检查姓名、班级、已有年级、数字准考证号与学校名称')
                 continue
+            try:
+                extras = clean_extra_numbers(values.get('extra_candidate_numbers'), primary=candidate)
+            except HTTPException as exc:
+                report['errors'].append(f'{source}：{exc.detail}')
+                continue
+            if row_school:
+                schools_to_ensure.add(row_school)
+
             key = grade['id'], class_key(cls_name)
             identity = name, key
-            if candidate in seen:
-                if seen[candidate] != identity:
-                    report['errors'].append(source + '：文件内同一准考证号对应不同学生资料')
-                else:
-                    report['duplicates'] += 1
+            row_numbers = [candidate, *extras]
+            conflict_in_file = False
+            for num in row_numbers:
+                if num in seen and seen[num] != identity:
+                    report['errors'].append(source + f'：文件内准考证号 {num} 对应不同学生资料')
+                    conflict_in_file = True
+                    break
+            if conflict_in_file:
                 continue
-            seen[candidate] = identity
+            if candidate in seen and all(num in seen for num in row_numbers):
+                report['duplicates'] += 1
+                continue
+            for num in row_numbers:
+                seen[num] = identity
+
             matches = classes[key]
             if len(matches) > 1:
                 report['errors'].append(source + '：同年级有多个同名班级')
                 continue
             cls = matches[0] if matches else None
-            old = existing.get(candidate)
-            if candidate in existing and old is None:
-                report['errors'].append(source + '：准考证号对应多个学生，请先核对学生资料')
+
+            matched_owners = {}
+            multi_owner_err = False
+            for num in row_numbers:
+                if num in existing:
+                    owner = existing[num]
+                    if owner is None:
+                        report['errors'].append(source + f'：准考证号 {num} 对应多个学生，请先核对学生资料')
+                        multi_owner_err = True
+                        break
+                    matched_owners[owner['id']] = owner
+            if multi_owner_err:
                 continue
-            sample = dict(name=name, candidate_number=candidate, grade=grade['name'], class_name=cls['name'] if cls else key[1])
+            if len(matched_owners) > 1:
+                report['errors'].append(source + '：主考号与附加准考证号分别对应了不同的已有学生')
+                continue
+            old = next(iter(matched_owners.values()), None)
+
+            merged_by_name = False
+            if old is None and merge_same_name and cls is not None:
+                same_name_candidates = students_by_class_name.get((cls['id'], name), [])
+                if row_school:
+                    same_name_candidates = [
+                        s for s in same_name_candidates
+                        if (row_school in (cls.get('tags') or []) or row_school in (s.get('tags') or []))
+                        or not (set(cls.get('tags') or []) & school_names) and not (set(s.get('tags') or []) & school_names)
+                    ]
+                if len(same_name_candidates) > 1:
+                    report['errors'].append(source + f'：同班级存在多名「{name}」，无法自动追加准考证号')
+                    continue
+                if len(same_name_candidates) == 1:
+                    old = same_name_candidates[0]
+                    merged_by_name = True
+
+            sample = dict(
+                name=name,
+                candidate_number=candidate,
+                extra_candidate_numbers='、'.join(extras),
+                grade=grade['name'],
+                class_name=cls['name'] if cls else key[1],
+                school=row_school,
+            )
             if len(report['sample']) < 10:
                 report['sample'].append(sample)
+
             if old:
-                if cls and old['class_id'] == cls['id'] and old['name'] == name:
+                if merged_by_name:
+                    old_all = all_numbers(old)
+                    added = [n for n in row_numbers if n not in old_all]
+                    old_school_tags = (set(cls.get('tags') or []) | set(old.get('tags') or [])) & school_names if cls else set()
+                    need_school_update = bool(row_school and row_school not in old_school_tags)
+                    if not added and not need_school_update:
+                        report['skipped'] += 1
+                        continue
+                    report['updated'] += 1
+                    actions.append((old, key, name, old['candidate_number'], clean_extra_numbers([*(old.get('extra_candidate_numbers') or []), *row_numbers], primary=old['candidate_number']), row_school, True))
+                    continue
+
+                old_extras = list(old.get('extra_candidate_numbers') or [])
+                merged_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=old['candidate_number']) if policy == 'update' else extras
+                old_cls = next((c for c_list in classes.values() for c in c_list if c['id'] == old.get('class_id')), None)
+                old_schools = ((set(old_cls.get('tags') or []) if old_cls else set()) | set(old.get('tags') or [])) & school_names
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(all_numbers(old))) and (not row_school or row_school in old_schools):
                     report['skipped'] += 1
+                    continue
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and (not set(row_numbers).issubset(set(all_numbers(old))) or (row_school and row_school not in old_schools)):
+                    # Same student with additional candidate numbers or school tag; update directly.
+                    report['updated'] += 1
+                    actions.append((old, key, name, old['candidate_number'], clean_extra_numbers([*old_extras, *row_numbers], primary=old['candidate_number']), row_school, True))
                     continue
                 report['conflicts'].append(source + '：' + candidate + ' 已有不同姓名或班级')
                 if policy != 'update':
                     report['skipped'] += 1
                     continue
+                if not cls:
+                    new_classes[key] = grade
+                if row_school:
+                    class_schools_to_add[key].add(row_school)
+                actions.append((old, key, name, candidate, merged_extras, row_school, False))
+                report['updated'] += 1
+                continue
+
             if not cls:
                 new_classes[key] = grade
-            report['updated' if old else 'new'] += 1
-            actions.append((old, key, name, candidate))
+            if row_school:
+                class_schools_to_add[key].add(row_school)
+            report['new'] += 1
+            actions.append((None, key, name, candidate, extras, row_school, False))
+
     report['classes'] = len(new_classes)
     report['can_import'] = not report['errors'] and not (policy == 'block' and report['conflicts'])
     if commit:
         if not report['can_import']:
             raise HTTPException(409, '名单存在错误或冲突，请重新预览')
+        for sname in sorted(schools_to_ensure):
+            _ensure_school_tag(db, sname, actor)
         for key, grade in new_classes.items():
-            classes[key] = [put(db, 'classes', {'name':key[1], 'grade_id':grade['id'], 'grade':grade['name'], 'teacher_ids':[]}, actor)]
-        for old, key, name, candidate in actions:
-            put(db, 'students', {**(old or {}), 'name':name, 'candidate_number':candidate, 'class_id':classes[key][0]['id']}, actor)
+            cls_schools = sorted(class_schools_to_add.get(key, set()))
+            cls_tags = [cls_schools[0]] if len(cls_schools) == 1 else []
+            classes[key] = [put(db, 'classes', {'name': key[1], 'grade_id': grade['id'], 'grade': grade['name'], 'tags': cls_tags, 'teacher_ids': []}, actor)]
+        for key, sset in class_schools_to_add.items():
+            if len(sset) == 1 and key in classes and classes[key]:
+                cls = classes[key][0]
+                sname = next(iter(sset))
+                existing_cls_schools = [t for t in (cls.get('tags') or []) if t in school_names or t in schools_to_ensure]
+                if not existing_cls_schools and sname not in (cls.get('tags') or []):
+                    cls['tags'] = [*(cls.get('tags') or []), sname]
+                    put(db, 'classes', cls, actor)
+        for old, key, name, candidate, extras, row_school, _ in actions:
+            target_cls = classes[key][0]
+            student_tags = list((old or {}).get('tags') or [])
+            if row_school and row_school not in (target_cls.get('tags') or []) and row_school not in student_tags:
+                student_tags.append(row_school)
+            put(db, 'students', {
+                **(old or {}),
+                'name': name,
+                'candidate_number': candidate,
+                'extra_candidate_numbers': extras,
+                'class_id': target_cls['id'],
+                **({'tags': student_tags} if student_tags else {}),
+            }, actor)
     return report
 
 

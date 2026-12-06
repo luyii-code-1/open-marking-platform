@@ -55,17 +55,27 @@ const cardTitle=(card:Row)=>{
 
 function ClassDirectory({classes,onSelect}:{classes:Row[];onSelect:(id:string)=>void}){
   const [term,setTerm]=useState('')
+  const [schoolFilter,setSchoolFilter]=useState('')
+  const schoolOptions=[...new Set(classes.flatMap(c=>Array.isArray(c.schools)?c.schools.map(String):[]))]
   const grades=new Map<string,Row[]>()
   for(const cls of classes){
+    const clsSchools=Array.isArray(cls.schools)?cls.schools.map(String):[]
+    if(schoolFilter&&!clsSchools.includes(schoolFilter))continue
     const grade=String(cls.grade||'未设置年级')
-    if(!(grade+cls.name).toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))continue
+    if(!([grade,...clsSchools,cls.name].join('')).toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))continue
     if(!grades.has(grade))grades.set(grade,[])
     grades.get(grade)!.push(cls)
   }
   return <div className="class-directory">
-    <div className="class-directory-heading"><h3>选择班级</h3><Input.Search allowClear placeholder="搜索年级或班级" aria-label="搜索年级或班级" value={term} onChange={e=>setTerm(e.target.value)}/></div>
-    {[...grades].map(([grade,rows])=><section key={grade}><h4>{grade}</h4><div className="class-directory-list">{rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-CN',{numeric:true})).map(cls=><button key={cls.id} type="button" onClick={()=>onSelect(cls.id)}>{cls.name}</button>)}</div></section>)}
-    {!grades.size&&<Empty description={term?'没有匹配的班级':'此范围暂无可查看的班级'}/>}
+    <div className="class-directory-heading">
+      <h3>选择班级</h3>
+      <Space wrap>
+        {schoolOptions.length>0&&<Select allowClear placeholder="按学校筛选" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions.map(s=>({value:s,label:s}))} onChange={v=>setSchoolFilter(v||'')}/>}
+        <Input.Search allowClear placeholder="搜索学校、年级或班级" aria-label="搜索年级或班级" value={term} onChange={e=>setTerm(e.target.value)}/>
+      </Space>
+    </div>
+    {[...grades].map(([grade,rows])=><section key={grade}><h4>{grade}</h4><div className="class-directory-list">{rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-CN',{numeric:true})).map(cls=><button key={cls.id} type="button" onClick={()=>onSelect(cls.id)}>{cls.schools?.length?`${cls.name}（${cls.schools.join('、')}）`:cls.name}</button>)}</div></section>)}
+    {!grades.size&&<Empty description={term||schoolFilter?'没有匹配的班级':'此范围暂无可查看的班级'}/>}
   </div>
 }
 
@@ -128,7 +138,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
     <div className="class-results-heading">
       {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="label" value={project?.id} placeholder="选择考试" options={projects.map(p=>({label:p.name,value:p.id}))} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
       {cls&&<><Button type="text" icon={<ArrowLeftOutlined/>} onClick={()=>{selectScope({project:project?.id,cls:card&&!groupId?cls.id:undefined});setManaging(false)}}>{card&&!groupId?'班级总表':'班级列表'}</Button><strong>{[cls.grade,cls.name,card?.subject].filter(Boolean).join(' / ')}</strong></>}
-      {onLesson&&cls&&project&&(card?card.published:cards.some(c=>c.published))&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id})}>讲评试卷</Button>}
+      {onLesson&&cls&&project&&(card?card.published||!admin:cards.some(c=>c.published)||!admin&&cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}
       {admin&&managementCard&&<Button className="class-management" onClick={()=>setManaging(true)}>成绩管理</Button>}
     </div>
     {!project?<Empty description={admin?'暂无可查看的考试成绩，请先在考试项目中发布题卡并配置应考名单或扫描答卷':'暂无已发布的任教班级成绩'}/>:!cls?<ClassDirectory key={project.id} classes={classes} onSelect={id=>selectScope({project:project.id,cls:id})}/>:card?<ClassCardReports key={card.id+cls.id} project={project} card={card} cls={cls}/>:<ClassTotals key={project.id+cls.id} admin={admin} project={project} cls={cls} cards={cards} onCard={chooseCard}/>}

@@ -92,12 +92,13 @@ def project_result_groups(db,identifier,current):
         raise HTTPException(404,'请在统计项目中查看选项汇总')
     subjects={s['id']:s for s in find(db,'subjects',project_id=identifier)}
     groups=[g for g in objects(db,'groups') if g.get('subject_id') in subjects and g.get('template_id')]
-    if current['role'] not in ('admin','manager') and not any(current['id'] in c.get('teacher_ids',[]) for c in objects(db,'classes')):raise HTTPException(403,'未配置任教班级')
     if current['role'] not in ('admin','manager'):
-        from .visibility import result_groups
+        from .visibility import has_any_result_scope, result_groups
+        if not has_any_result_scope(db,current['id']):
+            raise HTTPException(403,'未配置任教班级或成绩查看权限')
         visible=result_groups(db,current['id'])
         groups=[g for g in groups if g['id'] in visible]
-        if not groups:raise HTTPException(403,'本考试暂无任教班级已发布成绩')
+        if not groups:raise HTTPException(403,'本考试暂无可见范围的成绩记录')
     return project, subjects, groups
 
 
@@ -171,7 +172,7 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None):
         kind,_,scope=detail_id.partition(':')
         if kind=='card':
             groups=[g for g in groups if g['id']==scope]
-        elif kind in ('subject','grade','class'):
+        elif kind in ('subject','grade','class','school'):
             subject_id=scope.partition(':')[0]
             groups=[g for g in groups if g['subject_id']==subject_id]
         else:
@@ -185,9 +186,14 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None):
         base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name']}
         from .gradebook import published_rows
         rows=published_rows(db,group,current)
+        school_buckets={}
+        for row in rows:
+            for school in (row.get('school_tags') or []):
+                school_buckets.setdefault(school,[]).append(row)
         for kind,cohort_key,label,subset,extra in [
             ('card',group['id'],group['name'],rows,{'grade':grades.get(group.get('grade_id'),{}).get('name',''),'grade_id':group.get('grade_id')}),
             ('subject',subject['id'],subject['name'],rows,{}),
+            *[('school',subject['id']+':'+school,school,subset_rows,{}) for school,subset_rows in sorted(school_buckets.items())],
             *[('grade',subject['id']+':'+str(grade),str(grade or '未设置年级'),[r for r in rows if r.get('grade')==grade],{'grade':grade,'grade_id':next((r.get('grade_id') or group.get('grade_id') for r in rows if r.get('grade')==grade),None)}) for grade in {r.get('grade') for r in rows}],
             *[('class',subject['id']+':'+cid,next(r['class_name'] for r in rows if r['class_id']==cid),[r for r in rows if r['class_id']==cid],{'class_id':cid,'class_name':next(r['class_name'] for r in rows if r['class_id']==cid),'grade':next(r.get('grade') for r in rows if r['class_id']==cid)}) for cid in {r['class_id'] for r in rows}],
         ]:
@@ -247,7 +253,7 @@ def export_overview(scope_ids:str='',project_id:str|None=None,group_id:str|None=
         if requested-set(row['id'] for row in rows):raise HTTPException(403,'对比范围不存在或不可访问')
         rows=[row for row in rows if row['id'] in requested]
     fields=('project','subject','kind','grade','label','records','completed','pending','absent','unscanned','analyzed','average','full_score','score_rate','pass_rate','excellent_rate')
-    names={'card':'题卡','subject':'科目','grade':'年级','class':'班级'}
+    names={'card':'题卡','subject':'科目','school':'学校','grade':'年级','class':'班级'}
     values=([names.get(row.get(key),row.get(key)) if key=='kind' else row.get(key) for key in fields] for row in rows)
     return table_response(ExportTable('成绩概览与对比',['考试','科目','范围类型','年级','范围','应考份次','已结分','待结分','缺考','未扫描','统计份数','平均分','满分','平均得分率%','及格率%','优秀率%'],values),'result-comparison',format)
 

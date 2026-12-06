@@ -72,10 +72,23 @@ def student_view(db,student):
     return _student_with_class(student,cls,grade)
 
 
-def _student_with_class(student,cls,grade):
-    return {**student,'class_name':cls.get('name',student.get('class_name','')),
-            'class_tags':cls.get('tags',[]),
-            'grade_id':grade.get('id'),'grade':grade.get('name',cls.get('grade',student.get('grade')))}
+def school_tag_names(db):
+    return {t['name'] for t in objects(db, 'tags') if t.get('category') == 'school' and t.get('name')}
+
+
+def entity_school_tags(tags, school_names):
+    return [t for t in (tags or []) if t in school_names]
+
+
+def _student_with_class(student, cls, grade):
+    return {
+        **student,
+        'extra_candidate_numbers': list(student.get('extra_candidate_numbers') or []),
+        'class_name': cls.get('name', student.get('class_name', '')),
+        'class_tags': cls.get('tags', []),
+        'grade_id': grade.get('id'),
+        'grade': grade.get('name', cls.get('grade', student.get('grade'))),
+    }
 
 
 def group_grade_ids(group):

@@ -168,6 +168,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
 
   const filterChips = useMemo<FilterChip[]>(() => {
     const groups: [string, string, Row[]][] = [
+      ['school_tags', '学校', data.data.options.schools || []],
       ['subject_ids', '科目', data.data.options.subjects || []],
       ['grade_ids', '年级', data.data.options.grades || []],
       ['class_ids', '班级', data.data.options.classes || []],
@@ -249,6 +250,18 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       <Card size="small">
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          {(data.data.options.schools || []).length > 0 && (
+            <Space wrap align="center">
+              <Typography.Text type="secondary">学校</Typography.Text>
+              <MultiTagPicker
+                compact
+                aria-label="学校"
+                options={(data.data.options.schools || []).map(s => ({ value: s.id, label: s.name, color: 'geekblue' }))}
+                value={filters.school_tags || []}
+                onChange={ids => change('school_tags', ids)}
+              />
+            </Space>
+          )}
           {!gradeId && (data.data.options.grades || []).length > 0 && (
             <Space wrap align="center">
               <Typography.Text type="secondary">年级</Typography.Text>

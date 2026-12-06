@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { App, Card, Form, Input, Modal, Segmented, Space, Typography } from 'antd'
+import { App, Card, Form, Input, Modal, Segmented, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
@@ -12,6 +12,7 @@ export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:Use
   const [password,setPassword]=useState(''),[codes,setCodes]=useState<string[]>([])
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode()
   const teaching=useResource<Row[]>(user.role==='teacher'?'/teaching/mine':null,[])
+  const myPermissions=useResource<{school_tags:string[];permission_tags:Row[]}>(user.role==='teacher'?'/teaching/my-permissions':null,{school_tags:[],permission_tags:[]})
   const passkeys=useResource<Row[]>('/auth/passkeys',[]),profileAction=useAction(),passwordAction=useAction(),action=useAction(),{message}=App.useApp()
   async function act(key:string,callback:()=>Promise<void>) {
     const owner=key==='profile'?profileAction:key==='password'?passwordAction:action
@@ -22,7 +23,12 @@ export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:Use
       <Form.Item name="name" label="姓名" rules={[{required:true}]}><Input maxLength={100}/></Form.Item>
       <Button htmlType="submit" loading={profileAction.pending==='profile'}>保存资料</Button>
     </Form><div style={{marginTop:16,paddingTop:12,borderTop:'1px solid var(--border-subtle, #e8e8e8)'}}><Typography.Text type="secondary" style={{display:'block',marginBottom:8}}>界面外观</Typography.Text><Segmented value={themeMode} onChange={value=>setThemeMode(value as ThemeMode)} options={[{label:'浅色模式',value:'light'},{label:'深色模式',value:'dark'},{label:'跟随系统',value:'system'}]}/></div></Card>
-    {user.role==='teacher'&&<Card title="我的任教关系"><ErrorNotice error={teaching.error} retry={teaching.reload}/><Table rowKey={r=>r.class_id} dataSource={teaching.data} loading={teaching.loading} columns={[{title:'年级',dataIndex:'grade'},{title:'行政班',dataIndex:'class_name'},{title:'任教学科',render:(_,r)=>r.subjects?.join('、')||(r.homeroom?'—':'待补全')},{title:'班主任',render:(_,r)=>r.homeroom?'是':'—'}]}/></Card>}
+    {user.role==='teacher'&&<Card title="我的任教关系与权限标签"><ErrorNotice error={teaching.error||myPermissions.error} retry={()=>Promise.all([teaching.reload(),myPermissions.reload()])}/>
+      {(myPermissions.data.school_tags.length>0||myPermissions.data.permission_tags.length>0)&&<Space direction="vertical" size={6} style={{marginBottom:12}}>
+        {myPermissions.data.school_tags.length>0&&<Space wrap size={6}><Typography.Text type="secondary">所属学校：</Typography.Text>{myPermissions.data.school_tags.map(s=><Tag key={s} color="geekblue">{s}</Tag>)}</Space>}
+        {myPermissions.data.permission_tags.length>0&&<Space wrap size={6}><Typography.Text type="secondary">权限标签：</Typography.Text>{myPermissions.data.permission_tags.map(t=><Tag key={t.id} color={t.color||'cyan'}>{t.name}（{t.summary}）</Tag>)}</Space>}
+      </Space>}
+      <Table rowKey={r=>r.class_id} dataSource={teaching.data} loading={teaching.loading} columns={[{title:'年级',dataIndex:'grade'},{title:'行政班',dataIndex:'class_name'},{title:'任教学科',render:(_,r)=>r.subjects?.join('、')||(r.homeroom?'—':'待补全')},{title:'班主任',render:(_,r)=>r.homeroom?'是':'—'}]}/></Card>}
     <Card title="账号安全"><Form layout="vertical" disabled={passwordAction.busy||action.busy} onFinish={values=>act('password',async()=>{await send('/auth/password',values);message.success('密码已修改，请重新登录');onLogout()})}>
       <Form.Item name="password" label="当前密码" rules={[{required:true}]}><Input.Password autoComplete="current-password"/></Form.Item>
       <Form.Item name="new_password" label="新密码" rules={[{required:true,min:10}]}><Input.Password autoComplete="new-password"/></Form.Item>

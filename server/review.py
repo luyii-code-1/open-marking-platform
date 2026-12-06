@@ -642,8 +642,10 @@ def result_class_scope(db,group,current):
     allowed_classes=None
     if current['role'] not in ('admin','manager'):
         from .visibility import class_scope,groups_for_classes
-        allowed_classes=class_scope(db,current['id'],group.get('subject_id'))
-        if group_id not in groups_for_classes(db,allowed_classes): raise HTTPException(403,'成绩尚未发布或不属于任教班级')
+        published=bool(group.get('frozen'))
+        allowed_classes=class_scope(db,current['id'],group.get('subject_id'),published=published)
+        if not allowed_classes or group_id not in groups_for_classes(db,sorted(allowed_classes),include_unpublished=not published):
+            raise HTTPException(403,'成绩尚未发布或不属于可见范围')
     return allowed_classes
 
 
@@ -653,22 +655,31 @@ def card_result_rows(db,group,convert_scores=True):
     group=resolve(db,group)
     group_id=group['id']
     roster=require(db,group['roster_id'],'rosters') if group.get('roster_id') else None
-    from .school import group_students,student_view
+    from .school import entity_school_tags, group_students, school_tag_names, student_view
     from .room_tags import view as room_view
     live=bool(group.get('grade_id'))
     members=group_students(db,group)
     roster_students={s['id']:s for s in members or []}
     classes={c['id']:c for c in objects(db,'classes')}
+    live_students={s['id']:s for s in objects(db,'students')}
+    school_names=school_tag_names(db)
     def identity(student):
+        live_student=live_students.get(student.get('id'), student)
+        extras=list(live_student.get('extra_candidate_numbers') or student.get('extra_candidate_numbers') or [])
         if live:
             value=student_view(db,student)
-            return {**{k:value.get(k) for k in ('name','class_id','class_name','grade','grade_id')},'student_id':student['id'],'group_grade_id':group['grade_id']}
+            cls_tags=list(value.get('class_tags') or [])
+            s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)]))
+            return {**{k:value.get(k) for k in ('name','class_id','class_name','grade','grade_id')},'student_id':student['id'],'group_grade_id':group['grade_id'],'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
         saved=roster_students.get(student['id'],{})
         label=saved if saved.get('class_id')==student['class_id'] else {}
         cls=classes.get(student['class_id'],{})
+        cls_tags=list(cls.get('tags') or [])
+        s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)]))
         return {'student_id':student['id'],'name':student['name'],'class_id':student['class_id'],
                 'class_name':student.get('class_name',label.get('class_name',cls.get('name',student['class_id']))),
-                'grade':student.get('grade',label.get('grade',cls.get('grade')))}
+                'grade':student.get('grade',label.get('grade',cls.get('grade'))),
+                'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
     output=[]
     versions={}
     for submission in find(db,'submissions',group_id=group_id):

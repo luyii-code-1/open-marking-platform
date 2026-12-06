@@ -24,7 +24,9 @@ def published_rows(db, group, current):
 
 
 def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices):
+    from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']: c for c in objects(db, 'classes')}
+    school_names = school_tag_names(db)
     option_rows = []
     max_options = 4
     term = q.strip().casefold()
@@ -32,14 +34,19 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
     for g in scope:
         rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
         for row in rows:
+            row_schools = list(row.get('school_tags') or [])
+            for sc in row_schools:
+                choices.setdefault('schools', []).append({'id': sc, 'name': sc})
             if row.get('class_id'):
                 c_obj = class_objects.get(row['class_id'], {})
+                cls_schools = row_schools or entity_school_tags(c_obj.get('tags', []), school_names)
                 choices['classes'].append({
                     'id': row['class_id'],
                     'name': str(row.get('grade') or '') + ' · ' + row['class_name'],
                     'grade_name': str(row.get('grade') or ''),
                     'class_name': row['class_name'],
                     'tags': c_obj.get('tags', []),
+                    'schools': cls_schools,
                 })
             choices['students'].append({'id': row['student_id'], 'name': row['name'] + ' · ' + str(row.get('candidate_number', ''))})
 
@@ -54,7 +61,8 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
             if (not filters['classes'] or r.get('class_id') in filters['classes'])
             and (not filters['students'] or r.get('student_id') in filters['students'])
             and (not filters['statuses'] or r.get('status') in filters['statuses'])
-            and (not term or any(term in str(r.get(k, '')).casefold() for k in ('name', 'candidate_number')))
+            and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
+            and (not term or any(term in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), r.get('scanned_candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))
         ]
         subs_by_student = {s['student_id']: s for s in find(db, 'submissions', group_id=g['id'])}
         active_subs = []
@@ -141,7 +149,7 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
 
 
 def build_table(db, current, project_id, subject_id='', grade_id='', group_id='',
-                subject_ids='', grade_ids='', class_ids='', student_ids='', group_ids='',
+                subject_ids='', grade_ids='', class_ids='', student_ids='', group_ids='', school_tags='',
                 statuses='', q='', view='totals', metric='raw', **unused):
     if view not in ('totals', 'items', 'options') or metric not in ('raw', 'converted'):
         raise HTTPException(422, '成绩视图或口径无效')
@@ -154,16 +162,16 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     scope = [g for g in groups if (not subject_id or g['subject_id'] == subject_id)
              and (not grade_id or (g.get('grade_id') or 'unassigned') == grade_id)
              and (not group_id or g['id'] == group_id)]
-    # Card management can inspect drafts; all aggregate views use publications.
-    scope = [g for g in scope if group_id or g.get('frozen')]
-    choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[]}
+    # Card management can inspect drafts; aggregate views use publications unless teacher permission explicitly includes unpublished.
+    scope = [g for g in scope if group_id or g.get('frozen') or current['role'] not in ('admin', 'manager')]
+    choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[], 'schools':[]}
     for g in scope:
         s = subjects[g['subject_id']]
         choices['subjects'].append({'id':s['id'], 'name':s['name']})
         grade = get(db, g.get('grade_id'), 'grades')
         if grade:choices['grades'].append({'id':grade['id'], 'name':grade['name']})
         choices['groups'].append({'id':g['id'], 'name':s['name']+' · '+g['name']})
-    filters = {k:selected(v) for k,v in [('subjects',subject_ids),('grades',grade_ids),('groups',group_ids),('classes',class_ids),('students',student_ids),('statuses',statuses)]}
+    filters = {k:selected(v) for k,v in [('subjects',subject_ids),('grades',grade_ids),('groups',group_ids),('classes',class_ids),('students',student_ids),('statuses',statuses),('schools',school_tags)]}
     groups = [g for g in scope if (not filters['subjects'] or g['subject_id'] in filters['subjects'])
               and (not filters['grades'] or g.get('grade_id') in filters['grades'])
               and (not filters['groups'] or g['id'] in filters['groups'])]
@@ -172,23 +180,30 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     columns = [{'key':k, 'label':v} for k,v in [('candidate_number','准考证号'),('name','姓名'),('grade','年级'),('class_name','班级')]]
     students = {}; question_columns = {}; subject_columns = {}
     from .db import objects as db_objects
+    from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']:c for c in db_objects(db,'classes')}
+    school_names = school_tag_names(db)
     for g in groups:
         rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
         subject = subjects[g['subject_id']]
         subject_columns[subject['id']] = subject['name']
         for row in rows:
+            row_schools = list(row.get('school_tags') or [])
+            for sc in row_schools:
+                choices['schools'].append({'id': sc, 'name': sc})
             if row.get('class_id'):
                 c_obj = class_objects.get(row['class_id'], {})
+                cls_schools = row_schools or entity_school_tags(c_obj.get('tags', []), school_names)
                 choices['classes'].append({
                     'id':row['class_id'],
                     'name':str(row.get('grade') or '')+' · '+row['class_name'],
                     'grade_name':str(row.get('grade') or ''),
                     'class_name':row['class_name'],
                     'tags':c_obj.get('tags', []),
+                    'schools':cls_schools,
                 })
             choices['students'].append({'id':row['student_id'],'name':row['name']+' · '+str(row.get('candidate_number',''))})
-            student = students.setdefault(row['student_id'], {**{k:row.get(k) for k in ('student_id','candidate_number','name','grade','class_id','class_name')}, '_scores':{}, '_records':[]})
+            student = students.setdefault(row['student_id'], {**{k:row.get(k) for k in ('student_id','candidate_number','name','grade','class_id','class_name')}, 'extra_candidate_numbers':list(row.get('extra_candidate_numbers') or []), 'school_tags':row_schools, 'class_tags':list(row.get('class_tags') or []), '_scores':{}, '_records':[]})
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
             for number, score in row['scores'].items():
@@ -235,9 +250,13 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     output = [r for r in output if (not filters['classes'] or r['class_id'] in filters['classes'])
               and (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
-              and (not q.strip() or any(q.strip().casefold() in str(r.get(k,'')).casefold() for k in ('name','candidate_number')))]
+              and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
+              and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
     output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,str(r.get('candidate_number') or ''),r['student_id']))
-    for row in output:row['status'] = STATUS_NAMES.get(row['status'],row['status'])
+    for row in output:
+        row['status'] = STATUS_NAMES.get(row['status'],row['status'])
+        row.pop('school_tags', None)
+        row.pop('class_tags', None)
     for key,values in choices.items():choices[key] = list({r['id']:r for r in values}.values())
     choices['statuses'] = [{'id':key,'name':name} for key,name in STATUS_NAMES.items()]
     return {'project_name':project['name'],'columns':columns,'rows':output,'options':choices}
@@ -245,12 +264,12 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
 
 @router.get('/gradebook')
 def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='', subject_ids:str='', grade_ids:str='',
-              class_ids:str='', student_ids:str='', group_ids:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
+              class_ids:str='', student_ids:str='', group_ids:str='', school_tags:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
               columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
               format:FileFormat|None=None, preview_version:str='', current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
-        data = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,statuses,q,view,metric)
+        data = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric)
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')
     cols = [c for c in data['columns'] if not chosen or c['key'] in chosen]

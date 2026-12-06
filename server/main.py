@@ -176,7 +176,7 @@ def me(current=Depends(user)):
 def users(current=Depends(admin)):
     with connect() as db:
         profiles={p['id']:p for p in objects(db,'teacher-profiles')}
-        return [{**dict(r),'subjects':profiles.get(r['id'],{}).get('subjects',[]),'grade_ids':profiles.get(r['id'],{}).get('grade_ids',[]),'tags':profiles.get(r['id'],{}).get('tags',[])} for r in db.execute('SELECT id,username,name,role FROM users')]
+        return [{**dict(r),'subjects':profiles.get(r['id'],{}).get('subjects',[]),'grade_ids':profiles.get(r['id'],{}).get('grade_ids',[]),'tags':profiles.get(r['id'],{}).get('tags',[]),'school_tags':profiles.get(r['id'],{}).get('school_tags',[]),'permission_scopes':profiles.get(r['id'],{}).get('permission_scopes',{})} for r in db.execute('SELECT id,username,name,role FROM users')]
 
 
 @app.post('/api/v1/users')
@@ -361,7 +361,10 @@ def create_route(kind):
                 if previous: value['id']=previous[-1]['id']
             if kind=='students':
                 from .candidate_numbers import validate
-                validate(db,value.get('candidate_number'))
+                value['extra_candidate_numbers']=validate(db,value.get('candidate_number'),extra_numbers=value.get('extra_candidate_numbers'))
+                if 'tags' in value:
+                    from .school import clean_class_tags
+                    value['tags']=clean_class_tags(value['tags'])
             if kind=='score-conversions':
                 if value.get('project_id'):require(db,value['project_id'],'projects')
                 from .conversion import validate_conversion

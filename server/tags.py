@@ -1,4 +1,4 @@
-"""Unified tagging system: built-in grade/elective tags and customizable user tags."""
+"""Unified tagging system: built-in grade/elective/role tags, school tags, and custom/permission tags."""
 import re
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, get, objects, put
@@ -19,6 +19,25 @@ GRADE_DEFAULT_COLORS = {
     '高二': 'green',
     '高三': 'purple',
 }
+
+BUILTIN_ROLE_TAGS = {
+    'role:homeroom': (
+        '班主任',
+        'gold',
+        '系统内置教师职务标签，担任班主任的教师自动拥有此标签',
+    ),
+    'role:subject_leader': (
+        '学科组长',
+        'cyan',
+        '系统内置权限标签，赋予查看所负责学科及年级全部成绩的能力（含未发布成绩）；默认继承任教年级、任课科目及所属学校，也可按需单独指定',
+    ),
+    'role:grade_leader': (
+        '年级段长',
+        'volcano',
+        '系统内置权限标签，赋予查看所负责年级全部学科成绩的能力（含未发布成绩）；默认继承任教年级及所属学校，也可按需单独指定',
+    ),
+}
+RESERVED_TAG_NAMES = {meta[0] for meta in BUILTIN_ROLE_TAGS.values()}
 
 PRESET_COLORS = {
     'default', 'blue', 'green', 'purple', 'cyan', 'geekblue', 'magenta',
@@ -42,18 +61,143 @@ def clean_tag_name(raw):
     return text
 
 
+def _clean_str_list(raw, limit=100, max_len=60):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(422, '配置项列表格式无效')
+    out = []
+    for item in raw:
+        text = str(item or '').strip()
+        if not text:
+            continue
+        if len(text) > max_len:
+            raise HTTPException(422, f'配置项名称不能超过 {max_len} 字')
+        if text not in out:
+            out.append(text)
+    if len(out) > limit:
+        raise HTTPException(422, f'配置项数量不能超过 {limit} 项')
+    return out
+
+
+def clean_permissions(db, raw) -> dict:
+    """Validate and normalize custom tag permission rules."""
+    if not raw or not isinstance(raw, dict) or not raw.get('enabled'):
+        return {'enabled': False}
+
+    school_mode = raw.get('school_mode', 'teacher')
+    grade_mode = raw.get('grade_mode', 'teacher')
+    class_mode = raw.get('class_mode', 'all')
+    subject_mode = raw.get('subject_mode', 'all')
+    if school_mode not in ('teacher', 'all', 'selected'):
+        raise HTTPException(422, '学校范围设置无效')
+    if grade_mode not in ('teacher', 'all', 'selected'):
+        raise HTTPException(422, '年级范围设置无效')
+    if class_mode not in ('all', 'tags', 'selected', 'taught'):
+        raise HTTPException(422, '班级范围设置无效')
+    if subject_mode not in ('all', 'teacher', 'selected'):
+        raise HTTPException(422, '学科范围设置无效')
+
+    school_tags = _clean_str_list(raw.get('school_tags'), limit=50, max_len=30) if school_mode == 'selected' else []
+    if school_mode == 'selected' and not school_tags:
+        raise HTTPException(422, '按指定学校授权时请选择至少一个学校标签')
+
+    grade_ids = _clean_str_list(raw.get('grade_ids'), limit=50, max_len=80) if grade_mode == 'selected' else []
+    if grade_mode == 'selected':
+        valid_grades = {g['id'] for g in objects(db, 'grades')}
+        if not grade_ids or any(gid not in valid_grades for gid in grade_ids):
+            raise HTTPException(422, '请选择有效的授权年级')
+
+    class_tags = _clean_str_list(raw.get('class_tags'), limit=50, max_len=30) if class_mode == 'tags' else []
+    if class_mode == 'tags' and not class_tags:
+        raise HTTPException(422, '按班级标签授权时请选择至少一个标签')
+
+    class_ids = _clean_str_list(raw.get('class_ids'), limit=300, max_len=80) if class_mode == 'selected' else []
+    if class_mode == 'selected':
+        valid_classes = {c['id'] for c in objects(db, 'classes')}
+        if not class_ids or any(cid not in valid_classes for cid in class_ids):
+            raise HTTPException(422, '请选择有效的授权班级')
+
+    subjects = _clean_str_list(raw.get('subjects'), limit=100, max_len=40) if subject_mode == 'selected' else []
+    if subject_mode == 'selected' and not subjects:
+        raise HTTPException(422, '按指定学科授权时请选择至少一个学科')
+
+    return {
+        'enabled': True,
+        'school_mode': school_mode,
+        'school_tags': school_tags,
+        'grade_mode': grade_mode,
+        'grade_ids': grade_ids,
+        'class_mode': class_mode,
+        'class_tags': class_tags,
+        'class_ids': class_ids,
+        'subject_mode': subject_mode,
+        'subjects': subjects,
+        'include_unpublished': bool(raw.get('include_unpublished', True)),
+    }
+
+
+def summarize_permissions(db, perms: dict | None, grades_map=None, classes_map=None) -> str:
+    if not perms or not perms.get('enabled'):
+        return ''
+    if grades_map is None:
+        grades_map = {g['id']: g['name'] for g in objects(db, 'grades')}
+    if classes_map is None:
+        classes_map = {c['id']: c['name'] for c in objects(db, 'classes')}
+
+    parts = []
+    sm = perms.get('school_mode', 'teacher')
+    if sm == 'all':
+        parts.append('全部学校')
+    elif sm == 'selected':
+        parts.append('学校：' + '、'.join(perms.get('school_tags') or []))
+    else:
+        parts.append('跟随所属学校')
+
+    gm = perms.get('grade_mode', 'teacher')
+    if gm == 'all':
+        parts.append('全部年级')
+    elif gm == 'selected':
+        names = [grades_map.get(gid, gid) for gid in (perms.get('grade_ids') or [])]
+        parts.append('年级：' + '、'.join(names))
+    else:
+        parts.append('跟随任教年级')
+
+    cm = perms.get('class_mode', 'all')
+    if cm == 'tags':
+        parts.append('班级标签：' + '、'.join(perms.get('class_tags') or []))
+    elif cm == 'selected':
+        names = [classes_map.get(cid, cid) for cid in (perms.get('class_ids') or [])]
+        parts.append('指定班级（' + str(len(names)) + ' 个）')
+    elif cm == 'taught':
+        parts.append('仅本人任教班级')
+    else:
+        parts.append('全部班级')
+
+    subm = perms.get('subject_mode', 'all')
+    if subm == 'teacher':
+        parts.append('跟随任课科目')
+    elif subm == 'selected':
+        parts.append('学科：' + '、'.join(perms.get('subjects') or []))
+    else:
+        parts.append('全部学科')
+
+    if perms.get('include_unpublished', True):
+        parts.append('含未发布')
+    return ' · '.join(parts)
+
+
 def ensure_synced_custom_tags(db, actor=None):
-    """Ensure every class.tags entry has a corresponding custom tag object in 'tags'."""
-    existing = {t['name']: t for t in objects(db, 'tags') if t.get('category', 'custom') == 'custom'}
+    """Ensure every class.tags entry has a corresponding tag object in 'tags'."""
+    existing = {t['name']: t for t in objects(db, 'tags')}
     classes = objects(db, 'classes')
     needed_names = set()
     for cls in classes:
         for tname in cls.get('tags') or []:
             text = str(tname).strip()
-            if text:
+            if text and text not in RESERVED_TAG_NAMES:
                 needed_names.add(text)
     defaults_map = dict(DEFAULT_CUSTOM_TAGS)
-    changed = False
     for name in sorted(needed_names):
         if name not in existing:
             tag = put(db, 'tags', {
@@ -62,9 +206,9 @@ def ensure_synced_custom_tags(db, actor=None):
                 'color': defaults_map.get(name, 'blue'),
                 'description': '',
                 'student_ids': [],
+                'permissions': {'enabled': False},
             }, actor)
             existing[name] = tag
-            changed = True
     return existing
 
 
@@ -78,8 +222,50 @@ def _set_meta(db, ref_key, color, actor):
     return put(db, 'tag-meta', body, actor)
 
 
+def _sync_tag_teachers(db, tag_name: str, is_school: bool, target_uids: list[str], current: dict):
+    """Synchronize which users hold a role/school/custom tag in teacher-profiles."""
+    user_rows = {
+        r['id']: dict(r)
+        for r in db.execute('SELECT id, username, name, role FROM users')
+    }
+    target_set = set()
+    for uid in target_uids:
+        if uid not in user_rows:
+            raise HTTPException(422, f'教师账号不存在：{uid}')
+        target_set.add(uid)
+
+    profiles = {p['id']: p for p in objects(db, 'teacher-profiles')}
+    for uid, urow in user_rows.items():
+        profile = dict(profiles.get(uid) or {'id': uid, 'subjects': [], 'grade_ids': [], 'tags': [], 'school_tags': []})
+        tags_list = list(profile.get('tags') or [])
+        schools_list = list(profile.get('school_tags') or [])
+        had = tag_name in schools_list if is_school else tag_name in tags_list
+        should = uid in target_set
+        if had == should:
+            continue
+        if current.get('role') == 'manager' and urow['role'] != 'teacher':
+            raise HTTPException(403, '管理教师只能调整普通教师的标签授权')
+        if is_school:
+            if should:
+                if tag_name not in schools_list:
+                    schools_list.append(tag_name)
+                tags_list = [t for t in tags_list if t != tag_name]
+            else:
+                schools_list = [t for t in schools_list if t != tag_name]
+                tags_list = [t for t in tags_list if t != tag_name]
+        else:
+            if should:
+                if tag_name not in tags_list:
+                    tags_list.append(tag_name)
+            else:
+                tags_list = [t for t in tags_list if t != tag_name]
+        profile['tags'] = tags_list
+        profile['school_tags'] = schools_list
+        put(db, 'teacher-profiles', profile, current['id'])
+
+
 def build_tag_catalog(db):
-    """Return unified list of built-in (grade, elective) and custom tags with member counts."""
+    """Return unified list of built-in (grade, elective, role), school, and custom/permission tags."""
     ensure_synced_custom_tags(db)
     meta = _meta_map(db)
     grades = [g for g in objects(db, 'grades') if not g.get('archived')]
@@ -87,8 +273,11 @@ def build_tag_catalog(db):
     students = objects(db, 'students')
     electives = objects(db, 'electives')
     subject_tags = objects(db, 'subject-tags')
-    custom_tags = [t for t in objects(db, 'tags') if t.get('category', 'custom') == 'custom']
+    profiles = objects(db, 'teacher-profiles')
+    all_tags = [t for t in objects(db, 'tags') if t.get('category', 'custom') in ('custom', 'school')]
 
+    grades_map = {g['id']: g['name'] for g in grades}
+    classes_map = {c['id']: c['name'] for c in classes}
     class_by_id = {c['id']: c for c in classes}
     students_by_class = {}
     students_by_grade = {}
@@ -98,6 +287,14 @@ def build_tag_catalog(db):
         cls = class_by_id.get(cid)
         if cls and cls.get('grade_id'):
             students_by_grade.setdefault(cls['grade_id'], []).append(s['id'])
+
+    teachers_by_tag = {}
+    for p in profiles:
+        pid = p.get('id')
+        if not pid:
+            continue
+        for tname in set(p.get('tags') or []) | set(p.get('school_tags') or []):
+            teachers_by_tag.setdefault(tname, set()).add(pid)
 
     result = []
 
@@ -117,8 +314,10 @@ def build_tag_catalog(db):
             'description': '系统内置年级标签，修改名称将同步更新年级',
             'class_ids': g_classes,
             'student_ids': g_students,
+            'teacher_ids': [],
             'class_count': len(g_classes),
             'student_count': len(g_students),
+            'teacher_count': 0,
         })
 
     # 2. Built-in elective/subject tags
@@ -152,11 +351,13 @@ def build_tag_catalog(db):
             'description': '系统内置选科/科目标签',
             'class_ids': [],
             'student_ids': sids,
+            'teacher_ids': [],
             'class_count': 0,
             'student_count': len(sids),
+            'teacher_count': 0,
         })
 
-    # 3. Built-in custom role tags (e.g. 班主任)
+    # 3. Built-in role & permission tags
     homeroom_class_ids = []
     homeroom_teacher_ids = set()
     for c in classes:
@@ -165,48 +366,65 @@ def build_tag_catalog(db):
         if hr_uids:
             homeroom_class_ids.append(c['id'])
             homeroom_teacher_ids.update(hr_uids)
-    hr_ref_key = 'role:homeroom'
-    result.append({
-        'id': hr_ref_key,
-        'ref_id': 'homeroom',
-        'name': '班主任',
-        'category': 'custom',
-        'builtin': True,
-        'color': meta.get(hr_ref_key, {}).get('color') or 'gold',
-        'description': '系统内置教师职务标签，担任班主任的教师自动拥有此标签',
-        'class_ids': homeroom_class_ids,
-        'student_ids': [],
-        'class_count': len(homeroom_class_ids),
-        'student_count': 0,
-        'teacher_count': len(homeroom_teacher_ids),
-    })
 
-    # 4. Custom tags
-    for tag in custom_tags:
+    for ref_key, (role_name, default_color, role_desc) in BUILTIN_ROLE_TAGS.items():
+        if ref_key == 'role:homeroom':
+            t_ids = sorted(homeroom_teacher_ids)
+            c_ids = homeroom_class_ids
+        else:
+            t_ids = sorted(teachers_by_tag.get(role_name, set()))
+            c_ids = []
+        result.append({
+            'id': ref_key,
+            'ref_id': ref_key.split(':', 1)[1],
+            'name': role_name,
+            'category': 'role',
+            'builtin': True,
+            'color': meta.get(ref_key, {}).get('color') or default_color,
+            'description': role_desc,
+            'class_ids': c_ids,
+            'student_ids': [],
+            'teacher_ids': t_ids,
+            'class_count': len(c_ids),
+            'student_count': 0,
+            'teacher_count': len(t_ids),
+        })
+
+    # 4. School tags and custom/permission tags
+    for tag in all_tags:
         tname = tag['name']
+        cat = tag.get('category', 'custom')
         cids = [c['id'] for c in classes if tname in (c.get('tags') or [])]
         direct_sids = set(tag.get('student_ids') or [])
         inherited_sids = set()
         for cid in cids:
             inherited_sids.update(students_by_class.get(cid, []))
-        # Also include students that have tag name in student.tags
         for s in students:
             if tname in (s.get('tags') or []):
                 direct_sids.add(s['id'])
         all_sids = sorted(direct_sids | inherited_sids)
+        t_ids = sorted(teachers_by_tag.get(tname, set()))
+        perms = tag.get('permissions') if cat == 'custom' else None
+        if not isinstance(perms, dict) or not perms.get('enabled'):
+            perms = {'enabled': False}
+        perm_summary = summarize_permissions(db, perms, grades_map, classes_map) if cat == 'custom' else ''
         result.append({
             'id': tag['id'],
             'ref_id': tag['id'],
             'name': tname,
-            'category': 'custom',
+            'category': cat,
             'builtin': False,
-            'color': tag.get('color') or 'blue',
+            'color': tag.get('color') or ('geekblue' if cat == 'school' else 'blue'),
             'description': tag.get('description') or '',
             'class_ids': cids,
             'student_ids': all_sids,
             'direct_student_ids': sorted(direct_sids),
+            'teacher_ids': t_ids,
             'class_count': len(cids),
             'student_count': len(all_sids),
+            'teacher_count': len(t_ids),
+            'permissions': perms,
+            'permission_summary': perm_summary,
         })
 
     return result
@@ -239,36 +457,63 @@ def get_student_tag_map(current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         catalog, by_student, colors = student_tag_index(db)
         return {
-            'tags': [{k: t[k] for k in ('id', 'name', 'category', 'builtin', 'color', 'class_count', 'student_count')} for t in catalog],
+            'tags': [
+                {
+                    k: t[k]
+                    for k in ('id', 'name', 'category', 'builtin', 'color', 'class_count', 'student_count', 'teacher_count', 'permissions', 'permission_summary')
+                    if k in t
+                }
+                for t in catalog
+            ],
             'by_student': by_student,
             'colors': colors,
+            'school_tags': [t['name'] for t in catalog if t['category'] == 'school'],
+            'permission_tags': [
+                {
+                    'id': t['id'],
+                    'name': t['name'],
+                    'color': t['color'],
+                    'builtin': t['builtin'],
+                    'permission_summary': t.get('permission_summary') or t.get('description') or '',
+                }
+                for t in catalog
+                if t['category'] == 'role' or (t['category'] == 'custom' and (t.get('permissions') or {}).get('enabled'))
+            ],
         }
 
 
 @router.post('/tags', status_code=201)
 def create_tag(body: dict, current=Depends(admin)):
     name = clean_tag_name(body.get('name'))
-    color = clean_color(body.get('color'), 'blue')
+    category = body.get('category', 'custom')
+    if category not in ('custom', 'school'):
+        raise HTTPException(422, '标签类别无效')
+    color = clean_color(body.get('color'), 'geekblue' if category == 'school' else 'blue')
     description = str(body.get('description') or '').strip()[:200]
     class_ids = body.get('class_ids') or []
     student_ids = body.get('student_ids') or []
-    if not isinstance(class_ids, list) or not isinstance(student_ids, list):
+    teacher_ids = body.get('teacher_ids') or []
+    if not isinstance(class_ids, list) or not isinstance(student_ids, list) or not isinstance(teacher_ids, list):
         raise HTTPException(422, '成员列表无效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         ensure_synced_custom_tags(db, current['id'])
-        if name == '班主任' or any(t['name'] == name for t in objects(db, 'tags')):
-            raise HTTPException(409, '「班主任」为系统内置标签' if name == '班主任' else '已有同名标签')
+        if name in RESERVED_TAG_NAMES:
+            raise HTTPException(409, f'「{name}」为系统内置标签')
+        if any(t['name'] == name for t in objects(db, 'tags')):
+            raise HTTPException(409, '已有同名标签')
         valid_sids = []
         for sid in dict.fromkeys(student_ids):
             require(db, sid, 'students')
             valid_sids.append(sid)
+        perms = clean_permissions(db, body.get('permissions')) if category == 'custom' else {'enabled': False}
         tag = put(db, 'tags', {
             'name': name,
-            'category': 'custom',
+            'category': category,
             'color': color,
             'description': description,
             'student_ids': valid_sids,
+            'permissions': perms,
         }, current['id'])
         for cid in dict.fromkeys(class_ids):
             cls = require(db, cid, 'classes')
@@ -277,7 +522,57 @@ def create_tag(body: dict, current=Depends(admin)):
                 tags.append(name)
                 cls['tags'] = tags
                 put(db, 'classes', cls, current['id'])
+        if teacher_ids:
+            _sync_tag_teachers(db, name, category == 'school', list(dict.fromkeys(teacher_ids)), current)
         return tag
+
+
+def _rename_tag_references(db, old_name: str, new_name: str, is_school: bool, actor: str):
+    for cls in objects(db, 'classes'):
+        ctags = cls.get('tags') or []
+        if old_name in ctags:
+            cls['tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in ctags))
+            put(db, 'classes', cls, actor)
+    for stu in objects(db, 'students'):
+        stags = stu.get('tags') or []
+        if old_name in stags:
+            stu['tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in stags))
+            put(db, 'students', stu, actor)
+    for profile in objects(db, 'teacher-profiles'):
+        changed = False
+        ptags = profile.get('tags') or []
+        if old_name in ptags:
+            profile['tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in ptags))
+            changed = True
+        stags = profile.get('school_tags') or []
+        if old_name in stags:
+            profile['school_tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in stags))
+            changed = True
+        scopes = dict(profile.get('permission_scopes') or {})
+        for key in ('subject_leader', 'grade_leader'):
+            sc = scopes.get(key)
+            if isinstance(sc, dict) and old_name in (sc.get('school_tags') or []):
+                sc = dict(sc)
+                sc['school_tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in sc['school_tags']))
+                scopes[key] = sc
+                changed = True
+        if changed:
+            profile['permission_scopes'] = scopes
+            put(db, 'teacher-profiles', profile, actor)
+    for other in objects(db, 'tags'):
+        perms = other.get('permissions')
+        if not isinstance(perms, dict) or not perms.get('enabled'):
+            continue
+        changed = False
+        for field in ('school_tags', 'class_tags'):
+            vals = perms.get(field) or []
+            if old_name in vals:
+                perms = dict(perms)
+                perms[field] = list(dict.fromkeys(new_name if x == old_name else x for x in vals))
+                changed = True
+        if changed:
+            other['permissions'] = perms
+            put(db, 'tags', other, actor)
 
 
 @router.put('/tags/{identifier}')
@@ -329,26 +624,34 @@ def update_tag(identifier: str, body: dict, current=Depends(admin)):
                 _set_meta(db, identifier, clean_color(body['color'], 'geekblue'), current['id'])
             return {'id': identifier, 'name': st['name'], 'color': body.get('color')}
 
-        # Handle built-in role tag edit (color only)
-        if identifier == 'role:homeroom':
-            color = clean_color(body.get('color'), 'gold')
+        # Handle built-in role & permission tags
+        if identifier in BUILTIN_ROLE_TAGS:
+            role_name, default_color, _ = BUILTIN_ROLE_TAGS[identifier]
+            color = clean_color(body.get('color'), default_color)
             if 'color' in body:
                 _set_meta(db, identifier, color, current['id'])
-            return {'id': identifier, 'name': '班主任', 'color': color}
+            if identifier in ('role:subject_leader', 'role:grade_leader') and 'teacher_ids' in body:
+                if not isinstance(body['teacher_ids'], list):
+                    raise HTTPException(422, '教师列表无效')
+                _sync_tag_teachers(db, role_name, False, list(dict.fromkeys(body['teacher_ids'])), current)
+            return {'id': identifier, 'name': role_name, 'color': color}
 
-        # Handle custom tag edit
+        # Handle custom or school tag edit
         tag = require(db, identifier, 'tags')
+        cat = tag.get('category', 'custom')
         old_name = tag['name']
         new_name = clean_tag_name(body['name']) if 'name' in body else old_name
-        if new_name == '班主任':
-            raise HTTPException(409, '「班主任」为系统内置标签')
+        if new_name in RESERVED_TAG_NAMES:
+            raise HTTPException(409, f'「{new_name}」为系统内置标签')
         if new_name != old_name and any(t['id'] != identifier and t['name'] == new_name for t in objects(db, 'tags')):
             raise HTTPException(409, '已有同名标签')
         tag['name'] = new_name
         if 'color' in body:
-            tag['color'] = clean_color(body['color'], tag.get('color') or 'blue')
+            tag['color'] = clean_color(body['color'], tag.get('color') or ('geekblue' if cat == 'school' else 'blue'))
         if 'description' in body:
             tag['description'] = str(body.get('description') or '').strip()[:200]
+        if 'permissions' in body and cat == 'custom':
+            tag['permissions'] = clean_permissions(db, body['permissions'])
         if 'student_ids' in body:
             if not isinstance(body['student_ids'], list):
                 raise HTTPException(422, '学生列表无效')
@@ -359,20 +662,9 @@ def update_tag(identifier: str, body: dict, current=Depends(admin)):
             tag['student_ids'] = sids
         put(db, 'tags', tag, current['id'])
 
-        # Rename across classes and students if name changed
         if new_name != old_name:
-            for cls in objects(db, 'classes'):
-                ctags = cls.get('tags') or []
-                if old_name in ctags:
-                    cls['tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in ctags))
-                    put(db, 'classes', cls, current['id'])
-            for stu in objects(db, 'students'):
-                stags = stu.get('tags') or []
-                if old_name in stags:
-                    stu['tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in stags))
-                    put(db, 'students', stu, current['id'])
+            _rename_tag_references(db, old_name, new_name, cat == 'school', current['id'])
 
-        # Sync class memberships if class_ids provided
         if 'class_ids' in body:
             if not isinstance(body['class_ids'], list):
                 raise HTTPException(422, '班级列表无效')
@@ -390,6 +682,11 @@ def update_tag(identifier: str, body: dict, current=Depends(admin)):
                 elif not should_have and has_tag:
                     cls['tags'] = [x for x in ctags if x != new_name]
                     put(db, 'classes', cls, current['id'])
+
+        if 'teacher_ids' in body:
+            if not isinstance(body['teacher_ids'], list):
+                raise HTTPException(422, '教师列表无效')
+            _sync_tag_teachers(db, new_name, cat == 'school', list(dict.fromkeys(body['teacher_ids'])), current)
 
         return tag
 
@@ -411,7 +708,7 @@ def batch_student_tags(body: dict, current=Depends(admin)):
         existing_custom = ensure_synced_custom_tags(db, current['id'])
         if mode in ('replace', 'add'):
             for tname in tags:
-                if tname not in existing_custom:
+                if tname not in existing_custom and tname not in RESERVED_TAG_NAMES:
                     existing_custom[tname] = put(db, 'tags', {
                         'name': tname, 'category': 'custom', 'color': 'blue', 'description': '', 'student_ids': [],
                     }, current['id'])
@@ -428,7 +725,6 @@ def batch_student_tags(body: dict, current=Depends(admin)):
             else:
                 stu['tags'] = [t for t in cur if t not in tags]
             put(db, 'students', stu, current['id'])
-        # Keep tag.student_ids in sync for custom tags
         for tname, tag_obj in existing_custom.items():
             cur_sids = set(tag_obj.get('student_ids') or [])
             changed = False

@@ -1,6 +1,6 @@
-export type ResultFilterValue={classIds:string[];studentIds:string[];statuses:string[];groupIds:string[];q:string}
-export const emptyResultFilters=():ResultFilterValue=>({classIds:[],studentIds:[],statuses:[],groupIds:[],q:''})
-const fields=[['classIds','class_ids'],['studentIds','student_ids'],['statuses','statuses'],['groupIds','group_ids']] as const
+export type ResultFilterValue={classIds:string[];studentIds:string[];statuses:string[];groupIds:string[];schoolTags:string[];q:string}
+export const emptyResultFilters=():ResultFilterValue=>({classIds:[],studentIds:[],statuses:[],groupIds:[],schoolTags:[],q:''})
+const fields=[['classIds','class_ids'],['studentIds','student_ids'],['statuses','statuses'],['groupIds','group_ids'],['schoolTags','school_tags']] as const
 export function readResultFilters(params?:URLSearchParams):ResultFilterValue{
   const result=emptyResultFilters()
   for(const [field,key] of fields)result[field]=[...new Set((params?.get(key)||'').split(',').filter(Boolean))]
