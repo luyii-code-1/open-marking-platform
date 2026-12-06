@@ -187,7 +187,7 @@ self.addEventListener('fetch',event=>{
       for(const key of await caches.keys())if(key.startsWith(PREFIX)&&key!==CACHE){const response=await (await caches.open(key)).match(url.pathname);if(response)return response;}
     }
     const response=await fetch(request);
-    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')){
+    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')&&!(/\.js$|\.css$/i.test(url.pathname)&&/html/i.test(response.headers.get('Content-Type')||''))){
       event.waitUntil(cache.put(url.pathname,response.clone()).catch(()=>{}));
     }
     return response;

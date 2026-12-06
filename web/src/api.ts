@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginMutation, hasPendingMutations, watchMutations } from './updatePolicy'
 import { ResourceReads } from './resourceReads'
 import { SharedSession,sessionEndedMessage,sessionKey,sessionNoticeKey,type SessionLease } from './sharedSession'
-import { isWafChallengeResponse, notifyWafChallenge, WAF_CHALLENGE_CODE, WAF_CHALLENGE_MESSAGE, watchWafChallengeResolved } from './wafChallenge'
+import { isWafChallengeResponse, triggerWafRecovery, WAF_CHALLENGE_CODE, WAF_CHALLENGE_MESSAGE, watchWafChallengeResolved } from './wafChallenge'
 
 export type Row = Record<string, any> & { id: string }
 export type User = { id: string; username: string; name: string; role: string }
@@ -101,7 +101,7 @@ export async function request<T = any>(path: string, init: ApiInit = {}): Promis
     const call = apiResponse(path, init)
     const response = await call.response
     if (isWafChallengeResponse(response)) {
-      notifyWafChallenge()
+      triggerWafRecovery()
       throw new ApiError(WAF_CHALLENGE_MESSAGE, response.status, WAF_CHALLENGE_CODE)
     }
     if (!response.ok) {
@@ -120,7 +120,7 @@ export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promis
     const call = apiResponse(path, {...init, cache:'no-store'})
     const response = await call.response
     if (isWafChallengeResponse(response)) {
-      notifyWafChallenge()
+      triggerWafRecovery()
       throw new ApiError(WAF_CHALLENGE_MESSAGE, response.status, WAF_CHALLENGE_CODE)
     }
     if(!response.ok){

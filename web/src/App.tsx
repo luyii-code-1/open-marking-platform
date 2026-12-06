@@ -1,7 +1,9 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ApiError, clearSession, clearSessionNotice, currentSession, currentSessionNotice, currentToken, request, updateSession, watchSession, watchSessionNotice, type AuthSession, type User } from './api'
-import { currentWafChallenge, watchWafChallenge, watchWafChallengeResolved } from './wafChallenge'
-import { useNavigation } from './useNavigation'
+import { startWafExpirationMonitor, watchWafChallengeResolved } from './wafChallenge'
+import { WafChallengeModal } from './WafChallengeModal'
+import { hasUnsavedChanges, useNavigation } from './useNavigation'
+import { hasPendingMutations } from './updatePolicy'
 import { apiDocsLoginPath, assistantOAuthPath, guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
 import { Login, type Portal } from './Login'
@@ -13,12 +15,10 @@ const AuthenticatedApp = loadPage(() => import('./AuthenticatedApp'))
 const MobileTeacherApp = loadPage(() => import('./MobileTeacherApp'))
 const ApiDocsAccess = loadPage(() => import('./ApiDocsAccess'))
 const AssistantAuthorization = loadPage(() => import('./AssistantAuthorization'))
-const WafChallengeModal = lazy(() => import('./WafChallengeModal').then(m => ({ default: m.WafChallengeModal })))
 export function App() {
   const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
   const [sessionNotice,setSessionNoticeState]=useState(currentSessionNotice)
-  const [wafMounted, setWafMounted] = useState(() => currentWafChallenge().active)
   const [wafRetry, setWafRetry] = useState(0)
   const { location, navigate } = useNavigation()
   const { platform, setPlatform } = usePlatform()
@@ -26,8 +26,11 @@ export function App() {
   function acceptUser(person:User,expected=authToken){if(currentToken()!==expected)return;setExamContextOwner(person.id);setUser(person);setVerifiedToken(expected);setOfflineAccess(false);void rememberReviewUser(person).catch(()=>{})}
   useEffect(()=>watchSession(value=>setAuthToken(value?.token||'')),[])
   useEffect(()=>watchSessionNotice(setSessionNoticeState),[])
-  useEffect(()=>watchWafChallenge(state=>{if(state.active)setWafMounted(true)}),[])
   useEffect(()=>watchWafChallengeResolved(()=>{if(currentToken()&&!user)setWafRetry(count=>count+1)}),[user])
+  useEffect(()=>{
+    if(import.meta.env.DEV||offlineAccess)return
+    return startWafExpirationMonitor({ canReload: () => !hasUnsavedChanges() && !hasPendingMutations() })
+  },[offlineAccess])
   useEffect(()=>{
     if (!authToken) return
     const initialPage = readLocation(window.location.hash).page
@@ -89,7 +92,7 @@ export function App() {
     : guardPage ? (user.role === 'admin' && !offlineAccess ? 'http-guard/' + guardView(location.section) : null)
     : page === 'login' || location.apiDocs ? null : page
   usePageViews(waiting ? null : displayed, guardPage ? guardView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
-  const wafOverlay = wafMounted ? <Suspense fallback={null}><WafChallengeModal /></Suspense> : null
+  const wafOverlay = <WafChallengeModal />
   if (assistantAuthorization && window.self !== window.top) return <>{wafOverlay}<main className="screen-center login-content">
     <section className="login-card">
       <h3>AI 助手授权</h3>
