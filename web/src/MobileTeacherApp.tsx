@@ -21,7 +21,7 @@ import {
   Tag,
 } from 'antd-mobile'
 import admZhCN from 'antd-mobile/es/locales/zh-CN'
-import { AuditOutlined, DesktopOutlined, LogoutOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
+import { AuditOutlined, BarChartOutlined, DesktopOutlined, LogoutOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { request, useResource, watchChanges, type User } from './api'
 import { lessonPath, markingPath } from './examNavigation'
 import { HomeAiAssistant } from './HomeAiAssistant'
@@ -45,6 +45,9 @@ import './mobile-adm.css'
 
 const MobilePaperLesson = loadPage(() => import('./MobilePaperLesson'))
 const MobileClassResults = loadPage(() => import('./MobileClassResults'))
+const Account = loadPage(() => import('./Account').then(module => ({ default: module.Account })))
+const TeacherWorkspacePanel = loadPage(() => import('./TeacherWorkspacePanel').then(module => ({ default: module.TeacherWorkspacePanel })))
+import type { TeacherWorkspaceData } from './TeacherWorkspacePanel'
 
 type Props = ReturnType<typeof useNavigation> & {
   user: User
@@ -236,7 +239,7 @@ export default function MobileTeacherApp(props: Props) {
   )
 }
 
-function MobileWorkspace({ user, authToken, page, location, navigate, setPortal, endSession, onSwitchPlatform }: Props) {
+function MobileWorkspace({ user, authToken, page, location, navigate, setPortal, acceptUser, endSession, onSwitchPlatform }: Props) {
   const [filter, setFilter] = useState<ProjectFilter>('in_progress')
   const { offline } = useReviewWorkspace()
   const isLessonSection = location.page === 'lesson' || location.page === 'results'
@@ -259,7 +262,10 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
     )
   }
 
-  const activeTab = page === 'account' ? 'account' : isLessonSection && !offline ? 'lesson' : 'marking'
+  const activeTab = page === 'account' ? 'account'
+    : !offline && page === 'results' ? 'results'
+      : !offline && page === 'lesson' ? 'lesson'
+        : 'marking'
 
   return (
     <div className="m-adm-shell">
@@ -267,6 +273,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
         <MobileAccount
           user={user}
           authToken={authToken}
+          onProfile={acceptUser}
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
           onEnterManagement={() => {
             if (!confirmLeaving()) return
@@ -296,6 +303,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
           onProject={id => navigate(markingPath(id))}
           onOpen={(projectId, templateId, questionId) => navigate(markingPath(projectId, templateId, questionId))}
           onLesson={project => navigate(lessonPath({ project }, project))}
+          onNavigate={target => navigate(target.startsWith('#/') ? target : '#/' + target)}
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
         />
       ) : (
@@ -311,11 +319,13 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
           activeKey={activeTab}
           onChange={key => {
             if (key === 'marking') navigate('#/marking')
+            else if (key === 'results') navigate('#/results')
             else if (key === 'lesson') navigate(lessonPath())
             else if (key === 'account') navigate('#/account')
           }}
         >
           <TabBar.Item key="marking" icon={<AuditOutlined />} title="我的阅卷" />
+          {!offline && <TabBar.Item key="results" icon={<BarChartOutlined />} title="成绩总览" />}
           {!offline && <TabBar.Item key="lesson" icon={<ReadOutlined />} title="试卷讲评" />}
           <TabBar.Item key="account" icon={<UserOutlined />} title="我的" />
         </TabBar>
@@ -339,6 +349,7 @@ function MobileHome({
   onProject,
   onOpen,
   onLesson,
+  onNavigate,
   onSwitchDesktop,
 }: {
   projectId?: string
@@ -348,11 +359,21 @@ function MobileHome({
   onProject: (id?: string) => void
   onOpen: (projectId: string | undefined, templateId: string, questionId: string) => void
   onLesson: (project?: string) => void
+  onNavigate: (target: string) => void
   onSwitchDesktop: () => void
 }) {
   const workspace = useReviewWorkspace()
   const [search, setSearch] = useState('')
   const catalog = useMobileReviewList<ReviewProject>(workspace.offline ? null : '/review-projects', catalogChanges, 60000)
+  const teacherWorkspace = useResource<TeacherWorkspaceData>(
+    workspace.offline ? null : '/teaching/my-workspace',
+    {
+      summary: { class_count: 0, homeroom_count: 0, student_count: 0, exam_count: 0, assigned_groups: 0, pending_tasks: 0 },
+      subjects: [],
+      classes: [],
+      recent_exams: [],
+    },
+  )
   const { projects, cached } = withCachedProjects(catalog.data, workspace.records)
   const currentProject = projects.find(p => p.id === projectId)
   const isInProgress = (p: ReviewProject & { recently_completed?: boolean }) =>
@@ -532,6 +553,15 @@ function MobileHome({
             ))}
           </List>
         )}
+
+        {!workspace.offline && (
+          <TeacherWorkspacePanel
+            data={teacherWorkspace.data}
+            loading={teacherWorkspace.loading}
+            onReload={() => void teacherWorkspace.reload()}
+            onNavigate={onNavigate}
+          />
+        )}
       </main>
     </>
   )
@@ -649,12 +679,14 @@ function MobileProjectQuestions({
 function MobileAccount({
   user,
   authToken,
+  onProfile,
   onSwitchDesktop,
   onEnterManagement,
   onLogout,
 }: {
   user: User
   authToken: string
+  onProfile: (user: User) => void
   onSwitchDesktop: () => void
   onEnterManagement: () => void
   onLogout: () => void
@@ -698,16 +730,18 @@ function MobileAccount({
           />
         </List>
 
-        <List mode="card" header="外观主题">
-          <List.Item>
-            <Selector
-              columns={3}
-              value={[mode]}
-              options={(['light', 'dark', 'system'] as ThemeMode[]).map(value => ({ label: THEME_MODE_LABELS[value], value }))}
-              onChange={arr => arr[0] && setMode(arr[0] as ThemeMode)}
-            />
-          </List.Item>
-        </List>
+        {workspace.offline && (
+          <List mode="card" header="外观主题">
+            <List.Item>
+              <Selector
+                columns={3}
+                value={[mode]}
+                options={(['light', 'dark', 'system'] as ThemeMode[]).map(value => ({ label: THEME_MODE_LABELS[value], value }))}
+                onChange={arr => arr[0] && setMode(arr[0] as ThemeMode)}
+              />
+            </List.Item>
+          </List>
+        )}
 
         <List mode="card" header="工作区与数据">
           {workspace.pendingCount > 0 && (
@@ -721,6 +755,10 @@ function MobileAccount({
             <List.Item title="进入管理后台（桌面版）" arrow onClick={onEnterManagement} />
           )}
         </List>
+
+        {!workspace.offline && (
+          <Account user={user} onProfile={onProfile} onLogout={onLogout} />
+        )}
 
         <Button
           block

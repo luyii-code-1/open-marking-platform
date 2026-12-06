@@ -457,3 +457,11 @@ html.omp-mobile-adm .adm-tab-bar {
   color: var(--adm-color-text);
   font-variant-numeric: tabular-nums;
 }
+
+/* Embedded desktop-parity account & teacher workspace cards inside mobile body */
+.m-adm-body .account-grid {
+  grid-template-columns: 1fr;
+}
+.m-adm-body .account-grid > .ant-card:nth-child(3) {
+  grid-column: auto;
+}
