@@ -41,7 +41,9 @@ def overview(guard: Service, hours: int = Depends(window)):
 @router.get('/events')
 def events(guard: Service, hours: int = Depends(window), ip: str = Query('', max_length=64),
            decision: Literal['', 'pass', 'observed', 'blocked', 'challenge'] = '',
-           actor: str = Query('', max_length=160), reason: str = Query('', max_length=40),
+           actor: str = Query('', max_length=160),
+           actor_kind: Literal['', 'user', 'device', 'anonymous'] = '',
+           reason: str = Query('', max_length=40),
            status_group: int | None = Query(None, ge=2, le=5),
            before: int | None = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
            start: int | None = Query(None, ge=0, le=2**63 - 1), end: int | None = Query(None, ge=0, le=2**63 - 1),
@@ -69,7 +71,7 @@ def events(guard: Service, hours: int = Depends(window), ip: str = Query('', max
                 ip = str(address.ipv4_mapped or address) if isinstance(address, IPv6Address) else str(address)
         except ValueError as error:
             raise HTTPException(422, '请输入有效的 IPv4、IPv6 或 CIDR 网段') from error
-    filters = {'country': country.upper(), 'asn': asn, 'method': method.strip().upper(),
+    filters = {'actor_kind': actor_kind, 'country': country.upper(), 'asn': asn, 'method': method.strip().upper(),
                'route': route.strip(), 'status': status, 'user_agent': user_agent.strip(), 'ja3': ja3.strip().lower(),
                'ja4': ja4.strip().lower(), 'request_id': request_id.strip(), 'source': source.strip(),
                'fingerprint_source': fingerprint_source.strip(), 'rule_id': rule_id.strip(), 'pow_outcome': pow_outcome.strip()}

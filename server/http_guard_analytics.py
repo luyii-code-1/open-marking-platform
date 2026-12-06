@@ -9,6 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
+from . import db as database
 from .dependencies import system_admin
 from .http_access_api import Service, storage_call, window
 from .http_guard_timeline import timeline
@@ -18,9 +19,10 @@ from .site_domains import configured_origins
 router = APIRouter(prefix='/api/v1')
 PAGES = {
     'dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'marking', 'exceptions',
-    'results', 'people', 'conversions', 'settings', 'account', 'archives', 'lesson', 'teacher-templates', 'login',
-    'login/admin', 'login/marking',
-    'http-guard/overview', 'http-guard/events', 'http-guard/policies', 'http-guard/performance', 'http-guard/traffic',
+    'results', 'people', 'conversions', 'settings', 'account', 'archives', 'lesson', 'teacher-templates',
+    'assistant-oauth', 'login', 'login/admin', 'login/marking',
+    'http-guard/overview', 'http-guard/accounts', 'http-guard/events', 'http-guard/policies',
+    'http-guard/performance', 'http-guard/traffic',
 }
 
 
@@ -77,9 +79,61 @@ async def collect_page_view(request: Request):
     return Response(status_code=204, headers={'Cache-Control': 'no-store'})
 
 
+def _enrich_accounts_and_roles(result):
+    accounts = result.get('accounts') or []
+    user_ids = {item['actor'] for item in accounts if item.get('actor_kind') == 'user' and item.get('actor')}
+    profiles = {}
+    if user_ids:
+        try:
+            with database.connect() as db:
+                for row in database.find(db, 'user'):
+                    uid = row.get('id')
+                    if uid in user_ids:
+                        profiles[uid] = {
+                            'username': row.get('username') or '',
+                            'name': row.get('name') or '',
+                            'role': row.get('role') or 'teacher',
+                        }
+        except Exception:
+            profiles = {}
+
+    role_buckets = {}
+
+    def add_role(role_key, entities, requests, errors, bytes_out):
+        bucket = role_buckets.setdefault(role_key, {'role': role_key, 'entities': 0, 'requests': 0, 'errors': 0, 'bytes_out': 0})
+        bucket['entities'] += entities
+        bucket['requests'] += requests
+        bucket['errors'] += errors
+        bucket['bytes_out'] += bytes_out
+
+    for item in accounts:
+        kind = item.get('actor_kind')
+        if kind == 'device':
+            item['role'] = 'scanner'
+            item['username'] = item.get('actor_label') or item['actor']
+            item['name'] = item.get('actor_label') or item['actor']
+            add_role('scanner', 1, item['requests'], item['errors_4xx'] + item['errors_5xx'], item['bytes_out'])
+        else:
+            profile = profiles.get(item['actor'])
+            role = profile['role'] if profile else 'unknown'
+            item['role'] = role
+            item['username'] = (profile['username'] if profile else '') or item.get('actor_label') or item['actor']
+            item['name'] = (profile['name'] if profile else '') or item.get('actor_label') or item['actor']
+            add_role(role, 1, item['requests'], item['errors_4xx'] + item['errors_5xx'], item['bytes_out'])
+
+    anon = (result.get('actor_kinds') or {}).get('anonymous')
+    if anon and anon.get('requests', 0) > 0:
+        add_role('anonymous', anon.get('entities', 0), anon.get('requests', 0), anon.get('errors', 0), anon.get('bytes_out', 0))
+
+    order = {'admin': 0, 'manager': 1, 'teacher': 2, 'scanner': 3, 'unknown': 4, 'anonymous': 5}
+    result['roles'] = sorted(role_buckets.values(), key=lambda r: (-r['requests'], order.get(r['role'], 9)))
+    return result
+
+
 @router.get('/system/http-guard/analytics', dependencies=[Depends(system_admin)])
 def analytics(guard: Service, hours: int = Depends(window)):
-    return storage_call(guard.store.analytics, hours)
+    result = storage_call(guard.store.analytics, hours)
+    return _enrich_accounts_and_roles(result)
 
 
 @router.get('/system/http-guard/timeline', dependencies=[Depends(system_admin)])

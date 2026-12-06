@@ -28,6 +28,23 @@ EVENT_TEXT = {'actor': 160, 'actor_label': 160, 'actor_kind': 20, 'request_id': 
               'fingerprint_source': 48, 'pow_outcome': 32}
 
 
+def classify_client(actor_kind: str, user_agent: str) -> str:
+    if actor_kind == 'device':
+        return 'scanner'
+    ua = (user_agent or '').lower()
+    if not ua:
+        return 'other'
+    if 'omp-scanner' in ua or 'webview2' in ua or 'electron/' in ua:
+        return 'scanner'
+    if any(token in ua for token in ('python', 'httpx', 'curl/', 'wget/', 'postman', 'insomnia', 'node-fetch', 'undici', 'go-http-client', 'okhttp', 'openai', 'claude', 'axios/')):
+        return 'api_tool'
+    if any(token in ua for token in ('android', 'iphone', 'ipad', 'ipod', 'harmonyos', 'mobile', 'micromessenger')):
+        return 'mobile_browser'
+    if any(token in ua for token in ('mozilla/', 'chrome/', 'safari/', 'edg/', 'firefox/')):
+        return 'desktop_browser'
+    return 'other'
+
+
 def ip_key(value):
     try:
         ip = ip_address(value)
@@ -259,6 +276,64 @@ class GuardStore:
                 data['duration'] += row['duration']
                 data['max_ms'] = max(data['max_ms'], row['peak'])
                 data['bins'].append((row['n'], row['peak']))
+
+            account_rows = db.execute("""
+                SELECT actor, max(actor_label) AS actor_label, actor_kind,
+                       count(*) AS requests,
+                       sum(CASE WHEN status>=400 AND status<500 THEN 1 ELSE 0 END) AS errors_4xx,
+                       sum(CASE WHEN status>=500 THEN 1 ELSE 0 END) AS errors_5xx,
+                       count(DISTINCT CASE WHEN ip<>'' THEN ip END) AS unique_ips,
+                       avg(duration_ms) AS avg_ms,
+                       sum(bytes_out) AS bytes_out,
+                       max(ts) AS last_seen
+                FROM event
+                WHERE ts>=? AND actor<>'' AND actor_kind IN ('user','device')
+                GROUP BY actor, actor_kind
+                ORDER BY requests DESC, last_seen DESC
+                LIMIT 100
+            """, (start,)).fetchall()
+
+            kind_rows = db.execute("""
+                SELECT CASE WHEN actor_kind IN ('user','device') THEN actor_kind ELSE 'anonymous' END AS kind,
+                       count(*) AS requests,
+                       count(DISTINCT CASE WHEN actor_kind IN ('user','device') AND actor<>'' THEN actor ELSE ip END) AS entities,
+                       sum(CASE WHEN status>=400 THEN 1 ELSE 0 END) AS errors,
+                       sum(bytes_out) AS bytes_out
+                FROM event
+                WHERE ts>=?
+                GROUP BY 1
+            """, (start,)).fetchall()
+
+            status_rows = db.execute("""
+                SELECT status, count(*) AS requests
+                FROM event WHERE ts>=?
+                GROUP BY status ORDER BY requests DESC, status
+            """, (start,)).fetchall()
+
+            method_rows = db.execute("""
+                SELECT method, count(*) AS requests
+                FROM event WHERE ts>=?
+                GROUP BY method ORDER BY requests DESC, method
+            """, (start,)).fetchall()
+
+            ua_rows = db.execute("""
+                SELECT actor_kind, user_agent, count(*) AS requests
+                FROM event WHERE ts>=?
+                GROUP BY actor_kind, user_agent
+            """, (start,)).fetchall()
+
+            error_route_rows = db.execute("""
+                SELECT method, route,
+                       sum(CASE WHEN status>=400 AND status<500 THEN 1 ELSE 0 END) AS errors_4xx,
+                       sum(CASE WHEN status>=500 THEN 1 ELSE 0 END) AS errors_5xx,
+                       count(*) AS total
+                FROM event
+                WHERE ts>=? AND status>=400
+                GROUP BY method, route
+                ORDER BY total DESC, errors_5xx DESC, route
+                LIMIT 15
+            """, (start,)).fetchall()
+
         for entry in routes.values():
             entry['avg_ms'] = round(entry.pop('duration') / entry['requests'], 2)
             rank = (entry['requests'] * 95 + 99) // 100
@@ -267,10 +342,61 @@ class GuardStore:
                 if rank <= 0:
                     entry['p95_ms'] = round(peak, 2)
                     break
+
+        status_groups = {'2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0}
+        for row in status_rows:
+            code = row['status']
+            if 200 <= code < 300:
+                status_groups['2xx'] += row['requests']
+            elif 300 <= code < 400:
+                status_groups['3xx'] += row['requests']
+            elif 400 <= code < 500:
+                status_groups['4xx'] += row['requests']
+            elif code >= 500:
+                status_groups['5xx'] += row['requests']
+
+        client_counts = defaultdict(int)
+        for row in ua_rows:
+            client_counts[classify_client(row['actor_kind'], row['user_agent'])] += row['requests']
+
+        actor_kinds = {
+            row['kind']: {
+                'kind': row['kind'], 'requests': row['requests'], 'entities': row['entities'],
+                'errors': row['errors'], 'bytes_out': row['bytes_out'] or 0,
+            }
+            for row in kind_rows
+        }
+        accounts_list = [
+            {
+                'actor': row['actor'],
+                'actor_label': row['actor_label'] or row['actor'],
+                'actor_kind': row['actor_kind'],
+                'requests': row['requests'],
+                'errors_4xx': row['errors_4xx'] or 0,
+                'errors_5xx': row['errors_5xx'] or 0,
+                'unique_ips': row['unique_ips'] or 0,
+                'avg_ms': round(row['avg_ms'] or 0, 2),
+                'bytes_out': row['bytes_out'] or 0,
+                'last_seen': row['last_seen'],
+            }
+            for row in account_rows
+        ]
+        clients = [
+            {'client': key, 'requests': count}
+            for key, count in sorted(client_counts.items(), key=lambda item: (-item[1], item[0]))
+            if count > 0
+        ]
         return {'pv': sum(series.values()), 'uv': uv, 'active_accounts': accounts, 'since': since,
                 'series': [{'ts': ts, 'pv': series.get(ts, 0)} for ts in range(start - start % width, now + 1, width)],
                 'pages': [dict(page) for page in pages],
-                'routes': sorted(routes.values(), key=lambda item: (-item['requests'], item['route'], item['method']))}
+                'routes': sorted(routes.values(), key=lambda item: (-item['requests'], item['route'], item['method'])),
+                'accounts': accounts_list,
+                'actor_kinds': actor_kinds,
+                'status_groups': status_groups,
+                'statuses': [{'status': row['status'], 'requests': row['requests']} for row in status_rows[:15]],
+                'methods': [{'method': row['method'], 'requests': row['requests']} for row in method_rows],
+                'clients': clients,
+                'error_routes': [dict(row) for row in error_route_rows]}
 
     def events(self, hours, ip, decision, before, limit, actor='', reason='', status_group=0, start=None, end=None,
                filters=None, network=None):
@@ -291,6 +417,12 @@ class GuardStore:
             clauses.append('status>=? AND status<?')
             args.extend((status_group * 100, (status_group + 1) * 100))
         filters = filters or {}
+        actor_kind = filters.get('actor_kind')
+        if actor_kind == 'anonymous':
+            clauses.append("actor_kind=''")
+        elif actor_kind in ('user', 'device'):
+            clauses.append('actor_kind=?')
+            args.append(actor_kind)
         for field in ('country', 'asn', 'method', 'status', 'source', 'fingerprint_source'):
             if (value := filters.get(field)) not in (None, ''):
                 clauses.append(f'{field}=?')

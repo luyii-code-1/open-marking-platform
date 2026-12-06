@@ -14,7 +14,8 @@ export type Policy = {
 }
 export type AccessEvent = {
   id: number; ts: number; ip: string; country: string; method: string; route: string
-  status: number; duration_ms: number; bytes_out: number; decision: Decision; reason: string; actor_label: string | null
+  status: number; duration_ms: number; bytes_out: number; decision: Decision; reason: string
+  actor?: string; actor_label: string | null; actor_kind?: string
   asn: number | null; request_id: string; user_agent: string; ja3: string; ja4: string
   source: string; fingerprint_source: string; rule_id: string; pow_outcome: string
 }
@@ -27,11 +28,83 @@ export function engineIndicator(engine: Status['engine'] | undefined, loaded: bo
   if (engine?.ready === false) return { color: 'warning', label: '检测引擎未就绪' }
   return loaded ? { color: 'default', label: '引擎状态未知' } : { color: 'default', label: '正在读取引擎状态' }
 }
+export type AccountStat = {
+  actor: string
+  actor_label: string
+  actor_kind: 'user' | 'device' | string
+  username?: string
+  name?: string
+  role?: 'admin' | 'manager' | 'teacher' | 'scanner' | 'unknown' | string
+  requests: number
+  errors_4xx: number
+  errors_5xx: number
+  unique_ips: number
+  avg_ms: number
+  bytes_out: number
+  last_seen: number
+}
+export type ActorKindStat = {
+  kind: 'user' | 'device' | 'anonymous' | string
+  requests: number
+  entities: number
+  errors: number
+  bytes_out: number
+}
+export type RoleStat = {
+  role: string
+  entities: number
+  requests: number
+  errors: number
+  bytes_out: number
+}
+export type ClientStat = { client: string; requests: number }
+export type StatusStat = { status: number; requests: number }
+export type MethodStat = { method: string; requests: number }
+export type ErrorRouteStat = { method: string; route: string; errors_4xx: number; errors_5xx: number; total: number }
+
 export type Analytics = {
   pv: number; uv: number; active_accounts: number; since: number | null
   series: { ts: number; pv: number }[]; pages: { page: string; pv: number }[]
   routes: { route: string; method: string; requests: number; errors: number; avg_ms: number; p95_ms: number; max_ms: number }[]
+  accounts?: AccountStat[]
+  actor_kinds?: Record<string, ActorKindStat>
+  roles?: RoleStat[]
+  status_groups?: { '2xx': number; '3xx': number; '4xx': number; '5xx': number }
+  statuses?: StatusStat[]
+  methods?: MethodStat[]
+  clients?: ClientStat[]
+  error_routes?: ErrorRouteStat[]
 }
+
+export const roleLabels: Record<string, string> = {
+  admin: '系统管理员',
+  manager: '管理教师',
+  teacher: '阅卷教师',
+  scanner: '扫描设备',
+  anonymous: '未认证 / 匿名',
+  unknown: '历史 / 已删除账号',
+}
+export const roleColors: Record<string, string> = {
+  admin: 'purple',
+  manager: 'blue',
+  teacher: 'green',
+  scanner: 'cyan',
+  anonymous: 'default',
+  unknown: 'default',
+}
+export const clientLabels: Record<string, string> = {
+  desktop_browser: '桌面浏览器',
+  mobile_browser: '手机 / 平板浏览器',
+  scanner: '扫描端客户端',
+  api_tool: '外部工具 / AI 接口',
+  other: '其他客户端',
+}
+export const actorKindOptions = [
+  { value: '', label: '全部身份' },
+  { value: 'user', label: '登录账号' },
+  { value: 'device', label: '扫描设备' },
+  { value: 'anonymous', label: '匿名访问' },
+]
 export const periods = [{ value: 1, label: '近 1 小时' }, { value: 24, label: '近 24 小时' }, { value: 168, label: '近 7 天' }, { value: 720, label: '近 30 天' }, { value: 0, label: '全部保留期' }]
 export const modeNames: Record<Mode, string> = { off: '已关闭', observe: '观察模式', enforce: '拦截模式' }
 export const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })

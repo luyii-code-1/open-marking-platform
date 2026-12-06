@@ -5,6 +5,7 @@ import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
 import { useResource } from './api'
 import {
+  actorKindOptions,
   bytes,
   countryName,
   dateTime,
@@ -35,6 +36,9 @@ type Props = {
   hours: number
   setHours: (hours: number) => void
   initialIp: string
+  initialActor?: string
+  initialStatusGroup?: string
+  initialRoute?: string
 }
 
 type LogRange = { start: number; end: number }
@@ -59,15 +63,16 @@ export function HttpGuardLog(props: Props) {
   return <LogRecords key={range ? range.start + '-' + range.end : 'recent'} {...props} range={range} />
 }
 
-function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogRange}) {
+function LogRecords({ hours, setHours, initialIp, initialActor = '', initialStatusGroup = '', initialRoute = '', range }: Props & {range?: LogRange}) {
   const [ip, setIp] = useState(initialIp)
   const [input, setInput] = useState(initialIp)
-  const [actor, setActor] = useState('')
-  const [actorInput, setActorInput] = useState('')
-  const [statusGroup, setStatusGroup] = useState('')
+  const [actor, setActor] = useState(initialActor)
+  const [actorInput, setActorInput] = useState(initialActor)
+  const [actorKind, setActorKind] = useState('')
+  const [statusGroup, setStatusGroup] = useState(initialStatusGroup)
   const [field, setField] = useState<SearchField>('route')
-  const [fieldInput, setFieldInput] = useState('')
-  const [filters, setFilters] = useState<Partial<Record<SearchField, string>>>({})
+  const [fieldInput, setFieldInput] = useState(initialRoute)
+  const [filters, setFilters] = useState<Partial<Record<SearchField, string>>>(() => (initialRoute ? { route: initialRoute } : {}))
   const [detail, setDetail] = useState<AccessEvent | null>(null)
   const [pages, setPages] = useState<number[]>([])
   const query = new URLSearchParams({ limit: '50' })
@@ -79,6 +84,7 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
   }
   if (ip) query.set('ip', ip)
   if (actor) query.set('actor', actor)
+  if (actorKind) query.set('actor_kind', actorKind)
   if (statusGroup) query.set('status_group', statusGroup)
   for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
   const before = pages.at(-1)
@@ -90,7 +96,7 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
     { live: false },
   )
 
-  const hasFilters = !!(ip || actor || statusGroup || Object.keys(filters).length)
+  const hasFilters = !!(ip || actor || actorKind || statusGroup || Object.keys(filters).length)
 
   function resetPagination() {
     setPages([])
@@ -115,6 +121,7 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
     setInput('')
     setActor('')
     setActorInput('')
+    setActorKind('')
     setStatusGroup('')
     setFilters({})
     setFieldInput('')
@@ -177,6 +184,15 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
             onSearch={applyActor}
           />
           <Select
+            aria-label="身份类型"
+            value={actorKind}
+            onChange={value => {
+              resetPagination()
+              setActorKind(value)
+            }}
+            options={actorKindOptions}
+          />
+          <Select
             aria-label="状态码分类"
             value={statusGroup}
             onChange={value => {
@@ -213,6 +229,11 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
             <span className="guard-filter-label">当前筛选：</span>
             {ip && <Tag closable onClose={() => applyIp('')}>IP：{ip}</Tag>}
             {actor && <Tag closable onClose={() => applyActor('')}>账号：{actor}</Tag>}
+            {actorKind && (
+              <Tag closable onClose={() => { setActorKind(''); resetPagination() }}>
+                身份：{actorKindOptions.find(o => o.value === actorKind)?.label || actorKind}
+              </Tag>
+            )}
             {statusGroup && (
               <Tag closable onClose={() => { setStatusGroup(''); resetPagination() }}>
                 状态码：{statusGroup}xx
@@ -247,7 +268,22 @@ function LogRecords({ hours, setHours, initialIp, range }: Props & {range?: LogR
                   </Button>
                 ) : '—',
             },
-            { title: '账号', dataIndex: 'actor_label', render: (label: string | null) => label || '—' },
+            {
+              title: '账号',
+              dataIndex: 'actor_label',
+              render: (label: string | null, row: AccessEvent) => {
+                const target = row.actor || label || ''
+                if (!target) return <span className="guard-muted">匿名</span>
+                return (
+                  <Space size={4}>
+                    {row.actor_kind === 'device' && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>设备</Tag>}
+                    <Button type="link" size="small" className="guard-ip-link" onClick={() => applyActor(target)} title="点击按此账号筛选">
+                      {label || target}
+                    </Button>
+                  </Space>
+                )
+              },
+            },
             { title: 'IP 归属地', dataIndex: 'country', render: countryName },
             { title: '方法', dataIndex: 'method', render: (m: string) => <span className="guard-mono">{m}</span> },
             {
