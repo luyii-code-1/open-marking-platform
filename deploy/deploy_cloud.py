@@ -363,12 +363,15 @@ def main():
         # Preserve any server-local compose override files attached to the running proxy.
         raw_configs=command("docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.config_files\"}}' omp-production-proxy-1 2>/dev/null || true")
         local_overrides=[]
-        old_prefix=old.rstrip('/')+'/'
+        releases_root=BASE+'/releases/'
         for entry in [item.strip() for item in raw_configs.split(',') if item.strip()]:
-            if entry.startswith(old_prefix):
-                rel=entry[len(old_prefix):]
-                if rel not in STANDARD_COMPOSE_FILES and rel not in local_overrides:
+            if entry.startswith(releases_root):
+                remainder=entry[len(releases_root):]
+                rel=remainder.split('/',1)[1] if '/' in remainder else ''
+                if rel and rel not in STANDARD_COMPOSE_FILES and rel not in local_overrides and exists(old+'/'+rel):
                     local_overrides.append(rel)
+        if not local_overrides and exists(old+'/deploy/compose.host-origin.yaml') and command('test -d /run/omp-origin && echo yes || true')=='yes':
+            local_overrides.append('deploy/compose.host-origin.yaml')
         old_compose=compose(old,exists(old+'/'+DOMAIN_OVERRIDE),local_overrides)
         active_values={}
         for line in command(old_compose+'config --environment').splitlines():
@@ -446,7 +449,13 @@ def main():
         running_proxy_image=command("docker inspect --format '{{.Config.Image}}' omp-production-proxy-1 2>/dev/null || true")
         running_proxy_state=command("docker inspect --format '{{.State.Running}}' omp-production-proxy-1 2>/dev/null || true")
         proxy_mounts=command("docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' omp-production-proxy-1 2>/dev/null || true")
-        proxy_uses_old_release='/releases/' in proxy_mounts and shared_dir not in proxy_mounts
+        if local_overrides:
+            proxy_uses_old_release=any(
+                src.startswith(releases_root) and not src.startswith(old.rstrip('/')+'/') and not src.startswith(release.rstrip('/')+'/')
+                for src in proxy_mounts.split()
+            )
+        else:
+            proxy_uses_old_release=releases_root in proxy_mounts and shared_dir not in proxy_mounts
         proxy_needs_update=(
             running_proxy_state!='true'
             or proxy_uses_old_release
