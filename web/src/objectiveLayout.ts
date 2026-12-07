@@ -1,5 +1,5 @@
 import type { Question, Region, Template } from './api'
-import { sheetBodyTop } from './sheetRegions'
+import { SHEET_BODY_BOTTOM, sheetBodyTop } from './sheetRegions'
 
 export const answerLetters = 'ABCDEFG'
 export function parseQuestionNumbers(input: string): number[] {
@@ -82,7 +82,7 @@ export function arrangeObjective(template: Template, ids: string[], { columns, s
   const rowsPerBlock = order === 'row' ? 1 : 5
   const blockPitch = order === 'row' ? compactChoice.pitch : 27
   const blockHeight = (rowsPerBlock - 1) * compactChoice.pitch + compactChoice.rowHeight
-  const bottom = 255
+  const bottom = SHEET_BODY_BOTTOM
   for (let page = startPage; page <= template.sides && positions.size < target.length; page++) {
     for (let panel = 0; panel < panels && positions.size < target.length; panel++) {
       const top = sheetBodyTop(template, page, panel)

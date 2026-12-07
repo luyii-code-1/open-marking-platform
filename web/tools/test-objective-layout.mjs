@@ -20,7 +20,10 @@ const questions = addObjective(template, config, uuid)
 assert.equal(defaultObjectiveOrder, 'column')
 assert.equal(questions.length, 60)
 assert.equal(questions[0].regions[0].page, 1)
-assert.equal(questions[50].regions[0].page, 2)
+assert.equal(questions[59].regions[0].page, 1)
+assert.ok(questions[59].regions[0].y + questions[59].regions[0].height <= 282)
+assert.ok(questions[59].regions[0].y + questions[59].regions[0].height > 255)
+assert.equal(addObjective(template, { ...config, numbers: '1-70' }, uuid)[60].regions[0].page, 2)
 assert.equal(template.questions.length, 0)
 assert.equal(questions[0].choice_style,'compact')
 assert.equal(questions[1].regions[0].x,questions[0].regions[0].x)
@@ -61,7 +64,7 @@ const separatedGroups = [...Map.groupBy(compactWithObstacle, q => q.choice_group
 assert.deepEqual(separatedGroups.map(group => group.length), [5, 5, 3])
 assert.deepEqual(separatedGroups.map(group => group.map(q => q.regions[0].x)), [[12, 12, 12, 12, 12], [59, 59, 59, 59, 59], [84, 84, 84]])
 assert.deepEqual(separatedGroups.map(group => group[0].regions[0].y), [100, 100, 100])
-assert.throws(() => addObjective({ ...template, sides: 1 }, config, uuid), /剩余空间/)
+assert.throws(() => addObjective({ ...template, sides: 1 }, { ...config, numbers: '1-70' }, uuid), /剩余空间/)
 assert.throws(() => addObjective(template, { ...config, columns: 8 }, uuid), /减少客观题列数/)
 assert.throws(() => addObjective({ ...template, questions }, config, uuid), /题号已存在/)
 const area = { page: 1, x: 12, y: 100, width: 186, height: 34 }
@@ -119,10 +122,10 @@ for(const r of fixed){
 
 const layouts=[{...template,questions:answers},... [2,3].map(sheet_columns=>{
   const sheet={...template,paper:'A3',sheet_columns,sides:2}
-  const rows=addObjective(sheet,{...config,numbers:'1-360',columns:sheet_columns===3?3:4,options:5},uuid)
+  const rows=addObjective(sheet,{...config,numbers:'1-420',columns:sheet_columns===3?3:4,options:5},uuid)
   assert.ok(rows.some(q=>q.regions[0].x>210))
   assert.ok(rows.some(q=>q.regions[0].page===2))
-  return {...sheet,questions:applyAnswers(rows,Array(360).fill('E').join(' '))}
+  return {...sheet,questions:applyAnswers(rows,Array(420).fill('E').join(' '))}
 })]
 if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify({ templates:layouts }))
 console.log('Objective authoring passed: ranges, duplicates, A3/A4 placement, overflow, obstacle avoidance, answer validation and atomic paste')

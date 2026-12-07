@@ -78,7 +78,7 @@ def test_forbidden_placeholders_preserve_header_subjective_and_footer():
     areas=paper.forbidden_regions(template,1)
     assert areas and len(paper.forbidden_regions(template,2))==3
     for area in areas:
-        assert area['y']>=35 and area['y']+area['height']<=255
+        assert area['y']>=35 and area['y']+area['height']<=280
         assert not (area['x']<region['x']+region['width'] and region['x']<area['x']+area['width'] and area['y']<region['y']+region['height'] and region['y']<area['y']+area['height'])
         if area['x']<130:assert area['y']>=100
     assert paper.forbidden_regions({**template,'layout_version':2},1)==[]

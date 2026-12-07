@@ -1,5 +1,7 @@
 import type { Region, Template } from './api'
 
+export const SHEET_BODY_BOTTOM = 282
+
 export function sheetBodyTop(template: Template, page: number, panel: number) {
   if ((template.layout_version || 2) >= 3 && (page !== 1 || panel !== 0)) return 35
   return template.statistics_layout === 1 && template.candidate_enabled === false ? 44 : 100
@@ -12,7 +14,7 @@ export function columnBounds(template:Template,page:number,x:number) {
   const index=Math.max(0,Math.min(columns-1,Math.floor((x-12+4)/(size+8))))
   const edge=12+index*(size+8)
   const left=Math.ceil((edge-1e-8)*1000)/1000
-  return {left,right:left+Math.floor((size+1e-8)*10)/10,top:sheetBodyTop(template,page,index),bottom:270}
+  return {left,right:left+Math.floor((size+1e-8)*10)/10,top:sheetBodyTop(template,page,index),bottom:SHEET_BODY_BOTTOM}
 }
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n))
 type Point={x:number;y:number}
@@ -49,9 +51,9 @@ export function forbiddenRegion(template:Template,page:number,start:{x:number;y:
   const anchor=existing?.x??start.x,panel=Math.max(0,Math.min(count-1,Math.floor((anchor-12)/(pw+8)))),edge=12+panel*(pw+8),left=Math.ceil(edge*10)/10,right=Math.floor((edge+pw)*10)/10,top=sheetBodyTop(template,page,panel)
   const clamp=(n:number,a:number,b:number)=>Math.max(a,Math.min(b,n))
   let region:Region
-  if(existing&&!resize)region={...existing,x:clamp(existing.x+end.x-start.x,left,right-existing.width),y:clamp(existing.y+end.y-start.y,top,270-existing.height)}
-  else if(existing)region={...existing,width:clamp(end.x-existing.x,10,right-existing.x),height:clamp(end.y-existing.y,8,270-existing.y)}
-  else {const x1=clamp(start.x,left,right),x2=clamp(end.x,left,right),y1=clamp(start.y,top,270),y2=clamp(end.y,top,270);region={page,x:Math.min(x1,x2),y:Math.min(y1,y2),width:Math.abs(x1-x2),height:Math.abs(y1-y2)}}
+  if(existing&&!resize)region={...existing,x:clamp(existing.x+end.x-start.x,left,right-existing.width),y:clamp(existing.y+end.y-start.y,top,SHEET_BODY_BOTTOM-existing.height)}
+  else if(existing)region={...existing,width:clamp(end.x-existing.x,10,right-existing.x),height:clamp(end.y-existing.y,8,SHEET_BODY_BOTTOM-existing.y)}
+  else {const x1=clamp(start.x,left,right),x2=clamp(end.x,left,right),y1=clamp(start.y,top,SHEET_BODY_BOTTOM),y2=clamp(end.y,top,SHEET_BODY_BOTTOM);region={page,x:Math.min(x1,x2),y:Math.min(y1,y2),width:Math.abs(x1-x2),height:Math.abs(y1-y2)}}
   return Object.fromEntries(Object.entries(region).map(([key,value])=>[key,Math.round(value*10)/10])) as Region
 }
 

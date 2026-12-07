@@ -5,7 +5,7 @@ import { Button } from './Button'
 import { requestBlob, type ImageBox, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
 import { choiceCenters, compactChoice } from './objectiveLayout'
-import { forbiddenRegion, forbiddenConflict, subjectiveRegion, noteRegion, intersects, sheetBodyTop } from './sheetRegions'
+import { SHEET_BODY_BOTTOM, forbiddenRegion, forbiddenConflict, subjectiveRegion, noteRegion, intersects, sheetBodyTop } from './sheetRegions'
 
 export type TextTarget={kind:'question'|'note';id:string;index:number}
 export type RegionUpdate={id:string;index:number;region:Region}
@@ -130,10 +130,10 @@ export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=f
   function regionAt(p:{x:number;y:number},s:Drag):Region{
     if(s.bgImage){const b=computeImageBox(p,s,width,height,s.bgImage.box);return {page,x:b.x,y:b.y,width:b.width,height:b.height}}
     if(s.qImage){const r=s.qImage.region,b=computeImageBox(p,s,r.width,r.height,s.qImage.box);return {page,x:r.x+b.x,y:r.y+b.y,width:b.width,height:b.height}}
-    if(s.note)return noteRegion(value,page,s,p,s.region,s.resize);if(!s.forbidden&&value.questions.find(q=>q.id===s.qid)?.type==='subjective')return subjectiveRegion(value,page,s,p,s.region,s.resize);if(s.forbidden)return forbiddenRegion(value,page,s,p,s.region,s.resize);const bottom=value.print_style==='standard-v2'?270:height-8,x=s.region?Math.max(0,Math.min(width-8-s.region.width,s.region.x+p.x-s.x)):Math.min(s.x,p.x);return s.region?{...s.region,x,y:Math.max(minimumY(x),Math.min(bottom-s.region.height,s.region.y+p.y-s.y))}:{page,x,y:Math.max(minimumY(x),Math.min(s.y,p.y)),width:Math.abs(s.x-p.x),height:Math.abs(Math.min(s.y,bottom)-Math.min(p.y,bottom))}
+    if(s.note)return noteRegion(value,page,s,p,s.region,s.resize);if(!s.forbidden&&value.questions.find(q=>q.id===s.qid)?.type==='subjective')return subjectiveRegion(value,page,s,p,s.region,s.resize);if(s.forbidden)return forbiddenRegion(value,page,s,p,s.region,s.resize);const bottom=value.print_style==='standard-v2'?SHEET_BODY_BOTTOM:height-8,x=s.region?Math.max(0,Math.min(width-8-s.region.width,s.region.x+p.x-s.x)):Math.min(s.x,p.x);return s.region?{...s.region,x,y:Math.max(minimumY(x),Math.min(bottom-s.region.height,s.region.y+p.y-s.y))}:{page,x,y:Math.max(minimumY(x),Math.min(s.y,p.y)),width:Math.abs(s.x-p.x),height:Math.abs(Math.min(s.y,bottom)-Math.min(p.y,bottom))}
   }
   function clampGroupDelta(items:GroupItem[],dx:number,dy:number){
-    const bottom=value.print_style==='standard-v2'?270:height-8
+    const bottom=value.print_style==='standard-v2'?SHEET_BODY_BOTTOM:height-8
     let minDx=-Infinity,maxDx=Infinity,minDy=-Infinity,maxDy=Infinity
     for(const {region:r} of items){
       minDx=Math.max(minDx,-r.x)

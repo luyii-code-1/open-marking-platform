@@ -159,16 +159,21 @@ def _dimensions(paper):
 
 
 def validate_page_layout(layout, paper, page, *, statistics=False, candidate_enabled=True,
-                         require_major_labels=False):
+                         require_major_labels=False, force=False):
     """Return only supported, bounded fields in the normalized public request format."""
     if type(page) is not int or page not in (1, 2):
         raise ValueError('请指定正面或背面')
     if not isinstance(layout, dict) or layout.get('coord_unit') != 'norm1000':
         raise ValueError('请将 coord_unit 设为 norm1000')
+    if 'force' in layout and type(layout['force']) is not bool:
+        raise ValueError('force 应为布尔值')
+    forced = bool(force or layout.get('force', False))
     if 'page' in layout and (type(layout['page']) is not int or layout['page'] != page):
         raise ValueError(f'题区 JSON 应对应第 {page} 面')
     dimensions = _dimensions(paper)
     value = {'coord_unit': 'norm1000'}
+    if forced:
+        value['force'] = True
     if 'anchors' in layout:
         value['anchors'] = _boxes(layout['anchors'], dimensions, '定位区域', maximum=8)
     if statistics and layout.get('absent') is not None:
@@ -244,8 +249,8 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
             else:
                 if 'parent_number' in question:
                     raise ValueError(f'{label}属于另一道大题，请将作答区并入所属大题')
-                if require_major_labels or 'label' in question or 'range' in question:
-                    row['label'] = major_subjective_label(question.get('label'), number)
+                if (require_major_labels and not forced) or 'label' in question or 'range' in question:
+                    row['label'] = major_subjective_label(question.get('label'), number, allow_split=forced)
                     if span := subjective_unit_range(number, row['label'], question.get('range')):
                         row['range'] = span
                 boxes = _boxes(question.get('regions'), dimensions, label + '作答区', minimum=1)
@@ -255,9 +260,10 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
             if count > MAX_REGIONS:
                 raise ValueError(f'每面最多支持 {MAX_REGIONS} 个答题区域或填涂格')
             value[kind].append(row)
-    for row in value['subjective']:
-        if span := row.get('range'):
-            check_subjective_unit_overlap(span, seen)
+    if not forced:
+        for row in value['subjective']:
+            if span := row.get('range'):
+                check_subjective_unit_overlap(span, seen)
     _check_regions(regions)
     return value
 
@@ -300,7 +306,8 @@ def _anchors(page_image, requested, avoid, dimensions):
     return ensure_distinctive_anchor(page, anchors, avoid_boxes=avoid)[0]
 
 
-def _incoming_questions(layouts, dimensions, statistics=False):
+def _incoming_questions(layouts, dimensions, statistics=False, *, force=False):
+    any_forced = force or any(layout.get('force') for layout in layouts.values())
     proposed = {}
     spans = {}
     for page, layout in sorted(layouts.items()):
@@ -324,14 +331,17 @@ def _incoming_questions(layouts, dimensions, statistics=False):
                     raise ValueError(f'第 {number} 题在两面的印刷题号范围不一致，请核对后重试')
                 spans[number] = span
                 entry['print_label'] = row['label']
+            elif any_forced and row.get('label'):
+                entry['print_label'] = row['label']
             points = row['points']
             if points is not None:
                 if entry['points'] is not None and points != entry['points']:
                     raise ValueError(f'第 {number} 题在两面的满分不同，请核对后重试')
                 entry['points'] = points
             entry['regions'].extend(regions)
-    for span in spans.values():
-        check_subjective_unit_overlap(span, proposed)
+    if not any_forced:
+        for span in spans.values():
+            check_subjective_unit_overlap(span, proposed)
     return proposed
 
 
@@ -339,8 +349,8 @@ def _is_subjective(question):
     return question['type'] == 'subjective'
 
 
-def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, statistics=False):
-    proposed = _incoming_questions(layouts, dimensions, statistics)
+def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, statistics=False, *, force=False):
+    proposed = _incoming_questions(layouts, dimensions, statistics, force=force)
     existing = {q['number']: q for q in questions}
     result = []
     for number, old in existing.items():
@@ -418,7 +428,8 @@ def draft_geometry_warnings(template):
     return warnings
 
 
-def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *, revisable_question_ids=frozenset()):
+def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *, revisable_question_ids=frozenset(),
+                force=False):
     """Replace the proposed faces, preserving untouched geometry and protected scoring."""
     profile = template.get('external_sheet')
     if not isinstance(profile, dict) or profile.get('mode') not in ('blank', 'completed'):
@@ -432,13 +443,14 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
     statistics = bool(template.get('statistics_mode'))
     with_candidate = uses_candidate_number(template)
     validated = {page: validate_page_layout(layout, paper, page, statistics=statistics,
-                                            candidate_enabled=with_candidate) for page, layout in layouts.items()}
+                                            candidate_enabled=with_candidate, force=force)
+                 for page, layout in layouts.items()}
     dimensions = _dimensions(paper)
     result = deepcopy(template)
     result['notice_template'] = 'none'
     result['auto_subjective_layout'] = False
     result['questions'] = _assemble_questions(
-        result.get('questions', []), validated, dimensions, revisable_question_ids, statistics,
+        result.get('questions', []), validated, dimensions, revisable_question_ids, statistics, force=force,
     )
     pages = result['external_sheet'].setdefault('pages', {})
     if statistics:
@@ -486,12 +498,13 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
     return result
 
 
-def draft_review_warnings(template, layouts, *, revisable_question_ids=frozenset()):
+def draft_review_warnings(template, layouts, *, revisable_question_ids=frozenset(), force=False):
     dimensions = _dimensions(template['paper'])
     statistics = bool(template.get('statistics_mode'))
     validated = {p: validate_page_layout(v, template['paper'], p, statistics=statistics,
-                                         candidate_enabled=uses_candidate_number(template)) for p, v in layouts.items()}
-    proposed = _incoming_questions(validated, dimensions, statistics)
+                                         candidate_enabled=uses_candidate_number(template), force=force)
+                 for p, v in layouts.items()}
+    proposed = _incoming_questions(validated, dimensions, statistics, force=force)
     existing = {q['number']: q for q in template.get('questions', [])}
     warnings = []
     for number, old in sorted(existing.items()):

@@ -18,23 +18,25 @@ _NUMBER_ONLY = re.compile(r'(?:第\s*)?\d{1,6}\s*[.、:题]?')
 _RANGE = re.compile(r'(\d{1,4})\s*[-–—~〜至]\s*(\d{1,4})\s*\)?$')
 
 
-def major_subjective_label(value, number):
+def major_subjective_label(value, number, *, allow_split=False):
     if not isinstance(value, str) or any(ord(character) < 32 for character in value):
         raise ValueError(f'第 {number} 题须提交原卷上的主编号或独立节名称')
     text = ' '.join(value.split())
     if not 1 <= len(text) <= 40:
         raise ValueError(f'第 {number} 题的主编号或独立节名称须为 1 至 40 个字符')
+    if allow_split:
+        return text
     normalized = normalize('NFKC', text)
     if _NESTED.match(normalized) or _SUB_DECIMAL.match(normalized) or _CIRCLED.match(text):
-        raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分')
+        raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分（若用户已明确确认需单独拆题或保留该编号，可传 force=true 重新提交）')
     printed = _PRINTED_NUMBER.match(normalized)
     if printed and int(printed[1]) != number:
-        raise ValueError(f'第 {number} 题须沿用原卷主编号 {printed[1]}')
+        raise ValueError(f'第 {number} 题须沿用原卷主编号 {printed[1]}（若用户已明确确认需保留该编号，可传 force=true 重新提交）')
     return text
 
 
-def validate_draft_subjective_labels(questions, previous_questions=None):
-    """Reject split sub-question labels newly introduced or modified by external AI."""
+def validate_draft_subjective_labels(questions, previous_questions=None, *, allow_split=False):
+    """Reject split sub-question labels newly introduced or modified by external AI unless forced."""
     previous = {
         item.get('id'): item.get('print_label')
         for item in (previous_questions or [])
@@ -50,7 +52,7 @@ def validate_draft_subjective_labels(questions, previous_questions=None):
                 continue
             number = question.get('number')
             if type(number) is int and number >= 1:
-                major_subjective_label(label, number)
+                major_subjective_label(label, number, allow_split=allow_split)
 
 
 def _part_label(value):
@@ -72,21 +74,21 @@ def subjective_unit_range(number, printed, span=None):
 
 def check_subjective_unit_overlap(span, all_numbers):
     if any(span[0] < number <= span[1] for number in all_numbers):
-        raise ValueError(f'第 {span[0]}–{span[1]} 题属于同一大节，请合并为一个主观阅卷项')
+        raise ValueError(f'第 {span[0]}–{span[1]} 题属于同一大节，请合并为一个主观阅卷项（若用户已明确确认需单独拆题评分，可传 force=true 重新提交）')
 
 
-def validate_subjective_units(raw, questions):
+def validate_subjective_units(raw, questions, *, allow_split=False):
     """Match one scoring item to each source unit and all its named answer parts."""
     written = {question['number']: question for question in questions if question['type'] == 'subjective'}
     if not isinstance(raw, list) or len(raw) != len(written):
-        raise ValueError('subjective_units 须逐一对应原卷的主观大题或独立大节，每个单位仅提交一条主观题')
+        raise ValueError('subjective_units 须逐一对应原卷的主观大题或独立大节，每个单位仅提交一条主观题（若用户已明确确认需单独拆题评分，可传 force=true 重新提交）')
     all_numbers = {question['number'] for question in questions}
     units = {}
     for unit in raw:
         number = unit.get('number') if isinstance(unit, dict) else None
         if type(number) is not int or number not in written or number in units:
-            raise ValueError('subjective_units 的主编号须与主观题一一对应，请合并题内小问')
-        printed = major_subjective_label(unit.get('printed'), number)
+            raise ValueError('subjective_units 的主编号须与主观题一一对应，请合并题内小问（若用户已明确确认需单独拆题评分，可传 force=true 重新提交）')
+        printed = major_subjective_label(unit.get('printed'), number, allow_split=allow_split)
         parts = unit.get('parts')
         if not isinstance(parts, list) or len(parts) > 100:
             raise ValueError(f'第 {number} 题须列出原卷的小问标签，无小问时填空数组')
@@ -96,7 +98,8 @@ def validate_subjective_units(raw, questions):
             raise ValueError(f'第 {number} 题的小问须按原卷顺序完整放入同一大题的 subitems 或 blank_labels')
         clean = {'number': number, 'printed': printed, 'parts': list(parts)}
         if span := subjective_unit_range(number, printed, unit.get('range')):
-            check_subjective_unit_overlap(span, all_numbers)
+            if not allow_split:
+                check_subjective_unit_overlap(span, all_numbers)
             if len(parts) < span[1] - span[0] + 1:
                 raise ValueError(f'第 {span[0]}–{span[1]} 题须为每个印刷小题保留作答区与标签')
             clean['range'] = span

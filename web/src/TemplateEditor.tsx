@@ -674,7 +674,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
             </Tag>
             {paperSessionOpen && paperAuthorizedUntil && <Text type="secondary">授权有效至 {paperAuthorizedUntil}</Text>}
           </Space>
-          {paperAwaiting && <Text>将原卷（PDF、Word 或按页图片）与提示词一起发给支持 HTTP 请求的外部 AI，再打开它提供的链接确认授权。结果会自动显示在这里。</Text>}
+          {paperAwaiting && <Text>将原卷（PDF、Word 或按页图片）与提示词一起发给支持 HTTP 请求的外部 AI，在自动打开的浏览器页面或授权链接中确认授权。结果会自动显示在这里。</Text>}
           {paperSession.status === 'applied' && <Text>{statistics ? '请在画布核对题号和填涂选项。' : '请在画布核对题号、分值和作答区。'}</Text>}
           {paperSessionStale && <Text type="secondary">可用「AI 修改草稿」继续编辑当前草稿。</Text>}
           {paperSession.message && <Alert type={paperSession.status === 'applied' ? 'warning' : 'info'} showIcon message={paperSession.message} />}

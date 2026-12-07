@@ -1,5 +1,6 @@
 """Print conventions for current editable answer sheets."""
 STANDARD = 'standard-v2'
+BODY_BOTTOM = 282
 FOOTER = '请在各题目的答题区域内作答，超出黑色矩形边框限定区域的答案无效'
 
 

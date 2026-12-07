@@ -52,7 +52,7 @@ def validate(template):
             if not all(isinstance(region[k],(int,float)) and math.isfinite(region[k]) for k in ('x','y','width','height')): raise TemplateValidationError('答题区坐标无效')
             if not 1<=int(region['page'])<=template['sides']:
                 raise TemplateValidationError('答题区页码超出题卡范围')
-            if min(region['x'],region['y'])<0 or min(region['width'],region['height'])<=0 or region['x']+region['width']>w-8 or region['y']+region['height']>(270 if sheet_style.enabled(template) else h-8):
+            if min(region['x'],region['y'])<0 or min(region['width'],region['height'])<=0 or region['x']+region['width']>w-8 or region['y']+region['height']>(sheet_style.BODY_BOTTOM if sheet_style.enabled(template) else h-8):
                 raise TemplateValidationError('答题区超出纸张有效范围')
             panel = 0 if region['x'] < 12 + panel_width else 1
             reserved = sheet_style.body_top(template, region['page'], panel)
@@ -93,7 +93,7 @@ def validate(template):
     for area in areas:
         if not isinstance(area,dict) or not all(type(area.get(k)) in (int,float) and math.isfinite(area[k]) for k in ('x','y','width','height')):raise TemplateValidationError('禁答区坐标无效')
         if type(area.get('page')) is not int or not 1<=area['page']<=template['sides']:raise TemplateValidationError('禁答区页码超出题卡范围')
-        if area['width']<10 or area['height']<8 or area['x']<12 or area['x']+area['width']>w-12 or area['y']+area['height']>270:raise TemplateValidationError('禁答区超出有效范围或尺寸过小')
+        if area['width']<10 or area['height']<8 or area['x']<12 or area['x']+area['width']>w-12 or area['y']+area['height']>sheet_style.BODY_BOTTOM:raise TemplateValidationError('禁答区超出有效范围或尺寸过小')
         panel=max(0,min(columns-1,int((area['x']-12+.01)/(panel_width+8))))
         left=12+panel*(panel_width+8);top=sheet_style.body_top(template,area['page'],panel)
         if area['y']<top or area['x']<left-.01 or area['x']+area['width']>left+panel_width+.01:raise TemplateValidationError('禁答区不能覆盖页首或跨越题卡分栏')
@@ -117,7 +117,7 @@ def validate(template):
         panel=max(0,min(columns-1,int((x-12+.01)/(panel_width+8))))
         left=12+panel*(panel_width+8)
         top=sheet_style.body_top(template,note['page'],panel)
-        if x<left-.01 or x+width>left+panel_width+.01 or y<top or y+height>270 or min(width,height)<=0:
+        if x<left-.01 or x+width>left+panel_width+.01 or y<top or y+height>sheet_style.BODY_BOTTOM or min(width,height)<=0:
             raise TemplateValidationError('版面文字超出本栏可用范围')
         if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
             raise TemplateValidationError('版面文字与选择题或禁答区重叠')
@@ -132,7 +132,7 @@ def forbidden_regions(template,page):
     occupied=[r for q in template.get('questions',[]) for r in q.get('regions',[]) if r['page']==page]
     result=[]
     for panel in range(count):
-        left=12+panel*(pw+8);right=left+pw;top=sheet_style.body_top(template,page,panel);bottom=255
+        left=12+panel*(pw+8);right=left+pw;top=sheet_style.body_top(template,page,panel);bottom=280
         obstacles=[(max(left,r['x']-2),max(top,r['y']-5),min(right,r['x']+r['width']+2),min(bottom,r['y']+r['height']+2)) for r in occupied if r['x']<right and r['x']+r['width']>left]
         edges=sorted({top,bottom}|{v for x,y,ex,ey in obstacles for v in (y,ey) if top<=v<=bottom})
         active={}
@@ -212,7 +212,7 @@ def pdf(template, only_page=None):
             for panel in range(count):
                 left=12+panel*(pw+8)
                 if panel and not template.get('column_frame'):
-                    c.setDash(1,3);c.setStrokeGray(.65);c.line((left-4)*mm,15*mm,(left-4)*mm,(h-15)*mm);c.setDash();c.setStrokeGray(0)
+                    c.setDash(1,3);c.setStrokeGray(.65);c.line((left-4)*mm,8*mm,(left-4)*mm,(h-15)*mm);c.setDash();c.setStrokeGray(0)
         for x,y in ((7,7),(w-7,7),(7,h-7),(w-7,h-7)):
             c.rect((x-2)*mm,(h-y-2)*mm,4*mm,4*mm,fill=1,stroke=0)
         if page==1:
@@ -269,8 +269,9 @@ def pdf(template, only_page=None):
                 tight=question.get('choice_style')=='compact'
                 bracket=question['type']!='subjective' and question.get('choice_style') in ('bracket','compact')
                 if shared_major:
-                    box=major_frames.get(shared_major)
-                    major_frames[shared_major]=(
+                    key=(shared_major,round(x,1))
+                    box=major_frames.get(key)
+                    major_frames[key]=(
                         min(box[0],x),min(box[1],y),max(box[2],x+rw),max(box[3],y+rh)
                     ) if box else (x,y,x+rw,y+rh)
                 elif not bracket:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
@@ -350,7 +351,7 @@ def pdf(template, only_page=None):
                 for panel in range(count):
                     left=12+panel*(pw+8)
                     top=sheet_style.body_top(template,page,panel)-(3 if page==1 and panel==0 else 4)
-                    c.roundRect((left-1.5)*mm,17*mm,(pw+3)*mm,(h-top-17)*mm,2.5*mm)
+                    c.roundRect((left-1.5)*mm,8*mm,(pw+3)*mm,(h-top-8)*mm,2.5*mm)
             else:
                 for left,top,right,bottom in major_frames.values():
                     c.roundRect((left-1)*mm,(h-bottom-1)*mm,(right-left+2)*mm,(bottom-top+2)*mm,2*mm)
@@ -358,9 +359,9 @@ def pdf(template, only_page=None):
                     if q['type']!='subjective' or q.get('_shared_major_frame'):continue
                     for r in q['regions']:
                         if r['page']==page:c.roundRect((r['x']-1)*mm,(h-r['y']-r['height']-1)*mm,(r['width']+2)*mm,(r['height']+2)*mm,2*mm)
-            size=min(9,(pw-4)*mm/pdfmetrics.stringWidth(sheet_style.FOOTER,FONT,1))
+            size=min(8.5,(pw-4)*mm/pdfmetrics.stringWidth(sheet_style.FOOTER,FONT,1))
             c.setFillGray(.25);c.setFont(FONT,size)
-            for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,19*mm,sheet_style.FOOTER)
+            for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,9.5*mm,sheet_style.FOOTER)
             c.restoreState()
         for note in template.get('print_notes',[]):
             if note['page']==page:

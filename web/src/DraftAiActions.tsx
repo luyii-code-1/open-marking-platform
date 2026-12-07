@@ -132,7 +132,7 @@ export function DraftAiActions({ path, templateId, ai, persistDraft, disabled }:
           {validUntil && <Typography.Text type="secondary">授权有效至 {validUntil}</Typography.Text>}
         </Space>
         {(actionError || ai.error) && <Alert type="warning" showIcon message={actionError || ai.error} />}
-        <Typography.Text type="secondary">把提示词和需要修改的内容发给外部 AI，再打开它提供的链接确认授权。</Typography.Text>
+        <Typography.Text type="secondary">把提示词和需要修改的内容发给外部 AI，在自动打开的浏览器页面或授权链接中确认授权。</Typography.Text>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Space wrap size={8}>
             <Button type="primary" icon={<CopyOutlined />} loading={pending === 'copy'}

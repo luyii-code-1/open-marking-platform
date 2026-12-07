@@ -1189,7 +1189,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
           {staleWork && !workSession?.message && <Typography.Text type="secondary">可用「AI 修改草稿」继续编辑已保存的题区。</Typography.Text>}
           {workSession?.status === 'applied' && !staleWork
             ? <Typography.Text type="secondary">{statistics ? '请检查画布上的题号和填涂选项。' : '请检查画布上的题区和分值。'}如需修正，可继续在同一外部 AI 对话里提出要求。</Typography.Text>
-            : <Typography.Text type="secondary">将提示词发给外部 AI，打开它提供的链接确认授权。AI 读取本次样张并保存草稿。请使用空白或已脱敏样张。</Typography.Text>}
+            : <Typography.Text type="secondary">将提示词发给外部 AI，在自动打开的浏览器页面或授权链接中确认授权。AI 读取本次样张并保存草稿。请使用空白或已脱敏样张。</Typography.Text>}
           <Space wrap size={6}>
             {((hasPendingCalibration && !workPending) || (sessionUsable && !staleWork)) &&
               <Button type={workPending ? 'default' : 'primary'} icon={<CopyOutlined />} loading={busy} disabled={disabled}

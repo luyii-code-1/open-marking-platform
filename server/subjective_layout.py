@@ -2,6 +2,7 @@
 from copy import deepcopy
 import math
 from reportlab.lib.units import mm
+from . import sheet_style
 from .omr import dimensions,panels,manual_binding
 from .richtext import layout
 from .template_errors import TemplateValidationError
@@ -32,7 +33,7 @@ def reflow(template):
     panel_width=(width-24-(count-1)*8)/count
     slots=[{'page':page,'x':math.ceil((12+column*(panel_width+8)-1e-8)*1000)/1000,
             'top':100 if not manual_binding(value) or page==1 and column==0 else 35,
-            'width':math.floor((panel_width+1e-8)*10)/10,'bottom':270}
+            'width':math.floor((panel_width+1e-8)*10)/10,'bottom':sheet_style.BODY_BOTTOM}
            for page in range(1,value['sides']+1) for column in range(count)]
     def slot_for(region):
         column=max(0,min(count-1,int((region.get('anchor_x',region.get('x',12))-12+.01)/(panel_width+8))))

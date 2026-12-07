@@ -29,6 +29,7 @@ from .oauth_access import read_access, resource_authorization, revoke_resource_a
 from .paper_ai_layout import build_paper_draft, validate_paper_spec
 from .statistics_projects import is_statistics_group
 from .storage import direct_child
+from .subjective_layout import reflow as reflow_subjective_layout
 from .template_checks import asset_ids, issues
 from .templates import DEFINITION_FIELDS, require_replaceable, save_draft_in_db
 
@@ -591,6 +592,8 @@ def _operations(state):
                                           'reverse': '数字倒序时为 true', 'box': '正面考号区方框'}
         if not statistics:
             layout_fields['absent'] = '可选，正面缺考区方框'
+        if not statistics:
+            layout_fields['force'] = '可选布尔值，默认 false；仅在用户明确确认需单独拆题或保留特殊编号时设为 true'
         result.extend([
             operation('sample', 'GET', '/samples/{sample_id}', '下载样张原图。', response='image/jpeg'),
             operation('calibrate', 'PUT', '/samples/{sample_id}/corners',
@@ -605,14 +608,25 @@ def _operations(state):
                       '重新校准后需用最新的 image_revision。题内小问沿用大题编号。',
                       content_type='application/json', request=layout_fields),
             operation('finish', 'POST', '/finish', '全部纸面校准和识别完成后保存草稿。返回 applied 表示已保存。',
-                      content_type='application/json', request={'request_id': request_id}),
+                      content_type='application/json',
+                      request={'request_id': request_id,
+                               **({} if statistics else {'force': '可选布尔值，默认 false；仅用户明确确认拆题时设为 true'})}),
         ])
     elif mode == 'paper':
         question = {'number': '印刷题号', 'type': 'single 或 multiple', 'options': '实际选项数 2 至 26'}
         specification = {
             'request_id': request_id, 'title': '可选试卷标题，最多 64 字',
+            'subtitle': '可选副标题，最多 80 字',
             'paper': '用户确认的 A3 或 A4', 'sides': '用户确认的 1 或 2',
+            'sheet_columns': '可选分栏数，A3 支持 2 或 3，A4 为 1',
+            'font_size': '可选全局字号（6–36 磅）', 'leading': '可选全局行距（磅）',
+            'column_frame': '可选布尔值，是否显示分栏红色外框',
+            'notice_template': '可选 none 或 standard-v1（注意事项框）',
+            'candidate_length': '可选准考证号位数（1–11）',
+            'compact': '可选布尔值，设为 true 时强制启用栏底紧凑续排与小问跨栏拆分以提高空间利用率',
             'lock_format': '确认纸型和单双面后设为 true', 'questions': [question],
+            'print_notes': '可选，自由版面文字框数组 [{page,x,y,width,height,html}]（底边最高至 282mm）',
+            'forbidden_regions': '可选，禁答区数组 [{page,x,y,width,height}]（底边最高至 282mm）',
             'notes': '可选，待核对事项数组，最多 12 项',
         }
         if statistics:
@@ -621,17 +635,21 @@ def _operations(state):
             question.update(options='实际选项数 2 至 26，待核对用 null', points='整题满分，待核对用 null')
             specification['questions'].append({
                 'number': '主观大题主编号', 'type': 'subjective', 'points': '整题满分，待核对用 null',
-                'writing': 'blank 空白区、blanks 短横线、lines 长横线或 essay 作文格',
+                'section_title': '可选，在该题上方自动排入的大节标题文字或 HTML',
+                'writing': 'blank 空白区、blanks 短横线、lines 长横线、essay 作文格 或 rich 纯富文本题干',
+                'content_html': '可选，题干/填空富文本 HTML（writing 为 rich 时必填；支持 <p>、<b>、<span>、<table> 及 _ 下划线/data-answer-line）',
                 'lines': 'blank 或 lines 可填 1 至 32', 'characters': 'essay 可填 1 至 2000',
+                'cell_size': '可选，essay 作文格边长毫米（4–20，默认 8；版面紧张可调 6–7）',
                 'blank_widths': 'blanks 填 1 至 100 个宽度，单位毫米，每个 12 至 100',
                 'blank_labels': '可选，逐一对应 blank_widths',
                 'figure_id': '可选，当前会话上传的题图 ID',
-                'subitems': '可用 1 至 32 个分项代替大题自身作答区，每项含 label 和相应作答区字段',
+                'subitems': '可用 1 至 32 个分项代替大题自身作答区，每项含 label 及上述作答区/content_html/cell_size/figure_id 字段',
             })
             specification['subjective_units'] = [
                 {'number': '主编号', 'printed': '卷面主编号或独立节名', 'parts': '小问标签数组，与作答区一致',
                  'range': '可选，独立节的 [首号,末号]'},
             ]
+            specification['force'] = '可选布尔值，默认 false；仅在用户明确确认需单独拆题或保留特殊编号时设为 true'
             result.append(operation('upload_figure', 'POST', '/paper/figures',
                                     '上传从原卷裁出的题图，返回 id、width、height。单张 8 MiB，最多 24 张。',
                                     content_type='multipart/form-data', request={'file': 'PNG 或 JPEG 文件'}))
@@ -643,12 +661,18 @@ def _operations(state):
     else:
         result.extend([
             operation('draft', 'GET', '/draft', '读取已保存的最新草稿，以及 template_version。'),
-            operation('save_draft', 'PUT', '/draft', '按毫米编辑题区。修改题目时提交完整 questions 数组，并保留已有 UUID。'
-                      '版本冲突时重新读取草稿，处理冲突后以新请求编号提交。',
+            operation('save_draft', 'PUT', '/draft', '按毫米编辑版式、文字与题区（底边可达 282mm）。可编辑 subtitle、font_size、leading、'
+                      'sheet_columns、column_frame、notice_template、print_notes（自由文字框）、forbidden_regions（禁答区），'
+                      '以及 questions 中各题的 content_html（富文本题干/填空）、cell_size、print_label、print_parts 和跨栏 regions 续区。'
+                      '修改题目时提交完整 questions 数组，并保留已有 UUID；版本冲突时重新读取草稿再以新请求编号提交。',
                       content_type='application/json',
                       request={'request_id': request_id, 'base_version': '读取到的 template_version',
-                               'changes': {'name': '示例字段，仅提交实际变更字段'}},
+                               'changes': {'name': '示例字段，仅提交实际变更字段'},
+                               **({} if statistics else {'force': '可选布尔值，默认 false；仅用户明确确认拆题或保留特殊编号时设为 true'})},
                       editable_fields=sorted(_EDIT_FIELDS)),
+            operation('reflow', 'POST', '/reflow', '按当前题干文字与行数自动紧排全部非固定主观题至 282mm 底边，自动顺延跨栏并消除栏底留白。',
+                      content_type='application/json',
+                      request={'request_id': request_id, 'base_version': '读取到的 template_version'}),
         ])
     if not statistics:
         readiness = '' if mode == 'edit' else '先将题区保存为 applied，再录入答案。'
@@ -693,7 +717,7 @@ def get_edit_draft(session_id: str, authorization: str | None = Header(None)):
         return _draft_result(template)
 
 
-def _edit_definition(template, changes):
+def _edit_definition(template, changes, *, force=False):
     if 'external_sheet' in changes:
         old, new = template.get('external_sheet'), changes['external_sheet']
         if (not isinstance(old, dict) or not isinstance(new, dict)
@@ -708,7 +732,7 @@ def _edit_definition(template, changes):
             raise _error(422, '请为每道题保留或填写唯一的标准 UUID')
         if not template.get('statistics_mode') and not template.get('statistics_sheet'):
             try:
-                validate_draft_subjective_labels(questions, template.get('questions'))
+                validate_draft_subjective_labels(questions, template.get('questions'), allow_split=force)
             except ValueError as exc:
                 raise _error(422, str(exc)) from exc
     definition = {**template, **changes}
@@ -734,14 +758,18 @@ def put_edit_draft(session_id: str, body: dict, authorization: str | None = Head
         state, template, actor = _external_access(db, session_id, authorization)
         _require_mode(state, 'edit')
         request_id, base_version, changes = body.get('request_id'), body.get('base_version'), body.get('changes')
+        force = body.get('force', False)
         if not _valid_uuid(request_id) or type(base_version) is not int or base_version < 1:
             raise _error(422, '请提交有效的保存请求编号和草稿版本')
-        if set(body) != {'request_id', 'base_version', 'changes'} or not isinstance(changes, dict) or not changes:
+        if type(force) is not bool:
+            raise _error(422, 'force 应为布尔值')
+        if not ({'request_id', 'base_version', 'changes'} <= set(body) <= {'request_id', 'base_version', 'changes', 'force'}) or not isinstance(changes, dict) or not changes:
             raise _error(422, '请在 changes 中提交需修改的草稿字段')
         if set(changes) - _EDIT_FIELDS:
             raise _error(422, '请求包含不可编辑的草稿字段')
         try:
-            encoded = json.dumps([base_version, changes], ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+            payload = [base_version, changes, True] if force else [base_version, changes]
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
             content = encoded.encode()
         except (ValueError, TypeError, RecursionError) as exc:
             raise _error(422, '草稿修改内容无效') from exc
@@ -759,11 +787,48 @@ def put_edit_draft(session_id: str, body: dict, authorization: str | None = Head
             raise _error(409, '保存请求编号重复，请为修改另建请求编号')
         if base_version != template['draft_version']:
             raise _edit_conflict(template)
-        definition = _edit_definition(template, changes)
+        definition = _edit_definition(template, changes, force=force)
         try:
             saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
                 'value': definition, 'base_version': base_version, 'request_id': request_id,
             }, actor)
+        except HTTPException as exc:
+            raise _error(exc.status_code, exc.detail) from exc
+        requests[request_id] = signature
+        _sync_edit_state(state, saved)
+        state.update(applied=True, revision=state['revision'] + 1, edit_requests=dict(list(requests.items())[-32:]))
+        _save(db, state)
+        return _draft_result(saved)
+
+
+@router.post(EXTERNAL + '/reflow')
+def reflow_edit_draft(session_id: str, body: dict, authorization: str | None = Header(None)):
+    with database.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        state, template, actor = _external_access(db, session_id, authorization)
+        _require_mode(state, 'edit')
+        request_id, base_version = body.get('request_id'), body.get('base_version')
+        if not _valid_uuid(request_id) or type(base_version) is not int or base_version < 1:
+            raise _error(422, '请提交有效的保存请求编号和草稿版本')
+        if set(body) != {'request_id', 'base_version'}:
+            raise _error(422, 'reflow 仅接收 request_id 与 base_version')
+        if request_id in state.get('answer_requests', {}) or template.get('draft_request_id') == request_id:
+            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+        signature = hashlib.sha256(f'reflow:{base_version}'.encode()).hexdigest()
+        requests = state.get('edit_requests', {})
+        if request_id in requests:
+            if requests[request_id] != signature:
+                raise _error(409, '保存请求编号重复，请为修改另建请求编号')
+            return _draft_result(template)
+        if base_version != template['draft_version']:
+            raise _edit_conflict(template)
+        try:
+            reflowed, _ = reflow_subjective_layout(template)
+            saved = save_draft_in_db(db, state['group_id'], state['template_id'], {
+                'value': reflowed, 'base_version': base_version, 'request_id': request_id,
+            }, actor)
+        except ValueError as exc:
+            raise _error(422, str(exc)[:500]) from exc
         except HTTPException as exc:
             raise _error(exc.status_code, exc.detail) from exc
         requests[request_id] = signature
@@ -964,8 +1029,8 @@ def apply_paper_proposal(session_id: str, body: dict, authorization: str | None 
         raise _error(409, '保存请求编号重复，请为修改另建请求编号')
     try:
         encoded = json.dumps(body, ensure_ascii=False, allow_nan=False)
-        if len(encoded.encode()) > 64 * 1024:
-            raise ValueError('原卷制卡数据过大，请只提交题目信息')
+        if len(encoded.encode()) > 256 * 1024:
+            raise ValueError('原卷制卡数据过大，请只提交题目与文字排版信息')
         if _TOKEN_RE.search(encoded):
             raise ValueError('请将凭据放在请求头中，制卡数据只提交题目信息')
         proposal = validate_paper_spec(body, statistics=bool(state.get('statistics')),
@@ -1108,8 +1173,11 @@ def update_layout(session_id: str, page: int, body: dict, authorization: str | N
 @router.post(EXTERNAL + '/finish')
 def finish_session(session_id: str, body: dict, authorization: str | None = Header(None)):
     request_id = body.get('request_id')
+    force = body.get('force', False)
     if not _valid_uuid(request_id):
         raise _error(422, '请提交有效的请求编号')
+    if type(force) is not bool:
+        raise _error(422, 'force 应为布尔值')
     with database.connect() as db:
         state, template, _ = _external_access(db, session_id, authorization)
         _require_mode(state, 'compatible')
@@ -1125,8 +1193,8 @@ def finish_session(session_id: str, body: dict, authorization: str | None = Head
     protected = set(state['protected_question_ids'])
     revisable = {q['id'] for q in template.get('questions', []) if q['id'] not in protected}
     try:
-        definition = build_draft(template, layouts, images, revisable_question_ids=revisable)
-        warnings = draft_review_warnings(template, layouts, revisable_question_ids=revisable)
+        definition = build_draft(template, layouts, images, revisable_question_ids=revisable, force=force)
+        warnings = draft_review_warnings(template, layouts, revisable_question_ids=revisable, force=force)
     except (ValueError, TypeError, cv2.error) as exc:
         raise _error(422, str(exc)[:500]) from exc
     created = []

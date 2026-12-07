@@ -113,7 +113,7 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
 
   return <Card size="small" title="AI 操作助手">
     <Space direction="vertical" size="small" style={{ width: '100%' }}>
-      <Typography.Text id="home-ai-help" type="secondary">将提示词粘贴到支持 HTTP 请求的 AI 工具，再打开它提供的链接授权。涉及修改的操作会在这里等你确认。</Typography.Text>
+      <Typography.Text id="home-ai-help" type="secondary">将提示词粘贴到支持 HTTP 请求的 AI 工具；工具会自动打开浏览器授权页（或提供授权链接），确认后涉及修改的操作会在这里等你确认。</Typography.Text>
       <Input.TextArea aria-label="AI 操作需求" aria-describedby="home-ai-help" maxLength={maxTaskLength}
         placeholder={portal === 'management' ? '例如：查看本次期中考试的扫描进度' : '例如：查一下我还有哪些题目待评阅'}
         autoSize={{ minRows: 2, maxRows: 6 }} value={task} disabled={busy} onChange={event => setTask(event.target.value)} />

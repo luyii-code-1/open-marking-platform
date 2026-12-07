@@ -34,7 +34,7 @@ def test_content_growth_pushes_prompts_across_columns_and_back_without_overlap()
     first,second,third=[q['regions'][0] for q in result['questions']]
     assert first['height']>35 and second['page']==1 and second['x']==214 and second['y']==55
     assert third['page']==2 and third['x']==12 and third['y']>=35
-    assert all(r['y']+r['height']<=270 for r in placed)
+    assert all(r['y']+r['height']<=282 for r in placed)
     assert reflow(result)[0]==result
     result['questions'][0]['lines']=1
     smaller,_=reflow(result)
