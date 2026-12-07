@@ -529,11 +529,17 @@ function ProjectStatistics({ project, go, reload }: {
 export function Exams({ location, navigate }: { location: ExamLocation; navigate: (path: string, replace?: boolean) => void }) {
   const returnToTemplateList = useRef<(() => void) | null>(null)
   const projects = useResource<Row[]>('/projects', [])
+  const schoolTags = useResource<Row[]>('/tags?category=school', [])
   const subjects = useResource<Row[]>('/subjects', [])
   const groups = useResource<Row[]>('/groups', [])
   const grades = useResource<Row[]>('/grades', [])
   const backgroundJobs = useResource<Row[]>('/jobs', [])
   const [statusFilter, setStatusFilter] = useState<ProjectFilter>('in_progress')
+  const [schoolFilter, setSchoolFilter] = useState('')
+  const [schoolEditProject, setSchoolEditProject] = useState<Row | null>(null)
+  const [editingSchools, setEditingSchools] = useState<string[]>([])
+  const [savingSchools, setSavingSchools] = useState(false)
+  const { message } = App.useApp()
 
   const ready = projects.loaded && subjects.loaded && groups.loaded && grades.loaded
   const { project, subject, group, invalid } = resolveExam(location, projects.data, subjects.data, groups.data)
@@ -562,17 +568,26 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   }, [ready, recentKey, project?.id, invalid])
 
   const recentProjects = recent.flatMap(id => projects.data.filter(p => p.id === id))
+  const schoolTagOptions = [
+    ...new Set([
+      ...schoolTags.data.map(t => String(t.name)),
+      ...projects.data.flatMap(p => (Array.isArray(p.school_tags) ? p.school_tags.map(String) : [])),
+    ].filter(Boolean)),
+  ].sort().map(name => ({ value: name, label: name }))
+  const schoolScopedProjects = schoolFilter
+    ? projects.data.filter(p => Array.isArray(p.school_tags) && p.school_tags.includes(schoolFilter))
+    : projects.data
   const isInProgressProject = (p: Row) =>
     (p.exam_status || 'in_progress') === 'in_progress' || (p.exam_status === 'completed' && !!p.recently_completed)
   const statusCounts = {
-    in_progress: projects.data.filter(isInProgressProject).length,
-    pending_review: projects.data.filter(p => (p.exam_status || 'in_progress') === 'pending_review').length,
-    completed: projects.data.filter(p => (p.exam_status || 'in_progress') === 'completed').length,
-    all: projects.data.length,
+    in_progress: schoolScopedProjects.filter(isInProgressProject).length,
+    pending_review: schoolScopedProjects.filter(p => (p.exam_status || 'in_progress') === 'pending_review').length,
+    completed: schoolScopedProjects.filter(p => (p.exam_status || 'in_progress') === 'completed').length,
+    all: schoolScopedProjects.length,
   }
   const filteredProjects = {
     ...projects,
-    data: projects.data.filter(p => {
+    data: schoolScopedProjects.filter(p => {
       if (statusFilter === 'all') return true
       if (statusFilter === 'in_progress') return isInProgressProject(p)
       return (p.exam_status || 'in_progress') === statusFilter
@@ -845,6 +860,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                               <div className="recent-exam-card-meta">
                                 <span className="numeric-cell">
                                   {projectSubjects.length} 门科目 · {cardCount} 份题卡
+                                  {Array.isArray(p.school_tags) && p.school_tags.length > 0 ? ` · ${p.school_tags.join('、')}` : ''}
                                   {p.created_at ? ` · ${new Date(p.created_at * 1000).toLocaleDateString()}` : ''}
                                 </span>
                                 <RightOutlined className="recent-exam-card-arrow" />
@@ -860,17 +876,28 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                     title="考试项目"
                     hideTitle
                     extra={
-                      <Segmented<ProjectFilter>
-                        aria-label="考试状态"
-                        value={statusFilter}
-                        onChange={setStatusFilter}
-                        options={[
-                          { value: 'in_progress', label: `进行中 (${statusCounts.in_progress})` },
-                          { value: 'pending_review', label: `等待审查 (${statusCounts.pending_review})` },
-                          { value: 'completed', label: `已完成 (${statusCounts.completed})` },
-                          { value: 'all', label: `全部 (${statusCounts.all})` },
-                        ]}
-                      />
+                      <Space wrap>
+                        <Select
+                          allowClear
+                          aria-label="按学校筛选"
+                          placeholder="全部学校"
+                          style={{ minWidth: 140 }}
+                          value={schoolFilter || undefined}
+                          options={schoolTagOptions}
+                          onChange={val => setSchoolFilter(val || '')}
+                        />
+                        <Segmented<ProjectFilter>
+                          aria-label="考试状态"
+                          value={statusFilter}
+                          onChange={setStatusFilter}
+                          options={[
+                            { value: 'in_progress', label: `进行中 (${statusCounts.in_progress})` },
+                            { value: 'pending_review', label: `等待审查 (${statusCounts.pending_review})` },
+                            { value: 'completed', label: `已完成 (${statusCounts.completed})` },
+                            { value: 'all', label: `全部 (${statusCounts.all})` },
+                          ]}
+                        />
+                      </Space>
                     }
                     creationFields={
                       <>
@@ -880,6 +907,15 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                             <Radio.Button value="statistics">统计</Radio.Button>
                           </Radio.Group>
                         </Form.Item>
+                        <Form.Item name="school_tags" label="所属学校">
+                          <Select
+                            mode="tags"
+                            allowClear
+                            placeholder="选择或输入学校名称（可多选，用于联考或跨模块筛选）"
+                            options={schoolTagOptions}
+                            tokenSeparators={[',', '，', '、']}
+                          />
+                        </Form.Item>
                         <Form.Item name="catalog_ids" label="同时创建科目"><CatalogPicker /></Form.Item>
                       </>
                     }
@@ -887,7 +923,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                     resource={filteredProjects}
                     onEnter={row => go({ projectId: row.id })}
                     onCreated={async row => {
-                      await refresh()
+                      await Promise.all([refresh(), schoolTags.reload()])
                       if (row) go({ projectId: row.id })
                     }}
                     columns={[
@@ -895,6 +931,22 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                         title: '项目名称',
                         dataIndex: 'name',
                         render: (name: string, row: Row) => <Space><a href={examPath({ projectId: row.id })}>{name}</a>{row.category === 'statistics' && <Tag>统计</Tag>}</Space>,
+                      },
+                      {
+                        title: '所属学校',
+                        dataIndex: 'school_tags',
+                        render: (tags: unknown) =>
+                          Array.isArray(tags) && tags.length ? (
+                            <Space size={4} wrap>
+                              {tags.map(t => (
+                                <Tag key={String(t)} color="blue" style={{ marginInlineEnd: 0 }}>
+                                  {String(t)}
+                                </Tag>
+                              ))}
+                            </Space>
+                          ) : (
+                            <Typography.Text type="secondary">未绑定</Typography.Text>
+                          ),
                       },
                       { title: '科目', render: (_: unknown, row: Row) => `${subjects.data.filter(s => s.project_id === row.id).length} 门` },
                       {
@@ -934,6 +986,14 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                         render: (_: unknown, row: Row) => (
                           <Space>
                             <Rename kind="projects" row={row} refresh={refresh} />
+                            <Button
+                              onClick={() => {
+                                setSchoolEditProject(row)
+                                setEditingSchools(Array.isArray(row.school_tags) ? row.school_tags.map(String) : [])
+                              }}
+                            >
+                              所属学校
+                            </Button>
                             <ExamStatusMenu row={row} refresh={refresh} />
                             <HierarchyDelete kind="projects" target={row} onDeleted={refresh} />
                           </Space>
@@ -941,6 +1001,42 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                       },
                     ]}
                   />
+                  <Modal
+                    title={`设置所属学校 · ${schoolEditProject?.name || ''}`}
+                    open={!!schoolEditProject}
+                    confirmLoading={savingSchools}
+                    onCancel={() => setSchoolEditProject(null)}
+                    onOk={async () => {
+                      if (!schoolEditProject) return
+                      setSavingSchools(true)
+                      try {
+                        await send(`/projects/${schoolEditProject.id}/school-tags`, { school_tags: editingSchools }, 'PUT')
+                        await Promise.all([refresh(), schoolTags.reload()])
+                        setSchoolEditProject(null)
+                        message.success('已保存项目所属学校')
+                      } catch (e) {
+                        message.error((e as Error).message)
+                      } finally {
+                        setSavingSchools(false)
+                      }
+                    }}
+                  >
+                    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                      <Typography.Text type="secondary">
+                        支持绑定一所或多所学校（适用于单校统考或校际联考）；未在列表中出现的学校可直接输入回车添加。
+                      </Typography.Text>
+                      <Select
+                        mode="tags"
+                        allowClear
+                        style={{ width: '100%' }}
+                        placeholder="选择或输入所属学校"
+                        value={editingSchools}
+                        options={schoolTagOptions}
+                        tokenSeparators={[',', '，', '、']}
+                        onChange={vals => setEditingSchools(vals.map(String))}
+                      />
+                    </Space>
+                  </Modal>
                   {projects.data.length > 0 && !filteredProjects.data.length && (
                     <Alert
                       style={{ marginTop: 12 }}

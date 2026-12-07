@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { apiDocsLoginPath, examPath, markingPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { apiDocsLoginPath, examPath, markingPath, objectiveReviewPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const projects = [{ id: 'p1', name: '期中' }, { id: 'p2', name: '期末' }]
 const subjects = [{ id: 's1', name: '数学', project_id: 'p1', group_mode: 'custom' }, { id: 's2', name: '数学', project_id: 'p2', group_mode: 'default' }]
 const groups = [{ id: 'g1', name: '一中', subject_id: 's1' }, { id: 'g2', name: 'Default', is_default: true, subject_id: 's2' }]
@@ -182,6 +182,10 @@ assert.equal(entered,2);assert.equal(prevented,true)
 row.onKeyDown({target:{},currentTarget:element,key:'Enter',preventDefault(){}});assert.equal(entered,2,'Nested controls retain their own keyboard behavior')
 window.getSelection=()=>({toString:()=> 'copied text'})
 row.onClick({currentTarget:{contains:()=>true},target:{closest:()=>null}});assert.equal(entered,2,'Copying a field must not open the row')
+assert.deepEqual(readLocation('#/objective-review'), { page: 'objective-review' })
+assert.deepEqual(readLocation(objectiveReviewPath()), { page: 'objective-review' })
+assert.deepEqual(readLocation(objectiveReviewPath('g1')), { page: 'objective-review' })
+assert.equal(objectiveReviewPath('g1'), '#/objective-review?group=g1')
 console.log('Exam navigation passed: four-level paths and choices, grade ownership, legacy links, empty grades and scoped creation')
 
 // The same event contract is shared by exam, grade, card and scanner lists.

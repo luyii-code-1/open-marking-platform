@@ -76,6 +76,34 @@ def school_tag_names(db):
     return {t['name'] for t in objects(db, 'tags') if t.get('category') == 'school' and t.get('name')}
 
 
+def clean_school_tags(db, raw, actor=None):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        import re
+        raw = [part for part in re.split(r'[,，、;/|\s]+', raw.strip()) if part]
+    if not isinstance(raw, list):
+        raise HTTPException(422, '学校标签格式无效')
+    tags = []
+    for item in raw:
+        text = str(item).strip()
+        if not text:
+            continue
+        if len(text) > 40:
+            raise HTTPException(422, '单个学校名称不能超过40字')
+        if text not in tags:
+            tags.append(text)
+    if len(tags) > 50:
+        raise HTTPException(422, '单个项目最多绑定50所学校')
+    if tags:
+        existing = school_tag_names(db)
+        for name in tags:
+            if name not in existing:
+                put(db, 'tags', {'name': name, 'category': 'school', 'color': 'blue'}, actor)
+                existing.add(name)
+    return tags
+
+
 def entity_school_tags(tags, school_names):
     return [t for t in (tags or []) if t in school_names]
 

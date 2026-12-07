@@ -147,6 +147,22 @@ class Storage:
     def signed_url(self,key,expires=120):
         if self.kind not in ('s3','ros'):return None
         return self.s3().generate_presigned_url('get_object',Params={'Bucket':self.bucket,'Key':self.key(key)},ExpiresIn=expires)
+    def presigned_put_url(self,key,content_type='image/jpeg',expires=300):
+        if self.kind not in ('s3','ros'):return None
+        return self.s3().generate_presigned_url('put_object',Params={'Bucket':self.bucket,'Key':self.key(key),'ContentType':content_type},ExpiresIn=expires)
+    def read_bytes(self,key):
+        key=safe_key(key)
+        if self.kind in ('s3','ros'):
+            try:
+                response=self.s3().get_object(Bucket=self.bucket,Key=self.key(key))
+            except Exception as error:
+                raise HTTPException(409,'对象存储中未找到已直传文件，请重新上传') from error
+            body=response['Body']
+            try:
+                return body.read(32*1024*1024+1)
+            finally:
+                body.close()
+        raise HTTPException(409,'当前存储后端不支持对象字节校验')
     def fetch_crop(self,key,rect,force=False):
         if not (force or self.settings.get('media_enabled')) or not self.settings.get('media_url'):raise ValueError('媒体处理未启用')
         from botocore.awsrequest import AWSRequest

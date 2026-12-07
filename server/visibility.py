@@ -29,8 +29,6 @@ class PermissionContext:
     def can_view(self, class_id: str, subject_name: str, *, published: bool = True) -> bool:
         subject = (subject_name or '').strip()
         for rule in self.rules:
-            if not published and not rule.include_unpublished:
-                continue
             if class_id not in rule.class_ids:
                 continue
             if rule.all_subjects or (subject and subject in rule.subjects):
@@ -41,16 +39,12 @@ class PermissionContext:
         subject = (subject_name or '').strip()
         allowed: set[str] = set()
         for rule in self.rules:
-            if not published and not rule.include_unpublished:
-                continue
             if rule.all_subjects or (subject and subject in rule.subjects):
                 allowed.update(rule.class_ids)
         return allowed
 
     def all_subjects_for_class(self, class_id: str, *, published: bool = True) -> bool:
         for rule in self.rules:
-            if not published and not rule.include_unpublished:
-                continue
             if class_id in rule.class_ids and rule.all_subjects:
                 return True
         return False
@@ -58,13 +52,11 @@ class PermissionContext:
     def covered_class_ids(self, *, published: bool | None = None) -> set[str]:
         ids: set[str] = set()
         for rule in self.rules:
-            if published is False and not rule.include_unpublished:
-                continue
             ids.update(rule.class_ids)
         return ids
 
     def can_view_unpublished(self) -> bool:
-        return any(rule.include_unpublished and bool(rule.class_ids) for rule in self.rules)
+        return bool(self.covered_class_ids())
 
 
 def _class_schools(cls: dict, school_names: frozenset[str]) -> set[str]:
@@ -330,8 +322,6 @@ def has_grade_wide_subject(db, user_id, grade_id, subject_name, *, published: bo
     ctx = ctx or resolve_teacher_permissions(db, user_id)
     subject = (subject_name or '').strip()
     for rule in ctx.rules:
-        if not published and not rule.include_unpublished:
-            continue
         if not (rule.all_subjects or (subject and subject in rule.subjects)):
             continue
         for cid in rule.class_ids:

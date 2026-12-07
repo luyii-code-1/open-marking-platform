@@ -247,8 +247,8 @@ def list_route(kind):
             if kind=='projects': return [p for p in values if p['id'] in projects]
             raise HTTPException(403,'需要管理员权限')
     if kind=='projects':
-        def projects_endpoint(exam_status:ExamStatusFilter='all',current=Depends(scan_user)):
-            return filter_projects(endpoint(current),exam_status)
+        def projects_endpoint(exam_status:ExamStatusFilter='all',school_tag:str|None=None,current=Depends(scan_user)):
+            return filter_projects(endpoint(current),exam_status,school_tag=school_tag)
         return projects_endpoint
     return endpoint
 
@@ -274,6 +274,8 @@ def create_route(kind):
                 value.pop('statistics_group_id',None)
                 value['status']='draft'
                 for field in STATUS_FIELDS:value.pop(field,None)
+                from .school import clean_school_tags
+                value['school_tags']=clean_school_tags(db,body.get('school_tags'),current['id'])
                 value['exam_status_mode']='auto'
                 value['created_at']=time.time()
             if kind=='subjects' and value.get('group_mode','custom') not in ('custom','default'):raise HTTPException(422,'分组方式无效')
@@ -819,6 +821,8 @@ app.include_router(http_analytics_router)
 
 from .gradebook import router as gradebook_router
 app.include_router(gradebook_router)
+from .objective_review import router as objective_review_router
+app.include_router(objective_review_router)
 from .conversion_bindings import router as conversion_bindings_router
 app.include_router(conversion_bindings_router)
 

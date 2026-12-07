@@ -2,11 +2,11 @@ import {examPath} from './examNavigation'
 import {questionLabel} from './mergeQuestions'
 import {ReviewImage} from './ReviewImage'
 import {loadReviewSheet} from './reviewImages'
-import { ArrowLeftOutlined, ArrowRightOutlined, HistoryOutlined, SettingOutlined, BarChartOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, HistoryOutlined, MoreOutlined, SettingOutlined, BarChartOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { useAction } from './useAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Alert, App, Checkbox, Drawer, Empty, Input, InputNumber, Modal, Progress, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Progress, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { focusScoreInput, previousReview, scoreInputError, scorePresets } from './reviewInteraction'
 import { useReviewWorkspace } from './ReviewWorkspace'
@@ -16,6 +16,7 @@ import { ApiError, request, send, useResource, watchChanges, type Row, type Temp
 import { ErrorNotice } from './EntityTable'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
 import { MarkingExceptionReport } from './MarkingExceptionReport'
+import { FullSheetViewer } from './FullSheetViewer'
 
 export function Marking({ admin, groupId, initialProjectId, initialTemplateId, initialQuestionId, onExit }: { admin: boolean; groupId?: string; initialProjectId?:string; initialTemplateId?: string; initialQuestionId?: string; onExit?: (projectId?:string) => void }) {
   const workspace=useReviewWorkspace()
@@ -40,9 +41,9 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const locked=busy||workspace.updateLocked||!!workspace.storageError
   const editable=record?.status==='draft'&&!locked&&!published
   const pageRef=useRef<HTMLDivElement>(null),scoreRef=useRef<HTMLDivElement>(null)
-  const [historyOpen,setHistoryOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[progressOpen,setProgressOpen]=useState(false)
+  const [historyOpen,setHistoryOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[progressOpen,setProgressOpen]=useState(false),[fullSheetOpen,setFullSheetOpen]=useState(false)
   const [reportTaskId,setReportTaskId]=useState('')
-  const overlayOpen=historyOpen||settingsOpen||progressOpen||!!reportTaskId
+  const overlayOpen=historyOpen||settingsOpen||progressOpen||fullSheetOpen||!!reportTaskId
   function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen)focusScoreInput(scoreRef.current)})}
   useLayoutEffect(()=>{
     const page=pageRef.current;if(!page)return
@@ -148,7 +149,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       submitted.current=task.id
       setSaveState('');setOsd({text:`评分：${value}分`});setCount(n=>n+1)
       const elapsed=(Date.now()-started.current)/1000;setSeconds(n=>n+elapsed)
-      void workspace.sync()
+      void workspace.sync().then(() => { if (!workspace.offline) void progress.reload() })
       if(automatic)await advance(task.id)
     }catch(e){setError((e as Error).message)}})
     refocusScore()
@@ -176,6 +177,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   async function loadHistory() { const context=historyContext.current,version=++historyVersion.current;try { const rows=(await request<Row[]>(`/tasks/history?template_id=${templateId}&question_id=${questionId}`)).reverse();if(context===historyContext.current&&version===historyVersion.current){setHistory(rows);return rows} } catch (e) { if(context===historyContext.current&&version===historyVersion.current)setError((e as Error).message) } }
   const origin=[project?.name,subject?.name,group?.grade_name,group?.name,template?.name].filter(Boolean).join(' / ')
   const myCompleted=progress.data.my_completed??0,myTotal=progress.data.my_total??0
+  const fmtAvg=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'—'
+  const myAvg=fmtAvg(progress.data.my_average),overallAvg=fmtAvg(progress.data.overall_average)
   function openHistory(){setHistoryOpen(true);void loadHistory()}
   async function reviewHistory(row:Row){
     if(published){message.warning('成绩已锁定，不可回评');return}
@@ -202,7 +205,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         <WorkspaceNotificationButton compact onlyWhenActive/>
         {onExit&&<Button onClick={leave}>退出阅卷</Button>}<Button icon={<HistoryOutlined/>} disabled={!question||workspace.offline||locked} onClick={openHistory}>{published?'评分记录':'历史'}</Button>
         <Button icon={<BarChartOutlined/>} disabled={!question} onClick={()=>setProgressOpen(true)}>进度</Button>
-        {task&&question&&<Button disabled={published||workspace.offline} onClick={()=>setReportTaskId(task.id)}>报告异常卷</Button>}
+        {task&&question&&<Dropdown disabled={!task||workspace.offline} menu={{items:[
+          {key:'full-sheet',label:'查看全卷（已脱敏）',onClick:()=>setFullSheetOpen(true)},
+          {key:'report-exception',label:'报告异常卷',disabled:published,onClick:()=>setReportTaskId(task.id)},
+        ]}}><Button icon={<MoreOutlined/>} disabled={!task||workspace.offline}>更多</Button></Dropdown>}
         <Button icon={<SettingOutlined/>} onClick={()=>setSettingsOpen(true)}>设置</Button>
       </Space>
     </header>
@@ -251,7 +257,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     <footer className="marking-progress-footer">
       <div className="marking-progress-summary"><strong>我的进度 <b>{myCompleted}</b> / {myTotal} 份</strong><span>{Number(progress.data.my_progress||0).toFixed(0)}%</span></div>
       <Progress percent={progress.data.my_progress||0} showInfo={false} size="small"/>
-      <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
+      <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>
     <Drawer title={published?'我的评分记录（成绩已锁定）':reopened?'我的历史与回评（复核中）':'我的历史与回评'} width={840} open={historyOpen} onClose={()=>setHistoryOpen(false)}>
@@ -259,6 +265,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     </Drawer>
     <Drawer title="评阅进度" width={400} open={progressOpen} onClose={()=>setProgressOpen(false)}>
       <ErrorNotice error={progress.error}/><p>我的任务 {myCompleted} / {myTotal} 份</p><p>正在评阅 {progress.data.my_in_progress||0} · 待重阅 {progress.data.my_regrade_pending||0} · 本题作答 {progress.data.total_submissions||0}</p>
+      <p>平均分（我 / 全体）：<strong>{myAvg}</strong>（{progress.data.my_scored_count??0} 份） / <strong>{overallAvg}</strong>（{progress.data.overall_scored_count??0} 份）</p>
       <p>我的进度</p><Progress percent={progress.data.my_progress||0}/><p>本题全员进度</p><Progress percent={progress.data.question_progress||0}/><p>本卷全员进度</p><Progress percent={progress.data.paper_progress||0}/>
       <Button loading={progress.loading} disabled={workspace.offline} onClick={progress.reload}>刷新</Button>
     </Drawer>
@@ -267,5 +274,6 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       {admin&&group&&subject&&project&&<Button href={examPath({projectId:project.id,subjectId:subject.id,gradeId:group.grade_id,groupId:group.id,section:'marking'})}>阅卷分配</Button>}</Space>
     </Drawer>
     <MarkingExceptionReport taskId={reportTaskId} onClose={()=>setReportTaskId('')} afterClose={refocusScore}/>
+    <FullSheetViewer taskId={task?.id||''} open={fullSheetOpen} onClose={()=>setFullSheetOpen(false)} afterClose={refocusScore}/>
   </div>
 }

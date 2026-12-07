@@ -83,6 +83,7 @@ public sealed class DesktopController : IDisposable
     private readonly ConcurrentDictionary<string,RemoteGroupSnapshot> _remoteGroups=new();
     private readonly ConcurrentDictionary<string,byte> _deletedServerBatches=new();
     private readonly object _batchJobLock=new();
+    private readonly object _pairLock=new();
     private CancellationTokenSource? _batchJobCts;
     private Task? _batchJobTask;
     private BatchJobSnapshot? _batchJob;
@@ -104,6 +105,7 @@ public sealed class DesktopController : IDisposable
         }
         var settings=Path.Combine(_queue.Root,"scan-capture-settings.json");
         if(File.Exists(settings))ScanSettings=(JsonSerializer.Deserialize<ScanCaptureSettings>(File.ReadAllText(settings))??new()).Validate();
+        _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
         var preferences=Path.Combine(_queue.Root,"device-plugins.json");
         if(File.Exists(preferences)){
             _prefs=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(preferences))??_prefs;
@@ -288,7 +290,26 @@ public sealed class DesktopController : IDisposable
             })};
     }
 
-    private object CaptureSettingsView() => new { dpi = ScanSettings.Dpi, color = ScanSettings.Color, jpeg_quality = ScanSettings.JpegQuality };
+    private object CaptureSettingsView()
+    {
+        var memLoad = ScanCaptureSettings.GetMemoryLoadPercent();
+        var recTarget = ScanSettings.ResolveRecognitionTarget(memLoad);
+        _worker.SetConcurrency(recTarget);
+        return new
+        {
+            dpi = ScanSettings.Dpi,
+            color = ScanSettings.Color,
+            jpeg_quality = ScanSettings.JpegQuality,
+            thread_mode = ScanSettings.ThreadMode,
+            upload_threads = ScanSettings.UploadThreads,
+            recognition_threads = ScanSettings.RecognitionThreads,
+            direct_ros_upload = ScanSettings.DirectRosUpload,
+            effective_upload_threads = ScanSettings.ResolveUploadThreads(),
+            effective_recognition_threads = recTarget,
+            cpu_count = Environment.ProcessorCount,
+            memory_load_pct = memLoad,
+        };
+    }
 
     private async Task<object> JpegEstimate(JsonElement args)
     {
@@ -328,12 +349,27 @@ public sealed class DesktopController : IDisposable
             case "scanSettings":
                 var hasDpi = args.TryGetProperty("dpi", out var dpi);
                 var hasQuality = args.TryGetProperty("jpeg_quality", out var jpegQuality);
-                if(hasDpi || hasQuality || args.TryGetProperty("color", out _)){
-                    if(Capturing)throw new InvalidOperationException("请先停止采集");
-                    var settings = new ScanCaptureSettings(hasDpi ? dpi.GetInt32() : ScanSettings.Dpi,
-                        Text(args,"color",ScanSettings.Color), hasQuality ? jpegQuality.GetInt32() : ScanSettings.JpegQuality).Validate();
-                    Save(Path.Combine(_queue.Root,"scan-capture-settings.json"),JsonSerializer.Serialize(settings));
+                var hasColor = args.TryGetProperty("color", out _);
+                var hasMode = args.TryGetProperty("thread_mode", out _);
+                var hasUploadThreads = args.TryGetProperty("upload_threads", out var upThreadsEl);
+                var hasRecThreads = args.TryGetProperty("recognition_threads", out var recThreadsEl);
+                var hasDirectRos = args.TryGetProperty("direct_ros_upload", out var directRosEl);
+                if (hasDpi || hasQuality || hasColor || hasMode || hasUploadThreads || hasRecThreads || hasDirectRos)
+                {
+                    if ((hasDpi || hasQuality || hasColor) && Capturing)
+                        throw new InvalidOperationException("请先停止采集");
+                    var settings = new ScanCaptureSettings(
+                        hasDpi ? dpi.GetInt32() : ScanSettings.Dpi,
+                        Text(args, "color", ScanSettings.Color),
+                        hasQuality ? jpegQuality.GetInt32() : ScanSettings.JpegQuality,
+                        hasMode ? Text(args, "thread_mode", ScanSettings.ThreadMode) : ScanSettings.ThreadMode,
+                        hasUploadThreads ? upThreadsEl.GetInt32() : ScanSettings.UploadThreads,
+                        hasRecThreads ? recThreadsEl.GetInt32() : ScanSettings.RecognitionThreads,
+                        hasDirectRos ? directRosEl.ValueKind == JsonValueKind.True : ScanSettings.DirectRosUpload
+                    ).Validate();
+                    Save(Path.Combine(_queue.Root, "scan-capture-settings.json"), JsonSerializer.Serialize(settings));
                     ScanSettings = settings;
+                    _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
                 }
                 return CaptureSettingsView();
             case "jpegEstimate": return await JpegEstimate(args);
@@ -875,47 +911,69 @@ public sealed class DesktopController : IDisposable
 
     private async Task ProcessRecognition()
     {
-        try
+        var inFlight = new List<Task>();
+        async Task RunOneJobAsync(RecognitionJob job)
         {
-            await foreach(var job in _recognitionJobs.Reader.ReadAllAsync(_lifetime.Token))
+            var batch = job.Batch;
+            var page = job.Page;
+            try
             {
-                var batch=job.Batch;var page=job.Page;
-                try
+                using (var image = Image.FromFile(page.Path))
                 {
-                    using(var image=Image.FromFile(page.Path))
+                    var report = QualityInspector.Inspect(image, batch, page.Side, QualityOptions.Load(_queue.Root));
+                    if (new FileInfo(page.Path).Length > 160 * 1024 * 1024)
+                        report = report with { Issues = [.. report.Issues, "too_large"] };
+                    _queue.SaveQuality(page.CaptureId, report);
+                    if (!report.Passed)
                     {
-                        var report=QualityInspector.Inspect(image,batch,page.Side,QualityOptions.Load(_queue.Root));
-                        if(new FileInfo(page.Path).Length>160*1024*1024)report=report with{Issues=[..report.Issues,"too_large"]};
-                        _queue.SaveQuality(page.CaptureId,report);
-                        if(!report.Passed)
-                        {
-                            _queue.PageError(page.CaptureId,report.Summary,true);Freeze(batch,report.Summary);
-                            RecordRecognition(batch.ServerUrl,ScannerDiagnostics.RecognitionFailure(report.Issues[0]));
-                            continue;
-                        }
+                        _queue.PageError(page.CaptureId, report.Summary, true);
+                        Freeze(batch, report.Summary);
+                        RecordRecognition(batch.ServerUrl, ScannerDiagnostics.RecognitionFailure(report.Issues[0]));
+                        return;
                     }
-                    await Recognize(batch,page);
-                    TryPairRecognized(batch);
-                    RecordRecognition(batch.ServerUrl);
                 }
-                catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){throw;}
-                catch(Exception error)when(error is not OutOfMemoryException)
-                {
-                    RecordRecognition(batch.ServerUrl,"recognition_error");
-                    _queue.PageError(page.CaptureId,error.Message,true);Freeze(batch,error.Message);
-                }
-                finally
-                {
-                    _queuedPages.TryRemove(page.CaptureId,out _);
-                    var remaining=Interlocked.Decrement(ref _processingCount);
-                    if(remaining==0&&!Capturing)FlushRecognitionDiagnostics();
-                    if(remaining==0&&!_lifetime.IsCancellationRequested)
-                        Notify(Capturing?"已收图像均已识读，等待后续图像。":"本地识读完成，请核对考号、缺考标记及待处理页面。");
-                    else Notify();
-                }
+                await Recognize(batch, page);
+                lock (_pairLock) { TryPairRecognized(batch); }
+                RecordRecognition(batch.ServerUrl);
+            }
+            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { throw; }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                RecordRecognition(batch.ServerUrl, "recognition_error");
+                _queue.PageError(page.CaptureId, error.Message, true);
+                Freeze(batch, error.Message);
+            }
+            finally
+            {
+                _queuedPages.TryRemove(page.CaptureId, out _);
+                var remaining = Interlocked.Decrement(ref _processingCount);
+                if (remaining == 0 && !Capturing) FlushRecognitionDiagnostics();
+                if (remaining == 0 && !_lifetime.IsCancellationRequested)
+                    Notify(Capturing ? "已收图像均已识读，等待后续图像。" : "本地识读完成，请核对考号、缺考标记及待处理页面。");
+                else Notify();
             }
         }
-        catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){}
+
+        try
+        {
+            await foreach (var job in _recognitionJobs.Reader.ReadAllAsync(_lifetime.Token))
+            {
+                var target = ScanSettings.ResolveRecognitionTarget();
+                _worker.SetConcurrency(target);
+                inFlight.RemoveAll(t => t.IsCompleted);
+                while (inFlight.Count >= target)
+                {
+                    var done = await Task.WhenAny(inFlight);
+                    inFlight.Remove(done);
+                    await done;
+                    target = ScanSettings.ResolveRecognitionTarget();
+                    _worker.SetConcurrency(target);
+                }
+                inFlight.Add(Task.Run(() => RunOneJobAsync(job), _lifetime.Token));
+            }
+            if (inFlight.Count > 0) await Task.WhenAll(inFlight);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         finally { FlushRecognitionDiagnostics(); }
     }
 
@@ -1189,18 +1247,27 @@ public sealed class DesktopController : IDisposable
             if(!await _uploadGate.WaitAsync(0,_lifetime.Token))throw new InvalidOperationException("上传通道正忙，请稍后重试。");
             try
             {
-                Notify("正在提交题卡并核对入库回执。");
-                foreach(var batch in requested)
-                {
-                    var pages=_queue.Pages(batch.Id);
-                    if(!pages.Any(p=>p.Status=="pending"&&p.RecognitionJson!="{}")&&batch.Status!="local_paired")continue;
-                    try
+                var uploadThreads = ScanSettings.ResolveUploadThreads();
+                Notify($"正在并发提交题卡并核对入库回执（{uploadThreads} 线程）。");
+                await Parallel.ForEachAsync(
+                    requested,
+                    new ParallelOptions { MaxDegreeOfParallelism = uploadThreads, CancellationToken = _lifetime.Token },
+                    async (batch, ct) =>
                     {
-                        if(await UploadReadyBatchAsync(_api,batch,pages,false,_lifetime.Token,()=>uploadedPages++))
-                            Notify("批次已同步并由服务器确认。");
-                    }
-                    catch(ApiException error)when(error.StatusCode is 403 or 404 or 409 or 422){if(error.StatusCode==403){_revoked=true;_captureCancel?.Cancel();}Freeze(batch,"同步被服务器拒绝："+error.Message);throw;}
-                }
+                        var pages = _queue.Pages(batch.Id);
+                        if (!pages.Any(p => p.Status == "pending" && p.RecognitionJson != "{}") && batch.Status != "local_paired") return;
+                        try
+                        {
+                            if (await UploadReadyBatchAsync(_api, batch, pages, false, ct, () => Interlocked.Increment(ref uploadedPages)))
+                                Notify("批次已同步并由服务器确认。");
+                        }
+                        catch (ApiException error) when (error.StatusCode is 403 or 404 or 409 or 422)
+                        {
+                            if (error.StatusCode == 403) { _revoked = true; _captureCancel?.Cancel(); }
+                            Freeze(batch, "同步被服务器拒绝：" + error.Message);
+                            throw;
+                        }
+                    });
                 _diagnostics.Record(uploadScope,"upload_completed",pages:uploadedPages);
             }
             finally{_uploadGate.Release();}
@@ -1231,23 +1298,32 @@ public sealed class DesktopController : IDisposable
             foreach(var page in pages.Where(p=>p.Status=="excluded"))
                 await api.Post($"scanner/batches/{batch.Id}/exclude",new{page_ids=new[]{page.CaptureId},reason="操作员排除页面并保留本地原图"},cancel);
 
-            Dictionary<string,JsonElement>? previousUploads=null;
-            foreach(var page in pages.Where(p=>!p.CloudReceived && p.Status=="pending"&&p.RecognitionJson!="{}"))
+            var pendingPages = pages.Where(p => !p.CloudReceived && p.Status == "pending" && p.RecognitionJson != "{}").ToArray();
+            Dictionary<string, JsonElement>? previousUploads = null;
+            if (pendingPages.Any(p => p.LegacyJpeg && p.UploadSha256.Length == 0 && File.Exists(SheetPath(p))))
             {
-                JsonElement? legacyRemote=null;
-                if(page.LegacyJpeg&&page.UploadSha256.Length==0&&File.Exists(SheetPath(page)))
-                {
-                    // A previous attempt may have sent the old JPEG before losing the server response.
-                    previousUploads??=(await api.Get($"scan-batches/{batch.Id}/pages",cancel))
-                        .EnumerateArray().ToDictionary(row=>Text(row,"id"));
-                    if(previousUploads.TryGetValue(page.CaptureId,out var remote))legacyRemote=remote;
-                }
-                var sheet=await PrepareSheet(page,legacyRemote);
-                var accepted=await api.UploadProcessed(page,_queue.Root,sheet,cancel);
-                ApplyRemote(page,accepted);
-                uploadedPage();
-                if(!normalOnly)Notify();
+                // A previous attempt may have sent the old JPEG before losing the server response.
+                previousUploads = (await api.Get($"scan-batches/{batch.Id}/pages", cancel))
+                    .EnumerateArray().ToDictionary(row => Text(row, "id"));
             }
+            var uploadThreads = ScanSettings.ResolveUploadThreads();
+            await Parallel.ForEachAsync(
+                pendingPages,
+                new ParallelOptions { MaxDegreeOfParallelism = uploadThreads, CancellationToken = cancel },
+                async (page, ct) =>
+                {
+                    JsonElement? legacyRemote = null;
+                    if (previousUploads is not null && page.LegacyJpeg && page.UploadSha256.Length == 0
+                        && previousUploads.TryGetValue(page.CaptureId, out var remote))
+                    {
+                        legacyRemote = remote;
+                    }
+                    var sheet = await PrepareSheet(page, legacyRemote);
+                    var accepted = await api.UploadProcessedSmart(page, _queue.Root, sheet, ScanSettings.DirectRosUpload, ct);
+                    ApplyRemote(page, accepted);
+                    uploadedPage();
+                    if (!normalOnly) Notify();
+                });
 
             if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
                 return false;
@@ -2188,150 +2264,175 @@ public sealed class DesktopController : IDisposable
             return;
         }
 
+        var jobSync = new object();
+        var startedUnits = new HashSet<string>(StringComparer.Ordinal);
+        using var pauseCts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        var uploadThreads = ScanSettings.ResolveUploadThreads();
+
         _diagnostics.Record(diagnosticScope,"upload_started",pages:units.Sum(unit=>unit.PendingFaceCount));
         try
         {
-            Notify(confirmOnly ? "正在确认题卡入库。" : "正在提交正常题卡。");
-            for(var idx=0;idx<units.Count;idx++)
+            Notify(confirmOnly ? "正在确认题卡入库。" : $"正在并发提交正常题卡（{uploadThreads} 线程）。");
+            try
             {
-                var unit=units[idx];
-                if(_disposed||cancel.IsCancellationRequested||epoch!=Interlocked.Read(ref _projectEpoch)||server!=_server)
-                {
-                    diagnosticFailure="cancelled";
-                    pausedReason="操作已取消或已切换项目";
-                    for(var rem=idx;rem<units.Count;rem++)
+                await Parallel.ForEachAsync(
+                    units,
+                    new ParallelOptions { MaxDegreeOfParallelism = uploadThreads, CancellationToken = pauseCts.Token },
+                    async (unit, ct) =>
                     {
-                        failed++;
-                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
-                    }
-                    break;
-                }
-                if(_revoked)
-                {
-                    diagnosticFailure="server_rejected";
-                    pausedReason="设备授权已失效，任务已暂停";
-                    for(var rem=idx;rem<units.Count;rem++)
-                    {
-                        failed++;
-                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
-                    }
-                    break;
-                }
-                if(!_online||_api is not {LoggedIn:true})
-                {
-                    diagnosticFailure="offline";
-                    pausedReason="网络连接已断开，待重连后重试";
-                    for(var rem=idx;rem<units.Count;rem++)
-                    {
-                        failed++;
-                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
-                    }
-                    break;
-                }
-
-                string itemStatus,itemReason;
-                var pauseWholeJob=false;
-                var unitBatch=_queue.Batches().FirstOrDefault(b=>b.Id==unit.BatchId&&b.ServerUrl==server&&b.GroupId==groupId);
-                try
-                {
-                    if(unitBatch is null)
-                    {
-                        itemStatus="skipped";itemReason="本机队列中已无该子批次记录";
-                    }
-                    else if(automatic && (unitBatch.Status=="frozen" || (Capturing || Processing) && unitBatch.Status!="local_paired" && unitBatch.Status!="paired"))
-                    {
-                        itemStatus="skipped";itemReason="题卡仍需识读或人工核对";
-                    }
-                    else if(unitBatch.Status=="paired")
-                    {
-                        itemStatus="skipped";itemReason="该单元已在服务器确认入库";
-                    }
-                    else
-                    {
-                        if(unitBatch.Status is "open" or "frozen")
+                        lock (jobSync)
                         {
-                            _queue.PairLocally(unitBatch);
-                            unitBatch=_queue.Batches().First(b=>b.Id==unit.BatchId);
+                            if (_disposed || ct.IsCancellationRequested || epoch != Interlocked.Read(ref _projectEpoch) || server != _server)
+                            {
+                                diagnosticFailure ??= "cancelled";
+                                if (pausedReason.Length == 0) pausedReason = "操作已取消或已切换项目";
+                                pauseCts.Cancel();
+                                return;
+                            }
+                            if (_revoked)
+                            {
+                                diagnosticFailure ??= "server_rejected";
+                                if (pausedReason.Length == 0) pausedReason = "设备授权已失效，任务已暂停";
+                                pauseCts.Cancel();
+                                return;
+                            }
+                            if (!_online || _api is not { LoggedIn: true })
+                            {
+                                diagnosticFailure ??= "offline";
+                                if (pausedReason.Length == 0) pausedReason = "网络连接已断开，待重连后重试";
+                                pauseCts.Cancel();
+                                return;
+                            }
+                            startedUnits.Add(unit.BatchId);
                         }
-                        var pages=_queue.Pages(unitBatch.Id);
-                        if(pages.All(p=>p.Status=="excluded"))
-                        {
-                            itemStatus="skipped";itemReason="该单元页面已全部排除";
-                        }
-                        else if(await UploadReadyBatchAsync(_api,unitBatch,pages,true,cancel,()=>uploadedPages++,confirmOnly))
-                        {
-                            itemStatus="succeeded";itemReason=$"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
-                        }
-                        else
-                        {
-                            itemStatus="failed";itemReason="服务端尚未确认配页，请刷新后重试";
-                        }
-                    }
-                }
-                catch(ApiException error)when(error.StatusCode==403)
-                {
-                    diagnosticFailure="server_rejected";
-                    _revoked=true;_online=false;_captureCancel?.Cancel();
-                    itemStatus="failed";itemReason="设备授权已失效，任务已暂停";
-                    pausedReason="设备授权已失效，任务已暂停";
-                    pauseWholeJob=true;
-                }
-                catch(ApiException error)when(error.StatusCode is 404 or 409 or 422)
-                {
-                    diagnosticFailure??="server_rejected";
-                    if(error.StatusCode==404)_deletedServerBatches[unit.BatchId]=1;
-                    if(unitBatch is not null)Freeze(unitBatch,"同步被服务器拒绝："+error.Message);
-                    itemStatus="failed";itemReason="同步被服务器拒绝："+error.Message;
-                }
-                catch(ApiException error)when(error.StatusCode==425)
-                {
-                    diagnosticFailure??="server_rejected";
-                    itemStatus="failed";itemReason="服务端正在识别该卷，请稍后重试："+error.Message;
-                }
-                catch(HttpRequestException error)
-                {
-                    diagnosticFailure="offline";
-                    _online=false;
-                    itemStatus="failed";itemReason="网络连接中断，任务已暂停："+error.Message;
-                    pausedReason="网络连接中断，任务已暂停："+error.Message;
-                    pauseWholeJob=true;
-                }
-                catch(OperationCanceledException error)when(!cancel.IsCancellationRequested)
-                {
-                    diagnosticFailure="timeout";
-                    _online=false;
-                    itemStatus="failed";itemReason="网络请求超时，任务已暂停："+error.Message;
-                    pausedReason="网络请求超时，任务已暂停";
-                    pauseWholeJob=true;
-                }
-                catch(Exception error)when(error is not OutOfMemoryException)
-                {
-                    diagnosticFailure??=cancel.IsCancellationRequested?"cancelled":"upload_error";
-                    if(unitBatch is not null)Freeze(unitBatch,error.Message);
-                    itemStatus="failed";itemReason=error.Message;
-                }
 
-                if(itemStatus=="succeeded")succeeded++;
-                else if(itemStatus=="skipped")skipped++;
-                else failed++;
-                items.Add(new BatchJobItem(unit.PaperKey,unit.BatchId,unit.SheetNumber,itemStatus,itemReason));
+                        string itemStatus, itemReason;
+                        var pauseWholeJob = false;
+                        var unitBatch = _queue.Batches().FirstOrDefault(b => b.Id == unit.BatchId && b.ServerUrl == server && b.GroupId == groupId);
+                        try
+                        {
+                            if (unitBatch is null)
+                            {
+                                itemStatus = "skipped"; itemReason = "本机队列中已无该子批次记录";
+                            }
+                            else if (automatic && (unitBatch.Status == "frozen" || (Capturing || Processing) && unitBatch.Status != "local_paired" && unitBatch.Status != "paired"))
+                            {
+                                itemStatus = "skipped"; itemReason = "题卡仍需识读或人工核对";
+                            }
+                            else if (unitBatch.Status == "paired")
+                            {
+                                itemStatus = "skipped"; itemReason = "该单元已在服务器确认入库";
+                            }
+                            else
+                            {
+                                if (unitBatch.Status is "open" or "frozen")
+                                {
+                                    _queue.PairLocally(unitBatch);
+                                    unitBatch = _queue.Batches().First(b => b.Id == unit.BatchId);
+                                }
+                                var pages = _queue.Pages(unitBatch.Id);
+                                if (pages.All(p => p.Status == "excluded"))
+                                {
+                                    itemStatus = "skipped"; itemReason = "该单元页面已全部排除";
+                                }
+                                else if (await UploadReadyBatchAsync(_api!, unitBatch, pages, true, ct, () => Interlocked.Increment(ref uploadedPages), confirmOnly))
+                                {
+                                    itemStatus = "succeeded"; itemReason = $"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
+                                }
+                                else
+                                {
+                                    itemStatus = "failed"; itemReason = "服务端尚未确认配页，请刷新后重试";
+                                }
+                            }
+                        }
+                        catch (ApiException error) when (error.StatusCode == 403)
+                        {
+                            diagnosticFailure ??= "server_rejected";
+                            _revoked = true; _online = false; _captureCancel?.Cancel();
+                            itemStatus = "failed"; itemReason = "设备授权已失效，任务已暂停";
+                            pauseWholeJob = true;
+                        }
+                        catch (ApiException error) when (error.StatusCode is 404 or 409 or 422)
+                        {
+                            diagnosticFailure ??= "server_rejected";
+                            if (error.StatusCode == 404) _deletedServerBatches[unit.BatchId] = 1;
+                            if (unitBatch is not null) Freeze(unitBatch, "同步被服务器拒绝：" + error.Message);
+                            itemStatus = "failed"; itemReason = "同步被服务器拒绝：" + error.Message;
+                        }
+                        catch (ApiException error) when (error.StatusCode == 425)
+                        {
+                            diagnosticFailure ??= "server_rejected";
+                            itemStatus = "failed"; itemReason = "服务端正在识别该卷，请稍后重试：" + error.Message;
+                        }
+                        catch (HttpRequestException error)
+                        {
+                            diagnosticFailure ??= "offline";
+                            _online = false;
+                            itemStatus = "failed"; itemReason = "网络连接中断，任务已暂停：" + error.Message;
+                            pauseWholeJob = true;
+                        }
+                        catch (OperationCanceledException error) when (!cancel.IsCancellationRequested && !pauseCts.IsCancellationRequested)
+                        {
+                            diagnosticFailure ??= "timeout";
+                            _online = false;
+                            itemStatus = "failed"; itemReason = "网络请求超时，任务已暂停：" + error.Message;
+                            pauseWholeJob = true;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            itemStatus = "failed"; itemReason = pausedReason.Length > 0 ? pausedReason : "操作已取消";
+                        }
+                        catch (Exception error) when (error is not OutOfMemoryException)
+                        {
+                            diagnosticFailure ??= cancel.IsCancellationRequested ? "cancelled" : "upload_error";
+                            if (unitBatch is not null) Freeze(unitBatch, error.Message);
+                            itemStatus = "failed"; itemReason = error.Message;
+                        }
 
-                if(pauseWholeJob)
-                {
-                    for(var rem=idx+1;rem<units.Count;rem++)
-                    {
-                        failed++;
-                        items.Add(new BatchJobItem(units[rem].PaperKey,units[rem].BatchId,units[rem].SheetNumber,"failed",pausedReason));
-                    }
-                }
+                        lock (jobSync)
+                        {
+                            if (itemStatus == "succeeded") succeeded++;
+                            else if (itemStatus == "skipped") skipped++;
+                            else failed++;
+                            items.Add(new BatchJobItem(unit.PaperKey, unit.BatchId, unit.SheetNumber, itemStatus, itemReason));
+                            if (pauseWholeJob)
+                            {
+                                if (pausedReason.Length == 0) pausedReason = itemReason;
+                                pauseCts.Cancel();
+                            }
+                            lock (_batchJobLock)
+                            {
+                                if (_disposed || _batchJob is null || _batchJob.JobId != jobId) return;
+                                _batchJob = _batchJob with { Done = items.Count, SucceededCount = succeeded, SkippedCount = skipped, FailedCount = failed, Items = items.ToArray(), PausedReason = pausedReason };
+                            }
+                        }
+                        if (!cancel.IsCancellationRequested) Changed?.Invoke();
+                    });
+            }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+            {
+                // Stopped due to pauseWholeJob
+            }
+            catch (OperationCanceledException)
+            {
+                diagnosticFailure ??= "cancelled";
+                if (pausedReason.Length == 0) pausedReason = "操作已取消或已切换项目";
+            }
 
-                lock(_batchJobLock)
+            lock (jobSync)
+            {
+                var recorded = new HashSet<string>(items.Select(i => i.BatchId), StringComparer.Ordinal);
+                foreach (var unit in units)
                 {
-                    if(_disposed||_batchJob is null||_batchJob.JobId!=jobId)return;
-                    _batchJob=_batchJob with{Done=items.Count,SucceededCount=succeeded,SkippedCount=skipped,FailedCount=failed,Items=items.ToArray(),PausedReason=pausedReason};
+                    if (recorded.Contains(unit.BatchId)) continue;
+                    failed++;
+                    items.Add(new BatchJobItem(unit.PaperKey, unit.BatchId, unit.SheetNumber, "failed", pausedReason.Length > 0 ? pausedReason : "任务已取消"));
                 }
-                if(!cancel.IsCancellationRequested)Changed?.Invoke();
-                if(pauseWholeJob)break;
+                lock (_batchJobLock)
+                {
+                    if (!_disposed && _batchJob is not null && _batchJob.JobId == jobId)
+                        _batchJob = _batchJob with { Done = items.Count, SucceededCount = succeeded, SkippedCount = skipped, FailedCount = failed, Items = items.ToArray(), PausedReason = pausedReason };
+                }
             }
         }
         finally

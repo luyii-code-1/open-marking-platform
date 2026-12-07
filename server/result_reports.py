@@ -57,7 +57,7 @@ def class_catalog(current=Depends(user)):
                 schools=entity_school_tags(cls.get('tags',[]),school_names)
                 all_subj=admin or ctx.all_subjects_for_class(cid,published=True) or ctx.all_subjects_for_class(cid,published=False)
                 rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj})
-            projects.append({'id':project['id'],'name':project['name'],'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
+            projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
         return {'projects':projects}
 
 

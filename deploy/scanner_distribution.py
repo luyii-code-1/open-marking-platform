@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 
-PACKAGE = re.compile(r'OMP-Scanner-(?:Electron-)?[0-9][A-Za-z0-9.+-]*-win-x64-Setup\.exe', re.I)
+PACKAGE = re.compile(r'OMP-Scanner-(?:Plugin-|Bridge-|Electron-)?[0-9][A-Za-z0-9.+-]*-win-x64-Setup\.exe', re.I)
 
 
 @contextmanager
@@ -61,7 +61,7 @@ def prune(root):
     if not root.is_dir():
         return {'kept': [], 'removed': [], 'bytes_reclaimed': 0}
     with release_lock(root):
-        directories = (root, root / 'electron')
+        directories = (root, root / 'plugin')
         if any(directory.is_symlink() for directory in directories):
             raise ValueError('Unexpected installer variant directory link')
         packages = [current_package(directory) for directory in directories]
@@ -71,6 +71,22 @@ def prune(root):
             result['kept'].append(current.name)
             result['removed'].extend(removed)
             result['bytes_reclaimed'] += reclaimed
+        legacy_electron = root / 'electron'
+        if legacy_electron.is_symlink():
+            raise ValueError('Unexpected installer variant directory link')
+        if legacy_electron.is_dir():
+            for path in sorted(legacy_electron.iterdir()):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if PACKAGE.fullmatch(path.name) or path.name == 'release.json':
+                    size = path.stat().st_size
+                    path.unlink()
+                    result['removed'].append(f'electron/{path.name}')
+                    result['bytes_reclaimed'] += size
+            try:
+                legacy_electron.rmdir()
+            except OSError:
+                pass
     return result
 
 

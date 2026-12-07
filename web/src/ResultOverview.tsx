@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowDownOutlined, ArrowUpOutlined, CloseOutlined } from '@ant-design/icons'
-import { Card, Checkbox, Drawer, Empty, Select, Space, Typography } from 'antd'
+import { Alert, Card, Checkbox, Drawer, Empty, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
@@ -25,9 +25,10 @@ const scopeLabel = (row: Row) =>
 
 const formatValue = (number: unknown) => (number === undefined || number === null ? '—' : String(number))
 
-function ScopeDetail({ scope, groupId, onClose }: { scope: Row; groupId?: string; onClose: () => void }) {
+function ScopeDetail({ scope, groupId, schoolTag, onClose }: { scope: Row; groupId?: string; schoolTag?: string; onClose: () => void }) {
   const params = new URLSearchParams({ scope_id: scope.id, project_id: scope.project_id })
   if (groupId) params.set('group_id', groupId)
+  if (schoolTag) params.set('school_tag', schoolTag)
   const data = useResource<Row | null>(`/analysis/overview/detail?${params}`, null)
   return (
     <Drawer open onClose={onClose} title={`${scopeLabel(scope)} · 成绩明细`} width="min(940px, 96vw)">
@@ -43,7 +44,20 @@ function ScopeDetail({ scope, groupId, onClose }: { scope: Row; groupId?: string
           { title: '准考证号', dataIndex: 'candidate_number' },
           { title: '班级', dataIndex: 'class_name' },
           { title: '题卡', dataIndex: 'card' },
-          { title: '成绩', dataIndex: 'total', align: 'right', render: (v, r) => (r.status === 'completed' ? formatValue(v) : '—') },
+          {
+            title: '成绩',
+            dataIndex: 'effective_score',
+            align: 'right',
+            render: (v, r) => {
+              const score = v !== undefined && v !== null ? v : (r.status === 'completed' ? r.total : null)
+              return score === null || score === undefined ? '—' : (
+                <Space size={4}>
+                  <span>{formatValue(score)}</span>
+                  {r.partial && <Tag color="orange">累计</Tag>}
+                </Space>
+              )
+            },
+          },
           { title: '满分', dataIndex: 'full_score', align: 'right' },
           { title: '状态', dataIndex: 'status', render: s => resultState[s] || s },
         ]}
@@ -54,8 +68,11 @@ function ScopeDetail({ scope, groupId, onClose }: { scope: Row; groupId?: string
 
 export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?: string; groupId?: string; onOpenExam: (id: string) => void }) {
   const [detail, setDetail] = useState<Row | null>(null)
+  const [school, setSchool] = useState('')
+  const schoolTagsRes = useResource<Row[]>('/tags?category=school', [])
   const scopeParams = new URLSearchParams()
   if (groupId) scopeParams.set('group_id', groupId)
+  if (school) scopeParams.set('school_tag', school)
   const resource = useResource<{ scopes: Row[] }>(`/analysis/overview?${scopeParams}`, { scopes: [] })
   const [kind, setKind] = useState(groupId ? 'card' : 'subject')
   const [project, setProject] = useState(projectId || '')
@@ -84,6 +101,13 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
       value: v,
       label: key === 'project_id' ? scopes.find(r => r.project_id === v)?.project : v,
     }))
+
+  const schoolOptions = useMemo(() => {
+    const names = new Set<string>()
+    schoolTagsRes.data.forEach(t => { if (t.name) names.add(String(t.name)) })
+    scopes.forEach(r => (Array.isArray(r.project_schools) ? r.project_schools : []).forEach((s: string) => names.add(s)))
+    return [...names].sort().map(s => ({ id: s, name: s }))
+  }, [schoolTagsRes.data, scopes])
 
   const visible = useMemo(
     () =>
@@ -119,6 +143,9 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
 
   const filterChips = useMemo<FilterChip[]>(() => {
     const chips: FilterChip[] = []
+    if (school) {
+      chips.push({ key: 'school', label: `学校：${school}`, onRemove: () => { setSchool(''); setSelected([]) } })
+    }
     if (!projectId && !groupId && project) {
       const label = options('project_id').find(o => o.value === project)?.label || project
       chips.push({ key: 'project', label: `考试：${label}`, onRemove: () => setProject('') })
@@ -130,9 +157,10 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
       chips.push({ key: 'grade', label: `年级：${grade}`, onRemove: () => setGrade('') })
     }
     return chips
-  }, [projectId, groupId, project, subject, grade, kind, scopes])
+  }, [projectId, groupId, school, project, subject, grade, kind, scopes])
 
   const resetFilters = () => {
+    setSchool('')
     if (!projectId && !groupId) setProject('')
     if (!groupId) {
       setSubject('')
@@ -168,16 +196,34 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
     { title: '未扫描', dataIndex: 'unscanned', align: 'right' as const },
     { title: '统计份数', dataIndex: 'analyzed', align: 'right' as const },
     { title: '平均分', dataIndex: 'average', align: 'right' as const, render: formatValue },
+    { title: '中位数', dataIndex: 'median', align: 'right' as const, render: formatValue },
     { title: '满分', dataIndex: 'full_score', align: 'right' as const, render: formatValue },
     { title: '平均得分率%', dataIndex: 'score_rate', align: 'right' as const, render: formatValue },
+    {
+      title: '状态',
+      dataIndex: 'published',
+      render: (pub: boolean, row: Row) =>
+        pub ? <Tag color="green">已发布</Tag> : <Tag color="orange">{row.partial_count ? '批阅中' : '未发布'}</Tag>,
+    },
   ]
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      {detail && <ScopeDetail key={detail.id} scope={detail} groupId={groupId} onClose={() => setDetail(null)} />}
+      {detail && <ScopeDetail key={detail.id} scope={detail} groupId={groupId} schoolTag={school || undefined} onClose={() => setDetail(null)} />}
       <Card size="small">
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <Space wrap>
+            {schoolOptions.length > 0 && (
+              <RecordSelect
+                title="学校"
+                records={schoolOptions}
+                value={school}
+                onChange={next => {
+                  setSchool(next)
+                  setSelected([])
+                }}
+              />
+            )}
             <Select
               aria-label="概览维度"
               value={kind}
@@ -242,10 +288,18 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
             summary={resource.loaded ? `当前筛选共 ${visible.length} 个范围，已选 ${selected.length} 项用于对比` : undefined}
           />
           <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            平均分按已完成评分的实考答卷计算，缺考、未扫描和待结分单列。同一学生同科多份题卡记录按异常处理，排除统计；不同满分的范围可用得分率对比。
+            平均分与中位数按当前已评分实考答卷计算（未发布或批阅中题卡实时累计已评题目）；缺考、未扫描和待结分单列。同一学生同科多份题卡记录按异常处理，排除统计；不同满分的范围可用得分率对比。
           </Typography.Paragraph>
         </Space>
       </Card>
+
+      {visible.some(r => r.in_progress) && (
+        <Alert
+          type="warning"
+          showIcon
+          message="部分统计范围尚未发布或仍在批阅中，以下指标已按目前已评分题目实时累计。"
+        />
+      )}
 
       <ErrorNotice error={resource.error} retry={resource.reload} />
 
@@ -256,7 +310,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
           rowKey="id"
           dataSource={visible}
           columns={columns}
-          locale={{ emptyText: resource.error ? '无法加载范围数据' : '暂无可对比的已发布成绩范围' }}
+          locale={{ emptyText: resource.error ? '无法加载范围数据' : '暂无可对比的成绩范围' }}
           scroll={{ x: 'max-content' }}
           rowSelection={{
             selectedRowKeys: selected,

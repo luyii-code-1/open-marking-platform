@@ -1,5 +1,5 @@
-import {useEffect} from 'react'
-import {Alert, Card, Progress, Segmented, Space, Tag, Typography} from 'antd'
+import {useEffect,useMemo,useState} from 'react'
+import {Alert, Card, Progress, Segmented, Select, Space, Tag, Typography} from 'antd'
 import {ArrowLeftOutlined} from '@ant-design/icons'
 import {Table} from './DataTable'
 import {Button} from './Button'
@@ -50,32 +50,42 @@ type Props = {
 export function ReviewTasks({projectId,filter,onFilter,onProject,onOpen}:Props) {
   const workspace=useReviewWorkspace()
   const catalog=useReviewList<ReviewProject>(workspace.offline?null:'/review-projects',catalogChanges,60000)
+  const [schoolFilter,setSchoolFilter]=useState('')
   const {projects,cached}=withCachedProjects(catalog.data,workspace.records)
+  const schoolOptions=useMemo(()=>[...new Set(projects.flatMap(p=>(p as ReviewProject&{school_tags?:string[]}).school_tags||[]).filter(Boolean))].sort().map(s=>({value:s,label:s})),[projects])
   const project=projects.find(p=>p.id===projectId)
   if (projectId) return <ProjectTasks key={projectId} projectId={projectId} project={project} cached={cached.get(projectId)}
     catalogPending={!workspace.offline&&!catalog.loaded} catalogError={catalog.error} onBack={()=>onProject()} onOpen={onOpen}/>
 
+  const schoolScoped=schoolFilter?projects.filter(p=>((p as ReviewProject&{school_tags?:string[]}).school_tags||[]).includes(schoolFilter)):projects
   const isInProgress = (p: ReviewProject & { recently_completed?: boolean }) =>
     p.exam_status === 'in_progress' || p.exam_status === 'cached' || p.exam_status === 'pending_review' || (p.exam_status === 'completed' && !!p.recently_completed)
   const counts = {
-    in_progress: projects.filter(isInProgress).length,
-    completed: projects.filter(p => p.exam_status === 'completed').length,
-    all: projects.length,
+    in_progress: schoolScoped.filter(isInProgress).length,
+    completed: schoolScoped.filter(p => p.exam_status === 'completed').length,
+    all: schoolScoped.length,
   }
-  const visible=projects.filter(p=>filter==='all'||(filter==='in_progress'?isInProgress(p):p.exam_status===filter))
-  const emptyText=projects.length?<span>此状态下暂无考试。<Button type="link" onClick={()=>onFilter('all')}>查看全部考试</Button></span>
+  const visible=schoolScoped.filter(p=>filter==='all'||(filter==='in_progress'?isInProgress(p):p.exam_status===filter))
+  const emptyText=schoolScoped.length?<span>此状态下暂无考试。<Button type="link" onClick={()=>onFilter('all')}>查看全部考试</Button></span>
+    :projects.length?<span>当前学校筛选下暂无考试。<Button type="link" onClick={()=>setSchoolFilter('')}>清除学校筛选</Button></span>
     :workspace.offline?'本机暂无缓存的阅卷任务。联网后可在阅卷中心领取作答。'
     :!catalog.loaded||catalog.error?'考试列表尚未加载。'
     :'暂无分配给你的阅卷考试。请联系管理员或管理教师，在题卡的「阅卷分配 / 阅卷池」中将你加入对应题目的阅卷池或仲裁池。'
   return <Card title="我的阅卷考试" extra={!workspace.offline&&<Button onClick={catalog.reload} loading={catalog.loading}>刷新</Button>}>
     <ErrorNotice error={catalog.error}/>
-    <Segmented<ProjectFilter> aria-label="考试状态" value={filter} onChange={onFilter} style={{marginBottom:12}} options={[
-      {value:'in_progress',label:`进行中 (${counts.in_progress})`},{value:'completed',label:`已结束 (${counts.completed})`},{value:'all',label:`全部 (${counts.all})`},
-    ]}/>
+    <Space wrap style={{marginBottom:12}}>
+      <Segmented<ProjectFilter> aria-label="考试状态" value={filter} onChange={onFilter} options={[
+        {value:'in_progress',label:`进行中 (${counts.in_progress})`},{value:'completed',label:`已结束 (${counts.completed})`},{value:'all',label:`全部 (${counts.all})`},
+      ]}/>
+      {schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:150}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>setSchoolFilter(v||'')}/>}
+    </Space>
     <Table<ReviewProject> rowKey="id" dataSource={visible} loading={!catalog.loaded&&catalog.loading}
       onRow={p=>rowNavigation(()=>onProject(p.id),p.name)} locale={{emptyText}}
       columns={[
-        {title:'考试项目',dataIndex:'name',render:(name,p)=><Button type="link" onClick={()=>onProject(p.id)}>{name}</Button>},
+        {title:'考试项目',dataIndex:'name',render:(name,p)=>{
+          const schools=((p as ReviewProject&{school_tags?:string[]}).school_tags)||[]
+          return <Space size={4} wrap><Button type="link" onClick={()=>onProject(p.id)}>{name}</Button>{schools.map(s=><Tag key={s} color="blue">{s}</Tag>)}</Space>
+        }},
         {title:'我的科目',render:(_,p)=>p.subjects.join('、')||'—'},
         {title:'分配题数',dataIndex:'question_count',width:100},
         {title:'创建时间',dataIndex:'created_at',width:170,render:(v?:number|null)=>v?new Date(v*1000).toLocaleString():'—'},

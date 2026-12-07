@@ -48,7 +48,7 @@ def manifest(identifier,current):
     return manifest_for(mode,rows,f'/tasks/{identifier}')
 
 
-def manifest_for(mode,rows,base):
+def manifest_for(mode,rows,base,source_suffix='/image-source'):
     pages=[];regions=[];indexes={}
     for row in rows:
         key=(row['relative'],row['sha256'])
@@ -56,7 +56,7 @@ def manifest_for(mode,rows,base):
             index=len(pages);indexes[key]=index
             from urllib.parse import urlencode
             item={k:row[k] for k in ('width','height','sha256') if k in row}
-            item['proxy_url']=f'{base}/image-source/{index}?'+urlencode({'version':row['sha256'] or ''})
+            item['proxy_url']=f'{base}{source_suffix}/{index}?'+urlencode({'version':row['sha256'] or ''})
             item['key']=row['relative']+':'+(row['sha256'] or '')
             if mode=='direct' and row['sha256']:
                 with connect() as db:references=[r for r in find(db,'storage-assets',relative=row['relative']) if r.get('status')=='stored' and r.get('sha256')==row['sha256']]
@@ -66,7 +66,7 @@ def manifest_for(mode,rows,base):
                         if url:item.update(direct_url=url,expires_in=120);break
                     except Exception:continue
             pages.append(item)
-        region={'page':indexes[key],'rect':row['rect']}
+        region={'page':indexes[key],'rect':row.get('rect',[0,0,row.get('width',0),row.get('height',0)])}
         if row.get('masks'):region['masks']=row['masks']
         regions.append(region)
     return {'delivery':mode,'pages':pages,'regions':regions}
@@ -85,3 +85,84 @@ def proxy_for(rows,index,version):
     try:path=materialize(row['relative'])
     except FileNotFoundError:raise HTTPException(409,'校正图尚未就绪')
     return FileResponse(path,media_type='image/jpeg' if path.suffix=='.jpg' else 'image/png',headers={'Cache-Control':'private, no-store'})
+
+
+def full_sheet_redact_boxes(template, page_num):
+    """Return pixel rectangles [x, y, width, height] (at 4px/mm) covering student identity areas."""
+    from . import compatible_omr, sheet_style
+    from .omr import dimensions, panels
+    width, height = dimensions(template)
+    w_px, h_px = width * 4, height * 4
+    if compatible_omr.profile(template):
+        boxes = []
+        if page_num == 1:
+            boxes.append([0, 0, w_px, min(h_px, int(52 * 4))])
+        face = (template.get('external_sheet') or {}).get('pages', {}).get(str(page_num)) or {}
+        candidate = face.get('candidate')
+        if isinstance(candidate, list) and candidate:
+            cells = [cell for column in candidate for cell in (column if isinstance(column, list) else []) if isinstance(cell, dict)]
+            if cells:
+                min_x = max(0, int((min(c['x'] for c in cells) - 10) * 4))
+                min_y = max(0, int((min(c['y'] for c in cells) - 12) * 4))
+                max_x = min(w_px, int((max(c['x'] + c['width'] for c in cells) + 10) * 4))
+                max_y = min(h_px, int((max(c['y'] + c['height'] for c in cells) + 6) * 4))
+                if max_x > min_x and max_y > min_y:
+                    boxes.append([min_x, min_y, max_x - min_x, max_y - min_y])
+        return boxes
+
+    if page_num != 1:
+        return []
+    count = panels(template)
+    if count <= 1 or template.get('layout_version', 2) < 3:
+        top_mm = sheet_style.body_top(template, 1, 0)
+        return [[0, 0, w_px, min(h_px, int(top_mm * 4))]]
+    panel_width = (width - 24 - (count - 1) * 8) / count
+    header_right = min(w_px, int((12 + panel_width + 4) * 4))
+    header_bottom = min(h_px, int(sheet_style.body_top(template, 1, 0) * 4))
+    return [[0, 0, header_right, header_bottom]]
+
+
+def _full_sheet_sources(identifier, current):
+    from .omr import dimensions
+    from .review import own_task, question_for
+    with connect() as db:
+        task = own_task(db, identifier, current)
+        submission = require(db, task['submission_id'], 'submissions')
+        template, _ = question_for(db, task['template_id'], task['question_id'])
+        group = require(db, template['group_id'], 'groups')
+        subject = require(db, group['subject_id'], 'subjects')
+        project = require(db, subject['project_id'], 'projects')
+        mode = project.get('review_image_delivery', 'direct')
+        width, height = dimensions(template)
+        rows = []
+        for idx, page_id in enumerate(submission.get('pages', []), 1):
+            page = require(db, page_id, 'pages')
+            relative = normalized_relative(page)
+            page_num = 1 if page.get('side') == 'front' else (2 if page.get('side') == 'back' else idx)
+            rows.append({
+                'relative': relative,
+                'sha256': expected_hash(db, relative),
+                'width': width * 4,
+                'height': height * 4,
+                'side': page.get('side') or ('front' if page_num == 1 else 'back'),
+                'page_num': page_num,
+                'redact_boxes': full_sheet_redact_boxes(template, page_num),
+            })
+        if not rows:
+            raise HTTPException(409, '该答卷暂无扫描页')
+        return mode, rows
+
+
+def full_sheet_manifest(identifier, current):
+    mode, rows = _full_sheet_sources(identifier, current)
+    data = manifest_for(mode, rows, f'/tasks/{identifier}/full-sheet-source', source_suffix='')
+    for page_item, row in zip(data['pages'], rows):
+        page_item['side'] = row['side']
+        page_item['page_num'] = row['page_num']
+        page_item['redact_boxes'] = row['redact_boxes']
+    return data
+
+
+def full_sheet_proxy(identifier, index, version, current):
+    _, rows = _full_sheet_sources(identifier, current)
+    return proxy_for(rows, index, version)

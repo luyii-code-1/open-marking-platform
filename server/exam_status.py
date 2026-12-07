@@ -4,7 +4,7 @@ import math
 import time
 from typing import Literal
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from .db import connect, objects, put
 from .dependencies import admin, require
 
@@ -13,7 +13,7 @@ ExamStatus = Literal['in_progress', 'pending_review', 'completed']
 ExamStatusFilter = Literal['all', 'in_progress', 'pending_review', 'completed']
 ExamStatusMode = Literal['auto', 'in_progress', 'pending_review', 'completed']
 RECENT_COMPLETED_SECONDS = 7 * 86400
-STATUS_FIELDS = ('exam_status', 'exam_status_mode', 'auto_exam_status', 'created_at', 'completed_at', 'recently_completed')
+STATUS_FIELDS = ('exam_status', 'exam_status_mode', 'auto_exam_status', 'created_at', 'completed_at', 'recently_completed', 'school_tags')
 
 
 def _parse_utc(value):
@@ -87,6 +87,7 @@ def project_views(db, projects, subjects=None, groups=None):
         recently_completed = status == 'completed' and completed_at is not None and (now - completed_at) <= RECENT_COMPLETED_SECONDS
         result.append({
             **project,
+            'school_tags': list(project.get('school_tags') or []),
             'exam_status_mode': mode,
             'auto_exam_status': automatic,
             'exam_status': status,
@@ -97,7 +98,11 @@ def project_views(db, projects, subjects=None, groups=None):
     return result
 
 
-def filter_projects(projects, status):
+def filter_projects(projects, status, school_tag=None):
+    if school_tag:
+        target = school_tag.strip()
+        if target:
+            projects = [p for p in projects if target in (p.get('school_tags') or [])]
     if status == 'all':
         return projects
     if status == 'in_progress':
@@ -108,6 +113,30 @@ def filter_projects(projects, status):
 class ExamStatusUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     mode: ExamStatusMode
+
+
+class ProjectSchoolTagsUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    school_tags: list[str] = Field(default_factory=list, max_length=50)
+    name: str | None = Field(default=None, max_length=120)
+
+
+@router.put('/projects/{identifier}')
+@router.put('/projects/{identifier}/school-tags')
+def update_project_school_tags(identifier: str, body: ProjectSchoolTagsUpdate, current=Depends(admin)):
+    from fastapi import HTTPException
+    from .school import clean_school_tags
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        project = require(db, identifier, 'projects')
+        if body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise HTTPException(422, '请填写项目名称')
+            project['name'] = name
+        project['school_tags'] = clean_school_tags(db, body.school_tags, current['id'])
+        project = put(db, 'projects', project, current['id'])
+        return project_views(db, [project])[0]
 
 
 @router.put('/projects/{identifier}/exam-status')

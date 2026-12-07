@@ -157,7 +157,26 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         regrade_count=db.execute('SELECT COUNT(*) FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=?',(current['id'],template_id,question_id)).fetchone()[0]
         objective=sum(1 for q in template['questions'] if q['type']!='subjective' and q.get('answer'))
         personal=next(iter(allocation_progress(db,template_id,question_id,assignments[-1],user_id=current['id'])),{}) if assignments else {}
-        return {**{'my_'+key:value for key,value in personal.items() if key!='user_id'},'can_arbitrate':bool(assignments and current['id'] in pools(assignments[-1])[1]),'my_regrade_pending':regrade_count,'my_total':my_total,'my_progress':round(100*sum(t['status']=='completed' for t in mine)/my_total,1) if my_total else 0,'total_submissions':count,'my_completed':sum(t['status']=='completed' for t in mine),'my_in_progress':sum(t['status']=='claimed' and t['expires_at']>time.time() for t in mine),'question_completed':finalized,'question_progress':round(100*finalized/count,1) if count else 0,'paper_progress':round(100*(all_final+objective*count)/(len(template['questions'])*count),1) if count and template['questions'] else 0,**_group_lock_dict(group)}
+        my_completed_scores=[t['score_cents'] for t in mine if t.get('status')=='completed' and t.get('score_cents') is not None]
+        my_average=round(sum(my_completed_scores)/len(my_completed_scores)/100,2) if my_completed_scores else None
+        all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
+            FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.template_id')=?
+            AND json_extract(body,'$.question_id')=? AND json_extract(body,'$.status')='completed'""",(template_id,question_id)).fetchall()
+        sub_task_scores={}
+        for sid_val,cents_val in all_tasks_rows:
+            if sid_val and cents_val is not None:sub_task_scores.setdefault(sid_val,[]).append(cents_val)
+        final_rows=db.execute("""SELECT r.submission_id, r.final_cents
+            FROM review_results r JOIN objects s ON s.id=r.submission_id AND s.kind='submissions' AND s.deleted=0
+            WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=? AND r.final_cents IS NOT NULL""",(template_id,question_id)).fetchall()
+        sub_final={sid_val:cents_val for sid_val,cents_val in final_rows if sid_val}
+        overall_values=[]
+        for sid_val in set(sub_task_scores)|set(sub_final):
+            if sid_val in sub_final:overall_values.append(sub_final[sid_val])
+            else:
+                vals=sub_task_scores[sid_val]
+                if vals:overall_values.append(sum(vals)/len(vals))
+        overall_average=round(sum(overall_values)/len(overall_values)/100,2) if overall_values else None
+        return {**{'my_'+key:value for key,value in personal.items() if key!='user_id'},'can_arbitrate':bool(assignments and current['id'] in pools(assignments[-1])[1]),'my_regrade_pending':regrade_count,'my_total':my_total,'my_progress':round(100*sum(t['status']=='completed' for t in mine)/my_total,1) if my_total else 0,'total_submissions':count,'my_completed':sum(t['status']=='completed' for t in mine),'my_in_progress':sum(t['status']=='claimed' and t['expires_at']>time.time() for t in mine),'my_scored_count':len(my_completed_scores),'my_average':my_average,'overall_scored_count':len(overall_values),'overall_average':overall_average,'question_completed':finalized,'question_progress':round(100*finalized/count,1) if count else 0,'paper_progress':round(100*(all_final+objective*count)/(len(template['questions'])*count),1) if count and template['questions'] else 0,**_group_lock_dict(group)}
     result = read_progress(read)
     shared.publish()
     return result
@@ -193,17 +212,19 @@ _PERSONAL_PROJECT_ASSIGNMENTS = """
 def review_projects(current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
-        rows = db.execute("""
-            SELECT p.id, json_extract(p.body,'$.name'), json_extract(p.body,'$.exam_status_mode'),
+        rows = db.execute("""SELECT p.id, json_extract(p.body,'$.name'), json_extract(p.body,'$.exam_status_mode'),
                    p.body::jsonb->'created_at', p.body::jsonb->'completed_at',
+                   p.body::jsonb->'school_tags',
                    json_extract(s.body,'$.name'), t.id, count(*)
         """ + _PERSONAL_PROJECT_ASSIGNMENTS + ' GROUP BY p.id,p.body,s.id,s.body,t.id ORDER BY max(p.rowid) DESC,s.id,t.id',
             (current['id'], current['id']))
         projects = {}
-        for project_id, name, mode, created_at, completed_at, subject, template_id, count in rows:
+        for project_id, name, mode, created_at, completed_at, school_tags_raw, subject, template_id, count in rows:
+            school_tags = json.loads(school_tags_raw) if isinstance(school_tags_raw, str) else (school_tags_raw or [])
             project = projects.setdefault(project_id, {
                 'id': project_id, 'name': name, 'exam_status_mode': mode or 'auto',
                 'created_at': created_at, 'completed_at': completed_at,
+                'school_tags': school_tags,
                 'subjects': [], 'template_ids': [], 'question_count': 0,
             })
             if subject not in project['subjects']:
@@ -560,9 +581,16 @@ def render_answer_image(submission,template,question,answer):
 
 
 @router.get('/exceptions')
-def exceptions(group_id:str|None=None,status:str|None=None,room_tag_id:str|None=None,current=Depends(admin)):
+def exceptions(group_id:str|None=None,status:str|None=None,room_tag_id:str|None=None,school_tag:str|None=None,current=Depends(admin)):
     with connect() as db:
         from .room_tags import exception_source,includes,view as room_view
+        from .school import entity_school_tags, school_tag_names
+        school_names=school_tag_names(db)
+        groups_map={g['id']:g for g in objects(db,'groups')}
+        subjects_map={s['id']:s for s in objects(db,'subjects')}
+        projects_map={p['id']:p for p in objects(db,'projects')}
+        classes_map={c['id']:c for c in objects(db,'classes')}
+        students_map={s['id']:s for s in objects(db,'students')}
         output=[]
         for item in objects(db,'exceptions'):
             if item.get('kind')=='excellent':continue
@@ -574,6 +602,17 @@ def exceptions(group_id:str|None=None,status:str|None=None,room_tag_id:str|None=
             if not item.get('candidate_number'):
                 page=get(db,item.get('page_id'),'pages') or {}
                 item['candidate_number']=source.get('candidate_number') or page.get('candidate_number')
+            gid=item.get('group_id')
+            grp=groups_map.get(gid) or {}
+            subj=subjects_map.get(grp.get('subject_id')) or {}
+            proj=projects_map.get(subj.get('project_id')) or {}
+            stu=students_map.get(source.get('student_id') or item.get('student_id')) or source.get('student_snapshot') or {}
+            cls=classes_map.get(stu.get('class_id')) or {}
+            entity_schools=list(dict.fromkeys([*entity_school_tags(cls.get('tags'),school_names),*entity_school_tags(stu.get('tags'),school_names)]))
+            item_schools=entity_schools or list(proj.get('school_tags') or [])
+            item['school_tags']=item_schools
+            item['project_id']=proj.get('id')
+            if school_tag and school_tag not in item_schools:continue
             if (group_id is None or item.get('group_id')==group_id) and (status is None or item['status']==status):output.append(item)
         return output
 
@@ -662,6 +701,9 @@ def card_result_rows(db,group,convert_scores=True):
     roster_students={s['id']:s for s in members or []}
     classes={c['id']:c for c in objects(db,'classes')}
     live_students={s['id']:s for s in objects(db,'students')}
+    subject=get(db,group.get('subject_id'),'subjects') or {}
+    project=get(db,subject.get('project_id'),'projects') or {}
+    project_schools=list(project.get('school_tags') or [])
     school_names=school_tag_names(db)
     def identity(student):
         live_student=live_students.get(student.get('id'), student)
@@ -669,19 +711,20 @@ def card_result_rows(db,group,convert_scores=True):
         if live:
             value=student_view(db,student)
             cls_tags=list(value.get('class_tags') or [])
-            s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)]))
+            s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)])) or project_schools
             return {**{k:value.get(k) for k in ('name','class_id','class_name','grade','grade_id')},'student_id':student['id'],'group_grade_id':group['grade_id'],'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
         saved=roster_students.get(student['id'],{})
         label=saved if saved.get('class_id')==student['class_id'] else {}
         cls=classes.get(student['class_id'],{})
         cls_tags=list(cls.get('tags') or [])
-        s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)]))
+        s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)])) or project_schools
         return {'student_id':student['id'],'name':student['name'],'class_id':student['class_id'],
                 'class_name':student.get('class_name',label.get('class_name',cls.get('name',student['class_id']))),
                 'grade':student.get('grade',label.get('grade',cls.get('grade'))),
                 'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
     output=[]
     versions={}
+    is_published=bool(group.get('frozen'))
     for submission in find(db,'submissions',group_id=group_id):
         student=submission.get('student_snapshot') or require(db,submission['student_id'],'students')
         tid=submission['template_id']
@@ -691,13 +734,17 @@ def card_result_rows(db,group,convert_scores=True):
         selections=objective_selections(db,submission) if read_options else None
         scores={question_label(q):result_for(db,submission,q,selections=selections) for q in questions}
         ready=all(v is not None for v in scores.values())
-        output.append({**identity(student),'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},'total':sum(scores.values())/100 if ready else None,'status':'absent' if submission['status']=='absent' else 'completed' if ready else 'pending'})
+        scored_values=[v for v in scores.values() if v is not None]
+        scored_total=0 if submission['status']=='absent' else (sum(scored_values)/100 if scored_values else None)
+        row_status='absent' if submission['status']=='absent' else 'completed' if ready else 'pending'
+        output.append({**identity(student),'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(questions),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
     if members is not None:
         seen={r['student_id'] for r in output}
         template=get(db,group.get('template_id'),'templates') or {'questions':[]}
+        q_count=len(template['questions'])
         for student in members:
             if student['id'] not in seen:
-                output.append({**identity(student),'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'status':'unscanned'})
+                output.append({**identity(student),'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
     if group.get('conversion_id') and convert_scores:
         from .conversion import apply,active_config
         conversion=active_config(group,require(db,group['conversion_id'],'score-conversions'))
@@ -744,3 +791,16 @@ def image_manifest(identifier:str,current=Depends(user)):
 def image_source(identifier:str,index:int,version:str='',current=Depends(user)):
     from .review_images import proxy
     return proxy(identifier,index,version,current)
+
+
+@router.get('/tasks/{identifier}/full-sheet-manifest')
+def full_sheet_manifest(identifier:str,current=Depends(user)):
+    from .review_images import full_sheet_manifest as build_manifest
+    from fastapi.responses import JSONResponse
+    return JSONResponse(build_manifest(identifier,current),headers={'Cache-Control':'private, no-store'})
+
+
+@router.get('/tasks/{identifier}/full-sheet-source/{index}')
+def full_sheet_source(identifier:str,index:int,version:str='',current=Depends(user)):
+    from .review_images import full_sheet_proxy
+    return full_sheet_proxy(identifier,index,version,current)

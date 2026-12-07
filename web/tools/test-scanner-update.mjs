@@ -42,13 +42,13 @@ assert.equal(webviewUpdate.latestVersion, '0.1.19')
 assert.equal(webviewUpdate.kind, 'update_available')
 assert.equal(webviewUpdate.showCompactBadge, true)
 
-// Electron variant up-to-date
-const electronSame = mod.summarizeScannerUpdate({
+// Plugin variant up-to-date
+const pluginSame = mod.summarizeScannerUpdate({
   session_open: true,
   online: true,
   capabilities: { update_check: true },
   client_update: {
-    variant: 'electron',
+    variant: 'plugin',
     local_version: '0.1.16',
     status: 'checked',
     checking: false,
@@ -58,10 +58,10 @@ const electronSame = mod.summarizeScannerUpdate({
     error: '',
   },
 })
-assert.equal(electronSame.variant, 'electron')
-assert.equal(electronSame.localVersion, '0.1.16')
-assert.equal(electronSame.kind, 'up_to_date')
-assert.equal(electronSame.showCompactBadge, false)
+assert.equal(pluginSame.variant, 'plugin')
+assert.equal(pluginSame.localVersion, '0.1.16')
+assert.equal(pluginSame.kind, 'up_to_date')
+assert.equal(pluginSame.showCompactBadge, false)
 
 // Older server unsupported / network error / offline -> no compact error badge
 const unsupported = mod.summarizeScannerUpdate({

@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import time
 import zipfile
 from string import ascii_uppercase
 from uuid import UUID
@@ -17,7 +18,7 @@ from .candidate_numbers import resolve_scanned_students, scanner_student_index
 from .school import enroll_students_in_group, group_grade_ids, group_students
 from .omr import ENGINE_VERSION, dimensions
 from . import compatible_omr, statistics_sheet
-from .storage import local_path
+from .storage import Storage, for_reference, local_path
 from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_projects
 
 router = APIRouter(prefix='/api/v1/scanner')
@@ -74,11 +75,11 @@ def statistics_batch_grade(db, group, template, identifier, *, default_to_sole_g
 
 
 @router.get('/catalog')
-def catalog(exam_status: ExamStatusFilter='all', current=Depends(scan_admin)):
+def catalog(exam_status: ExamStatusFilter='all', school_tag: str | None = None, current=Depends(scan_admin)):
     with connect() as db:
         db.execute('BEGIN')
         subjects=objects(db,'subjects');groups=objects(db,'groups')
-        projects=filter_projects(project_views(db,objects(db,'projects'),subjects,groups),exam_status)
+        projects=filter_projects(project_views(db,objects(db,'projects'),subjects,groups),exam_status,school_tag=school_tag)
         if exam_status!='all':
             project_ids={p['id'] for p in projects}
             subjects=[s for s in subjects if s.get('project_id') in project_ids]
@@ -259,8 +260,7 @@ def register_batch(identifier: str, body: dict, current=Depends(scan_admin)):
                                       'status': 'front', **({'scanner_device_id': current['id']} if current['role'] == 'scanner' else {})}, current['id'])
 
 
-def image_bytes(file, expected_shape=None, image_format='PNG'):
-    content = file.file.read(LIMIT + 1)
+def _validate_image_bytes(content, expected_shape=None, image_format='PNG'):
     if len(content) > LIMIT: raise HTTPException(413, '单个扫描文件超过30MB')
     # Inspect dimensions before allocating a decoded image.
     from PIL import Image
@@ -273,6 +273,10 @@ def image_bytes(file, expected_shape=None, image_format='PNG'):
             probe.verify()
     except (ValueError, OSError, Image.DecompressionBombError) as error: raise HTTPException(422, str(error))
     return content
+
+
+def image_bytes(file, expected_shape=None, image_format='PNG'):
+    return _validate_image_bytes(file.file.read(LIMIT + 1), expected_shape, image_format)
 
 
 def verified_absence(template, side, result, normalized):
@@ -337,6 +341,206 @@ def verify_result(template, side, result, original, normalized, cuts):
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, RuntimeError) as error: raise HTTPException(422, str(error))
 
 
+def _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current, *,
+                sheet_only=True, original=None, packed=b'', written=None, jobs=None, direct_asset=None):
+    try: verify_result(template, side, result, original, corrected, packed)
+    except (TypeError, KeyError, cv2.error): raise HTTPException(422, '本地识读清单结构无效')
+    existing = get(db, capture_id, 'pages')
+    review = None
+    if 'recognition_review_id' in result:
+        from .scanner_reviews import approved_review
+        review = approved_review(db, result['recognition_review_id'], batch, capture_id, side, result)
+        if existing and existing.get('recognition_review_id') != result['recognition_review_id']:
+            raise HTTPException(409, '此页已上传，请在云端核对')
+    correction = result.get('operator_correction')
+    matched_student = None
+    if 'operator_correction' in result:
+        if not statistics_sheet.uses_candidate_number(template): raise HTTPException(422, '统计答卷按扫描页确认')
+        if side != 'front' or not isinstance(correction, dict) or not isinstance(correction.get('original_number'), str) or len(correction['original_number']) > max(11, template.get('candidate_length', 20)) or type(correction.get('original_absent')) is not bool:
+            raise HTTPException(422, '人工更正记录无效')
+        correction = {k: correction[k] for k in ('original_number', 'original_absent')}
+        if existing and (existing.get('candidate_number') != result['candidate_number'] or existing.get('absent_mark') != verified_absence(template, side, result, corrected) or existing.get('operator_correction') != correction):
+            raise HTTPException(409, '页面已上传，请在管理后台核查')
+        if not existing:
+            number = result['candidate_number']
+            matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
+                missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
+            if any((s.get('pages') or s.get('status') == 'absent') and (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == result['candidate_number']) for s in find(db, 'submissions', group_id=group['id'])):
+                raise HTTPException(409, '此考生已有答卷')
+    if existing:
+        fields = [('batch_id', identifier), ('side', side), ('sequence', sequence), ('sha256', result['source_sha256']), ('normalized_sha256', result['normalized_sha256']), ('upload_format', result.get('upload_format'))]
+        if not sheet_only: fields.append(('local_cuts_sha256', result['local_cuts_sha256']))
+        if any(existing.get(k) != value for k, value in fields): raise HTTPException(409, '捕获编号已用于其他页面内容')
+        return existing
+    if group.get('template_id') != template['id']: raise HTTPException(409, '本批次题卡已更换，请使用当前正式题卡新建批次')
+    if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
+    if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)): raise HTTPException(409, '该顺序已有页面，请先排除原页面')
+    subject = require(db, group['subject_id'], 'subjects')
+    if direct_asset is not None:
+        old_asset = next((r for r in find(db, 'storage-assets', relative=direct_asset['relative']) if r.get('connection_id') == direct_asset['connection_id'] and r.get('location') == direct_asset['location']), {})
+        put(db, 'storage-assets', {**old_asset, **direct_asset, 'size': len(corrected), 'sha256': result['normalized_sha256'], 'status': 'stored'}, current['id'])
+    else:
+        from .scan_files import write_atomic
+        outputs = (('.jpg', corrected),) if sheet_only else (('.image', original), ('.png', corrected), ('.cuts.zip', packed))
+        for suffix, content in outputs:
+            relative = 'pages/' + capture_id + suffix; path = local_path(relative)
+            write_atomic(path, content)
+            if written is not None: written.append(path)
+    page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': 'recognized',
+                               'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
+                               **({'upload_format': 'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts': result['cuts']}),
+                               **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
+                               'candidate_number': result['candidate_number'], 'selections': result['selections'],
+                               **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
+                                   'correction_reason': review['reason']} if review else {}),
+                               'absent_mark': result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected),
+                               'recognition_engine': result['engine_version'], 'recognition_source': 'device',
+                               'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
+    from .anomalies import check_candidate
+    check_candidate(db, page, current['id'])
+    number = page.get('candidate_number')
+    if side == 'front' and number and number.isascii() and number.isdigit():
+        if matched_student is None:
+            matched_student = scanner_student_index(db, group).get(number)
+        if matched_student:
+            enroll_students_in_group(db, group, [matched_student], current['id'])
+    if direct_asset is None and written is not None and jobs is not None:
+        from .jobs import create_job
+        if Storage(project_id=subject['project_id']).kind != 'local':
+            for path in written:
+                jobs.append(create_job(db, 'mirror', {'relative': 'pages/' + path.name, 'project_id': subject['project_id']}, subject['project_id'], current['id']))
+    return page
+
+
+@router.post('/batches/{identifier}/pages/register')
+def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin)):
+    """Register a scanned sheet UUID and issue a short-lived ROS presigned PUT URL when configured."""
+    try:
+        capture_id = str(UUID(str(body.get('capture_id') or '')))
+        side = str(body.get('side') or '')
+        sequence = int(body.get('sequence', 0))
+        sha256 = str(body.get('sha256') or '').lower()
+        size = int(body.get('size', 0))
+        content_type = str(body.get('content_type') or 'image/jpeg')
+        upload_format = str(body.get('upload_format') or 'jpeg-sheet-1')
+    except (ValueError, TypeError):
+        raise HTTPException(422, '页面注册参数无效')
+    if side not in ('front', 'back') or sequence < 1 or size <= 0 or size > LIMIT:
+        raise HTTPException(422, '页面参数或文件大小无效')
+    if len(sha256) != 64 or any(c not in '0123456789abcdef' for c in sha256):
+        raise HTTPException(422, '文件摘要无效')
+    if upload_format != 'jpeg-sheet-1' or content_type not in ('image/jpeg', 'image/jpg'):
+        raise HTTPException(422, '直传仅支持 jpeg-sheet-1 灰度图')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        batch, group, template = batch_context(db, identifier, current)
+        if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
+        existing = get(db, capture_id, 'pages')
+        if existing:
+            if existing.get('batch_id') != identifier or existing.get('side') != side or existing.get('sequence') != sequence:
+                raise HTTPException(409, '捕获编号已用于其他页面内容')
+            return {'mode': 'already_uploaded', 'capture_id': capture_id, 'page': existing}
+        if group.get('template_id') != template['id']: raise HTTPException(409, '本批次题卡已更换，请使用当前正式题卡新建批次')
+        if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
+        if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)):
+            raise HTTPException(409, '该顺序已有页面，请先排除原页面')
+        subject = require(db, group['subject_id'], 'subjects')
+        project_id = subject['project_id']
+        provider = Storage(project_id=project_id)
+        if provider.kind in ('s3', 'ros'):
+            relative = f'pages/{capture_id}.jpg'
+            key = f'projects/{project_id}/{relative}'
+            upload_url = provider.presigned_put_url(key, content_type=content_type, expires=300)
+            if upload_url:
+                expires_at = time.time() + 300
+                old_intent = next(iter(find(db, 'scanner-upload-intents', capture_id=capture_id)), {})
+                put(db, 'scanner-upload-intents', {
+                    **old_intent,
+                    'capture_id': capture_id,
+                    'batch_id': identifier,
+                    'project_id': project_id,
+                    'connection_id': provider.connection_id,
+                    'backend': provider.kind,
+                    'location': provider.location(),
+                    'relative': relative,
+                    'object_key': key,
+                    'sha256': sha256,
+                    'size': size,
+                    'content_type': content_type,
+                    'expires_at': expires_at,
+                }, current['id'])
+                return {
+                    'mode': 'ros_presigned',
+                    'capture_id': capture_id,
+                    'relative': relative,
+                    'object_key': key,
+                    'upload_url': upload_url,
+                    'method': 'PUT',
+                    'headers': {'Content-Type': content_type},
+                    'expires_at': expires_at,
+                }
+        return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
+
+
+@router.post('/batches/{identifier}/pages/commit')
+def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin)):
+    """Verify and admit a sheet previously uploaded directly via ROS presigned PUT URL."""
+    try:
+        capture_id = str(UUID(str(body.get('capture_id') or '')))
+        side = str(body.get('side') or '')
+        sequence = int(body.get('sequence', 0))
+        manifest = body.get('manifest')
+        if isinstance(manifest, str):
+            manifest = json.loads(manifest)
+        if not isinstance(manifest, dict) or len(json.dumps(manifest)) > 2 * 1024 * 1024:
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise HTTPException(422, '捕获编号或识读清单无效')
+    if side not in ('front', 'back') or sequence < 1:
+        raise HTTPException(422, '扫描面或顺序无效')
+    if manifest.get('upload_format') != 'jpeg-sheet-1':
+        raise HTTPException(422, '直传提交仅支持 jpeg-sheet-1')
+
+    with connect() as db:
+        batch, group, template = batch_context(db, identifier, current)
+        existing = get(db, capture_id, 'pages')
+        if existing:
+            if (existing.get('batch_id') != identifier or existing.get('side') != side or existing.get('sequence') != sequence
+                    or existing.get('sha256') != manifest.get('source_sha256') or existing.get('normalized_sha256') != manifest.get('normalized_sha256')):
+                raise HTTPException(409, '捕获编号已用于其他页面内容')
+            return existing
+        intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
+        if not intent:
+            raise HTTPException(404, '未找到该题卡页面的直传注册凭据，请重新注册并上传')
+        if intent.get('expires_at', 0) < time.time() - 60:
+            raise HTTPException(409, '直传凭据已过期，请重新注册并上传')
+
+    provider = for_reference({'connection_id': intent.get('connection_id'), 'backend': intent.get('backend'), 'location': intent.get('location')})
+    corrected = provider.read_bytes(intent['object_key'])
+    if len(corrected) > LIMIT:
+        raise HTTPException(413, '单个扫描文件超过30MB')
+    digest = checksum(corrected)
+    if digest != intent['sha256'] or digest != manifest.get('normalized_sha256'):
+        raise HTTPException(422, '对象存储文件摘要与本地识读不一致')
+    width, height = dimensions(template)
+    _validate_image_bytes(corrected, (width * 4, height * 4), 'JPEG')
+
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        batch, group, template = batch_context(db, identifier, current)
+        if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
+        direct_asset = {
+            'relative': intent['relative'],
+            'key': intent['object_key'],
+            'project_id': intent['project_id'],
+            'connection_id': intent['connection_id'],
+            'backend': intent['backend'],
+            'location': intent['location'],
+        }
+        return _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
+                           sheet_only=True, direct_asset=direct_asset)
+
+
 @router.post('/batches/{identifier}/pages')
 def upload_processed(identifier: str, normalized: UploadFile = File(), file: UploadFile | None = File(default=None), cuts: UploadFile | None = File(default=None),
                      capture_id: str = Form(), side: str = Form(), sequence: int = Form(), manifest: str = Form(), current=Depends(scan_admin)):
@@ -354,73 +558,15 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
             width, height = dimensions(template)
             if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
             sheet_only = result.get('upload_format') == 'jpeg-sheet-1'
-            if result.get('upload_format') not in (None,'jpeg-sheet-1'): raise HTTPException(422,'上传图片格式版本无效')
-            if sheet_only and (file is not None or cuts is not None): raise HTTPException(422,'整页JPEG上传只接受校正图')
-            if not sheet_only and (file is None or cuts is None): raise HTTPException(422,'扫描上传缺少原图或切题包，请更新扫描端')
+            if result.get('upload_format') not in (None, 'jpeg-sheet-1'): raise HTTPException(422, '上传图片格式版本无效')
+            if sheet_only and (file is not None or cuts is not None): raise HTTPException(422, '整页JPEG上传只接受校正图')
+            if not sheet_only and (file is None or cuts is None): raise HTTPException(422, '扫描上传缺少原图或切题包，请更新扫描端')
             original = None if sheet_only else image_bytes(file)
             corrected = image_bytes(normalized, (width * 4, height * 4), 'JPEG' if sheet_only else 'PNG')
             packed = b'' if sheet_only else cuts.file.read(LIMIT + 1)
             if len(packed) > LIMIT: raise HTTPException(413, '切题包超过30MB')
-            try: verify_result(template, side, result, original, corrected, packed)
-            except (TypeError, KeyError, cv2.error): raise HTTPException(422, '本地识读清单结构无效')
-            existing = get(db, capture_id, 'pages')
-            review = None
-            if 'recognition_review_id' in result:
-                from .scanner_reviews import approved_review
-                review = approved_review(db, result['recognition_review_id'], batch, capture_id, side, result)
-                if existing and existing.get('recognition_review_id') != result['recognition_review_id']:
-                    raise HTTPException(409, '此页已上传，请在云端核对')
-            correction=result.get('operator_correction')
-            matched_student = None
-            if 'operator_correction' in result:
-                if not statistics_sheet.uses_candidate_number(template):raise HTTPException(422,'统计答卷按扫描页确认')
-                if side!='front' or not isinstance(correction,dict) or not isinstance(correction.get('original_number'),str) or len(correction['original_number'])>max(11, template.get('candidate_length', 20)) or type(correction.get('original_absent')) is not bool:
-                    raise HTTPException(422,'人工更正记录无效')
-                correction={k:correction[k] for k in ('original_number','original_absent')}
-                if existing and (existing.get('candidate_number')!=result['candidate_number'] or existing.get('absent_mark')!=verified_absence(template,side,result,corrected) or existing.get('operator_correction')!=correction):
-                    raise HTTPException(409,'页面已上传，请在管理后台核查')
-                if not existing:
-                    number = result['candidate_number']
-                    matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
-                        missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
-                    if any((s.get('pages') or s.get('status')=='absent') and (s.get('student_id')==matched_student['id'] or s.get('candidate_number')==result['candidate_number']) for s in find(db,'submissions',group_id=group['id'])):
-                        raise HTTPException(409,'此考生已有答卷')
-            if existing:
-                fields = [('batch_id', identifier), ('side', side), ('sequence', sequence), ('sha256', result['source_sha256']), ('normalized_sha256', result['normalized_sha256']), ('upload_format', result.get('upload_format'))]
-                if not sheet_only: fields.append(('local_cuts_sha256', result['local_cuts_sha256']))
-                if any(existing.get(k) != value for k, value in fields): raise HTTPException(409, '捕获编号已用于其他页面内容')
-                return existing
-            if group.get('template_id')!=template['id']:raise HTTPException(409,'本批次题卡已更换，请使用当前正式题卡新建批次')
-            if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
-            if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)): raise HTTPException(409, '该顺序已有页面，请先排除原页面')
-            from .scan_files import write_atomic
-            outputs = (('.jpg', corrected),) if sheet_only else (('.image', original), ('.png', corrected), ('.cuts.zip', packed))
-            for suffix, content in outputs:
-                relative = 'pages/' + capture_id + suffix; path = local_path(relative)
-                write_atomic(path, content); written.append(path)
-            page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': 'recognized',
-                                   'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
-                                   **({'upload_format':'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts':result['cuts']}),
-                                   **({'operator_correction':correction,'corrected_by':current['id']} if correction else {}),
-                                   'candidate_number': result['candidate_number'], 'selections': result['selections'],
-                                   **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
-                                       'correction_reason': review['reason']} if review else {}),
-                                   'absent_mark': result['absent_mark'] if review and review['absence_changed'] else verified_absence(template,side,result,corrected),
-                                   'recognition_engine': result['engine_version'], 'recognition_source': 'device',
-                                   'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
-            from .anomalies import check_candidate
-            check_candidate(db, page, current['id'])
-            number = page.get('candidate_number')
-            if side == 'front' and number and number.isascii() and number.isdigit():
-                if matched_student is None:
-                    matched_student = scanner_student_index(db, group).get(number)
-                if matched_student:
-                    enroll_students_in_group(db, group, [matched_student], current['id'])
-            from .jobs import create_job
-            from .storage import Storage
-            subject = require(db, group['subject_id'], 'subjects')
-            if Storage(project_id=subject['project_id']).kind != 'local':
-                for path in written: jobs.append(create_job(db, 'mirror', {'relative': 'pages/' + path.name, 'project_id': subject['project_id']}, subject['project_id'], current['id']))
+            page = _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current,
+                               sheet_only=sheet_only, original=original, packed=packed, written=written, jobs=jobs)
     except BaseException:
         for path in written: path.unlink(missing_ok=True)
         raise

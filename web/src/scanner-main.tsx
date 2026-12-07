@@ -1,5 +1,5 @@
 import {
-  DeleteOutlined, EditOutlined, FileImageOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined,
+  ArrowLeftOutlined, DeleteOutlined, EditOutlined, FileImageOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined,
 } from '@ant-design/icons'
 import {
   ApiOutlined, CheckOutlined, CloudDownloadOutlined, CloudServerOutlined,
@@ -17,6 +17,7 @@ import {
   Descriptions,
   Drawer,
   Dropdown,
+  InputNumber,
   Layout,
   Modal,
   Segmented,
@@ -27,7 +28,7 @@ import {
 } from 'antd'
 import { Button } from './Button'
 import zhCN from 'antd/locale/zh_CN'
-import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks } from './scanner-bridge'
+import { bridgeMode, getBridgePort, hasScannerHost, probeLocalBridge, scannerCall, setBridgePort, watchScanner, watchPendingTasks } from './scanner-bridge'
 import { useScannerInterfaceUpdate } from './scannerInterfaceUpdate'
 import { uiTheme } from './uiTheme'
 import { Brand } from './Brand'
@@ -153,6 +154,10 @@ function Scanner() {
   const [newBatchName, setNewBatchName] = useState('')
   const [newBatchCount, setNewBatchCount] = useState<number | null>(null)
   const [newBatchGradeId, setNewBatchGrade] = useState('')
+  const [bridgeReady, setBridgeReady] = useState(hasScannerHost)
+  const [bridgePortInput, setBridgePortInput] = useState(() => getBridgePort())
+  const [probingBridge, setProbingBridge] = useState(false)
+  const hostReadyRef = useRef(hasScannerHost)
   const [editBatchOpen, setEditBatchOpen] = useState(false)
   const [editBatchName, setEditBatchName] = useState('')
   const [editBatchCount, setEditBatchCount] = useState<number | null>(null)
@@ -199,7 +204,12 @@ function Scanner() {
   }
 
   const reload = useCallback(async (): Promise<void> => {
-    if (!hasScannerHost) return
+    if (!hostReadyRef.current) {
+      const h = await probeLocalBridge(1200)
+      if (!h.ok) return
+      hostReadyRef.current = true
+      if (mounted.current) setBridgeReady(true)
+    }
     if (reloadBusy.current) { reloadQueued.current = true; return }
     reloadQueued.current = false
     reloadBusy.current = true
@@ -503,7 +513,7 @@ function Scanner() {
 
   async function checkClientUpdate(openPanel = true) {
     if (openPanel) setUpdateOpen(true)
-    if (!hasScannerHost || !updateInfo.supported || !sessionOpen || !state?.online) return
+    if (!hostReadyRef.current || !updateInfo.supported || !sessionOpen || !state?.online) return
     setUpdateRequesting(true)
     try {
       await scannerCall('checkUpdate', { manual: true })
@@ -858,12 +868,52 @@ function Scanner() {
     )
   }
 
-  if (!hasScannerHost) {
+  async function retryLocalBridge() {
+    setProbingBridge(true)
+    try {
+      setBridgePort(bridgePortInput)
+      const health = await probeLocalBridge(1800)
+      if (health.ok) {
+        hostReadyRef.current = true
+        setBridgeReady(true)
+        await reload()
+        message.success(`已连接本地扫描插件（:${health.port}）`)
+      } else {
+        message.warning(`未在 127.0.0.1:${health.port} 检测到本地扫描插件，请确认已启动插件。`)
+      }
+    } finally {
+      setProbingBridge(false)
+    }
+  }
+
+  if (!hasScannerHost && !bridgeReady) {
     return (
-      <main className="scanner-unavailable">
-        <Typography.Title level={3}>OMP 扫描台</Typography.Title>
-        <Typography.Paragraph>请在扫描客户端打开此页面。可在管理后台的「扫描台」下载安装包，并连接本机扫描端。</Typography.Paragraph>
-        <a href="/#/scanner">打开管理后台扫描台</a>
+      <main className="scanner-unavailable" style={{ maxWidth: 640, margin: '48px auto', padding: 24 }}>
+        <Card title="OMP 浏览器扫描台 · 连接本地扫描插件">
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Alert
+              type="info"
+              showIcon
+              message={`浏览器扫描台通过本机回环端口（127.0.0.1:${bridgePortInput}）直接控制扫描仪与多线程识读上传。`}
+            />
+            <Typography.Paragraph style={{ marginBottom: 0 }}>
+              1. 如尚未安装本地扫描插件，请前往管理后台「扫描台」下载安装包；已安装桌面的电脑也可通过命令行运行 <code>OMP.Scanner.exe --bridge</code> 启动托盘插件。
+            </Typography.Paragraph>
+            <Space wrap>
+              <span>插件端口</span>
+              <InputNumber
+                min={1024}
+                max={65535}
+                value={bridgePortInput}
+                onChange={v => v && setBridgePortInput(Number(v))}
+              />
+              <Button type="primary" loading={probingBridge} onClick={() => void retryLocalBridge()}>
+                重新检测并连接本地插件
+              </Button>
+              <Button href="/#/scanner">打开管理后台下载插件</Button>
+            </Space>
+          </Space>
+        </Card>
       </main>
     )
   }
@@ -902,9 +952,9 @@ function Scanner() {
           {(state?.capabilities?.recognition_review || localRecovery.length>0) && <Button size="small" icon={<HistoryOutlined />}
             onClick={() => void showPending(false)}>待办批次</Button>}
           {newInterface && <Button size="small" disabled={working || !!drawerPaperId || newBatchOpen || editBatchOpen} onClick={updateInterface}>更新工作台界面</Button>}
-          {sessionOpen && <Button size="small" className={deviceReady ? 'scanner-device' : 'scanner-device is-warning'}
-            title={`扫描设置 · ${deviceLabel}`} icon={<ScanOutlined />} onClick={() => setDeviceOpen(true)}>
-            <span>{deviceLabel}</span>
+          {state && <Button size="small" type={deviceOpen ? 'primary' : 'default'} className={deviceReady || deviceOpen ? 'scanner-device' : 'scanner-device is-warning'}
+            title={`扫描设置 · ${deviceLabel}`} icon={<ScanOutlined />} onClick={() => setDeviceOpen(v => !v)}>
+            <span>{deviceOpen ? '返回扫描台' : `扫描设置 · ${deviceLabel}`}</span>
           </Button>}
           <Tag color={connectionStatus.color} icon={connectionStatus.icon}>{connectionStatus.text}</Tag>
           {state && <Button size="small" type={updateInfo.showCompactBadge ? 'primary' : 'text'}
@@ -949,6 +999,42 @@ function Scanner() {
 
         {!state ? (
           <Card loading />
+        ) : deviceOpen ? (
+          <Card
+            title={<Space><SettingOutlined /><span>扫描与传输设置</span><Tag color="blue">{bridgeMode() === 'webview2' ? '桌面版' : '浏览器插件版'}</Tag></Space>}
+            extra={
+              <Button type="primary" icon={<ArrowLeftOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
+                返回扫描工作台
+              </Button>
+            }
+          >
+            <div style={{ maxWidth: 820 }}>
+              <ScannerSettings
+                state={state}
+                active={deviceOpen}
+                locked={locked}
+                discovering={busyKey === actionKey('devices')}
+                firstSide={firstSide}
+                estimateContext={
+                  inProject && group
+                    ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
+                    : { paper: 'A4' }
+                }
+                manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
+                onManualSide={setSide}
+                onFirstSide={value => {
+                  setFirstSide(value)
+                  localStorage.setItem('duplex-order-v2', value)
+                }}
+                action={action}
+              />
+              <div style={{ marginTop: 16 }}>
+                <Button type="primary" icon={<CheckOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
+                  完成并返回工作台
+                </Button>
+              </div>
+            </div>
+          </Card>
         ) : !sessionOpen ? (
           <ScanConnection
             servers={state.servers || [state.server_url].filter(Boolean)}
@@ -1103,38 +1189,6 @@ function Scanner() {
           <ScanBatchDialog mode="edit" open={editBatchOpen} name={editBatchName} count={editBatchCount}
             busy={busy} onNameChange={setEditBatchName} onCountChange={setEditBatchCount}
             onCancel={() => setEditBatchOpen(false)} onSubmit={() => void saveBatchMeta()} />
-
-          <Drawer
-            title={<Space><ScanOutlined />扫描设置</Space>}
-            open={deviceOpen}
-            onClose={() => setDeviceOpen(false)}
-            width="min(480px,94vw)"
-            footer={
-              <Button type="primary" icon={<CheckOutlined />} block disabled={!deviceReady || busy} onClick={() => setDeviceOpen(false)}>
-                完成设置
-              </Button>
-            }
-          >
-            <ScannerSettings
-              state={state}
-              active={deviceOpen}
-              locked={locked}
-              discovering={busyKey === actionKey('devices')}
-              firstSide={firstSide}
-              estimateContext={
-                inProject && group
-                  ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
-                  : { paper: 'A4' }
-              }
-              manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
-              onManualSide={setSide}
-              onFirstSide={value => {
-                setFirstSide(value)
-                localStorage.setItem('duplex-order-v2', value)
-              }}
-              action={action}
-            />
-          </Drawer>
 
           <Drawer title={<Space><CloudServerOutlined />切换服务器</Space>} open={connection} onClose={() => setConnection(false)} width="min(520px,96vw)">
             <ScanConnection

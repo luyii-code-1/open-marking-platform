@@ -1,6 +1,6 @@
 import { Button } from './Button'
 import { useEffect, useState } from 'react'
-import { Alert, App, Card, Descriptions, Form, Input, InputNumber, Modal, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
+import { Alert, App, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
 import { download, send, useResource, type Row } from './api'
@@ -13,9 +13,11 @@ const kinds:Record<string,string>={automatic:'自动检查',recognition:'定位�
 const rules:Record<string,string>={blank_answers:'客观题留空数量',same_answer_run:'连续相同选项',invalid_single:'单选题多选'}
 
 export function Exceptions({groupId}:{groupId?:string}) {
-  const [selectedGroup,setGroup]=useState(groupId || ''),group=groupId || selectedGroup,[status,setStatus]=useState<string|undefined>('open'),[selected,setSelected]=useState<string[]>([]),[detailId,setDetailId]=useState(''),[resolution,setResolution]=useState(''),[bulk,setBulk]=useState(false),[busy,setBusy]=useState(false),[savingRules,setSavingRules]=useState(false),[form]=Form.useForm()
-  const projects=useResource<Row[]>('/projects',[]),subjects=useResource<Row[]>('/subjects',[]),groups=useResource<Row[]>('/groups',[])
-  const list=useResource<Row[]>(`/exceptions?${new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{}})}`,[])
+  const [selectedGroup,setGroup]=useState(groupId || ''),group=groupId || selectedGroup,[schoolTag,setSchoolTag]=useState(''),[status,setStatus]=useState<string|undefined>('open'),[selected,setSelected]=useState<string[]>([]),[detailId,setDetailId]=useState(''),[resolution,setResolution]=useState(''),[bulk,setBulk]=useState(false),[busy,setBusy]=useState(false),[savingRules,setSavingRules]=useState(false),[form]=Form.useForm()
+  const projects=useResource<Row[]>('/projects',[]),subjects=useResource<Row[]>('/subjects',[]),groups=useResource<Row[]>('/groups',[]),schoolTags=useResource<Row[]>('/tags?category=school',[])
+  const schoolOptions=[...new Set([...schoolTags.data.map(t=>String(t.name)),...projects.data.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
+  const queryParams=new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{},...schoolTag?{school_tag:schoolTag}:{}})
+  const list=useResource<Row[]>(`/exceptions?${queryParams}`,[])
   const configuration=useResource<Record<string,any>>(group?`/groups/${group}/anomaly-rules`:null,{},{live:false})
   const details=useResource<any>(detailId?`/exceptions/${detailId}`:null,null)
   const {message}=App.useApp()
@@ -30,7 +32,7 @@ export function Exceptions({groupId}:{groupId?:string}) {
   const correctionPath=scope?.project_id&&scope.subject_id&&scope.group_id?examPath({projectId:scope.project_id,subjectId:scope.subject_id,gradeId:scope.grade_id||unassignedGrade,groupId:scope.group_id,section:'scans',scanTab:'correct',correction:{batchId:scope.batch_id,pageId:scope.page_id,submissionId:scope.submission_id}}):undefined
   return <Space direction="vertical" size={16} style={{width:'100%'}}>
     <Card title="异常卷" extra={<Button onClick={list.reload} loading={list.loading}>刷新</Button>}>
-      <Space wrap style={{marginBottom:16}}>{!groupId && <HierarchyPicker allowClear statisticsUnits placeholder="全部题卡" value={group} onChange={value=>{setGroup(value);setSelected([])}}/>}<TagPicker compact allowClear clearLabel="全部状态" value={status} options={[{label:'待核查',value:'open',color:'orange'},{label:'已处理',value:'resolved',color:'green'}]} onChange={value=>{setStatus(value);setSelected([])}}/><Button onClick={()=>download(`/exports/exceptions?${new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{}})}`,'异常核查.csv').catch(e=>message.error(e.message))}>导出</Button><Button disabled={!selected.length} onClick={()=>{setBulk(true);setResolution('')}}>批量处理（{selected.length}）</Button></Space>
+      <Space wrap style={{marginBottom:16}}>{!groupId && schoolOptions.length > 0 && <Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolTag||undefined} options={schoolOptions} onChange={value=>{setSchoolTag(value||'');setSelected([])}}/>}{!groupId && <HierarchyPicker allowClear statisticsUnits placeholder="全部题卡" value={group} onChange={value=>{setGroup(value);setSelected([])}}/>}<TagPicker compact allowClear clearLabel="全部状态" value={status} options={[{label:'待核查',value:'open',color:'orange'},{label:'已处理',value:'resolved',color:'green'}]} onChange={value=>{setStatus(value);setSelected([])}}/><Button onClick={()=>download(`/exports/exceptions?${queryParams}`,'异常核查.csv').catch(e=>message.error(e.message))}>导出</Button><Button disabled={!selected.length} onClick={()=>{setBulk(true);setResolution('')}}>批量处理（{selected.length}）</Button></Space>
       <ErrorNotice error={list.error||projects.error||subjects.error||groups.error} retry={list.reload}/>
       <Table rowKey="id" loading={list.loading} dataSource={list.data} rowSelection={{selectedRowKeys:selected,onChange:keys=>setSelected(keys.map(String))}} columns={[
         {title:'类型',dataIndex:'kind',render:value=>kinds[value]||value},
@@ -39,6 +41,11 @@ export function Exceptions({groupId}:{groupId?:string}) {
           const label=cardScopeLabel(g,subjects.data,projects.data)
           return g&&s?<a href={examPath({projectId:s.project_id,subjectId:s.id,gradeId:g.grade_id||unassignedGrade,groupId:g.id,section:'exceptions'})}>{label}</a>:label
         }}]:[],
+        {title:'学校',render:(_:unknown,row:Row)=>{
+          const g=groups.data.find(item=>item.id===row.group_id),s=subjects.data.find(item=>item.id===g?.subject_id),p=projects.data.find(item=>item.id===s?.project_id)
+          const schools:string[]=(Array.isArray(row.school_tags)&&row.school_tags.length?row.school_tags:p?.school_tags)||[]
+          return schools.length?<Space size={4} wrap>{schools.map(name=><Tag key={name} color="blue">{name}</Tag>)}</Space>:'—'
+        }},
         {title:'准考证号',dataIndex:'candidate_number',render:v=>v||'—'},
         {title:'说明',dataIndex:'reason',render:v=>v||'—'},
         {title:'状态',dataIndex:'status',render:value=><Tag color={value==='open'?'orange':'green'}>{value==='open'?'待核查':'已处理'}</Tag>},

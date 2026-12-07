@@ -41,9 +41,9 @@ def revoke_device(identifier:str,body:dict|None=None,current=Depends(admin)):
 
 
 def distribution(variant='webview2'):
-    if variant not in ('webview2','electron'):raise HTTPException(422,'扫描端版本无效')
+    if variant not in ('webview2','plugin'):raise HTTPException(422,'扫描端版本无效')
     root=Path(os.getenv('OMP_SCANNER_DISTRIBUTION',database.ROOT/'scanner-distribution')).resolve()
-    if variant=='electron':root=root/'electron'
+    if variant=='plugin':root=root/'plugin'
     try:
         value=json.loads((root/'release.json').read_text(encoding='utf-8'))
         if not isinstance(value,dict):raise ValueError()
@@ -60,14 +60,14 @@ def distribution(variant='webview2'):
 
 
 @router.get('/distribution')
-def package_info(variant:Literal['webview2','electron']='webview2',current=Depends(admin)):
+def package_info(variant:Literal['webview2','plugin']='webview2',current=Depends(admin)):
     try:value,_=distribution(variant)
     except HTTPException:return {'available':False}
     return {**{k:value.get(k) for k in ('file','size','sha256','version')},'available':True}
 
 
 @router.get('/release')
-def release_info(response:Response,variant:Literal['webview2','electron']='webview2',current=Depends(scan_admin)):
+def release_info(response:Response,variant:Literal['webview2','plugin']='webview2',current=Depends(scan_admin)):
     response.headers['Cache-Control']='private, no-store'
     try:value,_=distribution(variant)
     except HTTPException as error:

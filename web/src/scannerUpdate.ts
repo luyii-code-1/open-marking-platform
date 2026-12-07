@@ -1,4 +1,4 @@
-type ScannerVariant = 'webview2' | 'electron'
+type ScannerVariant = 'webview2' | 'plugin' | 'browser'
 type UpdateKind = 'legacy_host' | 'update_available' | 'up_to_date' | 'local_newer'
   | 'checking' | 'offline' | 'unsupported_server' | 'error' | 'unconfirmed' | 'idle'
 
@@ -52,8 +52,9 @@ export function summarizeScannerUpdate(state: ScannerUpdateState = {}) {
   const kind = updateKind(state ?? {}, snapshot, supported)
   const copy = labels[kind]
   const variant = snapshot.variant
-  const variantLabel = variant === 'electron' ? 'Electron 兼容版'
-    : variant === 'webview2' ? 'Windows 标准版（WebView2）' : 'Windows 扫描客户端'
+  const variantLabel = variant === 'plugin' ? '浏览器扫描台（本地插件）'
+    : variant === 'browser' ? '浏览器扫描台'
+      : variant === 'webview2' ? 'Windows 桌面版（WebView2）' : 'Windows 扫描端'
   const showResult = snapshot.status === 'checked' && Boolean(state?.online && state?.session_open)
   const latestVersion = showResult
     ? snapshot.available ? snapshot.latest_version || '未标注' : '尚未发布'

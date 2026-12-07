@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ArrowRightOutlined } from '@ant-design/icons'
-import { Card, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
+import { Alert, Card, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
@@ -11,7 +11,18 @@ import { MultiTagPicker } from './TagPicker'
 import { useResource, type Row } from './api'
 
 type Scope = { projectId?: string; subjectId?: string; gradeId?: string; groupId?: string }
-type Report = { rows: Row[]; columns: ReportColumn[]; total: number; version: string; options: Record<string, Row[]> }
+type Report = {
+  rows: Row[]
+  columns: ReportColumn[]
+  total: number
+  version: string
+  options: Record<string, Row[]>
+  all_published?: boolean
+  in_progress?: boolean
+  unpublished_count?: number
+  pending_count?: number
+  partial_count?: number
+}
 const blank: Report = { rows: [], columns: [], total: 0, version: '', options: {} }
 
 const statusColors: Record<string, string> = {
@@ -78,10 +89,20 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
 
 export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
   const projects = useResource<Row[]>('/projects', [])
+  const schoolTags = useResource<Row[]>('/tags?category=school', [])
+  const [schoolFilter, setSchoolFilter] = useState('')
   const [chosen, setChosen] = useState('')
-  const selectable = projects.data.filter(p => p.category !== 'statistics')
-  const project = projectId || chosen || selectable[0]?.id || ''
+  const selectable = projects.data.filter(
+    p => p.category !== 'statistics' && (!schoolFilter || (p.school_tags || []).includes(schoolFilter)),
+  )
+  const project = projectId || (selectable.some(p => p.id === chosen) ? chosen : selectable[0]?.id || '')
   const projectName = projects.data.find(p => p.id === project)?.name || ''
+  const schoolOptions = useMemo(() => {
+    const names = new Set<string>()
+    schoolTags.data.forEach(t => { if (t.name) names.add(String(t.name)) })
+    projects.data.forEach(p => (p.school_tags || []).forEach((s: string) => names.add(s)))
+    return [...names].sort().map(s => ({ label: s, value: s }))
+  }, [schoolTags.data, projects.data])
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {!projectId && (
@@ -89,6 +110,20 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
             <ErrorNotice error={projects.error} retry={projects.reload} />
             <Space wrap>
+              {schoolOptions.length > 0 && (
+                <>
+                  <span>学校</span>
+                  <Select
+                    allowClear
+                    aria-label="按学校筛选项目"
+                    placeholder="全部学校"
+                    value={schoolFilter || undefined}
+                    options={schoolOptions}
+                    onChange={val => setSchoolFilter(val || '')}
+                    style={{ minWidth: 160 }}
+                  />
+                </>
+              )}
               <span>考试项目</span>
               <Select
                 aria-label="选择考试项目"
@@ -385,12 +420,23 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
       <Card>
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <ErrorNotice error={data.error} retry={data.reload} />
+          {data.loaded && (data.data.in_progress || data.data.all_published === false) && (
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                data.data.all_published === false
+                  ? `当前范围包含未发布成绩（${data.data.unpublished_count ?? 0} 张题卡未发布${data.data.partial_count ? `、${data.data.partial_count} 份部分已评` : ''}），总分按目前已评分题目实时累计。`
+                  : `当前范围尚有 ${data.data.pending_count ?? 0} 份答卷正在批阅中，已评分题目按当前得分实时累计。`
+              }
+            />
+          )}
           <Typography.Text type="secondary" style={{ fontSize: 13 }}>
             {view === 'options'
               ? '按当前可见班级与筛选条件统计各客观题选项分布及正答率（绿色高亮为标准答案选项）。'
               : groupId
                 ? '当前题卡自身成绩，总分按可见范围混合排名；默认裸分，小题分始终显示原始得分，同分并列跳号。'
-                : '汇总已发布成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分始终显示原始得分，同分并列跳号。'}
+                : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分始终显示原始得分，同分并列跳号。'}
           </Typography.Text>
           <Table
           query=""

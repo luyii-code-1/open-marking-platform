@@ -110,7 +110,10 @@ export function markingPath(projectId?: string, templateId?: string, questionId?
 export function scannerPath(logDeviceId?: string) {
   return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
+export function objectiveReviewPath(groupId?: string) {
+  return groupId ? `#/objective-review?group=${encodeURIComponent(groupId)}` : '#/objective-review'
+}
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
 export const guardViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
 export type GuardView = typeof guardViews[number]
 export function guardView(section?: string): GuardView {

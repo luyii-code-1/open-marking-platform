@@ -162,8 +162,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     scope = [g for g in groups if (not subject_id or g['subject_id'] == subject_id)
              and (not grade_id or (g.get('grade_id') or 'unassigned') == grade_id)
              and (not group_id or g['id'] == group_id)]
-    # Card management can inspect drafts; aggregate views use publications unless teacher permission explicitly includes unpublished.
-    scope = [g for g in scope if group_id or g.get('frozen') or current['role'] not in ('admin', 'manager')]
+    unpublished_groups = sum(1 for g in scope if not g.get('frozen'))
     choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[], 'schools':[]}
     for g in scope:
         s = subjects[g['subject_id']]
@@ -226,26 +225,31 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         raw_map = {}
         for sid,rows in scores.items():
             row = rows[0]
-            raw_value = None if len(rows)>1 else row['total']
-            value = raw_value if metric == 'raw' else (None if len(rows)>1 else row.get('converted_score'))
+            effective_raw = row['total'] if row.get('total') is not None else row.get('scored_total')
+            raw_value = None if len(rows)>1 else effective_raw
+            value = raw_value if metric == 'raw' else (None if len(rows)>1 else (row.get('converted_score') if row.get('total') is not None else None))
             student[sid] = value
-            values.append(value)
-            raw_values.append(raw_value)
+            if value is not None:
+                values.append(value)
+            if raw_value is not None:
+                raw_values.append(raw_value)
             if metric == 'converted' and view == 'totals':
                 raw_map[sid] = raw_value
             if metric == 'converted' and row['total'] is not None and value is None:
                 student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
-        student['total'] = round(sum(values),2) if values and all(v is not None for v in values) and not duplicate else None
+        student['total'] = round(sum(values),2) if values and not duplicate else None
         if metric == 'converted' and view == 'totals':
-            raw_total = round(sum(raw_values),2) if raw_values and all(v is not None for v in raw_values) and not duplicate else None
+            raw_total = round(sum(raw_values),2) if raw_values and not duplicate else None
             student['_raw'] = {**raw_map, 'total': raw_total}
+        if student['status'] == 'pending' and student['total'] is not None:
+            student['note'] += ('；' if student['note'] else '')+'按目前已评分题目累计'
         student['rank'] = None
         output.append(student)
-    counts = Counter(r['total'] for r in output if r['total'] is not None and r['status']=='completed')
+    counts = Counter(r['total'] for r in output if r['total'] is not None and r['status'] in ('completed','pending'))
     ranks = {}; rank = 1
     for score in sorted(counts, reverse=True):ranks[score] = rank; rank += counts[score]
     for row in output:
-        if row['status']=='completed':row['rank'] = ranks.get(row['total'])
+        if row['status'] in ('completed','pending') and row['total'] is not None:row['rank'] = ranks.get(row['total'])
     # Rank against the full selected paper scope, before student/class search.
     output = [r for r in output if (not filters['classes'] or r['class_id'] in filters['classes'])
               and (not filters['students'] or r['student_id'] in filters['students'])
@@ -253,13 +257,15 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
               and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
               and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
     output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,str(r.get('candidate_number') or ''),r['student_id']))
+    partial_rows = sum(1 for r in output if r['status'] == 'pending' and r.get('total') is not None)
+    pending_rows = sum(1 for r in output if r['status'] == 'pending')
     for row in output:
         row['status'] = STATUS_NAMES.get(row['status'],row['status'])
         row.pop('school_tags', None)
         row.pop('class_tags', None)
     for key,values in choices.items():choices[key] = list({r['id']:r for r in values}.values())
     choices['statuses'] = [{'id':key,'name':name} for key,name in STATUS_NAMES.items()]
-    return {'project_name':project['name'],'columns':columns,'rows':output,'options':choices}
+    return {'project_name':project['name'],'school_tags':list(project.get('school_tags') or []),'all_published':unpublished_groups==0,'unpublished_count':unpublished_groups,'pending_count':pending_rows,'partial_count':partial_rows,'in_progress':bool(unpublished_groups or pending_rows),'columns':columns,'rows':output,'options':choices}
 
 
 @router.get('/gradebook')

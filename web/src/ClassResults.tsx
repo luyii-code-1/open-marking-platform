@@ -98,6 +98,7 @@ function ClassTotals({admin,project,cls,cards,onCard}:{admin:boolean;project:Row
       <Typography.Text type="secondary">{admin ? '单科成绩与复核：' : '单科明细：'}</Typography.Text>
       {cards.map(c=><Button key={c.id} size="small" onClick={()=>onCard(c.id)}>{cardTitle(c)} <Tag color={c.published?'green':undefined} style={{marginInlineStart:4,marginInlineEnd:0}}>{c.published?'已发布':'未发布'}</Tag></Button>)}
     </Space>}
+    {cards.some(c=>!c.published)&&<Alert type="warning" showIcon style={{marginBottom:12}} message="部分科目成绩尚未发布或仍在批阅中；点击具体科目可查看实时累计进度与明细。"/>}
     {data.error&&<Alert type="error" message={data.error} action={<Button onClick={data.reload}>重试</Button>}/>}
     {data.data?.warnings?.length>0&&<Alert type="warning" message="同一学生同科有多张题卡，点击科目可核对各题卡成绩。"/>}
     <Table<Row> bordered columnChooser={false} rowKey="student_id" loading={data.loading} dataSource={data.data?.students||[]} scroll={{x:'max-content',y:'max(180px, calc(100dvh - 400px))'}} columns={[
@@ -111,14 +112,18 @@ function ClassTotals({admin,project,cls,cards,onCard}:{admin:boolean;project:Row
 
 export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,onProjectChange,onCardChange,onLesson,scope,onScopeChange}:{onLesson?:(scope:LessonScope)=>void;admin:boolean;projectId?:string;groupId?:string;initialProject?:string;refreshKey?:number;onProjectChange?:(id:string)=>void;onCardChange?:(id:string)=>void;scope?:LessonScope;onScopeChange?:(scope:LessonScope)=>void}){
   const catalog=useResource<{projects:Row[]}>('/analysis/class-catalog',{projects:[]})
+  const schoolTags=useResource<Row[]>('/tags?category=school',[])
+  const [schoolFilter,setSchoolFilter]=useState('')
   const [localScope,setLocalScope]=useState<LessonScope>({project:initialProject})
   const [managing,setManaging]=useState(false)
   const {project:choice,cls:classId='',card:cardId}=scope ?? localScope
   const selectScope=onScopeChange ?? setLocalScope
   useEffect(()=>{if(initialProject)setLocalScope({project:initialProject})},[initialProject])
   useEffect(()=>{if(refreshKey)void catalog.reload()},[refreshKey])
-  const projects=catalog.data.projects
-  const project=projectId?projects.find(p=>p.id===projectId):groupId?projects.find(p=>p.cards.some((g:Row)=>g.id===groupId)):choice?projects.find(p=>p.id===choice):projects[0]
+  const allProjects=catalog.data.projects
+  const schoolOptions=[...new Set([...schoolTags.data.map(t=>String(t.name)),...allProjects.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
+  const projects=schoolFilter?allProjects.filter(p=>(Array.isArray(p.school_tags)&&p.school_tags.includes(schoolFilter))||(Array.isArray(p.classes)&&p.classes.some((c:Row)=>Array.isArray(c.schools)&&c.schools.includes(schoolFilter)))):allProjects
+  const project=projectId?allProjects.find(p=>p.id===projectId):groupId?allProjects.find(p=>p.cards.some((g:Row)=>g.id===groupId)):choice?projects.find(p=>p.id===choice):projects[0]
   const fixed=groupId?project?.cards.find((c:Row)=>c.id===groupId):undefined
   const classes:Row[]=(project?.classes||[]).filter((c:Row)=>!groupId||fixed?.class_ids.includes(c.id))
   const cls=classes.find(c=>c.id===classId)
@@ -136,6 +141,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
   if(!catalog.loaded)return <Spin/>
   return <section className="class-results">
     <div className="class-results-heading">
+      {!projectId&&!groupId&&schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>{setSchoolFilter(v||'');selectScope({});setManaging(false)}}/>}
       {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="label" value={project?.id} placeholder="选择考试" options={projects.map(p=>({label:p.name,value:p.id}))} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
       {cls&&<><Button type="text" icon={<ArrowLeftOutlined/>} onClick={()=>{selectScope({project:project?.id,cls:card&&!groupId?cls.id:undefined});setManaging(false)}}>{card&&!groupId?'班级总表':'班级列表'}</Button><strong>{[cls.grade,cls.name,card?.subject].filter(Boolean).join(' / ')}</strong></>}
       {onLesson&&cls&&project&&(card?card.published||!admin:cards.some(c=>c.published)||!admin&&cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}

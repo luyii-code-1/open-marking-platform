@@ -42,9 +42,15 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         conversion=active_config(group,require(db,group['conversion_id'],'score-conversions'))
         maximum=max(float(v) for v in conversion['table'].values()) if conversion.get('mode')=='table' else max(float(s[k]) for s in conversion['segments'] for k in ('target_min','target_max'))
     key='total' if metric=='raw' else 'converted_score'
+    def effective_value(row):
+        if metric=='converted':
+            return row.get('converted_score')
+        val=row.get('total')
+        return val if val is not None else row.get('scored_total')
     def summarize(cohort):
-        values=[r[key] for r in cohort if r.get(key) is not None and (include_absent or r['status']!='absent')]
-        return {'records':len(cohort),'completed':sum(r['status']=='completed' for r in cohort),'absent':sum(r['status']=='absent' for r in cohort),'pending':sum(r['status']=='pending' for r in cohort),'unscanned':sum(r['status']=='unscanned' for r in cohort),**describe(values,maximum,pass_ratio,excellent_ratio)}
+        values=[v for r in cohort if (include_absent or r['status']!='absent') and (v:=effective_value(r)) is not None]
+        partial_cnt=sum(1 for r in cohort if r['status']=='pending' and r.get('scored_total') is not None)
+        return {'records':len(cohort),'completed':sum(r['status']=='completed' for r in cohort),'absent':sum(r['status']=='absent' for r in cohort),'pending':sum(r['status']=='pending' for r in cohort),'unscanned':sum(r['status']=='unscanned' for r in cohort),'partial_count':partial_cnt,**describe(values,maximum,pass_ratio,excellent_ratio)}
     by_class=[]
     for cid in sorted({r['class_id'] for r in rows}):
         cohort=[r for r in rows if r['class_id']==cid]
@@ -53,13 +59,13 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     for q in template['questions']:
         values=[r['scores'][question_label(q)] for r in rows if r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
         questions.append({'id':q['id'],'number':question_label(q) if q.get('parts') else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
-    eligible=[r for r in rows if r.get(key) is not None and (include_absent or r['status']!='absent')]
-    rank_eligible=[r for r in scope_rows if r.get(key) is not None and (include_absent or r['status']!='absent')]
+    eligible=[r for r in rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
+    rank_eligible=[r for r in scope_rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
     # Competition ranks: ties share their rank and the next rank has a gap.
     score_counts={}
     class_counts={}
     for row in rank_eligible:
-        value=row[key];score_counts[value]=score_counts.get(value,0)+1
+        value=effective_value(row);score_counts[value]=score_counts.get(value,0)+1
         counts=class_counts.setdefault(row['class_id'],{});counts[value]=counts.get(value,0)+1
     def rank_map(counts):
         rank=1;mapping={}
@@ -68,15 +74,19 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     overall_ranks=rank_map(score_counts);class_ranks={cid:rank_map(counts) for cid,counts in class_counts.items()}
     ranked=[]
     for row in rows:
-        value=row.get(key);valid=value is not None and (include_absent or row['status']!='absent')
-        ranked.append({**row,'scope_rank':overall_ranks[value] if valid else None,'class_rank':class_ranks[row['class_id']][value] if valid else None})
-    values=[r[key] for r in eligible]
+        value=effective_value(row);valid=value is not None and (include_absent or row['status']!='absent')
+        ranked.append({**row,'effective_score':value,'scope_rank':overall_ranks[value] if valid else None,'class_rank':class_ranks[row['class_id']][value] if valid else None})
+    values=[effective_value(r) for r in eligible]
     from .scoring import cents
     low=min(0,min((cents(v) for v in values),default=0));high=max(cents(maximum),max((cents(v) for v in values),default=0));width=max(1,(high-low+9)//10)
     buckets=max(1,(high-low+width-1)//width)
     distribution=[{'lower':(low+i*width)/100,'upper':min(high,low+(i+1)*width)/100,'upper_inclusive':i==buckets-1,'count':0} for i in range(buckets)]
     for value in values:distribution[min(buckets-1,max(0,(cents(value)-low)//width))]['count']+=1
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summarize(rows),'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
+    summary=summarize(rows)
+    subject=get(db,group.get('subject_id'),'subjects') or {}
+    project=get(db,subject.get('project_id'),'projects') or {}
+    is_pub=bool(group.get('frozen'))
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'published':is_pub,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project.get('school_tags') or [])),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')
@@ -113,11 +123,15 @@ def project_rows(db,identifier,current,group_ids=None):
         columns.append({'id':group['id'],'subject_id':group['subject_id'],'subject':subjects[group['subject_id']]['name'],'grade':grade,'group':group['name'],'conversion_enabled':bool(group.get('conversion_id')),'published':bool(group.get('frozen'))})
         for row in rows:
             student=students.setdefault(row['student_id'],{k:row[k] for k in ('student_id','candidate_number','name','class_id','class_name','grade')})
-            student.setdefault('scores',{})[group['id']]={'raw':row['total'],'converted':row.get('converted_score'),'status':row['status'],'room_tags':row.get('room_tags',[]),'grade_id':row.get('group_grade_id')}
+            merged_schools=list(dict.fromkeys([*(student.get('school_tags') or []),*(row.get('school_tags') or [])]))
+            student['school_tags']=merged_schools
+            student['class_tags']=list(dict.fromkeys([*(student.get('class_tags') or []),*(row.get('class_tags') or [])]))
+            eff=row['total'] if row['total'] is not None else row.get('scored_total')
+            student.setdefault('scores',{})[group['id']]={'raw':row['total'],'scored_total':eff,'partial':bool(row.get('partial')),'published':bool(group.get('frozen')),'converted':row.get('converted_score'),'status':row['status'],'room_tags':row.get('room_tags',[]),'grade_id':row.get('group_grade_id')}
     for student in students.values():
         scores=student['scores'].values()
-        known=[s for s in scores if s['raw'] is not None]
-        student.update(completed_records=sum(s['status']=='completed' for s in scores),absent_records=sum(s['status']=='absent' for s in scores),pending_records=sum(s['status']=='pending' for s in scores),unscanned_records=sum(s['status']=='unscanned' for s in scores),recorded_raw_sum=rounded(sum(s['raw'] for s in known)) if known else None,recorded_effective_sum=rounded(sum((s['converted'] if s['converted'] is not None else s['raw']) for s in known)) if known else None)
+        known=[s for s in scores if s['scored_total'] is not None]
+        student.update(completed_records=sum(s['status']=='completed' for s in scores),absent_records=sum(s['status']=='absent' for s in scores),pending_records=sum(s['status']=='pending' for s in scores),unscanned_records=sum(s['status']=='unscanned' for s in scores),recorded_raw_sum=rounded(sum(s['scored_total'] for s in known)) if known else None,recorded_effective_sum=rounded(sum((s['converted'] if s['converted'] is not None else s['scored_total']) for s in known)) if known else None)
     return {'project_id':identifier,'project_name':project['name'],'columns':columns,'students':sorted(students.values(),key=lambda s:(s['class_name'],s['candidate_number']))}
 
 
@@ -153,17 +167,21 @@ def result_filter_options(group_id:str|None=None,project_id:str|None=None,curren
         return {**filter_options(rows),'groups':groups}
 
 
-def overview_rows(db,current,project_id=None,group_id=None,detail_id=None):
-    """Comparable paper, subject, grade and class cohorts within the visible scope."""
+def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school_tag=None):
+    """Comparable paper, subject, grade and class cohorts within the visible scope (includes unpublished/in-progress scores)."""
     projects={p['id']:p for p in objects(db,'projects')}
     subjects={s['id']:s for s in objects(db,'subjects')}
     grades={g['id']:g for g in objects(db,'grades')}
-    groups=[g for g in objects(db,'groups') if g.get('template_id') and g.get('frozen') and g.get('subject_id') in subjects and projects.get(subjects[g['subject_id']].get('project_id'),{}).get('category')!='statistics']
+    groups=[g for g in objects(db,'groups') if g.get('template_id') and g.get('subject_id') in subjects and projects.get(subjects[g['subject_id']].get('project_id'),{}).get('category')!='statistics']
     if group_id:
         groups=[g for g in groups if g['id']==group_id]
     if project_id:
         require(db,project_id,'projects')
         groups=[g for g in groups if subjects[g['subject_id']]['project_id']==project_id]
+    if school_tag:
+        target_school=school_tag.strip()
+        if target_school:
+            groups=[g for g in groups if not (projects.get(subjects[g['subject_id']]['project_id'],{}).get('school_tags')) or target_school in projects[subjects[g['subject_id']]['project_id']]['school_tags']]
     if current['role'] not in ('admin','manager'):
         from .visibility import result_groups
         visible=result_groups(db,current['id'])
@@ -183,12 +201,15 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None):
         if not project:continue
         template=require(db,group['template_id'],'templates')
         maximum=sum(q['points'] for q in template.get('questions',[]))
-        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name']}
+        is_pub=bool(group.get('frozen'))
+        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
         from .gradebook import published_rows
-        rows=published_rows(db,group,current)
+        rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
+        if school_tag:
+            rows=[r for r in rows if school_tag in (r.get('school_tags') or project.get('school_tags') or [])]
         school_buckets={}
         for row in rows:
-            for school in (row.get('school_tags') or []):
+            for school in (row.get('school_tags') or project.get('school_tags') or []):
                 school_buckets.setdefault(school,[]).append(row)
         for kind,cohort_key,label,subset,extra in [
             ('card',group['id'],group['name'],rows,{'grade':grades.get(group.get('grade_id'),{}).get('name',''),'grade_id':group.get('grade_id')}),
@@ -199,48 +220,145 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None):
         ]:
             key=kind+':'+cohort_key
             if detail_id and detail_id!=key:continue
-            target=cohorts.setdefault(key,{'id':key,'kind':kind,'label':label,**base,**extra,'group_ids':set(),'values':[],'full_scores':set()})
+            target=cohorts.setdefault(key,{'id':key,'kind':kind,'label':label,**base,**extra,'group_ids':set(),'values':[],'full_scores':set(),'published_flags':[]})
             target['group_ids'].add(group['id'])
             target['full_scores'].add(maximum)
-            record={'full_score':maximum}
+            target['published_flags'].append(is_pub)
+            record={'full_score':maximum,'published':is_pub}
             if detail_id:record.update(group_id=group['id'],card=group['name'])
             target['values'].extend({**r,**record} for r in subset)
     output=[]
     for cohort in cohorts.values():
         rows=cohort.pop('values')
+        pub_flags=cohort.pop('published_flags')
         counts={}
         for row in rows:counts[row['student_id']]=counts.get(row['student_id'],0)+1
-        rows=list({r['student_id']:{**r,'status':'duplicate_subject','total':None} if counts[r['student_id']]>1 else r for r in rows}.values())
-        completed=[r for r in rows if r['status']=='completed' and r.get('total') is not None]
+        rows=list({r['student_id']:{**r,'status':'duplicate_subject','total':None,'scored_total':None} if counts[r['student_id']]>1 else r for r in rows}.values())
+        scored=[]
+        for r in rows:
+            eff=r.get('total') if r.get('total') is not None else r.get('scored_total')
+            if r['status'] in ('completed','pending') and eff is not None:
+                scored.append((r,eff))
         full_scores=cohort.pop('full_scores');maximum=next(iter(full_scores)) if len(full_scores)==1 else None
-        values=[r['total'] for r in completed]
+        values=[val for _,val in scored]
         stats=describe(values,maximum or 0,.6,.85)
-        rates=[100*r['total']/r['full_score'] for r in completed if r['full_score']>0]
+        rates=[100*val/r['full_score'] for r,val in scored if r['full_score']>0]
         stats['score_rate']=rounded(sum(rates)/len(rates)) if rates else None
-        stats['pass_rate']=rounded(100*sum(r['total']>=r['full_score']*.6 for r in completed)/len(completed)) if completed else None
-        stats['excellent_rate']=rounded(100*sum(r['total']>=r['full_score']*.85 for r in completed)/len(completed)) if completed else None
+        stats['pass_rate']=rounded(100*sum(val>=r['full_score']*.6 for r,val in scored)/len(scored)) if scored else None
+        stats['excellent_rate']=rounded(100*sum(val>=r['full_score']*.85 for r,val in scored)/len(scored)) if scored else None
+        all_pub=bool(pub_flags) and all(pub_flags)
+        pending_cnt=sum(r['status']=='pending' for r in rows)
+        partial_cnt=sum(1 for r in rows if r['status']=='pending' and r.get('scored_total') is not None)
         if detail_id:
-            fields=('group_id','card','student_id','name','candidate_number','class_name','grade','total','status','full_score')
-            cohort['students']=[{k:r.get(k) for k in fields} for r in rows]
-        output.append({**cohort,'group_ids':sorted(cohort['group_ids']),'full_score':maximum,'records':len(rows),
+            fields=('group_id','card','student_id','name','candidate_number','class_name','grade','total','scored_total','partial','published','status','full_score')
+            cohort['students']=[{**{k:r.get(k) for k in fields},'effective_score':r.get('total') if r.get('total') is not None else r.get('scored_total')} for r in rows]
+        output.append({**cohort,'group_ids':sorted(cohort['group_ids']),'full_score':maximum,'published':all_pub,'in_progress':bool(not all_pub or pending_cnt>0),'partial_count':partial_cnt,'records':len(rows),
                        **{status:sum(r['status']==status for r in rows) for status in ('completed','absent','pending','unscanned')},**stats})
     return sorted(output,key=lambda r:(r['project'],r['subject'],r['kind'],str(r.get('grade') or ''),r['label']))
 
 
 @router.get('/analysis/overview')
-def overview(project_id:str|None=None,group_id:str|None=None,current=Depends(user)):
+def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None=None,current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
-        return {'scopes':overview_rows(db,current,project_id,group_id)}
+        return {'scopes':overview_rows(db,current,project_id,group_id,school_tag=school_tag)}
 
 
 @router.get('/analysis/overview/detail')
-def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,current=Depends(user)):
+def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,school_tag:str|None=None,current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
-        rows=overview_rows(db,current,project_id,group_id,detail_id=scope_id)
+        rows=overview_rows(db,current,project_id,group_id,detail_id=scope_id,school_tag=school_tag)
         if not rows:raise HTTPException(404,'此统计范围不存在或不可查看')
         return rows[0]
+
+
+@router.get('/analysis/project-overview')
+def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=None,class_id:str|None=None,include_absent:bool=False,current=Depends(user)):
+    with connect() as db:
+        db.execute('BEGIN')
+        project,subjects,groups=project_result_groups(db,project_id,current)
+        if grade_id:
+            groups=[g for g in groups if g.get('grade_id')==grade_id]
+        project_schools=list(project.get('school_tags') or [])
+        grades_map={g['id']:g['name'] for g in objects(db,'grades')}
+        subject_rows=[]
+        student_aggregates={}
+        school_options=set(project_schools)
+        grade_options={}
+        class_options={}
+        for g in groups:
+            if g.get('grade_id') and g['grade_id'] in grades_map:
+                grade_options[g['grade_id']]=grades_map[g['grade_id']]
+            subj=subjects[g['subject_id']]
+            template=require(db,g['template_id'],'templates')
+            full_score=sum(q['points'] for q in template.get('questions',[]))
+            is_pub=bool(g.get('frozen'))
+            rows=results_for(db,g['id'],current)
+            for r in rows:
+                for sc in (r.get('school_tags') or []):school_options.add(sc)
+                if r.get('class_id'):
+                    class_options[r['class_id']]={'id':r['class_id'],'name':r.get('class_name',r['class_id']),'grade':r.get('grade') or '','school_tags':list(r.get('school_tags') or [])}
+            filtered=[]
+            for r in rows:
+                if school_tag and school_tag not in (r.get('school_tags') or project_schools):continue
+                if class_id and r.get('class_id')!=class_id:continue
+                filtered.append(r)
+            values=[];partial_cnt=0
+            for r in filtered:
+                eff=0 if (include_absent and r['status']=='absent') else (r.get('total') if r.get('total') is not None else r.get('scored_total'))
+                if r['status']=='pending' and r.get('scored_total') is not None:partial_cnt+=1
+                if eff is not None and (include_absent or r['status']!='absent'):
+                    values.append(eff)
+                st=student_aggregates.setdefault(r['student_id'],{'student_id':r['student_id'],'name':r.get('name'),'class_id':r.get('class_id'),'class_name':r.get('class_name'),'grade':r.get('grade'),'school_tags':list(r.get('school_tags') or project_schools),'scores':{},'full_scores':0,'completed':0,'pending':0,'absent':0,'unscanned':0,'partial':False})
+                st[r['status']]+=1
+                st['full_scores']+=full_score
+                if r.get('partial'):st['partial']=True
+                if eff is not None and (include_absent or r['status']!='absent'):
+                    st['scores'][subj['id']]=st['scores'].get(subj['id'],0)+eff
+            subj_in_progress=bool(not is_pub or any(r['status']=='pending' for r in filtered))
+            subject_rows.append({'group_id':g['id'],'subject_id':subj['id'],'subject_name':subj['name'],'group_name':g['name'],'grade_id':g.get('grade_id'),'grade_name':grades_map.get(g.get('grade_id'),''),'published':is_pub,'in_progress':subj_in_progress,'partial_count':partial_cnt,'full_score':full_score,'records':len(filtered),**{s:sum(r['status']==s for r in filtered) for s in ('completed','absent','pending','unscanned')},**describe(values,full_score,.6,.85)})
+
+        total_values=[];total_full_scores=set();school_buckets={}
+        completed_students=0;pending_students=0;absent_students=0;unscanned_students=0;partial_students=0
+        for st in student_aggregates.values():
+            if st['scores']:
+                val=rounded(sum(st['scores'].values()))
+                total_values.append(val)
+                total_full_scores.add(st['full_scores'])
+                for sc in (st['school_tags'] or []):
+                    school_buckets.setdefault(sc,[]).append((val,st['full_scores']))
+            if st['pending']:pending_students+=1
+            elif st['completed']:completed_students+=1
+            elif st['absent'] and not st['unscanned']:absent_students+=1
+            else:unscanned_students+=1
+            if st['partial'] or (st['pending'] and st['scores']):partial_students+=1
+        overall_full=max(total_full_scores) if len(total_full_scores)==1 else (rounded(sum(r['full_score'] for r in subject_rows)) if subject_rows else 0)
+        total_summary={'records':len(student_aggregates),'completed':completed_students,'pending':pending_students,'absent':absent_students,'unscanned':unscanned_students,'partial_count':partial_students,'full_score':overall_full,**describe(total_values,overall_full or 0,.6,.85)}
+        if len(total_full_scores)>1 and total_values:
+            rates=[100*sum(st['scores'].values())/st['full_scores'] for st in student_aggregates.values() if st['scores'] and st['full_scores']>0]
+            total_summary['score_rate']=rounded(sum(rates)/len(rates)) if rates else None
+        schools_summary=[]
+        for sc,items in sorted(school_buckets.items()):
+            vals=[v for v,_ in items];fmax=max((f for _,f in items),default=0)
+            schools_summary.append({'school':sc,**describe(vals,fmax,.6,.85)})
+        unpublished_cnt=sum(1 for r in subject_rows if not r['published'])
+        pending_subs=sum(r['pending'] for r in subject_rows)
+        all_pub=bool(subject_rows) and unpublished_cnt==0
+        in_prog=bool(not all_pub or pending_subs>0 or partial_students>0)
+        notice=''
+        if unpublished_cnt and pending_subs:
+            notice=f'当前共有 {unpublished_cnt} 个未发布题卡与 {pending_subs} 份批阅中答卷，以下总分与各科数据基于目前已评分题目实时计算。'
+        elif unpublished_cnt:
+            notice=f'当前共有 {unpublished_cnt} 个科目尚未正式发布，以下总分与各科数据基于已评分题目实时计算。'
+        elif pending_subs:
+            notice=f'当前仍有 {pending_subs} 份答卷尚未全部批完，以下统计基于目前已评分内容实时计算。'
+        return {
+            'project_id':project['id'],'project_name':project['name'],'school_tags':project_schools,
+            'all_published':all_pub,'in_progress':in_prog,'unpublished_count':unpublished_cnt,'pending_submissions':pending_subs,
+            'notice':notice,'total_summary':total_summary,'subjects':subject_rows,'schools':schools_summary,
+            'filter_options':{'schools':sorted(school_options),'grades':[{'id':gid,'name':gname} for gid,gname in sorted(grade_options.items(),key=lambda x:x[1])],'classes':sorted(class_options.values(),key=lambda c:(c['grade'],c['name']))},
+        }
 
 
 @router.get('/analysis/overview/export')

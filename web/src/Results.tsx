@@ -1,6 +1,7 @@
 import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
+import { ExamScoreOverview } from './ExamScoreOverview'
 import { Gradebook } from './Gradebook'
 import { ResultOverview } from './ResultOverview'
 import { examPath } from './examNavigation'
@@ -24,6 +25,12 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     )
   }
 
+  const overviewTab = {
+    key: 'overview',
+    label: '成绩总览',
+    children: <ExamScoreOverview onOpenCard={admin ? pid => { window.location.hash = examPath({ projectId: pid, section: 'summary' }) } : undefined} />,
+  }
+
   const classTab = {
     key: 'class',
     label: '班级成绩',
@@ -44,8 +51,8 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
 
   return (
     <Tabs
-      defaultActiveKey={admin && !navigation?.location.lessonScope && !navigation?.location.lessonCard ? 'compare' : 'class'}
-      items={admin ? [compareTab, classTab, exportTab] : [classTab, compareTab, exportTab]}
+      defaultActiveKey={!navigation?.location.lessonScope && !navigation?.location.lessonCard ? 'overview' : 'class'}
+      items={admin ? [overviewTab, compareTab, classTab, exportTab] : [overviewTab, classTab, compareTab, exportTab]}
     />
   )
 }
