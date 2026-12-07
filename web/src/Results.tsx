@@ -4,6 +4,7 @@ import { ClassLessonReports, type ClassNavigation } from './ClassResults'
 import { ExamScoreOverview } from './ExamScoreOverview'
 import { Gradebook } from './Gradebook'
 import { ResultOverview } from './ResultOverview'
+import { SingleSubjectOverview } from './SingleSubjectOverview'
 import { examPath } from './examNavigation'
 
 type ResultsProps = {
@@ -20,7 +21,25 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     return (
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {admin && groupId && <CardWorkflow groupId={groupId} />}
-        <Gradebook projectId={projectId} subjectId={subjectId} gradeId={gradeId} groupId={groupId} />
+        <Tabs
+          defaultActiveKey="overview"
+          items={[
+            {
+              key: 'overview',
+              label: groupId ? '单科成绩总览' : '成绩总览',
+              children: groupId ? (
+                <SingleSubjectOverview groupId={groupId} />
+              ) : (
+                <ExamScoreOverview initialProjectId={projectId} />
+              ),
+            },
+            {
+              key: 'gradebook',
+              label: '成绩明细与导出',
+              children: <Gradebook projectId={projectId} subjectId={subjectId} gradeId={gradeId} groupId={groupId} />,
+            },
+          ]}
+        />
       </Space>
     )
   }

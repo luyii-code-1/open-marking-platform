@@ -15,16 +15,35 @@ import type { FilterField, FilterValues } from './recordFilters'
 
 type LeaderScopeState = {
   grade_ids: string[]
-  subjects?: string[]
+  subject_mode: 'inherit' | 'selected' | 'all'
+  subjects: string[]
   school_mode: 'inherit' | 'all' | 'selected'
   school_tags: string[]
 }
 
 const DEFAULT_LEADER_SCOPE: LeaderScopeState = {
   grade_ids: [],
+  subject_mode: 'inherit',
   subjects: [],
   school_mode: 'inherit',
   school_tags: [],
+}
+
+function parseLeaderScope(raw?: Partial<LeaderScopeState>): LeaderScopeState {
+  const subs = Array.isArray(raw?.subjects) ? raw.subjects.map(String).filter(Boolean) : []
+  const subjectMode =
+    raw?.subject_mode === 'all' || raw?.subject_mode === 'selected' || raw?.subject_mode === 'inherit'
+      ? raw.subject_mode
+      : subs.length
+        ? 'selected'
+        : 'inherit'
+  return {
+    grade_ids: Array.isArray(raw?.grade_ids) ? raw.grade_ids.map(String) : [],
+    subject_mode: subjectMode,
+    subjects: subs,
+    school_mode: (raw?.school_mode as LeaderScopeState['school_mode']) || 'inherit',
+    school_tags: Array.isArray(raw?.school_tags) ? raw.school_tags.map(String) : [],
+  }
 }
 
 const BUILTIN_ROLE_NAMES = new Set(['班主任', '学科组长', '年级段长'])
@@ -428,6 +447,14 @@ export function Personnel({
       )
       if (kind === 'users' && password) await send(`/users/${selected.id}/reset-password`, { password })
       if (kind === 'users' && (role === 'teacher' || selected.role === 'teacher')) {
+        if (teacherIsSubjectLeader && subjectLeaderScope.subject_mode === 'selected' && !subjectLeaderScope.subjects.length) {
+          message.warning('学科组长选择“手动指定学科”时请至少选择一门科目')
+          return
+        }
+        if (teacherIsGradeLeader && gradeLeaderScope.subject_mode === 'selected' && !gradeLeaderScope.subjects.length) {
+          message.warning('年级段长选择“手动指定学科”时请至少选择一门科目')
+          return
+        }
         const mergedTags = [
           ...teacherCustomTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)),
           ...(teacherIsSubjectLeader ? ['学科组长'] : []),
@@ -437,7 +464,8 @@ export function Personnel({
         if (teacherIsSubjectLeader) {
           permissionScopes.subject_leader = {
             grade_ids: subjectLeaderScope.grade_ids,
-            subjects: subjectLeaderScope.subjects || [],
+            subject_mode: subjectLeaderScope.subject_mode,
+            subjects: subjectLeaderScope.subject_mode === 'selected' ? subjectLeaderScope.subjects : [],
             school_mode: subjectLeaderScope.school_mode,
             school_tags: subjectLeaderScope.school_mode === 'selected' ? subjectLeaderScope.school_tags : [],
           }
@@ -445,6 +473,8 @@ export function Personnel({
         if (teacherIsGradeLeader) {
           permissionScopes.grade_leader = {
             grade_ids: gradeLeaderScope.grade_ids,
+            subject_mode: gradeLeaderScope.subject_mode,
+            subjects: gradeLeaderScope.subject_mode === 'selected' ? gradeLeaderScope.subjects : [],
             school_mode: gradeLeaderScope.school_mode,
             school_tags: gradeLeaderScope.school_mode === 'selected' ? gradeLeaderScope.school_tags : [],
           }
@@ -590,18 +620,9 @@ export function Personnel({
       setTeacherGradeIds(meta?.gradeIds || [])
       setTeacherSchoolTags([...new Set([...rowSchools, ...rowTags.filter(t => schoolTagSet.has(t))])])
       setTeacherIsSubjectLeader(rowTags.includes('学科组长'))
-      setSubjectLeaderScope({
-        grade_ids: Array.isArray(scopes.subject_leader?.grade_ids) ? scopes.subject_leader.grade_ids.map(String) : [],
-        subjects: Array.isArray(scopes.subject_leader?.subjects) ? scopes.subject_leader.subjects.map(String) : [],
-        school_mode: (scopes.subject_leader?.school_mode as LeaderScopeState['school_mode']) || 'inherit',
-        school_tags: Array.isArray(scopes.subject_leader?.school_tags) ? scopes.subject_leader.school_tags.map(String) : [],
-      })
+      setSubjectLeaderScope(parseLeaderScope(scopes.subject_leader))
       setTeacherIsGradeLeader(rowTags.includes('年级段长'))
-      setGradeLeaderScope({
-        grade_ids: Array.isArray(scopes.grade_leader?.grade_ids) ? scopes.grade_leader.grade_ids.map(String) : [],
-        school_mode: (scopes.grade_leader?.school_mode as LeaderScopeState['school_mode']) || 'inherit',
-        school_tags: Array.isArray(scopes.grade_leader?.school_tags) ? scopes.grade_leader.school_tags.map(String) : [],
-      })
+      setGradeLeaderScope(parseLeaderScope(scopes.grade_leader))
       setTeacherCustomTags(rowTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)))
       setTeacherClassIds(taughtIds)
       setTeacherIsHomeroom(hrIds.length > 0)
@@ -1381,16 +1402,30 @@ export function Personnel({
                         </div>
                         <div>
                           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
-                            负责学科（留空默认继承上方任课科目）
+                            负责学科
                           </Typography.Text>
-                          <MultiTagPicker
-                            compact
-                            allowCustom
-                            value={subjectLeaderScope.subjects || []}
-                            onChange={subjects => setSubjectLeaderScope(prev => ({ ...prev, subjects }))}
-                            options={subjectChoices}
-                            customPlaceholder="输入学科后按回车"
-                          />
+                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            <Segmented
+                              size="small"
+                              value={subjectLeaderScope.subject_mode}
+                              onChange={v => setSubjectLeaderScope(prev => ({ ...prev, subject_mode: v as LeaderScopeState['subject_mode'] }))}
+                              options={[
+                                { value: 'inherit', label: '跟随任教科目（默认）' },
+                                { value: 'selected', label: '手动指定' },
+                                { value: 'all', label: '全部学科' },
+                              ]}
+                            />
+                            {subjectLeaderScope.subject_mode === 'selected' && (
+                              <MultiTagPicker
+                                compact
+                                allowCustom
+                                value={subjectLeaderScope.subjects}
+                                onChange={subjects => setSubjectLeaderScope(prev => ({ ...prev, subjects }))}
+                                options={subjectChoices}
+                                customPlaceholder="输入学科后按回车"
+                              />
+                            )}
+                          </Space>
                         </div>
                         <div>
                           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
@@ -1425,7 +1460,7 @@ export function Personnel({
                     <Checkbox checked={teacherIsGradeLeader} onChange={e => setTeacherIsGradeLeader(e.target.checked)}>
                       <Tag color={tagColors['年级段长'] || 'volcano'} style={{ marginInlineEnd: 6 }}>年级段长</Tag>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        查看负责年级的全部学科成绩（含未发布）
+                        默认按任教科目与所属学校生效，也可手动指定或开放全科（含未发布）
                       </Typography.Text>
                     </Checkbox>
                     {teacherIsGradeLeader && (
@@ -1440,6 +1475,33 @@ export function Personnel({
                             onChange={grade_ids => setGradeLeaderScope(prev => ({ ...prev, grade_ids }))}
                             options={grades.data.filter(g => !g.archived || gradeLeaderScope.grade_ids.includes(g.id)).map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name, tagColors) }))}
                           />
+                        </div>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            负责学科
+                          </Typography.Text>
+                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            <Segmented
+                              size="small"
+                              value={gradeLeaderScope.subject_mode}
+                              onChange={v => setGradeLeaderScope(prev => ({ ...prev, subject_mode: v as LeaderScopeState['subject_mode'] }))}
+                              options={[
+                                { value: 'inherit', label: '跟随任教科目（默认）' },
+                                { value: 'selected', label: '手动指定' },
+                                { value: 'all', label: '全部学科' },
+                              ]}
+                            />
+                            {gradeLeaderScope.subject_mode === 'selected' && (
+                              <MultiTagPicker
+                                compact
+                                allowCustom
+                                value={gradeLeaderScope.subjects}
+                                onChange={subjects => setGradeLeaderScope(prev => ({ ...prev, subjects }))}
+                                options={subjectChoices}
+                                customPlaceholder="输入学科后按回车"
+                              />
+                            )}
+                          </Space>
                         </div>
                         <div>
                           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>

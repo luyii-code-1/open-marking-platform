@@ -2,7 +2,7 @@
 import re
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, get, objects, put
-from .dependencies import admin, require
+from .dependencies import admin, require, user
 
 router = APIRouter(prefix='/api/v1')
 
@@ -29,12 +29,12 @@ BUILTIN_ROLE_TAGS = {
     'role:subject_leader': (
         '学科组长',
         'cyan',
-        '系统内置权限标签，赋予查看所负责学科及年级全部成绩的能力（含未发布成绩）；默认继承任教年级、任课科目及所属学校，也可按需单独指定',
+        '系统内置权限标签，默认按任教科目及年级生效，也可手动指定负责年级、科目与学校或开放全科（含未发布成绩）',
     ),
     'role:grade_leader': (
         '年级段长',
         'volcano',
-        '系统内置权限标签，赋予查看所负责年级全部学科成绩的能力（含未发布成绩）；默认继承任教年级及所属学校，也可按需单独指定',
+        '系统内置权限标签，默认按任教科目及年级生效，也可手动指定负责年级、科目与学校或开放全科（含未发布成绩）',
     ),
 }
 RESERVED_TAG_NAMES = {meta[0] for meta in BUILTIN_ROLE_TAGS.values()}
@@ -445,10 +445,28 @@ def student_tag_index(db):
 
 
 @router.get('/tags')
-def list_tags(current=Depends(admin)):
+def list_tags(category: str | None = None, current=Depends(user)):
+    cat = (category or '').strip() or None
+    if cat != 'school' and current['role'] not in ('admin', 'manager'):
+        raise HTTPException(403, '仅管理员或管理教师可查看完整标签目录')
     with connect() as db:
+        if cat == 'school' and current['role'] not in ('admin', 'manager'):
+            return [
+                {
+                    'id': t['id'],
+                    'ref_id': t['id'],
+                    'name': t['name'],
+                    'category': 'school',
+                    'color': t.get('color') or 'geekblue',
+                }
+                for t in objects(db, 'tags')
+                if t.get('category') == 'school' and t.get('name')
+            ]
         db.execute('BEGIN IMMEDIATE')
-        return build_tag_catalog(db)
+        catalog = build_tag_catalog(db)
+        if cat:
+            return [t for t in catalog if t.get('category') == cat]
+        return catalog
 
 
 @router.get('/tags/student-map')

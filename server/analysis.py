@@ -85,8 +85,14 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     summary=summarize(rows)
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
+    project_schools=list(project.get('school_tags') or [])
+    school_buckets={}
+    for row in rows:
+        for sc in (row.get('school_tags') or project_schools):
+            school_buckets.setdefault(sc,[]).append(row)
+    schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
     is_pub=bool(group.get('frozen'))
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'published':is_pub,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project.get('school_tags') or [])),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')

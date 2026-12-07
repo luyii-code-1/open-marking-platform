@@ -15,7 +15,7 @@ const rules:Record<string,string>={blank_answers:'客观题留空数量',same_an
 export function Exceptions({groupId}:{groupId?:string}) {
   const [selectedGroup,setGroup]=useState(groupId || ''),group=groupId || selectedGroup,[schoolTag,setSchoolTag]=useState(''),[status,setStatus]=useState<string|undefined>('open'),[selected,setSelected]=useState<string[]>([]),[detailId,setDetailId]=useState(''),[resolution,setResolution]=useState(''),[bulk,setBulk]=useState(false),[busy,setBusy]=useState(false),[savingRules,setSavingRules]=useState(false),[form]=Form.useForm()
   const projects=useResource<Row[]>('/projects',[]),subjects=useResource<Row[]>('/subjects',[]),groups=useResource<Row[]>('/groups',[]),schoolTags=useResource<Row[]>('/tags?category=school',[])
-  const schoolOptions=[...new Set([...schoolTags.data.map(t=>String(t.name)),...projects.data.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
+  const schoolOptions=[...new Set([...schoolTags.data.filter(t=>t.category==='school').map(t=>String(t.name)),...projects.data.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
   const queryParams=new URLSearchParams({...group?{group_id:group}:{},...status?{status}:{},...schoolTag?{school_tag:schoolTag}:{}})
   const list=useResource<Row[]>(`/exceptions?${queryParams}`,[])
   const configuration=useResource<Record<string,any>>(group?`/groups/${group}/anomaly-rules`:null,{},{live:false})

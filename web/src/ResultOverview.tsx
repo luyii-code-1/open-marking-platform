@@ -104,7 +104,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
 
   const schoolOptions = useMemo(() => {
     const names = new Set<string>()
-    schoolTagsRes.data.forEach(t => { if (t.name) names.add(String(t.name)) })
+    schoolTagsRes.data.filter(t => t.category === 'school').forEach(t => { if (t.name) names.add(String(t.name)) })
     scopes.forEach(r => (Array.isArray(r.project_schools) ? r.project_schools : []).forEach((s: string) => names.add(s)))
     return [...names].sort().map(s => ({ id: s, name: s }))
   }, [schoolTagsRes.data, scopes])

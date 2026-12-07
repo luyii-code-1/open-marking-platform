@@ -3,6 +3,7 @@ import { Alert, Card, Checkbox, Col, Empty, Row as AntRow, Select, Space, Statis
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { Button } from './Button'
+import { SingleSubjectOverview } from './SingleSubjectOverview'
 import { useResource, type Row } from './api'
 
 type OverviewPayload = {
@@ -40,6 +41,7 @@ export function ExamScoreOverview({
   const [chosenProject, setChosenProject] = useState(initialProjectId || '')
   const [gradeId, setGradeId] = useState('')
   const [classId, setClassId] = useState('')
+  const [focusGroupId, setFocusGroupId] = useState('')
   const [includeAbsent, setIncludeAbsent] = useState(false)
 
   const examProjects = useMemo(() => {
@@ -55,7 +57,7 @@ export function ExamScoreOverview({
 
   const schoolOptions = useMemo(() => {
     const set = new Set<string>()
-    tags.data.forEach(t => { if (t.name) set.add(t.name) })
+    tags.data.filter(t => t.category === 'school').forEach(t => { if (t.name) set.add(t.name) })
     projects.data.forEach(p => (p.school_tags || []).forEach((s: string) => set.add(s)))
     return [...set].sort().map(s => ({ value: s, label: s }))
   }, [tags.data, projects.data])
@@ -88,6 +90,7 @@ export function ExamScoreOverview({
             onChange={value => {
               setSchoolFilter(value || '')
               setClassId('')
+              setFocusGroupId('')
             }}
           />
           <Select
@@ -105,7 +108,21 @@ export function ExamScoreOverview({
               setChosenProject(value)
               setGradeId('')
               setClassId('')
+              setFocusGroupId('')
             }}
+          />
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="查看范围（默认全部科目）"
+            style={{ minWidth: 200 }}
+            value={focusGroupId || undefined}
+            options={(data?.subjects || []).map(s => ({
+              value: s.group_id,
+              label: [s.subject_name, s.grade_name, s.group_name].filter(Boolean).join(' · '),
+            }))}
+            onChange={value => setFocusGroupId(value || '')}
           />
           <Select
             allowClear
@@ -131,9 +148,11 @@ export function ExamScoreOverview({
             }))}
             onChange={value => setClassId(value || '')}
           />
-          <Checkbox checked={includeAbsent} onChange={e => setIncludeAbsent(e.target.checked)}>
-            缺考按 0 分计入统计
-          </Checkbox>
+          {!focusGroupId && (
+            <Checkbox checked={includeAbsent} onChange={e => setIncludeAbsent(e.target.checked)}>
+              缺考按 0 分计入统计
+            </Checkbox>
+          )}
           <Button onClick={() => void overview.reload()} loading={overview.loading} disabled={!projectId}>
             刷新
           </Button>
@@ -144,6 +163,14 @@ export function ExamScoreOverview({
         <Card>
           <Empty description={projects.loading ? '正在加载考试项目…' : '当前筛选下暂无考试项目'} />
         </Card>
+      ) : focusGroupId ? (
+        <SingleSubjectOverview
+          key={focusGroupId}
+          groupId={focusGroupId}
+          classIds={classId ? [classId] : undefined}
+          schoolTags={schoolFilter ? [schoolFilter] : undefined}
+          onBack={() => setFocusGroupId('')}
+        />
       ) : (
         <>
           {data?.in_progress && (
@@ -229,16 +256,21 @@ export function ExamScoreOverview({
                 { title: '得分率', dataIndex: 'score_rate', align: 'right', render: v => fmt(v, '%') },
                 { title: '及格率', dataIndex: 'pass_rate', align: 'right', render: v => fmt(v, '%') },
                 { title: '优秀率', dataIndex: 'excellent_rate', align: 'right', render: v => fmt(v, '%') },
-                ...(onOpenCard
-                  ? [{
-                      title: '操作',
-                      render: (_: unknown, row: Row) => (
+                {
+                  title: '操作',
+                  render: (_: unknown, row: Row) => (
+                    <Space size={4}>
+                      <Button size="small" type="link" onClick={() => setFocusGroupId(row.group_id)}>
+                        单科总览
+                      </Button>
+                      {onOpenCard && (
                         <Button size="small" type="link" onClick={() => onOpenCard(data!.project_id, row.group_id)}>
-                          单科明细
+                          项目明细
                         </Button>
-                      ),
-                    }]
-                  : []),
+                      )}
+                    </Space>
+                  ),
+                },
               ]}
             />
           </Card>

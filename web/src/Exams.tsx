@@ -570,7 +570,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const recentProjects = recent.flatMap(id => projects.data.filter(p => p.id === id))
   const schoolTagOptions = [
     ...new Set([
-      ...schoolTags.data.map(t => String(t.name)),
+      ...schoolTags.data.filter(t => t.category === 'school').map(t => String(t.name)),
       ...projects.data.flatMap(p => (Array.isArray(p.school_tags) ? p.school_tags.map(String) : [])),
     ].filter(Boolean)),
   ].sort().map(name => ({ value: name, label: name }))
@@ -1037,14 +1037,14 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                       />
                     </Space>
                   </Modal>
-                  {projects.data.length > 0 && !filteredProjects.data.length && (
+                    {projects.data.length > 0 && !filteredProjects.data.length && (
                     <Alert
                       style={{ marginTop: 12 }}
                       type="info"
                       showIcon
-                      message="此状态下暂无考试项目"
+                      message="此筛选条件下暂无考试项目"
                       action={
-                        <Button size="small" onClick={() => setStatusFilter('all')}>
+                        <Button size="small" onClick={() => { setStatusFilter('all'); setSchoolFilter('') }}>
                           查看全部考试项目
                         </Button>
                       }

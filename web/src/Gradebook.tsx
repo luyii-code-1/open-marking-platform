@@ -99,7 +99,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
   const projectName = projects.data.find(p => p.id === project)?.name || ''
   const schoolOptions = useMemo(() => {
     const names = new Set<string>()
-    schoolTags.data.forEach(t => { if (t.name) names.add(String(t.name)) })
+    schoolTags.data.filter(t => t.category === 'school').forEach(t => { if (t.name) names.add(String(t.name)) })
     projects.data.forEach(p => (p.school_tags || []).forEach((s: string) => names.add(s)))
     return [...names].sort().map(s => ({ label: s, value: s }))
   }, [schoolTags.data, projects.data])

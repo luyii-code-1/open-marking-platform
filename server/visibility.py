@@ -90,6 +90,15 @@ def _format_school_scope(mode: str, allowed_schools: set[str] | None) -> str:
     return '学校：' + '、'.join(sorted(allowed_schools))
 
 
+def _resolve_leader_subjects(sc: dict, taught_subjects: set[str]):
+    explicit = [str(s).strip() for s in (sc.get('subjects') or []) if str(s).strip()]
+    mode = sc.get('subject_mode') or ('selected' if explicit else 'inherit')
+    if mode == 'all':
+        return True, frozenset(), '全部学科'
+    chosen = sorted(set(explicit)) if mode == 'selected' else sorted(taught_subjects)
+    return False, frozenset(chosen), ('、'.join(chosen) if chosen else '未设学科')
+
+
 def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
     """Resolve effective teaching and permission-tag rules for a user."""
     all_classes = objects(db, 'classes')
@@ -146,7 +155,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
     if '学科组长' in profile_tags:
         sc = scopes.get('subject_leader') if isinstance(scopes.get('subject_leader'), dict) else {}
         target_grades = set(sc.get('grade_ids') or []) or taught_grades
-        target_subjects = {str(s).strip() for s in (sc.get('subjects') or []) if str(s).strip()} or taught_subjects
+        all_subs, target_subjects, subj_text = _resolve_leader_subjects(sc, taught_subjects)
         school_mode = sc.get('school_mode', 'inherit')
         allowed_schools = _resolve_target_schools(school_mode, sc.get('school_tags'), teacher_schools_set)
         matched_cids = frozenset(
@@ -154,13 +163,12 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
             if c.get('grade_id') in target_grades and _class_matches_schools(c, allowed_schools, school_names)
         )
         grade_text = '、'.join(grades_map.get(gid, gid) for gid in sorted(target_grades)) if target_grades else '未设年级'
-        subj_text = '、'.join(sorted(target_subjects)) if target_subjects else '未设学科'
         summary = f"{_format_school_scope(school_mode, allowed_schools)} · {grade_text} · {subj_text} · 含未发布"
         rules.append(PermissionRule(
             tag_name='学科组长',
             class_ids=matched_cids,
-            all_subjects=False,
-            subjects=frozenset(target_subjects),
+            all_subjects=all_subs,
+            subjects=target_subjects,
             include_unpublished=True,
             summary=summary,
             color=meta_colors.get('role:subject_leader') or 'cyan',
@@ -180,6 +188,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
     if '年级段长' in profile_tags:
         sc = scopes.get('grade_leader') if isinstance(scopes.get('grade_leader'), dict) else {}
         target_grades = set(sc.get('grade_ids') or []) or taught_grades
+        all_subs, target_subjects, subj_text = _resolve_leader_subjects(sc, taught_subjects)
         school_mode = sc.get('school_mode', 'inherit')
         allowed_schools = _resolve_target_schools(school_mode, sc.get('school_tags'), teacher_schools_set)
         matched_cids = frozenset(
@@ -187,12 +196,12 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
             if c.get('grade_id') in target_grades and _class_matches_schools(c, allowed_schools, school_names)
         )
         grade_text = '、'.join(grades_map.get(gid, gid) for gid in sorted(target_grades)) if target_grades else '未设年级'
-        summary = f"{_format_school_scope(school_mode, allowed_schools)} · {grade_text} · 全部学科 · 含未发布"
+        summary = f"{_format_school_scope(school_mode, allowed_schools)} · {grade_text} · {subj_text} · 含未发布"
         rules.append(PermissionRule(
             tag_name='年级段长',
             class_ids=matched_cids,
-            all_subjects=True,
-            subjects=frozenset(),
+            all_subjects=all_subs,
+            subjects=target_subjects,
             include_unpublished=True,
             summary=summary,
             color=meta_colors.get('role:grade_leader') or 'volcano',

@@ -47,7 +47,14 @@ def _clean_leader_scope(raw: object, valid_grades: set[str], allow_subjects: boo
         raise HTTPException(422, '指定学校时请选择至少一个学校标签')
     out: dict = {'grade_ids': gids, 'school_mode': school_mode, 'school_tags': school_tags}
     if allow_subjects:
-        out['subjects'] = sorted({str(s).strip() for s in (raw.get('subjects') or []) if str(s).strip()})[:50]
+        subjects = sorted({str(s).strip() for s in (raw.get('subjects') or []) if str(s).strip()})[:50]
+        subject_mode = raw.get('subject_mode') or ('selected' if subjects else 'inherit')
+        if subject_mode not in ('inherit', 'selected', 'all'):
+            raise HTTPException(422, '学科范围设置无效')
+        if subject_mode == 'selected' and not subjects:
+            raise HTTPException(422, '手动指定负责学科时请选择至少一个科目')
+        out['subject_mode'] = subject_mode
+        out['subjects'] = subjects if subject_mode == 'selected' else []
     return out
 
 
@@ -88,7 +95,7 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
         if 'subject_leader' in raw_scopes:
             clean_scopes['subject_leader'] = _clean_leader_scope(raw_scopes['subject_leader'], valid_grades, allow_subjects=True)
         if 'grade_leader' in raw_scopes:
-            clean_scopes['grade_leader'] = _clean_leader_scope(raw_scopes['grade_leader'], valid_grades, allow_subjects=False)
+            clean_scopes['grade_leader'] = _clean_leader_scope(raw_scopes['grade_leader'], valid_grades, allow_subjects=True)
     else:
         clean_scopes = existing_profile.get('permission_scopes') or {}
 

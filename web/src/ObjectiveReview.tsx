@@ -425,7 +425,7 @@ export function ObjectiveReview() {
 
   const schoolOptions = useMemo(() => {
     const set = new Set<string>()
-    tags.data.forEach(t => { if (t.name) set.add(t.name) })
+    tags.data.filter(t => t.category === 'school').forEach(t => { if (t.name) set.add(t.name) })
     projects.data.forEach(p => (p.school_tags || []).forEach((s: string) => set.add(s)))
     return [...set].sort().map(s => ({ value: s, label: s }))
   }, [tags.data, projects.data])

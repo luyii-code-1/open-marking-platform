@@ -121,7 +121,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
   useEffect(()=>{if(initialProject)setLocalScope({project:initialProject})},[initialProject])
   useEffect(()=>{if(refreshKey)void catalog.reload()},[refreshKey])
   const allProjects=catalog.data.projects
-  const schoolOptions=[...new Set([...schoolTags.data.map(t=>String(t.name)),...allProjects.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
+  const schoolOptions=[...new Set([...schoolTags.data.filter(t=>t.category==='school').map(t=>String(t.name)),...allProjects.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
   const projects=schoolFilter?allProjects.filter(p=>(Array.isArray(p.school_tags)&&p.school_tags.includes(schoolFilter))||(Array.isArray(p.classes)&&p.classes.some((c:Row)=>Array.isArray(c.schools)&&c.schools.includes(schoolFilter)))):allProjects
   const project=projectId?allProjects.find(p=>p.id===projectId):groupId?allProjects.find(p=>p.cards.some((g:Row)=>g.id===groupId)):choice?projects.find(p=>p.id===choice):projects[0]
   const fixed=groupId?project?.cards.find((c:Row)=>c.id===groupId):undefined
