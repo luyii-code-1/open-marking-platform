@@ -31,8 +31,12 @@ function formatMetricValue(value: unknown, metric: string) {
   return isRateMetric(metric) ? `${value}%` : String(value)
 }
 
-export function ComparisonExport({ ids, onClose, initialFormat = 'xlsx' }: { ids: string[]; onClose: () => void; initialFormat?: string }) {
-  const baseParams = useMemo(() => new URLSearchParams({ scope_ids: ids.join(',') }), [ids])
+export function ComparisonExport({ ids, schoolTag, onClose, initialFormat = 'xlsx' }: { ids: string[]; schoolTag?: string; onClose: () => void; initialFormat?: string }) {
+  const baseParams = useMemo(() => {
+    const params = new URLSearchParams({ scope_ids: ids.join(',') })
+    if (schoolTag) params.set('school_tag', schoolTag)
+    return params
+  }, [ids, schoolTag])
   return (
     <ExportPreviewModal
       title="对比导出预览"

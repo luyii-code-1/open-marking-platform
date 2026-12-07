@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from .answer_slices import sync as sync_answer_slices
-from .cache import cached_json
+from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects, put
 from .dependencies import admin, require
 from .lifecycle import RESULTS_REVIEW_GUIDE, writable
@@ -39,6 +39,7 @@ def group_objective_review(
         domains,
         60,
         lambda: _build_objective_review(group_id, school_tag, class_id, q, filter_mode),
+        epoch_fn=db_audit_epoch,
     )
 
 
@@ -148,7 +149,7 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
             if cls_id:
                 class_options[cls_id] = {'id': cls_id, 'name': cls_name, 'grade': grade_name, 'school_tags': s_tags}
 
-            if school_tag and school_tag not in s_tags and school_tag not in project_schools:
+            if school_tag and school_tag not in s_tags:
                 continue
             if class_id and cls_id != class_id:
                 continue
@@ -389,6 +390,7 @@ def reprocess_submission_objective(
         except (ValueError, FileNotFoundError) as error:
             failed_pages.append({'page_id': page['id'], 'reason': str(error)})
 
+    succeeded_qids = set()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         submission = require(db, submission_id, 'submissions')
@@ -404,14 +406,15 @@ def reprocess_submission_objective(
             current_page['selections'] = {**current_page.get('selections', {}), **filtered}
             put(db, 'pages', current_page, current['id'])
             updated_pages += 1
+            succeeded_qids.update(filtered.keys())
 
         cleared_overrides = refresh_submission_after_omr(
             db,
             submission,
             template,
             current['id'],
-            clear_overrides=clear_overrides,
-            question_ids=question_ids,
+            clear_overrides=bool(clear_overrides and updated_pages > 0),
+            question_ids=list(succeeded_qids) if (clear_overrides and updated_pages > 0) else question_ids,
         )
         refreshed_pages = [get(db, pid, 'pages') for pid in submission.get('pages', [])]
         eff_map = {}

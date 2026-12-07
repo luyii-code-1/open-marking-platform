@@ -4,7 +4,7 @@ import secrets
 import time
 from typing import Annotated
 from fastapi import Depends, Header, HTTPException, Request
-from .cache import cached_json
+from .cache import cached_json, has_pending_bumps
 from .db import connect, get
 
 
@@ -62,7 +62,7 @@ def user(authorization: Annotated[str | None, Header()] = None,request:Request=N
                 return None
             return dict(row)
 
-    cached = cached_json('session', token_digest, ('sessions', 'users'), 30, _load_session)
+    cached = cached_json('session', token_digest, ('sessions', 'users'), 30, _load_session, skip=has_pending_bumps('sessions', 'users'))
     if cached and cached.get('expires', 0) > time.time():
         person = {k: cached[k] for k in ('id', 'username', 'name', 'role')}
         set_request_actor(request, person)

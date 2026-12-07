@@ -59,16 +59,16 @@ const SHELL=new Set(${JSON.stringify(shell)}),CORE=${JSON.stringify(core)},REVIE
 const CORE_MARK='/.omp-split-shell',REVIEW_MARK='/.omp-offline-review';
 const readyClients=new Set();
 let pending=null,warmingCore,warmingReview;
-function isHtmlResponse(response){return /text\/html|application\/xhtml/i.test(response?.headers?.get?.('Content-Type')||'');}
+function isHtmlResponse(response){return /text\\/html|application\\/xhtml/i.test(response?.headers?.get?.('Content-Type')||'');}
 async function isValidCachedAsset(url,response){
   if(!response||response.status!==200||response.redirected)return false;
-  if(/\.html$/i.test(url)){
+  if(/\\.html$/i.test(url)){
     const text=await response.clone().text();
     return text.includes('<meta name="omp-build" content="'+VERSION+'">');
   }
   const ct=response.headers?.get?.('Content-Type')||'';
   if(/html/i.test(ct))return false;
-  if(!ct&&/\.(js|css|webmanifest|json)$/i.test(url)){
+  if(!ct&&/\\.(js|css|webmanifest|json)$/i.test(url)){
     const head=(await response.clone().text()).slice(0,256).trimStart().toLowerCase();
     if(head.startsWith('<!doctype html')||head.startsWith('<html'))return false;
   }
@@ -77,10 +77,14 @@ async function isValidCachedAsset(url,response){
 async function probeWafBlocked(){
   try{
     const response=await fetch('/index.html',{cache:'no-store',headers:{Accept:'application/json'}});
-    if(response.status===468||isHtmlResponse(response))return true;
+    if(response.status===468)return true;
     if(response.status===401){
       const data=await response.json().catch(()=>({}));
       if(data&&data.code==='pow_required')return true;
+    }
+    if(isHtmlResponse(response)){
+      const text=await response.text().catch(()=>'');
+      if(!text.includes('<meta name="omp-build" content="'+VERSION+'">'))return true;
     }
   }catch{}
   return false;
@@ -224,7 +228,7 @@ self.addEventListener('fetch',event=>{
       for(const key of await caches.keys())if(key.startsWith(PREFIX)&&key!==CACHE){const response=await (await caches.open(key)).match(url.pathname);if(response)return response;}
     }
     const response=await fetch(request);
-    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')&&(!/\.html$/i.test(url.pathname)?await isValidCachedAsset(url.pathname,response):false)){
+    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')&&(!/\\.html$/i.test(url.pathname)?await isValidCachedAsset(url.pathname,response):false)){
       event.waitUntil(cache.put(url.pathname,response.clone()).catch(()=>{}));
     }
     return response;

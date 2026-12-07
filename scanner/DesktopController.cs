@@ -912,7 +912,7 @@ public sealed class DesktopController : IDisposable
     private async Task ProcessRecognition()
     {
         var inFlight = new List<Task>();
-        async Task RunOneJobAsync(RecognitionJob job)
+        async Task RunOneJobAsync((BatchRow Batch, PageRow Page) job)
         {
             var batch = job.Batch;
             var page = job.Page;
@@ -1248,6 +1248,7 @@ public sealed class DesktopController : IDisposable
             try
             {
                 var uploadThreads = ScanSettings.ResolveUploadThreads();
+                using var uploadLimiter = new SemaphoreSlim(uploadThreads, uploadThreads);
                 Notify($"正在并发提交题卡并核对入库回执（{uploadThreads} 线程）。");
                 await Parallel.ForEachAsync(
                     requested,
@@ -1258,7 +1259,7 @@ public sealed class DesktopController : IDisposable
                         if (!pages.Any(p => p.Status == "pending" && p.RecognitionJson != "{}") && batch.Status != "local_paired") return;
                         try
                         {
-                            if (await UploadReadyBatchAsync(_api, batch, pages, false, ct, () => Interlocked.Increment(ref uploadedPages)))
+                            if (await UploadReadyBatchAsync(_api, batch, pages, false, ct, () => Interlocked.Increment(ref uploadedPages), false, uploadLimiter))
                                 Notify("批次已同步并由服务器确认。");
                         }
                         catch (ApiException error) when (error.StatusCode is 403 or 404 or 409 or 422)
@@ -1288,7 +1289,7 @@ public sealed class DesktopController : IDisposable
         }
     }
 
-    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false)
+    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false,SemaphoreSlim? uploadLimiter=null)
     {
         var registered=confirmOnly ? await api.Get($"scan-batches/{batch.Id}",cancel) : await api.RegisterBatch(batch,cancel);
         if(Text(registered,"status")!="paired")
@@ -1312,17 +1313,25 @@ public sealed class DesktopController : IDisposable
                 new ParallelOptions { MaxDegreeOfParallelism = uploadThreads, CancellationToken = cancel },
                 async (page, ct) =>
                 {
-                    JsonElement? legacyRemote = null;
-                    if (previousUploads is not null && page.LegacyJpeg && page.UploadSha256.Length == 0
-                        && previousUploads.TryGetValue(page.CaptureId, out var remote))
+                    if (uploadLimiter is not null) await uploadLimiter.WaitAsync(ct);
+                    try
                     {
-                        legacyRemote = remote;
+                        JsonElement? legacyRemote = null;
+                        if (previousUploads is not null && page.LegacyJpeg && page.UploadSha256.Length == 0
+                            && previousUploads.TryGetValue(page.CaptureId, out var remote))
+                        {
+                            legacyRemote = remote;
+                        }
+                        var sheet = await PrepareSheet(page, legacyRemote);
+                        var accepted = await api.UploadProcessedSmart(page, _queue.Root, sheet, ScanSettings.DirectRosUpload, ct);
+                        ApplyRemote(page, accepted);
+                        uploadedPage();
+                        if (!normalOnly) Notify();
                     }
-                    var sheet = await PrepareSheet(page, legacyRemote);
-                    var accepted = await api.UploadProcessedSmart(page, _queue.Root, sheet, ScanSettings.DirectRosUpload, ct);
-                    ApplyRemote(page, accepted);
-                    uploadedPage();
-                    if (!normalOnly) Notify();
+                    finally
+                    {
+                        uploadLimiter?.Release();
+                    }
                 });
 
             if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
@@ -2268,6 +2277,7 @@ public sealed class DesktopController : IDisposable
         var startedUnits = new HashSet<string>(StringComparer.Ordinal);
         using var pauseCts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var uploadThreads = ScanSettings.ResolveUploadThreads();
+        using var uploadLimiter = new SemaphoreSlim(uploadThreads, uploadThreads);
 
         _diagnostics.Record(diagnosticScope,"upload_started",pages:units.Sum(unit=>unit.PendingFaceCount));
         try
@@ -2335,7 +2345,7 @@ public sealed class DesktopController : IDisposable
                                 {
                                     itemStatus = "skipped"; itemReason = "该单元页面已全部排除";
                                 }
-                                else if (await UploadReadyBatchAsync(_api!, unitBatch, pages, true, ct, () => Interlocked.Increment(ref uploadedPages), confirmOnly))
+                                else if (await UploadReadyBatchAsync(_api!, unitBatch, pages, true, ct, () => Interlocked.Increment(ref uploadedPages), confirmOnly, uploadLimiter))
                                 {
                                     itemStatus = "succeeded"; itemReason = $"服务端已确认（{unit.ModeLabel} · {unit.SheetCount} 张）";
                                 }

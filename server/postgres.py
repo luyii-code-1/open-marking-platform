@@ -70,10 +70,12 @@ def open_connection(dsn):
     with _pool_lock:
         pool = _pools.get(dsn)
         if pool is None:
+            pool_max = max(1, int(os.getenv('OMP_DB_POOL_SIZE', '24')))
+            pool_min = min(pool_max, max(0, int(os.getenv('OMP_DB_POOL_MIN', '2'))))
             pool = ConnectionPool(
                 dsn,
-                min_size=int(os.getenv('OMP_DB_POOL_MIN', '2')),
-                max_size=int(os.getenv('OMP_DB_POOL_SIZE', '24')),
+                min_size=pool_min,
+                max_size=pool_max,
                 max_idle=300,
                 timeout=30,
                 kwargs={'autocommit': True, 'row_factory': _row_factory, 'connect_timeout': 8},

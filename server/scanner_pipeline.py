@@ -5,7 +5,7 @@ import json
 import time
 import zipfile
 from string import ascii_uppercase
-from uuid import UUID
+from uuid import UUID, uuid4
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -80,7 +80,7 @@ def catalog(exam_status: ExamStatusFilter='all', school_tag: str | None = None, 
         db.execute('BEGIN')
         subjects=objects(db,'subjects');groups=objects(db,'groups')
         projects=filter_projects(project_views(db,objects(db,'projects'),subjects,groups),exam_status,school_tag=school_tag)
-        if exam_status!='all':
+        if exam_status!='all' or school_tag:
             project_ids={p['id'] for p in projects}
             subjects=[s for s in subjects if s.get('project_id') in project_ids]
             subject_ids={s['id'] for s in subjects}
@@ -437,7 +437,12 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
         existing = get(db, capture_id, 'pages')
         if existing:
-            if existing.get('batch_id') != identifier or existing.get('side') != side or existing.get('sequence') != sequence:
+            if (
+                existing.get('batch_id') != identifier
+                or existing.get('side') != side
+                or existing.get('sequence') != sequence
+                or (existing.get('normalized_sha256') and existing.get('normalized_sha256') != sha256)
+            ):
                 raise HTTPException(409, '捕获编号已用于其他页面内容')
             return {'mode': 'already_uploaded', 'capture_id': capture_id, 'page': existing}
         if group.get('template_id') != template['id']: raise HTTPException(409, '本批次题卡已更换，请使用当前正式题卡新建批次')
@@ -449,8 +454,9 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         provider = Storage(project_id=project_id)
         if provider.kind in ('s3', 'ros'):
             relative = f'pages/{capture_id}.jpg'
-            key = f'projects/{project_id}/{relative}'
-            upload_url = provider.presigned_put_url(key, content_type=content_type, expires=300)
+            final_key = f'projects/{project_id}/{relative}'
+            staging_key = f'projects/{project_id}/staging/pages/{capture_id}/{uuid4().hex}.jpg'
+            upload_url = provider.presigned_put_url(staging_key, content_type=content_type, expires=300)
             if upload_url:
                 expires_at = time.time() + 300
                 old_intent = next(iter(find(db, 'scanner-upload-intents', capture_id=capture_id)), {})
@@ -463,7 +469,8 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                     'backend': provider.kind,
                     'location': provider.location(),
                     'relative': relative,
-                    'object_key': key,
+                    'staging_key': staging_key,
+                    'object_key': final_key,
                     'sha256': sha256,
                     'size': size,
                     'content_type': content_type,
@@ -473,7 +480,7 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                     'mode': 'ros_presigned',
                     'capture_id': capture_id,
                     'relative': relative,
-                    'object_key': key,
+                    'object_key': staging_key,
                     'upload_url': upload_url,
                     'method': 'PUT',
                     'headers': {'Content-Type': content_type},
@@ -508,6 +515,12 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             if (existing.get('batch_id') != identifier or existing.get('side') != side or existing.get('sequence') != sequence
                     or existing.get('sha256') != manifest.get('source_sha256') or existing.get('normalized_sha256') != manifest.get('normalized_sha256')):
                 raise HTTPException(409, '捕获编号已用于其他页面内容')
+            req_corr = manifest.get('operator_correction') or {}
+            ext_corr = existing.get('operator_correction') or {}
+            if (req_corr.get('candidate_number') and req_corr.get('candidate_number') != existing.get('candidate_number')) or (
+                'absent_mark' in req_corr and bool(req_corr.get('absent_mark')) != bool(existing.get('absent_mark'))
+            ) or (ext_corr and req_corr and req_corr != ext_corr):
+                raise HTTPException(409, '页面已入库且本地更正与云端不一致，请在云端核查')
             return existing
         intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
         if not intent:
@@ -516,7 +529,8 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             raise HTTPException(409, '直传凭据已过期，请重新注册并上传')
 
     provider = for_reference({'connection_id': intent.get('connection_id'), 'backend': intent.get('backend'), 'location': intent.get('location')})
-    corrected = provider.read_bytes(intent['object_key'])
+    source_key = intent.get('staging_key') or intent['object_key']
+    corrected = provider.read_bytes(source_key)
     if len(corrected) > LIMIT:
         raise HTTPException(413, '单个扫描文件超过30MB')
     digest = checksum(corrected)
@@ -524,6 +538,9 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
         raise HTTPException(422, '对象存储文件摘要与本地识读不一致')
     width, height = dimensions(template)
     _validate_image_bytes(corrected, (width * 4, height * 4), 'JPEG')
+    if source_key != intent['object_key']:
+        provider.put_bytes(intent['object_key'], corrected, content_type=intent.get('content_type') or 'image/jpeg')
+        provider.delete_object(source_key)
 
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')

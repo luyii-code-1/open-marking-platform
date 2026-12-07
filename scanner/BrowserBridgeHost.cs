@@ -113,8 +113,11 @@ public static class BrowserBridgeHost
 
         void OpenBrowserDesk()
         {
-            var baseUrl = controller.Server.Length > 0 ? controller.Server : "https://omp.suda288.com";
-            var uri = new Uri(new Uri(baseUrl.TrimEnd('/') + "/"), $"scanner.html?bridgePort={port}");
+            var url = controller.Server.Length > 0
+                ? controller.PageUrl()
+                : "https://omp.suda288.com/scanner.html";
+            var sep = url.Contains('?') ? '&' : '?';
+            var uri = new Uri($"{url}{sep}bridgePort={port}");
             try
             {
                 Process.Start(new ProcessStartInfo(uri.ToString()) { UseShellExecute = true });
@@ -174,19 +177,16 @@ public static class BrowserBridgeHost
 
     private static bool IsAllowedOrigin(string? origin, string configuredServer)
     {
-        if (string.IsNullOrWhiteSpace(origin)) return true;
+        if (string.IsNullOrWhiteSpace(origin)) return false;
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
         if (uri.Scheme is not ("http" or "https")) return false;
         if (uri.Host is "localhost" or "127.0.0.1" or "::1") return true;
-        if (uri.Host.Equals("omp.suda288.com", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".suda288.com", StringComparison.OrdinalIgnoreCase))
-            return true;
         if (!string.IsNullOrWhiteSpace(configuredServer) && Uri.TryCreate(configuredServer, UriKind.Absolute, out var srv))
         {
             return string.Equals(uri.Host, srv.Host, StringComparison.OrdinalIgnoreCase)
                 && uri.Port == srv.Port && uri.Scheme == srv.Scheme;
         }
-        return false;
+        return uri.Scheme == "https" && uri.IsDefaultPort && uri.Host.Equals("omp.suda288.com", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void ApplyCors(HttpListenerResponse response, string? origin)

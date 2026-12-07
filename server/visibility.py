@@ -29,6 +29,8 @@ class PermissionContext:
     def can_view(self, class_id: str, subject_name: str, *, published: bool = True) -> bool:
         subject = (subject_name or '').strip()
         for rule in self.rules:
+            if not published and not rule.include_unpublished:
+                continue
             if class_id not in rule.class_ids:
                 continue
             if rule.all_subjects or (subject and subject in rule.subjects):
@@ -39,12 +41,16 @@ class PermissionContext:
         subject = (subject_name or '').strip()
         allowed: set[str] = set()
         for rule in self.rules:
+            if not published and not rule.include_unpublished:
+                continue
             if rule.all_subjects or (subject and subject in rule.subjects):
                 allowed.update(rule.class_ids)
         return allowed
 
     def all_subjects_for_class(self, class_id: str, *, published: bool = True) -> bool:
         for rule in self.rules:
+            if not published and not rule.include_unpublished:
+                continue
             if class_id in rule.class_ids and rule.all_subjects:
                 return True
         return False
@@ -52,11 +58,13 @@ class PermissionContext:
     def covered_class_ids(self, *, published: bool | None = None) -> set[str]:
         ids: set[str] = set()
         for rule in self.rules:
+            if published is False and not rule.include_unpublished:
+                continue
             ids.update(rule.class_ids)
         return ids
 
     def can_view_unpublished(self) -> bool:
-        return bool(self.covered_class_ids())
+        return bool(self.covered_class_ids(published=False))
 
 
 def _class_schools(cls: dict, school_names: frozenset[str]) -> set[str]:

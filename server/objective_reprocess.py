@@ -60,7 +60,7 @@ def refresh_submission_after_omr(db, submission, template, actor, *, clear_overr
     return cleared
 
 
-def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, allowed_question_ids):
+def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, allowed_question_ids, succeeded_page_qids):
     if not pending_updates:
         return 0
     updated_count = 0
@@ -79,6 +79,7 @@ def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, 
             current['selections'] = {**current.get('selections', {}), **filtered}
             put(db, 'pages', current, actor)
             updated_count += 1
+            succeeded_page_qids.setdefault(page['id'], set()).update(filtered.keys())
     return updated_count
 
 
@@ -150,6 +151,7 @@ def perform(job, progress):
     updated = 0
     failed = []
     pending_updates = []
+    succeeded_page_qids = {}
     processed = 0
     max_workers = max(1, min(total, int(os.getenv('OMP_OBJECTIVE_WORKERS', str(min(8, max(4, (os.cpu_count() or 4) * 2)))))))
 
@@ -169,16 +171,16 @@ def perform(job, progress):
             except (ValueError, FileNotFoundError) as error:
                 failed.append({'page_id': page['id'], 'reason': str(error)})
             if len(pending_updates) >= 20:
-                updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids)
+                updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids, succeeded_page_qids)
                 pending_updates.clear()
             progress(processed, total, '多线程重新识别客观题填涂')
 
     if pending_updates:
-        updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids)
+        updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids, succeeded_page_qids)
         pending_updates.clear()
 
     affected_subs = 0
-    page_to_sub_ids = {}
+    sub_succeeded_qids = {}
     with connect() as db:
         guard(db, ownership)
         for sub in find(db, 'submissions', group_id=group_id):
@@ -186,21 +188,29 @@ def perform(job, progress):
                 continue
             if target_sub_ids and sub['id'] not in target_sub_ids:
                 continue
+            qids_for_sub = set()
+            has_updated_page = False
             for pid in sub.get('pages', []):
-                page_to_sub_ids.setdefault(pid, set()).add(sub['id'])
-        target_refresh_subs = sorted({sid for item in work_items for sid in page_to_sub_ids.get(item[0]['id'], ())})
-        if target_refresh_subs:
+                if pid in succeeded_page_qids:
+                    has_updated_page = True
+                    qids_for_sub.update(succeeded_page_qids[pid])
+            if has_updated_page:
+                sub_succeeded_qids[sub['id']] = sorted(qids_for_sub)
+        if sub_succeeded_qids:
             db.execute('BEGIN IMMEDIATE')
             guard(db, ownership)
-            for sid in target_refresh_subs:
+            if require(db, group_id, 'groups').get('frozen'):
+                raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+            for sid in sorted(sub_succeeded_qids):
                 sub = get(db, sid, 'submissions')
                 if not sub or sub.get('status') == 'absent':
                     continue
                 tpl = templates_cache.get(sub.get('template_id')) or require(db, sub['template_id'], 'templates')
+                qids = sub_succeeded_qids[sid]
                 refresh_submission_after_omr(
                     db, sub, tpl, job['actor'],
-                    clear_overrides=clear_overrides,
-                    question_ids=target_q_ids,
+                    clear_overrides=bool(clear_overrides and qids),
+                    question_ids=qids if clear_overrides else target_q_ids,
                 )
                 affected_subs += 1
 

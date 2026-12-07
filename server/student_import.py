@@ -143,6 +143,7 @@ def plan(db, tables, settings, commit, actor):
         raise HTTPException(422, '请检查工作表和导入选项')
     report = dict(new=0, updated=0, skipped=0, duplicates=0, classes=0, errors=[], conflicts=[], sample=[])
     seen, actions, new_classes = {}, [], {}
+    pending_by_id = {}
     class_schools_to_add = defaultdict(set)
     schools_to_ensure = set()
     if fixed_school:
@@ -247,29 +248,47 @@ def plan(db, tables, settings, commit, actor):
                 report['sample'].append(sample)
 
             if old:
+                queued_idx = pending_by_id.get(old['id'])
+                effective_old = actions[queued_idx][0] if queued_idx is not None else old
+                effective_extras = actions[queued_idx][4] if queued_idx is not None else list(old.get('extra_candidate_numbers') or [])
+                effective_primary = actions[queued_idx][3] if queued_idx is not None else old['candidate_number']
+                effective_school = (actions[queued_idx][5] if queued_idx is not None else '') or row_school
                 if merged_by_name:
-                    old_all = all_numbers(old)
+                    old_all = all_numbers({**old, 'candidate_number': effective_primary, 'extra_candidate_numbers': effective_extras})
                     added = [n for n in row_numbers if n not in old_all]
                     old_school_tags = (set(cls.get('tags') or []) | set(old.get('tags') or [])) & school_names if cls else set()
-                    need_school_update = bool(row_school and row_school not in old_school_tags)
+                    need_school_update = bool(row_school and row_school not in old_school_tags and row_school != effective_school)
                     if not added and not need_school_update:
                         report['skipped'] += 1
                         continue
-                    report['updated'] += 1
-                    actions.append((old, key, name, old['candidate_number'], clean_extra_numbers([*(old.get('extra_candidate_numbers') or []), *row_numbers], primary=old['candidate_number']), row_school, True))
+                    merged_extras = clean_extra_numbers([*effective_extras, *row_numbers], primary=effective_primary)
+                    if queued_idx is not None:
+                        prev = actions[queued_idx]
+                        actions[queued_idx] = (prev[0], prev[1], prev[2], prev[3], merged_extras, prev[5] or row_school, prev[6])
+                    else:
+                        report['updated'] += 1
+                        pending_by_id[old['id']] = len(actions)
+                        actions.append((old, key, name, effective_primary, merged_extras, row_school, True))
                     continue
 
-                old_extras = list(old.get('extra_candidate_numbers') or [])
-                merged_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=old['candidate_number']) if policy == 'update' else extras
+                old_extras = effective_extras
+                merged_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=effective_primary) if policy == 'update' else extras
                 old_cls = next((c for c_list in classes.values() for c in c_list if c['id'] == old.get('class_id')), None)
                 old_schools = ((set(old_cls.get('tags') or []) if old_cls else set()) | set(old.get('tags') or [])) & school_names
-                if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(all_numbers(old))) and (not row_school or row_school in old_schools):
+                cur_all = all_numbers({**old, 'candidate_number': effective_primary, 'extra_candidate_numbers': old_extras})
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(cur_all)) and (not row_school or row_school in old_schools or row_school == effective_school):
                     report['skipped'] += 1
                     continue
-                if cls and old['class_id'] == cls['id'] and old['name'] == name and (not set(row_numbers).issubset(set(all_numbers(old))) or (row_school and row_school not in old_schools)):
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and (not set(row_numbers).issubset(set(cur_all)) or (row_school and row_school not in old_schools)):
                     # Same student with additional candidate numbers or school tag; update directly.
-                    report['updated'] += 1
-                    actions.append((old, key, name, old['candidate_number'], clean_extra_numbers([*old_extras, *row_numbers], primary=old['candidate_number']), row_school, True))
+                    next_extras = clean_extra_numbers([*old_extras, *row_numbers], primary=effective_primary)
+                    if queued_idx is not None:
+                        prev = actions[queued_idx]
+                        actions[queued_idx] = (prev[0], prev[1], prev[2], prev[3], next_extras, prev[5] or row_school, prev[6])
+                    else:
+                        report['updated'] += 1
+                        pending_by_id[old['id']] = len(actions)
+                        actions.append((old, key, name, effective_primary, next_extras, row_school, True))
                     continue
                 report['conflicts'].append(source + '：' + candidate + ' 已有不同姓名或班级')
                 if policy != 'update':
@@ -279,8 +298,14 @@ def plan(db, tables, settings, commit, actor):
                     new_classes[key] = grade
                 if row_school:
                     class_schools_to_add[key].add(row_school)
-                actions.append((old, key, name, candidate, merged_extras, row_school, False))
-                report['updated'] += 1
+                merged_update_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=candidate)
+                if queued_idx is not None:
+                    prev = actions[queued_idx]
+                    actions[queued_idx] = (prev[0], key, name, candidate, clean_extra_numbers([*prev[4], *merged_update_extras, prev[3]], primary=candidate), row_school or prev[5], False)
+                else:
+                    pending_by_id[old['id']] = len(actions)
+                    actions.append((old, key, name, candidate, merged_update_extras, row_school, False))
+                    report['updated'] += 1
                 continue
 
             if not cls:

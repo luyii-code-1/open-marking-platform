@@ -200,8 +200,6 @@ def _apply_unlink_to_copy(okind, obj, unlink_spec):
                 if isinstance(sc, dict) and (remove_tags & set(sc.get('school_tags') or [])):
                     sc = dict(sc)
                     sc['school_tags'] = [t for t in sc.get('school_tags', []) if t not in remove_tags]
-                    if sc.get('school_mode') == 'selected' and not sc['school_tags']:
-                        sc['school_mode'] = 'inherit'
                     scopes[key] = sc
             updated['permission_scopes'] = scopes
     elif okind == 'electives':

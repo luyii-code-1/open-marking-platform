@@ -424,8 +424,9 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
 
       {!!exportIds.length && (
         <ComparisonExport
-          key={`${exportIds.join(',')}:${exporting}`}
+          key={`${exportIds.join(',')}:${school}:${exporting}`}
           ids={exportIds}
+          schoolTag={school || undefined}
           initialFormat={exporting}
           onClose={() => {
             setExportIds([])

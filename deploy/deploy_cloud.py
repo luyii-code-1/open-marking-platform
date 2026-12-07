@@ -432,6 +432,11 @@ def main():
         domain_override_json=domain_override(domains,cdn_domain,cdn_origin_host)
         write(release+'/deploy/Caddyfile',content)
         write(release+'/'+DOMAIN_OVERRIDE,domain_override_json)
+        shared_dir=BASE+'/shared'
+        command('install -d -m 0755 '+shlex.quote(shared_dir))
+        with sftp.file(release+'/deploy/init-postgres.sql','rb') as stream:init_sql_bytes=stream.read()
+        write(shared_dir+'/Caddyfile',content,0o644)
+        write(shared_dir+'/init-postgres.sql',init_sql_bytes,0o644)
         old_caddy_content=b''
         old_domain_override=''
         if exists(old+'/deploy/Caddyfile'):
@@ -440,8 +445,11 @@ def main():
             with sftp.file(old+'/'+DOMAIN_OVERRIDE) as stream:old_domain_override=stream.read().decode()
         running_proxy_image=command("docker inspect --format '{{.Config.Image}}' omp-production-proxy-1 2>/dev/null || true")
         running_proxy_state=command("docker inspect --format '{{.State.Running}}' omp-production-proxy-1 2>/dev/null || true")
+        proxy_mounts=command("docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' omp-production-proxy-1 2>/dev/null || true")
+        proxy_uses_old_release='/releases/' in proxy_mounts and shared_dir not in proxy_mounts
         proxy_needs_update=(
             running_proxy_state!='true'
+            or proxy_uses_old_release
             or domains!=previous_domains
             or cdn_changed
             or old_caddy_content!=content
@@ -451,7 +459,7 @@ def main():
         release_compose=compose(release,include_domains=True,extra_overrides=local_overrides)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
-                'OMP_API_DOCS':'off','OMP_POW_ENABLED':'off'}
+                'OMP_API_DOCS':'off','OMP_POW_ENABLED':'off','OMP_SHARED_CONFIG':shared_dir}
         values.update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_HOST=cdn_origin_host)
         if not cdn_domain:
             values['OMP_CDN_ORIGIN_TOKEN']=''
@@ -462,6 +470,20 @@ def main():
         write(release+'/.env',set_environment(env,values))
         write(release+'/source-commit.txt',revision+'\n',0o644)
         command(release_compose+'config --quiet')
+        old_deps_sig=command(old_compose+'config --format json 2>/dev/null || true')
+        new_deps_sig=command(release_compose+'config --format json 2>/dev/null || true')
+        def _deps_slice(raw):
+            try:
+                parsed=json.loads(raw).get('services',{})
+                return json.dumps({k:parsed.get(k) for k in ('redis','postgres')},sort_keys=True)
+            except Exception:
+                return raw
+        deps_changed=(
+            _deps_slice(old_deps_sig)!=_deps_slice(new_deps_sig)
+            or command("docker inspect --format '{{.State.Running}}' omp-production-redis-1 2>/dev/null || true")!='true'
+            or command("docker inspect --format '{{.State.Running}}' omp-production-postgres-1 2>/dev/null || true")!='true'
+        )
+        deps_updated=False
         if not config_only:
             base_image=command("if docker image inspect openmarkingplatform/api:base >/dev/null 2>&1; then echo openmarkingplatform/api:base; else echo "+shlex.quote(image)+"; fi")
             if not re.fullmatch('[a-zA-Z0-9./:_-]+',base_image):raise RuntimeError('Invalid application base image reference')
@@ -515,7 +537,9 @@ def main():
             proxy_changed=True
             # The API resolves its trusted proxy address at startup.
             command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
-        command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 --timeout 90 redis postgres',timeout=180)
+        if deps_changed:
+            deps_updated=True
+            command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 --timeout 90 redis postgres',timeout=180)
         command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 api worker scheduler',timeout=240)
         url='https://'+selected
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
@@ -572,13 +596,25 @@ def main():
         phase('backup_rotation',**rotation)
         installers = prune_scanner_installers(command)
         phase('scanner_installer_retention', **installers)
-        # Prune older release directories (keep current and previous) and unused images/build cache.
+        # Prune older release directories (keep current, previous, and any release dir still bind-mounted by running containers).
         keep_releases={Path(release).name,Path(old).name}
+        mounted_sources=command(
+            "docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "
+            "omp-production-proxy-1 omp-production-postgres-1 omp-production-redis-1 "
+            "omp-production-api-1 omp-production-worker-1 2>/dev/null || true"
+        )
+        releases_prefix=BASE+'/releases/'
+        for src in mounted_sources.split():
+            if src.startswith(releases_prefix):
+                rel_name=src[len(releases_prefix):].split('/',1)[0]
+                if rel_name:
+                    keep_releases.add(rel_name)
         keep_images={'openmarkingplatform/api:base',tag,image}
+        prune_conditions=' '.join(f'[ "$b" != {shlex.quote(name)} ] &&' for name in sorted(keep_releases))
         prune_cmd=(
             'for d in '+BASE+'/releases/*; do '
             'b=$(basename "$d"); '
-            'if [ -d "$d" ] && [ "$b" != '+shlex.quote(Path(release).name)+' ] && [ "$b" != '+shlex.quote(Path(old).name)+' ]; then rm -rf "$d"; fi; '
+            'if [ -d "$d" ] && '+prune_conditions+' true; then rm -rf "$d"; fi; '
             'done; '
             'rm -rf '+shlex.quote(old+'/build')+'; '
             'for img in $(docker images --format "{{.Repository}}:{{.Tag}}" openmarkingplatform/api); do '
@@ -598,6 +634,8 @@ def main():
                 if pool_changed and previous_pow:
                     command(old_compose+'up -d --no-build --no-deps pow-pool',timeout=45)
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
+                if deps_updated:
+                    command(old_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 redis postgres',timeout=180)
                 if proxy_changed:
                     command(previous_up+'proxy',timeout=240)
                 command(previous_up+'api worker scheduler',timeout=240)

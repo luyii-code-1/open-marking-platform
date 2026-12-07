@@ -3,7 +3,7 @@ import time
 import hashlib
 import json
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from .cache import cached_json
+from .cache import cached_json, db_audit_epoch
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .statistics_sheet import uses_candidate_number
 from .db import connect, find, get, objects, put
@@ -181,6 +181,10 @@ def overview(db,group,current):
                  grade_id=group.get('grade_id'), grade_name=grade.get('name') or group.get('grade_name'),
                  group_name=group.get('name'))
     state['scans_purged']=bool(project.get('scans_purged'))
+    state['active_objective_reprocess']=any(
+        j.get('kind')=='objective-reprocess' and (j.get('payload') or {}).get('group_id')==group['id'] and j.get('status') in ('pending','running')
+        for j in (find(db,'jobs',project_id=project.get('id')) if project.get('id') else [])
+    )
     state['objective_reprocess_allowed']=bool(not group.get('frozen') and not state['scans_purged'] and any(q['type']!='subjective' for q in active.get('questions',[])) and any(b['recognized_pages'] for b in details))
     state['publication_actions']=publication_actions(state)
     state['publication_blockers']=[action['issue'] for action in state['publication_actions']]
@@ -201,7 +205,7 @@ def workflow(identifier:str,current=Depends(admin)):
                 return {'group_id':identifier,'batches':[{**batch,**progress[batch['id']]} for batch in batches]}
             return overview(db,group,current)
 
-    return cached_json('group-workflow', f"{identifier}:{current['id']}:{current['role']}", domains, 60, _compute)
+    return cached_json('group-workflow', f"{identifier}:{current['id']}:{current['role']}", domains, 60, _compute, epoch_fn=db_audit_epoch)
 
 
 @router.get('/groups/{identifier}/roster/changes')
@@ -246,14 +250,20 @@ def reprocess_objective(identifier:str,body:dict|None=Body(default=None),current
             payload['question_ids'] = question_ids
         if clear_overrides:
             payload['clear_overrides'] = True
+        req_qids = sorted(question_ids) if question_ids else None
         for job in find(db,'jobs',project_id=project_id):
             if job['kind']!='objective-reprocess' or job.get('status') not in ('pending','running'):
                 continue
             jp = job.get('payload') or {}
             if jp.get('group_id') != identifier:
                 continue
-            existing_subs = jp.get('submission_ids')
-            if existing_subs is None or (submission_ids is not None and sorted(existing_subs) == submission_ids and bool(jp.get('clear_overrides')) == clear_overrides):
+            existing_subs = sorted(jp.get('submission_ids') or []) if jp.get('submission_ids') is not None else None
+            existing_qids = sorted(jp.get('question_ids') or []) if jp.get('question_ids') is not None else None
+            if (
+                bool(jp.get('clear_overrides')) == clear_overrides
+                and (existing_subs is None or existing_subs == submission_ids)
+                and (existing_qids is None or existing_qids == req_qids)
+            ):
                 return job
         job=create_job(db,'objective-reprocess',payload,project_id,current['id'])
     dispatch(job['id'],background=True)
@@ -301,6 +311,7 @@ def publication_actions(state):
     if not state['template_id']:add('尚未发布版式','template','打开题卡设计')
     if state.get('missing_answers'):add('请补录客观题答案：'+ '、'.join(map(str,state['missing_answers'])),'template','到题卡设计补录答案')
     if state['open_batches']:add('仍有未完成的扫描批次','scans','核对扫描记录并确认入库')
+    if state.get('active_objective_reprocess'):add('客观题重新识别正在进行，请等待完成后发布','exceptions','查看重批进度')
     if state['open_exceptions']:add('仍有影响成绩的异常','exceptions','打开异常核查')
     if state['results']['pending'] or state['regrades']:add('评分或重阅尚未完成','marking','查看阅卷分配与教师进度')
     if not sum(state['results'].values()):add('没有可发布的学生记录','roster','检查应考名单')

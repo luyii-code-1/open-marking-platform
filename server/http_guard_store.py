@@ -290,7 +290,6 @@ class GuardStore:
                 WHERE ts>=? AND actor<>'' AND actor_kind IN ('user','device')
                 GROUP BY actor, actor_kind
                 ORDER BY requests DESC, last_seen DESC
-                LIMIT 100
             """, (start,)).fetchall()
 
             kind_rows = db.execute("""

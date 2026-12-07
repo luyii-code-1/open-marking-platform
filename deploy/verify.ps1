@@ -13,7 +13,9 @@ try {
             & npm.cmd run build
             if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
         }
-        foreach ($check in @('tools/test-network-policy.mjs','tools/test-auto-update.mjs','tools/test-build-version.mjs')) {
+        & node --check dist/worker.js
+        if ($LASTEXITCODE -ne 0) { throw 'Service Worker 语法检查失败：dist/worker.js' }
+        foreach ($check in @('tools/test-worker.mjs','tools/test-network-policy.mjs','tools/test-auto-update.mjs','tools/test-build-version.mjs')) {
             & node $check
             if ($LASTEXITCODE -ne 0) { throw "关键检查失败：$check" }
         }

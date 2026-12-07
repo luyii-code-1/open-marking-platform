@@ -63,6 +63,7 @@ function StudentObjectiveDrawer({
   const { message } = App.useApp()
   const [pages, setPages] = useState<LoadedSheetPage[]>([])
   const [boxes, setBoxes] = useState<Record<string, { page_index: number; rect: [number, number, number, number] }>>({})
+  const [loadedSubmissionId, setLoadedSubmissionId] = useState('')
   const [pageIdx, setPageIdx] = useState(0)
   const [activeQid, setActiveQid] = useState('')
   const [loadingImg, setLoadingImg] = useState(false)
@@ -79,6 +80,11 @@ function StudentObjectiveDrawer({
   const [clearOverrideOnReprocess, setClearOverrideOnReprocess] = useState(false)
 
   useEffect(() => {
+    urlsRef.current.forEach(url => URL.revokeObjectURL(url))
+    urlsRef.current = []
+    setPages([])
+    setBoxes({})
+    setLoadedSubmissionId('')
     if (!student) return
     setDraft({ ...(student.selections || {}) })
     setReason(student.correction_reason || '对照原卷核对客观题')
@@ -87,11 +93,12 @@ function StudentObjectiveDrawer({
     setPan({ x: 0, y: 0 })
     setPageIdx(0)
     setImgError('')
+    const targetSubmissionId = student.submission_id
     let active = true
     setLoadingImg(true)
     void (async () => {
       try {
-        const manifest = await request<SheetImagesManifest>(`/submissions/${student.submission_id}/sheet-images`, {
+        const manifest = await request<SheetImagesManifest>(`/submissions/${targetSubmissionId}/sheet-images`, {
           timeoutMs: 15000,
           cache: 'no-store',
         })
@@ -108,8 +115,14 @@ function StudentObjectiveDrawer({
         urlsRef.current = loaded.map(p => p.url)
         setPages(loaded)
         setBoxes(manifest.objective_boxes || {})
+        setLoadedSubmissionId(targetSubmissionId)
       } catch (e) {
-        if (active) setImgError((e as Error).message || '加载原卷扫描图失败')
+        if (active) {
+          setPages([])
+          setBoxes({})
+          setLoadedSubmissionId('')
+          setImgError((e as Error).message || '加载原卷扫描图失败')
+        }
       } finally {
         if (active) setLoadingImg(false)
       }
@@ -211,8 +224,9 @@ function StudentObjectiveDrawer({
     }
   }
 
-  const currentPage = pages[pageIdx]
-  const highlightBox = activeQid && boxes[activeQid]?.page_index === pageIdx ? boxes[activeQid].rect : null
+  const hasMatchedImages = Boolean(student && loadedSubmissionId === student.submission_id)
+  const currentPage = hasMatchedImages ? pages[pageIdx] : undefined
+  const highlightBox = hasMatchedImages && activeQid && boxes[activeQid]?.page_index === pageIdx ? boxes[activeQid].rect : null
 
   return (
     <Drawer

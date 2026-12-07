@@ -1,14 +1,13 @@
 from .merged_questions import label as question_label
+import json
 import math
-import os
 import re
-from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median, pstdev
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from .cache import cached_json
+from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects
 from .dependencies import user, require
 from .export_tables import ExportTable, FileFormat, table_response, workbook_response,ranking_response
@@ -100,9 +99,25 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
 
 @router.get('/analysis/group')
 def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,filters:ResultFilters=Depends(result_filter_query)):
-    group_filter_key = ','.join(sorted(filters.group_ids)) if filters and filters.group_ids else ''
-    class_filter_key = ','.join(sorted(filters.class_ids)) if filters and getattr(filters, 'class_ids', None) else ''
-    cache_key = f"{group_id}:{metric}:{int(include_absent)}:{pass_ratio}:{excellent_ratio}:{room_tag_id or ''}:{getattr(filters, 'school_tag', '') or ''}:{class_filter_key}:{group_filter_key}:{current['id']}:{current['role']}"
+    filter_payload = {
+        'class_ids': sorted(filters.class_ids) if filters else [],
+        'student_ids': sorted(filters.student_ids) if filters else [],
+        'statuses': sorted(filters.statuses) if filters else [],
+        'q': filters.q if filters else '',
+        'group_ids': sorted(filters.group_ids) if filters else [],
+        'school_tags': sorted(filters.school_tags) if filters else [],
+    }
+    cache_key = json.dumps({
+        'group_id': group_id,
+        'metric': metric,
+        'include_absent': include_absent,
+        'pass_ratio': pass_ratio,
+        'excellent_ratio': excellent_ratio,
+        'room_tag_id': room_tag_id or '',
+        'filters': filter_payload,
+        'uid': current['id'],
+        'role': current['role'],
+    }, sort_keys=True, ensure_ascii=False)
     domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
 
     def _compute():
@@ -110,7 +125,7 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
             db.execute('BEGIN')
             return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
 
-    return cached_json('analysis-group', cache_key, domains, 120, _compute)
+    return cached_json('analysis-group', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 def project_result_groups(db,identifier,current):
@@ -292,8 +307,39 @@ def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,school_ta
 
 @router.get('/analysis/project-overview')
 def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=None,class_id:str|None=None,include_absent:bool=False,current=Depends(user)):
-    cache_key = f"{project_id}:{school_tag or ''}:{grade_id or ''}:{class_id or ''}:{int(include_absent)}:{current['id']}:{current['role']}"
+    cache_key = json.dumps({
+        'project_id': project_id,
+        'school_tag': school_tag or '',
+        'grade_id': grade_id or '',
+        'class_id': class_id or '',
+        'include_absent': include_absent,
+        'uid': current['id'],
+        'role': current['role'],
+    }, sort_keys=True, ensure_ascii=False)
     domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
+
+    def _cohort_summary(records, pairs):
+        """Summarize cohort stats using each student's own total full score for rates & thresholds."""
+        values = [val for val, _ in pairs]
+        count = len(values)
+        amounts = [Decimal(str(v)) for v in values]
+        fulls = [Decimal(str(f)) for _, f in pairs]
+        passed = sum(v >= f * Decimal('0.6') for v, f in zip(amounts, fulls) if f > 0)
+        excellent = sum(v >= f * Decimal('0.85') for v, f in zip(amounts, fulls) if f > 0)
+        rates = [Decimal(100) * v / f for v, f in zip(amounts, fulls) if f > 0]
+        return {
+            'analyzed': count,
+            'average': rounded(sum(amounts) / count) if count else None,
+            'median': rounded(median(values)) if count else None,
+            'minimum': min(values) if count else None,
+            'maximum': max(values) if count else None,
+            'standard_deviation': rounded(pstdev(values)) if count else None,
+            'score_rate': rounded(sum(rates) / len(rates)) if rates else None,
+            'pass_count': passed,
+            'pass_rate': rounded(100 * Decimal(passed) / count) if count else None,
+            'excellent_count': excellent,
+            'excellent_rate': rounded(100 * Decimal(excellent) / count) if count else None,
+        }
 
     def _compute():
         with connect() as db:
@@ -303,103 +349,93 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
                 groups=[g for g in groups if g.get('grade_id')==grade_id]
             project_schools=list(project.get('school_tags') or [])
             grades_map={g['id']:g['name'] for g in objects(db,'grades')}
-            templates_map={}
+            from .gradebook import published_rows
+            subject_rows=[]
+            student_aggregates={}
+            school_options=set(project_schools)
+            grade_options={}
+            class_options={}
             for g in groups:
-                templates_map[g['id']]=require(db,g['template_id'],'templates')
-            use_parallel = bool(os.getenv('OMP_DATABASE_URL')) and len(groups) >= 3
-            if not use_parallel:
-                group_results={g['id']:results_for(db,g['id'],current) for g in groups}
+                if g.get('grade_id') and g['grade_id'] in grades_map:
+                    grade_options[g['grade_id']]=grades_map[g['grade_id']]
+                subj=subjects[g['subject_id']]
+                template=require(db,g['template_id'],'templates')
+                full_score=sum(q['points'] for q in template.get('questions',[]))
+                is_pub=bool(g.get('frozen'))
+                rows=published_rows(db,g,current) if is_pub else results_for(db,g['id'],current)
+                for r in rows:
+                    for sc in (r.get('school_tags') or []):school_options.add(sc)
+                    if r.get('class_id'):
+                        class_options[r['class_id']]={'id':r['class_id'],'name':r.get('class_name',r['class_id']),'grade':r.get('grade') or '','school_tags':list(r.get('school_tags') or [])}
+                filtered=[]
+                for r in rows:
+                    if school_tag and school_tag not in (r.get('school_tags') or project_schools):continue
+                    if class_id and r.get('class_id')!=class_id:continue
+                    filtered.append(r)
+                values=[];partial_cnt=0
+                for r in filtered:
+                    eff=0 if (include_absent and r['status']=='absent') else (r.get('total') if r.get('total') is not None else r.get('scored_total'))
+                    if r['status']=='pending' and r.get('scored_total') is not None:partial_cnt+=1
+                    if eff is not None and (include_absent or r['status']!='absent'):
+                        values.append(eff)
+                    st=student_aggregates.setdefault(r['student_id'],{
+                        'student_id':r['student_id'],'name':r.get('name'),'class_id':r.get('class_id'),
+                        'class_name':r.get('class_name'),'grade':r.get('grade'),
+                        'school_tags':list(r.get('school_tags') or project_schools),
+                        'subject_records':{},'completed':0,'pending':0,'absent':0,'unscanned':0,'partial':False,
+                    })
+                    st[r['status']]+=1
+                    if r.get('partial'):st['partial']=True
+                    rec_val = eff if (eff is not None and (include_absent or r['status']!='absent')) else None
+                    st['subject_records'].setdefault(subj['id'], []).append((rec_val, full_score))
+                subj_in_progress=bool(not is_pub or any(r['status']=='pending' for r in filtered))
+                subject_rows.append({'group_id':g['id'],'subject_id':subj['id'],'subject_name':subj['name'],'group_name':g['name'],'grade_id':g.get('grade_id'),'grade_name':grades_map.get(g.get('grade_id'),''),'published':is_pub,'in_progress':subj_in_progress,'partial_count':partial_cnt,'full_score':full_score,'records':len(filtered),**{s:sum(r['status']==s for r in filtered) for s in ('completed','absent','pending','unscanned')},**describe(values,full_score,.6,.85)})
 
-        if use_parallel:
-            def _fetch_group_rows(gid):
-                with connect() as card_db:
-                    card_db.execute('BEGIN')
-                    return gid, results_for(card_db, gid, current)
+            total_pairs=[];total_full_scores=set();school_buckets={}
+            completed_students=0;pending_students=0;absent_students=0;unscanned_students=0;partial_students=0;duplicate_students=0
+            for st in student_aggregates.values():
+                has_duplicate = any(len(items) > 1 for items in st['subject_records'].values())
+                if has_duplicate:
+                    duplicate_students += 1
+                    continue
+                valid_items = [(val, fscore) for items in st['subject_records'].values() for val, fscore in items if val is not None]
+                if valid_items:
+                    val=rounded(sum(v for v, _ in valid_items))
+                    stu_full=sum(f for _, f in valid_items)
+                    total_pairs.append((val, stu_full))
+                    total_full_scores.add(stu_full)
+                    for sc in (st['school_tags'] or []):
+                        school_buckets.setdefault(sc,[]).append((val, stu_full))
+                if st['pending']:pending_students+=1
+                elif st['completed']:completed_students+=1
+                elif st['absent'] and not st['unscanned']:absent_students+=1
+                else:unscanned_students+=1
+                if st['partial'] or (st['pending'] and valid_items):partial_students+=1
+            overall_full=max(total_full_scores) if len(total_full_scores)==1 else (rounded(sum(r['full_score'] for r in subject_rows)) if subject_rows else 0)
+            total_summary={'records':len(student_aggregates),'completed':completed_students,'pending':pending_students,'absent':absent_students,'unscanned':unscanned_students,'duplicate_subjects':duplicate_students,'partial_count':partial_students,'full_score':overall_full,**_cohort_summary(student_aggregates, total_pairs)}
+            schools_summary=[{'school':sc,**_cohort_summary(items, items)} for sc,items in sorted(school_buckets.items())]
+            unpublished_cnt=sum(1 for r in subject_rows if not r['published'])
+            pending_subs=sum(r['pending'] for r in subject_rows)
+            all_pub=bool(subject_rows) and unpublished_cnt==0
+            in_prog=bool(not all_pub or pending_subs>0 or partial_students>0)
+            notice=''
+            if unpublished_cnt and pending_subs:
+                notice=f'当前共有 {unpublished_cnt} 个未发布题卡与 {pending_subs} 份批阅中答卷，以下总分与各科数据基于目前已评分题目实时计算。'
+            elif unpublished_cnt:
+                notice=f'当前共有 {unpublished_cnt} 个科目尚未正式发布，以下总分与各科数据基于已评分题目实时计算。'
+            elif pending_subs:
+                notice=f'当前仍有 {pending_subs} 份答卷尚未全部批完，以下统计基于目前已评分内容实时计算。'
+            if duplicate_students:
+                dup_note = f'另有 {duplicate_students} 名学生存在同科多卡成绩，已按异常卷从总分中排除。'
+                notice = f'{notice} {dup_note}'.strip()
+            return {
+                'project_id':project['id'],'project_name':project['name'],'school_tags':project_schools,
+                'all_published':all_pub,'in_progress':in_prog,'unpublished_count':unpublished_cnt,'pending_submissions':pending_subs,
+                'notice':notice,'total_summary':total_summary,'subjects':subject_rows,'schools':schools_summary,
+                'filter_options':{'schools':sorted(school_options),'grades':[{'id':gid,'name':gname} for gid,gname in sorted(grade_options.items(),key=lambda x:x[1])],'classes':sorted(class_options.values(),key=lambda c:(c['grade'],c['name']))},
+            }
 
-            group_results={}
-            with ThreadPoolExecutor(max_workers=min(4, len(groups)), thread_name_prefix='omp-overview') as pool:
-                for gid, rows in pool.map(_fetch_group_rows, [g['id'] for g in groups]):
-                    group_results[gid]=rows
-
-        subject_rows=[]
-        student_aggregates={}
-        school_options=set(project_schools)
-        grade_options={}
-        class_options={}
-        for g in groups:
-            if g.get('grade_id') and g['grade_id'] in grades_map:
-                grade_options[g['grade_id']]=grades_map[g['grade_id']]
-            subj=subjects[g['subject_id']]
-            template=templates_map[g['id']]
-            full_score=sum(q['points'] for q in template.get('questions',[]))
-            is_pub=bool(g.get('frozen'))
-            rows=group_results[g['id']]
-            for r in rows:
-                for sc in (r.get('school_tags') or []):school_options.add(sc)
-                if r.get('class_id'):
-                    class_options[r['class_id']]={'id':r['class_id'],'name':r.get('class_name',r['class_id']),'grade':r.get('grade') or '','school_tags':list(r.get('school_tags') or [])}
-            filtered=[]
-            for r in rows:
-                if school_tag and school_tag not in (r.get('school_tags') or project_schools):continue
-                if class_id and r.get('class_id')!=class_id:continue
-                filtered.append(r)
-            values=[];partial_cnt=0
-            for r in filtered:
-                eff=0 if (include_absent and r['status']=='absent') else (r.get('total') if r.get('total') is not None else r.get('scored_total'))
-                if r['status']=='pending' and r.get('scored_total') is not None:partial_cnt+=1
-                if eff is not None and (include_absent or r['status']!='absent'):
-                    values.append(eff)
-                st=student_aggregates.setdefault(r['student_id'],{'student_id':r['student_id'],'name':r.get('name'),'class_id':r.get('class_id'),'class_name':r.get('class_name'),'grade':r.get('grade'),'school_tags':list(r.get('school_tags') or project_schools),'scores':{},'full_scores':0,'completed':0,'pending':0,'absent':0,'unscanned':0,'partial':False})
-                st[r['status']]+=1
-                st['full_scores']+=full_score
-                if r.get('partial'):st['partial']=True
-                if eff is not None and (include_absent or r['status']!='absent'):
-                    st['scores'][subj['id']]=st['scores'].get(subj['id'],0)+eff
-            subj_in_progress=bool(not is_pub or any(r['status']=='pending' for r in filtered))
-            subject_rows.append({'group_id':g['id'],'subject_id':subj['id'],'subject_name':subj['name'],'group_name':g['name'],'grade_id':g.get('grade_id'),'grade_name':grades_map.get(g.get('grade_id'),''),'published':is_pub,'in_progress':subj_in_progress,'partial_count':partial_cnt,'full_score':full_score,'records':len(filtered),**{s:sum(r['status']==s for r in filtered) for s in ('completed','absent','pending','unscanned')},**describe(values,full_score,.6,.85)})
-
-        total_values=[];total_full_scores=set();school_buckets={}
-        completed_students=0;pending_students=0;absent_students=0;unscanned_students=0;partial_students=0
-        for st in student_aggregates.values():
-            if st['scores']:
-                val=rounded(sum(st['scores'].values()))
-                total_values.append(val)
-                total_full_scores.add(st['full_scores'])
-                for sc in (st['school_tags'] or []):
-                    school_buckets.setdefault(sc,[]).append((val,st['full_scores']))
-            if st['pending']:pending_students+=1
-            elif st['completed']:completed_students+=1
-            elif st['absent'] and not st['unscanned']:absent_students+=1
-            else:unscanned_students+=1
-            if st['partial'] or (st['pending'] and st['scores']):partial_students+=1
-        overall_full=max(total_full_scores) if len(total_full_scores)==1 else (rounded(sum(r['full_score'] for r in subject_rows)) if subject_rows else 0)
-        total_summary={'records':len(student_aggregates),'completed':completed_students,'pending':pending_students,'absent':absent_students,'unscanned':unscanned_students,'partial_count':partial_students,'full_score':overall_full,**describe(total_values,overall_full or 0,.6,.85)}
-        if len(total_full_scores)>1 and total_values:
-            rates=[100*sum(st['scores'].values())/st['full_scores'] for st in student_aggregates.values() if st['scores'] and st['full_scores']>0]
-            total_summary['score_rate']=rounded(sum(rates)/len(rates)) if rates else None
-        schools_summary=[]
-        for sc,items in sorted(school_buckets.items()):
-            vals=[v for v,_ in items];fmax=max((f for _,f in items),default=0)
-            schools_summary.append({'school':sc,**describe(vals,fmax,.6,.85)})
-        unpublished_cnt=sum(1 for r in subject_rows if not r['published'])
-        pending_subs=sum(r['pending'] for r in subject_rows)
-        all_pub=bool(subject_rows) and unpublished_cnt==0
-        in_prog=bool(not all_pub or pending_subs>0 or partial_students>0)
-        notice=''
-        if unpublished_cnt and pending_subs:
-            notice=f'当前共有 {unpublished_cnt} 个未发布题卡与 {pending_subs} 份批阅中答卷，以下总分与各科数据基于目前已评分题目实时计算。'
-        elif unpublished_cnt:
-            notice=f'当前共有 {unpublished_cnt} 个科目尚未正式发布，以下总分与各科数据基于已评分题目实时计算。'
-        elif pending_subs:
-            notice=f'当前仍有 {pending_subs} 份答卷尚未全部批完，以下统计基于目前已评分内容实时计算。'
-        return {
-            'project_id':project['id'],'project_name':project['name'],'school_tags':project_schools,
-            'all_published':all_pub,'in_progress':in_prog,'unpublished_count':unpublished_cnt,'pending_submissions':pending_subs,
-            'notice':notice,'total_summary':total_summary,'subjects':subject_rows,'schools':schools_summary,
-            'filter_options':{'schools':sorted(school_options),'grades':[{'id':gid,'name':gname} for gid,gname in sorted(grade_options.items(),key=lambda x:x[1])],'classes':sorted(class_options.values(),key=lambda c:(c['grade'],c['name']))},
-        }
-
-    return cached_json('project-overview', cache_key, domains, 120, _compute)
+    return cached_json('project-overview', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 @router.get('/analysis/overview/export')

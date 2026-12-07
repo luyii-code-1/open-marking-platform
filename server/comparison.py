@@ -12,11 +12,11 @@ FIELDS={'project':'考试','subject':'科目','grade':'年级','label':'范围',
 
 
 @router.get('/comparison')
-def comparison(scope_ids:str='',columns:str='',format:FileFormat|None=None,preview_version:str='',current=Depends(user)):
+def comparison(scope_ids:str='',columns:str='',school_tag:str|None=None,format:FileFormat|None=None,preview_version:str='',current=Depends(user)):
     ids=scope_ids.split(',') if scope_ids else []
     with connect() as db:
         db.execute('BEGIN')
-        scopes=overview_rows(db,current)
+        scopes=overview_rows(db,current,school_tag=school_tag)
     indexed={r['id']:r for r in scopes}
     if set(ids)-indexed.keys():raise HTTPException(403,'对比范围不存在或不可访问')
     fields=selected(columns) or set(FIELDS)

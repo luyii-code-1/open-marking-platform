@@ -14,8 +14,9 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 _L1_LOCK = threading.RLock()
-_L1: OrderedDict[tuple[str, str], tuple[float, tuple[int, ...], bytes, bool]] = OrderedDict()
+_L1: OrderedDict[tuple[str, str], tuple[float, tuple, bytes, bool]] = OrderedDict()
 _LOCAL_VERSIONS: dict[str, int] = {}
+_PENDING_REDIS_BUMPS: set[str] = set()
 _REDIS_LOCK = threading.Lock()
 _REDIS_CLIENT = None
 _REDIS_DISABLED_UNTIL = 0.0
@@ -24,10 +25,11 @@ _COMPRESS_THRESHOLD = 4096
 
 
 def _after_fork() -> None:
-    global _L1_LOCK, _L1, _LOCAL_VERSIONS, _REDIS_LOCK, _REDIS_CLIENT, _REDIS_DISABLED_UNTIL
+    global _L1_LOCK, _L1, _LOCAL_VERSIONS, _PENDING_REDIS_BUMPS, _REDIS_LOCK, _REDIS_CLIENT, _REDIS_DISABLED_UNTIL
     _L1_LOCK = threading.RLock()
     _L1 = OrderedDict()
     _LOCAL_VERSIONS = {}
+    _PENDING_REDIS_BUMPS = set()
     _REDIS_LOCK = threading.Lock()
     _REDIS_CLIENT = None
     _REDIS_DISABLED_UNTIL = 0.0
@@ -122,6 +124,35 @@ def _normalized_domains(domains) -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def _flush_pending_bumps(client) -> bool:
+    with _L1_LOCK:
+        pending = tuple(_PENDING_REDIS_BUMPS)
+    if not pending:
+        return True
+    if client is None:
+        return False
+    try:
+        pipe = client.pipeline(transaction=False)
+        for domain in pending:
+            pipe.incr(f'omp:v:{domain}')
+        pipe.execute()
+        with _L1_LOCK:
+            _PENDING_REDIS_BUMPS.difference_update(pending)
+        return True
+    except Exception:
+        _mark_redis_down()
+        return False
+
+
+def has_pending_bumps(*domains: str) -> bool:
+    with _L1_LOCK:
+        if not _PENDING_REDIS_BUMPS:
+            return False
+        if not domains:
+            return True
+        return bool(_PENDING_REDIS_BUMPS & (set(domains) | {'objects_all'}))
+
+
 def bump(*domains: str) -> None:
     """Atomically increment local and Redis domain versions so all workers drop stale entries."""
     unique = [d for d in dict.fromkeys(domains) if d]
@@ -130,30 +161,48 @@ def bump(*domains: str) -> None:
     with _L1_LOCK:
         for domain in unique:
             _LOCAL_VERSIONS[domain] = _LOCAL_VERSIONS.get(domain, 0) + 1
+        _L1.clear()
     client = _redis()
     if client is None:
+        with _L1_LOCK:
+            _PENDING_REDIS_BUMPS.update(unique)
         return
+    with _L1_LOCK:
+        merged = list(dict.fromkeys([*_PENDING_REDIS_BUMPS, *unique]))
     try:
         pipe = client.pipeline(transaction=False)
-        for domain in unique:
+        for domain in merged:
             pipe.incr(f'omp:v:{domain}')
         pipe.execute()
+        with _L1_LOCK:
+            _PENDING_REDIS_BUMPS.difference_update(merged)
     except Exception:
         _mark_redis_down()
-        logger.debug('Redis cache version bump fallback to L1', exc_info=False)
+        with _L1_LOCK:
+            _PENDING_REDIS_BUMPS.update(unique)
+        logger.debug('Redis cache version bump recorded for retry', exc_info=False)
 
 
-def _version_token(domains: tuple[str, ...]) -> tuple[int, ...]:
+def _version_token(domains: tuple[str, ...]) -> tuple[tuple[int, ...], bool]:
     client = _redis()
-    if client is not None:
+    redis_usable = client is not None and _flush_pending_bumps(client)
+    if redis_usable:
         try:
             raw_vals = client.mget([f'omp:v:{d}' for d in domains])
             if raw_vals is not None and len(raw_vals) == len(domains):
-                return tuple(int(v) if v is not None else 0 for v in raw_vals)
+                return tuple(int(v) if v is not None else 0 for v in raw_vals), True
         except Exception:
             _mark_redis_down()
     with _L1_LOCK:
-        return tuple(_LOCAL_VERSIONS.get(d, 0) for d in domains)
+        return tuple(_LOCAL_VERSIONS.get(d, 0) for d in domains), False
+
+
+def db_audit_epoch() -> int:
+    """Fast committed audit-cursor check so permission/result caches never outlive DB writes."""
+    from .db import connect
+    with connect() as db:
+        row = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM audit').fetchone()
+        return int(row[0]) if row else 0
 
 
 def _encode_payload(value) -> tuple[bytes, bool]:
@@ -172,17 +221,19 @@ def _decode_payload(raw: bytes, compressed: bool | None = None):
     return json.loads(raw.decode('utf-8'))
 
 
-def _redis_key(namespace: str, key: str, versions: tuple[int, ...]) -> str:
+def _redis_key(namespace: str, key: str, versions: tuple) -> str:
     digest = hashlib.sha256(f'{key}|{".".join(map(str, versions))}'.encode('utf-8')).hexdigest()[:32]
     return f'omp:c:{namespace}:{digest}'
 
 
-def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: bool = False):
+def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: bool = False, epoch_fn=None):
     """Fetch JSON-serializable data from L1 LRU -> L2 Redis -> compute fallback."""
     if skip or not _enabled() or ttl <= 0:
         return compute()
     normalized = _normalized_domains(domains)
-    versions = _version_token(normalized)
+    versions, redis_usable = _version_token(normalized)
+    epoch = epoch_fn() if epoch_fn is not None else None
+    full_versions = (*versions, ('e', epoch)) if epoch is not None else versions
     l1_key = (namespace, key)
     now = time.monotonic()
 
@@ -190,13 +241,13 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
         entry = _L1.get(l1_key)
         if entry is not None:
             expires_at, cached_versions, payload, compressed = entry
-            if cached_versions == versions and expires_at > now:
+            if cached_versions == full_versions and expires_at > now:
                 _L1.move_to_end(l1_key)
                 return _decode_payload(payload, compressed)
             _L1.pop(l1_key, None)
 
-    r_key = _redis_key(namespace, key, versions)
-    client = _redis()
+    r_key = _redis_key(namespace, key, full_versions)
+    client = _redis() if redis_usable else None
     if client is not None:
         try:
             blob = client.get(r_key)
@@ -206,7 +257,7 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
                 payload_bytes = raw_bytes[2:] if (compressed or raw_bytes.startswith(b'R:')) else raw_bytes
                 result = _decode_payload(payload_bytes, compressed)
                 with _L1_LOCK:
-                    _L1[l1_key] = (now + min(ttl, 45), versions, payload_bytes, compressed)
+                    _L1[l1_key] = (now + min(ttl, 45), full_versions, payload_bytes, compressed)
                     _L1.move_to_end(l1_key)
                     max_size = _l1_max_size()
                     while len(_L1) > max_size:
@@ -216,20 +267,22 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
             _mark_redis_down()
 
     result = compute()
-    # Re-check versions before storing in case a concurrent write occurred while computing.
-    latest_versions = _version_token(normalized)
-    if latest_versions != versions:
+    # Re-check versions & epoch before storing in case a concurrent write occurred while computing.
+    latest_versions, latest_redis_usable = _version_token(normalized)
+    latest_epoch = epoch_fn() if epoch_fn is not None else None
+    latest_full = (*latest_versions, ('e', latest_epoch)) if latest_epoch is not None else latest_versions
+    if latest_full != full_versions:
         return result
 
     payload_bytes, compressed = _encode_payload(result)
     with _L1_LOCK:
-        _L1[l1_key] = (time.monotonic() + min(ttl, 45), versions, payload_bytes, compressed)
+        _L1[l1_key] = (time.monotonic() + min(ttl, 45), full_versions, payload_bytes, compressed)
         _L1.move_to_end(l1_key)
         max_size = _l1_max_size()
         while len(_L1) > max_size:
             _L1.popitem(last=False)
 
-    if client is not None:
+    if client is not None and latest_redis_usable:
         try:
             wire = (b'Z:' if compressed else b'R:') + payload_bytes
             client.set(r_key, wire, ex=ttl)

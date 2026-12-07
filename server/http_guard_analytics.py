@@ -131,6 +131,7 @@ def _enrich_accounts_and_roles(result):
 
     order = {'admin': 0, 'manager': 1, 'teacher': 2, 'scanner': 3, 'unknown': 4, 'anonymous': 5}
     result['roles'] = sorted(role_buckets.values(), key=lambda r: (-r['requests'], order.get(r['role'], 9)))
+    result['accounts'] = accounts[:100]
     return result
 
 

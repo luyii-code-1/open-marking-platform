@@ -264,9 +264,10 @@ def _sync_tag_teachers(db, tag_name: str, is_school: bool, target_uids: list[str
         put(db, 'teacher-profiles', profile, current['id'])
 
 
-def build_tag_catalog(db):
+def build_tag_catalog(db, sync_missing: bool = True):
     """Return unified list of built-in (grade, elective, role), school, and custom/permission tags."""
-    ensure_synced_custom_tags(db)
+    if sync_missing:
+        ensure_synced_custom_tags(db)
     meta = _meta_map(db)
     grades = [g for g in objects(db, 'grades') if not g.get('archived')]
     classes = objects(db, 'classes')
@@ -466,8 +467,19 @@ def list_tags(category: str | None = None, current=Depends(user)):
                     for t in objects(db, 'tags')
                     if t.get('category') == 'school' and t.get('name')
                 ]
+            existing_names = {t['name'] for t in objects(db, 'tags')}
+            needed_names = {
+                str(tname).strip()
+                for cls in objects(db, 'classes')
+                for tname in (cls.get('tags') or [])
+                if str(tname).strip() and str(tname).strip() not in RESERVED_TAG_NAMES
+            }
+            if needed_names - existing_names:
+                db.execute('BEGIN IMMEDIATE')
+                ensure_synced_custom_tags(db, current['id'])
+                db.commit()
             db.execute('BEGIN')
-            catalog = build_tag_catalog(db)
+            catalog = build_tag_catalog(db, sync_missing=False)
             if cat:
                 return [t for t in catalog if t.get('category') == cat]
             return catalog

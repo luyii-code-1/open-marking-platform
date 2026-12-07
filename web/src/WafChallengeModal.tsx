@@ -138,10 +138,7 @@ export function WafChallengeModal() {
   const iosStandalone = isIosStandalonePwa()
 
   function openVerifyWindow() {
-    const popup = window.open(wafVerificationUrl(), '_blank', 'noopener')
-    if (!popup) {
-      window.location.reload()
-    }
+    window.open(wafVerificationUrl(), '_blank', 'noopener')
   }
 
   return (

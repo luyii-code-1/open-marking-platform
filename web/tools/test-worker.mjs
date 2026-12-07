@@ -173,7 +173,7 @@ const svgAsset='/branding/omp-logo.svg'
 const safelineAssetResponse=await event('fetch',{request:{url:origin+svgAsset,method:'GET',mode:'cors'}})
 assert.equal(safelineAssetResponse.status,200)
 assert.ok(!stores.get(current)?.has(svgAsset),'SafeLine HTML on SVG/PNG must not be cached')
-const freshManifestAsset='/assets/'+manifest[entrypoints[1]].file
+const freshManifestAsset='/'+manifest[entrypoints[1]].file
 stores.get(current).delete(freshManifestAsset)
 await event('fetch',{request:{url:origin+freshManifestAsset,method:'GET',mode:'cors'}})
 assert.ok(!stores.get(current)?.has(freshManifestAsset),'SafeLine HTML on JS must not be cached')

@@ -223,6 +223,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         values = []
         raw_values = []
         raw_map = {}
+        missing_conversion = False
         for sid,rows in scores.items():
             row = rows[0]
             effective_raw = row['total'] if row.get('total') is not None else row.get('scored_total')
@@ -235,9 +236,11 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 raw_values.append(raw_value)
             if metric == 'converted' and view == 'totals':
                 raw_map[sid] = raw_value
-            if metric == 'converted' and row['total'] is not None and value is None:
-                student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
-        student['total'] = round(sum(values),2) if values and not duplicate else None
+            if metric == 'converted' and len(rows) == 1 and row.get('status') != 'absent' and effective_raw is not None and value is None:
+                missing_conversion = True
+                if row.get('total') is not None:
+                    student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
+        student['total'] = round(sum(values),2) if (values and not duplicate and not missing_conversion) else None
         if metric == 'converted' and view == 'totals':
             raw_total = round(sum(raw_values),2) if raw_values and not duplicate else None
             student['_raw'] = {**raw_map, 'total': raw_total}

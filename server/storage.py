@@ -7,6 +7,7 @@ from uuid import uuid4
 import posixpath
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
+from fastapi import HTTPException
 import httpx
 from . import db as database
 from .db import connect,objects,put,find,get
@@ -150,6 +151,19 @@ class Storage:
     def presigned_put_url(self,key,content_type='image/jpeg',expires=300):
         if self.kind not in ('s3','ros'):return None
         return self.s3().generate_presigned_url('put_object',Params={'Bucket':self.bucket,'Key':self.key(key),'ContentType':content_type},ExpiresIn=expires)
+    def put_bytes(self,key,data,content_type='application/octet-stream'):
+        key=safe_key(key)
+        if self.kind in ('s3','ros'):
+            self.s3().put_object(Bucket=self.bucket,Key=self.key(key),Body=data,ContentType=content_type)
+            return
+        raise HTTPException(409,'当前存储后端不支持对象直接写入')
+    def delete_object(self,key):
+        key=safe_key(key)
+        if self.kind in ('s3','ros'):
+            try:
+                self.s3().delete_object(Bucket=self.bucket,Key=self.key(key))
+            except Exception:
+                pass
     def read_bytes(self,key):
         key=safe_key(key)
         if self.kind in ('s3','ros'):
