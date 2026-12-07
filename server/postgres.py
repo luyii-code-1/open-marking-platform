@@ -8,6 +8,7 @@ from threading import Lock
 from psycopg import OperationalError
 from psycopg.pq import TransactionStatus
 from psycopg_pool import ConnectionPool
+from .cache import discard_db_dirty, flush_db_dirty, mark_db_dirty
 
 
 class Row(tuple):
@@ -71,9 +72,9 @@ def open_connection(dsn):
         if pool is None:
             pool = ConnectionPool(
                 dsn,
-                min_size=0,
-                max_size=int(os.getenv('OMP_DB_POOL_SIZE', '16')),
-                max_idle=60,
+                min_size=int(os.getenv('OMP_DB_POOL_MIN', '2')),
+                max_size=int(os.getenv('OMP_DB_POOL_SIZE', '24')),
+                max_idle=300,
                 timeout=30,
                 kwargs={'autocommit': True, 'row_factory': _row_factory, 'connect_timeout': 8},
                 open=True,
@@ -158,6 +159,7 @@ class Connection:
         self._raw = raw
         self._writes = False
         self._snapshot = False
+        self._touched_domains = set()
 
     @property
     def raw(self):
@@ -193,7 +195,8 @@ class Connection:
             cursor = self.raw.execute('BEGIN ISOLATION LEVEL REPEATABLE READ')
             self._snapshot = True
             return cursor
-        if command.split(None, 1)[0] in ('INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'TRUNCATE'):
+        verb = command.split(None, 1)[0] if command else ''
+        if verb in ('INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'TRUNCATE'):
             # Hierarchy reports use private temporary tables to walk a stable
             # snapshot. They never modify a shared row in that transaction.
             local_scope = self._snapshot and re.match(
@@ -202,10 +205,27 @@ class Connection:
             )
             if not local_scope:
                 self._begin_write()
-        return self.raw.execute(_sql(statement, bool(params)), params or None)
+                if verb in ('INSERT', 'UPDATE', 'DELETE'):
+                    if 'USERS' in command:
+                        mark_db_dirty(self, 'users')
+                    if 'SESSIONS' in command:
+                        mark_db_dirty(self, 'sessions')
+                    if any(t in command for t in ('REVIEW_RESULTS', 'REGRADE_QUEUE', 'SCORES', 'REVIEW_ALLOCATIONS', 'ALLOCATION_STATE')):
+                        mark_db_dirty(self, 'review_results')
+                    if 'OBJECTS' in command and 'INTO AUDIT' not in command:
+                        mark_db_dirty(self, 'objects_all')
+        cursor = self.raw.execute(_sql(statement, bool(params)), params or None)
+        if verb in ('INSERT', 'UPDATE', 'DELETE') and not self.in_transaction:
+            flush_db_dirty(self)
+        return cursor
 
     def executemany(self, statement, parameters):
         self._begin_write()
+        command = statement.strip().upper()
+        if 'OBJECTS' in command:
+            mark_db_dirty(self, 'objects_all')
+        if any(t in command for t in ('REVIEW_RESULTS', 'REGRADE_QUEUE', 'SCORES', 'REVIEW_ALLOCATIONS', 'ALLOCATION_STATE')):
+            mark_db_dirty(self, 'review_results')
         cursor = self.raw.cursor()
         cursor.executemany(_sql(statement, True), parameters)
         return cursor
@@ -219,11 +239,13 @@ class Connection:
         self.raw.commit()
         self._writes = False
         self._snapshot = False
+        flush_db_dirty(self)
 
     def rollback(self):
         self.raw.rollback()
         self._writes = False
         self._snapshot = False
+        discard_db_dirty(self)
 
     def close(self):
         raw, self._raw = self._raw, None

@@ -4,7 +4,7 @@ import path from 'node:path'
 import {readFile} from 'node:fs/promises'
 
 const origin='https://marking.test',root=path.resolve('dist'),handlers=new Map(),stores=new Map()
-let offline=false,proofRequired=false,skipped=0,claimed=0
+let offline=false,proofRequired=false,safelineMode='',skipped=0,claimed=0
 let clients=[],replies=new Map(),messages=[]
 const key=request=>new URL(typeof request==='string'?request:request.url,origin).pathname
 const caches={
@@ -16,10 +16,16 @@ const caches={
     return {
       async addAll(urls){
         if((offline||proofRequired)&&urls.length)throw new TypeError('Shell request failed')
+        if(safelineMode==='468'&&urls.length)throw new TypeError('SafeLine 468 blocked')
+        if(safelineMode==='200html'&&urls.length){
+          for(const url of urls)data.set(key(url),new Response('<html>SafeLine challenge</html>',{status:200,headers:{'Content-Type':'text/html; charset=utf-8'}}))
+          return
+        }
         for(const url of urls)data.set(key(url),new Response(await readFile(path.join(root,key(url)))))
       },
       async match(request){return data.get(key(request))?.clone()},
       async put(request,response){data.set(key(request),response)},
+      async delete(request){return data.delete(key(request))},
     }
   },
 }
@@ -31,6 +37,8 @@ stores.set('omp-review-private',new Map())
 const self={location:{origin},addEventListener:(name,callback)=>handlers.set(name,callback),clients:{async claim(){claimed++},async matchAll(){return clients}},async skipWaiting(){skipped++}}
 const context=vm.createContext({self,caches,URL,Response,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms,50)),clearTimeout,fetch:async request=>{
   if(offline)throw new TypeError('offline')
+  if(safelineMode==='468')return new Response('<html>SafeLine 468</html>',{status:468,headers:{'Content-Type':'text/html'}})
+  if(safelineMode==='200html')return new Response('<!doctype html><html><body>SafeLine</body></html>',{status:200,headers:{'Content-Type':'text/html; charset=utf-8'}})
   if(proofRequired&&key(request)==='/index.html')return Response.json({code:'pow_required'},{status:401})
   if(proofRequired)return Response.redirect(origin+'/api/waf-pow/?next=%2F',303)
   return new Response(`network:${key(request)}`)
@@ -151,4 +159,28 @@ offline=false;proofRequired=false
 await event('message',{source:client('one'),data:{type:'CLIENT_READY',build:version}})
 assert.ok(stores.get(current).has('/.omp-split-shell'))
 for(const url of reviewAssets)assert.ok(stores.get(current).has(url),'Post-verification warmup dropped offline grading')
-console.log('PWA worker passed: offline fallback, API bypass, two-window update coordination, legacy PoW migration and isolated cache pruning')
+
+// SafeLine 468 & 200 text/html verification must never poison non-HTML or review caches.
+stores.delete(current)
+safelineMode='468'
+await event('install')
+assert.ok(!stores.get(current)?.has('/.omp-split-shell'),'SafeLine 468 must defer core shell without marking ready')
+safelineMode='200html'
+await event('install')
+assert.ok(!stores.get(current)?.has('/.omp-split-shell'),'SafeLine 200 HTML must fail shell verification')
+assert.ok(!stores.get(current)?.has('/branding/omp-logo.svg'),'Poisoned non-HTML core asset must be purged')
+const svgAsset='/branding/omp-logo.svg'
+const safelineAssetResponse=await event('fetch',{request:{url:origin+svgAsset,method:'GET',mode:'cors'}})
+assert.equal(safelineAssetResponse.status,200)
+assert.ok(!stores.get(current)?.has(svgAsset),'SafeLine HTML on SVG/PNG must not be cached')
+const freshManifestAsset='/assets/'+manifest[entrypoints[1]].file
+stores.get(current).delete(freshManifestAsset)
+await event('fetch',{request:{url:origin+freshManifestAsset,method:'GET',mode:'cors'}})
+assert.ok(!stores.get(current)?.has(freshManifestAsset),'SafeLine HTML on JS must not be cached')
+stores.get(current).delete('/.omp-offline-review')
+for(const url of reviewAssets)stores.get(current).delete(url)
+await event('message',{data:{type:'PREPARE_REVIEW_SHELL'}})
+assert.ok(!stores.get(current)?.has('/.omp-offline-review'),'SafeLine HTML must not write REVIEW_MARK')
+for(const url of reviewAssets)assert.ok(!stores.get(current)?.has(url),'SafeLine HTML must be purged from review chunk cache: '+url)
+safelineMode=''
+console.log('PWA worker passed: offline fallback, API bypass, two-window update coordination, legacy PoW migration, isolated cache pruning and SafeLine anti-pollution')

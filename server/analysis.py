@@ -1,11 +1,14 @@
 from .merged_questions import label as question_label
 import math
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median, pstdev
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from .cache import cached_json
 from .db import connect, find, get, objects
 from .dependencies import user, require
 from .export_tables import ExportTable, FileFormat, table_response, workbook_response,ranking_response
@@ -97,9 +100,17 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
 
 @router.get('/analysis/group')
 def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,filters:ResultFilters=Depends(result_filter_query)):
-    with connect() as db:
-        db.execute('BEGIN')
-        return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
+    group_filter_key = ','.join(sorted(filters.group_ids)) if filters and filters.group_ids else ''
+    class_filter_key = ','.join(sorted(filters.class_ids)) if filters and getattr(filters, 'class_ids', None) else ''
+    cache_key = f"{group_id}:{metric}:{int(include_absent)}:{pass_ratio}:{excellent_ratio}:{room_tag_id or ''}:{getattr(filters, 'school_tag', '') or ''}:{class_filter_key}:{group_filter_key}:{current['id']}:{current['role']}"
+    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
+
+    return cached_json('analysis-group', cache_key, domains, 120, _compute)
 
 
 def project_result_groups(db,identifier,current):
@@ -281,13 +292,35 @@ def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,school_ta
 
 @router.get('/analysis/project-overview')
 def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=None,class_id:str|None=None,include_absent:bool=False,current=Depends(user)):
-    with connect() as db:
-        db.execute('BEGIN')
-        project,subjects,groups=project_result_groups(db,project_id,current)
-        if grade_id:
-            groups=[g for g in groups if g.get('grade_id')==grade_id]
-        project_schools=list(project.get('school_tags') or [])
-        grades_map={g['id']:g['name'] for g in objects(db,'grades')}
+    cache_key = f"{project_id}:{school_tag or ''}:{grade_id or ''}:{class_id or ''}:{int(include_absent)}:{current['id']}:{current['role']}"
+    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            project,subjects,groups=project_result_groups(db,project_id,current)
+            if grade_id:
+                groups=[g for g in groups if g.get('grade_id')==grade_id]
+            project_schools=list(project.get('school_tags') or [])
+            grades_map={g['id']:g['name'] for g in objects(db,'grades')}
+            templates_map={}
+            for g in groups:
+                templates_map[g['id']]=require(db,g['template_id'],'templates')
+            use_parallel = bool(os.getenv('OMP_DATABASE_URL')) and len(groups) >= 3
+            if not use_parallel:
+                group_results={g['id']:results_for(db,g['id'],current) for g in groups}
+
+        if use_parallel:
+            def _fetch_group_rows(gid):
+                with connect() as card_db:
+                    card_db.execute('BEGIN')
+                    return gid, results_for(card_db, gid, current)
+
+            group_results={}
+            with ThreadPoolExecutor(max_workers=min(4, len(groups)), thread_name_prefix='omp-overview') as pool:
+                for gid, rows in pool.map(_fetch_group_rows, [g['id'] for g in groups]):
+                    group_results[gid]=rows
+
         subject_rows=[]
         student_aggregates={}
         school_options=set(project_schools)
@@ -297,10 +330,10 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
             if g.get('grade_id') and g['grade_id'] in grades_map:
                 grade_options[g['grade_id']]=grades_map[g['grade_id']]
             subj=subjects[g['subject_id']]
-            template=require(db,g['template_id'],'templates')
+            template=templates_map[g['id']]
             full_score=sum(q['points'] for q in template.get('questions',[]))
             is_pub=bool(g.get('frozen'))
-            rows=results_for(db,g['id'],current)
+            rows=group_results[g['id']]
             for r in rows:
                 for sc in (r.get('school_tags') or []):school_options.add(sc)
                 if r.get('class_id'):
@@ -365,6 +398,8 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
             'notice':notice,'total_summary':total_summary,'subjects':subject_rows,'schools':schools_summary,
             'filter_options':{'schools':sorted(school_options),'grades':[{'id':gid,'name':gname} for gid,gname in sorted(grade_options.items(),key=lambda x:x[1])],'classes':sorted(class_options.values(),key=lambda c:(c['grade'],c['name']))},
         }
+
+    return cached_json('project-overview', cache_key, domains, 120, _compute)
 
 
 @router.get('/analysis/overview/export')

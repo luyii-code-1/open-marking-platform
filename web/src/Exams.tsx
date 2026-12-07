@@ -1062,7 +1062,8 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           group={group}
           project={project}
           section={location.section || 'overview'}
-          onSection={section => go({ ...base, section })}
+          onSection={(section, tab) => go({ ...base, section, exceptionTab: section === 'exceptions' ? tab : undefined })}
+          exceptionTab={location.exceptionTab}
           scanTab={location.scanTab || 'capture'}
           onScanTab={tab => go({ ...base, section: 'scans', scanTab: tab === 'correct' ? 'correct' : undefined })}
           sections={groupSections}

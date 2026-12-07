@@ -59,19 +59,47 @@ const SHELL=new Set(${JSON.stringify(shell)}),CORE=${JSON.stringify(core)},REVIE
 const CORE_MARK='/.omp-split-shell',REVIEW_MARK='/.omp-offline-review';
 const readyClients=new Set();
 let pending=null,warmingCore,warmingReview;
+function isHtmlResponse(response){return /text\/html|application\/xhtml/i.test(response?.headers?.get?.('Content-Type')||'');}
+async function isValidCachedAsset(url,response){
+  if(!response||response.status!==200||response.redirected)return false;
+  if(/\.html$/i.test(url)){
+    const text=await response.clone().text();
+    return text.includes('<meta name="omp-build" content="'+VERSION+'">');
+  }
+  const ct=response.headers?.get?.('Content-Type')||'';
+  if(/html/i.test(ct))return false;
+  if(!ct&&/\.(js|css|webmanifest|json)$/i.test(url)){
+    const head=(await response.clone().text()).slice(0,256).trimStart().toLowerCase();
+    if(head.startsWith('<!doctype html')||head.startsWith('<html'))return false;
+  }
+  return true;
+}
+async function probeWafBlocked(){
+  try{
+    const response=await fetch('/index.html',{cache:'no-store',headers:{Accept:'application/json'}});
+    if(response.status===468||isHtmlResponse(response))return true;
+    if(response.status===401){
+      const data=await response.json().catch(()=>({}));
+      if(data&&data.code==='pow_required')return true;
+    }
+  }catch{}
+  return false;
+}
 async function prepareCore(){
   if(warmingCore)return warmingCore;
   warmingCore=(async()=>{
     const cache=await caches.open(CACHE);
     if(await cache.match(CORE_MARK))return true;
     try{await cache.addAll(CORE)}catch(error){
-      const response=await fetch('/index.html',{cache:'no-store',headers:{Accept:'application/json'}});
-      if(response.status===401&&(await response.json()).code==='pow_required')return false;
+      if(await probeWafBlocked())return false;
       throw error;
     }
-    for(const url of ['/index.html','/scanner.html']){
-      const html=await (await cache.match(url)).text();
-      if(!html.includes('<meta name="omp-build" content="'+VERSION+'">'))throw Error('Shell version mismatch');
+    for(const url of CORE){
+      if(!await isValidCachedAsset(url,await cache.match(url))){
+        await Promise.all(CORE.map(entry=>cache.delete?.(entry)).filter(Boolean));
+        if(await probeWafBlocked())return false;
+        throw Error('Shell version mismatch');
+      }
     }
     await cache.put(CORE_MARK,new Response('ready'));
     return true;
@@ -86,7 +114,16 @@ async function prepareReview(){
     const status=await Promise.all(REVIEW.map(async url=>(await cache.match(url))?null:url));
     const missing=status.filter(Boolean);
     // Let foreground navigation and scoring requests use the connection first.
-    for(let i=0;i<missing.length;i+=3)await cache.addAll(missing.slice(i,i+3));
+    for(let i=0;i<missing.length;i+=3){
+      const chunk=missing.slice(i,i+3);
+      await cache.addAll(chunk);
+      for(const url of chunk){
+        if(!await isValidCachedAsset(url,await cache.match(url))){
+          await Promise.all(chunk.map(entry=>cache.delete?.(entry)).filter(Boolean));
+          throw Error('Review asset verification failed');
+        }
+      }
+    }
     await cache.put(REVIEW_MARK,new Response('ready'));
   })().finally(()=>{warmingReview=null});
   return warmingReview;
@@ -187,7 +224,7 @@ self.addEventListener('fetch',event=>{
       for(const key of await caches.keys())if(key.startsWith(PREFIX)&&key!==CACHE){const response=await (await caches.open(key)).match(url.pathname);if(response)return response;}
     }
     const response=await fetch(request);
-    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')&&!(/\.js$|\.css$/i.test(url.pathname)&&/html/i.test(response.headers.get('Content-Type')||''))){
+    if(SHELL.has(url.pathname)&&response.status===200&&!response.redirected&&!/no-store|private/i.test(response.headers.get('Cache-Control')||'')&&(!/\.html$/i.test(url.pathname)?await isValidCachedAsset(url.pathname,response):false)){
       event.waitUntil(cache.put(url.pathname,response.clone()).catch(()=>{}));
     }
     return response;

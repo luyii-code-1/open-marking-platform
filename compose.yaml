@@ -23,6 +23,10 @@ services:
       OMP_DATABASE_URL: *postgres-url
       OMP_TASK_MODE: celery
       OMP_REDIS_URL: redis://redis:6379/0
+      OMP_REDIS_CACHE_URL: redis://redis:6379/1
+      OMP_DB_POOL_MIN: ${OMP_DB_POOL_MIN:-2}
+      OMP_DB_POOL_SIZE: ${OMP_DB_POOL_SIZE:-24}
+      OMP_THREADPOOL_TOKENS: ${OMP_THREADPOOL_TOKENS:-64}
       OMP_HTTP_TRUSTED_PROXIES: ${OMP_HTTP_TRUSTED_PROXIES-proxy}
       OMP_HTTPS_PROBE_TARGET: proxy
       OMP_POW_ENABLED: ${OMP_POW_ENABLED:-off}
@@ -44,13 +48,15 @@ services:
   worker:
     build: .
     restart: unless-stopped
-    command: [celery, -A, server.jobs:celery, worker, --loglevel=INFO, --concurrency=2]
+    command: [celery, -A, server.jobs:celery, worker, --loglevel=INFO, --concurrency=4, --max-tasks-per-child=200]
     env_file: .env
     environment:
       OMP_DATA: /data
       OMP_DATABASE_URL: *postgres-url
       OMP_TASK_MODE: celery
       OMP_REDIS_URL: redis://redis:6379/0
+      OMP_REDIS_CACHE_URL: redis://redis:6379/1
+      OMP_OBJECTIVE_WORKERS: "8"
     volumes:
       - ${OMP_HOST_DATA:-./data}:/data
     depends_on:
@@ -91,7 +97,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: [redis-server, --appendonly, "yes", --maxmemory, 128mb, --maxmemory-policy, noeviction]
+    command: [redis-server, --appendonly, "yes", --maxmemory, 512mb, --maxmemory-policy, volatile-lru, --save, ""]
     volumes:
       - redis-data:/data
     healthcheck:

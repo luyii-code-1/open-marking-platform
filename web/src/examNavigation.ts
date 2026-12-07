@@ -9,7 +9,7 @@ export function defaultTemplateVersion(versions: Template[], publishedId?: strin
     ?? versions.find(version => version.status === 'draft')
 }
 export type GroupSection = typeof groupSections[number][0]
-export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget }
+export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget; exceptionTab?: 'anomalies' | 'objective' }
 export const unassignedGrade='unassigned'
 export const cardName=(group:Row,subject?:Row)=>group.is_default||group.name==='Default'?`${subject?.name||''}题卡`:group.name
 export function groupGradeIds(group: Row): string[] {
@@ -111,7 +111,9 @@ export function scannerPath(logDeviceId?: string) {
   return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
 export function objectiveReviewPath(groupId?: string) {
-  return groupId ? `#/objective-review?group=${encodeURIComponent(groupId)}` : '#/objective-review'
+  const params = new URLSearchParams({ tab: 'objective' })
+  if (groupId) params.set('group', groupId)
+  return `#/exceptions?${params}`
 }
 const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
 export const guardViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
@@ -130,6 +132,9 @@ export function examPath(location: ExamLocation = {}) {
   if (subjectId && groupId) path += (gradeId?'/cards/':'/groups/') + encodeURIComponent(groupId)
   if (section && section !== 'overview') path += '/' + encodeURIComponent(section)
   if (subjectId && groupId && section === 'template' && versionId) path += '/' + encodeURIComponent(versionId)
+  if (groupId && section === 'exceptions' && location.exceptionTab === 'objective') {
+    path += '?tab=objective'
+  }
   if (groupId && section==='scans' && location.scanTab==='correct') {
     path += '/correct'
     const params=new URLSearchParams()
@@ -184,6 +189,17 @@ export function readLocation(hash: string): Location {
     if (page==='http-guard') return {page,section:guardView(parts[1])}
     if (page==='settings' && parts[1]==='http-guard') return {page:'http-guard',section:'overview'}
     if (page==='settings' && ['login','domain','api','oauth','devices','storage','space','backups','audit'].includes(parts[1])) return {page,section:parts[1]}
+    if (page === 'exceptions' || page === 'objective-review') {
+      const params = new URLSearchParams(query)
+      const exceptionTab: 'anomalies' | 'objective' =
+        page === 'objective-review' || params.get('tab') === 'objective' ? 'objective' : 'anomalies'
+      const groupId = params.get('group') || undefined
+      return {
+        page: 'exceptions',
+        ...(exceptionTab === 'objective' ? { exceptionTab } : {}),
+        ...(groupId ? { groupId } : {}),
+      }
+    }
     if (page === 'teacher-templates') {
       const openId = parts[1] || new URLSearchParams(query).get('open') || undefined
       return { page, templateId: openId }
@@ -222,6 +238,10 @@ export function readLocation(hash: string): Location {
         if(value)target[key]=value
       }
       if(Object.keys(target).length)location.correction=target
+    }
+    if (location.groupId && location.section === 'exceptions' && query) {
+      const params = new URLSearchParams(query)
+      if (params.get('tab') === 'objective') location.exceptionTab = 'objective'
     }
     return location
   } catch { return { page: 'dashboard' } }

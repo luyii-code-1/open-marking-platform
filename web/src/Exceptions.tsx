@@ -8,11 +8,27 @@ import { AssetImage } from './components'
 import { ErrorNotice } from './EntityTable'
 import { cardScopeLabel, examPath, unassignedGrade } from './examNavigation'
 import { HierarchyPicker } from './HierarchyPicker'
+import { ObjectiveReview } from './ObjectiveReview'
 
 const kinds:Record<string,string>={automatic:'自动检查',recognition:'定位识别失败',wrong_paper:'混卷或正反面不符',scan_quality:'扫描页面质量',exception:'教师报告'}
 const rules:Record<string,string>={blank_answers:'客观题留空数量',same_answer_run:'连续相同选项',invalid_single:'单选题多选'}
 
-export function Exceptions({groupId}:{groupId?:string}) {
+export function Exceptions({
+  groupId,
+  initialTab = 'anomalies',
+  initialGroupId,
+  onTabChange,
+}: {
+  groupId?: string
+  initialTab?: 'anomalies' | 'objective'
+  initialGroupId?: string
+  onTabChange?: (tab: 'anomalies' | 'objective') => void
+}) {
+  const [tab, setTab] = useState<'anomalies' | 'objective'>(initialTab)
+  useEffect(() => {
+    setTab(initialTab)
+  }, [initialTab])
+
   const [selectedGroup,setGroup]=useState(groupId || ''),group=groupId || selectedGroup,[schoolTag,setSchoolTag]=useState(''),[status,setStatus]=useState<string|undefined>('open'),[selected,setSelected]=useState<string[]>([]),[detailId,setDetailId]=useState(''),[resolution,setResolution]=useState(''),[bulk,setBulk]=useState(false),[busy,setBusy]=useState(false),[savingRules,setSavingRules]=useState(false),[form]=Form.useForm()
   const projects=useResource<Row[]>('/projects',[]),subjects=useResource<Row[]>('/subjects',[]),groups=useResource<Row[]>('/groups',[]),schoolTags=useResource<Row[]>('/tags?category=school',[])
   const schoolOptions=[...new Set([...schoolTags.data.filter(t=>t.category==='school').map(t=>String(t.name)),...projects.data.flatMap(p=>Array.isArray(p.school_tags)?p.school_tags.map(String):[])].filter(Boolean))].sort().map(s=>({value:s,label:s}))
@@ -28,9 +44,11 @@ export function Exceptions({groupId}:{groupId?:string}) {
     try{await send('/exceptions/resolve',{ids,resolution});setDetailId('');setBulk(false);setSelected([]);await list.reload();message.success('核查结论已保存')}catch(e){message.error((e as Error).message)}finally{setBusy(false)}
   }
   const item=details.data?.exception,scope=details.data?.context
-  const statistics=groups.data.some(g=>g.id===(scope?.group_id||group)&&g.statistics_mode)
+  const currentGroupObj=groups.data.find(g=>g.id===(scope?.group_id||group))
+  const currentProjectObj=projects.data.find(p=>p.id===subjects.data.find(s=>s.id===currentGroupObj?.subject_id)?.project_id)
+  const statistics=Boolean(currentGroupObj?.statistics_mode || currentProjectObj?.category==='statistics')
   const correctionPath=scope?.project_id&&scope.subject_id&&scope.group_id?examPath({projectId:scope.project_id,subjectId:scope.subject_id,gradeId:scope.grade_id||unassignedGrade,groupId:scope.group_id,section:'scans',scanTab:'correct',correction:{batchId:scope.batch_id,pageId:scope.page_id,submissionId:scope.submission_id}}):undefined
-  return <Space direction="vertical" size={16} style={{width:'100%'}}>
+  const anomalyView=<Space direction="vertical" size={16} style={{width:'100%'}}>
     <Card title="异常卷" extra={<Button onClick={list.reload} loading={list.loading}>刷新</Button>}>
       <Space wrap style={{marginBottom:16}}>{!groupId && schoolOptions.length > 0 && <Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolTag||undefined} options={schoolOptions} onChange={value=>{setSchoolTag(value||'');setSelected([])}}/>}{!groupId && <HierarchyPicker allowClear statisticsUnits placeholder="全部题卡" value={group} onChange={value=>{setGroup(value);setSelected([])}}/>}<TagPicker compact allowClear clearLabel="全部状态" value={status} options={[{label:'待核查',value:'open',color:'orange'},{label:'已处理',value:'resolved',color:'green'}]} onChange={value=>{setStatus(value);setSelected([])}}/><Button onClick={()=>download(`/exports/exceptions?${queryParams}`,'异常核查.csv').catch(e=>message.error(e.message))}>导出</Button><Button disabled={!selected.length} onClick={()=>{setBulk(true);setResolution('')}}>批量处理（{selected.length}）</Button></Space>
       <ErrorNotice error={list.error||projects.error||subjects.error||groups.error} retry={list.reload}/>
@@ -74,4 +92,19 @@ export function Exceptions({groupId}:{groupId?:string}) {
     </Modal>
     <Modal title={`批量处理 ${selected.length} 条事项`} open={bulk} onCancel={()=>setBulk(false)} confirmLoading={busy} okButtonProps={{disabled:!resolution.trim()}} onOk={()=>resolve(selected)}><Typography.Paragraph>为所选记录保存同一份核查结论。识读数据和分数需要在对应工作台另行更正。</Typography.Paragraph><Input.TextArea rows={4} value={resolution} onChange={e=>setResolution(e.target.value)} placeholder="填写共同的核查结论"/></Modal>
   </Space>
+
+  if (groupId && statistics) return anomalyView
+
+  return <Tabs
+    activeKey={tab}
+    onChange={key => {
+      const next = key === 'objective' ? 'objective' : 'anomalies'
+      setTab(next)
+      onTabChange?.(next)
+    }}
+    items={[
+      { key: 'anomalies', label: '异常卷核查', children: anomalyView },
+      { key: 'objective', label: '客观题核查与重批', children: <ObjectiveReview fixedGroupId={groupId} initialGroupId={initialGroupId} /> },
+    ]}
+  />
 }

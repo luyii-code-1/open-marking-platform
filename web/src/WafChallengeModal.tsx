@@ -2,6 +2,8 @@ import { useEffect, useState, type CSSProperties } from 'react'
 import {
   currentWafChallenge,
   dismissWafChallenge,
+  isIosStandalonePwa,
+  isStandalonePwa,
   probeWafClear,
   wafVerificationUrl,
   watchWafChallenge,
@@ -132,6 +134,9 @@ export function WafChallengeModal() {
 
   if (!challenge.active) return null
 
+  const standalone = isStandalonePwa()
+  const iosStandalone = isIosStandalonePwa()
+
   function openVerifyWindow() {
     const popup = window.open(wafVerificationUrl(), '_blank', 'noopener')
     if (!popup) {
@@ -147,7 +152,13 @@ export function WafChallengeModal() {
           <span>需要完成安全人机验证</span>
         </div>
         <p style={bodyStyle}>
-          安全人机验证会话已过期；为保护当前页面编辑状态，暂未直接刷新页面。请在新窗口完成验证，或直接刷新当前页验证，验证通过后页面将<strong>自动恢复</strong>。
+          {iosStandalone
+            ? '安全人机验证会话已过期。由于 iOS 主屏幕应用与系统浏览器 Cookie 相互隔离，新窗口验证不会同步回当前应用；建议直接点击「刷新当前页验证」完成验证。'
+            : standalone
+              ? '安全人机验证会话已过期；为保护当前页面编辑状态，暂未直接刷新页面。可在新窗口完成验证后自动恢复；若新窗口在浏览器打开后未自动同步，请点击「刷新当前页验证」在当前应用窗口完成验证。'
+              : '安全人机验证会话已过期；为保护当前页面编辑状态，暂未直接刷新页面。请在新窗口完成验证，或直接刷新当前页验证，验证通过后页面将'}
+          {!standalone && <strong>自动恢复</strong>}
+          {!standalone && '。'}
         </p>
         {challenge.lastError && (
           <div style={warningStyle} role="alert">
@@ -155,23 +166,48 @@ export function WafChallengeModal() {
           </div>
         )}
         <div style={buttonRowStyle}>
-          <button type="button" style={primaryButtonStyle} onClick={openVerifyWindow}>
-            新窗口完成验证
-          </button>
-          <button
-            type="button"
-            style={{ ...baseButtonStyle, opacity: challenge.checking ? 0.65 : 1 }}
-            disabled={challenge.checking}
-            onClick={() => void probeWafClear()}
-          >
-            {challenge.checking ? '正在检查…' : '我已完成，立即恢复'}
-          </button>
-          <button type="button" style={baseButtonStyle} onClick={() => window.location.reload()}>
-            刷新当前页验证
-          </button>
+          {iosStandalone ? (
+            <>
+              <button type="button" style={primaryButtonStyle} onClick={() => window.location.reload()}>
+                刷新当前页验证
+              </button>
+              <button
+                type="button"
+                style={{ ...baseButtonStyle, opacity: challenge.checking ? 0.65 : 1 }}
+                disabled={challenge.checking}
+                onClick={() => void probeWafClear()}
+              >
+                {challenge.checking ? '正在检查…' : '重新检查'}
+              </button>
+              <button type="button" style={baseButtonStyle} onClick={openVerifyWindow}>
+                新窗口验证
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" style={primaryButtonStyle} onClick={openVerifyWindow}>
+                新窗口完成验证
+              </button>
+              <button
+                type="button"
+                style={{ ...baseButtonStyle, opacity: challenge.checking ? 0.65 : 1 }}
+                disabled={challenge.checking}
+                onClick={() => void probeWafClear()}
+              >
+                {challenge.checking ? '正在检查…' : '我已完成，立即恢复'}
+              </button>
+              <button type="button" style={baseButtonStyle} onClick={() => window.location.reload()}>
+                刷新当前页验证
+              </button>
+            </>
+          )}
         </div>
         <div style={footerStyle}>
-          <span style={hintStyle}>在新窗口完成人机验证并看到系统页面后关闭新窗口，本页会自动恢复。</span>
+          <span style={hintStyle}>
+            {iosStandalone
+              ? '完成刷新验证后返回本应用即可继续操作；若当前有未保存内容，请先记录后刷新。'
+              : '在新窗口完成人机验证并看到系统页面后关闭新窗口，本页会自动恢复。'}
+          </span>
           <button type="button" style={linkButtonStyle} onClick={dismissWafChallenge}>
             稍后处理
           </button>

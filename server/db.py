@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from . import postgres, postgres_schema
 from .postgres import Connection
+from .cache import discard_db_dirty, flush_db_dirty, mark_db_dirty
 
 ROOT = Path(os.getenv('OMP_DATA', Path(__file__).resolve().parents[1] / 'data'))
 
@@ -25,10 +26,16 @@ def open_connection(root=None):
 @contextmanager
 def connect(root=None):
     db = open_connection(root)
+    committed = False
     try:
         with db:
             yield db
+            committed = True
     finally:
+        if committed:
+            flush_db_dirty(db)
+        else:
+            discard_db_dirty(db)
         db.close()
 
 
@@ -90,4 +97,5 @@ def put(db, kind, body, actor=None):
     else:
         db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)',(body['id'],kind,encoded))
     db.execute('INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',(str(uuid4()),actor,'update' if old else 'create',body['id'],encoded))
+    mark_db_dirty(db, kind)
     return body

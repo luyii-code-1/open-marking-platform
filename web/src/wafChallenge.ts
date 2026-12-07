@@ -333,3 +333,17 @@ export function wafVerificationUrl(): string {
   const base = typeof window !== 'undefined' ? window.location.origin : ''
   return `${base}/?_waf_verify=${Date.now()}`
 }
+
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false
+  const iosStandalone = typeof navigator !== 'undefined' && Boolean((navigator as { standalone?: boolean }).standalone)
+  const mediaStandalone = typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches
+  return iosStandalone || mediaStandalone
+}
+
+export function isIosStandalonePwa(): boolean {
+  if (!isStandalonePwa() || typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  if (/iphone|ipad|ipod/i.test(ua)) return true
+  return /macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1
+}

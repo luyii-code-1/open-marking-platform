@@ -62,8 +62,8 @@ def invalidate(db,submission,question_ids,actor):
     for question_id in question_ids:
         db.execute('DELETE FROM review_results WHERE submission_id=? AND question_id=?',(submission['id'],question_id))
         db.execute('DELETE FROM allocation_state WHERE question_id=?',(question_id,))
-    for task in objects(db,'tasks'):
-        if task['submission_id']==submission['id'] and task['question_id'] in question_ids and task['status'] not in ('invalidated','expired'):
+    for task in find(db,'tasks',submission_id=submission['id']):
+        if task['question_id'] in question_ids and task['status'] not in ('invalidated','expired'):
             db.execute('DELETE FROM regrade_queue WHERE task_id=?',(task['id'],))
             task.update(status='invalidated',invalidated_at=time.time())
             put(db,'tasks',task,actor)
@@ -73,7 +73,7 @@ def invalidate(db,submission,question_ids,actor):
 def submissions(group_id:str,current=Depends(admin)):
     with connect() as db:
         require(db,group_id,'groups')
-        return [s for s in objects(db,'submissions') if s['group_id']==group_id]
+        return find(db,'submissions',group_id=group_id)
 
 
 @router.put('/pages/{identifier}')
@@ -113,7 +113,7 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
         if 'sequence' in body:
             number=body['sequence']
             if not isinstance(number,int) or number<1: raise HTTPException(422,'序号无效')
-            if any(p['id']!=identifier and p['batch_id']==page['batch_id'] and p['side']==page['side'] and not p.get('excluded') and p['sequence']==number for p in objects(db,'pages')): raise HTTPException(409,'序号已被占用，请先排除待替换页')
+            if any(p['id']!=identifier and p['side']==page['side'] and not p.get('excluded') and p['sequence']==number for p in find(db,'pages',batch_id=page['batch_id'])): raise HTTPException(409,'序号已被占用，请先排除待替换页')
             page['sequence']=number
         if 'candidate_number' in body:
             candidate=body['candidate_number']

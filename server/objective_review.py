@@ -1,11 +1,14 @@
 """Objective question inspection, statistics, and sheet-assisted online regrading."""
 from string import ascii_uppercase
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from .db import connect, find, get, objects
+from .answer_slices import sync as sync_answer_slices
+from .cache import cached_json
+from .db import connect, find, get, objects, put
 from .dependencies import admin, require
+from .lifecycle import RESULTS_REVIEW_GUIDE, writable
 from .omr import dimensions
 from .review_images import manifest_for, proxy_for
 from .scan_files import normalized_relative
@@ -27,6 +30,19 @@ def group_objective_review(
 ):
     if filter_mode not in ('all', 'blank', 'multi', 'overridden', 'wrong'):
         raise HTTPException(422, '筛选条件无效')
+
+    cache_key = f'{group_id}:{school_tag or ""}:{class_id or ""}:{q.strip()}:{filter_mode}'
+    domains = ('groups', 'subjects', 'projects', 'templates', 'submissions', 'scan-batches', 'pages', 'classes', 'students', 'tags', 'jobs')
+    return cached_json(
+        'objective-review',
+        cache_key,
+        domains,
+        60,
+        lambda: _build_objective_review(group_id, school_tag, class_id, q, filter_mode),
+    )
+
+
+def _build_objective_review(group_id: str, school_tag: str | None, class_id: str | None, q: str, filter_mode: str):
 
     with connect() as db:
         db.execute('BEGIN')
@@ -85,6 +101,23 @@ def group_objective_review(
         all_rows = []
         school_options = set(project_schools)
         class_options = {}
+        progress_counts = {
+            'total_submissions': 0,
+            'scanned_submissions': 0,
+            'absent_submissions': 0,
+            'overridden_submissions': 0,
+            'blank_submissions': 0,
+            'multi_submissions': 0,
+            'wrong_submissions': 0,
+            'completed_items': 0,
+            'total_items': 0,
+        }
+        can_reprocess_group = bool(
+            not group.get('frozen')
+            and not project.get('scans_purged')
+            and objective_questions
+            and any(pages_by_id)
+        )
 
         term = q.strip().casefold()
 
@@ -179,6 +212,29 @@ def group_objective_review(
                 else:
                     score_map[qid] = None
 
+            page_ids = [p['id'] for p in sub_pages]
+            page_statuses = [{'id': p['id'], 'side': p.get('side'), 'status': p.get('status'), 'excluded': bool(p.get('excluded'))} for p in sub_pages]
+            row_can_reprocess = bool(
+                can_reprocess_group
+                and not is_absent
+                and any(p.get('status') == 'recognized' and not p.get('excluded') for p in sub_pages)
+            )
+            progress_counts['total_submissions'] += 1
+            if is_absent:
+                progress_counts['absent_submissions'] += 1
+            else:
+                progress_counts['scanned_submissions'] += 1
+                progress_counts['total_items'] += len(objective_questions)
+                progress_counts['completed_items'] += sum(1 for item in objective_questions if score_map.get(item['id']) is not None)
+                if has_override:
+                    progress_counts['overridden_submissions'] += 1
+                if has_blank:
+                    progress_counts['blank_submissions'] += 1
+                if has_multi:
+                    progress_counts['multi_submissions'] += 1
+                if wrong_count > 0:
+                    progress_counts['wrong_submissions'] += 1
+
             row = {
                 'submission_id': sub['id'],
                 'student_id': sub.get('student_id'),
@@ -190,6 +246,9 @@ def group_objective_review(
                 'school_tags': s_tags,
                 'status': 'absent' if is_absent else 'ready',
                 'page_count': len(sub_pages),
+                'page_ids': page_ids,
+                'page_statuses': page_statuses,
+                'can_reprocess': row_can_reprocess,
                 'objective_score': 0 if is_absent else round(total_cents / 100, 2),
                 'full_objective_score': full_obj_score,
                 'has_blank': has_blank,
@@ -223,12 +282,29 @@ def group_objective_review(
             st['average'] = round(cnt / 100 / analyzed, 2) if analyzed and st['answer'] else None
             question_summaries.append(st)
 
-        can_reprocess = bool(
-            not group.get('frozen')
-            and not project.get('scans_purged')
-            and objective_questions
-            and any(pages_by_id)
-        )
+        project_jobs = [
+            j for j in find(db, 'jobs', project_id=project.get('id'))
+            if j.get('kind') == 'objective-reprocess' and (j.get('payload') or {}).get('group_id') == group_id
+        ]
+        project_jobs.sort(key=lambda j: j.get('created_at', 0), reverse=True)
+        reprocess_jobs = [
+            {
+                'id': j['id'],
+                'status': j.get('status'),
+                'phase': j.get('phase'),
+                'progress_current': j.get('progress_current', 0),
+                'progress_total': j.get('progress_total', 0),
+                'created_at': j.get('created_at', 0),
+                'payload_summary': {
+                    'scope': 'selected' if (j.get('payload') or {}).get('submission_ids') else 'all',
+                    'submission_count': len((j.get('payload') or {}).get('submission_ids') or []),
+                    'clear_overrides': bool((j.get('payload') or {}).get('clear_overrides')),
+                },
+                'result': j.get('result'),
+                'error_detail': j.get('error_detail'),
+            }
+            for j in project_jobs[:10]
+        ]
 
         return {
             'group': {
@@ -241,9 +317,14 @@ def group_objective_review(
                 'school_tags': project_schools,
                 'published': bool(group.get('frozen')),
                 'scans_purged': bool(project.get('scans_purged')),
-                'can_reprocess': can_reprocess,
+                'can_reprocess': can_reprocess_group,
                 'full_objective_score': full_obj_score,
             },
+            'progress': {
+                **progress_counts,
+                'question_count': len(objective_questions),
+            },
+            'reprocess_jobs': reprocess_jobs,
             'questions': question_summaries,
             'students': all_rows,
             'filter_options': {
@@ -251,6 +332,185 @@ def group_objective_review(
                 'classes': sorted(class_options.values(), key=lambda c: (c['grade'], c['name'])),
             },
         }
+
+
+@router.post('/submissions/{submission_id}/objective/reprocess')
+def reprocess_submission_objective(
+    submission_id: str,
+    body: dict | None = Body(default=None),
+    current=Depends(admin),
+):
+    from .objective_reprocess import filter_selections, refresh_submission_after_omr, reprocess_page_omr
+
+    body = body or {}
+    clear_overrides = bool(body.get('clear_overrides'))
+    question_ids = body.get('question_ids')
+    if question_ids is not None:
+        if not isinstance(question_ids, list) or not all(isinstance(q, str) and q.strip() for q in question_ids):
+            raise HTTPException(422, '指定的题目列表无效')
+        question_ids = list(dict.fromkeys(question_ids))
+
+    with connect() as db:
+        db.execute('BEGIN')
+        submission = require(db, submission_id, 'submissions')
+        group = require(db, submission['group_id'], 'groups')
+        writable(db, 'groups', group)
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        if submission.get('status') == 'absent':
+            raise HTTPException(409, '缺考答卷无需重新识别')
+        subject = get(db, group.get('subject_id'), 'subjects') or {}
+        project = get(db, subject.get('project_id'), 'projects') or {}
+        if project.get('scans_purged'):
+            raise HTTPException(409, '扫描文件已清理，无法重新识别')
+        template = require(db, submission['template_id'], 'templates')
+        if not any(q.get('type') != 'subjective' for q in template.get('questions', [])):
+            raise HTTPException(422, '当前题卡没有客观题')
+        target_pages = []
+        alignments = {}
+        for pid in submission.get('pages', []):
+            page = get(db, pid, 'pages')
+            if page and not page.get('excluded') and page.get('status') == 'recognized':
+                target_pages.append(page)
+                aid = page.get('alignment_request_id')
+                if aid and aid not in alignments:
+                    alignments[aid] = get(db, aid, 'page-alignments') or {}
+        if not target_pages:
+            raise HTTPException(409, '该答卷暂无可重新识别的页面')
+
+    updated_pages = 0
+    failed_pages = []
+    computed = []
+    for page in target_pages:
+        try:
+            raw_sel = reprocess_page_omr(page, template, alignments.get(page.get('alignment_request_id')))
+            filtered = filter_selections(raw_sel, template, question_ids)
+            computed.append((page, filtered))
+        except (ValueError, FileNotFoundError) as error:
+            failed_pages.append({'page_id': page['id'], 'reason': str(error)})
+
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        submission = require(db, submission_id, 'submissions')
+        group = require(db, submission['group_id'], 'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        for page, filtered in computed:
+            current_page = require(db, page['id'], 'pages')
+            writable(db, 'pages', current_page)
+            if current_page.get('excluded') or current_page.get('normalized_sha256') != page.get('normalized_sha256'):
+                failed_pages.append({'page_id': page['id'], 'reason': '页面已更新，请重新运行'})
+                continue
+            current_page['selections'] = {**current_page.get('selections', {}), **filtered}
+            put(db, 'pages', current_page, current['id'])
+            updated_pages += 1
+
+        cleared_overrides = refresh_submission_after_omr(
+            db,
+            submission,
+            template,
+            current['id'],
+            clear_overrides=clear_overrides,
+            question_ids=question_ids,
+        )
+        refreshed_pages = [get(db, pid, 'pages') for pid in submission.get('pages', [])]
+        eff_map = {}
+        overrides = submission.get('objective_overrides') or {}
+        for item in template.get('questions', []):
+            if item.get('type') == 'subjective':
+                continue
+            qid = item['id']
+            raw = sorted({ch for p in refreshed_pages if p for ch in p.get('selections', {}).get(qid, [])})
+            eff_map[qid] = sorted(overrides[qid]) if qid in overrides else raw
+
+    return {
+        'submission_id': submission_id,
+        'updated_pages': updated_pages,
+        'failed_pages': failed_pages,
+        'cleared_overrides': cleared_overrides,
+        'selections': eff_map,
+        'overrides': overrides,
+    }
+
+
+@router.post('/groups/{group_id}/objective/batch-override')
+def batch_override_objective(group_id: str, body: dict, current=Depends(admin)):
+    reason_text = str((body or {}).get('reason', '')).strip()
+    if not reason_text:
+        raise HTTPException(422, '请填写操作原因')
+    submission_ids = (body or {}).get('submission_ids')
+    if not isinstance(submission_ids, list) or not submission_ids or any(not isinstance(s, str) or not s.strip() for s in submission_ids):
+        raise HTTPException(422, '请至少选择一份答卷')
+    unique_sub_ids = list(dict.fromkeys(submission_ids))
+    if len(unique_sub_ids) > 500:
+        raise HTTPException(422, '单次批量操作最多支持 500 份答卷')
+
+    mode = (body or {}).get('mode')
+    if mode not in ('clear_overrides', 'set_selections'):
+        raise HTTPException(422, '批量操作模式无效')
+
+    question_ids = (body or {}).get('question_ids')
+    if question_ids is not None:
+        if not isinstance(question_ids, list) or any(not isinstance(q, str) for q in question_ids):
+            raise HTTPException(422, '指定的题目列表无效')
+        question_ids = list(dict.fromkeys(question_ids))
+
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        group = require(db, group_id, 'groups')
+        writable(db, 'groups', group)
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        group_template = require(db, group.get('template_id'), 'templates')
+        subs_map = {s['id']: s for s in find(db, 'submissions', group_id=group_id)}
+        changes = (body or {}).get('selections') or {}
+        if mode == 'set_selections':
+            if not isinstance(changes, dict) or not changes:
+                raise HTTPException(422, '请提供需设置的客观题选项')
+
+        from .anomalies import check_submission
+
+        updated_count = 0
+        skipped_absent = 0
+        templates_cache = {group_template['id']: group_template}
+
+        for sid in unique_sub_ids:
+            sub = subs_map.get(sid)
+            if not sub:
+                raise HTTPException(404, '部分选中的答卷不存在或不属于当前题卡')
+            if sub.get('status') == 'absent':
+                skipped_absent += 1
+                continue
+            tid = sub['template_id']
+            if tid not in templates_cache:
+                templates_cache[tid] = require(db, tid, 'templates')
+            tpl = templates_cache[tid]
+            questions = {q['id']: q for q in tpl.get('questions', []) if q.get('type') != 'subjective'}
+            if mode == 'clear_overrides':
+                overrides = dict(sub.get('objective_overrides') or {})
+                if question_ids is not None:
+                    for qid in question_ids:
+                        overrides.pop(qid, None)
+                else:
+                    overrides.clear()
+                sub['objective_overrides'] = overrides
+            else:
+                alphabet = ascii_uppercase if tpl.get('statistics_mode') else 'ABCDEFG'
+                for qid, answers in changes.items():
+                    if qid not in questions or not isinstance(answers, list) or any(
+                        not isinstance(a, str) or a not in alphabet[:questions[qid].get('options', 4)] or len(a) != 1
+                        for a in answers
+                    ):
+                        raise HTTPException(422, '题目或选项无效')
+                sub.setdefault('objective_overrides', {}).update({k: sorted(set(v)) for k, v in changes.items()})
+
+            sub['objective_correction_reason'] = reason_text
+            check_submission(db, sub, current['id'])
+            updated_sub = put(db, 'submissions', sub, current['id'])
+            sync_answer_slices(db, updated_sub, tpl, current['id'])
+            updated_count += 1
+
+    return {'updated_submissions': updated_count, 'skipped_absent': skipped_absent}
 
 
 def _submission_sheet_rows(db, submission_id):

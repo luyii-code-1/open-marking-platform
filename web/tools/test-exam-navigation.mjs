@@ -182,10 +182,14 @@ assert.equal(entered,2);assert.equal(prevented,true)
 row.onKeyDown({target:{},currentTarget:element,key:'Enter',preventDefault(){}});assert.equal(entered,2,'Nested controls retain their own keyboard behavior')
 window.getSelection=()=>({toString:()=> 'copied text'})
 row.onClick({currentTarget:{contains:()=>true},target:{closest:()=>null}});assert.equal(entered,2,'Copying a field must not open the row')
-assert.deepEqual(readLocation('#/objective-review'), { page: 'objective-review' })
-assert.deepEqual(readLocation(objectiveReviewPath()), { page: 'objective-review' })
-assert.deepEqual(readLocation(objectiveReviewPath('g1')), { page: 'objective-review' })
-assert.equal(objectiveReviewPath('g1'), '#/objective-review?group=g1')
+assert.deepEqual(readLocation('#/exceptions'), { page: 'exceptions' })
+assert.deepEqual(readLocation('#/exceptions?tab=objective&group=g1'), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1' })
+assert.deepEqual(readLocation('#/objective-review'), { page: 'exceptions', exceptionTab: 'objective' })
+assert.deepEqual(readLocation(objectiveReviewPath()), { page: 'exceptions', exceptionTab: 'objective' })
+assert.deepEqual(readLocation(objectiveReviewPath('g1')), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1' })
+assert.equal(objectiveReviewPath('g1'), '#/exceptions?tab=objective&group=g1')
+const objException = { projectId: 'p1', subjectId: 's1', gradeId: 'grade-a', groupId: 'card-a', section: 'exceptions', exceptionTab: 'objective' }
+assert.deepEqual(readLocation(examPath(objException)), { page: 'exams', ...objException })
 console.log('Exam navigation passed: four-level paths and choices, grade ownership, legacy links, empty grades and scoped creation')
 
 // The same event contract is shared by exam, grade, card and scanner lists.

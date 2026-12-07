@@ -2,12 +2,12 @@ import { WorkspaceNotificationButton, WorkspaceNotificationsProvider } from './W
 import { useState } from 'react'
 import { Alert, App as AntApp, Avatar, ConfigProvider, Dropdown, Layout, Menu, Space, Typography } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { ScanOutlined, ApartmentOutlined, AuditOutlined, BarChartOutlined, BookOutlined, CheckSquareOutlined, FileSearchOutlined, LogoutOutlined, MobileOutlined, ReadOutlined, SettingOutlined, TeamOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
+import { ScanOutlined, ApartmentOutlined, AuditOutlined, BarChartOutlined, BookOutlined, FileSearchOutlined, LogoutOutlined, MobileOutlined, ReadOutlined, SettingOutlined, TeamOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { guardView, lessonPath, markingPath, scannerPath } from './examNavigation'
+import { guardView, lessonPath, markingPath, objectiveReviewPath, scannerPath } from './examNavigation'
 import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { SessionActivity } from './SessionActivity'
@@ -28,7 +28,6 @@ const Exams = loadPage(() => import('./Exams').then(module => ({ default: module
 const Marking = loadPage(() => import('./Marking').then(module => ({ default: module.Marking })))
 const ReviewTasks = loadPage(() => import('./ReviewTasks').then(module => ({ default: module.ReviewTasks })))
 const Exceptions = loadPage(() => import('./Exceptions').then(module => ({ default: module.Exceptions })))
-const ObjectiveReview = loadPage(() => import('./ObjectiveReview').then(module => ({ default: module.ObjectiveReview })))
 const Results = loadPage(() => import('./Results').then(module => ({ default: module.Results })))
 const PaperLesson = loadPage(() => import('./PaperLesson').then(module => ({ default: module.PaperLesson })))
 const Conversions = loadPage(() => import('./Conversions').then(module => ({ default: module.Conversions })))
@@ -66,7 +65,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
     { type: 'group' as const, key: 'work', label: '考试工作', children: [
       ...(management ? [{key:'scanner',icon:<ScanOutlined/>,label:'扫描台'},{ key: 'exams', icon: <BookOutlined />, label: '考试项目' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '教师制卡审核' },{key:'subject-catalog',icon:<BookOutlined/>,label:'科目管理'}] : []),
       ...(!management ? [{ key: 'marking', icon: <AuditOutlined />, label: '阅卷中心' },{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '制卡中心' }] : []),
-      ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常总览' }, { key: 'objective-review', icon: <CheckSquareOutlined />, label: '客观题核查' }] : []),
+      ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }] : []),
       { key: 'results', icon: <BarChartOutlined />, label: '成绩总览' },
       ...(management ? [{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' }] : []),
       ...(management && user.role==='admin' ? [{key:'conversions',icon:<ReadOutlined/>,label:'赋分方案'}] : []),
@@ -106,8 +105,13 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'teacher-templates' && <TeacherTemplates management={management} initialTemplateId={location.templateId} onNavigate={hash => navigate(hash)} />}
         {page === 'marking' && <ReviewTasks projectId={location.projectId} filter={reviewFilter} onFilter={setReviewFilter}
           onProject={id=>navigate(markingPath(id))} onOpen={(tid,qid)=>navigate(markingPath(location.projectId,tid,qid))}/>}
-        {page === 'exceptions' && <Exceptions />}
-        {page === 'objective-review' && management && <ObjectiveReview />}
+        {page === 'exceptions' && (
+          <Exceptions
+            initialTab={location.exceptionTab}
+            initialGroupId={location.groupId}
+            onTabChange={tab => navigate(tab === 'objective' ? objectiveReviewPath(location.groupId) : '#/exceptions', true)}
+          />
+        )}
         {page === 'results' && <Results admin={management} navigation={{location, navigate}} />}
         {page === 'lesson' && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
         {page === 'conversions' && management && (user.role === 'admin'

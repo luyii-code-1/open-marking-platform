@@ -6,30 +6,55 @@ x-production-logging: &production-logging
     max-file: "3"
 
 services:
+  postgres:
+    cpus: 4.0
+    mem_limit: 1280m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=250
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - checkpoint_completion_target=0.9
+    logging: *production-logging
   api:
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
+    command: ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log", "--backlog", "2048", "--timeout-keep-alive", "15", "--ws", "websockets-sansio", "--ws-max-size", "2048", "--ws-max-queue", "4"]
     environment:
-      WEB_CONCURRENCY: "2"
+      WEB_CONCURRENCY: "4"
       OMP_API_DOCS: "off"
     ulimits:
       nofile:
         soft: 16384
         hard: 65536
-    mem_limit: 1536m
-    cpus: 2.0
+    mem_limit: 2304m
+    cpus: 4.0
     logging: *production-logging
   worker:
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
-    mem_limit: 3g
-    cpus: 2.0
+    mem_limit: 2560m
+    cpus: 4.0
     logging: *production-logging
   scheduler:
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
     mem_limit: 256m
-    cpus: 0.2
+    cpus: 0.25
     logging: *production-logging
   pow-pool:
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
@@ -40,8 +65,8 @@ services:
   redis:
     image: ${OMP_REDIS_IMAGE:?Set OMP_REDIS_IMAGE to the imported Redis image}
     pull_policy: never
-    mem_limit: 256m
-    cpus: 0.15
+    mem_limit: 768m
+    cpus: 1.0
     logging: *production-logging
   proxy:
     image: ${OMP_CADDY_IMAGE:?Set OMP_CADDY_IMAGE to the imported Caddy image}

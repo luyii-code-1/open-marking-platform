@@ -26,6 +26,12 @@ from . import paper, statistics_sheet
 
 @asynccontextmanager
 async def lifespan(app):
+    import anyio
+    try:
+        tokens = max(16, int(os.getenv('OMP_THREADPOOL_TOKENS', '64')))
+        anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+    except Exception:
+        pass
     initialize()
     from .passkeys import migrate_legacy_credentials
     migrate_legacy_credentials()
@@ -61,6 +67,8 @@ async def lifespan(app):
         await app.state.event_hub.stop()
         await asyncio.to_thread(app.state.request_journal.close)
         await asyncio.to_thread(guard.close)
+        from .cache import close_cache
+        close_cache()
 
 
 app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan,

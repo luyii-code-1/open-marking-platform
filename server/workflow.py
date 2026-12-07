@@ -2,7 +2,8 @@
 import time
 import hashlib
 import json
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from .cache import cached_json
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .statistics_sheet import uses_candidate_number
 from .db import connect, find, get, objects, put
@@ -73,7 +74,12 @@ def overview(db,group,current):
     submissions=find(db,'submissions',group_id=group['id'])
     batches=find(db,'scan-batches',group_id=group['id'])
     from .room_tags import exception_source,progress
-    exceptions=[e for e in objects(db,'exceptions') if e.get('status')=='open' and e.get('kind')!='excellent' and (e.get('group_id')==group['id'] or exception_source(db,e).get('group_id')==group['id'])]
+    open_exceptions = [
+        json.loads(r[0]) for r in db.execute(
+            "SELECT body FROM objects WHERE kind='exceptions' AND deleted=0 AND json_extract(body,'$.status')='open'"
+        )
+    ]
+    exceptions=[e for e in open_exceptions if e.get('kind')!='excellent' and (e.get('group_id')==group['id'] or exception_source(db,e).get('group_id')==group['id'])]
     from .statistics_projects import has_recorded_answers, is_statistics_group
     statistics=is_statistics_group(db,group)
     rooms=[] if statistics else [{**r,**progress(db,r)} for r in find(db,'room-tags',group_id=group['id']) if not r.get('archived')]
@@ -140,9 +146,17 @@ def overview(db,group,current):
     unscanned=max(0,expected-len(scanned_ids|absent_ids))
     state['scan']={'received':len(scanned_ids),'expected':expected,'pending':unscanned,'exceptions':len(exceptions),'absent':absent}
     task_counts={}
-    for task in objects(db,'tasks'):
-        if task.get('status')=='completed':
-            key=(task.get('submission_id'),task.get('question_id'))
+    sub_ids=[s['id'] for s in submissions]
+    for offset in range(0,len(sub_ids),400):
+        chunk=sub_ids[offset:offset+400]
+        placeholders=','.join('?' for _ in chunk)
+        for sid,qid in db.execute(
+            f"SELECT json_extract(body,'$.submission_id'), json_extract(body,'$.question_id') "
+            f"FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.status')='completed' "
+            f"AND json_extract(body,'$.submission_id') IN ({placeholders})",
+            chunk,
+        ):
+            key=(sid,qid)
             task_counts[key]=task_counts.get(key,0)+1
     arbitration=0
     for submission in submissions:
@@ -175,14 +189,19 @@ def overview(db,group,current):
 
 @router.get('/groups/{identifier}/workflow')
 def workflow(identifier:str,current=Depends(admin)):
-    with connect() as db:
-        db.execute('BEGIN')
-        group=require(db,identifier,'groups')
-        if group.get('statistics_group'):
-            batches=find(db,'scan-batches',group_id=identifier)
-            progress=batches_progress(db,batches)
-            return {'group_id':identifier,'batches':[{**batch,**progress[batch['id']]} for batch in batches]}
-        return overview(db,group,current)
+    domains=('groups','subjects','projects','grades','templates','rosters','students','classes','scan-batches','pages','submissions','exceptions','room-tags','tasks','review_results','regrade_queue','statistics-responses')
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            group=require(db,identifier,'groups')
+            if group.get('statistics_group'):
+                batches=find(db,'scan-batches',group_id=identifier)
+                progress=batches_progress(db,batches)
+                return {'group_id':identifier,'batches':[{**batch,**progress[batch['id']]} for batch in batches]}
+            return overview(db,group,current)
+
+    return cached_json('group-workflow', f"{identifier}:{current['id']}:{current['role']}", domains, 60, _compute)
 
 
 @router.get('/groups/{identifier}/roster/changes')
@@ -192,19 +211,51 @@ def roster_changes(identifier:str,current=Depends(admin)):
 
 
 @router.post('/groups/{identifier}/objective/reprocess',status_code=202)
-def reprocess_objective(identifier:str,current=Depends(admin)):
+def reprocess_objective(identifier:str,body:dict|None=Body(default=None),current=Depends(admin)):
     from .jobs import create_job,dispatch
     from .lifecycle import writable,project_for
+    body = body or {}
+    submission_ids = body.get('submission_ids')
+    if submission_ids is not None:
+        if not isinstance(submission_ids, list) or not all(isinstance(s, str) and s.strip() for s in submission_ids):
+            raise HTTPException(422, '指定的答卷列表无效')
+        submission_ids = sorted(dict.fromkeys(submission_ids))
+        if not submission_ids:
+            raise HTTPException(422, '请至少选择一份答卷')
+    question_ids = body.get('question_ids')
+    if question_ids is not None:
+        if not isinstance(question_ids, list) or not all(isinstance(q, str) and q.strip() for q in question_ids):
+            raise HTTPException(422, '指定的题目列表无效')
+        question_ids = list(dict.fromkeys(question_ids))
+    clear_overrides = bool(body.get('clear_overrides'))
+
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups');writable(db,'groups',group)
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
+        project_id=project_for(db,'groups',group)
+        project = get(db, project_id, 'projects') or {}
+        if project.get('scans_purged'):
+            raise HTTPException(409, '扫描文件已清理，无法重新识别')
         template=require(db,group.get('template_id'),'templates')
         if not any(q['type']!='subjective' for q in template['questions']):raise HTTPException(422,'当前题卡没有客观题')
-        project_id=project_for(db,'groups',group)
+        payload = {'group_id': identifier}
+        if submission_ids is not None:
+            payload['submission_ids'] = submission_ids
+        if question_ids:
+            payload['question_ids'] = question_ids
+        if clear_overrides:
+            payload['clear_overrides'] = True
         for job in find(db,'jobs',project_id=project_id):
-            if job['kind']=='objective-reprocess' and job.get('payload',{}).get('group_id')==identifier and job['status'] in ('pending','running'):return job
-        job=create_job(db,'objective-reprocess',{'group_id':identifier},project_id,current['id'])
+            if job['kind']!='objective-reprocess' or job.get('status') not in ('pending','running'):
+                continue
+            jp = job.get('payload') or {}
+            if jp.get('group_id') != identifier:
+                continue
+            existing_subs = jp.get('submission_ids')
+            if existing_subs is None or (submission_ids is not None and sorted(existing_subs) == submission_ids and bool(jp.get('clear_overrides')) == clear_overrides):
+                return job
+        job=create_job(db,'objective-reprocess',payload,project_id,current['id'])
     dispatch(job['id'],background=True)
     return job
 

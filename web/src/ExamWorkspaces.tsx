@@ -423,7 +423,7 @@ export function ScopedWorkspace({
   )
 }
 
-function GroupOverview({ group, projectId, onSection, statistics, anonymous }: { group: Row; projectId: string; onSection: (section: string) => void; statistics: boolean; anonymous: boolean }) {
+function GroupOverview({ group, projectId, onSection, statistics, anonymous }: { group: Row; projectId: string; onSection: (section: string, exceptionTab?: 'anomalies' | 'objective') => void; statistics: boolean; anonymous: boolean }) {
   const workflow = useResource<Row>(`/groups/${group.id}/workflow`, {} as Row)
   const templates = useResource<Template[]>('/templates', [])
   const roster = useResource<any>(`/groups/${group.id}/roster`, null)
@@ -568,16 +568,21 @@ function GroupOverview({ group, projectId, onSection, statistics, anonymous }: {
                 <span>异常 {w.objective.exceptions}</span>
                 <span>未扫描 {w.objective.unscanned}</span>
               </Space>
-              <Popconfirm
-                title="重新识别当前题卡的客观题？"
-                description="从扫描原图重新读取填涂并计分，保留人工更正和主观题评分。"
-                onConfirm={reprocess}
-                disabled={!!active || reprocessing || !w.objective_reprocess_allowed}
-              >
-                <Button type="link" loading={reprocessing} disabled={!!active || !w.objective_reprocess_allowed}>
-                  重新自动识别
+              <Space wrap size={4}>
+                <Button type="link" onClick={() => onSection('exceptions', 'objective')}>
+                  查看详细记录与重批
                 </Button>
-              </Popconfirm>
+                <Popconfirm
+                  title="重新识别当前题卡的客观题？"
+                  description="从扫描原图重新读取填涂并计分，保留人工更正和主观题评分。"
+                  onConfirm={reprocess}
+                  disabled={!!active || reprocessing || !w.objective_reprocess_allowed}
+                >
+                  <Button type="link" loading={reprocessing} disabled={!!active || !w.objective_reprocess_allowed}>
+                    重新自动识别
+                  </Button>
+                </Popconfirm>
+              </Space>
             </section>}
             {!statistics && <section>
               <h4>
@@ -609,7 +614,7 @@ function GroupOverview({ group, projectId, onSection, statistics, anonymous }: {
               style={{ marginTop: 12 }}
               type={recent.status === 'failed' ? 'error' : reprocessFailures.length ? 'warning' : recent.status === 'completed' ? 'success' : 'info'}
               showIcon
-              message={`客观题重新识别：${reprocessFailures.length ? `${recent.result.updated_pages} 页已更新，${reprocessFailures.length} 页需核查` : ({ pending: '等待处理', running: '处理中', completed: '已完成', failed: '处理失败' } as Record<string, string>)[recent.status] || recent.status}`}
+              message={`客观题重新识别：${reprocessFailures.length ? `${recent.result.updated_pages} 页已更新，${reprocessFailures.length} 页需核查` : recent.status === 'running' && recent.progress_total ? `处理中（${recent.progress_current}/${recent.progress_total}）` : ({ pending: '等待处理', running: '处理中', completed: '已完成', failed: '处理失败' } as Record<string, string>)[recent.status] || recent.status}`}
               description={recent.error_detail || (reprocessFailures.length ? reprocessFailures.slice(0, 3).map(f => f.reason).join('；') : recent.phase)}
               action={
                 <Button
@@ -645,6 +650,7 @@ export function GroupWorkspace({
   project,
   section,
   onSection,
+  exceptionTab,
   scanTab,
   onScanTab,
   sections,
@@ -653,7 +659,8 @@ export function GroupWorkspace({
   group: Row
   project: Row
   section: string
-  onSection: (section: string) => void
+  onSection: (section: string, exceptionTab?: 'anomalies' | 'objective') => void
+  exceptionTab?: 'anomalies' | 'objective'
   scanTab: string
   onScanTab: (tab: string) => void
   sections: readonly (readonly [string, string])[]
@@ -722,7 +729,7 @@ export function GroupWorkspace({
       )}
       <Tabs
         activeKey={visibleSections.some(([key]) => key === section) ? section : 'overview'}
-        onChange={onSection}
+        onChange={key => onSection(key)}
         tabBarExtraContent={<Button onClick={() => onSection('template')}>制版工作台</Button>}
         items={visibleSections
           .map(([key, label]) => ({
@@ -756,7 +763,7 @@ export function GroupWorkspace({
                   ]}
                 />
               ) : key === 'exceptions' ? (
-                <Exceptions groupId={group.id} />
+                <Exceptions groupId={group.id} initialTab={exceptionTab || 'anomalies'} onTabChange={tab => onSection('exceptions', tab)} />
               ) : key === 'conversions' ? (
                 <ConversionWorkspace
                   projectId={project.id}

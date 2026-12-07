@@ -5,6 +5,7 @@ from pathlib import Path
 VERSION = 'postgres-v1'
 DROP_IDENTIFIERS_VERSION = 'drop-identifiers-v1'
 SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
+PERF_INDEXES_VERSION = 'perf-indexes-v1'
 SCHEMA = Path(__file__).with_suffix('.sql')
 
 
@@ -57,6 +58,18 @@ def _add_scanner_diagnostics(connection):
     connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (SCANNER_DIAGNOSTICS_VERSION,))
 
 
+def _add_perf_indexes(connection):
+    if connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (PERF_INDEXES_VERSION,)).fetchone():
+        return
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS object_batch ON objects(kind, deleted, (body::jsonb #>> '{batch_id}')) WHERE body::jsonb #>> '{batch_id}' IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS object_project ON objects(kind, deleted, (body::jsonb #>> '{project_id}')) WHERE body::jsonb #>> '{project_id}' IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS object_open_exceptions ON objects(id, (body::jsonb #>> '{group_id}'), (body::jsonb #>> '{page_id}')) WHERE kind='exceptions' AND deleted=0 AND body::jsonb #>> '{status}'='open';
+        CREATE INDEX IF NOT EXISTS object_submission_student ON objects((body::jsonb #>> '{group_id}'), (body::jsonb #>> '{student_id}')) WHERE kind='submissions' AND deleted=0;
+    """, prepare=False)
+    connection.execute('INSERT INTO schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING', (PERF_INDEXES_VERSION,))
+
+
 def initialize(db):
     connection = db.raw
     with connection.transaction():
@@ -67,3 +80,4 @@ def initialize(db):
             connection.execute(SCHEMA.read_text(encoding='utf-8'), prepare=False)
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING', (VERSION,))
         _add_scanner_diagnostics(connection)
+        _add_perf_indexes(connection)

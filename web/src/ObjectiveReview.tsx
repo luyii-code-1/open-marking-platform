@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Card, Drawer, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
+import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
 import { ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
@@ -75,6 +75,8 @@ function StudentObjectiveDrawer({
   const [draft, setDraft] = useState<Record<string, string[]>>({})
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
+  const [singleReprocessing, setSingleReprocessing] = useState(false)
+  const [clearOverrideOnReprocess, setClearOverrideOnReprocess] = useState(false)
 
   useEffect(() => {
     if (!student) return
@@ -179,6 +181,33 @@ function StudentObjectiveDrawer({
       message.error((e as Error).message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function reprocessSingle(clearOverrides: boolean) {
+    if (!student || singleReprocessing) return
+    setSingleReprocessing(true)
+    try {
+      const res = await send<{ updated_pages: number; failed_pages: Row[]; cleared_overrides: number; selections: Record<string, string[]> }>(
+        `/submissions/${student.submission_id}/objective/reprocess`,
+        { clear_overrides: clearOverrides },
+        'POST',
+      )
+      setDraft({ ...(res.selections || {}) })
+      if (res.failed_pages?.length) {
+        message.warning(`已重识别 ${res.updated_pages} 页，另有 ${res.failed_pages.length} 页失败`)
+      } else {
+        message.success(
+          res.cleared_overrides
+            ? `已重新识别 ${res.updated_pages} 页并清除 ${res.cleared_overrides} 项人工修正`
+            : `已重新识别 ${res.updated_pages} 页客观题填涂`,
+        )
+      }
+      await onSaved()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSingleReprocessing(false)
     }
   }
 
@@ -382,7 +411,7 @@ function StudentObjectiveDrawer({
                 disabled={published || student.status === 'absent'}
                 onChange={e => setReason(e.target.value)}
               />
-              <Space>
+              <Space wrap>
                 <Button
                   type="primary"
                   loading={saving}
@@ -397,6 +426,25 @@ function StudentObjectiveDrawer({
                 >
                   重置未保存更改
                 </Button>
+                <Popconfirm
+                  title="重新识别该答卷客观题？"
+                  description={
+                    <Space direction="vertical" size={6}>
+                      <span>从原卷扫描图重新读取该考生的客观题填涂并重算分数。</span>
+                      {student.has_override && (
+                        <Checkbox checked={clearOverrideOnReprocess} onChange={e => setClearOverrideOnReprocess(e.target.checked)}>
+                          同时清除人工修正，恢复自动识别
+                        </Checkbox>
+                      )}
+                    </Space>
+                  }
+                  disabled={published || !student.can_reprocess || singleReprocessing}
+                  onConfirm={() => void reprocessSingle(clearOverrideOnReprocess)}
+                >
+                  <Button loading={singleReprocessing} disabled={published || !student.can_reprocess}>
+                    单个重新识别重批
+                  </Button>
+                </Popconfirm>
               </Space>
             </Space>
           </Space>
@@ -406,20 +454,42 @@ function StudentObjectiveDrawer({
   )
 }
 
-export function ObjectiveReview() {
+export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId?: string; initialGroupId?: string } = {}) {
   const { message } = App.useApp()
-  const catalog = useResource<Row[]>('/exam-catalog', [])
+  const catalog = useResource<Row[]>(fixedGroupId ? null : '/exam-catalog', [])
   const tags = useResource<Row[]>('/tags?category=school', [])
-  const projects = useResource<Row[]>('/projects', [])
+  const projects = useResource<Row[]>(fixedGroupId ? null : '/projects', [])
 
   const [schoolFilter, setSchoolFilter] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState('')
-  const [selectedGroupId, setSelectedGroupId] = useState('')
+  const [selectedGroupId, setSelectedGroupId] = useState(fixedGroupId || initialGroupId || '')
   const [classId, setClassId] = useState('')
   const [filterMode, setFilterMode] = useState<'all' | 'blank' | 'multi' | 'overridden' | 'wrong'>('all')
   const [search, setSearch] = useState('')
   const [inspectStudentId, setInspectStudentId] = useState('')
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([])
   const [reprocessing, setReprocessing] = useState(false)
+  const [reprocessingSingleId, setReprocessingSingleId] = useState('')
+  const [clearOverridesChoice, setClearOverridesChoice] = useState(false)
+  const [batchModalMode, setBatchModalMode] = useState<'reprocess' | 'clear_overrides' | null>(null)
+  const [batchReason, setBatchReason] = useState('恢复客观题自动识别结果')
+  const [batchBusy, setBatchBusy] = useState(false)
+
+  useEffect(() => {
+    if (fixedGroupId) {
+      setSelectedGroupId(fixedGroupId)
+      setSelectedRowKeys([])
+      return
+    }
+    if (initialGroupId && catalog.data.length) {
+      const card = catalog.data.find(c => c.id === initialGroupId)
+      if (card) {
+        setSelectedProjectId(card.project_id)
+        setSelectedGroupId(card.id)
+        setSelectedRowKeys([])
+      }
+    }
+  }, [fixedGroupId, initialGroupId, catalog.data])
 
   const projectMap = useMemo(() => new Map(projects.data.map(p => [p.id, p])), [projects.data])
 
@@ -462,9 +532,10 @@ export function ObjectiveReview() {
   )
 
   const groupId = useMemo(() => {
+    if (fixedGroupId) return fixedGroupId
     if (selectedGroupId && groupOptions.some(g => g.value === selectedGroupId)) return selectedGroupId
     return groupOptions[0]?.value || ''
-  }, [selectedGroupId, groupOptions])
+  }, [fixedGroupId, selectedGroupId, groupOptions])
 
   const reviewQuery = useMemo(() => {
     if (!groupId) return null
@@ -477,16 +548,40 @@ export function ObjectiveReview() {
 
   const data = useResource<Row | null>(reviewQuery, null)
   const groupInfo = data.data?.group
+  const progressInfo = data.data?.progress
+  const reprocessJobs: Row[] = data.data?.reprocess_jobs || []
   const questions: Row[] = data.data?.questions || []
   const students: Row[] = data.data?.students || []
   const inspectStudent = students.find(s => s.submission_id === inspectStudentId) || null
+  const activeJob = reprocessJobs.find(j => j.status === 'pending' || j.status === 'running')
 
-  async function triggerReprocess() {
+  useEffect(() => {
+    if (!activeJob) return
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void data.reload()
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [activeJob?.id, data.reload])
+
+  async function triggerReprocess(submissionIds?: string[], clearOverrides = false) {
     if (!groupId || reprocessing) return
     setReprocessing(true)
     try {
-      await send(`/groups/${groupId}/objective/reprocess`, {}, 'POST')
-      message.success('已发起全组客观题重新识别任务，请稍后刷新查看最新结果')
+      await send(
+        `/groups/${groupId}/objective/reprocess`,
+        {
+          ...(submissionIds?.length ? { submission_ids: submissionIds } : {}),
+          ...(clearOverrides ? { clear_overrides: true } : {}),
+        },
+        'POST',
+      )
+      message.success(
+        submissionIds?.length
+          ? `已发起 ${submissionIds.length} 份答卷的批量重新识别任务`
+          : '已发起全组客观题重新识别任务',
+      )
+      setSelectedRowKeys([])
+      setBatchModalMode(null)
       await data.reload()
     } catch (e) {
       message.error((e as Error).message)
@@ -495,38 +590,98 @@ export function ObjectiveReview() {
     }
   }
 
+  async function triggerSingleReprocess(submissionId: string) {
+    if (reprocessingSingleId) return
+    setReprocessingSingleId(submissionId)
+    try {
+      const res = await send<{ updated_pages: number; failed_pages: Row[]; cleared_overrides: number }>(
+        `/submissions/${submissionId}/objective/reprocess`,
+        { clear_overrides: false },
+        'POST',
+      )
+      if (res.failed_pages?.length) {
+        message.warning(`已重识别 ${res.updated_pages} 页，${res.failed_pages.length} 页失败`)
+      } else {
+        message.success(`已完成单卷重新识别（${res.updated_pages} 页）`)
+      }
+      await data.reload()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setReprocessingSingleId('')
+    }
+  }
+
+  async function submitBatchClearOverrides() {
+    if (!groupId || !selectedRowKeys.length) return
+    if (!batchReason.trim()) {
+      message.warning('请填写操作原因')
+      return
+    }
+    setBatchBusy(true)
+    try {
+      const res = await send<{ updated_submissions: number; skipped_absent: number }>(
+        `/groups/${groupId}/objective/batch-override`,
+        {
+          submission_ids: selectedRowKeys,
+          mode: 'clear_overrides',
+          reason: batchReason.trim(),
+        },
+        'POST',
+      )
+      message.success(
+        res.skipped_absent
+          ? `已恢复 ${res.updated_submissions} 份答卷自动识别（跳过 ${res.skipped_absent} 份缺考）`
+          : `已恢复 ${res.updated_submissions} 份答卷的客观题自动识别结果`,
+      )
+      setSelectedRowKeys([])
+      setBatchModalMode(null)
+      await data.reload()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       <ErrorNotice error={catalog.error || data.error} retry={data.reload} />
       <Card size="small">
         <Space wrap size={10}>
-          <Select
-            allowClear
-            showSearch
-            placeholder="全部学校"
-            style={{ minWidth: 150 }}
-            value={schoolFilter || undefined}
-            options={schoolOptions}
-            onChange={v => { setSchoolFilter(v || ''); setClassId('') }}
-          />
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder="选择考试项目"
-            style={{ minWidth: 220 }}
-            value={projectId || undefined}
-            options={projectOptions}
-            onChange={v => { setSelectedProjectId(v); setClassId('') }}
-          />
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder="选择科目与题卡"
-            style={{ minWidth: 240 }}
-            value={groupId || undefined}
-            options={groupOptions}
-            onChange={v => { setSelectedGroupId(v); setClassId('') }}
-          />
+          {(!fixedGroupId || schoolOptions.length > 0) && (
+            <Select
+              allowClear
+              showSearch
+              placeholder="全部学校"
+              style={{ minWidth: 150 }}
+              value={schoolFilter || undefined}
+              options={schoolOptions}
+              onChange={v => { setSchoolFilter(v || ''); setClassId(''); setSelectedRowKeys([]) }}
+            />
+          )}
+          {!fixedGroupId && (
+            <>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择考试项目"
+                style={{ minWidth: 220 }}
+                value={projectId || undefined}
+                options={projectOptions}
+                onChange={v => { setSelectedProjectId(v); setClassId(''); setSelectedRowKeys([]) }}
+              />
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择科目与题卡"
+                style={{ minWidth: 240 }}
+                value={groupId || undefined}
+                options={groupOptions}
+                onChange={v => { setSelectedGroupId(v); setClassId(''); setSelectedRowKeys([]) }}
+              />
+            </>
+          )}
           <Select
             allowClear
             showSearch
@@ -538,20 +693,53 @@ export function ObjectiveReview() {
               value: c.id,
               label: c.grade ? `${c.grade} · ${c.name}` : c.name,
             }))}
-            onChange={v => setClassId(v || '')}
+            onChange={v => { setClassId(v || ''); setSelectedRowKeys([]) }}
           />
           <Button icon={<ReloadOutlined />} onClick={() => void data.reload()} loading={data.loading} disabled={!groupId}>
             刷新
           </Button>
-          <Button
-            disabled={!groupInfo?.can_reprocess}
-            loading={reprocessing}
-            onClick={() => void triggerReprocess()}
+          <Popconfirm
+            title="全组客观题重新识别重批？"
+            description="多线程从扫描原图重新读取所有识别页的客观题填涂，默认保留已人工更正的选项。"
+            disabled={!groupInfo?.can_reprocess || reprocessing}
+            onConfirm={() => void triggerReprocess(undefined, false)}
           >
-            全组重新识别填涂
-          </Button>
+            <Button disabled={!groupInfo?.can_reprocess} loading={reprocessing}>
+              全组重新识别重批
+            </Button>
+          </Popconfirm>
         </Space>
       </Card>
+
+      {progressInfo && (
+        <Card size="small">
+          <Space wrap size={16}>
+            <span>客观题批阅进度：<strong>{progressInfo.completed_items} / {progressInfo.total_items}</strong> 题次</span>
+            <Tag color="blue">实考 {progressInfo.scanned_submissions} 份</Tag>
+            {progressInfo.absent_submissions > 0 && <Tag color="orange">缺考 {progressInfo.absent_submissions} 份</Tag>}
+            {progressInfo.overridden_submissions > 0 && <Tag color="blue">人工修正 {progressInfo.overridden_submissions} 份</Tag>}
+            {progressInfo.blank_submissions > 0 && <Tag>含空白 {progressInfo.blank_submissions} 份</Tag>}
+            {progressInfo.multi_submissions > 0 && <Tag color="red">单选多涂 {progressInfo.multi_submissions} 份</Tag>}
+          </Space>
+        </Card>
+      )}
+
+      {activeJob && (
+        <Alert
+          type="info"
+          showIcon
+          message={`客观题重批任务执行中：${activeJob.phase || '多线程识别处理中'}`}
+          description={
+            activeJob.progress_total ? (
+              <Progress
+                percent={Math.round((activeJob.progress_current / activeJob.progress_total) * 100)}
+                format={() => `${activeJob.progress_current} / ${activeJob.progress_total} 页`}
+                size="small"
+              />
+            ) : '正在排队或准备任务…'
+          }
+        />
+      )}
 
       {!groupId ? (
         <Card><Empty description={catalog.loading ? '正在加载题卡…' : '暂无可核查的考试题卡'} /></Card>
@@ -561,16 +749,39 @@ export function ObjectiveReview() {
           items={[
             {
               key: 'students',
-              label: `考生客观题明细（${students.length}）`,
+              label: `考生详细批阅记录（${students.length}）`,
               children: (
                 <Card
                   size="small"
+                  title={
+                    selectedRowKeys.length > 0 ? (
+                      <Space wrap>
+                        <Typography.Text>已选 {selectedRowKeys.length} 份答卷</Typography.Text>
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={!groupInfo?.can_reprocess}
+                          onClick={() => { setClearOverridesChoice(false); setBatchModalMode('reprocess') }}
+                        >
+                          批量重新识别重批
+                        </Button>
+                        <Button
+                          size="small"
+                          disabled={Boolean(groupInfo?.published)}
+                          onClick={() => { setBatchReason('恢复客观题自动识别结果'); setBatchModalMode('clear_overrides') }}
+                        >
+                          批量清除人工修正
+                        </Button>
+                        <Button size="small" onClick={() => setSelectedRowKeys([])}>取消选择</Button>
+                      </Space>
+                    ) : undefined
+                  }
                   extra={
                     <Space wrap>
                       <Segmented
                         size="small"
                         value={filterMode}
-                        onChange={v => setFilterMode(v as typeof filterMode)}
+                        onChange={v => { setFilterMode(v as typeof filterMode); setSelectedRowKeys([]) }}
                         options={[
                           { value: 'all', label: '全部' },
                           { value: 'blank', label: '含空白' },
@@ -594,6 +805,62 @@ export function ObjectiveReview() {
                     rowKey="submission_id"
                     loading={data.loading}
                     dataSource={students}
+                    rowSelection={{
+                      selectedRowKeys,
+                      onChange: keys => setSelectedRowKeys(keys.map(String)),
+                    }}
+                    expandable={{
+                      expandedRowRender: (r: Row) => (
+                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                          {r.correction_reason && (
+                            <Typography.Text type="secondary">人工修正说明：{r.correction_reason}</Typography.Text>
+                          )}
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 8 }}>
+                            {questions.map(q => {
+                              const raw: string[] = r.original_selections?.[q.id] || []
+                              const eff: string[] = r.selections?.[q.id] || []
+                              const ans: string[] = q.answer || []
+                              const sc = r.scores?.[q.id]
+                              const isOverride = q.id in (r.overrides || {})
+                              const isCorrect = ans.length > 0 && eff.join(',') === [...ans].sort().join(',')
+                              return (
+                                <div
+                                  key={q.id}
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--border-subtle, #e5e7eb)',
+                                    background: isOverride ? 'rgba(22, 119, 255, 0.05)' : undefined,
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <strong>第 {q.number} 题</strong>
+                                    <Tag
+                                      style={{ marginInlineEnd: 0 }}
+                                      color={!ans.length ? 'default' : isCorrect ? 'green' : 'red'}
+                                    >
+                                      {sc == null ? '未设答案' : `${sc} 分`}
+                                    </Tag>
+                                  </div>
+                                  <div>
+                                    识读：{raw.length ? raw.join('') : '空白'}
+                                    {isOverride && (
+                                      <span style={{ color: '#1677ff', fontWeight: 600 }}> → 现 {eff.length ? eff.join('') : '空白'}</span>
+                                    )}
+                                  </div>
+                                  {ans.length > 0 && (
+                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                      标准答案：{ans.join('')}
+                                    </Typography.Text>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </Space>
+                      ),
+                    }}
                     pagination={{ defaultPageSize: 50 }}
                     scroll={{ x: 'max-content' }}
                     columns={[
@@ -630,9 +897,25 @@ export function ObjectiveReview() {
                       {
                         title: '操作',
                         render: (_, r) => (
-                          <Button type="primary" size="small" onClick={() => setInspectStudentId(r.submission_id)}>
-                            对照原卷核查/重批
-                          </Button>
+                          <Space size={6}>
+                            <Button type="primary" size="small" onClick={() => setInspectStudentId(r.submission_id)}>
+                              对照原卷修改
+                            </Button>
+                            <Popconfirm
+                              title={`重新识别「${r.name}」的客观题？`}
+                              description="仅重读该考生的扫描图，保留已人工更正的题目。"
+                              disabled={!r.can_reprocess || Boolean(reprocessingSingleId)}
+                              onConfirm={() => void triggerSingleReprocess(r.submission_id)}
+                            >
+                              <Button
+                                size="small"
+                                disabled={!r.can_reprocess}
+                                loading={reprocessingSingleId === r.submission_id}
+                              >
+                                单个重批
+                              </Button>
+                            </Popconfirm>
+                          </Space>
                         ),
                       },
                     ]}
@@ -684,9 +967,101 @@ export function ObjectiveReview() {
                 </Card>
               ),
             },
+            {
+              key: 'jobs',
+              label: `重批任务记录（${reprocessJobs.length}）`,
+              children: (
+                <Card size="small">
+                  <Table<Row>
+                    size="small"
+                    rowKey="id"
+                    dataSource={reprocessJobs}
+                    pagination={false}
+                    columns={[
+                      {
+                        title: '发起时间',
+                        dataIndex: 'created_at',
+                        render: (v: number) => (v ? new Date(v * 1000).toLocaleString('zh-CN') : '—'),
+                      },
+                      {
+                        title: '重批范围',
+                        render: (_, j) => {
+                          const p = j.payload_summary || {}
+                          return p.scope === 'selected' ? `批量指定（${p.submission_count} 份）` : '全组答卷'
+                        },
+                      },
+                      {
+                        title: '处理人工修正',
+                        render: (_, j) => (j.payload_summary?.clear_overrides ? <Tag color="orange">清除并重识别</Tag> : <Tag>保留人工修正</Tag>),
+                      },
+                      {
+                        title: '状态',
+                        dataIndex: 'status',
+                        render: (s: string) => {
+                          const labels: Record<string, string> = { pending: '排队中', running: '处理中', completed: '已完成', failed: '失败' }
+                          const colors: Record<string, string> = { pending: 'default', running: 'processing', completed: 'green', failed: 'red' }
+                          return <Tag color={colors[s] || 'default'}>{labels[s] || s}</Tag>
+                        },
+                      },
+                      {
+                        title: '进度 / 结果',
+                        render: (_, j) => {
+                          if (j.status === 'failed') return <Typography.Text type="danger">{j.error_detail || '执行失败'}</Typography.Text>
+                          if (j.result) {
+                            const failCount = j.result.failed_pages?.length || 0
+                            return `更新 ${j.result.updated_pages}/${j.result.total_pages} 页 · 影响 ${j.result.affected_submissions ?? '—'} 份${failCount ? ` · 失败 ${failCount} 页` : ''}`
+                          }
+                          return j.progress_total ? `${j.progress_current}/${j.progress_total} 页（${j.phase || ''}）` : (j.phase || '—')
+                        },
+                      },
+                    ]}
+                  />
+                </Card>
+              ),
+            },
           ]}
         />
       )}
+
+      <Modal
+        title={`批量重新识别重批（${selectedRowKeys.length} 份答卷）`}
+        open={batchModalMode === 'reprocess'}
+        confirmLoading={reprocessing}
+        okText="开始批量重批"
+        onCancel={() => setBatchModalMode(null)}
+        onOk={() => void triggerReprocess(selectedRowKeys, clearOverridesChoice)}
+      >
+        <Space direction="vertical" size={12}>
+          <Typography.Paragraph style={{ marginBottom: 0 }}>
+            将对所选 {selectedRowKeys.length} 份答卷在服务端多线程重新读取客观题填涂并刷新得分与异常标记。
+          </Typography.Paragraph>
+          <Checkbox checked={clearOverridesChoice} onChange={e => setClearOverridesChoice(e.target.checked)}>
+            同时清除所选答卷已保存的人工修正选项，全部恢复为自动识别结果
+          </Checkbox>
+        </Space>
+      </Modal>
+
+      <Modal
+        title={`批量清除人工修正（${selectedRowKeys.length} 份答卷）`}
+        open={batchModalMode === 'clear_overrides'}
+        confirmLoading={batchBusy}
+        okText="确认清除并重算分数"
+        okButtonProps={{ disabled: !batchReason.trim() }}
+        onCancel={() => setBatchModalMode(null)}
+        onOk={() => void submitBatchClearOverrides()}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Typography.Paragraph style={{ marginBottom: 0 }}>
+            清除所选答卷的人工更正记录，恢复为扫描自动识别选项并重新计算客观题得分。
+          </Typography.Paragraph>
+          <Input
+            placeholder="请填写操作原因"
+            maxLength={200}
+            value={batchReason}
+            onChange={e => setBatchReason(e.target.value)}
+          />
+        </Space>
+      </Modal>
 
       <StudentObjectiveDrawer
         student={inspectStudent}

@@ -449,24 +449,31 @@ def list_tags(category: str | None = None, current=Depends(user)):
     cat = (category or '').strip() or None
     if cat != 'school' and current['role'] not in ('admin', 'manager'):
         raise HTTPException(403, '仅管理员或管理教师可查看完整标签目录')
-    with connect() as db:
-        if cat == 'school' and current['role'] not in ('admin', 'manager'):
-            return [
-                {
-                    'id': t['id'],
-                    'ref_id': t['id'],
-                    'name': t['name'],
-                    'category': 'school',
-                    'color': t.get('color') or 'geekblue',
-                }
-                for t in objects(db, 'tags')
-                if t.get('category') == 'school' and t.get('name')
-            ]
-        db.execute('BEGIN IMMEDIATE')
-        catalog = build_tag_catalog(db)
-        if cat:
-            return [t for t in catalog if t.get('category') == cat]
-        return catalog
+    from .cache import cached_json
+    role_bucket = 'manager' if current['role'] in ('admin', 'manager') else 'teacher'
+
+    def _compute():
+        with connect() as db:
+            if cat == 'school' and role_bucket == 'teacher':
+                return [
+                    {
+                        'id': t['id'],
+                        'ref_id': t['id'],
+                        'name': t['name'],
+                        'category': 'school',
+                        'color': t.get('color') or 'geekblue',
+                    }
+                    for t in objects(db, 'tags')
+                    if t.get('category') == 'school' and t.get('name')
+                ]
+            db.execute('BEGIN')
+            catalog = build_tag_catalog(db)
+            if cat:
+                return [t for t in catalog if t.get('category') == cat]
+            return catalog
+
+    domains = ('tags', 'grades', 'classes', 'students', 'projects', 'users', 'teacher-profiles', 'electives', 'subject-tags')
+    return cached_json('tags-list', f'{role_bucket}:{cat or "all"}', domains, 180, _compute)
 
 
 @router.get('/tags/student-map')

@@ -15,7 +15,7 @@ celery.conf.update(task_ignore_result=True,task_acks_late=True,task_reject_on_wo
     'recover-pending': {'task': 'omp.recover', 'schedule': 15.0},
     'expire-compatible-ai-sessions': {'task': 'omp.compatible_ai.cleanup', 'schedule': 300.0},
 })
-local_workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='omp-job')
+local_workers=ThreadPoolExecutor(max_workers=max(4,int(os.getenv('OMP_LOCAL_WORKERS',str(min(12,max(4,(os.cpu_count() or 4)*2)))))),thread_name_prefix='omp-job')
 
 
 class LostLease(RuntimeError):pass
