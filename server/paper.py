@@ -311,7 +311,8 @@ def pdf(template, only_page=None):
                     body_top=y+12+text_height
                     body_bottom=y+rh-3-(min(rh-12,question.get('image_height',25)) if question.get('image_asset_id') else 0)
                     if style=='line' and body_top<=body_bottom:
-                        lines=int(question.get('lines',max(1,int((rh-14)/8))))
+                        region_lines=region.get('lines')
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-14)/8))))
                         if not 1<=lines<=100:raise ValueError('横线行数应为1至100')
                         for ly in np.linspace(body_top,body_bottom,lines):c.line((x+3)*mm,(h-ly)*mm,(x+rw-3)*mm,(h-ly)*mm)
                     elif style=='grid':

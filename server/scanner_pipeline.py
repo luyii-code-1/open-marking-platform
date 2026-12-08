@@ -381,8 +381,12 @@ def _assert_existing_page_matches(existing, identifier, side, sequence, manifest
         expected_absent = bool(verified_absence(template, side, manifest, corrected))
         if bool(existing.get('absent_mark')) != expected_absent:
             raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
-    elif 'absent_mark' in manifest and bool(existing.get('absent_mark')) != bool(manifest.get('absent_mark')):
-        raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
+    elif 'absent_mark' in manifest:
+        expected_client_absent = existing.get('client_absent_mark')
+        if expected_client_absent is None:
+            expected_client_absent = existing.get('absent_mark')
+        if bool(expected_client_absent) != bool(manifest.get('absent_mark')):
+            raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
 
 
 def _cleanup_ros_keys(provider, keys):
@@ -391,24 +395,56 @@ def _cleanup_ros_keys(provider, keys):
 
 
 def _sweep_expired_staging_intents(db, current_id, limit=20):
-    cutoff = time.time() - 3600
+    now = time.time()
+    cutoff = now - 3600
+    all_intents = list(find(db, 'scanner-upload-intents'))
+    active_final_keys = {
+        item.get('object_key')
+        for item in all_intents
+        if item.get('status') not in ('committed', 'cleaned', 'cleanup_pending') and item.get('object_key')
+    }
     cleaned = 0
-    for intent in find(db, 'scanner-upload-intents'):
-        if intent.get('status') in ('committed', 'cleaned'):
+    for intent in all_intents:
+        status = intent.get('status')
+        if status in ('committed', 'cleaned'):
             continue
-        if (intent.get('expires_at') or 0) >= cutoff:
+        reclaim_at = intent.get('reclaim_after')
+        if status == 'cleanup_pending':
+            if (reclaim_at or 0) > now:
+                continue
+        elif (intent.get('expires_at') or 0) >= cutoff:
             continue
         keys = [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])]
-        if any(keys):
+        final_candidates = [k for k in (intent.get('pending_final_keys') or []) if k]
+        safe_final_keys = []
+        final_check_ok = True
+        if final_candidates:
+            try:
+                stored_keys = {
+                    r.get('key')
+                    for r in find(db, 'storage-assets', relative=intent.get('relative'))
+                    if r.get('status') == 'stored' and r.get('key')
+                }
+            except Exception:
+                final_check_ok = False
+                stored_keys = set()
+            if final_check_ok:
+                for fk in final_candidates:
+                    if fk not in stored_keys and fk not in active_final_keys:
+                        safe_final_keys.append(fk)
+        if not final_check_ok:
+            continue
+        all_keys = [*keys, *safe_final_keys]
+        if any(all_keys):
             try:
                 provider = for_reference({
                     'connection_id': intent.get('connection_id'),
                     'backend': intent.get('backend'),
                     'location': intent.get('location'),
                 })
-                _cleanup_ros_keys(provider, keys)
+                _cleanup_ros_keys(provider, all_keys)
             except Exception:
-                pass
+                continue
         db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
         cleaned += 1
         if cleaned >= limit:
@@ -466,6 +502,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
                                    'correction_reason': review['reason']} if review else {}),
                                'absent_mark': result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected),
+                               'client_absent_mark': bool(result.get('absent_mark')),
                                'recognition_engine': result['engine_version'], 'recognition_source': 'device',
                                'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
     from .anomalies import check_candidate
@@ -542,12 +579,18 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
             upload_url = provider.presigned_put_url(staging_key, content_type=content_type, expires=300)
             if upload_url:
                 expires_at = time.time() + 300
+                registration_id = uuid4().hex
                 old_intent = next(iter(find(db, 'scanner-upload-intents', capture_id=capture_id)), {})
-                prior_staging = [k for k in [old_intent.get('staging_key'), *(old_intent.get('stale_staging_keys') or [])] if k]
+                prior_staging = list(dict.fromkeys(
+                    k for k in [old_intent.get('staging_key'), *(old_intent.get('stale_staging_keys') or [])]
+                    if k and k != staging_key
+                ))[-16:]
                 if prior_staging:
                     stale_to_cleanup = (provider, prior_staging)
                 put(db, 'scanner-upload-intents', {
                     **old_intent,
+                    'status': 'registered',
+                    'registration_id': registration_id,
                     'capture_id': capture_id,
                     'batch_id': identifier,
                     'project_id': project_id,
@@ -556,7 +599,8 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                     'location': provider.location(),
                     'relative': relative,
                     'staging_key': staging_key,
-                    'stale_staging_keys': [],
+                    'stale_staging_keys': prior_staging,
+                    'pending_final_keys': list(old_intent.get('pending_final_keys') or []),
                     'object_key': final_key,
                     'sha256': sha256,
                     'size': size,
@@ -566,6 +610,7 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                 res = {
                     'mode': 'ros_presigned',
                     'capture_id': capture_id,
+                    'registration_id': registration_id,
                     'relative': relative,
                     'object_key': staging_key,
                     'upload_url': upload_url,
@@ -617,6 +662,13 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             return existing
         if not intent:
             raise HTTPException(404, '未找到该题卡页面的直传注册凭据，请重新注册并上传')
+        if intent.get('status') == 'cleanup_pending':
+            raise HTTPException(409, '直传凭据已失效，请重新注册并上传')
+        req_registration_id = body.get('registration_id')
+        if req_registration_id and intent.get('registration_id') and str(req_registration_id) != str(intent.get('registration_id')):
+            raise HTTPException(409, '该直传凭据已被新的上传注册替换，请重新提交')
+        if intent.get('sha256') != manifest.get('normalized_sha256'):
+            raise HTTPException(409, '该直传凭据与当前页面摘要不匹配，可能已被新的上传注册替换')
         if intent.get('expires_at', 0) < time.time() - 60:
             raise HTTPException(409, '直传凭据已过期，请重新注册并上传')
 
@@ -660,21 +712,28 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             if intent.get('id'):
                 db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
     except Exception:
-        referenced = False
-        try:
-            with connect() as db:
-                referenced = any(
-                    r.get('key') == final_key and r.get('status') == 'stored'
-                    for r in find(db, 'storage-assets', relative=intent['relative'])
-                )
-        except Exception:
-            pass
-        cleanup = [*stale_keys]
+        # Defer canonical final_key reclamation so an in-flight concurrent commit for the same content is never broken.
         if source_key != final_key:
-            cleanup.append(source_key)
-        if not referenced and final_key != source_key:
-            cleanup.append(final_key)
-        _cleanup_ros_keys(provider, cleanup)
+            try:
+                _cleanup_ros_keys(provider, [source_key, *stale_keys])
+            except Exception:
+                pass
+            try:
+                with connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    current_intent = get(db, intent.get('id'), 'scanner-upload-intents') if intent.get('id') else None
+                    if current_intent and current_intent.get('registration_id') == intent.get('registration_id'):
+                        pending_finals = list(dict.fromkeys([*(current_intent.get('pending_final_keys') or []), final_key]))[-16:]
+                        put(db, 'scanner-upload-intents', {
+                            **current_intent,
+                            'status': 'cleanup_pending',
+                            'staging_key': None,
+                            'stale_staging_keys': [],
+                            'pending_final_keys': pending_finals,
+                            'reclaim_after': time.time() + 300,
+                        }, current['id'])
+            except Exception:
+                pass
         raise
 
     if source_key != final_key:

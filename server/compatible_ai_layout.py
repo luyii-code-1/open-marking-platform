@@ -176,6 +176,14 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
         value['force'] = True
     if 'anchors' in layout:
         value['anchors'] = _boxes(layout['anchors'], dimensions, '定位区域', maximum=8)
+    raw_redact = layout.get('redact_regions')
+    if raw_redact is None and 'identity_regions' in layout:
+        raw_redact = layout.get('identity_regions')
+    if 'redact_regions' in layout or 'identity_regions' in layout:
+        if raw_redact is None:
+            value['redact_regions'] = []
+        else:
+            value['redact_regions'] = _boxes(raw_redact, dimensions, '身份遮挡区', maximum=16)
     if statistics and layout.get('absent') is not None:
         raise ValueError('统计题卡不设缺考格')
     if statistics and not candidate_enabled and layout.get('candidate') is not None:
@@ -474,6 +482,12 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
                     face.pop('absent', None)
                 else:
                     face['absent'] = _mm_box(layout['absent'], dimensions, '缺考格')
+        if 'redact_regions' in layout:
+            redact_boxes = [_mm_box(box, dimensions, '身份遮挡区') for box in layout['redact_regions']]
+            if redact_boxes:
+                face['redact_regions'] = redact_boxes
+            else:
+                face.pop('redact_regions', None)
         areas = [(f'第 {q["number"]} 题', box)
                  for q in result['questions'] for box in q.get('regions', []) if box['page'] == page]
         if face.get('candidate'):

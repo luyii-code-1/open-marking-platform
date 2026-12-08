@@ -354,6 +354,8 @@ def main():
     release=BASE+'/releases/'+revision[:10]
     pool_changed=False
     shared_config_updated=False
+    caddy_swapped=False
+    init_sql_swapped=False
     prev_shared_caddy=None
     prev_shared_init_sql=None
     shared_dir=BASE+'/shared'
@@ -563,22 +565,35 @@ def main():
         command('install -d -m 0755 '+shlex.quote(shared_dir))
         write(shared_dir+'/Caddyfile.next',content,0o644)
         write(shared_dir+'/init-postgres.sql.next',init_sql_bytes,0o644)
-        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile')
-                +' && mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
+        caddy_swapped=False
+        init_sql_swapped=False
+        expected_caddy_sha=hashlib.sha256(content).hexdigest()
+        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
+        caddy_swapped=True
         shared_config_updated=True
+        command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
+        init_sql_swapped=True
         if proxy_needs_update:
             proxy_changed=True
             # The API resolves its trusted proxy address at startup.
             command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
             if not local_overrides:
-                try:
-                    command(
-                        'docker exec omp-production-proxy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile '
-                        '&& docker exec omp-production-proxy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force',
-                        timeout=60,
-                    )
-                except Exception:
+                def _proxy_caddy_sha():
+                    return command('docker exec omp-production-proxy-1 sha256sum /etc/caddy/Caddyfile',timeout=30).split()[0]
+                if _proxy_caddy_sha()!=expected_caddy_sha:
+                    # Single-file bind mounts retain the old inode across host atomic rename; recreate to pick up the new file.
                     command(release_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
+                else:
+                    try:
+                        command(
+                            'docker exec omp-production-proxy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile '
+                            '&& docker exec omp-production-proxy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force',
+                            timeout=60,
+                        )
+                    except Exception:
+                        command(release_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
+                if _proxy_caddy_sha()!=expected_caddy_sha:
+                    raise RuntimeError('Proxy container Caddyfile checksum mismatch after update')
         if deps_changed:
             deps_updated=True
             command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 --timeout 90 redis postgres',timeout=180)
@@ -673,12 +688,13 @@ def main():
     except Exception:
         if changed and old:
             try:
-                if shared_config_updated:
+                if caddy_swapped:
                     if prev_shared_caddy is not None:
                         write(shared_dir+'/Caddyfile.rollback',prev_shared_caddy,0o644)
                         command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.rollback')+' '+shlex.quote(shared_dir+'/Caddyfile'))
                     else:
                         command('rm -f '+shlex.quote(shared_dir+'/Caddyfile'))
+                if init_sql_swapped:
                     if prev_shared_init_sql is not None:
                         write(shared_dir+'/init-postgres.sql.rollback',prev_shared_init_sql,0o644)
                         command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.rollback')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
@@ -689,17 +705,11 @@ def main():
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
                 if deps_updated:
                     command(old_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 redis postgres',timeout=180)
-                if proxy_changed or shared_config_updated:
-                    command(previous_up+'proxy',timeout=240)
-                    if not local_overrides:
-                        try:
-                            command(
-                                'docker exec omp-production-proxy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile '
-                                '&& docker exec omp-production-proxy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force',
-                                timeout=60,
-                            )
-                        except Exception:
-                            command(old_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 proxy',timeout=240)
+                if proxy_changed or caddy_swapped:
+                    if not local_overrides and caddy_swapped:
+                        command(old_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 proxy',timeout=240)
+                    else:
+                        command(previous_up+'proxy',timeout=240)
                 command(previous_up+'api worker scheduler',timeout=240)
                 if published and command('readlink -f '+BASE+'/current')==release:
                     command('ln -sfn '+shlex.quote(old)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')

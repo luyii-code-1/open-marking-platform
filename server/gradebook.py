@@ -245,10 +245,9 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 raw_values.append(raw_value)
             if metric == 'converted' and view == 'totals':
                 raw_map[sid] = raw_value
-            if metric == 'converted' and not is_dup and row.get('status') != 'absent' and effective_raw is not None and value is None:
+            if metric == 'converted' and not is_dup and row.get('status') != 'absent' and row.get('total') is not None and value is None:
                 missing_conversion = True
-                if row.get('total') is not None:
-                    student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
+                student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
         student['total'] = round(sum(values),2) if (values and not duplicate and not missing_conversion) else None
         if metric == 'converted' and view == 'totals':
             raw_total = round(sum(raw_values),2) if raw_values and not duplicate else None

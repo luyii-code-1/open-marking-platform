@@ -151,7 +151,7 @@ export function CardGradeModal({
   group: Row | null
   grades: Row[]
   onClose: () => void
-  onSaved: () => Promise<void>
+  onSaved: (updated?: Row) => Promise<void>
   statistics?: boolean
 }) {
   const [busy, setBusy] = useState(false)
@@ -164,13 +164,13 @@ export function CardGradeModal({
     }
   }, [group, statistics, form])
 
-  async function save(body: object) {
+  async function save(body: { grade_id?: string; grade_ids?: string[] }) {
     if (!group) return
     setBusy(true)
     try {
-      await send(`/groups/${group.id}/grade`, body, 'PUT')
+      const updated = await send<Row>(`/groups/${group.id}/grade`, body, 'PUT')
       onClose()
-      await onSaved()
+      await onSaved(updated || { ...group, ...body })
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -206,7 +206,7 @@ export function CardGradeModal({
 }
 
 export function CardGrade({ group, grades, onSaved, statistics = false }: {
-  group: Row; grades: Row[]; onSaved: () => Promise<void>; statistics?: boolean
+  group: Row; grades: Row[]; onSaved: (updated?: Row) => Promise<void>; statistics?: boolean
 }) {
   const [open, setOpen] = useState(false)
   return (

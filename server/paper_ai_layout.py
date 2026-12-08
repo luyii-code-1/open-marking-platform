@@ -598,22 +598,34 @@ def _place(template, proposed, figures, *, compact=False):
             if next_slot is None:
                 return False
             slot, y = next_slot, next_y
-            available = floor((_BOTTOM - y - base) / step)
+            page, left, _ = slots[slot]
+            next_obs_top = min(
+                (item['y'] - 1.5 for item in obstacles
+                 if item['page'] == page and item['x'] < left + width and item['x'] + item['width'] > left and item['y'] + item['height'] > y),
+                default=_BOTTOM,
+            )
+            limit_y = min(_BOTTOM, next_obs_top)
+            available = floor((limit_y - y - base) / step)
             if available >= min(units, 3):
                 placed = min(units, available)
-                page, left, _ = slots[slot]
                 height = round(base + placed * step, 3)
-                pieces.append(_subjective_region(page, left, y, width, height))
+                piece = _subjective_region(page, left, y, width, height)
+                if style == 'line':
+                    piece['lines'] = placed
+                pieces.append(piece)
                 y += height + 2
                 units -= placed
+                if units and limit_y < _BOTTOM:
+                    continue
             if units:
                 slot += 1
                 if slot < len(slots):
                     y = slots[slot][2]
         if units:
             return False
-        if style == 'line' and len(pieces) > 1:
-            # The printable default derives each continuation's line count from its height.
+        if style == 'line' and len(pieces) == 1:
+            pieces[0].pop('lines', None)
+        elif style == 'line' and len(pieces) > 1:
             question.pop('lines', None)
             template['auto_subjective_layout'] = False
         question['regions'] = pieces

@@ -177,7 +177,7 @@ def import_sqlite(cur, db, path):
 def import_database(path, dsn):
     """Yield a populated but uncommitted database so file recovery can share its rollback."""
     from .postgres import open_connection
-    from .postgres_schema import SCANNER_DIAGNOSTICS_VERSION, initialize
+    from .postgres_schema import INITIAL_MIGRATIONS, initialize
     path = Path(path).resolve(strict=True)
     if not dsn:
         raise ValueError('请指定独立的空 PostgreSQL 目标库')
@@ -189,7 +189,7 @@ def import_database(path, dsn):
             raise ValueError('目标 PostgreSQL 数据库已有业务数据，导入需要空库')
         cur.execute('SELECT name FROM schema_migrations')
         schema_seeds = {r[0] for r in cur}
-        if schema_seeds - {'postgres-v1', 'identifiers-v1', 'drop-identifiers-v1', SCANNER_DIAGNOSTICS_VERSION}:
+        if schema_seeds - INITIAL_MIGRATIONS:
             raise ValueError('目标 PostgreSQL 迁移记录与空库不一致')
         cur.execute('DELETE FROM schema_migrations')
         for table in ('objects', 'users'):

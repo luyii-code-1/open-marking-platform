@@ -33,12 +33,6 @@ type RedactedPage = {
 }
 
 async function fetchPageBlob(source: FullSheetPageSource): Promise<Blob> {
-  if (source.server_redacted || source.redact_boxes?.length) {
-    const blob = await requestBlob(source.proxy_url, { timeoutMs: 30000 })
-    if (source.server_redacted) return blob
-    const verified = await validatePage(blob, source)
-    return verified.blob
-  }
   if (source.direct_url) {
     try {
       const resp = await fetch(source.direct_url, {

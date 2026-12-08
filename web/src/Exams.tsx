@@ -357,7 +357,13 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                   group={group}
                   grades={grades.data}
                   statistics={statistics}
-                  onSaved={async () => {
+                  onSaved={async updated => {
+                    if (!statistics && project && subject) {
+                      const nextGradeId = String(updated?.grade_id || '') || unassignedGrade
+                      if (nextGradeId !== gradeId) {
+                        navigate(examPath({ ...location, projectId: project.id, subjectId: subject.id, gradeId: nextGradeId, groupId: group.id }), true)
+                      }
+                    }
                     await refresh()
                   }}
                 />

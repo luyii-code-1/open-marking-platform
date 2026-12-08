@@ -15,11 +15,13 @@ const KIND_LABELS: Record<HierarchyKind, string> = {
 }
 
 export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
-  const [active, setActive] = useState<{ kind: HierarchyKind; target: Row } | null>(null)
-  const [plan, setPlan] = useState<Row | null>(null), [reason, setReason] = useState(''), [accepted, setAccepted] = useState(false), [skipArchive, setSkipArchive] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const [previewState, setPreviewState] = useState<{ kind: HierarchyKind; target: Row; plan: Row } | null>(null)
+  const [reason, setReason] = useState(''), [accepted, setAccepted] = useState(false), [skipArchive, setSkipArchive] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const { message } = App.useApp()
-  const [job, setJob] = useState<Row | null>(null), done = useRef(''), callback = useRef(onDeleted)
+  const [job, setJob] = useState<Row | null>(null), done = useRef(''), callback = useRef(onDeleted), requestSeq = useRef(0)
   callback.current = onDeleted
+  const plan = previewState?.plan ?? null
+  const active = previewState ? { kind: previewState.kind, target: previewState.target } : null
   const executing = !!plan && plan.status !== 'preview', jobId = plan?.job_id
   const removesScores = plan?.target.kind === 'projects' && plan.deleted_score_history != null
   const label = active ? KIND_LABELS[active.kind] : ''
@@ -35,7 +37,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
         if (!mounted) return
         setJob(current); setError(current.error_detail || '')
         if (current.status === 'completed' && done.current !== jobId) {
-          done.current = jobId; setPlan(null)
+          done.current = jobId; setPreviewState(null)
           announceChanges(['projects', 'subjects', 'groups', 'templates', 'scan-batches', 'submissions', 'assignments', 'tasks', 'review-progress', 'exceptions', 'results', 'analysis', 'jobs', 'archives', 'dashboard'])
           message.success('删除完成'); await callback.current()
         }
@@ -47,24 +49,39 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
   }, [jobId, message])
 
   async function openDelete(kind: HierarchyKind, target: Row) {
-    setActive({ kind, target })
+    const seq = ++requestSeq.current
     setBusy(true); setError(''); setAccepted(false); setSkipArchive(false); setJob(null)
-    try { setPlan(await send<Row>(`/${kind}/${target.id}/deletion-preview`)) }
-    catch (e) { message.error((e as Error).message) }
-    finally { setBusy(false) }
+    try {
+      const nextPlan = await send<Row>(`/${kind}/${target.id}/deletion-preview`)
+      if (requestSeq.current !== seq) return
+      if (nextPlan?.target?.id && nextPlan.target.id !== target.id) return
+      setPreviewState({ kind, target, plan: nextPlan })
+    } catch (e) {
+      if (requestSeq.current === seq) message.error((e as Error).message)
+    } finally {
+      if (requestSeq.current === seq) setBusy(false)
+    }
   }
 
   async function confirm() {
-    if (!plan || !accepted || !reason.trim()) return
+    if (!previewState || !accepted || !reason.trim()) return
+    const snapshot = previewState
+    const seq = requestSeq.current
     setBusy(true); setError('')
     try {
-      setPlan(await send<Row>(`/deletion-plans/${plan.id}/confirm`, { confirm: true, reason: reason.trim(), skip_archive: skipArchive }))
-    } catch (e) { setError((e as Error).message); setAccepted(false) }
-    finally { setBusy(false) }
+      const confirmed = await send<Row>(`/deletion-plans/${snapshot.plan.id}/confirm`, { confirm: true, reason: reason.trim(), skip_archive: skipArchive })
+      if (requestSeq.current !== seq) return
+      setPreviewState({ ...snapshot, plan: confirmed })
+    } catch (e) {
+      if (requestSeq.current === seq) { setError((e as Error).message); setAccepted(false) }
+    } finally {
+      if (requestSeq.current === seq) setBusy(false)
+    }
   }
 
+  const targetDisplayName = plan?.target?.name || active?.target.name || ''
   const modal = (
-    <Modal title={executing ? `删除任务 · ${plan.target.name}` : `删除${label} · ${active?.target.name || ''}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPlan(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPlan(null)}>关闭</Button> : undefined}>
+    <Modal title={executing ? `删除任务 · ${targetDisplayName}` : `删除${label} · ${targetDisplayName}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPreviewState(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPreviewState(null)}>关闭</Button> : undefined}>
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>
         {executing ? <>
@@ -94,7 +111,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
         {error && <Alert type="error" message={error} action={active && <Button onClick={() => void openDelete(active.kind, active.target)} disabled={busy}>重新预览</Button>} />}
         <div style={{ width: '100%' }}><Typography.Paragraph>删除原因</Typography.Paragraph><Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
         <Checkbox checked={skipArchive} onChange={event => setSkipArchive(event.target.checked)}>不归档，直接删除项目及扫描数据（跳过归档打包，删除后无法通过归档恢复）</Checkbox>
-        <Checkbox checked={accepted} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{active?.target.name || ''}”</Checkbox>
+        <Checkbox checked={accepted} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{targetDisplayName}”</Checkbox>
         <Typography.Text type="secondary">预览有效期10分钟；数据发生变化时需重新预览。</Typography.Text>
         </>}
       </Space>}

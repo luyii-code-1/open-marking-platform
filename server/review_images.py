@@ -201,26 +201,7 @@ def full_sheet_manifest(identifier, current):
         page_item['side'] = row['side']
         page_item['page_num'] = row['page_num']
         page_item['redact_boxes'] = row['redact_boxes']
-        page_item['server_redacted'] = bool(row['redact_boxes'])
-        if row['redact_boxes']:
-            page_item.pop('direct_url', None)
-            page_item.pop('expires_in', None)
-            page_item.pop('sha256', None)
     return data
-
-
-def _render_redacted_sheet(path, boxes):
-    with Image.open(path) as img:
-        canvas = img.convert('RGB')
-        draw = ImageDraw.Draw(canvas)
-        for rx, ry, rw, rh in boxes:
-            x0, y0 = max(0, int(rx)), max(0, int(ry))
-            x1, y1 = min(canvas.width - 1, int(rx + rw)), min(canvas.height - 1, int(ry + rh))
-            if x1 > x0 and y1 > y0:
-                draw.rectangle([x0, y0, x1, y1], fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-        out = io.BytesIO()
-        canvas.save(out, format='JPEG', quality=92)
-        return out.getvalue()
 
 
 def full_sheet_proxy(identifier, index, version, current):
@@ -235,11 +216,4 @@ def full_sheet_proxy(identifier, index, version, current):
         path = materialize(row['relative'])
     except FileNotFoundError:
         raise HTTPException(409, '校正图尚未就绪')
-    boxes = row.get('redact_boxes') or []
-    if boxes:
-        return Response(
-            content=_render_redacted_sheet(path, boxes),
-            media_type='image/jpeg',
-            headers={'Cache-Control': 'private, no-store'},
-        )
     return FileResponse(path, media_type='image/jpeg' if path.suffix == '.jpg' else 'image/png', headers={'Cache-Control': 'private, no-store'})

@@ -6,6 +6,13 @@ VERSION = 'postgres-v1'
 DROP_IDENTIFIERS_VERSION = 'drop-identifiers-v1'
 SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
 PERF_INDEXES_VERSION = 'perf-indexes-v1'
+INITIAL_MIGRATIONS = frozenset({
+    VERSION,
+    'identifiers-v1',
+    DROP_IDENTIFIERS_VERSION,
+    SCANNER_DIAGNOSTICS_VERSION,
+    PERF_INDEXES_VERSION,
+})
 SCHEMA = Path(__file__).with_suffix('.sql')
 
 

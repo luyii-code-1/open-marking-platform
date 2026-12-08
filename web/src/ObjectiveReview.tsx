@@ -57,7 +57,7 @@ function StudentObjectiveDrawer({
   student: Row | null
   questions: Row[]
   published: boolean
-  onClose: () => void
+  onClose: (expectedSubmissionId?: string) => void
   onSaved: () => Promise<void>
 }) {
   const { message } = App.useApp()
@@ -193,7 +193,7 @@ function StudentObjectiveDrawer({
       }, 'PUT')
       message.success('已更正客观题选项并完成重批')
       await onSaved()
-      if (activeSubmissionIdRef.current === targetSubId) onClose()
+      if (activeSubmissionIdRef.current === targetSubId) onClose(targetSubId)
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -239,7 +239,7 @@ function StudentObjectiveDrawer({
     <Drawer
       open={!!student}
       width="min(1260px, 96vw)"
-      onClose={onClose}
+      onClose={() => onClose()}
       title={
         student ? (
           <Space wrap>
@@ -1089,7 +1089,13 @@ export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId
         student={inspectStudent}
         questions={questions}
         published={Boolean(groupInfo?.published)}
-        onClose={() => setInspectStudentId('')}
+        onClose={expectedId => {
+          if (typeof expectedId === 'string') {
+            setInspectStudentId(prev => (prev === expectedId ? '' : prev))
+          } else {
+            setInspectStudentId('')
+          }
+        }}
         onSaved={data.reload}
       />
     </Space>

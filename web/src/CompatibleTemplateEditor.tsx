@@ -48,6 +48,7 @@ type ActiveMark =
   | { kind: 'candidate' }
   | { kind: 'candidate-cell'; col: number; digit: number }
   | { kind: 'absent' }
+  | { kind: 'redact'; index: number }
   | { kind: 'question'; id: string; regionIndex: number }
   | { kind: 'choice-cell'; id: string; optionIndex: number }
 type EditDrag = {
@@ -86,6 +87,7 @@ function sameMark(a?: ActiveMark, b?: ActiveMark): boolean {
   if (!a || !b || a.kind !== b.kind) return false
   if (a.kind === 'anchor' && b.kind === 'anchor') return a.index === b.index
   if (a.kind === 'candidate' || a.kind === 'absent') return true
+  if (a.kind === 'redact' && b.kind === 'redact') return a.index === b.index
   if (a.kind === 'candidate-cell' && b.kind === 'candidate-cell') return a.col === b.col && a.digit === b.digit
   if (a.kind === 'question' && b.kind === 'question') return a.id === b.id && a.regionIndex === b.regionIndex
   if (a.kind === 'choice-cell' && b.kind === 'choice-cell') return a.id === b.id && a.optionIndex === b.optionIndex
@@ -268,6 +270,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     }
     if (mark.kind === 'candidate-cell') return face.candidate?.[mark.col]?.[mark.digit]
     if (mark.kind === 'absent') return face.absent
+    if (mark.kind === 'redact') return face.redact_regions?.[mark.index]
     if (mark.kind === 'question') {
       const q = value.questions.find(item => item.id === mark.id)
       const r = q?.regions[mark.regionIndex]
@@ -285,6 +288,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     if (mark.kind === 'candidate') return `考号整体（${face.candidate?.length || 0} 位）`
     if (mark.kind === 'candidate-cell') return `考号第 ${mark.col + 1} 位 · 数字 ${mark.digit}`
     if (mark.kind === 'absent') return '缺考格'
+    if (mark.kind === 'redact') return `身份遮挡区 ${mark.index + 1}`
     if (mark.kind === 'question') {
       const q = value.questions.find(item => item.id === mark.id)
       return q ? `第 ${q.number} 题${mark.regionIndex > 0 ? `（续区 ${mark.regionIndex + 1}）` : ''}` : '题目'
@@ -639,6 +643,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       })
     } else if (mark.kind === 'absent') {
       setFace({ ...face, absent: nextBox })
+    } else if (mark.kind === 'redact') {
+      const list = face.redact_regions ?? []
+      setFace({ ...face, redact_regions: list.map((b, idx) => idx === mark.index ? nextBox : b) })
     } else if (mark.kind === 'question') {
       const q = value.questions.find(item => item.id === mark.id)
       const oldRegion = q?.regions[mark.regionIndex]
@@ -665,6 +672,9 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       setFace({ ...face, candidate: undefined })
     } else if (mark.kind === 'absent') {
       setFace({ ...face, absent: undefined })
+    } else if (mark.kind === 'redact') {
+      const next = (face.redact_regions ?? []).filter((_, idx) => idx !== mark.index)
+      setFace({ ...face, redact_regions: next.length ? next : undefined })
     } else if (mark.kind === 'question') {
       const q = value.questions.find(item => item.id === mark.id)
       if (!q) return
@@ -992,6 +1002,10 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       nextFace = { ...nextFace, absent: layout.absent }
       summary.push('缺考格')
     }
+    if (layout.redactRegions.length > 0) {
+      nextFace = { ...nextFace, redact_regions: layout.redactRegions }
+      summary.push(`身份遮挡区 ${layout.redactRegions.length} 处`)
+    }
 
     setUnconfirmedIds(nextUnconfirmedIds)
     applyTemplateChange({
@@ -1046,6 +1060,16 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       label: '缺考',
       mark: { kind: 'absent' } as ActiveMark,
     }] : []),
+    ...(face.redact_regions ?? []).map((box, index) => {
+      const rMark: ActiveMark = { kind: 'redact', index }
+      return {
+        key: `redact-${index}`,
+        box: editDrag && sameMark(editDrag.mark, rMark) ? editDrag.currentBox : box,
+        kind: sameMark(activeMark, rMark) ? 'selected' : 'absent',
+        label: `身份遮挡${index + 1}`,
+        mark: rMark,
+      }
+    }),
     ...pageQuestions.flatMap(q => q.regions.map((r, regionIndex) => ({ r, regionIndex })).filter(({ r }) => r.page === page).map(({ r, regionIndex }, visIdx) => {
       const qMark: ActiveMark = { kind: 'question', id: q.id, regionIndex }
       const b = editDrag && sameMark(editDrag.mark, qMark) ? editDrag.currentBox : r
@@ -1501,6 +1525,27 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
               </Tag>}
               {!statistics && page === 1 && <Tag color={face.absent ? 'green' : 'default'}>缺考 {face.absent ? '已标定' : '未标定'}</Tag>}
               <Tag color="blue">本面 {pageQuestions.length} 题</Tag>
+              {(face.redact_regions?.length ?? 0) > 0 && <Tag color="volcano">身份遮挡 {face.redact_regions?.length} 处</Tag>}
+              {!readOnly && (
+                <Button
+                  size="small"
+                  disabled={blocked || (face.redact_regions?.length ?? 0) >= 16}
+                  onClick={() => {
+                    const list = face.redact_regions ?? []
+                    const offset = (list.length % 4) * 6
+                    const nextBox: ImageBox = {
+                      x: round2(Math.min(width - 44, 14 + offset)),
+                      y: round2(Math.min(height - 22, 14 + offset)),
+                      width: 40,
+                      height: 16,
+                    }
+                    setFace({ ...face, redact_regions: [...list, nextBox] })
+                    setActiveMark({ kind: 'redact', index: list.length })
+                  }}
+                >
+                  + 身份遮挡区
+                </Button>
+              )}
               {!readOnly && face.anchors.length >= 4 && !!image && <Button size="small" disabled={blocked} onClick={() => void run(() => rectifyPage('anchors'))}>按定位块再拉正</Button>}
             </Space>
           </div>

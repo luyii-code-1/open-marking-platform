@@ -34,6 +34,7 @@ export type ParsedAiLayout = {
   candidate?: ImageBox[][]
   candidateLength?: number
   absent?: ImageBox
+  redactRegions: ImageBox[]
   choices: ParsedAiChoice[]
   subjective: ParsedAiSubjective[]
   warnings: string[]
@@ -410,6 +411,18 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     if (box) absent = box
   }
 
+  // 3b. Per-page identity redaction regions
+  const rawRedact = Array.isArray(data.redact_regions)
+    ? data.redact_regions
+    : Array.isArray(data.identity_regions)
+      ? data.identity_regions
+      : []
+  const redactRegions: ImageBox[] = []
+  for (const item of rawRedact.slice(0, 16)) {
+    const box = convertBox(item, unit, pageW, pageH, imgW, imgH, 2)
+    if (box) redactRegions.push(box)
+  }
+
   // 4. Objective / statistics choices
   const minOpts = ctx.statistics ? 2 : 3
   const maxOpts = ctx.statistics ? 26 : 7
@@ -495,11 +508,11 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     warnings.push(`统计模式已自动忽略 ${rawSub.length} 道主观题`)
   }
 
-  if (!anchors.length && !candidate && !absent && !choices.length && !subjective.length) {
+  if (!anchors.length && !candidate && !absent && !redactRegions.length && !choices.length && !subjective.length) {
     throw new Error('JSON 解析成功，但未包含任何可导入的定位块、考号或题目坐标')
   }
 
-  return { anchors, candidate, candidateLength, absent, choices, subjective, warnings }
+  return { anchors, candidate, candidateLength, absent, redactRegions, choices, subjective, warnings }
 }
 
 export function exportCompatibleToAiJson(template: Template, page: number): string {
@@ -549,6 +562,9 @@ export function exportCompatibleToAiJson(template: Template, page: number): stri
   }
   if (!statistics && page === 1 && face.absent) {
     payload.absent = toNorm(face.absent)
+  }
+  if (face.redact_regions?.length) {
+    payload.redact_regions = face.redact_regions.map(toNorm)
   }
   payload.choices = choices
   if (!statistics) payload.subjective = subjective

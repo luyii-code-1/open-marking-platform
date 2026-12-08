@@ -8,19 +8,36 @@ def class_totals(data,include_absent=False):
     students=[];warnings=[]
     for original in data['students']:
         student=dict(original);scores=student['scores']
-        subjects=Counter(columns[gid]['subject_id'] for gid in scores if gid in columns)
-        duplicate=[sid for sid,count in subjects.items() if count>1]
-        states={score['status'] for score in scores.values()}
+        subject_actual=Counter()
+        subject_entries={}
+        for gid,score in scores.items():
+            if gid not in columns:continue
+            sid=columns[gid]['subject_id']
+            cnt=score.get('actual_count')
+            if cnt is None:
+                cnt=2 if score.get('status')=='duplicate_subject' else (1 if (score.get('submission_id') or score.get('status')!='unscanned') else 0)
+            subject_actual[sid]+=cnt
+            subject_entries.setdefault(sid,[]).append((gid,score,cnt))
+        duplicate=[sid for sid,count in subject_actual.items() if count>1]
+        effective_entries=[]
+        for sid,entries in subject_entries.items():
+            if sid in duplicate:continue
+            actual_entries=[(gid,sc) for gid,sc,cnt in entries if cnt>0]
+            if len(actual_entries)==1:
+                effective_entries.append(actual_entries[0])
+            else:
+                effective_entries.append((entries[0][0],entries[0][1]))
+        states={score['status'] for _,score in effective_entries}
         if duplicate:
             names=sorted({column['subject'] for column in columns.values() if column['subject_id'] in duplicate})
-            reason='、'.join(names)+'存在多份题卡记录，请选择参与汇总的题卡'
+            reason='、'.join(names)+'存在多份实交答卷，按异常卷处理'
             status='duplicate_subject';warnings.append({'student_id':student['student_id'],'class_id':student['class_id'],'reason':reason})
         elif 'unscanned' in states:status='unscanned';reason='存在未扫描科目'
         elif 'pending' in states:status='pending';reason='存在待结分科目'
         elif states=={'absent'}:status='absent';reason=''
         else:status='completed';reason=''
-        raw=[];effective=[];complete=bool(scores) and not duplicate and states<={'completed','absent'}
-        for gid,score in scores.items():
+        raw=[];effective=[];complete=bool(effective_entries) and not duplicate and states<={'completed','absent'}
+        for gid,score in effective_entries:
             column=columns[gid]
             if score['status']=='absent':raw.append(0);effective.append(0);continue
             value=score.get('raw')
@@ -28,7 +45,7 @@ def class_totals(data,include_absent=False):
             if value is None or adopted is None:complete=False
             else:raw.append(value);effective.append(adopted)
         if not complete and status=='completed':status='pending';reason='赋分或原始分尚未完整结算'
-        student.update(status=status,total=round(sum(effective),2) if complete else None,raw_total=round(sum(raw),2) if complete else None,class_rank=None,ranking_reason=reason,expected_records=len(scores))
+        student.update(status=status,total=round(sum(effective),2) if complete else None,raw_total=round(sum(raw),2) if complete else None,class_rank=None,ranking_reason=reason,expected_records=len(subject_entries))
         students.append(student)
     for cid in {student['class_id'] for student in students}:
         eligible=[s for s in students if s['class_id']==cid and s['total'] is not None and (include_absent or s['status']!='absent')]
