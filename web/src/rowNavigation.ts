@@ -1,8 +1,8 @@
 import type { HTMLAttributes } from 'react'
 
-export function rowNavigation(enter:()=>void,label:string):HTMLAttributes<HTMLElement>{
+export function rowNavigation(enter:()=>void,label:string,extraClassName?:string):HTMLAttributes<HTMLElement>{
   return {
-    tabIndex:0,'aria-label':`打开${label}`,className:'navigable-row',
+    tabIndex:0,'aria-label':`打开${label}`,className:['navigable-row',extraClassName].filter(Boolean).join(' '),
     onClick:event=>{
       // React portals bubble through the component tree, outside the table row's DOM.
       if(event.defaultPrevented||!event.currentTarget.contains(event.target as Node))return

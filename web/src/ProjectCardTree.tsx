@@ -359,30 +359,29 @@ export function ProjectCardTree({
           return (
             <div
               key={row.id}
-              className="exam-tree-card-row"
-              {...rowNavigation(() => go(cardLoc), cardName(row, subject))}
+              {...rowNavigation(() => go(cardLoc), cardName(row, subject), 'exam-tree-card-row')}
             >
-              <div className="exam-tree-card-main">
-                <span className="exam-tree-card-name">{cardName(row, subject)}</span>
-                <div className="exam-tree-card-tags">
-                  <Tag color={row.template_id ? 'green' : 'default'}>
-                    {row.template_id ? '版式已发布' : '版式待设计'}
+              <span className="exam-tree-card-name" title={cardName(row, subject)}>
+                {cardName(row, subject)}
+              </span>
+              <div className="exam-tree-card-tags">
+                <Tag color={row.template_id ? 'green' : 'default'}>
+                  {row.template_id ? '版式已发布' : '版式待设计'}
+                </Tag>
+                <Tag>{rosterText}</Tag>
+                {statistics && <StatisticsGradeTags group={row} grades={grades} />}
+                {!statistics && row.conversion_id && row.conversion_mode !== 'none' && <Tag color="blue">已赋分</Tag>}
+                {statistics ? (
+                  <Tag color={row.frozen ? 'green' : 'processing'}>
+                    {row.frozen ? '收集已结束' : '收集中'}
                   </Tag>
-                  <Tag>{rosterText}</Tag>
-                  {statistics && <StatisticsGradeTags group={row} grades={grades} />}
-                  {!statistics && row.conversion_id && row.conversion_mode !== 'none' && <Tag color="blue">已赋分</Tag>}
-                  {statistics ? (
-                    <Tag color={row.frozen ? 'green' : 'processing'}>
-                      {row.frozen ? '收集已结束' : '收集中'}
-                    </Tag>
-                  ) : (
-                    <Tag color={row.frozen ? 'green' : row.reopened_at && row.published_at ? 'blue' : 'default'}>
-                      {row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '复核中' : '成绩未发布'}
-                    </Tag>
-                  )}
-                </div>
+                ) : (
+                  <Tag color={row.frozen ? 'green' : row.reopened_at && row.published_at ? 'blue' : 'default'}>
+                    {row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '复核中' : '成绩未发布'}
+                  </Tag>
+                )}
               </div>
-              <ListActionGroup>
+              <ListActionGroup className="exam-tree-card-actions">
                 <ListActionButton type="primary" ghost onClick={() => go(cardLoc)}>
                   进入工作台
                 </ListActionButton>
