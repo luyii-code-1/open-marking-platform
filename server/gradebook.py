@@ -216,19 +216,28 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
     for student in students.values():
-        scores = student.pop('_scores'); records = student.pop('_records'); states = {r['status'] for _,r in records}
-        duplicate = [sid for sid,rows in scores.items() if len(rows)>1]
+        scores = student.pop('_scores'); student.pop('_records')
+        duplicate = []
+        effective_rows = {}
+        for sid, rows in scores.items():
+            actual_rows = [r for r in rows if r.get('submission_id') or r.get('status') != 'unscanned']
+            if len(actual_rows) > 1:
+                duplicate.append(sid)
+            else:
+                effective_rows[sid] = actual_rows[0] if len(actual_rows) == 1 else rows[0]
+        states = {r['status'] for r in effective_rows.values()}
         student['status'] = 'duplicate_subject' if duplicate else 'unscanned' if 'unscanned' in states else 'pending' if 'pending' in states else 'absent' if states == {'absent'} else 'completed'
         student['note'] = '、'.join(subject_columns[sid] for sid in duplicate)+'存在多张题卡，按异常卷处理' if duplicate else ''
         values = []
         raw_values = []
         raw_map = {}
         missing_conversion = False
-        for sid,rows in scores.items():
-            row = rows[0]
+        for sid, rows in scores.items():
+            is_dup = sid in duplicate
+            row = effective_rows.get(sid) or rows[0]
             effective_raw = row['total'] if row.get('total') is not None else row.get('scored_total')
-            raw_value = None if len(rows)>1 else effective_raw
-            value = raw_value if metric == 'raw' else (None if len(rows)>1 else (row.get('converted_score') if row.get('total') is not None else None))
+            raw_value = None if is_dup else effective_raw
+            value = raw_value if metric == 'raw' else (None if is_dup else (row.get('converted_score') if row.get('total') is not None else None))
             student[sid] = value
             if value is not None:
                 values.append(value)
@@ -236,7 +245,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 raw_values.append(raw_value)
             if metric == 'converted' and view == 'totals':
                 raw_map[sid] = raw_value
-            if metric == 'converted' and len(rows) == 1 and row.get('status') != 'absent' and effective_raw is not None and value is None:
+            if metric == 'converted' and not is_dup and row.get('status') != 'absent' and effective_raw is not None and value is None:
                 missing_conversion = True
                 if row.get('total') is not None:
                     student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'

@@ -180,7 +180,6 @@ public static class BrowserBridgeHost
         if (string.IsNullOrWhiteSpace(origin)) return false;
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
         if (uri.Scheme is not ("http" or "https")) return false;
-        if (uri.Host is "localhost" or "127.0.0.1" or "::1") return true;
         if (!string.IsNullOrWhiteSpace(configuredServer) && Uri.TryCreate(configuredServer, UriKind.Absolute, out var srv))
         {
             return string.Equals(uri.Host, srv.Host, StringComparison.OrdinalIgnoreCase)

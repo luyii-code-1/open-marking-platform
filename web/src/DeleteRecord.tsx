@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, App, Checkbox, Modal, Radio, Space, Spin, Tag, Typography } from 'antd'
 import { Button } from './Button'
+import { ListActionButton } from './ListActions'
 import { ErrorNotice } from './EntityTable'
 import { send, type Row } from './api'
 
@@ -259,9 +260,9 @@ export function DeleteRecord({ kind, row, reload }: { kind: string; row: Row; re
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button danger type="link" onClick={() => setOpen(true)}>
+      <ListActionButton danger onClick={() => setOpen(true)}>
         删除
-      </Button>
+      </ListActionButton>
       <DeleteRecordsModal kind={kind} ids={[row.id]} open={open} onClose={() => setOpen(false)} onDeleted={reload} />
     </>
   )

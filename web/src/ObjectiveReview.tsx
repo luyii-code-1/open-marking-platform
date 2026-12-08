@@ -76,8 +76,11 @@ function StudentObjectiveDrawer({
   const [draft, setDraft] = useState<Record<string, string[]>>({})
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
-  const [singleReprocessing, setSingleReprocessing] = useState(false)
+  const [reprocessingSubmissionId, setReprocessingSubmissionId] = useState<string | null>(null)
   const [clearOverrideOnReprocess, setClearOverrideOnReprocess] = useState(false)
+  const activeSubmissionIdRef = useRef<string | null>(student?.submission_id ?? null)
+  activeSubmissionIdRef.current = student?.submission_id ?? null
+  const singleReprocessing = Boolean(student && reprocessingSubmissionId === student.submission_id)
 
   useEffect(() => {
     urlsRef.current.forEach(url => URL.revokeObjectURL(url))
@@ -173,6 +176,7 @@ function StudentObjectiveDrawer({
 
   async function saveChanges() {
     if (!student) return
+    const targetSubId = student.submission_id
     if (!Object.keys(changedEntries).length) {
       message.info('当前没有修改任何选项')
       return
@@ -183,13 +187,13 @@ function StudentObjectiveDrawer({
     }
     setSaving(true)
     try {
-      await send(`/submissions/${student.submission_id}/objective`, {
+      await send(`/submissions/${targetSubId}/objective`, {
         reason: reason.trim(),
         selections: changedEntries,
       }, 'PUT')
       message.success('已更正客观题选项并完成重批')
       await onSaved()
-      onClose()
+      if (activeSubmissionIdRef.current === targetSubId) onClose()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -199,14 +203,17 @@ function StudentObjectiveDrawer({
 
   async function reprocessSingle(clearOverrides: boolean) {
     if (!student || singleReprocessing) return
-    setSingleReprocessing(true)
+    const targetSubId = student.submission_id
+    setReprocessingSubmissionId(targetSubId)
     try {
       const res = await send<{ updated_pages: number; failed_pages: Row[]; cleared_overrides: number; selections: Record<string, string[]> }>(
-        `/submissions/${student.submission_id}/objective/reprocess`,
+        `/submissions/${targetSubId}/objective/reprocess`,
         { clear_overrides: clearOverrides },
         'POST',
       )
-      setDraft({ ...(res.selections || {}) })
+      if (activeSubmissionIdRef.current === targetSubId) {
+        setDraft({ ...(res.selections || {}) })
+      }
       if (res.failed_pages?.length) {
         message.warning(`已重识别 ${res.updated_pages} 页，另有 ${res.failed_pages.length} 页失败`)
       } else {
@@ -220,7 +227,7 @@ function StudentObjectiveDrawer({
     } catch (e) {
       message.error((e as Error).message)
     } finally {
-      setSingleReprocessing(false)
+      setReprocessingSubmissionId(prev => (prev === targetSubId ? null : prev))
     }
   }
 
@@ -1078,6 +1085,7 @@ export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId
       </Modal>
 
       <StudentObjectiveDrawer
+        key={inspectStudent?.submission_id || 'closed'}
         student={inspectStudent}
         questions={questions}
         published={Boolean(groupInfo?.published)}

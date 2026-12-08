@@ -1,6 +1,7 @@
 import {useState} from 'react'
 import {Card,Modal,Space,Tag} from 'antd'
 import {Button} from './Button'
+import {ListActionButton} from './ListActions'
 import {Table} from './DataTable'
 import {SheetLookup} from './SheetLookup'
 import {ErrorNotice} from './EntityTable'
@@ -24,7 +25,7 @@ export function AnswerPool({groupId,projectId}:{groupId:string;projectId:string}
       {title:'状态',dataIndex:'status',render:value=><Tag color={value==='completed'?'green':value==='pending'?'blue':undefined}>{statuses.find(s=>s.value===value)?.label||value}</Tag>},
       {title:'已结分小题',render:(_,row)=>`${Object.values(row.scores||{}).filter(score=>score!==null).length} / ${Object.keys(row.scores||{}).length}`},
       {title:'总分',dataIndex:'total',render:value=>value??'待结分'},
-      {title:'操作',render:(_,row)=><Button type="link" disabled={row.status==='unscanned'} onClick={()=>setCandidate(row.scanned_candidate_number||row.candidate_number)}>查看答卷</Button>},
+      {title:'操作',className:'row-actions',render:(_,row)=><ListActionButton disabled={row.status==='unscanned'} onClick={()=>setCandidate(row.scanned_candidate_number||row.candidate_number)}>查看答卷</ListActionButton>},
     ]}/>
   </Card><Modal title="答卷查询" width="80vw" open={!!candidate} onCancel={()=>setCandidate('')} footer={null}>{candidate&&<SheetLookup key={candidate} projectId={projectId} groupId={groupId} initialQuery={candidate}/>}</Modal></>
 }

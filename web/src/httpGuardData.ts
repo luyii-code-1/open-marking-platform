@@ -62,11 +62,20 @@ export type StatusStat = { status: number; requests: number }
 export type MethodStat = { method: string; requests: number }
 export type ErrorRouteStat = { method: string; route: string; errors_4xx: number; errors_5xx: number; total: number }
 
+export type AccountSummary = {
+  total_accounts: number
+  multi_ip_accounts: number
+  error_accounts: number
+  shown_accounts: number
+  truncated: boolean
+}
+
 export type Analytics = {
   pv: number; uv: number; active_accounts: number; since: number | null
   series: { ts: number; pv: number }[]; pages: { page: string; pv: number }[]
   routes: { route: string; method: string; requests: number; errors: number; avg_ms: number; p95_ms: number; max_ms: number }[]
   accounts?: AccountStat[]
+  account_summary?: AccountSummary
   actor_kinds?: Record<string, ActorKindStat>
   roles?: RoleStat[]
   status_groups?: { '2xx': number; '3xx': number; '4xx': number; '5xx': number }

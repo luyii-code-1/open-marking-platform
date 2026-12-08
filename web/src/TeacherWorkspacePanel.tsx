@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Card, Drawer, Empty, Input, Segmented, Space, Tag, Typography } from 'antd'
 import { BarChartOutlined, BookOutlined, HistoryOutlined, ReadOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ClassTags, GradeTag } from './SchoolTags'
 import { classResultsPath, lessonPath } from './examNavigation'
@@ -348,15 +349,13 @@ export function TeacherWorkspacePanel({
               },
               {
                 title: '操作',
-                width: 160,
+                width: 168,
+                className: 'row-actions',
                 render: (_, row) => {
                   const firstClass = row.classes[0]
                   return (
-                    <Space size={8}>
-                      <Button
-                        size="small"
-                        type="link"
-                        style={{ paddingInline: 0 }}
+                    <ListActionGroup>
+                      <ListActionButton
                         onClick={() =>
                           firstClass
                             ? openClassResult(row.project_id, firstClass.id)
@@ -364,18 +363,13 @@ export function TeacherWorkspacePanel({
                         }
                       >
                         班级成绩
-                      </Button>
+                      </ListActionButton>
                       {firstClass && (
-                        <Button
-                          size="small"
-                          type="link"
-                          style={{ paddingInline: 0 }}
-                          onClick={() => openClassLesson(row.project_id, firstClass.id)}
-                        >
+                        <ListActionButton onClick={() => openClassLesson(row.project_id, firstClass.id)}>
                           讲评试卷
-                        </Button>
+                        </ListActionButton>
                       )}
-                    </Space>
+                    </ListActionGroup>
                   )
                 },
               },

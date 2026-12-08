@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Card, Descriptions, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Segmented, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { ObjectiveEditor } from './ObjectiveEditor'
@@ -549,43 +550,38 @@ export function TeacherTemplates({
             },
             {
               title: '操作',
+              className: 'row-actions',
               render: (_, row) => {
                 const canTeacherSubmit = !management && (row.status === 'draft' || row.status === 'rejected')
                 return (
-                  <Space size={4} wrap>
-                    <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => setEditingRow(row)}>
+                  <ListActionGroup>
+                    <ListActionButton onClick={() => setEditingRow(row)}>
                       {management ? '审核与编辑' : canTeacherSubmit ? '编辑设置' : '查看'}
-                    </Button>
+                    </ListActionButton>
                     {canTeacherSubmit && (
-                      <Button size="small" type="link" style={{ paddingInline: 4 }} loading={actionBusy} onClick={() => void submitForReview(row)}>
+                      <ListActionButton loading={actionBusy} onClick={() => void submitForReview(row)}>
                         推送审核
-                      </Button>
+                      </ListActionButton>
                     )}
                     {management && (
                       <>
-                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => openAdopt(row)}>
+                        <ListActionButton onClick={() => openAdopt(row)}>
                           采用到考试
-                        </Button>
+                        </ListActionButton>
                         {row.status === 'submitted' && (
-                          <Button
-                            size="small"
-                            type="link"
-                            style={{ paddingInline: 4 }}
+                          <ListActionButton
                             onClick={() => {
                               setRejectTarget(row)
                               setRejectReason('')
                             }}
                           >
                             退回
-                          </Button>
+                          </ListActionButton>
                         )}
                       </>
                     )}
-                    <Button
-                      size="small"
-                      type="link"
+                    <ListActionButton
                       danger
-                      style={{ paddingInline: 4 }}
                       onClick={() =>
                         modal.confirm({
                           title: `删除独立题卡「${row.name}」？`,
@@ -596,8 +592,8 @@ export function TeacherTemplates({
                       }
                     >
                       删除
-                    </Button>
-                  </Space>
+                    </ListActionButton>
+                  </ListActionGroup>
                 )
               },
             },

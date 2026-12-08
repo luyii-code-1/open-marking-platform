@@ -318,7 +318,10 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
     }, sort_keys=True, ensure_ascii=False)
     domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
 
-    def _cohort_summary(records, pairs):
+    def _is_actual_submission(row):
+        return bool(row.get('submission_id')) or row.get('status') != 'unscanned'
+
+    def _cohort_summary(pairs, fallback_full=None):
         """Summarize cohort stats using each student's own total full score for rates & thresholds."""
         values = [val for val, _ in pairs]
         count = len(values)
@@ -327,8 +330,19 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
         passed = sum(v >= f * Decimal('0.6') for v, f in zip(amounts, fulls) if f > 0)
         excellent = sum(v >= f * Decimal('0.85') for v, f in zip(amounts, fulls) if f > 0)
         rates = [Decimal(100) * v / f for v, f in zip(amounts, fulls) if f > 0]
+        unique_fulls = {f for _, f in pairs if f > 0}
+        if len(unique_fulls) == 1:
+            full_score = next(iter(unique_fulls))
+        elif not unique_fulls:
+            full_score = fallback_full
+        else:
+            full_score = None
         return {
             'analyzed': count,
+            'full_score': full_score,
+            'full_score_min': min(unique_fulls) if unique_fulls else None,
+            'full_score_max': max(unique_fulls) if unique_fulls else None,
+            'mixed_full_scores': len(unique_fulls) > 1,
             'average': rounded(sum(amounts) / count) if count else None,
             'median': rounded(median(values)) if count else None,
             'minimum': min(values) if count else None,
@@ -382,38 +396,59 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
                         'student_id':r['student_id'],'name':r.get('name'),'class_id':r.get('class_id'),
                         'class_name':r.get('class_name'),'grade':r.get('grade'),
                         'school_tags':list(r.get('school_tags') or project_schools),
-                        'subject_records':{},'completed':0,'pending':0,'absent':0,'unscanned':0,'partial':False,
+                        'subject_records':{},
                     })
-                    st[r['status']]+=1
-                    if r.get('partial'):st['partial']=True
                     rec_val = eff if (eff is not None and (include_absent or r['status']!='absent')) else None
-                    st['subject_records'].setdefault(subj['id'], []).append((rec_val, full_score))
+                    st['subject_records'].setdefault(subj['id'], []).append(
+                        (rec_val, full_score, r['status'], _is_actual_submission(r), bool(r.get('partial')))
+                    )
                 subj_in_progress=bool(not is_pub or any(r['status']=='pending' for r in filtered))
                 subject_rows.append({'group_id':g['id'],'subject_id':subj['id'],'subject_name':subj['name'],'group_name':g['name'],'grade_id':g.get('grade_id'),'grade_name':grades_map.get(g.get('grade_id'),''),'published':is_pub,'in_progress':subj_in_progress,'partial_count':partial_cnt,'full_score':full_score,'records':len(filtered),**{s:sum(r['status']==s for r in filtered) for s in ('completed','absent','pending','unscanned')},**describe(values,full_score,.6,.85)})
 
-            total_pairs=[];total_full_scores=set();school_buckets={}
+            total_pairs=[];school_buckets={};student_expected_fulls=set()
             completed_students=0;pending_students=0;absent_students=0;unscanned_students=0;partial_students=0;duplicate_students=0
             for st in student_aggregates.values():
-                has_duplicate = any(len(items) > 1 for items in st['subject_records'].values())
+                resolved_items=[]
+                has_duplicate=False
+                for items in st['subject_records'].values():
+                    actual_items=[it for it in items if it[3]]
+                    if len(actual_items) > 1:
+                        has_duplicate = True
+                        break
+                    if len(actual_items) == 1:
+                        resolved_items.append(actual_items[0])
+                    else:
+                        resolved_items.append((None, max(it[1] for it in items), 'unscanned', False, False))
                 if has_duplicate:
                     duplicate_students += 1
                     continue
-                valid_items = [(val, fscore) for items in st['subject_records'].values() for val, fscore in items if val is not None]
-                if valid_items:
-                    val=rounded(sum(v for v, _ in valid_items))
-                    stu_full=sum(f for _, f in valid_items)
-                    total_pairs.append((val, stu_full))
-                    total_full_scores.add(stu_full)
+                expected_full = sum(it[1] for it in resolved_items)
+                if expected_full > 0:
+                    student_expected_fulls.add(expected_full)
+                scored_vals = [it[0] for it in resolved_items if it[0] is not None]
+                if scored_vals:
+                    val=rounded(sum(scored_vals))
+                    total_pairs.append((val, expected_full))
                     for sc in (st['school_tags'] or []):
-                        school_buckets.setdefault(sc,[]).append((val, stu_full))
-                if st['pending']:pending_students+=1
-                elif st['completed']:completed_students+=1
-                elif st['absent'] and not st['unscanned']:absent_students+=1
-                else:unscanned_students+=1
-                if st['partial'] or (st['pending'] and valid_items):partial_students+=1
-            overall_full=max(total_full_scores) if len(total_full_scores)==1 else (rounded(sum(r['full_score'] for r in subject_rows)) if subject_rows else 0)
-            total_summary={'records':len(student_aggregates),'completed':completed_students,'pending':pending_students,'absent':absent_students,'unscanned':unscanned_students,'duplicate_subjects':duplicate_students,'partial_count':partial_students,'full_score':overall_full,**_cohort_summary(student_aggregates, total_pairs)}
-            schools_summary=[{'school':sc,**_cohort_summary(items, items)} for sc,items in sorted(school_buckets.items())]
+                        school_buckets.setdefault(sc,[]).append((val, expected_full))
+                subj_statuses = [it[2] for it in resolved_items]
+                if 'pending' in subj_statuses:
+                    pending_students += 1
+                elif subj_statuses and all(s == 'completed' for s in subj_statuses):
+                    completed_students += 1
+                elif subj_statuses and all(s == 'absent' for s in subj_statuses):
+                    absent_students += 1
+                elif subj_statuses and all(s == 'unscanned' for s in subj_statuses):
+                    unscanned_students += 1
+                elif 'unscanned' in subj_statuses:
+                    pending_students += 1
+                else:
+                    completed_students += 1
+                if any(it[4] for it in resolved_items) or (scored_vals and ('pending' in subj_statuses or 'unscanned' in subj_statuses)):
+                    partial_students += 1
+            fallback_full = next(iter(student_expected_fulls)) if len(student_expected_fulls) == 1 else None
+            total_summary={'records':len(student_aggregates),'completed':completed_students,'pending':pending_students,'absent':absent_students,'unscanned':unscanned_students,'duplicate_subjects':duplicate_students,'partial_count':partial_students,**_cohort_summary(total_pairs, fallback_full=fallback_full)}
+            schools_summary=[{'school':sc,**_cohort_summary(items)} for sc,items in sorted(school_buckets.items())]
             unpublished_cnt=sum(1 for r in subject_rows if not r['published'])
             pending_subs=sum(r['pending'] for r in subject_rows)
             all_pub=bool(subject_rows) and unpublished_cnt==0

@@ -341,6 +341,80 @@ def verify_result(template, side, result, original, normalized, cuts):
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, RuntimeError) as error: raise HTTPException(422, str(error))
 
 
+def _normalize_operator_correction(result):
+    if 'operator_correction' not in result or result['operator_correction'] is None:
+        return None
+    correction = result.get('operator_correction')
+    if not isinstance(correction, dict):
+        return correction
+    if 'original_number' in correction and 'original_absent' in correction:
+        return {'original_number': correction['original_number'], 'original_absent': correction['original_absent']}
+    return correction
+
+
+def _assert_existing_page_matches(existing, identifier, side, sequence, manifest, template, *, sheet_only=True, corrected=None):
+    fields = [
+        ('batch_id', identifier),
+        ('side', side),
+        ('sequence', sequence),
+        ('normalized_sha256', manifest.get('normalized_sha256')),
+        ('upload_format', manifest.get('upload_format')),
+    ]
+    if manifest.get('source_sha256') is not None:
+        fields.append(('sha256', manifest.get('source_sha256')))
+    if not sheet_only and manifest.get('local_cuts_sha256') is not None:
+        fields.append(('local_cuts_sha256', manifest.get('local_cuts_sha256')))
+    if any(existing.get(k) != value for k, value in fields):
+        raise HTTPException(409, '捕获编号已用于其他页面内容')
+
+    if existing.get('recognition_review_id') != manifest.get('recognition_review_id'):
+        raise HTTPException(409, '此页已上传，请在云端核对')
+
+    req_corr = _normalize_operator_correction(manifest)
+    ext_corr = existing.get('operator_correction')
+    if req_corr is not None or ext_corr is not None:
+        if req_corr != ext_corr:
+            raise HTTPException(409, '页面已上传且本地更正与云端不一致，请在管理后台核查')
+    if 'candidate_number' in manifest and existing.get('candidate_number') != manifest.get('candidate_number'):
+        raise HTTPException(409, '页面已上传且本地考号与云端不一致，请在管理后台核查')
+    if corrected is not None and not manifest.get('recognition_review_id'):
+        expected_absent = bool(verified_absence(template, side, manifest, corrected))
+        if bool(existing.get('absent_mark')) != expected_absent:
+            raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
+    elif 'absent_mark' in manifest and bool(existing.get('absent_mark')) != bool(manifest.get('absent_mark')):
+        raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
+
+
+def _cleanup_ros_keys(provider, keys):
+    for key in dict.fromkeys(k for k in keys if k):
+        provider.delete_object(key)
+
+
+def _sweep_expired_staging_intents(db, current_id, limit=20):
+    cutoff = time.time() - 3600
+    cleaned = 0
+    for intent in find(db, 'scanner-upload-intents'):
+        if intent.get('status') in ('committed', 'cleaned'):
+            continue
+        if (intent.get('expires_at') or 0) >= cutoff:
+            continue
+        keys = [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])]
+        if any(keys):
+            try:
+                provider = for_reference({
+                    'connection_id': intent.get('connection_id'),
+                    'backend': intent.get('backend'),
+                    'location': intent.get('location'),
+                })
+                _cleanup_ros_keys(provider, keys)
+            except Exception:
+                pass
+        db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
+        cleaned += 1
+        if cleaned >= limit:
+            break
+
+
 def _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current, *,
                 sheet_only=True, original=None, packed=b'', written=None, jobs=None, direct_asset=None):
     try: verify_result(template, side, result, original, corrected, packed)
@@ -359,8 +433,8 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         if side != 'front' or not isinstance(correction, dict) or not isinstance(correction.get('original_number'), str) or len(correction['original_number']) > max(11, template.get('candidate_length', 20)) or type(correction.get('original_absent')) is not bool:
             raise HTTPException(422, '人工更正记录无效')
         correction = {k: correction[k] for k in ('original_number', 'original_absent')}
-        if existing and (existing.get('candidate_number') != result['candidate_number'] or existing.get('absent_mark') != verified_absence(template, side, result, corrected) or existing.get('operator_correction') != correction):
-            raise HTTPException(409, '页面已上传，请在管理后台核查')
+        if existing:
+            _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
         if not existing:
             number = result['candidate_number']
             matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
@@ -368,9 +442,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
             if any((s.get('pages') or s.get('status') == 'absent') and (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == result['candidate_number']) for s in find(db, 'submissions', group_id=group['id'])):
                 raise HTTPException(409, '此考生已有答卷')
     if existing:
-        fields = [('batch_id', identifier), ('side', side), ('sequence', sequence), ('sha256', result['source_sha256']), ('normalized_sha256', result['normalized_sha256']), ('upload_format', result.get('upload_format'))]
-        if not sheet_only: fields.append(('local_cuts_sha256', result['local_cuts_sha256']))
-        if any(existing.get(k) != value for k, value in fields): raise HTTPException(409, '捕获编号已用于其他页面内容')
+        _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
         return existing
     if group.get('template_id') != template['id']: raise HTTPException(409, '本批次题卡已更换，请使用当前正式题卡新建批次')
     if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
@@ -423,6 +495,11 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         size = int(body.get('size', 0))
         content_type = str(body.get('content_type') or 'image/jpeg')
         upload_format = str(body.get('upload_format') or 'jpeg-sheet-1')
+        manifest = body.get('manifest')
+        if isinstance(manifest, str):
+            manifest = json.loads(manifest)
+        if manifest is not None and not isinstance(manifest, dict):
+            raise ValueError()
     except (ValueError, TypeError):
         raise HTTPException(422, '页面注册参数无效')
     if side not in ('front', 'back') or sequence < 1 or size <= 0 or size > LIMIT:
@@ -431,6 +508,7 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         raise HTTPException(422, '文件摘要无效')
     if upload_format != 'jpeg-sheet-1' or content_type not in ('image/jpeg', 'image/jpg'):
         raise HTTPException(422, '直传仅支持 jpeg-sheet-1 灰度图')
+    stale_to_cleanup = None
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         batch, group, template = batch_context(db, identifier, current)
@@ -444,7 +522,11 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                 or (existing.get('normalized_sha256') and existing.get('normalized_sha256') != sha256)
             ):
                 raise HTTPException(409, '捕获编号已用于其他页面内容')
-            return {'mode': 'already_uploaded', 'capture_id': capture_id, 'page': existing}
+            if manifest is not None:
+                manifest_check = {'upload_format': upload_format, 'normalized_sha256': sha256, **manifest}
+                _assert_existing_page_matches(existing, identifier, side, sequence, manifest_check, template, sheet_only=True)
+                return {'mode': 'already_uploaded', 'capture_id': capture_id, 'page': existing}
+            return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
         if group.get('template_id') != template['id']: raise HTTPException(409, '本批次题卡已更换，请使用当前正式题卡新建批次')
         if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
         if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)):
@@ -452,14 +534,18 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         subject = require(db, group['subject_id'], 'subjects')
         project_id = subject['project_id']
         provider = Storage(project_id=project_id)
+        _sweep_expired_staging_intents(db, current['id'])
         if provider.kind in ('s3', 'ros'):
             relative = f'pages/{capture_id}.jpg'
-            final_key = f'projects/{project_id}/{relative}'
+            final_key = f'projects/{project_id}/pages/{capture_id}-{sha256}.jpg'
             staging_key = f'projects/{project_id}/staging/pages/{capture_id}/{uuid4().hex}.jpg'
             upload_url = provider.presigned_put_url(staging_key, content_type=content_type, expires=300)
             if upload_url:
                 expires_at = time.time() + 300
                 old_intent = next(iter(find(db, 'scanner-upload-intents', capture_id=capture_id)), {})
+                prior_staging = [k for k in [old_intent.get('staging_key'), *(old_intent.get('stale_staging_keys') or [])] if k]
+                if prior_staging:
+                    stale_to_cleanup = (provider, prior_staging)
                 put(db, 'scanner-upload-intents', {
                     **old_intent,
                     'capture_id': capture_id,
@@ -470,13 +556,14 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                     'location': provider.location(),
                     'relative': relative,
                     'staging_key': staging_key,
+                    'stale_staging_keys': [],
                     'object_key': final_key,
                     'sha256': sha256,
                     'size': size,
                     'content_type': content_type,
                     'expires_at': expires_at,
                 }, current['id'])
-                return {
+                res = {
                     'mode': 'ros_presigned',
                     'capture_id': capture_id,
                     'relative': relative,
@@ -486,6 +573,12 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
                     'headers': {'Content-Type': content_type},
                     'expires_at': expires_at,
                 }
+                if stale_to_cleanup:
+                    try:
+                        _cleanup_ros_keys(*stale_to_cleanup)
+                    except Exception:
+                        pass
+                return res
         return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
 
 
@@ -511,18 +604,17 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
     with connect() as db:
         batch, group, template = batch_context(db, identifier, current)
         existing = get(db, capture_id, 'pages')
-        if existing:
-            if (existing.get('batch_id') != identifier or existing.get('side') != side or existing.get('sequence') != sequence
-                    or existing.get('sha256') != manifest.get('source_sha256') or existing.get('normalized_sha256') != manifest.get('normalized_sha256')):
-                raise HTTPException(409, '捕获编号已用于其他页面内容')
-            req_corr = manifest.get('operator_correction') or {}
-            ext_corr = existing.get('operator_correction') or {}
-            if (req_corr.get('candidate_number') and req_corr.get('candidate_number') != existing.get('candidate_number')) or (
-                'absent_mark' in req_corr and bool(req_corr.get('absent_mark')) != bool(existing.get('absent_mark'))
-            ) or (ext_corr and req_corr and req_corr != ext_corr):
-                raise HTTPException(409, '页面已入库且本地更正与云端不一致，请在云端核查')
-            return existing
         intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
+        if existing:
+            _assert_existing_page_matches(existing, identifier, side, sequence, manifest, template, sheet_only=True)
+            if intent:
+                try:
+                    p_ref = for_reference({'connection_id': intent.get('connection_id'), 'backend': intent.get('backend'), 'location': intent.get('location')})
+                    _cleanup_ros_keys(p_ref, [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])])
+                except Exception:
+                    pass
+                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
+            return existing
         if not intent:
             raise HTTPException(404, '未找到该题卡页面的直传注册凭据，请重新注册并上传')
         if intent.get('expires_at', 0) < time.time() - 60:
@@ -530,32 +622,64 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
 
     provider = for_reference({'connection_id': intent.get('connection_id'), 'backend': intent.get('backend'), 'location': intent.get('location')})
     source_key = intent.get('staging_key') or intent['object_key']
+    stale_keys = list(intent.get('stale_staging_keys') or [])
     corrected = provider.read_bytes(source_key)
     if len(corrected) > LIMIT:
+        _cleanup_ros_keys(provider, [source_key, *stale_keys])
         raise HTTPException(413, '单个扫描文件超过30MB')
     digest = checksum(corrected)
     if digest != intent['sha256'] or digest != manifest.get('normalized_sha256'):
+        _cleanup_ros_keys(provider, [source_key, *stale_keys])
         raise HTTPException(422, '对象存储文件摘要与本地识读不一致')
     width, height = dimensions(template)
-    _validate_image_bytes(corrected, (width * 4, height * 4), 'JPEG')
-    if source_key != intent['object_key']:
-        provider.put_bytes(intent['object_key'], corrected, content_type=intent.get('content_type') or 'image/jpeg')
-        provider.delete_object(source_key)
+    try:
+        _validate_image_bytes(corrected, (width * 4, height * 4), 'JPEG')
+    except Exception:
+        _cleanup_ros_keys(provider, [source_key, *stale_keys])
+        raise
+    final_key = f"projects/{intent['project_id']}/pages/{capture_id}-{digest}.jpg"
+    if source_key != final_key:
+        provider.put_bytes(final_key, corrected, content_type=intent.get('content_type') or 'image/jpeg')
 
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        batch, group, template = batch_context(db, identifier, current)
-        if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
-        direct_asset = {
-            'relative': intent['relative'],
-            'key': intent['object_key'],
-            'project_id': intent['project_id'],
-            'connection_id': intent['connection_id'],
-            'backend': intent['backend'],
-            'location': intent['location'],
-        }
-        return _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
-                           sheet_only=True, direct_asset=direct_asset)
+    try:
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            batch, group, template = batch_context(db, identifier, current)
+            if side == 'back' and template['sides'] != 2:
+                raise HTTPException(422, '单面题卡不接受背面')
+            direct_asset = {
+                'relative': intent['relative'],
+                'key': final_key,
+                'project_id': intent['project_id'],
+                'connection_id': intent['connection_id'],
+                'backend': intent['backend'],
+                'location': intent['location'],
+            }
+            page = _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
+                               sheet_only=True, direct_asset=direct_asset)
+            if intent.get('id'):
+                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
+    except Exception:
+        referenced = False
+        try:
+            with connect() as db:
+                referenced = any(
+                    r.get('key') == final_key and r.get('status') == 'stored'
+                    for r in find(db, 'storage-assets', relative=intent['relative'])
+                )
+        except Exception:
+            pass
+        cleanup = [*stale_keys]
+        if source_key != final_key:
+            cleanup.append(source_key)
+        if not referenced and final_key != source_key:
+            cleanup.append(final_key)
+        _cleanup_ros_keys(provider, cleanup)
+        raise
+
+    if source_key != final_key:
+        _cleanup_ros_keys(provider, [source_key, *stale_keys])
+    return page
 
 
 @router.post('/batches/{identifier}/pages')

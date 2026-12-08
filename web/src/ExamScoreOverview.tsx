@@ -3,6 +3,7 @@ import { Alert, Card, Checkbox, Col, Empty, Row as AntRow, Select, Space, Statis
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
 import { useResource, type Row } from './api'
 
@@ -202,7 +203,17 @@ export function ExamScoreOverview({
                 <Statistic title="应考 / 已算分" value={`${fmt(total.records)} / ${fmt(total.analyzed)}`} />
               </Col>
               <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="全科平均分" value={fmt(total.average)} suffix={total.full_score ? `/ ${total.full_score}` : undefined} />
+                <Statistic
+                  title="全科平均分"
+                  value={fmt(total.average)}
+                  suffix={
+                    total.full_score != null
+                      ? `/ ${total.full_score}`
+                      : total.mixed_full_scores && total.full_score_min != null && total.full_score_max != null
+                        ? `（满分 ${total.full_score_min}–${total.full_score_max}）`
+                        : undefined
+                  }
+                />
               </Col>
               <Col xs={12} sm={8} md={6} lg={3}>
                 <Statistic title="全科中位数" value={fmt(total.median)} />
@@ -258,17 +269,18 @@ export function ExamScoreOverview({
                 { title: '优秀率', dataIndex: 'excellent_rate', align: 'right', render: v => fmt(v, '%') },
                 {
                   title: '操作',
+                  className: 'row-actions',
                   render: (_: unknown, row: Row) => (
-                    <Space size={4}>
-                      <Button size="small" type="link" onClick={() => setFocusGroupId(row.group_id)}>
+                    <ListActionGroup>
+                      <ListActionButton onClick={() => setFocusGroupId(row.group_id)}>
                         单科总览
-                      </Button>
+                      </ListActionButton>
                       {onOpenCard && (
-                        <Button size="small" type="link" onClick={() => onOpenCard(data!.project_id, row.group_id)}>
+                        <ListActionButton onClick={() => onOpenCard(data!.project_id, row.group_id)}>
                           项目明细
-                        </Button>
+                        </ListActionButton>
                       )}
-                    </Space>
+                    </ListActionGroup>
                   ),
                 },
               ]}

@@ -2,7 +2,7 @@
 from copy import deepcopy
 from html import escape
 from math import ceil, floor
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
@@ -217,15 +217,23 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
             if not isinstance(note, dict):
                 raise ValueError(f'第 {index} 条版面文字应为对象')
             raw_id = note.get('id')
-            note_id = str(UUID(raw_id)) if isinstance(raw_id, str) and raw_id else str(uuid4())
+            page = _integer(note.get('page'), 1, 2, f'第 {index} 条版面文字页码')
+            x = round(_number(note.get('x'), 12, 410, f'第 {index} 条版面文字 x'), 3)
+            y = round(_number(note.get('y'), 35, _BOTTOM, f'第 {index} 条版面文字 y'), 3)
+            width = round(_number(note.get('width'), 4, 396, f'第 {index} 条版面文字宽度'), 3)
+            height = round(_number(note.get('height'), 4, 247, f'第 {index} 条版面文字高度'), 3)
+            html = _html_text(note.get('html'), 4000, f'第 {index} 条版面文字内容')
+            note_id = str(UUID(raw_id)) if isinstance(raw_id, str) and raw_id else str(
+                uuid5(NAMESPACE_URL, f'omp:print-note:{index}:{page}:{x}:{y}:{width}:{height}:{html}')
+            )
             cleaned_notes.append({
                 'id': note_id,
-                'page': _integer(note.get('page'), 1, 2, f'第 {index} 条版面文字页码'),
-                'x': round(_number(note.get('x'), 12, 410, f'第 {index} 条版面文字 x'), 3),
-                'y': round(_number(note.get('y'), 35, _BOTTOM, f'第 {index} 条版面文字 y'), 3),
-                'width': round(_number(note.get('width'), 4, 396, f'第 {index} 条版面文字宽度'), 3),
-                'height': round(_number(note.get('height'), 4, 247, f'第 {index} 条版面文字高度'), 3),
-                'html': _html_text(note.get('html'), 4000, f'第 {index} 条版面文字内容'),
+                'page': page,
+                'x': x,
+                'y': y,
+                'width': width,
+                'height': height,
+                'html': html,
             })
         spec['print_notes'] = cleaned_notes
     if 'forbidden_regions' in body:
@@ -329,7 +337,7 @@ def _new_questions(template, spec, statistics):
     return result, warnings
 
 
-def _place_choices(choices, slots, panel_width):
+def _place_choices(choices, slots, panel_width, obstacles=()):
     if not choices:
         return 0, slots[0][2]
     groups = [choices[start:start + _CHOICE_ROWS] for start in range(0, len(choices), _CHOICE_ROWS)]
@@ -353,11 +361,10 @@ def _place_choices(choices, slots, panel_width):
             used = needed
             index += 1
         band_height = max((len(group) - 1) * _CHOICE_ROW_PITCH + _CHOICE_HEIGHT for group, _ in band)
-        while y + band_height > _BOTTOM:
-            slot += 1
-            if slot == len(slots):
-                return None
-            y = slots[slot][2]
+        next_slot, next_y = _advance_past_obstacles(slot, y, full_width, band_height, slots, obstacles)
+        if next_slot is None:
+            return None
+        slot, y = next_slot, next_y
         page, left, _ = slots[slot]
         prev = slot_columns.get(slot)
         is_trailing = index == len(groups)
@@ -449,7 +456,7 @@ def _find_column(slots, start, y, height):
                  if (y if index == start else slots[index][2]) + height <= _BOTTOM), None)
 
 
-def _place_major(question, spec, slots, start, y, width, template, figures, *, allow_split=False):
+def _place_major(question, spec, slots, start, y, width, template, figures, *, allow_split=False, obstacles=()):
     heading = spec.get('label', str(question['number']))
     blocks, heights = [], []
     for index, subitem in enumerate(spec['subitems']):
@@ -461,10 +468,10 @@ def _place_major(question, spec, slots, start, y, width, template, figures, *, a
         blocks.append(block)
         heights.append(height)
     if not allow_split:
-        slot = _find_column(slots, start, y, sum(heights))
+        slot, top_y = _advance_past_obstacles(start, y, width, sum(heights), slots, obstacles)
         if slot is not None:
-            page, left, top = slots[slot]
-            position = y if slot == start else top
+            page, left, _ = slots[slot]
+            position = top_y
             regions = []
             for index, height in enumerate(heights, 1):
                 regions.append({**_subjective_region(page, left, position, width, height), 'print_part': index})
@@ -477,12 +484,10 @@ def _place_major(question, spec, slots, start, y, width, template, figures, *, a
     position = y
     regions = []
     for index, height in enumerate(heights, 1):
-        while slot < len(slots) and position + height > _BOTTOM:
-            slot += 1
-            if slot < len(slots):
-                position = slots[slot][2]
-        if slot >= len(slots):
+        next_slot, next_pos = _advance_past_obstacles(slot, position, width, height, slots, obstacles)
+        if next_slot is None:
             return None
+        slot, position = next_slot, next_pos
         page, left, _ = slots[slot]
         regions.append({**_subjective_region(page, left, position, width, height), 'print_part': index})
         position += height
@@ -537,7 +542,7 @@ def _place(template, proposed, figures, *, compact=False):
              for page in range(1, template['sides'] + 1) for panel in range(count)]
     obstacles = [item for item in (*template.get('print_notes', []), *template.get('forbidden_regions', []))
                  if item['page'] <= template['sides']]
-    position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width)
+    position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width, obstacles=obstacles)
     if position is None:
         return False
     slot, y = position
@@ -550,7 +555,7 @@ def _place(template, proposed, figures, *, compact=False):
                 if placed_title is None:
                     return False
                 slot, y = placed_title
-            position = _place_major(question, spec, slots, slot, y, width, template, figures, allow_split=compact)
+            position = _place_major(question, spec, slots, slot, y, width, template, figures, allow_split=compact, obstacles=obstacles)
             if position is None:
                 return False
             slot, y = position

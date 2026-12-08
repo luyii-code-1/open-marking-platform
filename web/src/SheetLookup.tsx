@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react'
 import {Alert,Card,Empty,Input,Modal,Space,Tag} from 'antd'
 import {Button} from './Button'
+import {ListActionButton} from './ListActions'
 import {Table} from './DataTable'
 import {MultipleRecordSelect} from './RecordSelect'
 import {useResource,type Row} from './api'
@@ -59,7 +60,7 @@ export function SheetLookup({projectId,groupId,initialQuery=''}:{projectId:strin
       rowSelection={{type:'radio',selectedRowKeys:sheet?[sheet.id]:[],onSelect:row=>setSheet(row)}} onRow={row=>rowNavigation(()=>setSheet(row),`${row.name}的答卷`)}
       pagination={{current:page,pageSize:20,total:data.total,showSizeChanger:false,onChange:next=>{setPage(next);setSheet(null)}}} locale={{emptyText:term||Object.values(filters).some(ids=>ids.length)?'未找到匹配的已入库答卷':'暂无已入库答卷'}}
       columns={[{title:'姓名',dataIndex:'name'},{title:'准考证号',dataIndex:'candidate_number'},{title:'年级',dataIndex:'grade'},{title:'班级',dataIndex:'class_name'},{title:'科目',dataIndex:'subject'},{title:'题卡',dataIndex:'card'},{title:'扫描图像',dataIndex:'image_status',render:(value:string)=><Tag>{value==='purged'?'已清理':value==='available'?'可查看':'暂无图像'}</Tag>},
-      {title:'操作',render:(_:unknown,row:Row)=><Button type="link" onClick={()=>setSheet(row)}>查看答卷</Button>}].map(column=>'dataIndex' in column?{...column,sortOrder:column.dataIndex===sort.field?sort.order:null}:column)}/>
+      {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=><ListActionButton onClick={()=>setSheet(row)}>查看答卷</ListActionButton>}].map(column=>'dataIndex' in column?{...column,sortOrder:column.dataIndex===sort.field?sort.order:null}:column)}/>
   </Space><Modal title={sheet&&`${sheet.name} · ${sheet.candidate_number} · ${sheet.subject}`} width={900} open={!!sheet} onCancel={()=>setSheet(null)} footer={null}>
     {sheet?.image_status==='purged'||data.scope?.scans_purged?<Alert type="info" showIcon message="该考试的扫描文件已清理，无法查看原卷。成绩和统计仍可查询与导出。"/>:sheet?.pages.length?<SheetFaces key={sheet.id} sheet={sheet}/>:<Empty description="暂无扫描图像"/>}
   </Modal></Card>

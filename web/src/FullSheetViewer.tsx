@@ -15,6 +15,7 @@ type FullSheetPageSource = {
   side?: string
   page_num?: number
   redact_boxes?: number[][]
+  server_redacted?: boolean
 }
 
 type FullSheetManifest = {
@@ -32,6 +33,12 @@ type RedactedPage = {
 }
 
 async function fetchPageBlob(source: FullSheetPageSource): Promise<Blob> {
+  if (source.server_redacted || source.redact_boxes?.length) {
+    const blob = await requestBlob(source.proxy_url, { timeoutMs: 30000 })
+    if (source.server_redacted) return blob
+    const verified = await validatePage(blob, source)
+    return verified.blob
+  }
   if (source.direct_url) {
     try {
       const resp = await fetch(source.direct_url, {
@@ -71,7 +78,7 @@ async function redactInBrowser(source: FullSheetPageSource, blob: Blob): Promise
       ctx.font = `${Math.max(14, Math.min(26, Math.floor(rh * 0.14)))}px sans-serif`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText('考生信息已在浏览器端脱敏隐藏', rx + rw / 2, ry + rh / 2)
+      ctx.fillText('考生信息已脱敏隐藏', rx + rw / 2, ry + rh / 2)
     }
     const sanitizedBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(result => (result ? resolve(result) : reject(new Error('生成脱敏全卷失败'))), 'image/jpeg', 0.92)

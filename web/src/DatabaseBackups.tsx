@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { App, Card, Popconfirm, Space, Switch, Typography } from 'antd'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { download, send, useResource } from './api'
@@ -54,16 +55,16 @@ export function DatabaseBackups() {
           { title: '来源', width: 110, dataIndex: 'origin', render: (value: string) => origins[value] || value },
           { title: '时间（北京）', width: 175, dataIndex: 'created_at', render: date },
           { title: '大小', width: 100, dataIndex: 'size', render: (size: number) => (size / 1048576).toFixed(1) + ' MiB' },
-          { title: '操作', width: 150, render: (_, row) => <Space size={4}>
-            <Button type="link" disabled={!!busy || !row.available} loading={busy === 'get-' + row.id}
+          { title: '操作', width: 160, className: 'row-actions', render: (_, row) => <ListActionGroup>
+            <ListActionButton disabled={!!busy || !row.available} loading={busy === 'get-' + row.id}
               onClick={() => run('get-' + row.id, () => download('/system/backups/' + row.id + '/download', row.filename))}>
               {row.available ? '下载' : '文件缺失'}
-            </Button>
+            </ListActionButton>
             <Popconfirm title="删除这份数据库备份？" description={row.filename} okText="删除" cancelText="取消"
               onConfirm={() => run('delete-' + row.id, () => remove(row))}>
-              <Button type="text" danger disabled={!!busy} loading={busy === 'delete-' + row.id}>删除</Button>
+              <ListActionButton danger disabled={!!busy} loading={busy === 'delete-' + row.id}>删除</ListActionButton>
             </Popconfirm>
-          </Space> },
+          </ListActionGroup> },
         ]} />
     </Space>
   </Card>

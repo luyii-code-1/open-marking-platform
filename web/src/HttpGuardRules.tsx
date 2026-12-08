@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, App, Card, Form, InputNumber, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography } from 'antd'
 import { Button } from './Button'
+import { ListActionButton } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { HttpGuardFingerprints } from './HttpGuardFingerprints'
@@ -438,6 +439,7 @@ export function HttpGuardRules({ policy, onSaved, reload, status, engineTag, rel
             },
             {
               title: '操作',
+              className: 'row-actions',
               render: (_, row) => (
                 <Popconfirm
                   title={'撤销 ' + row.ip + ' 的来源策略？'}
@@ -445,9 +447,9 @@ export function HttpGuardRules({ policy, onSaved, reload, status, engineTag, rel
                   cancelText="取消"
                   onConfirm={() => remove(row.ip)}
                 >
-                  <Button type="link" disabled={dirty || saving || !!removing} loading={removing === row.ip}>
+                  <ListActionButton danger disabled={dirty || saving || !!removing} loading={removing === row.ip}>
                     撤销
-                  </Button>
+                  </ListActionButton>
                 </Popconfirm>
               ),
             },

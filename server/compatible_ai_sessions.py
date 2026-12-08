@@ -812,14 +812,14 @@ def reflow_edit_draft(session_id: str, body: dict, authorization: str | None = H
             raise _error(422, '请提交有效的保存请求编号和草稿版本')
         if set(body) != {'request_id', 'base_version'}:
             raise _error(422, 'reflow 仅接收 request_id 与 base_version')
-        if request_id in state.get('answer_requests', {}) or template.get('draft_request_id') == request_id:
-            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
         signature = hashlib.sha256(f'reflow:{base_version}'.encode()).hexdigest()
         requests = state.get('edit_requests', {})
         if request_id in requests:
             if requests[request_id] != signature:
                 raise _error(409, '保存请求编号重复，请为修改另建请求编号')
             return _draft_result(template)
+        if request_id in state.get('answer_requests', {}) or template.get('draft_request_id') == request_id:
+            raise _error(409, '保存请求编号重复，请为修改另建请求编号')
         if base_version != template['draft_version']:
             raise _edit_conflict(template)
         try:

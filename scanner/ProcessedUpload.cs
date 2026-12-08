@@ -72,6 +72,7 @@ public sealed partial class ApiClient
         if (!directRosUpload)
             return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
 
+        var manifestPayload = JsonSerializer.Deserialize<JsonElement>(uploadManifest.ToJsonString());
         JsonElement reg;
         try
         {
@@ -84,6 +85,7 @@ public sealed partial class ApiClient
                 size = jpegBytes.Length,
                 content_type = "image/jpeg",
                 upload_format = "jpeg-sheet-1",
+                manifest = manifestPayload,
             }, cancel);
         }
         catch (ApiException ex) when (ex.StatusCode is 404 or 405)
@@ -94,7 +96,10 @@ public sealed partial class ApiClient
 
         var mode = reg.TryGetProperty("mode", out var modeEl) ? modeEl.GetString() : "server";
         if (mode == "already_uploaded" && reg.TryGetProperty("page", out var existingPage))
+        {
+            VerifyExistingPageMatchesManifest(existingPage, uploadManifest);
             return existingPage.Clone();
+        }
 
         if (mode == "ros_presigned" && reg.TryGetProperty("upload_url", out var urlEl))
         {
@@ -120,5 +125,49 @@ public sealed partial class ApiClient
         }
 
         return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
+    }
+
+    private static void VerifyExistingPageMatchesManifest(JsonElement existingPage, JsonObject uploadManifest)
+    {
+        static string? Str(JsonElement el, string prop) =>
+            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static string? NodeStr(JsonNode? node, string prop) =>
+            node?[prop] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        static bool? Bool(JsonElement el, string prop) =>
+            el.TryGetProperty(prop, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
+        static bool? NodeBool(JsonNode? node, string prop) =>
+            node?[prop] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+
+        var localSourceHash = NodeStr(uploadManifest, "source_sha256");
+        var remoteSourceHash = Str(existingPage, "sha256");
+        if (!string.IsNullOrEmpty(localSourceHash) && !string.IsNullOrEmpty(remoteSourceHash) && localSourceHash != remoteSourceHash)
+            throw new ApiException(409, "云端已有该页记录且原图摘要不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+
+        var localCandidate = NodeStr(uploadManifest, "candidate_number");
+        var remoteCandidate = Str(existingPage, "candidate_number");
+        if (localCandidate != null && localCandidate != remoteCandidate)
+            throw new ApiException(409, "云端已有该页记录且与本地准考证号不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+
+        var localAbsent = NodeBool(uploadManifest, "absent_mark");
+        var remoteAbsent = Bool(existingPage, "absent_mark");
+        if (localAbsent.HasValue && remoteAbsent.HasValue && localAbsent.Value != remoteAbsent.Value)
+            throw new ApiException(409, "云端已有该页记录且与本地缺考标记不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+
+        var localReviewId = NodeStr(uploadManifest, "recognition_review_id");
+        var remoteReviewId = Str(existingPage, "recognition_review_id");
+        if (localReviewId != remoteReviewId)
+            throw new ApiException(409, "云端已有该页记录且与本地审核状态不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+
+        var localHasCorr = uploadManifest["operator_correction"] is JsonObject;
+        var remoteHasCorr = existingPage.TryGetProperty("operator_correction", out var remoteCorrEl) && remoteCorrEl.ValueKind == JsonValueKind.Object;
+        if (localHasCorr != remoteHasCorr)
+            throw new ApiException(409, "云端已有该页记录且与本地人工更正状态不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+        if (localHasCorr && remoteHasCorr)
+        {
+            var localCorr = uploadManifest["operator_correction"]!;
+            if (NodeStr(localCorr, "original_number") != Str(remoteCorrEl, "original_number")
+                || NodeBool(localCorr, "original_absent") != Bool(remoteCorrEl, "original_absent"))
+                throw new ApiException(409, "云端已有该页记录且与本地人工更正明细不一致，已保留本地编辑，请先在管理后台核查云端记录。");
+        }
     }
 }

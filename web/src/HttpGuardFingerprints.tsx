@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Alert, Card, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { request, send, useResource } from './api'
@@ -124,13 +125,13 @@ export function HttpGuardFingerprints() {
             ...(provider === 'sslbl' ? [
               { title: '最后观测', dataIndex: 'last_seen', render: (ts: number | null) => ts ? dateTime(ts) : '—' },
             ] : [
-              { title: '操作', key: 'actions', render: (_: unknown, rule: Rule) => <Space wrap>
-                <Button type="link" size="small" disabled={!!pending} onClick={() => showEditor(rule)}>编辑</Button>
+              { title: '操作', key: 'actions', className: 'row-actions', render: (_: unknown, rule: Rule) => <ListActionGroup>
+                <ListActionButton disabled={!!pending} onClick={() => showEditor(rule)}>编辑</ListActionButton>
                 <Popconfirm title="撤销此指纹规则？" okText="撤销" cancelText="取消"
                   onConfirm={() => mutate('delete', () => request(endpoint + '/' + rule.id + '?revision=' + rule.revision, { method: 'DELETE' }))}>
-                  <Button type="link" size="small" danger disabled={!!pending}>撤销</Button>
+                  <ListActionButton danger disabled={!!pending}>撤销</ListActionButton>
                 </Popconfirm>
-              </Space> },
+              </ListActionGroup> },
             ]),
           ]}
         />

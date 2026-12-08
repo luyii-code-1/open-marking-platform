@@ -408,13 +408,14 @@ def reprocess_submission_objective(
             updated_pages += 1
             succeeded_qids.update(filtered.keys())
 
+        should_clear = bool(clear_overrides and updated_pages > 0 and succeeded_qids)
         cleared_overrides = refresh_submission_after_omr(
             db,
             submission,
             template,
             current['id'],
-            clear_overrides=bool(clear_overrides and updated_pages > 0),
-            question_ids=list(succeeded_qids) if (clear_overrides and updated_pages > 0) else question_ids,
+            clear_overrides=should_clear,
+            question_ids=sorted(succeeded_qids) if should_clear else question_ids,
         )
         refreshed_pages = [get(db, pid, 'pages') for pid in submission.get('pages', [])]
         eff_map = {}

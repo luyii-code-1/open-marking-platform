@@ -4,7 +4,6 @@ import secrets
 import time
 from typing import Annotated
 from fastapi import Depends, Header, HTTPException, Request
-from .cache import cached_json, has_pending_bumps
 from .db import connect, get
 
 
@@ -50,22 +49,6 @@ def verified_in_request(request, authorization, kind):
 
 def user(authorization: Annotated[str | None, Header()] = None,request:Request=None):
     if person := verified_in_request(request, authorization, 'user'):
-        return person
-    if not authorization or not authorization.startswith('Bearer '):
-        raise HTTPException(401,'请先登录')
-    token_digest=hashlib.sha256(authorization[7:].encode()).hexdigest()
-
-    def _load_session():
-        with connect() as db:
-            row=db.execute('SELECT u.id,u.username,u.name,u.role,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?',(token_digest,time.time())).fetchone()
-            if row is None:
-                return None
-            return dict(row)
-
-    cached = cached_json('session', token_digest, ('sessions', 'users'), 30, _load_session, skip=has_pending_bumps('sessions', 'users'))
-    if cached and cached.get('expires', 0) > time.time():
-        person = {k: cached[k] for k in ('id', 'username', 'name', 'role')}
-        set_request_actor(request, person)
         return person
     with connect() as db:
         return authenticate_session(db, authorization, request)

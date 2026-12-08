@@ -252,12 +252,12 @@ def plan(db, tables, settings, commit, actor):
                 effective_old = actions[queued_idx][0] if queued_idx is not None else old
                 effective_extras = actions[queued_idx][4] if queued_idx is not None else list(old.get('extra_candidate_numbers') or [])
                 effective_primary = actions[queued_idx][3] if queued_idx is not None else old['candidate_number']
-                effective_school = (actions[queued_idx][5] if queued_idx is not None else '') or row_school
+                queued_school = actions[queued_idx][5] if queued_idx is not None else ''
                 if merged_by_name:
                     old_all = all_numbers({**old, 'candidate_number': effective_primary, 'extra_candidate_numbers': effective_extras})
                     added = [n for n in row_numbers if n not in old_all]
                     old_school_tags = (set(cls.get('tags') or []) | set(old.get('tags') or [])) & school_names if cls else set()
-                    need_school_update = bool(row_school and row_school not in old_school_tags and row_school != effective_school)
+                    need_school_update = bool(row_school and row_school not in old_school_tags and row_school != queued_school)
                     if not added and not need_school_update:
                         report['skipped'] += 1
                         continue
@@ -276,10 +276,10 @@ def plan(db, tables, settings, commit, actor):
                 old_cls = next((c for c_list in classes.values() for c in c_list if c['id'] == old.get('class_id')), None)
                 old_schools = ((set(old_cls.get('tags') or []) if old_cls else set()) | set(old.get('tags') or [])) & school_names
                 cur_all = all_numbers({**old, 'candidate_number': effective_primary, 'extra_candidate_numbers': old_extras})
-                if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(cur_all)) and (not row_school or row_school in old_schools or row_school == effective_school):
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(cur_all)) and (not row_school or row_school in old_schools or row_school == queued_school):
                     report['skipped'] += 1
                     continue
-                if cls and old['class_id'] == cls['id'] and old['name'] == name and (not set(row_numbers).issubset(set(cur_all)) or (row_school and row_school not in old_schools)):
+                if cls and old['class_id'] == cls['id'] and old['name'] == name and (not set(row_numbers).issubset(set(cur_all)) or (row_school and row_school not in old_schools and row_school != queued_school)):
                     # Same student with additional candidate numbers or school tag; update directly.
                     next_extras = clean_extra_numbers([*old_extras, *row_numbers], primary=effective_primary)
                     if queued_idx is not None:

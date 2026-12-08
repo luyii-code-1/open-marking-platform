@@ -2,6 +2,7 @@ import { Empty, Input, Segmented, Space, Table, Tag, Typography, type TableColum
 import { SearchOutlined } from '@ant-design/icons'
 import type { Template } from './api'
 import { Button } from './Button'
+import { ListActionButton } from './ListActions'
 import { rowNavigation } from './rowNavigation'
 import { templateVersionRows, versionStatusMeta, versionTitle, type VersionListStatus } from './templateWorkflow'
 
@@ -69,13 +70,14 @@ export function TemplateVersionList({ versions, officialId, onSelect, disabled, 
     {
       title: '操作',
       key: 'actions',
+      className: 'row-actions',
       width: 108,
       align: 'right',
       render: (_value, template) => {
         const label = action(template)
-        return <Button type={label === '继续编辑' ? 'primary' : 'link'} size="small" disabled={disabled}
+        return <ListActionButton type={label === '继续编辑' ? 'primary' : 'default'} disabled={disabled}
           aria-label={label + versionTitle(template)}
-          onClick={() => onSelect(template)}>{label}</Button>
+          onClick={() => onSelect(template)}>{label}</ListActionButton>
       },
     },
   ]

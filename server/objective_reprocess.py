@@ -40,7 +40,7 @@ def refresh_submission_after_omr(db, submission, template, actor, *, clear_overr
     cleared = 0
     if clear_overrides and submission.get('objective_overrides'):
         overrides = dict(submission['objective_overrides'])
-        if question_ids:
+        if question_ids is not None:
             targets = set(question_ids)
             for qid in list(overrides):
                 if qid in targets:

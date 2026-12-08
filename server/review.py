@@ -737,14 +737,14 @@ def card_result_rows(db,group,convert_scores=True):
         scored_values=[v for v in scores.values() if v is not None]
         scored_total=0 if submission['status']=='absent' else (sum(scored_values)/100 if scored_values else None)
         row_status='absent' if submission['status']=='absent' else 'completed' if ready else 'pending'
-        output.append({**identity(student),'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(questions),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
+        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(questions),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
     if members is not None:
         seen={r['student_id'] for r in output}
         template=get(db,group.get('template_id'),'templates') or {'questions':[]}
         q_count=len(template['questions'])
         for student in members:
             if student['id'] not in seen:
-                output.append({**identity(student),'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
+                output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
     if group.get('conversion_id') and convert_scores:
         from .conversion import apply,active_config
         conversion=active_config(group,require(db,group['conversion_id'],'score-conversions'))

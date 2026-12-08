@@ -131,6 +131,13 @@ def _enrich_accounts_and_roles(result):
 
     order = {'admin': 0, 'manager': 1, 'teacher': 2, 'scanner': 3, 'unknown': 4, 'anonymous': 5}
     result['roles'] = sorted(role_buckets.values(), key=lambda r: (-r['requests'], order.get(r['role'], 9)))
+    result['account_summary'] = {
+        'total_accounts': len(accounts),
+        'multi_ip_accounts': sum(1 for item in accounts if (item.get('unique_ips') or 0) > 1),
+        'error_accounts': sum(1 for item in accounts if ((item.get('errors_4xx') or 0) + (item.get('errors_5xx') or 0)) > 0),
+        'shown_accounts': min(len(accounts), 100),
+        'truncated': len(accounts) > 100,
+    }
     result['accounts'] = accounts[:100]
     return result
 

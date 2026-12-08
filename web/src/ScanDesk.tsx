@@ -8,6 +8,7 @@ import { Alert, App, Badge, Card, Checkbox, Empty, Input, Modal, Progress, Segme
 import type { TableRef } from 'antd/es/table'
 import type { Paper } from './scannerRoomPages'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import {
   describeHostCapabilities,
   dueNormalUploads,
@@ -688,24 +689,23 @@ export function ScanDesk(p: Props) {
                 },
                 {
                   title: '操作',
-                  width: 178,
+                  width: 186,
                   fixed: 'right',
+                  className: 'row-actions',
                   render: (_, row) => (
-                    <Space size={4} className="scan-row-actions">
-                      <Button size="small" type="link" icon={<FileSearchOutlined />} onClick={() => p.onOpenPaper(row, view.filtered)}>
+                    <ListActionGroup className="scan-row-actions">
+                      <ListActionButton icon={<FileSearchOutlined />} onClick={() => p.onOpenPaper(row, view.filtered)}>
                         查看详情
-                      </Button>
-                      {row.stage_group !== 'uploaded' && row.stage_group !== 'excluded' && !paperFaces(row).some(f => f.admitted) && <Button
-                        size="small"
+                      </ListActionButton>
+                      {row.stage_group !== 'uploaded' && row.stage_group !== 'excluded' && !paperFaces(row).some(f => f.admitted) && <ListActionButton
                         danger
                         icon={<CloseCircleOutlined />}
-                        type="text"
                         disabled={!canOperateBatch}
                         onClick={() => openBatchConfirm('exclude', [row])}
                       >
                         排除
-                      </Button>}
-                    </Space>
+                      </ListActionButton>}
+                    </ListActionGroup>
                   ),
                 },
               ]}

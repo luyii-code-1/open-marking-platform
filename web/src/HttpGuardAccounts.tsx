@@ -60,8 +60,9 @@ export function HttpGuardAccounts({
     return sum || accounts.reduce((acc, item) => acc + item.requests, 0)
   }, [kinds, accounts])
 
-  const multiIpCount = useMemo(() => accounts.filter(a => a.unique_ips > 1).length, [accounts])
-  const errorAccountCount = useMemo(() => accounts.filter(a => a.errors_4xx + a.errors_5xx > 0).length, [accounts])
+  const accountSummary = data?.account_summary
+  const multiIpCount = accountSummary?.multi_ip_accounts ?? accounts.filter(a => a.unique_ips > 1).length
+  const errorAccountCount = accountSummary?.error_accounts ?? accounts.filter(a => a.errors_4xx + a.errors_5xx > 0).length
 
   const filteredAccounts = useMemo(() => {
     const q = keyword.trim().toLowerCase()
@@ -201,7 +202,7 @@ export function HttpGuardAccounts({
           </div>
 
           <Card
-            title={`活跃账号与设备排行（${filteredAccounts.length} / ${accounts.length}）`}
+            title={`活跃账号与设备排行（${filteredAccounts.length} / ${accountSummary?.total_accounts ?? accounts.length}${accountSummary?.truncated ? `，明细展示前 ${accountSummary.shown_accounts} 名` : ''}）`}
             extra={<Typography.Text type="secondary">点击账号可直接下钻查看该账号的原始请求日志</Typography.Text>}
           >
             <div className="http-guard-stack">

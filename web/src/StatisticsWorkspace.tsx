@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Spin, Statistic, Tabs, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { MultipleRecordSelect } from './RecordSelect'
@@ -174,8 +175,8 @@ function StatisticsCard({ endpoint, name, initial, refresh }: { endpoint: string
               onChange={options => { if (options) change(questions.map(q => q.key === row.key ? { ...q, options } : q)) }} />
             <Typography.Text type="secondary">A–{String.fromCharCode(64 + row.options)}</Typography.Text>
           </Space> },
-          ...(!scanLocked ? [{ title: '操作', width: 84, render: (_: unknown, row: typeof questions[number]) =>
-            <Button type="link" danger disabled={busy} onClick={() => change(questions.filter(q => q.key !== row.key))}>删除</Button> }] : []),
+          ...(!scanLocked ? [{ title: '操作', width: 84, className: 'row-actions', render: (_: unknown, row: typeof questions[number]) =>
+            <ListActionButton danger disabled={busy} onClick={() => change(questions.filter(q => q.key !== row.key))}>删除</ListActionButton> }] : []),
         ]} />
       {!scanLocked && <Button icon={<PlusOutlined />} disabled={busy || questions.length >= 32}
         onClick={() => change([...questions, { ...defaultQuestion, key: crypto.randomUUID() }])}>添加题目</Button>}
@@ -409,20 +410,21 @@ export function StatisticsOverviewPanel({
               },
               {
                 title: '操作',
-                width: 150,
+                width: 168,
+                className: 'row-actions',
                 render: (_: unknown, row: OverviewCard) => (
-                  <Space size={4} onClick={e => e.stopPropagation()}>
+                  <ListActionGroup>
                     {row.template_id && (
-                      <Button type="link" size="small" onClick={() => setSelectedGroupId(row.group_id)}>
+                      <ListActionButton onClick={() => setSelectedGroupId(row.group_id)}>
                         查看统计
-                      </Button>
+                      </ListActionButton>
                     )}
                     {onOpenCard && (
-                      <Button type="link" size="small" onClick={() => onOpenCard(row)}>
+                      <ListActionButton onClick={() => onOpenCard(row)}>
                         工作台
-                      </Button>
+                      </ListActionButton>
                     )}
-                  </Space>
+                  </ListActionGroup>
                 ),
               },
             ]}
@@ -861,10 +863,9 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
                             {
                               title: '操作',
                               width: 96,
+                              className: 'row-actions',
                               render: (_, row) => (
-                                <Button
-                                  type="link"
-                                  size="small"
+                                <ListActionButton
                                   disabled={!row.count}
                                   onClick={() => {
                                     setFilterQuestion(focusedQuestion.number)
@@ -873,7 +874,7 @@ export function StatisticsResults({ endpoint, groupId, name, closed, canChange, 
                                   }}
                                 >
                                   查明细
-                                </Button>
+                                </ListActionButton>
                               ),
                             },
                           ]}

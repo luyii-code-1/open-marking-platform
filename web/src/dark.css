@@ -3,10 +3,13 @@
   --bg: #0b0f16;
   --surface: #141a24;
   --surface-elevated: #1b2330;
+  --surface-muted: #18202c;
   --surface-hover: #212c3c;
   --border-subtle: #253042;
+  --border-strong: #334155;
   --text-primary: #e6edf3;
   --text-secondary: #9fb0c3;
+  --text-tertiary: #7d8fa3;
   --text-muted: #7d8fa3;
   --accent: #3b82f6;
 }

@@ -8,6 +8,7 @@ import { TeacherImport } from './Teaching'
 import { StudentImport } from './StudentImport'
 import { Grades } from './Grades'
 import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
 import { send, useResource, type Row } from './api'
 import { EntityTable, ErrorNotice } from './EntityTable'
 import { MultipleRecordSelect, RecordSelect } from './RecordSelect'
@@ -834,11 +835,12 @@ export function Personnel({
                   },
                   {
                     title: '操作',
+                    className: 'row-actions',
                     render: (_, row) => (
-                      <Space>
-                        <Button size="small" type="link" style={{ paddingInline: 4 }} disabled={!systemAdmin && row.role !== 'teacher'} onClick={() => edit('users', row)}>
+                      <ListActionGroup>
+                        <ListActionButton disabled={!systemAdmin && row.role !== 'teacher'} onClick={() => edit('users', row)}>
                           编辑 / 任教
-                        </Button>
+                        </ListActionButton>
                         {row.role === 'teacher' && (
                           <DeleteRecord
                             kind="users"
@@ -849,7 +851,7 @@ export function Personnel({
                             }}
                           />
                         )}
-                      </Space>
+                      </ListActionGroup>
                     ),
                   },
                 ]}
@@ -959,9 +961,10 @@ export function Personnel({
                   },
                   {
                     title: '操作',
+                    className: 'row-actions',
                     render: (_, row) => (
-                      <Space>
-                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => edit('classes', row)}>编辑</Button>
+                      <ListActionGroup>
+                        <ListActionButton onClick={() => edit('classes', row)}>编辑</ListActionButton>
                         <DeleteRecord
                           kind="classes"
                           row={row}
@@ -970,7 +973,7 @@ export function Personnel({
                             await reloadAll()
                           }}
                         />
-                      </Space>
+                      </ListActionGroup>
                     ),
                   },
                 ]}
@@ -1101,9 +1104,10 @@ export function Personnel({
                   { title: '标签', width: 240, render: (_, row) => <ClassTags tags={studentAllTags(row)} colorMap={tagColors} onTagClick={applyStudentTagFilter} /> },
                   {
                     title: '操作',
+                    className: 'row-actions',
                     render: (_, row) => (
-                      <Space>
-                        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => edit('students', row)}>编辑</Button>
+                      <ListActionGroup>
+                        <ListActionButton onClick={() => edit('students', row)}>编辑</ListActionButton>
                         <DeleteRecord
                           kind="students"
                           row={row}
@@ -1112,7 +1116,7 @@ export function Personnel({
                             await reloadAll()
                           }}
                         />
-                      </Space>
+                      </ListActionGroup>
                     ),
                   },
                 ]}

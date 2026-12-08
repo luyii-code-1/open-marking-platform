@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Checkbox, Descriptions, Dropdown, Input, Modal, Progress, Space, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
+import { ListActionButton } from './ListActions'
 import { MoreOutlined } from '@ant-design/icons'
 import { announceChanges, download, request, send, type Row } from './api'
 
-export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' | 'subjects' | 'groups'; target: Row; onDeleted: () => void | Promise<unknown> }) {
+export function HierarchyDelete({ kind, target, onDeleted, trigger }: { kind: 'projects' | 'subjects' | 'groups'; target: Row; onDeleted: () => void | Promise<unknown>; trigger?: 'menu' | 'button' }) {
   const [plan, setPlan] = useState<Row | null>(null), [reason, setReason] = useState(''), [accepted, setAccepted] = useState(false), [skipArchive, setSkipArchive] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const { message } = App.useApp(), label = ({ projects: '考试项目', subjects: '科目', groups: '题卡' })[kind]
   const [job, setJob] = useState<Row | null>(null), done = useRef(''), callback = useRef(onDeleted)
@@ -48,7 +49,15 @@ export function HierarchyDelete({ kind, target, onDeleted }: { kind: 'projects' 
     finally { setBusy(false) }
   }
   return <>
-    <Dropdown menu={{ items: [{ key: 'delete', label: `删除${label}`, danger: true, onClick: preview }] }}><Button type="text" icon={<MoreOutlined />} loading={busy} aria-label={`${target.name}更多操作`} /></Dropdown>
+    {trigger === 'button' ? (
+      <ListActionButton danger loading={busy} onClick={preview}>
+        删除{label}
+      </ListActionButton>
+    ) : (
+      <Dropdown menu={{ items: [{ key: 'delete', label: `删除${label}`, danger: true, onClick: preview }] }}>
+        <ListActionButton icon={<MoreOutlined />} loading={busy} aria-label={`${target.name}更多操作`} />
+      </Dropdown>
+    )}
     <Modal title={executing ? `删除任务 · ${plan.target.name}` : `删除${label} · ${target.name}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPlan(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPlan(null)}>关闭</Button> : undefined}>
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>

@@ -140,7 +140,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
     rules: list[PermissionRule] = []
     permission_tags: list[dict] = []
 
-    # 1. Standard teaching & homeroom rules (published only)
+    # 1. Standard teaching & homeroom rules (real-time within own classes/subjects)
     for cls in taught_classes:
         role = (cls.get('teaching') or {}).get(user_id) or {}
         is_hr = role.get('homeroom') is True
@@ -151,7 +151,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
                 class_ids=frozenset({cls['id']}),
                 all_subjects=is_hr,
                 subjects=subs,
-                include_unpublished=False,
+                include_unpublished=True,
                 summary='',
                 is_teaching=True,
             ))
