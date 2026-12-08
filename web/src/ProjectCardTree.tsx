@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { DownOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
-import { App, Card, Drawer, Empty, Form, Input, Modal, Popconfirm, Radio, Select, Space, Tag, Typography } from 'antd'
+import { App, Card, Drawer, Empty, Form, Input, Modal, Radio, Select, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { CardConversionFields, ScopeConversionPanel } from './ConversionWorkspace'
-import { HierarchyDelete } from './HierarchyDelete'
+import { useHierarchyDelete } from './HierarchyDelete'
 import { ListActionButton, ListActionGroup, ListMoreMenu } from './ListActions'
 import { gradeColor } from './SchoolTags'
 import { GRADE_PRESETS, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { TemplateCreationField } from './TemplateCreationField'
-import { CardGrade, Rename, StatisticsGradeField } from './ExamWorkspaces'
+import { CardGradeModal, RenameModal, StatisticsGradeField } from './ExamWorkspaces'
 import { send, useResource, type Row } from './api'
 import { cardName, groupGradeIds, groupInGrade, subjectGrades, unassignedGrade, type ExamLocation } from './examNavigation'
 import { rowNavigation } from './rowNavigation'
@@ -22,19 +22,11 @@ export type ConversionTarget = {
   label: string
 }
 
-function StatisticsGradeTags({ group, grades }: { group: Row; grades: Row[] }) {
-  return (
-    <>
-      {groupGradeIds(group).map(id => {
-        const name = grades.find(grade => grade.id === id)?.name || (id === group.grade_id ? group.grade_name : '')
-        return name ? (
-          <Tag key={id} color={gradeColor(name)} style={{ marginInlineEnd: 0 }}>
-            {name}
-          </Tag>
-        ) : null
-      })}
-    </>
-  )
+function statisticsGradeLabel(group: Row, grades: Row[]): string {
+  return groupGradeIds(group)
+    .map(id => grades.find(grade => grade.id === id)?.name || (id === group.grade_id ? String(group.grade_name || '') : ''))
+    .filter(Boolean)
+    .join(' / ')
 }
 
 function StatisticsGroupFields({ grades, initialValue }: { grades: Row[]; initialValue?: string[] }) {
@@ -133,6 +125,9 @@ export function ProjectCardTree({
   const [createSubjectOpen, setCreateSubjectOpen] = useState(false)
   const [createCardTarget, setCreateCardTarget] = useState<{ subject: Row; gradeId?: string } | null>(null)
   const [editingGrade, setEditingGrade] = useState<Row | null>(null)
+  const [renameTarget, setRenameTarget] = useState<{ kind: 'subjects' | 'groups'; row: Row } | null>(null)
+  const [gradeAssignCard, setGradeAssignCard] = useState<Row | null>(null)
+  const { openDelete, modal: deleteModal } = useHierarchyDelete(refresh)
   const [conversionTarget, setConversionTarget] = useState<ConversionTarget | null>(() => {
     if (!initialConversionTarget || statistics) return null
     const subj = projectSubjects.find(s => s.id === initialConversionTarget.subjectId)
@@ -356,6 +351,27 @@ export function ProjectCardTree({
                 : row.grade_id
                   ? '年级全体'
                   : '开放扫入'
+          const statusTone = row.frozen
+            ? 'is-done'
+            : statistics || (row.reopened_at && row.published_at)
+              ? 'is-active'
+              : 'is-muted'
+          const statusLabel = statistics
+            ? row.frozen
+              ? '收集已结束'
+              : '收集中'
+            : row.frozen
+              ? '成绩已发布'
+              : row.reopened_at && row.published_at
+                ? '复核中'
+                : '成绩未发布'
+          const details = [
+            row.template_id ? '版式已发布' : '版式待设计',
+            rosterText,
+            ...(statistics ? [statisticsGradeLabel(row, grades)] : []),
+            ...(!statistics && row.conversion_id && row.conversion_mode !== 'none' ? ['已赋分'] : []),
+          ].filter(Boolean)
+
           return (
             <div
               key={row.id}
@@ -364,33 +380,50 @@ export function ProjectCardTree({
               <span className="exam-tree-card-name" title={cardName(row, subject)}>
                 {cardName(row, subject)}
               </span>
-              <div className="exam-tree-card-tags">
-                <Tag color={row.template_id ? 'green' : 'default'}>
-                  {row.template_id ? '版式已发布' : '版式待设计'}
-                </Tag>
-                <Tag>{rosterText}</Tag>
-                {statistics && <StatisticsGradeTags group={row} grades={grades} />}
-                {!statistics && row.conversion_id && row.conversion_mode !== 'none' && <Tag color="blue">已赋分</Tag>}
-                {statistics ? (
-                  <Tag color={row.frozen ? 'green' : 'processing'}>
-                    {row.frozen ? '收集已结束' : '收集中'}
-                  </Tag>
-                ) : (
-                  <Tag color={row.frozen ? 'green' : row.reopened_at && row.published_at ? 'blue' : 'default'}>
-                    {row.frozen ? '成绩已发布' : row.reopened_at && row.published_at ? '复核中' : '成绩未发布'}
-                  </Tag>
-                )}
+              <div className="exam-tree-card-meta">
+                <span className={`exam-tree-status ${statusTone}`}>
+                  <span className="exam-tree-status-dot" aria-hidden="true" />
+                  {statusLabel}
+                </span>
+                {details.map((text, idx) => (
+                  <span key={`${idx}:${text}`} className="exam-tree-meta-item">
+                    <span className="exam-tree-meta-sep" aria-hidden="true">·</span>
+                    {text}
+                  </span>
+                ))}
               </div>
               <ListActionGroup className="exam-tree-card-actions">
-                <ListActionButton type="primary" ghost onClick={() => go(cardLoc)}>
-                  进入工作台
-                </ListActionButton>
                 <ListActionButton onClick={() => go({ ...cardLoc, section: 'template' })}>
-                  制版工作台
+                  制版
                 </ListActionButton>
-                <Rename kind="groups" row={row} refresh={refresh} />
-                <CardGrade group={row} grades={grades} statistics={statistics} onSaved={refresh} />
-                <HierarchyDelete kind="groups" target={row} onDeleted={refresh} />
+                <ListMoreMenu
+                  ariaLabel={`${cardName(row, subject)}更多操作`}
+                  items={[
+                    {
+                      key: 'open-workspace',
+                      label: '进入工作台',
+                      onClick: () => go(cardLoc),
+                    },
+                    {
+                      key: 'rename',
+                      label: '编辑名称',
+                      onClick: () => setRenameTarget({ kind: 'groups', row }),
+                    },
+                    {
+                      key: 'grade',
+                      label: row.grade_id ? '调整年级' : '设置年级',
+                      disabled: !!row.frozen,
+                      onClick: () => setGradeAssignCard(row),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'delete',
+                      label: '删除题卡',
+                      danger: true,
+                      onClick: () => void openDelete('groups', row),
+                    },
+                  ]}
+                />
               </ListActionGroup>
             </div>
           )
@@ -501,12 +534,8 @@ export function ProjectCardTree({
                     <span className="exam-tree-subject-name">{subject.name}</span>
                     <span className="exam-tree-subject-meta">
                       {statistics ? `${totalCards} 个扫描单位` : `${gradeCount} 个年级 · ${totalCards} 份题卡`}
+                      {subjectConversionBadge ? ` · ${subjectConversionBadge}` : ''}
                     </span>
-                    {subjectConversionBadge && (
-                      <Tag color={subject.conversion_mode === 'none' ? 'default' : 'blue'} style={{ marginInlineEnd: 0 }}>
-                        {subjectConversionBadge}
-                      </Tag>
-                    )}
                   </button>
                   <ListActionGroup className="exam-tree-subject-actions">
                     <ListActionButton
@@ -516,20 +545,36 @@ export function ProjectCardTree({
                     >
                       新建题卡
                     </ListActionButton>
-                    {!statistics && isSystemAdmin && (
-                      <ListActionButton
-                        onClick={() =>
-                          setConversionTarget({
-                            subjectId: subject.id,
-                            label: subject.name,
-                          })
-                        }
-                      >
-                        赋分设置
-                      </ListActionButton>
-                    )}
-                    <Rename kind="subjects" row={subject} refresh={refresh} />
-                    <HierarchyDelete kind="subjects" target={subject} onDeleted={refresh} />
+                    <ListMoreMenu
+                      ariaLabel={`${subject.name}更多操作`}
+                      items={[
+                        ...(!statistics && isSystemAdmin
+                          ? [
+                              {
+                                key: 'conversion',
+                                label: '赋分设置',
+                                onClick: () =>
+                                  setConversionTarget({
+                                    subjectId: subject.id,
+                                    label: subject.name,
+                                  }),
+                              },
+                            ]
+                          : []),
+                        {
+                          key: 'rename',
+                          label: '编辑名称',
+                          onClick: () => setRenameTarget({ kind: 'subjects', row: subject }),
+                        },
+                        { type: 'divider' as const },
+                        {
+                          key: 'delete',
+                          label: '删除科目',
+                          danger: true,
+                          onClick: () => void openDelete('subjects', subject),
+                        },
+                      ]}
+                    />
                   </ListActionGroup>
                 </div>
 
@@ -590,36 +635,35 @@ export function ProjectCardTree({
                                   <Tag color={isUnassigned ? 'warning' : gradeColor(grade.name)} style={{ marginInlineEnd: 0 }}>
                                     {grade.name}
                                   </Tag>
-                                  <span className="exam-tree-grade-count">{cards.length} 份题卡</span>
-                                  {gradeConvLabel && (
-                                    <Tag color={gradeConversions[grade.id] ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
-                                      {gradeConvLabel}
-                                    </Tag>
-                                  )}
+                                  <span className="exam-tree-grade-count">
+                                    {cards.length} 份题卡
+                                    {gradeConvLabel ? ` · ${gradeConvLabel}` : ''}
+                                  </span>
                                 </button>
-                                <ListActionGroup className="exam-tree-grade-actions">
-                                  {!isUnassigned && (
-                                    <ListActionButton icon={<PlusOutlined />} onClick={() => openCreateCard(subject, grade.id)}>
-                                      新建题卡
-                                    </ListActionButton>
-                                  )}
-                                  {!isUnassigned && isSystemAdmin && (
-                                    <ListActionButton
-                                      onClick={() =>
-                                        setConversionTarget({
-                                          subjectId: subject.id,
-                                          gradeId: grade.id,
-                                          label: `${subject.name} · ${grade.name}`,
-                                        })
-                                      }
-                                    >
-                                      赋分设置
-                                    </ListActionButton>
-                                  )}
-                                  {!isUnassigned && (
+                                {!isUnassigned && (
+                                  <ListActionGroup className="exam-tree-grade-actions">
                                     <ListMoreMenu
                                       ariaLabel={`${subject.name}${grade.name}年级操作`}
                                       items={[
+                                        {
+                                          key: 'create-card',
+                                          label: '在此年级新建题卡',
+                                          onClick: () => openCreateCard(subject, grade.id),
+                                        },
+                                        ...(isSystemAdmin
+                                          ? [
+                                              {
+                                                key: 'conversion',
+                                                label: '年级赋分设置',
+                                                onClick: () =>
+                                                  setConversionTarget({
+                                                    subjectId: subject.id,
+                                                    gradeId: grade.id,
+                                                    label: `${subject.name} · ${grade.name}`,
+                                                  }),
+                                              },
+                                            ]
+                                          : []),
                                         {
                                           key: 'edit-grade',
                                           label: '编辑全局年级名称',
@@ -630,6 +674,7 @@ export function ProjectCardTree({
                                         },
                                         ...(totalGradeCards === 0
                                           ? [
+                                              { type: 'divider' as const },
                                               {
                                                 key: 'remove-grade',
                                                 label: '移除科目年级关联',
@@ -648,8 +693,8 @@ export function ProjectCardTree({
                                           : []),
                                       ]}
                                     />
-                                  )}
-                                </ListActionGroup>
+                                  </ListActionGroup>
+                                )}
                               </div>
                               {isGradeOpen && (
                                 <div className="exam-tree-grade-body">
@@ -775,6 +820,15 @@ export function ProjectCardTree({
           />
         )}
       </Drawer>
+      <RenameModal target={renameTarget} onClose={() => setRenameTarget(null)} refresh={refresh} />
+      <CardGradeModal
+        group={gradeAssignCard}
+        grades={grades}
+        statistics={statistics}
+        onClose={() => setGradeAssignCard(null)}
+        onSaved={refresh}
+      />
+      {deleteModal}
     </div>
   )
 }

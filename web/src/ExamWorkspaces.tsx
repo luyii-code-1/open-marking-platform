@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { App, Dropdown, Form, Input, Modal, Space, Tag } from 'antd'
 import { ListActionButton } from './ListActions'
 import { gradeColor } from './SchoolTags'
@@ -73,43 +73,57 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
   )
 }
 
-export function Rename({ kind, row, refresh }: { kind: string; row: Row; refresh: () => Promise<void> }) {
-  const [open, setOpen] = useState(false)
+export function RenameModal({
+  target,
+  onClose,
+  refresh,
+}: {
+  target: { kind: string; row: Row } | null
+  onClose: () => void
+  refresh: () => Promise<void>
+}) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const { message } = App.useApp()
 
+  useEffect(() => {
+    if (target) setName(String(target.row.name || ''))
+  }, [target])
+
+  return (
+    <Modal
+      title="编辑名称"
+      open={!!target}
+      onCancel={() => !busy && onClose()}
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !name.trim() }}
+      onOk={async () => {
+        if (!target) return
+        setBusy(true)
+        try {
+          await send(`/${target.kind}/${target.row.id}/name`, { name }, 'PUT')
+          onClose()
+          await refresh()
+        } catch (e) {
+          message.error((e as Error).message)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <Input value={name} onChange={e => setName(e.target.value)} maxLength={100} />
+    </Modal>
+  )
+}
+
+export function Rename({ kind, row, refresh }: { kind: string; row: Row; refresh: () => Promise<void> }) {
+  const [open, setOpen] = useState(false)
   return (
     <>
-      <ListActionButton
-        onClick={() => {
-          setName(row.name)
-          setOpen(true)
-        }}
-      >
+      <ListActionButton onClick={() => setOpen(true)}>
         编辑
       </ListActionButton>
-      <Modal
-        title="编辑名称"
-        open={open}
-        onCancel={() => !busy && setOpen(false)}
-        confirmLoading={busy}
-        okButtonProps={{ disabled: !name.trim() }}
-        onOk={async () => {
-          setBusy(true)
-          try {
-            await send(`/${kind}/${row.id}/name`, { name }, 'PUT')
-            setOpen(false)
-            await refresh()
-          } catch (e) {
-            message.error((e as Error).message)
-          } finally {
-            setBusy(false)
-          }
-        }}
-      >
-        <Input value={name} onChange={e => setName(e.target.value)} maxLength={100} />
-      </Modal>
+      <RenameModal target={open ? { kind, row } : null} onClose={() => setOpen(false)} refresh={refresh} />
     </>
   )
 }
@@ -127,19 +141,35 @@ export function StatisticsGradeField({ grades, initialValue, retained = [] }: {
   )
 }
 
-export function CardGrade({ group, grades, onSaved, statistics = false }: {
-  group: Row; grades: Row[]; onSaved: () => Promise<void>; statistics?: boolean
+export function CardGradeModal({
+  group,
+  grades,
+  onClose,
+  onSaved,
+  statistics = false,
+}: {
+  group: Row | null
+  grades: Row[]
+  onClose: () => void
+  onSaved: () => Promise<void>
+  statistics?: boolean
 }) {
-  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [form] = Form.useForm()
   const { message } = App.useApp()
 
+  useEffect(() => {
+    if (group) {
+      form.setFieldsValue(statistics ? { grade_ids: groupGradeIds(group) } : { grade_id: group.grade_id })
+    }
+  }, [group, statistics, form])
+
   async function save(body: object) {
+    if (!group) return
     setBusy(true)
     try {
       await send(`/groups/${group.id}/grade`, body, 'PUT')
-      setOpen(false)
+      onClose()
       await onSaved()
     } catch (e) {
       message.error((e as Error).message)
@@ -149,34 +179,48 @@ export function CardGrade({ group, grades, onSaved, statistics = false }: {
   }
 
   return (
+    <Modal
+      title={group ? `设置年级 · ${group.name === 'Default' ? '默认题卡' : group.name}` : '设置年级'}
+      open={!!group}
+      onCancel={() => !busy && onClose()}
+      onOk={() => form.submit()}
+      confirmLoading={busy}
+    >
+      {group && (
+        <Form form={form} layout="vertical" onFinish={save}>
+          {statistics ? (
+            <StatisticsGradeField grades={grades} retained={groupGradeIds(group)} />
+          ) : (
+            <Form.Item name="grade_id" label="全局年级" rules={[{ required: true, message: '请选择年级' }]}>
+              <TagPicker
+                options={grades
+                  .filter(g => !g.archived || g.id === group.grade_id)
+                  .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
+              />
+            </Form.Item>
+          )}
+        </Form>
+      )}
+    </Modal>
+  )
+}
+
+export function CardGrade({ group, grades, onSaved, statistics = false }: {
+  group: Row; grades: Row[]; onSaved: () => Promise<void>; statistics?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  return (
     <>
-      <ListActionButton
-        disabled={group.frozen}
-        onClick={() => {
-          form.setFieldsValue(statistics ? { grade_ids: groupGradeIds(group) } : { grade_id: group.grade_id })
-          setOpen(true)
-        }}
-      >
+      <ListActionButton disabled={group.frozen} onClick={() => setOpen(true)}>
         {group.grade_id ? '调整年级' : '设置年级'}
       </ListActionButton>
-      <Modal
-        title={`设置年级 · ${group.name === 'Default' ? '默认题卡' : group.name}`}
-        open={open}
-        onCancel={() => !busy && setOpen(false)}
-        onOk={() => form.submit()}
-        confirmLoading={busy}
-      >
-        <Form form={form} layout="vertical" onFinish={save}>
-          {statistics ? <StatisticsGradeField grades={grades} retained={groupGradeIds(group)} />
-            : <Form.Item name="grade_id" label="全局年级" rules={[{ required: true, message: '请选择年级' }]}>
-            <TagPicker
-              options={grades
-                .filter(g => !g.archived || g.id === group.grade_id)
-                .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
-            />
-          </Form.Item>}
-        </Form>
-      </Modal>
+      <CardGradeModal
+        group={open ? group : null}
+        grades={grades}
+        statistics={statistics}
+        onClose={() => setOpen(false)}
+        onSaved={onSaved}
+      />
     </>
   )
 }

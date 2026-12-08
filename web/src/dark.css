@@ -197,3 +197,9 @@
 :root[data-theme='dark'] .teacher-class-card-actions {
   border-top-color: var(--border-subtle);
 }
+:root[data-theme='dark'] .exam-tree-status.is-done {
+  color: #52c48c;
+}
+:root[data-theme='dark'] .exam-tree-status.is-active {
+  color: #5b9dff;
+}

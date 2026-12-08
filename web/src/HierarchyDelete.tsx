@@ -6,40 +6,54 @@ import { ListActionButton } from './ListActions'
 import { MoreOutlined } from '@ant-design/icons'
 import { announceChanges, download, request, send, type Row } from './api'
 
-export function HierarchyDelete({ kind, target, onDeleted, trigger }: { kind: 'projects' | 'subjects' | 'groups'; target: Row; onDeleted: () => void | Promise<unknown>; trigger?: 'menu' | 'button' }) {
+type HierarchyKind = 'projects' | 'subjects' | 'groups'
+
+const KIND_LABELS: Record<HierarchyKind, string> = {
+  projects: '考试项目',
+  subjects: '科目',
+  groups: '题卡',
+}
+
+export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
+  const [active, setActive] = useState<{ kind: HierarchyKind; target: Row } | null>(null)
   const [plan, setPlan] = useState<Row | null>(null), [reason, setReason] = useState(''), [accepted, setAccepted] = useState(false), [skipArchive, setSkipArchive] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const { message } = App.useApp(), label = ({ projects: '考试项目', subjects: '科目', groups: '题卡' })[kind]
+  const { message } = App.useApp()
   const [job, setJob] = useState<Row | null>(null), done = useRef(''), callback = useRef(onDeleted)
   callback.current = onDeleted
   const executing = !!plan && plan.status !== 'preview', jobId = plan?.job_id
   const removesScores = plan?.target.kind === 'projects' && plan.deleted_score_history != null
+  const label = active ? KIND_LABELS[active.kind] : ''
+
   useEffect(() => {
     if (!jobId) return
-    let active = true, loading = false
+    let mounted = true, loading = false
     async function poll() {
       if (loading) return
       loading = true
       try {
         const current = await request<Row>(`/jobs/${jobId}`)
-        if (!active) return
+        if (!mounted) return
         setJob(current); setError(current.error_detail || '')
         if (current.status === 'completed' && done.current !== jobId) {
           done.current = jobId; setPlan(null)
           announceChanges(['projects', 'subjects', 'groups', 'templates', 'scan-batches', 'submissions', 'assignments', 'tasks', 'review-progress', 'exceptions', 'results', 'analysis', 'jobs', 'archives', 'dashboard'])
           message.success('删除完成'); await callback.current()
         }
-      } catch (e) { if (active) setError((e as Error).message) }
+      } catch (e) { if (mounted) setError((e as Error).message) }
       finally { loading = false }
     }
     void poll(); const timer = setInterval(poll, 2000)
-    return () => { active = false; clearInterval(timer) }
+    return () => { mounted = false; clearInterval(timer) }
   }, [jobId, message])
-  async function preview() {
+
+  async function openDelete(kind: HierarchyKind, target: Row) {
+    setActive({ kind, target })
     setBusy(true); setError(''); setAccepted(false); setSkipArchive(false); setJob(null)
     try { setPlan(await send<Row>(`/${kind}/${target.id}/deletion-preview`)) }
     catch (e) { message.error((e as Error).message) }
     finally { setBusy(false) }
   }
+
   async function confirm() {
     if (!plan || !accepted || !reason.trim()) return
     setBusy(true); setError('')
@@ -48,17 +62,9 @@ export function HierarchyDelete({ kind, target, onDeleted, trigger }: { kind: 'p
     } catch (e) { setError((e as Error).message); setAccepted(false) }
     finally { setBusy(false) }
   }
-  return <>
-    {trigger === 'button' ? (
-      <ListActionButton danger loading={busy} onClick={preview}>
-        删除{label}
-      </ListActionButton>
-    ) : (
-      <Dropdown menu={{ items: [{ key: 'delete', label: `删除${label}`, danger: true, onClick: preview }] }}>
-        <ListActionButton icon={<MoreOutlined />} loading={busy} aria-label={`${target.name}更多操作`} />
-      </Dropdown>
-    )}
-    <Modal title={executing ? `删除任务 · ${plan.target.name}` : `删除${label} · ${target.name}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPlan(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPlan(null)}>关闭</Button> : undefined}>
+
+  const modal = (
+    <Modal title={executing ? `删除任务 · ${plan.target.name}` : `删除${label} · ${active?.target.name || ''}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPlan(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPlan(null)}>关闭</Button> : undefined}>
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>
         {executing ? <>
@@ -85,13 +91,32 @@ export function HierarchyDelete({ kind, target, onDeleted, trigger }: { kind: 'p
         <Button onClick={async () => { try { await download(`/deletion-plans/${plan.id}/manifest`, '删除影响清单.json') } catch (e) { setError((e as Error).message) } }}>下载完整影响清单</Button>
         {plan.blockers.map((item: Row) => <Alert key={item.id} type="warning" message={item.reason} />)}
         {plan.expires_at < Date.now() / 1000 && <Alert type="warning" message="预览已过期，请重新预览。" />}
-        {error && <Alert type="error" message={error} action={<Button onClick={preview} disabled={busy}>重新预览</Button>} />}
+        {error && <Alert type="error" message={error} action={active && <Button onClick={() => void openDelete(active.kind, active.target)} disabled={busy}>重新预览</Button>} />}
         <div style={{ width: '100%' }}><Typography.Paragraph>删除原因</Typography.Paragraph><Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
         <Checkbox checked={skipArchive} onChange={event => setSkipArchive(event.target.checked)}>不归档，直接删除项目及扫描数据（跳过归档打包，删除后无法通过归档恢复）</Checkbox>
-        <Checkbox checked={accepted} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{target.name}”</Checkbox>
+        <Checkbox checked={accepted} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{active?.target.name || ''}”</Checkbox>
         <Typography.Text type="secondary">预览有效期10分钟；数据发生变化时需重新预览。</Typography.Text>
         </>}
       </Space>}
     </Modal>
+  )
+
+  return { openDelete, busy, modal }
+}
+
+export function HierarchyDelete({ kind, target, onDeleted, trigger }: { kind: HierarchyKind; target: Row; onDeleted: () => void | Promise<unknown>; trigger?: 'menu' | 'button' }) {
+  const { openDelete, busy, modal } = useHierarchyDelete(onDeleted)
+  const label = KIND_LABELS[kind]
+  return <>
+    {trigger === 'button' ? (
+      <ListActionButton danger loading={busy} onClick={() => void openDelete(kind, target)}>
+        删除{label}
+      </ListActionButton>
+    ) : (
+      <Dropdown menu={{ items: [{ key: 'delete', label: `删除${label}`, danger: true, onClick: () => void openDelete(kind, target) }] }}>
+        <ListActionButton icon={<MoreOutlined />} loading={busy} aria-label={`${target.name}更多操作`} />
+      </Dropdown>
+    )}
+    {modal}
   </>
 }
