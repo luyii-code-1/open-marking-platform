@@ -307,6 +307,15 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
             if len(subject_name) > 40:
                 raise HTTPException(422, '学科名称过长')
             updated['subject_name'] = subject_name
+        if 'expected_updated_at' in body and body.get('expected_updated_at') is not None:
+            try:
+                expected_ts = float(body['expected_updated_at'])
+            except (TypeError, ValueError):
+                raise HTTPException(422, '版本号无效')
+            current_ts = float(row.get('updated_at') or 0)
+            if abs(current_ts - expected_ts) > 1e-3:
+                raise HTTPException(409, '该题卡已被他人更新，请刷新核对后再保存')
+
         if 'description' in body:
             description = str(body.get('description') or '').strip()
             if len(description) > 2000:

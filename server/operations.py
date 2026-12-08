@@ -14,14 +14,26 @@ from .oauth_access import revoke_owner_authorizations
 router=APIRouter(prefix='/api/v1')
 
 
+_SYSTEM_ONLY_JOB_KINDS = {'scheduled-backup', 'database-backup'}
+_EXCLUSIVE_FILE_JOB_KINDS = {'archive-project', 'preview-release', 'release-project', 'restore-archive', 'delete-hierarchy'}
+
+
 @router.get('/jobs')
 def jobs(project_id:str|None=None,current=Depends(admin)):
-    with connect() as db:return find(db,'jobs',project_id=project_id) if project_id else objects(db,'jobs')
+    with connect() as db:
+        rows = find(db,'jobs',project_id=project_id) if project_id else objects(db,'jobs')
+        if current['role'] != 'admin':
+            rows = [r for r in rows if r.get('kind') not in _SYSTEM_ONLY_JOB_KINDS]
+        return rows
 
 
 @router.get('/jobs/{identifier}')
 def job_details(identifier:str,current=Depends(admin)):
-    with connect() as db:return require(db,identifier,'jobs')
+    with connect() as db:
+        job = require(db,identifier,'jobs')
+        if job.get('kind') in _SYSTEM_ONLY_JOB_KINDS and current['role'] != 'admin':
+            raise HTTPException(403, '仅系统管理员可查看系统备份任务')
+        return job
 
 
 @router.post('/jobs/{identifier}/retry')
@@ -29,8 +41,20 @@ def retry_job(identifier:str,current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         job=require(db,identifier,'jobs')
+        if job.get('kind') in _SYSTEM_ONLY_JOB_KINDS and current['role'] != 'admin':
+            raise HTTPException(403, '仅系统管理员可重试系统备份任务')
         if job.get('cancelled_by_deletion'):raise HTTPException(409,'原考试层级已删除或变更，请重新提交任务')
         if job['status']=='completed' or job['status']=='running' and job['lease_until']>time.time():raise HTTPException(409,'任务已完成或正在执行')
+        if job.get('kind') in _EXCLUSIVE_FILE_JOB_KINDS and job.get('project_id'):
+            now = time.time()
+            conflict = next((
+                other for other in find(db, 'jobs', project_id=job['project_id'])
+                if other['id'] != job['id']
+                and other.get('kind') in _EXCLUSIVE_FILE_JOB_KINDS
+                and (other.get('status') == 'pending' or (other.get('status') == 'running' and other.get('lease_until', 0) > now))
+            ), None)
+            if conflict:
+                raise HTTPException(409, '该项目已有正在执行的文件任务，请等待完成后再重试')
         job.update(status='pending',available_at=0,lease_until=0,attempts=0);put(db,'jobs',job,current['id'])
     from .jobs import dispatch
     dispatch(identifier,background=True)

@@ -552,6 +552,14 @@ def create_tag(body: dict, current=Depends(admin)):
             'student_ids': valid_sids,
             'permissions': perms,
         }, current['id'])
+        if valid_sids:
+            for sid in valid_sids:
+                stu = require(db, sid, 'students')
+                stags = list(stu.get('tags') or [])
+                if name not in stags:
+                    stags.append(name)
+                    stu['tags'] = stags
+                    put(db, 'students', stu, current['id'])
         for cid in dict.fromkeys(class_ids):
             cls = require(db, cid, 'classes')
             tags = list(cls.get('tags') or [])
@@ -596,6 +604,12 @@ def _rename_tag_references(db, old_name: str, new_name: str, is_school: bool, ac
         if changed:
             profile['permission_scopes'] = scopes
             put(db, 'teacher-profiles', profile, actor)
+    if is_school:
+        for proj in objects(db, 'projects'):
+            pschools = proj.get('school_tags') or []
+            if old_name in pschools:
+                proj['school_tags'] = list(dict.fromkeys(new_name if x == old_name else x for x in pschools))
+                put(db, 'projects', proj, actor)
     for other in objects(db, 'tags'):
         perms = other.get('permissions')
         if not isinstance(perms, dict) or not perms.get('enabled'):
@@ -701,6 +715,20 @@ def update_tag(identifier: str, body: dict, current=Depends(admin)):
 
         if new_name != old_name:
             _rename_tag_references(db, old_name, new_name, cat == 'school', current['id'])
+
+        if 'student_ids' in body:
+            target_sids = set(tag.get('student_ids') or [])
+            for stu in objects(db, 'students'):
+                stags = list(stu.get('tags') or [])
+                has_tag = new_name in stags
+                should_have = stu['id'] in target_sids
+                if should_have and not has_tag:
+                    stags.append(new_name)
+                    stu['tags'] = stags
+                    put(db, 'students', stu, current['id'])
+                elif not should_have and has_tag:
+                    stu['tags'] = [x for x in stags if x != new_name]
+                    put(db, 'students', stu, current['id'])
 
         if 'class_ids' in body:
             if not isinstance(body['class_ids'], list):

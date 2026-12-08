@@ -54,8 +54,15 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
     try {
       const nextPlan = await send<Row>(`/${kind}/${target.id}/deletion-preview`)
       if (requestSeq.current !== seq) return
-      if (nextPlan?.target?.id && nextPlan.target.id !== target.id) return
-      setPreviewState({ kind, target, plan: nextPlan })
+      const isActiveOther = nextPlan?.status !== 'preview'
+      if (!isActiveOther && nextPlan?.target?.id && nextPlan.target.id !== target.id) return
+      const resolvedKind: HierarchyKind = (nextPlan?.target?.kind as HierarchyKind) || kind
+      const resolvedTarget: Row = nextPlan?.target?.id && nextPlan.target.id !== target.id
+        ? { id: nextPlan.target.id, name: nextPlan.target.name || '' }
+        : target
+      setAccepted(false)
+      setSkipArchive(Boolean(nextPlan?.scans_purged))
+      setPreviewState({ kind: resolvedKind, target: resolvedTarget, plan: nextPlan })
     } catch (e) {
       if (requestSeq.current === seq) message.error((e as Error).message)
     } finally {
@@ -81,7 +88,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
 
   const targetDisplayName = plan?.target?.name || active?.target.name || ''
   const modal = (
-    <Modal title={executing ? `删除任务 · ${targetDisplayName}` : `删除${label} · ${targetDisplayName}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPreviewState(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPreviewState(null)}>关闭</Button> : undefined}>
+    <Modal title={executing ? `删除任务 · ${targetDisplayName}` : `删除${label} · ${targetDisplayName}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPreviewState(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: busy || !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 || (!!plan.scans_purged && !skipArchive) }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPreviewState(null)}>关闭</Button> : undefined}>
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>
         {executing ? <>
@@ -89,7 +96,10 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
           <Typography.Text>{job?.phase || '等待执行'}{job?.progress_total ? ` · ${job.progress_current || 0}/${job.progress_total}` : ''}</Typography.Text>
           <Progress percent={job?.progress_total ? Math.round(100 * (job.progress_current || 0) / job.progress_total) : 0} status={job?.status === 'failed' ? 'exception' : 'active'} />
           {error && <Alert type="warning" message={error} />}
-          {job?.status === 'failed' && <Button loading={busy} onClick={async () => { setBusy(true); try { setJob(await send<Row>(`/jobs/${job.id}/retry`)); setError('') } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }}>重试原任务</Button>}
+          {job?.status === 'failed' && <Space>
+            <Button loading={busy} onClick={async () => { setBusy(true); try { setJob(await send<Row>(`/jobs/${job.id}/retry`)); setError('') } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }}>重试原任务</Button>
+            <Button danger loading={busy} onClick={async () => { setBusy(true); try { await send<Row>(`/deletion-plans/${plan.id}/cancel`); setPreviewState(null); message.success('已取消失败任务并解除考试写锁'); await callback.current() } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }}>取消并解除写锁</Button>
+          </Space>}
           {plan.archive_id && <Button onClick={async () => { try { await download(`/archives/${plan.archive_id}/download`, '考试归档.zip') } catch (e) { setError((e as Error).message) } }}>下载本次归档</Button>}
         </> : <>
         <Alert type="warning" showIcon message="以下业务记录将从日常功能中移除，已领取的相关阅卷任务也将失效。" />
@@ -109,9 +119,10 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
         {plan.blockers.map((item: Row) => <Alert key={item.id} type="warning" message={item.reason} />)}
         {plan.expires_at < Date.now() / 1000 && <Alert type="warning" message="预览已过期，请重新预览。" />}
         {error && <Alert type="error" message={error} action={active && <Button onClick={() => void openDelete(active.kind, active.target)} disabled={busy}>重新预览</Button>} />}
-        <div style={{ width: '100%' }}><Typography.Paragraph>删除原因</Typography.Paragraph><Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
-        <Checkbox checked={skipArchive} onChange={event => setSkipArchive(event.target.checked)}>不归档，直接删除项目及扫描数据（跳过归档打包，删除后无法通过归档恢复）</Checkbox>
-        <Checkbox checked={accepted} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{targetDisplayName}”</Checkbox>
+        <div style={{ width: '100%' }}><Typography.Paragraph>删除原因</Typography.Paragraph><Input.TextArea value={reason} disabled={busy} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
+        {plan.scans_purged && <Alert type="info" showIcon message="该考试的扫描原卷已清理，无法再生成新归档，需直接删除。" />}
+        <Checkbox checked={skipArchive} disabled={busy || !!plan.scans_purged} onChange={event => setSkipArchive(event.target.checked)}>不归档，直接删除项目及扫描数据（跳过归档打包，删除后无法通过归档恢复）</Checkbox>
+        <Checkbox checked={accepted} disabled={busy} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{targetDisplayName}”</Checkbox>
         <Typography.Text type="secondary">预览有效期10分钟；数据发生变化时需重新预览。</Typography.Text>
         </>}
       </Space>}

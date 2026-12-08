@@ -111,6 +111,9 @@ export function FullSheetViewer({
   const urlsRef = useRef<string[]>([])
 
   useEffect(() => {
+    urlsRef.current.forEach(url => URL.revokeObjectURL(url))
+    urlsRef.current = []
+    setPages([])
     if (!open || !taskId) return
     let active = true
     setLoading(true)
@@ -119,15 +122,18 @@ export function FullSheetViewer({
     setPan({ x: 0, y: 0 })
     setActiveIdx(0)
     void (async () => {
+      const rendered: RedactedPage[] = []
       try {
         const manifest = await request<FullSheetManifest>(`/tasks/${taskId}/full-sheet-manifest`, {
           timeoutMs: 15000,
           cache: 'no-store',
         })
-        const rendered: RedactedPage[] = []
         for (const source of manifest.pages) {
           const rawBlob = await fetchPageBlob(source)
-          if (!active) return
+          if (!active) {
+            rendered.forEach(p => URL.revokeObjectURL(p.url))
+            return
+          }
           rendered.push(await redactInBrowser(source, rawBlob))
         }
         if (!active) {
@@ -138,7 +144,11 @@ export function FullSheetViewer({
         urlsRef.current = rendered.map(p => p.url)
         setPages(rendered)
       } catch (e) {
-        if (active) setError((e as Error).message || '无法加载完整答卷')
+        rendered.forEach(p => URL.revokeObjectURL(p.url))
+        if (active) {
+          setPages([])
+          setError((e as Error).message || '无法加载完整答卷')
+        }
       } finally {
         if (active) setLoading(false)
       }

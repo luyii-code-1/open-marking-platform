@@ -586,6 +586,7 @@ def _operations(state):
                 'range': '独立节覆盖连续小题号时可填 [首号,末号]',
             }],
             'anchors': '可选，稳定印刷定位框数组',
+            'redact_regions': '可选，本面需要脱敏遮挡的姓名/考号/条码等身份区域方框数组（norm1000）',
         }
         if not statistics or state.get('candidate_enabled'):
             layout_fields['candidate'] = {'length': '考号位数', 'direction': 'vertical 或 horizontal',

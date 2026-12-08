@@ -181,7 +181,7 @@ def plan(db, tables, settings, commit, actor):
                 schools_to_ensure.add(row_school)
 
             key = grade['id'], class_key(cls_name)
-            identity = name, key
+            identity = candidate, name, key
             row_numbers = [candidate, *extras]
             conflict_in_file = False
             for num in row_numbers:
@@ -298,7 +298,7 @@ def plan(db, tables, settings, commit, actor):
                     new_classes[key] = grade
                 if row_school:
                     class_schools_to_add[key].add(row_school)
-                merged_update_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=candidate)
+                merged_update_extras = clean_extra_numbers([*old_extras, effective_primary, *extras, candidate], primary=candidate)
                 if queued_idx is not None:
                     prev = actions[queued_idx]
                     actions[queued_idx] = (prev[0], key, name, candidate, clean_extra_numbers([*prev[4], *merged_update_extras, prev[3]], primary=candidate), row_school or prev[5], False)
@@ -334,12 +334,16 @@ def plan(db, tables, settings, commit, actor):
                 if not existing_cls_schools and sname not in (cls.get('tags') or []):
                     cls['tags'] = [*(cls.get('tags') or []), sname]
                     put(db, 'classes', cls, actor)
+        classes_by_id = {c['id']: c for c_list in classes.values() for c in c_list}
         for old, key, name, candidate, extras, row_school, _ in actions:
             target_cls = classes[key][0]
+            old_cls_obj = classes_by_id.get(old.get('class_id')) if old else None
+            old_grade_id = old_cls_obj.get('grade_id') if old_cls_obj else None
+            new_grade_id = target_cls.get('grade_id')
             student_tags = list((old or {}).get('tags') or [])
             if row_school and row_school not in (target_cls.get('tags') or []) and row_school not in student_tags:
                 student_tags.append(row_school)
-            put(db, 'students', {
+            saved_student = put(db, 'students', {
                 **(old or {}),
                 'name': name,
                 'candidate_number': candidate,
@@ -347,6 +351,9 @@ def plan(db, tables, settings, commit, actor):
                 'class_id': target_cls['id'],
                 **({'tags': student_tags} if student_tags else {}),
             }, actor)
+            if old and old_grade_id and old_grade_id != new_grade_id:
+                from .electives import sync_student_electives
+                sync_student_electives(db, saved_student['id'], new_grade_id, None, actor, previous_grade_id=old_grade_id)
     return report
 
 

@@ -63,6 +63,7 @@ export type TeacherWorkspaceData = {
     homeroom_count: number
     student_count: number
     exam_count: number
+    published_exam_count?: number
     assigned_groups: number
     pending_tasks: number
   }

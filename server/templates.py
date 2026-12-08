@@ -194,7 +194,7 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         set_template_mode(db,group,definition)
         name=body.get('name',entry['name'])
         if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise HTTPException(422,'请填写100字以内题卡标题')
-        definition.update(name=name.strip(),group_id=group['id'],revision=0,status='draft',layout_version=3,library_id=identifier)
+        definition.update(name=name.strip(),group_id=group['id'],revision=0,draft_version=1,status='draft',layout_version=3,library_id=identifier)
         definition.setdefault('notice_template','standard-v1')
         from .sheet_style import defaults
         defaults(definition)

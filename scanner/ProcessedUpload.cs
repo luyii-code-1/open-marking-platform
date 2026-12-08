@@ -114,11 +114,13 @@ public sealed partial class ApiClient
                 if (!putResp.IsSuccessStatusCode)
                     throw new HttpRequestException($"直传对象存储失败（HTTP {(int)putResp.StatusCode}）。", null, putResp.StatusCode);
 
+                var registrationId = reg.TryGetProperty("registration_id", out var regIdEl) ? regIdEl.GetString() : null;
                 return await PostCore($"scanner/batches/{page.BatchId}/pages/commit", new
                 {
                     capture_id = page.CaptureId,
                     side = page.Side,
                     sequence = page.Sequence,
+                    registration_id = registrationId,
                     manifest = JsonSerializer.Deserialize<JsonElement>(uploadManifest.ToJsonString()),
                 }, cancel);
             }
@@ -149,7 +151,7 @@ public sealed partial class ApiClient
             throw new ApiException(409, "云端已有该页记录且与本地准考证号不一致，已保留本地编辑，请先在管理后台核查云端记录。");
 
         var localAbsent = NodeBool(uploadManifest, "absent_mark");
-        var remoteAbsent = Bool(existingPage, "absent_mark");
+        var remoteAbsent = Bool(existingPage, "client_absent_mark") ?? Bool(existingPage, "absent_mark");
         if (localAbsent.HasValue && remoteAbsent.HasValue && localAbsent.Value != remoteAbsent.Value)
             throw new ApiException(409, "云端已有该页记录且与本地缺考标记不一致，已保留本地编辑，请先在管理后台核查云端记录。");
 

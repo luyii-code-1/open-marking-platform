@@ -12,7 +12,7 @@ from .candidate_numbers import resolve_scanned_students, valid_scan_number
 from .school import enroll_students_in_group
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
-from .db import connect,objects,put,find
+from .db import connect,objects,put,find,get
 from .dependencies import admin,user,require
 from .answer_slices import sync as sync_answer_slices
 
@@ -228,8 +228,16 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
             enroll_replacement_student(db, group, submission, template, current['id'])
         affected={q['id'] for q in template['questions'] if any(int(r['page'])==index+1 for r in q['regions'])}
         invalidate(db,submission,affected,current['id'])
-        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':body['reason'],'at':time.time()})
-        submission['pages'][index]=page['id']; submission['status']='ready'
+        old_overrides = dict(submission.get('objective_overrides') or {})
+        cleared_overrides = {qid: old_overrides.pop(qid) for qid in list(old_overrides) if qid in affected}
+        if cleared_overrides:
+            submission['objective_overrides'] = old_overrides
+        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':body['reason'],'at':time.time(),**({'cleared_overrides':cleared_overrides} if cleared_overrides else {})})
+        submission['pages'][index]=page['id']
+        if index == 0 or submission.get('status') != 'absent':
+            submission['status'] = 'absent' if (index == 0 and uses_absence_mark(template) and page.get('absent_mark')) else 'ready'
+            if index == 0:
+                submission['attendance_source'] = 'scan_mark' if submission['status'] == 'absent' else 'scan'
         from .room_tags import from_pages
         submission['room_tags']=from_pages(db,submission['pages'])
         page['linked_submission_id']=identifier;put(db,'pages',page,current['id'])

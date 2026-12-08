@@ -22,8 +22,15 @@ export function watchReviewChanges(callback:()=>void){
 }
 export const isReviewUpdateLocked=()=>updateLocked
 export function lockReviewUpdate(value:boolean){updateLocked=value;events.dispatchEvent(new Event('change'))}
-export async function settleReviewWrites(){
+export async function settleReviewWrites(owner?:string){
   while(writes.size)await Promise.allSettled([...writes])
+  if(owner){
+    const prefix = owner + ':'
+    for(const [k, err] of writeErrors.entries()){
+      if(k.startsWith(prefix)) throw err
+    }
+    return
+  }
   if(writeErrors.size)throw writeErrors.values().next().value
 }
 function tracked<T>(work:Promise<T>,key:string){
@@ -57,6 +64,12 @@ async function mutate<T>(key:string,update:(value:ReviewRecord|undefined)=>{valu
 export async function rememberReviewUser(user:User){
   const db=await open()
   await new Promise<void>((resolve,reject)=>{const tx=db.transaction('accounts','readwrite');tx.objectStore('accounts').put({id:user.id,name:user.name,username:user.username,role:user.role});tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error)})
+  const prevOwner = sessionStorage.getItem('omp-review-user')
+  if (prevOwner && prevOwner !== user.id) {
+    for (const k of [...writeErrors.keys()]) {
+      if (!k.startsWith(user.id + ':')) writeErrors.delete(k)
+    }
+  }
   sessionStorage.setItem('omp-review-user',user.id)
 }
 export const cachedReviewUser=(id:string)=>read<User>('accounts',id)
@@ -69,7 +82,13 @@ export async function listReviews(owner:string):Promise<ReviewRecord[]>{
 export function cacheReview(owner:string,task:Row,template:ReviewRecord['template'],question:Question,image:Blob,sheet?:ReviewSheet){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task.id),old=>{
-    if(old&&(old.status!=='confirmed'||task.status==='claimed'&&old.task.status==='completed'))return {value:old,result:old}
+    if(old&&(old.status!=='confirmed'||task.status==='claimed'&&old.task.status==='completed')){
+      if(old.status==='draft'&&typeof task.expires_at==='number'&&task.expires_at>(old.task.expires_at??0)){
+        const refreshed={...old,task:{...old.task,expires_at:task.expires_at},updatedAt:Date.now()}
+        return {value:refreshed,result:refreshed}
+      }
+      return {value:old,result:old}
+    }
     const value:ReviewRecord={key:recordKey(owner,task.id),owner,task,template,question,image,sheet,draft:task.regrading||task.status==='completed'?task.score:null,status:'draft',updatedAt:Date.now()}
     return {value,result:value}
   }),recordKey(owner,task.id))
@@ -127,7 +146,10 @@ export function hasUnsentReview(record:ReviewRecord){
   return !!record.operation || (record.status==='draft' && (record.draftText!==undefined
     ? record.draftText!==String(record.task.score??'') : record.draft!==null && record.draft!==record.task.score))
 }
-export function forgetReview(owner:string,task:string){return tracked(mutate(recordKey(owner,task),()=>({result:undefined})),recordKey(owner,task))}
+export function forgetReview(owner:string,task:string,onlyIfDraft=false){return tracked(mutate(recordKey(owner,task),old=>{
+  if(onlyIfDraft && old && (old.status!=='draft' || old.operation)) return {value:old,result:undefined}
+  return {result:undefined}
+}),recordKey(owner,task))}
 export async function pruneConfirmedReviews(owner:string){
   const records=await listReviews(owner)
   for(const record of records.filter(r=>r.status==='confirmed').slice(1)){

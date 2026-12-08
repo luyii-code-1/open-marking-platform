@@ -39,7 +39,7 @@ def repeated(db,operation,identifier,fingerprint):
 @router.get('/pages/{identifier}/alignment')
 def alignment_info(identifier:str,rotation:int=0,current=Depends(admin)):
     page,_,template,image,value=load(identifier,rotation)
-    return {'id':identifier,'rotation':rotation,'width':image.shape[1],'height':image.shape[0],'paper':template['paper'],'side':page['side'],'status':page['status'],'qr_readable':bool(value),'qr_matches':value==paper.code(template,page['side']),'qr_conflict':value.startswith('OMP1:') and value!=paper.code(template,page['side']),'image_url':f'/api/v1/pages/{identifier}/alignment-source?rotation={rotation}'}
+    return {'id':identifier,'rotation':rotation,'width':image.shape[1],'height':image.shape[0],'paper':template['paper'],'side':page['side'],'status':page['status'],'compatible':bool(profile(template)),'qr_readable':bool(value),'qr_matches':value==paper.code(template,page['side']),'qr_conflict':value.startswith('OMP1:') and value!=paper.code(template,page['side']),'image_url':f'/api/v1/pages/{identifier}/alignment-source?rotation={rotation}'}
 
 
 @router.get('/pages/{identifier}/alignment-source')
@@ -81,7 +81,8 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
             from .lifecycle import writable
             writable(db,'pages',page)
             if group.get('frozen'):raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-            if batch['status']=='paired':raise HTTPException(409,'页面已配对，请在题卡的「扫描与补扫 → 纠正与补扫」中选择答卷并替换扫描页。')
+            if batch['status']=='paired' or page.get('linked_submission_id') or any(identifier in (s.get('pages') or []) for s in find(db,'submissions',group_id=group['id'])):
+                raise HTTPException(409,'页面已配对或已关联答卷，请在题卡的「扫描与补扫 → 纠正与补扫」中选择答卷并替换扫描页。')
             if page['status']=='received':raise HTTPException(425,'页面正在识别，请稍后再调整')
             if path.exists():
                 old_content=path.read_bytes();asset_id=str(uuid4());asset_path=local_path('assets/'+asset_id+'.png');asset_path.parent.mkdir(parents=True,exist_ok=True)
@@ -96,6 +97,26 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
                 put(db,'exceptions',{'page_id':identifier,'batch_id':batch['id'],'kind':'recognition','status':'open','reason':str(uncertain)},current['id'])
             else:page.pop('external_mark_review',None)
             if old_asset:page.setdefault('alignment_history',[]).append(old_asset['id'])
+            rel_norm = normalized_relative(page)
+            prev_remote_assets = [
+                a for a in find(db, 'storage-assets', relative=rel_norm)
+                if a.get('status') == 'stored' and a.get('key') and a.get('key') != rel_norm
+            ]
+            for prev_asset in prev_remote_assets:
+                put(db, 'scanner-upload-intents', {
+                    'status': 'cleanup_pending',
+                    'capture_id': identifier,
+                    'batch_id': batch['id'],
+                    'project_id': prev_asset.get('project_id'),
+                    'connection_id': prev_asset.get('connection_id'),
+                    'backend': prev_asset.get('backend'),
+                    'location': prev_asset.get('location'),
+                    'relative': rel_norm,
+                    'staging_key': None,
+                    'stale_staging_keys': [],
+                    'pending_final_keys': [prev_asset['key']],
+                    'reclaim_after': time.time() + 60,
+                }, current['id'])
             result=put(db,'pages',page,current['id'])
             for issue in find(db,'exceptions',page_id=identifier):
                 if not uncertain and issue['status']=='open' and issue['kind'] in ('recognition','wrong_paper'):

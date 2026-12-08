@@ -21,7 +21,7 @@ export function AlignmentEditor({pageId,initialReason,onSaved}:{pageId:string;in
     setBusy(true)
     try{const page=await send<Row>(`/pages/${pageId}/align`,{request_id:operation.current,corners:points,rotation,reason,confirm_template:confirmed});await onSaved(page);await resource.reload();message.success('已保存定位与重新识读结果，请核对考号、选项及缺考标记')}catch(e){message.error((e as Error).message)}finally{setBusy(false)}
   }
-  return <Space direction="vertical" style={{width:'100%'}}><Alert type="info" message="依次点击四个黑色定位方块的中心：左上、右上、右下、左下。" description="原始扫描件保留。已配对页面请使用补扫替换。"/>
+  return <Space direction="vertical" style={{width:'100%'}}><Alert type="info" message={info?.compatible ? '依次点击纸张四个纸边角点：左上、右上、右下、左下。' : '依次点击四个黑色定位方块的中心：左上、右上、右下、左下。'} description="原始扫描件保留。已配对页面请使用补扫替换。"/>
     {(resource.error||error)&&<Alert type="error" message={resource.error||error}/>}
     {info?.qr_conflict&&<Alert type="error" message="二维码属于其他考卷或面，请排除混卷，不能用人工定位改写归属。"/>}
     <Space wrap><Select disabled={busy} value={rotation} onChange={setRotation} options={[0,1,2,3].map(value=>({label:`顺时针 ${value*90}°`,value}))}/><Button icon={<ZoomOutOutlined />} onClick={()=>setZoom(z=>Math.max(.5,z-.25))}>缩小</Button><Button icon={<ZoomInOutlined />} onClick={()=>setZoom(z=>Math.min(3,z+.25))}>放大</Button><Button disabled={busy||!points.length} onClick={()=>change(points.slice(0,-1))}>撤销一点</Button><Button disabled={busy||!points.length} onClick={()=>change([])}>重新选择</Button><Tag>{points.length}/4</Tag></Space>

@@ -93,7 +93,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     : [
         { key: 'class_count', label: '任教班级', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.class_count : '—', loading: teacherWorkspace.loading },
         { key: 'student_count', label: '覆盖学生', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.student_count : '—', loading: teacherWorkspace.loading },
-        { key: 'exam_count', label: '历史已发布考试', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.exam_count : '—', loading: teacherWorkspace.loading },
+        { key: 'exam_count', label: '历史已发布考试', value: teacherWorkspace.loaded ? (teacherWorkspace.data.summary.published_exam_count ?? teacherWorkspace.data.summary.exam_count) : '—', loading: teacherWorkspace.loading },
         { key: 'groups', label: '分配给我的题卡', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.assigned_groups : (resource.data.groups ?? '—'), loading: resource.loading && teacherWorkspace.loading },
         { key: 'pending_tasks', label: '我的待评作答', value: teacherWorkspace.loaded ? teacherWorkspace.data.summary.pending_tasks : (resource.data.pending_tasks ?? '—'), loading: resource.loading && teacherWorkspace.loading },
       ]

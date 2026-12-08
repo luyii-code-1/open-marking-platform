@@ -16,7 +16,7 @@ from .room_tags import includes
 from .result_filters import ResultFilters,result_filter_query,filter_rows,filter_options
 
 router=APIRouter(prefix='/api/v1')
-STATUS_NAMES={'completed':'已完成','pending':'待结分','absent':'缺考','unscanned':'未扫描'}
+STATUS_NAMES={'completed':'已完成','pending':'待结分','absent':'缺考','unscanned':'未扫描','duplicate_subject':'同科答卷重复'}
 
 
 def rounded(value):
@@ -34,27 +34,31 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     if metric not in ('raw','converted') or not math.isfinite(pass_ratio) or not math.isfinite(excellent_ratio) or not 0<=pass_ratio<=excellent_ratio<=1:raise HTTPException(422,'统计口径或比例无效')
     group=require(db,group_id,'groups')
     template=require(db,group.get('template_id'),'templates')
-    scope_rows=results_for(db,group_id,current)
+    from .gradebook import published_rows
+    scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
     rows=filter_rows(scope_rows,filters,room_tag_id)
     if filters and filters.group_ids and group_id not in filters.group_ids:rows=[]
     maximum=sum(q['points'] for q in template['questions'])
+    from .conversion_bindings import resolve as resolve_conversion
+    resolved_group=resolve_conversion(db,group)
+    conversion_enabled=bool(resolved_group.get('conversion_id'))
     if metric=='converted':
-        from .conversion_bindings import resolve as resolve_conversion
-        resolved_group=resolve_conversion(db,group)
         if not resolved_group.get('conversion_id'):raise HTTPException(422,'本题卡组尚未配置赋分')
         from .conversion import active_config
         conversion=active_config(resolved_group,require(db,resolved_group['conversion_id'],'score-conversions'))
         maximum=max(float(v) for v in conversion['table'].values()) if conversion.get('mode')=='table' else max(float(s[k]) for s in conversion['segments'] for k in ('target_min','target_max'))
     key='total' if metric=='raw' else 'converted_score'
     def effective_value(row):
+        if row.get('status')=='duplicate_subject':
+            return None
         if metric=='converted':
             return row.get('converted_score')
         val=row.get('total')
         return val if val is not None else row.get('scored_total')
     def summarize(cohort):
-        values=[v for r in cohort if (include_absent or r['status']!='absent') and (v:=effective_value(r)) is not None]
+        values=[v for r in cohort if r['status']!='duplicate_subject' and (include_absent or r['status']!='absent') and (v:=effective_value(r)) is not None]
         partial_cnt=sum(1 for r in cohort if r['status']=='pending' and r.get('scored_total') is not None)
-        return {'records':len(cohort),'completed':sum(r['status']=='completed' for r in cohort),'absent':sum(r['status']=='absent' for r in cohort),'pending':sum(r['status']=='pending' for r in cohort),'unscanned':sum(r['status']=='unscanned' for r in cohort),'partial_count':partial_cnt,**describe(values,maximum,pass_ratio,excellent_ratio)}
+        return {'records':len(cohort),'completed':sum(r['status']=='completed' for r in cohort),'absent':sum(r['status']=='absent' for r in cohort),'pending':sum(r['status']=='pending' for r in cohort),'unscanned':sum(r['status']=='unscanned' for r in cohort),'duplicate':sum(r['status']=='duplicate_subject' for r in cohort),'partial_count':partial_cnt,**describe(values,maximum,pass_ratio,excellent_ratio)}
     by_class=[]
     for cid in sorted({r['class_id'] for r in rows}):
         cohort=[r for r in rows if r['class_id']==cid]
@@ -96,7 +100,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
             school_buckets.setdefault(sc,[]).append(row)
     schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
     is_pub=bool(group.get('frozen'))
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')
@@ -165,24 +169,49 @@ def project_rows(db,identifier,current,group_ids=None):
         for sid,srows in by_student.items():
             actual=[r for r in srows if r.get('submission_id') or r.get('status')!='unscanned']
             primary=actual[0] if actual else srows[0]
-            student=students.setdefault(sid,{k:primary[k] for k in ('student_id','candidate_number','name','class_id','class_name','grade')})
-            if is_pub and not student.get('_from_published'):
+            priority=(2 if actual else 0)+(1 if is_pub else 0)
+            student=students.get(sid)
+            if student is None:
+                student={k:primary[k] for k in ('student_id','candidate_number','name','class_id','class_name','grade')}
+                student['_priority']=priority
+                students[sid]=student
+            elif priority>student.get('_priority',-1):
                 for k in ('class_id','class_name','grade'):
                     student[k]=primary[k]
-                student['_from_published']=True
+                student['_priority']=priority
             for row in srows:
-                student['school_tags']=list(dict.fromkeys([*(student.get('school_tags') or []),*(row.get('school_tags') or [])]))
+                row_schools=list(row.get('school_tags') or [])
+                if not row_schools and len(project.get('school_tags') or [])==1:
+                    row_schools=list(project['school_tags'])
+                student['school_tags']=list(dict.fromkeys([*(student.get('school_tags') or []),*row_schools]))
                 student['class_tags']=list(dict.fromkeys([*(student.get('class_tags') or []),*(row.get('class_tags') or [])]))
-            if len(actual)>1:
-                student.setdefault('scores',{})[group['id']]={'raw':None,'scored_total':None,'partial':False,'published':is_pub,'converted':None,'status':'duplicate_subject','room_tags':[],'grade_id':primary.get('group_grade_id'),'actual_count':len(actual)}
+            if len(actual)>1 or any(r.get('status')=='duplicate_subject' for r in actual):
+                merged_rooms=[]
+                seen_room_ids=set()
+                for r in actual:
+                    for rt in (r.get('room_tags') or []):
+                        rtid=rt.get('id') if isinstance(rt,dict) else rt
+                        if rtid not in seen_room_ids:
+                            seen_room_ids.add(rtid);merged_rooms.append(rt)
+                student.setdefault('scores',{})[group['id']]={'raw':None,'scored_total':None,'partial':False,'published':is_pub,'converted':None,'status':'duplicate_subject','room_tags':merged_rooms,'grade_id':primary.get('group_grade_id'),'actual_count':len(actual)}
             else:
                 row=actual[0] if len(actual)==1 else srows[0]
                 eff=row['total'] if row['total'] is not None else row.get('scored_total')
                 student.setdefault('scores',{})[group['id']]={'raw':row['total'],'scored_total':eff,'partial':bool(row.get('partial')),'published':is_pub,'converted':row.get('converted_score'),'status':row['status'],'room_tags':row.get('room_tags',[]),'grade_id':row.get('group_grade_id'),'submission_id':row.get('submission_id'),'actual_count':len(actual)}
+    col_subject={c['id']:c['subject_id'] for c in columns}
     for student in students.values():
-        student.pop('_from_published',None)
+        student.pop('_priority',None)
+        by_subj={}
+        for gid,sc in student.get('scores',{}).items():
+            by_subj.setdefault(col_subject.get(gid),[]).append((gid,sc))
+        for subj_id,items in by_subj.items():
+            total_actual=sum(sc.get('actual_count',0) for _,sc in items)
+            if total_actual>1 or any(sc.get('status')=='duplicate_subject' for _,sc in items):
+                for gid,sc in items:
+                    if sc.get('actual_count',0)>0 or sc.get('status')=='duplicate_subject':
+                        sc['raw']=None;sc['scored_total']=None;sc['converted']=None;sc['partial']=False;sc['status']='duplicate_subject'
         scores=student['scores'].values()
-        known=[s for s in scores if s['scored_total'] is not None]
+        known=[s for s in scores if s['status']!='duplicate_subject' and s['scored_total'] is not None]
         student.update(completed_records=sum(s['status']=='completed' for s in scores),absent_records=sum(s['status']=='absent' for s in scores),pending_records=sum(s['status']=='pending' for s in scores),unscanned_records=sum(s['status']=='unscanned' for s in scores),recorded_raw_sum=rounded(sum(s['scored_total'] for s in known)) if known else None,recorded_effective_sum=rounded(sum((s['converted'] if s['converted'] is not None else s['scored_total']) for s in known)) if known else None)
     return {'project_id':identifier,'project_name':project['name'],'columns':columns,'students':sorted(students.values(),key=lambda s:(s['class_name'],s['candidate_number']))}
 
@@ -248,15 +277,25 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         else:
             return []
     cohorts={}
+    from .gradebook import published_rows
+    preloaded=[]
+    subject_actual_counts={}
     for group in groups:
         subject=subjects[group['subject_id']];project=projects.get(subject['project_id'])
         if not project:continue
         template=require(db,group['template_id'],'templates')
         maximum=sum(q['points'] for q in template.get('questions',[]))
         is_pub=bool(group.get('frozen'))
-        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
-        from .gradebook import published_rows
         rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
+        for r in rows:
+            if r.get('submission_id') or r.get('status')!='unscanned':
+                skey=(subject['id'],r['student_id'])
+                subject_actual_counts[skey]=subject_actual_counts.get(skey,0)+1
+        preloaded.append((group,subject,project,maximum,is_pub,rows))
+    dup_by_subject={skey for skey,cnt in subject_actual_counts.items() if cnt>1}
+    for group,subject,project,maximum,is_pub,raw_rows in preloaded:
+        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
+        rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if ((subject['id'],r['student_id']) in dup_by_subject and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
         if school_tag:
             rows=[r for r in rows if school_tag in (r.get('school_tags') or project.get('school_tags') or [])]
         school_buckets={}
@@ -304,9 +343,13 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         values=[val for _,val in scored]
         stats=describe(values,maximum or 0,.6,.85)
         rates=[100*val/r['full_score'] for r,val in scored if r['full_score']>0]
+        passed_cnt=sum(Decimal(str(val))>=Decimal(str(r['full_score']))*Decimal('0.6') for r,val in scored if r['full_score']>0)
+        excellent_cnt=sum(Decimal(str(val))>=Decimal(str(r['full_score']))*Decimal('0.85') for r,val in scored if r['full_score']>0)
         stats['score_rate']=rounded(sum(rates)/len(rates)) if rates else None
-        stats['pass_rate']=rounded(100*sum(val>=r['full_score']*.6 for r,val in scored)/len(scored)) if scored else None
-        stats['excellent_rate']=rounded(100*sum(val>=r['full_score']*.85 for r,val in scored)/len(scored)) if scored else None
+        stats['pass_count']=passed_cnt
+        stats['pass_rate']=rounded(100*Decimal(passed_cnt)/len(scored)) if scored else None
+        stats['excellent_count']=excellent_cnt
+        stats['excellent_rate']=rounded(100*Decimal(excellent_cnt)/len(scored)) if scored else None
         all_pub=bool(pub_flags) and all(pub_flags)
         pending_cnt=sum(r['status']=='pending' for r in rows)
         partial_cnt=sum(1 for r in rows if r['status']=='pending' and r.get('scored_total') is not None)
@@ -546,7 +589,8 @@ def export_results(group_id: str, room_tag_id: str | None = None, current=Depend
     with connect() as db:
         db.execute('BEGIN')
         group = require(db, group_id, 'groups')
-        students = filter_rows(results_for(db, group_id, current),filters,room_tag_id)
+        from .gradebook import published_rows
+        students = filter_rows(published_rows(db, group, current) if group.get('frozen') else results_for(db, group_id, current),filters,room_tag_id)
         table = question_score_table(db, group, students, '小题分')
     return table_response(table, 'results', format)
 
@@ -560,10 +604,7 @@ def export_group(group_id:str,view:str='classes',metric:str='raw',include_absent
         subject=get(db,group.get('subject_id'),'subjects') or {}
     if view=='ranking':
         from .class_ranking import subject_tables
-        from .conversion_bindings import resolve as resolve_conversion
-        with connect() as db:
-            resolved_group=resolve_conversion(db,group)
-        return ranking_response(subject_tables(data,subject.get('name',data['group_name']),bool(resolved_group.get('conversion_id'))),'class-subject-ranking',format)
+        return ranking_response(subject_tables(data,subject.get('name',data['group_name']),bool(data.get('conversion_enabled'))),'class-subject-ranking',format)
     if view=='students':
         headers=['考号','姓名','班级','状态','原始分','赋分','当前可见范围排名','班级排名','考场','年级']
         rows=([STATUS_NAMES.get(r.get(k),r.get(k)) if k=='status' else r.get(k) for k in ('candidate_number','name','class_name','status','total','converted_score','scope_rank','class_rank')]+['、'.join(t.get('label',t['name']) for t in r.get('room_tags',[])),r.get('grade')] for r in data['students'])
@@ -595,7 +636,9 @@ def export_project(project_id:str,current=Depends(user),view:Literal['summary','
             grades = {g['id']: g['name'] for g in objects(db, 'grades')}
             def sheets():
                 for group in groups:
-                    students = [row for row in results_for(db, group['id'], current) if row['student_id'] in selected_students]
+                    from .gradebook import published_rows
+                    base_rows = published_rows(db, group, current) if group.get('frozen') else results_for(db, group['id'], current)
+                    students = [row for row in base_rows if row['student_id'] in selected_students]
                     if not students and current['role'] not in ('admin', 'manager'):
                         continue
                     subject = subjects[group['subject_id']]['name']

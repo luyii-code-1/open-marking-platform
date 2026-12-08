@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
@@ -44,6 +45,7 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     )
   }
 
+  const [activeTab, setActiveTab] = useState(!navigation?.location.lessonScope && !navigation?.location.lessonCard ? 'overview' : 'class')
   const overviewTab = {
     key: 'overview',
     label: '成绩总览',
@@ -59,7 +61,13 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
   const compareTab = {
     key: 'compare',
     label: '多次对比',
-    children: <ResultOverview onOpenExam={id => { window.location.hash = examPath({ projectId: id, section: 'summary' }) }} />,
+    children: <ResultOverview onOpenExam={id => {
+      if (admin) {
+        window.location.hash = examPath({ projectId: id, section: 'summary' })
+      } else {
+        setActiveTab('overview')
+      }
+    }} />,
   }
 
   const exportTab = {
@@ -70,7 +78,8 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
 
   return (
     <Tabs
-      defaultActiveKey={!navigation?.location.lessonScope && !navigation?.location.lessonCard ? 'overview' : 'class'}
+      activeKey={activeTab}
+      onChange={setActiveTab}
       items={admin ? [overviewTab, compareTab, classTab, exportTab] : [overviewTab, classTab, compareTab, exportTab]}
     />
   )

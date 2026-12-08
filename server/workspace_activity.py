@@ -25,12 +25,20 @@ def activity(current=Depends(admin)):
         template_to_group={r[0]:r[1] for r in db.execute("SELECT id,json_extract(body,'$.group_id') FROM objects WHERE kind='templates' AND deleted=0")}
         group_map={g['id']:g for g in groups}
         progress={}
-        for tid, status, cnt in db.execute("SELECT json_extract(body,'$.template_id'),json_extract(body,'$.status'),COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 GROUP BY 1,2"):
+        for tid, cnt in db.execute("""SELECT a.template_id, COUNT(*) FROM review_allocations a
+            JOIN objects s ON s.id=a.submission_id AND s.deleted=0 AND json_extract(s.body,'$.status')='ready'
+            GROUP BY 1"""):
             group=group_map.get(template_to_group.get(tid))
             if not group:continue
             pid=subjects.get(group.get('subject_id'),{}).get('project_id')
             counts=progress.setdefault(pid,{'completed':0,'total':0});counts['total']+=cnt
-            if status=='completed':counts['completed']+=cnt
+        for tid, cnt in db.execute("""SELECT json_extract(t.body,'$.template_id'), COUNT(DISTINCT (json_extract(t.body,'$.submission_id') || ':' || json_extract(t.body,'$.question_id') || ':' || json_extract(t.body,'$.user_id')))
+            FROM objects t WHERE t.kind='tasks' AND t.deleted=0 AND json_extract(t.body,'$.status')='completed' GROUP BY 1"""):
+            group=group_map.get(template_to_group.get(tid))
+            if not group:continue
+            pid=subjects.get(group.get('subject_id'),{}).get('project_id')
+            counts=progress.setdefault(pid,{'completed':0,'total':0});counts['completed']+=cnt
+            if counts['completed']>counts['total']:counts['total']=counts['completed']
         exams=[]
         for project in projects:
             cohort=[g for g in groups if subjects.get(g.get('subject_id'),{}).get('project_id')==project['id']]

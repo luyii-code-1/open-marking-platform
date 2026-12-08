@@ -95,6 +95,8 @@ def collect(db,identifier):
         assets.update(item.get('alignment_history',[]))
         if item.get('background_asset_id'):assets.add(item['background_asset_id'])
         if item.get('conversion_id'):selected.add(item['conversion_id'])
+        if isinstance(item.get('grade_conversions'), dict):
+            selected.update(cid for cid in item['grade_conversions'].values() if cid)
         if item.get('asset_id'):assets.add(item['asset_id'])
         assets.update(q['image_asset_id'] for q in item.get('questions',[]) if q.get('image_asset_id'))
         assets.update(o['asset_id'] for o in item.get('region_overrides',{}).values() if o.get('asset_id'))

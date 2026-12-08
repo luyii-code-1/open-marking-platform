@@ -74,6 +74,8 @@ function StudentObjectiveDrawer({
   const urlsRef = useRef<string[]>([])
 
   const [draft, setDraft] = useState<Record<string, string[]>>({})
+  const [editedQids, setEditedQids] = useState<string[]>([])
+  const editedQidsRef = useRef<Set<string>>(new Set())
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const [reprocessingSubmissionId, setReprocessingSubmissionId] = useState<string | null>(null)
@@ -90,6 +92,8 @@ function StudentObjectiveDrawer({
     setLoadedSubmissionId('')
     if (!student) return
     setDraft({ ...(student.selections || {}) })
+    setEditedQids([])
+    editedQidsRef.current = new Set()
     setReason(student.correction_reason || '对照原卷核对客观题')
     setActiveQid(questions[0]?.id || '')
     setZoom(1)
@@ -151,6 +155,8 @@ function StudentObjectiveDrawer({
 
   function toggleOption(q: Row, letter: string) {
     if (published || student?.status === 'absent') return
+    editedQidsRef.current.add(q.id)
+    setEditedQids(prev => (prev.includes(q.id) ? prev : [...prev, q.id]))
     setDraft(prev => {
       const current = prev[q.id] || []
       if (q.type === 'single') {
@@ -163,8 +169,10 @@ function StudentObjectiveDrawer({
 
   const changedEntries = useMemo(() => {
     if (!student) return {}
+    const edited = new Set(editedQids)
     const out: Record<string, string[]> = {}
     for (const q of questions) {
+      if (!edited.has(q.id)) continue
       const before = [...(student.selections?.[q.id] || [])].sort()
       const after = [...(draft[q.id] || [])].sort()
       if (JSON.stringify(before) !== JSON.stringify(after)) {
@@ -172,7 +180,7 @@ function StudentObjectiveDrawer({
       }
     }
     return out
-  }, [student, questions, draft])
+  }, [student, questions, draft, editedQids])
 
   async function saveChanges() {
     if (!student) return
@@ -212,7 +220,13 @@ function StudentObjectiveDrawer({
         'POST',
       )
       if (activeSubmissionIdRef.current === targetSubId) {
-        setDraft({ ...(res.selections || {}) })
+        setDraft(prev => {
+          const next = { ...(res.selections || {}) }
+          for (const qid of editedQidsRef.current) {
+            if (qid in prev) next[qid] = prev[qid]
+          }
+          return next
+        })
       }
       if (res.failed_pages?.length) {
         message.warning(`已重识别 ${res.updated_pages} 页，另有 ${res.failed_pages.length} 页失败`)

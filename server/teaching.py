@@ -28,7 +28,7 @@ class TeacherProfileConfig(BaseModel):
     subjects: list[str] = Field(default_factory=list, max_length=100)
     grade_ids: list[str] = Field(default_factory=list, max_length=20)
     tags: list[str] = Field(default_factory=list, max_length=20)
-    school_tags: list[str] = Field(default_factory=list, max_length=20)
+    school_tags: list[str] | None = None
     permission_scopes: dict | None = None
     class_ids: list[str] | None = None
     homeroom_class_ids: list[str] | None = None
@@ -64,10 +64,12 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
         raise HTTPException(404, '教师账号不存在')
     if actor_role == 'manager' and row['role'] != 'teacher':
         raise HTTPException(403, '管理教师只能维护普通教师配置')
+    existing_profile = get(db, teacher_id, 'teacher-profiles') or {}
     clean_subjects = sorted({s.strip() for s in config.subjects if s and s.strip()})
     valid_grades = {g['id'] for g in objects(db, 'grades')}
     clean_grade_ids = [gid for gid in dict.fromkeys(config.grade_ids) if gid in valid_grades]
-    clean_school_tags = sorted({s.strip() for s in config.school_tags if s and s.strip()})[:20]
+    raw_school_tags = existing_profile.get('school_tags') or [] if config.school_tags is None else config.school_tags
+    clean_school_tags = sorted({s.strip() for s in raw_school_tags if s and s.strip()})[:20]
 
     # Ensure any newly typed school tag exists in 'tags' with category='school'
     existing_tags_by_name = {t['name']: t for t in objects(db, 'tags')}
@@ -88,7 +90,6 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
         school_name_set.add(t)
     clean_tags = sorted({t.strip() for t in config.tags if t and t.strip() and t.strip() != '班主任' and t.strip() not in school_name_set})[:20]
 
-    existing_profile = get(db, teacher_id, 'teacher-profiles') or {}
     if config.permission_scopes is not None:
         raw_scopes = config.permission_scopes if isinstance(config.permission_scopes, dict) else {}
         clean_scopes = {}
@@ -326,6 +327,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if gid in visible_group_ids:
             subs_by_group.setdefault(gid, []).append(sub)
 
+    from .conversion_bindings import resolve as resolve_conversion
     cards_by_project: dict[str, list[dict]] = {}
     for card in objects(db, 'groups'):
         if not card.get('template_id') or card['id'] not in visible_group_ids:
@@ -335,16 +337,27 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             continue
         subj_name = str(subj.get('name') or '').strip()
         is_published = bool(card.get('frozen'))
-        members = group_students(db, card) or []
-        cids = {s.get('class_id') for s in members if s.get('class_id') in visible_classes_by_id}
-        for sub in subs_by_group.get(card['id'], []):
-            stu = student_by_id.get(sub.get('student_id'), {}) if card.get('grade_id') else sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})
-            cid = stu.get('class_id')
-            if cid in visible_classes_by_id:
-                cids.add(cid)
+        if is_published:
+            snap = get(db, card.get('result_snapshot_id'), 'result-snapshots')
+            if snap:
+                cids = {r.get('class_id') for r in (snap.get('rows') or []) if r.get('class_id') in visible_classes_by_id}
+            else:
+                cids = {
+                    (sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})).get('class_id')
+                    for sub in subs_by_group.get(card['id'], [])
+                } & set(visible_classes_by_id)
+        else:
+            members = group_students(db, card) or []
+            cids = {s.get('class_id') for s in members if s.get('class_id') in visible_classes_by_id}
+            for sub in subs_by_group.get(card['id'], []):
+                stu = student_by_id.get(sub.get('student_id'), {}) if card.get('grade_id') else sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})
+                cid = stu.get('class_id')
+                if cid in visible_classes_by_id:
+                    cids.add(cid)
         allowed_cids = sorted(cid for cid in cids if ctx.can_view(cid, subj_name, published=is_published))
         if not allowed_cids:
             continue
+        resolved_card = resolve_conversion(db, card)
         cards_by_project.setdefault(subj['project_id'], []).append({
             'id': card['id'],
             'name': card.get('name') or '',
@@ -352,7 +365,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'grade': grades.get(card.get('grade_id'), ''),
             'class_ids': allowed_cids,
             'published': is_published,
-            'conversion_enabled': bool(card.get('conversion_id')),
+            'conversion_enabled': bool(resolved_card.get('conversion_id')),
         })
 
     exams_by_class: dict[str, list[dict]] = {cid: [] for cid in visible_classes_by_id}
@@ -472,10 +485,27 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if user_id in ((a.get('user_ids') or []) + (a.get('arbitrator_ids') or []))
     }
     assigned_groups = len({t['group_id'] for t in objects(db, 'templates') if t['id'] in assigned_templates})
+    import time as _time
+    now_ts = _time.time()
     pending_tasks = db.execute(
-        "SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed'",
+        """SELECT COUNT(*) FROM review_allocations a
+           JOIN objects s ON s.id=a.submission_id AND s.deleted=0 AND json_extract(s.body,'$.status')='ready'
+           WHERE a.user_id=?
+             AND NOT EXISTS (
+                 SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
+                 AND json_extract(t.body,'$.submission_id')=a.submission_id
+                 AND json_extract(t.body,'$.question_id')=a.question_id
+                 AND json_extract(t.body,'$.user_id')=a.user_id
+                 AND json_extract(t.body,'$.status')='completed'
+             )""",
         (user_id,),
     ).fetchone()[0]
+    if pending_tasks == 0:
+        pending_tasks = db.execute(
+            "SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed' AND CAST(COALESCE(json_extract(body,'$.expires_at'),0) AS DOUBLE PRECISION)>?",
+            (user_id, now_ts),
+        ).fetchone()[0]
+    published_exams = [e for e in recent_exams if any(c.get('published') for c in (e.get('cards') or []))]
 
     return {
         'summary': {
@@ -484,6 +514,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'homeroom_count': homeroom_count,
             'student_count': sum(item['student_count'] for item in class_items),
             'exam_count': len(recent_exams),
+            'published_exam_count': len(published_exams),
             'assigned_groups': assigned_groups,
             'pending_tasks': pending_tasks,
         },
@@ -493,6 +524,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         'classes': class_items,
         'scoped_classes': scoped_class_items,
         'recent_exams': recent_exams,
+        'published_exams': published_exams,
     }
 
 

@@ -85,8 +85,10 @@ def delete_package(identifier:str,body:dict,current=Depends(admin)):
         if project and not project.get('scans_purged'):
             for entry in find(db,'archive-files',archive_id=identifier):
                 relative=entry.get('relative') or entry.get('path')
-                if relative and relative.startswith('pages/') and get(db,relative.split('/')[1].split('.')[0],'pages') and not local_path(relative).is_file():
-                    raise HTTPException(409,'此归档仍用于原卷回取，请先恢复扫描文件或明确清理原卷')
+                if relative and relative.startswith('pages/') and get(db,relative.split('/')[1].split('.')[0],'pages'):
+                    lp=local_path(relative)
+                    if not lp.is_file() or (entry.get('sha256') and checksum(lp)!=entry['sha256']):
+                        raise HTTPException(409,'此归档仍用于原卷回取（本地副本缺失或已损坏），请先恢复扫描文件或明确清理原卷')
         path=package_path(archive['id'])
         digest=checksum(path) if path.is_file() else None
         if body.get('sha256')!=digest:raise HTTPException(409,'归档已变化，请重新预览')

@@ -24,7 +24,8 @@ def list_electives(current=Depends(admin)):
 
 def extract_elective_rows(data, filename, subject=''):
     subject = (subject or '').strip()
-    if filename.lower().endswith('.xlsx'):
+    lower_name = (filename or '').lower()
+    if lower_name.endswith('.xlsx') or lower_name.endswith('.csv'):
         import io
         from .student_import import read_file
         from .roster_import import HEADERS
@@ -43,6 +44,7 @@ def extract_elective_rows(data, filename, subject=''):
             else list(tables.values())
         )
         extracted = []
+        matched_matrix = False
         for headers, records in target_sheets:
             mapped = [HEADERS.get(str(h).strip()) for h in headers]
             if mapped.count('candidate_number') != 1:
@@ -51,6 +53,8 @@ def extract_elective_rows(data, filename, subject=''):
             n_idx = mapped.index('name') if 'name' in mapped else None
             subj_idx = headers.index(subject) if subject and subject in headers else None
             lang_idx = next((headers.index(h) for h in ('外语', '语种', '外语语种') if h in headers), None)
+            if subj_idx is not None or (subject in ('日语', '英语') and lang_idx is not None):
+                matched_matrix = True
             for line, row in records:
                 if subj_idx is not None:
                     marker = (row[subj_idx] if subj_idx < len(row) else '').strip()
@@ -66,7 +70,7 @@ def extract_elective_rows(data, filename, subject=''):
                     'candidate_number': row[c_idx] if c_idx < len(row) else '',
                     'name': row[n_idx] if n_idx is not None and n_idx < len(row) else '',
                 })
-        if extracted:
+        if matched_matrix or extracted:
             return extracted
     return read_rows(data, filename)
 

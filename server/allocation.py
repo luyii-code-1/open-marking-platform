@@ -174,7 +174,15 @@ def progress(db, template_id, question_id, assignment, user_id=None):
     """Report ordinary and arbitration work separately, including retained work."""
     sql = """SELECT a.user_id,a.round,a.submission_id FROM review_allocations a
         JOIN objects s ON s.id=a.submission_id AND s.deleted=0
-        WHERE a.template_id=? AND a.question_id=? AND json_extract(s.body,'$.status')='ready'"""
+        LEFT JOIN review_results r ON r.submission_id=a.submission_id AND r.question_id=a.question_id
+        WHERE a.template_id=? AND a.question_id=? AND json_extract(s.body,'$.status')='ready'
+          AND (a.round != 3 OR r.final_cents IS NULL OR EXISTS(
+              SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
+              AND json_extract(t.body,'$.submission_id')=a.submission_id
+              AND json_extract(t.body,'$.question_id')=a.question_id
+              AND json_extract(t.body,'$.user_id')=a.user_id
+              AND json_extract(t.body,'$.status')='completed'
+          ))"""
     params = [template_id, question_id]
     filters = dict(template_id=template_id, question_id=question_id, status='completed')
     if user_id is not None:

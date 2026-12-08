@@ -172,8 +172,11 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
             has_override = bool(overrides)
             wrong_count = 0
 
+            sub_template = get(db, sub.get('template_id'), 'templates') if sub.get('template_id') and sub.get('template_id') != template.get('id') else template
+            sub_q_map = {q['id']: q for q in (sub_template or template).get('questions', [])}
             for item in objective_questions:
                 qid = item['id']
+                score_item = sub_q_map.get(qid) or item
                 raw_sel = sorted({ch for p in sub_pages for ch in p.get('selections', {}).get(qid, [])})
                 orig_map[qid] = raw_sel
                 eff_sel = sorted(overrides[qid]) if qid in overrides else raw_sel
@@ -193,15 +196,15 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
                 else:
                     if len(eff_sel) > 1:
                         st['multi_count'] += 1
-                        if item.get('type') == 'single':
+                        if score_item.get('type') == 'single':
                             has_multi = True
                     for ch in eff_sel:
                         if ch in st['option_counts']:
                             st['option_counts'][ch] += 1
 
-                answer = item.get('answer') or []
+                answer = score_item.get('answer') or []
                 if answer:
-                    cents = objective_score(eff_sel, answer, item.get('points', 0), item.get('rule'))
+                    cents = objective_score(eff_sel, answer, score_item.get('points', 0), score_item.get('rule'))
                     total_cents += cents
                     st['score_sum_cents'] += cents
                     pts = cents / 100
@@ -397,7 +400,11 @@ def reprocess_submission_objective(
         group = require(db, submission['group_id'], 'groups')
         if group.get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        current_sub_pages = set(submission.get('pages') or [])
         for page, filtered in computed:
+            if page['id'] not in current_sub_pages:
+                failed_pages.append({'page_id': page['id'], 'reason': '页面已被补扫替换，已忽略旧页面识读结果'})
+                continue
             current_page = require(db, page['id'], 'pages')
             writable(db, 'pages', current_page)
             if current_page.get('excluded') or current_page.get('normalized_sha256') != page.get('normalized_sha256'):

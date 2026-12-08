@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Literal
@@ -126,6 +127,7 @@ def information(db, kind, identifier, policy=POLICY):
         'runtime_allocations': totals['review_allocations'], 'runtime_regrades': totals['regrade_queue'],
         'retained_archives': db.execute("SELECT COUNT(*) FROM objects WHERE kind='archives' AND deleted=0 AND json_extract(body,'$.project_id')=?", (project['id'],)).fetchone()[0],
         'scan_pages': counts.get('pages',0),
+        'scans_purged': bool(project.get('scans_purged')),
         'cancel_pending_jobs': totals['jobs'] - db.execute("SELECT COUNT(*) FROM deletion_jobs j JOIN objects o ON o.id=j.id WHERE json_extract(o.body,'$.status')='running'").fetchone()[0],
         'invalidate_release_plans': len(release_plans), 'blockers': blockers, 'fingerprint': digest.hexdigest(),
     }, release_plans, subject
@@ -219,17 +221,40 @@ def confirm(identifier: str, body: dict, current=Depends(admin)):
         value, release_plans, subject = information(db, plan['target']['kind'], plan['target']['id'])
         if value['blockers']: raise HTTPException(409, value['blockers'][0]['reason'])
         if value['fingerprint'] != plan['fingerprint']: raise HTTPException(409, '扫描、评分或关联记录已变化，请重新预览删除范围')
+        skip_archive=bool(body.get('skip_archive',False))
+        if value.get('scans_purged') and not skip_archive:
+            raise HTTPException(409, '该考试的扫描文件已清理，无法再生成归档，请勾选「不归档，直接删除」后重新确认')
         db.execute('INSERT INTO deletion_locks VALUES(?,?,?)',(plan['project_id'],identifier,time.time()))
         cancel_related(db,identifier,current['id'],release_plans)
         from .jobs import create_job
         job=create_job(db,'delete-hierarchy',{'plan_id':identifier},plan['project_id'],current['id'])
         value,_,_=information(db,plan['target']['kind'],plan['target']['id'])
-        skip_archive=bool(body.get('skip_archive',False))
         plan.update(status='queued',reason=reason.strip(),skip_archive=skip_archive,confirmed_at=time.time(),locked_fingerprint=value['fingerprint'],job_id=job['id'],archive_id=None if skip_archive else str(uuid4()))
         put(db,'deletion-plans',plan,current['id'])
     from .jobs import dispatch
     dispatch(job['id'],background=True)
     return public(plan)
+
+
+@router.post('/deletion-plans/{identifier}/cancel')
+def cancel_failed_plan(identifier: str, current=Depends(admin)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        plan = require(db, identifier, 'deletion-plans')
+        if plan['status'] == 'completed':
+            raise HTTPException(409, '删除任务已完成，无法取消')
+        if plan['status'] == 'cancelled':
+            return public(plan)
+        job = get(db, plan.get('job_id'), 'jobs') if plan.get('job_id') else None
+        if job and job.get('status') in ('pending', 'running'):
+            raise HTTPException(409, '删除任务正在执行，无法取消')
+        done_row = db.execute('SELECT 1 FROM deletion_files WHERE plan_id=? AND done=1 LIMIT 1', (identifier,)).fetchone()
+        if done_row:
+            raise HTTPException(409, '已开始清理扫描文件，无法取消，请排查后重试原任务')
+        db.execute('DELETE FROM deletion_files WHERE plan_id=?', (identifier,))
+        db.execute('DELETE FROM deletion_locks WHERE project_id=? AND plan_id=?', (plan['project_id'], identifier))
+        plan.update(status='cancelled', cancelled_at=time.time(), phase='已取消')
+        return public(put(db, 'deletion-plans', plan, current['id']))
 
 
 def validate_archive(db,plan,data):
@@ -259,6 +284,14 @@ def unchanged(db,plan,ownership):
     return subject
 
 
+def _valid_remote_page_key(key: str, project_id: str, page_id: str, suffix: str) -> bool:
+    relative = 'pages/' + page_id + suffix
+    if key in (relative, f'projects/{project_id}/{relative}'):
+        return True
+    pattern = rf'^(?:projects/{re.escape(project_id)}/)?pages/{re.escape(page_id)}-[0-9a-fA-F]{{64}}{re.escape(suffix)}$'
+    return bool(re.fullmatch(pattern, key or ''))
+
+
 def prepare_files(db,plan,manifest):
     from .storage import for_reference,local_path
     entries={e['path']:e for e in manifest}
@@ -276,7 +309,7 @@ def prepare_files(db,plan,manifest):
                 for r in refs:for_reference(r)
             except Exception:raise HTTPException(409,'远端扫描文件位置与登记不一致，请检查原连接后重试')
             # Remote keys must be scoped to this exact project and scan file.
-            if any(r['key'] not in (relative,'projects/'+plan['project_id']+'/'+relative) or r.get('project_id') not in (None,plan['project_id']) for r in refs):raise HTTPException(409,'远端扫描文件归属不一致')
+            if any(not _valid_remote_page_key(r.get('key',''),plan['project_id'],page['id'],suffix) or r.get('project_id') not in (None,plan['project_id']) for r in refs):raise HTTPException(409,'远端扫描文件归属不一致')
             files.append((plan['id'],relative,entry['sha256'],entry['size'],json.dumps(refs,ensure_ascii=False)))
     db.executemany('INSERT INTO deletion_files(plan_id,relative,sha256,size,remote_refs) VALUES(?,?,?,?,?)',files)
     plan.update(files_prepared=True,file_count=len(files),remote_files=sum(bool(json.loads(f[4])) for f in files))
@@ -335,7 +368,7 @@ def prepare_files_direct(db,plan):
             try:
                 for r in refs:for_reference(r)
             except Exception:raise HTTPException(409,'远端扫描文件位置与登记不一致，请检查原连接后重试')
-            if any(r['key'] not in (relative,'projects/'+plan['project_id']+'/'+relative) or r.get('project_id') not in (None,plan['project_id']) for r in refs):raise HTTPException(409,'远端扫描文件归属不一致')
+            if any(not _valid_remote_page_key(r.get('key',''),plan['project_id'],page['id'],suffix) or r.get('project_id') not in (None,plan['project_id']) for r in refs):raise HTTPException(409,'远端扫描文件归属不一致')
             size=path.stat().st_size if path.exists() else 0
             files.append((plan['id'],relative,'',size,json.dumps(refs,ensure_ascii=False)))
     db.executemany('INSERT INTO deletion_files(plan_id,relative,sha256,size,remote_refs) VALUES(?,?,?,?,?)',files)

@@ -80,8 +80,21 @@ DAILY_RETENTION = 5
 def prune_daily(actor):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        rows=[r for r in inventory(db) if r['origin']=='automatic' and r['available']]
-        for row in rows[DAILY_RETENTION:]:
+        verified=[]
+        for r in inventory(db):
+            if r['origin']!='automatic' or not r['available']:
+                continue
+            path=database.ROOT/'backups'/backup_filename(r)
+            if path.is_symlink() or not path.is_file():
+                continue
+            if r.get('sha256'):
+                try:
+                    if checksum(path)!=r['sha256']:
+                        continue
+                except OSError:
+                    continue
+            verified.append(r)
+        for row in verified[DAILY_RETENTION:]:
             path=database.ROOT/'backups'/backup_filename(row)
             if not path.is_symlink():
                 path.unlink(missing_ok=True)

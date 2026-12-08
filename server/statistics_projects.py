@@ -276,7 +276,8 @@ def _detailed_responses(db, group, template, grades=None):
         grade = grades.get(cls.get('grade_id'), {})
         items.append({
             'id': sub['id'],
-            'candidate_number': str(student.get('candidate_number') or sub.get('candidate_number') or ''),
+            'candidate_number': str(sub.get('candidate_number') or student.get('candidate_number') or ''),
+            'primary_candidate_number': str(student.get('candidate_number') or ''),
             'student_name': str(student.get('name') or ''),
             'class_id': str(cls.get('id') or ''),
             'class_name': str(cls.get('name') or '未分班'),
@@ -343,7 +344,7 @@ def _filter_detailed(items, template, class_ids=None, class_tags=None, q='', que
             continue
         if wanted_tags and not (set(item['tags']) & wanted_tags):
             continue
-        if term and not any(term in str(item.get(k, '')).casefold() for k in ('student_name', 'candidate_number', 'class_name', 'grade_name')):
+        if term and not any(term in str(item.get(k, '')).casefold() for k in ('student_name', 'candidate_number', 'primary_candidate_number', 'class_name', 'grade_name')):
             continue
         if target_q is not None and wanted_opt:
             state, joined = _classify_answer(target_q, item['selections'].get(target_q['id'], []))

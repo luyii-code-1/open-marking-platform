@@ -1199,7 +1199,7 @@ public sealed class DesktopController : IDisposable
     }
 
     private static string RoomKey(BatchRow sheet)=>string.Join(",",Json(sheet.RoomTagsJson).EnumerateArray().Select(tag=>Text(tag,"id")).OrderBy(id=>id));
-    private static string ScopeKey(BatchRow sheet)=>sheet.LocalGroupId.Length>0?OnlineWorkspace.ScopeKeyForLocal(sheet):"room:"+RoomKey(sheet);
+    private static string ScopeKey(BatchRow sheet)=>sheet.LocalGroupId.Length>0?OnlineWorkspace.ScopeKeyForLocal(sheet):"batch:"+sheet.Id;
     public Task Tick()=>Tick(null);
     private async Task Tick(BatchRow[]? requested)
     {

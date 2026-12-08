@@ -264,7 +264,9 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
               let target: ExamLocation = { ...base, section: 'overview' }
               try {
                 const saved = JSON.parse(sessionStorage.getItem(returnKey) || 'null')
-                if (saved?.location?.groupId === group.id && saved.location.section !== 'template') target = saved.location
+                if (saved?.location?.groupId === group.id && saved.location.section !== 'template') {
+                  target = { ...saved.location, gradeId: base.gradeId }
+                }
               } catch {}
               go(target)
             }}
@@ -358,13 +360,15 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                   grades={grades.data}
                   statistics={statistics}
                   onSaved={async updated => {
-                    if (!statistics && project && subject) {
+                    const expectedGroupId = group.id
+                    const expectedHash = window.location.hash
+                    await refresh()
+                    if (!statistics && project && subject && window.location.hash === expectedHash) {
                       const nextGradeId = String(updated?.grade_id || '') || unassignedGrade
                       if (nextGradeId !== gradeId) {
-                        navigate(examPath({ ...location, projectId: project.id, subjectId: subject.id, gradeId: nextGradeId, groupId: group.id }), true)
+                        navigate(examPath({ ...location, projectId: project.id, subjectId: subject.id, gradeId: nextGradeId, groupId: expectedGroupId }), true)
                       }
                     }
-                    await refresh()
                   }}
                 />
               )}

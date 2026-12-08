@@ -219,7 +219,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                       onNavigate(toPageTarget(lessonPath({
                         project: exam.project_id,
                         cls: clsId,
-                        card: exam.cards[0]?.id,
+                        card: (exam.cards.find((c: any) => c.published) || exam.cards[0])?.id,
                       })))
                     }}
                   >

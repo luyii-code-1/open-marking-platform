@@ -244,6 +244,7 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
         })
 
     target_rows = {}
+    protected_users = set()
     for identifier in ids:
         if kind == 'users':
             row = db.execute('SELECT id, name, username, role FROM users WHERE id=?', (identifier,)).fetchone()
@@ -254,6 +255,7 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
             target_rows[identifier] = row_dict
             targets.append({'kind': kind, 'kind_label': KIND_LABELS[kind], 'id': identifier, 'name': label})
             if row_dict['role'] != 'teacher':
+                protected_users.add(identifier)
                 add_blocker('users', identifier, label, '只可删除普通教师账号')
             else:
                 for table, text in (
@@ -526,13 +528,16 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
         'cascade_unlinks': cascade_unlinks,
         'unlink_specs': unlink_specs,
         'blockers': blockers,
-        'force_allowed': not protected_grade_cards,
+        'protected_users': bool(protected_users),
+        'force_allowed': not protected_grade_cards and not protected_users,
         'can_delete': len(blockers) == 0,
         'requires_cascade': len(blockers) == 0 and (len(cascade_deletes) > 0 or len(cascade_unlinks) > 0),
     }
 
 
 def _execute_plan(db, plan, current, cascade: bool, force: bool = False):
+    if plan.get('protected_users'):
+        raise HTTPException(403, '只可删除普通教师账号，受保护的特权账号不可删除')
     if not plan['force_allowed']:
         raise HTTPException(409, '该年级仍是统计题卡的适用年级，请先调整题卡的适用年级')
     if plan['blockers'] and not force:
@@ -556,6 +561,8 @@ def _execute_plan(db, plan, current, cascade: bool, force: bool = False):
     # 2. Delete cascaded objects first, then targets
     def remove_one(item_kind, oid, row):
         if item_kind == 'users':
+            if row.get('role') != 'teacher':
+                raise HTTPException(403, '只可删除普通教师账号，受保护的特权账号不可删除')
             db.execute(
                 "UPDATE objects SET deleted=1 WHERE kind IN ('passkey','auth-challenge','recovery-code','teacher-profiles') AND (id=? OR json_extract(body,'$.user_id')=?)",
                 (oid, oid),

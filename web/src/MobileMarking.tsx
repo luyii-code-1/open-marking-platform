@@ -455,9 +455,9 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     }
     await action.run('skip', async () => {
       try {
-        await settleReviewWrites()
+        await settleReviewWrites(workspace.user.id)
         if (task.status === 'claimed' || task.regrading) await send(`/tasks/${task.id}/skip`)
-        await forgetReview(workspace.user.id, task.id)
+        await forgetReview(workspace.user.id, task.id, true)
         await advance(task.id, true)
       } catch (e) {
         setError((e as Error).message)

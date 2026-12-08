@@ -484,6 +484,7 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
                     face['absent'] = _mm_box(layout['absent'], dimensions, '缺考格')
         if 'redact_regions' in layout:
             redact_boxes = [_mm_box(box, dimensions, '身份遮挡区') for box in layout['redact_regions']]
+            face.pop('identity_regions', None)
             if redact_boxes:
                 face['redact_regions'] = redact_boxes
             else:

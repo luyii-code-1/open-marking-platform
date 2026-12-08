@@ -57,7 +57,7 @@ def progress(db,tag):
             'remaining_students':max(0,expected-scanned-absent) if expected is not None else None,
             'over_expected':max(0,scanned+absent-expected) if expected is not None else 0,
             'pending_pages':sum(p['id'] not in confirmed_pages and not p.get('linked_submission_id') for p in pages),
-            'exception_pages':sum(p.get('status') in ('error','exception') for p in pages)}
+            'exception_pages':sum(p.get('status') in ('error','exception','needs_review','quarantined') for p in pages)}
 
 
 def snapshot(db,project_id,identifiers,group=None):
@@ -155,12 +155,13 @@ def export_csv(headers,rows,filename):
 
 @router.get('/exports/scans')
 def export_scans(project_id:str|None=None,room_tag_id:str|None=None,group_id:str|None=None,
-                 statistics_grade_id:str|None=None,current=Depends(admin)):
+                 statistics_grade_id:str|None=None,status:str|None=None,current=Depends(admin)):
     with connect() as db:
         batches=[b for b in objects(db,'scan-batches') if includes(b,room_tag_id)
                  and (not group_id or b['group_id']==group_id)
                  and (not project_id or project_for_group(db,b['group_id'])==project_id)
-                 and (statistics_grade_id is None or b.get('statistics_grade_id')==statistics_grade_id)]
+                 and (statistics_grade_id is None or b.get('statistics_grade_id')==statistics_grade_id)
+                 and (not status or b.get('status')==status)]
         scoped_project=project_id or (project_for_group(db,group_id) if group_id else None)
         grade_names={g['id']:g['name'] for g in objects(db,'grades')}
         statistics_projects={p['id'] for p in find(db,'projects',category='statistics')}
@@ -179,13 +180,29 @@ def export_scans(project_id:str|None=None,room_tag_id:str|None=None,group_id:str
 
 
 @router.get('/exports/exceptions')
-def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:str|None=None,current=Depends(admin)):
+def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:str|None=None,school_tag:str|None=None,current=Depends(admin)):
+    from .school import entity_school_tags, school_tag_names
     with connect() as db:
+        school_names=school_tag_names(db)
+        groups_map={g['id']:g for g in objects(db,'groups')}
+        subjects_map={s['id']:s for s in objects(db,'subjects')}
+        projects_map={p['id']:p for p in objects(db,'projects')}
+        classes_map={c['id']:c for c in objects(db,'classes')}
+        students_map={s['id']:s for s in objects(db,'students')}
         values=[]
         for v in objects(db,'exceptions'):
             if v.get('kind')=='excellent':continue
             source=exception_source(db,v)
-            values.append({**v,'room_tags':view(db,source.get('room_tags',[])),'group_id':v.get('group_id') or source.get('group_id')})
+            gid=v.get('group_id') or source.get('group_id')
+            grp=groups_map.get(gid) or {}
+            subj=subjects_map.get(grp.get('subject_id')) or {}
+            proj=projects_map.get(subj.get('project_id')) or {}
+            stu=students_map.get(source.get('student_id') or v.get('student_id')) or source.get('student_snapshot') or {}
+            cls=classes_map.get(stu.get('class_id')) or {}
+            entity_schools=list(dict.fromkeys([*entity_school_tags(cls.get('tags'),school_names),*entity_school_tags(stu.get('tags'),school_names)]))
+            item_schools=entity_schools or list(proj.get('school_tags') or [])
+            if school_tag and school_tag not in item_schools:continue
+            values.append({**v,'room_tags':view(db,source.get('room_tags',[])),'group_id':gid})
         values=[v for v in values if includes(v,room_tag_id) and (not group_id or v.get('group_id')==group_id) and (not status or v['status']==status)]
         if group_id and (get(db,project_for_group(db,group_id),'projects') or {}).get('category')=='statistics':
             return export_csv(['记录编号','类型','说明','状态','核查结论'],

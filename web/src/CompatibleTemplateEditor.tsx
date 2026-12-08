@@ -179,7 +179,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const [editDrag, setEditDrag] = useState<EditDrag>()
   const [aiJsonText, setAiJsonText] = useState('')
   const [aiImportMode, setAiImportMode] = useState<'replace' | 'append'>('replace')
-  const [aiScopes, setAiScopes] = useState<string[]>(['anchors', 'candidate', 'absent', 'choices', 'subjective'])
+  const [aiScopes, setAiScopes] = useState<string[]>(['anchors', 'candidate', 'absent', 'redact', 'choices', 'subjective'])
   const [promptPreviewOpen, setPromptPreviewOpen] = useState<'layout' | 'corners'>()
   const imgRef = useRef<HTMLImageElement | null>(null)
   const { message } = App.useApp()
@@ -1002,8 +1002,12 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
       nextFace = { ...nextFace, absent: layout.absent }
       summary.push('缺考格')
     }
-    if (layout.redactRegions.length > 0) {
-      nextFace = { ...nextFace, redact_regions: layout.redactRegions }
+    if (scopeSet.has('redact') && layout.redactRegions.length > 0) {
+      const existingRedacts = Array.isArray(nextFace.redact_regions) ? nextFace.redact_regions : []
+      nextFace = {
+        ...nextFace,
+        redact_regions: replacing ? layout.redactRegions : [...existingRedacts, ...layout.redactRegions],
+      }
       summary.push(`身份遮挡区 ${layout.redactRegions.length} 处`)
     }
 
@@ -1283,14 +1287,19 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
                 value={value.sides}
                 onChange={sides => {
                   if (sides === 1) {
-                    const hasBack = !!refs[2] || !!calibrations[2] || !!value.background_assets?.['2'] || (profile.pages['2']?.anchors?.length ?? 0) > 0 || !!profile.pages['2']?.candidate?.length || !!profile.pages['2']?.absent || value.questions.some(q => q.regions.some(r => r.page === 2))
+                    const backFace = profile.pages['2'] as (ExternalPage & { identity_regions?: ImageBox[] }) | undefined
+                    const hasBack = !!refs[2] || !!calibrations[2] || !!value.background_assets?.['2'] || (backFace?.anchors?.length ?? 0) > 0 || !!backFace?.candidate?.length || !!backFace?.absent || (backFace?.redact_regions?.length ?? 0) > 0 || (backFace?.identity_regions?.length ?? 0) > 0 || value.questions.some(q => q.regions.some(r => r.page === 2))
                     if (hasBack) {
-                      message.warning('背面已有标定或题目，请先清理背面后再改为单面')
+                      message.warning('背面已有标定、身份遮挡区或题目，请先清理背面后再改为单面')
                       return
                     }
+                    const nextPages = { ...profile.pages }
+                    delete nextPages['2']
+                    applyTemplateChange({ sides, external_sheet: { ...profile, pages: nextPages } }, true)
+                    if (page === 2) switchPage(1, { targetStep: 0 })
+                    return
                   }
                   applyTemplateChange({ sides }, true)
-                  if (sides === 1 && page === 2) switchPage(1, { targetStep: 0 })
                 }}
                 options={[{ value: 1, label: '单面' }, { value: 2, label: '双面' }]} />
               {!anonymous && <InputNumber aria-label="考号位数" min={1} max={20} value={value.candidate_length} disabled={blocked} addonBefore="考号位数" style={{ width: 136 }}
@@ -1496,6 +1505,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
                       { label: `定位块(${aiParsed.layout.anchors.length})`, value: 'anchors', disabled: !aiParsed.layout.anchors.length },
                       ...(!anonymous && page === 1 ? [{ label: `考号(${aiParsed.layout.candidate?.length || 0}位)`, value: 'candidate', disabled: !aiParsed.layout.candidate?.length }] : []),
                       ...(!statistics && page === 1 ? [{ label: '缺考', value: 'absent', disabled: !aiParsed.layout.absent }] : []),
+                      ...(aiParsed.layout.redactRegions.length ? [{ label: `身份遮挡(${aiParsed.layout.redactRegions.length})`, value: 'redact' }] : []),
                       { label: `${statistics ? '选择题' : '客观题'}(${aiParsed.layout.choices.length})`, value: 'choices', disabled: !aiParsed.layout.choices.length },
                       ...(!statistics ? [{ label: `主观题(${aiParsed.layout.subjective.length})`, value: 'subjective', disabled: !aiParsed.layout.subjective.length }] : []),
                     ]}

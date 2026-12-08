@@ -136,8 +136,7 @@ export function BuildVersionMonitor() {
     setApplying(true)
     setNotice('')
     const fallbackTimer = setTimeout(() => {
-      setForcing(true)
-      void forceReloadClient()
+      setNotice('更新检查耗时较长，已保留当前离线外壳；可稍候或手动点击「强制刷新」。')
     }, AUTO_FORCE_TIMEOUT_SECONDS * 1000)
     try {
       const result = await requestPwaUpdateNow(available.shell_version)

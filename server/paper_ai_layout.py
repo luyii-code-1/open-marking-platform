@@ -565,7 +565,18 @@ def _place(template, proposed, figures, *, compact=False):
         if whole_height is None:
             return False
         if spec.get('section_title'):
-            placed_title = _place_section_title(spec['section_title'], slot, y, width, template, slots, obstacles, min(whole_height, 24))
+            is_fixed_block = style == 'rich' or 'figure_id' in spec or question.get('content_html')
+            if is_fixed_block or not compact:
+                need_after_title = whole_height
+            elif style == 'grid':
+                cell_tmp = float(question.get('cell_size', _GRID_CELL))
+                units_tmp = ceil(spec['characters'] / floor((width - 6) / cell_tmp))
+                need_after_title = 13 + min(units_tmp, 3) * cell_tmp
+            else:
+                units_tmp = spec.get('lines', 1)
+                base_tmp = 7 if style == 'line' else 10
+                need_after_title = base_tmp + min(units_tmp, 3) * _LINE_STEP
+            placed_title = _place_section_title(spec['section_title'], slot, y, width, template, slots, obstacles, need_after_title)
             if placed_title is None:
                 return False
             slot, y = placed_title
@@ -599,11 +610,12 @@ def _place(template, proposed, figures, *, compact=False):
                 return False
             slot, y = next_slot, next_y
             page, left, _ = slots[slot]
-            next_obs_top = min(
-                (item['y'] - 1.5 for item in obstacles
-                 if item['page'] == page and item['x'] < left + width and item['x'] + item['width'] > left and item['y'] + item['height'] > y),
-                default=_BOTTOM,
-            )
+            blocking = [
+                item for item in obstacles
+                if item['page'] == page and item['x'] < left + width and item['x'] + item['width'] > left and item['y'] + item['height'] > y
+            ]
+            next_obs = min(blocking, key=lambda item: item['y'], default=None)
+            next_obs_top = (next_obs['y'] - 1.5) if next_obs is not None else _BOTTOM
             limit_y = min(_BOTTOM, next_obs_top)
             available = floor((limit_y - y - base) / step)
             if available >= min(units, 3):
@@ -617,6 +629,9 @@ def _place(template, proposed, figures, *, compact=False):
                 units -= placed
                 if units and limit_y < _BOTTOM:
                     continue
+            elif next_obs is not None and next_obs['y'] + next_obs['height'] + 2 < _BOTTOM:
+                y = next_obs['y'] + next_obs['height'] + 2
+                continue
             if units:
                 slot += 1
                 if slot < len(slots):
@@ -626,7 +641,7 @@ def _place(template, proposed, figures, *, compact=False):
         if style == 'line' and len(pieces) == 1:
             pieces[0].pop('lines', None)
         elif style == 'line' and len(pieces) > 1:
-            question.pop('lines', None)
+            question['lines'] = sum(p.get('lines', 0) for p in pieces)
             template['auto_subjective_layout'] = False
         question['regions'] = pieces
     return True

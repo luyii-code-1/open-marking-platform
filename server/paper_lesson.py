@@ -74,17 +74,33 @@ def score_bands(values,points):
     return bins
 
 
-def grade_comparison(rows,questions,holds,classes,full_score=None):
+def grade_comparison(rows,questions,holds,classes,full_score=None,submissions_by_id=None,db=None,template=None):
     scores=defaultdict(lambda:defaultdict(list))
     grade_scores=defaultdict(list)
     points_by_key={q['id']:q['points'] for q in questions}
     if full_score is None:full_score=sum(q['points'] for q in questions)
     points_by_key['total']=full_score
+    versions={template['id']:{label(q):q for q in questions}} if template else {}
     for row in rows:
         cls_scores=scores[row['class_id']]
-        if row['status'] in ('absent','unscanned'):continue
+        if row['status'] in ('absent','unscanned','duplicate_subject'):continue
         blocked=holds.get(row['student_id'],set())
-        values={q['id']:row['scores'].get(label(q)) for q in questions if not on_hold(q,blocked)}
+        sub=submissions_by_id.get(row.get('submission_id')) if submissions_by_id and row.get('submission_id') else None
+        version=None
+        if sub and db is not None and template is not None:
+            tid=sub.get('template_id')
+            if tid and tid not in versions:
+                versions[tid]={label(q):q for q in require(db,tid,'templates')['questions']}
+            version=versions.get(tid)
+        values={}
+        for q in questions:
+            if on_hold(q,blocked):continue
+            title=label(q)
+            if version is not None:
+                actual=version.get(title)
+                if not actual or actual.get('type')!=q.get('type') or actual.get('points')!=q.get('points'):
+                    continue
+            values[q['id']]=row['scores'].get(title)
         if row['status']=='completed' and not blocked:values['total']=row['total']
         for key,value in values.items():
             if value is not None:
@@ -104,22 +120,24 @@ def class_questions(db,questions,rows,submissions,template,holds,grade_averages=
     versions={template['id']:{label(q):q for q in questions}}
     read={}
     for row in rows:
-        sub=submissions.get(row['student_id'])
-        if not sub or row['status'] in ('absent','unscanned'):continue
+        if row['status'] in ('absent','unscanned','duplicate_subject'):continue
+        sub=submissions.get(row.get('submission_id')) if row.get('submission_id') else None
+        if not sub:continue
         tid=sub['template_id']
         if tid not in versions:
             versions[tid]={label(q):q for q in require(db,tid,'templates')['questions']}
         options=objective_selections(db,sub) if any(q['type']!='subjective' for q in versions[tid].values()) else {}
-        read[row['student_id']]=(versions[tid],options)
+        read[row['submission_id']]=(versions[tid],options)
     output=[]
     for q in questions:
         title=label(q);values=[];correct=0;graded=0;respondents=0;incomparable=0
         buckets={c:[] for c in 'ABCDEFG'[:q.get('options',4)]}
         buckets['blank']=[]
         for row in rows:
+            sub_id=row.get('submission_id')
+            if not sub_id or sub_id not in read:continue
             sid=row['student_id']
-            if sid not in read:continue
-            version,selections=read[sid]
+            version,selections=read[sub_id]
             actual=version.get(title)
             if not actual or actual['type']!=q['type'] or on_hold(actual,holds.get(sid,set())):continue
             comparable_points=actual.get('points')==q.get('points')
@@ -163,19 +181,17 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
         group=require(db,group_id,'groups')
+        subject_obj=require(db,group['subject_id'],'subjects')
+        project_obj=get(db,subject_obj.get('project_id'),'projects') or {}
+        if group.get('statistics_mode') or project_obj.get('category')=='statistics':
+            raise HTTPException(404,'统计项目请使用统计汇总入口')
         is_pub=bool(group.get('frozen'))
-        if not is_pub:
-            if current['role'] in ('admin','manager'):
-                raise HTTPException(403,'成绩发布后可讲评试卷')
-            from .visibility import class_scope
-            if class_id not in class_scope(db,current['id'],group.get('subject_id'),published=False):
-                raise HTTPException(403,'成绩发布后可讲评试卷')
         allowed=result_class_scope(db,group,current)
         if allowed is not None and class_id not in allowed:raise HTTPException(403,'无权讲评该班本科目')
         classes={c['id']:c for c in objects(db,'classes')}
         if class_id not in classes:raise HTTPException(404,'班级不存在')
         cls=classes[class_id];grade=grade_key(cls)
-        subject=require(db,group['subject_id'],'subjects')['name'].strip()
+        subject=subject_obj['name'].strip()
         peers={cid:c for cid,c in classes.items() if grade_key(c)==grade}
         if allowed is None:
             all_classes=True
@@ -201,17 +217,23 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
                     ids=set(peers)
             else:
                 ids=allowed.intersection(peers)
-        rows=[r for r in card_result_rows(db,group,convert_scores=False) if r['class_id'] in ids]
+        if is_pub:
+            snap=get(db,group.get('result_snapshot_id'),'result-snapshots')
+            base_rows=snap['rows'] if snap else card_result_rows(db,group,convert_scores=False)
+        else:
+            base_rows=card_result_rows(db,group,convert_scores=False)
+        rows=[r for r in base_rows if r['class_id'] in ids]
         own=[r for r in rows if r['class_id']==class_id]
         if not own:raise HTTPException(404,'该班无此题卡的成绩记录')
         template=require(db,group['template_id'],'templates')
         questions=sorted(template['questions'],key=lambda q:q['number'])
         full_score=sum(q['points'] for q in questions)
         submissions=find(db,'submissions',group_id=group_id)
+        subs_by_id={s['id']:s for s in submissions}
         holds=review_holds(db,submissions)
-        chart,grade_ratios=grade_comparison(rows,questions,holds,classes,full_score=full_score)
+        chart,grade_ratios=grade_comparison(rows,questions,holds,classes,full_score=full_score,submissions_by_id=subs_by_id,db=db,template=template)
         chart['grade_wide']=all_classes
-        items=class_questions(db,questions,own,{s['student_id']:s for s in submissions},template,holds,chart['averages'],grade_ratios)
+        items=class_questions(db,questions,own,subs_by_id,template,holds,chart['averages'],grade_ratios)
         weak_order=[item['id'] for _,item in sorted(enumerate(items),key=lambda pair:(pair[1]['raw_score_rate'] is None,pair[1]['raw_score_rate'] if pair[1]['raw_score_rate'] is not None else 0.0,pair[0]))]
         return {'group_id':group_id,'class_id':class_id,'full_score':full_score,
                 'questions':items,'weak_order':weak_order,'comparison':chart}

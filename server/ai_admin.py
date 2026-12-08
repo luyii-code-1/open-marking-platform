@@ -327,6 +327,12 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
 
         for idx, item in enumerate(body.items, 1):
             teacher = _resolve_teacher(users, item.teacher)
+            key_ref = _norm(item.teacher)
+            same_name_matches = [u for u in users if _norm(u['name']) == key_ref] if (not teacher and key_ref) else []
+            if not teacher and len(same_name_matches) > 1:
+                candidates = '、'.join(u['username'] for u in same_name_matches[:10])
+                errors.append({'index': idx, 'teacher': item.teacher, 'error': f'存在多名同名教师（{candidates}），请改用明确账号用户名', 'candidates': [u['username'] for u in same_name_matches]})
+                continue
             if not teacher and body.create_missing:
                 name = item.teacher.strip()
                 uid = str(uuid4())
@@ -377,17 +383,19 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
                     by_cid[cls['id']] = TeacherClassAssignment(class_id=cls['id'], subjects=subs, homeroom=hr)
                 assignments = list(by_cid.values())
 
+            preserved_schools = list(old_prof.get('school_tags') or [])
             cfg = TeacherProfileConfig(
                 subjects=merged_subjects,
                 grade_ids=merged_gids,
                 tags=merged_tags,
+                school_tags=preserved_schools,
                 assignments=assignments,
             )
             if not body.dry_run:
                 res = save_teacher_profile(db, teacher['id'], cfg, current['id'])
                 classes = objects(db, 'classes')
                 profiles[teacher['id']] = res['profile']
-            results.append({'teacher_id': teacher['id'], 'teacher_name': teacher['name'], 'subjects': merged_subjects, 'grade_ids': merged_gids, 'tags': merged_tags})
+            results.append({'teacher_id': teacher['id'], 'teacher_name': teacher['name'], 'subjects': merged_subjects, 'grade_ids': merged_gids, 'tags': merged_tags, 'school_tags': preserved_schools})
 
         return _json({'dry_run': body.dry_run, 'configured': len(results), 'results': results,
                       'created_accounts': created_accounts, 'errors': errors})

@@ -59,7 +59,7 @@ def reflow(template):
     for block in blocks:
         preferred=min(block['slot'],len(slots)-1) if block['first'] else cursor_slot
         start=max(cursor_slot,preferred)
-        height=required_height(block['prompt'],slots[0]['width'],value)
+        height=required_height({**block['prompt'],**({'lines':block['first']['lines']} if block['first'] and isinstance(block['first'].get('lines'),int) and 1<=block['first']['lines']<=100 else {})},slots[0]['width'],value)
         height=max(height,block['minimum'])
         found=None
         for index in range(start,len(slots)):
@@ -74,6 +74,8 @@ def reflow(template):
         region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':block['minimum'],
                 'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
                 'anchor_x':first.get('anchor_x',first.get('x',slot['x'])),'anchor_y':first.get('anchor_y',first.get('y',y))}
+        if isinstance(first.get('lines'), int) and 1 <= first['lines'] <= 100:
+            region['lines'] = first['lines']
         if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
         by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
         cursor_slot=index;cursor_y=y+height+2

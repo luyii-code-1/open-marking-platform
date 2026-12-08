@@ -64,6 +64,11 @@ def display_sources(submission, template, question, answer):
             l, t, r, b = max(x, l), max(y, t), min(right, r), min(bottom, b)
             if l < r and t < b:
                 masks.append([l, t, r-l, b-t])
+        from .review_images import full_sheet_redaction_boxes
+        for rx, ry, rw, rh in full_sheet_redaction_boxes(template, page):
+            l, t, r, b = max(x, rx), max(y, ry), min(right, rx + rw), min(bottom, ry + rh)
+            if l < r and t < b:
+                masks.append([l, t, r - l, b - t])
         region = dict(page=page, x=x/4, y=y/4, width=(right-x)/4, height=(bottom-y)/4)
         result.append({**pieces[0], 'region': region, 'masks': masks})
     return result

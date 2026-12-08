@@ -170,8 +170,11 @@ def login(body: Login,request:Request=None):
         if body.portal=='admin' and row['role'] not in ('admin','manager'):raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
         from .accounts import session
         db.execute('BEGIN IMMEDIATE')
-        value=session(db,dict(row),'password')
-        set_request_actor(request, dict(row))
+        latest=db.execute('SELECT * FROM users WHERE id=?',(row['id'],)).fetchone()
+        if not latest or not hmac.compare_digest(latest['password'],stored) or latest['role']!=row['role']:
+            raise HTTPException(401,'账号凭据或权限已变更，请重新登录')
+        value=session(db,dict(latest),'password')
+        set_request_actor(request, dict(latest))
         return value
 
 
@@ -683,6 +686,12 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         fronts=sorted([p for p in page_list if p['side']=='front'],key=lambda p:p['sequence'])
         backs=sorted([p for p in page_list if p['side']=='back'],key=lambda p:p['sequence'],reverse=batch.get('back_order')=='reverse')
         if not fronts or (template['sides']==2 and len(fronts)!=len(backs)): raise HTTPException(409,'正反面数量不符')
+        if template['sides']==2 and batch.get('back_order')!='reverse':
+            front_seqs=[p['sequence'] for p in fronts]
+            back_by_seq={p['sequence']:p for p in backs}
+            if len(back_by_seq)!=len(backs) or any(seq not in back_by_seq for seq in front_seqs):
+                raise HTTPException(409,'正反面纸张序号不匹配，请核查漏扫或缺面后再确认配页')
+            backs=[back_by_seq[seq] for seq in front_seqs]
         if any(p['status']=='received' for p in page_list):raise HTTPException(425,'页面正在后台识别，请稍后重试')
         if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
         if body and body.get('normal_only') is True:

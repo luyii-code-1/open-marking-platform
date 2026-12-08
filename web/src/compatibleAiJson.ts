@@ -200,7 +200,8 @@ export function buildCompatibleAiPrompt(ctx: AiPromptContext): string {
     '- `choices` 包含题号、`single` 或 `multiple`、3–7 个选项、分值和坐标。优先用 `cells` 按 A、B、C 顺序紧贴每个选项。规则矩阵可用 `box` 加 `direction`（`horizontal` / `vertical`），连续同规格题可用 `numbers`。卷面未标分的客观题暂按 2 分，并在概要标明。',
     ctx.page === 1
       ? `- 正面有考号区时给 \`candidate\`。识别位数，参考 ${ctx.candidateLength} 位。数字 0–9 自上而下用 \`direction: "vertical"\`，从左到右用 \`"horizontal"\`。用 \`box\` 贴合整个矩阵；数字逆序时用 \`reverse: true\`。看到缺考格时给 \`absent\`。`
-      : '- 背面输出定位块和题目区域。',
+      : '- 背面输出定位块和题目区域；若背面存在姓名栏、条码等需要阅卷脱敏的身份区，请放入 `redact_regions` 数组。',
+    '- `redact_regions` 可选，列出本面需要盲评脱敏遮挡的姓名、考号、条码等区域 `{x,y,width,height}`（`norm1000`）。',
     '- `anchors` 紧框可见的印刷定位块。四角对称时可追加一个固定标题块作为方向参照。留出旁边虚线和边框。',
     '',
     '下面只示范结构。请用当前图的题号、分值和坐标填充，对照概要逐题检查有无漏题及重叠。',
@@ -418,9 +419,10 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
       ? data.identity_regions
       : []
   const redactRegions: ImageBox[] = []
-  for (const item of rawRedact.slice(0, 16)) {
-    const box = convertBox(item, unit, pageW, pageH, imgW, imgH, 2)
+  for (const [idx, item] of rawRedact.slice(0, 16).entries()) {
+    const box = convertBox(item, unit, pageW, pageH, imgW, imgH, 1)
     if (box) redactRegions.push(box)
+    else warnings.push(`身份遮挡区 #${idx + 1} 坐标或尺寸无效（最小边长 1 mm），已跳过`)
   }
 
   // 4. Objective / statistics choices
@@ -563,8 +565,12 @@ export function exportCompatibleToAiJson(template: Template, page: number): stri
   if (!statistics && page === 1 && face.absent) {
     payload.absent = toNorm(face.absent)
   }
-  if (face.redact_regions?.length) {
-    payload.redact_regions = face.redact_regions.map(toNorm)
+  const legacyIdentities = Array.isArray((face as ExternalPage & { identity_regions?: ImageBox[] }).identity_regions)
+    ? (face as ExternalPage & { identity_regions?: ImageBox[] }).identity_regions!
+    : []
+  const mergedRedacts = [...(face.redact_regions || []), ...legacyIdentities]
+  if (mergedRedacts.length) {
+    payload.redact_regions = mergedRedacts.map(toNorm)
   }
   payload.choices = choices
   if (!statistics) payload.subjective = subjective

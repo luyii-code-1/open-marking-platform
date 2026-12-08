@@ -116,7 +116,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
           r.kind === kind &&
           (!project || r.project_id === project) &&
           (!subject || r.subject === subject) &&
-          (!grade || r.grade === grade),
+          (!grade || kind === 'subject' || kind === 'school' || r.grade === grade),
       ),
     [scopes, kind, project, subject, grade],
   )
@@ -153,7 +153,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
     if (!groupId && subject) {
       chips.push({ key: 'subject', label: `科目：${subject}`, onRemove: () => { setSubject(''); setSelected([]) } })
     }
-    if (!groupId && grade && kind !== 'subject') {
+    if (!groupId && grade && kind !== 'subject' && kind !== 'school') {
       chips.push({ key: 'grade', label: `年级：${grade}`, onRemove: () => setGrade('') })
     }
     return chips
@@ -231,7 +231,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
               onChange={next => {
                 setKind(next)
                 setSelected([])
-                if (next === 'subject') setGrade('')
+                if (next === 'subject' || next === 'school') setGrade('')
               }}
             />
             {!projectId && !groupId && (
@@ -256,7 +256,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
             {!groupId && (
               <RecordSelect
                 title="年级"
-                disabled={kind === 'subject'}
+                disabled={kind === 'subject' || kind === 'school'}
                 records={options('grade').map(o => ({ id: o.value, name: o.label }))}
                 value={grade}
                 onChange={setGrade}

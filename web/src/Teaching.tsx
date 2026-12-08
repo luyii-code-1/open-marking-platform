@@ -369,10 +369,16 @@ export function TeacherImport({
       data.append('decisions', JSON.stringify(commit ? choices : {}))
       const res = await request('/teaching/import?commit=' + commit, { method: 'POST', body: data })
       if (res.saved) {
+        const createdCount = Array.isArray(res.created) ? res.created.length : 0
+        const updatedClasses = Number(res.updated || 0)
         setCredentials(res.created || [])
         setReport(undefined)
         await reload()
-        message.success('任教关系已导入')
+        if (updatedClasses === 0 && createdCount > 0) {
+          message.warning(`已创建 ${createdCount} 个教师账号，但未匹配到任何班级，写入 0 条任教关系`)
+        } else {
+          message.success(`任教关系已导入（更新 ${updatedClasses} 个班级${createdCount ? `，新建 ${createdCount} 个账号` : ''}）`)
+        }
       } else {
         if (!commit) setChoices({})
         setFile(next)

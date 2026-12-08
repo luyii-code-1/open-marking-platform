@@ -66,8 +66,15 @@ def set_status(identifier:str,body:dict,current=Depends(system_admin)):
             if not hmac.compare_digest(stored,password_hash(str(body.get('password','')),stored.split(':')[0])):raise HTTPException(403,'重新启用需要验证管理员密码')
             device['owner_id']=current['id']
         device.update(revoked=not body['enabled'],status_reason=body['reason'])
-        for session in find(db,'scanner-sessions',device_id=identifier):
-            if not session.get('revoked'):session['revoked']=True;put(db,'scanner-sessions',session,current['id'])
+        now = time.time()
+        for row in db.execute(
+            "SELECT body FROM objects WHERE kind='scanner-sessions' AND deleted=0 AND json_extract(body,'$.device_id')=? AND COALESCE(CAST(json_extract(body,'$.revoked') AS INTEGER),0)=0 AND CAST(json_extract(body,'$.expires_at') AS DOUBLE PRECISION)>?",
+            (identifier, now),
+        ).fetchall():
+            import json
+            session = json.loads(row['body'])
+            if not session.get('revoked'):
+                session['revoked']=True;put(db,'scanner-sessions',session,current['id'])
         return public(put(db,'scanner-devices',device,current['id']))
 
 
@@ -94,8 +101,11 @@ def adopt(identifier:str,body:dict,current=Depends(system_admin)):
 def challenge(body:dict):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');device=active(db,body.get('device_id'))
-        recent=[c for c in find(db,'scanner-challenges',device_id=device['id']) if c['created_at']>time.time()-60]
-        if len(recent)>=5:raise HTTPException(429,'设备验证请求过于频繁，请稍后重试')
+        recent_count = db.execute(
+            "SELECT COUNT(*) FROM objects WHERE kind='scanner-challenges' AND deleted=0 AND json_extract(body,'$.device_id')=? AND CAST(json_extract(body,'$.created_at') AS DOUBLE PRECISION)>?",
+            (device['id'], time.time()-60),
+        ).fetchone()[0]
+        if recent_count>=5:raise HTTPException(429,'设备验证请求过于频繁，请稍后重试')
         value=put(db,'scanner-challenges',{'device_id':device['id'],'nonce':secrets.token_urlsafe(32),'created_at':time.time(),'expires_at':time.time()+60,'used':False})
         return {k:value[k] for k in ('id','device_id','nonce','expires_at')}
 

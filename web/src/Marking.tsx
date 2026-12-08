@@ -162,7 +162,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(!task||locked||workspace.offline||record?.status!=='draft')return
     if(value===null&&!skipWarn){setSkipWarn(true);refocusScore();return}
     if(value!==null&&!window.confirm('当前分数尚未提交，确认跳过这份作答？'))return
-    await action.run('skip',async()=>{try{await settleReviewWrites();if(task.status==='claimed'||task.regrading)await send(`/tasks/${task.id}/skip`);await forgetReview(workspace.user.id,task.id);await advance(task.id,true)}catch(e){setError((e as Error).message)}})
+    await action.run('skip',async()=>{try{await settleReviewWrites(workspace.user.id);if(task.status==='claimed'||task.regrading)await send(`/tasks/${task.id}/skip`);await forgetReview(workspace.user.id,task.id,true);await advance(task.id,true)}catch(e){setError((e as Error).message)}})
   }
   function regradeFrom(row:Row) {
     if(published){message.warning('成绩已锁定，不可从此处重阅');return}

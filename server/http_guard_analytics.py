@@ -118,11 +118,15 @@ def _enrich_accounts_and_roles(result):
             item['name'] = item.get('actor_label') or item['actor']
             add_role('scanner', 1, item['requests'], item['errors_4xx'] + item['errors_5xx'], item['bytes_out'])
         else:
-            profile = profiles.get(item['actor']) or profiles_by_username.get(item.get('actor_label') or item['actor'])
+            actor_id = str(item.get('actor') or '')
+            looks_like_uuid = len(actor_id) == 36 and actor_id.count('-') == 4
+            profile = profiles.get(actor_id)
+            if profile is None and not looks_like_uuid:
+                profile = profiles_by_username.get(item.get('actor_label') or actor_id)
             role = profile['role'] if profile else 'unknown'
             item['role'] = role
-            item['username'] = (profile['username'] if profile else '') or item.get('actor_label') or item['actor']
-            item['name'] = (profile['name'] if profile else '') or item.get('actor_label') or item['actor']
+            item['username'] = (profile['username'] if profile else '') or item.get('actor_label') or actor_id
+            item['name'] = (profile['name'] if profile else '') or item.get('actor_label') or actor_id
             add_role(role, 1, item['requests'], item['errors_4xx'] + item['errors_5xx'], item['bytes_out'])
 
     anon = (result.get('actor_kinds') or {}).get('anonymous')

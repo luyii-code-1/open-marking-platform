@@ -65,7 +65,7 @@ def _restore_files(root,source,db):
         for body in records[kind]:
             identifier=canonical(body['id'])
             from .scan_files import page_suffixes
-            suffixes=page_suffixes(body) if kind=='pages' and body.get('status')=='recognized' else ('.image',) if kind=='pages' else ('.png',) if kind=='assets' else ('.zip',)
+            suffixes=page_suffixes(body) if kind=='pages' and (body.get('status')=='recognized' or body.get('upload_format')=='jpeg-sheet-1') else ('.image',) if kind=='pages' else ('.png',) if kind=='assets' else ('.zip',)
             if kind=='pages' and '.png' not in suffixes and source and (source/'pages'/(identifier+'.png')).is_file():suffixes+=('.png',)
             for suffix in suffixes:
                 relative=f'{kind}/{identifier}{suffix}'
@@ -125,7 +125,9 @@ def restore(source,target,files_from=None,expected_sha256=None,database_only=Fal
                 dest = root/'private'/'storage.key'
                 with os.fdopen(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as output, key.open('rb') as original:
                     shutil.copyfileobj(original, output)
-            reset=_reset_runtime(db,reason.strip())
+            from .lifecycle import operation
+            with operation('__recovery__', None):
+                reset=_reset_runtime(db,reason.strip())
             report={'format':'omp-recovery-pg-1','source_sha256':digest,'recovered_at':time.time(),'reason':reason.strip(),'source_counts':counts,'files':files_result,'runtime_reset':reset}
             put(db,'recovery-events',report)
             report['restored_counts']={name: db.execute('SELECT COUNT(*) FROM '+name).fetchone()[0] for name in counts}

@@ -452,6 +452,16 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if submission is None:raise HTTPException(404,'记录不存在')
     final=result_for(db,submission,question,scored_task=task)
     db.execute('INSERT INTO review_results VALUES(?,?,?) ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',(submission['id'],question['id'],final))
+    if final is not None and question.get('review_mode') == 'double':
+        # If updated ordinary scores now agree within threshold, clear any unstarted arbitration allocation.
+        db.execute("""DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3
+            AND NOT EXISTS (
+                SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
+                AND json_extract(t.body,'$.submission_id')=review_allocations.submission_id
+                AND json_extract(t.body,'$.question_id')=review_allocations.question_id
+                AND json_extract(t.body,'$.user_id')=review_allocations.user_id
+                AND json_extract(t.body,'$.status')='completed'
+            )""", (submission['id'], question['id']))
     task['final_score']=final/100 if final is not None else None
     put(db,'tasks',task,current['id'])
     db.execute('INSERT INTO scores VALUES(?,?,?,?,?)',(str(uuid4()),identifier,current['id'],amount,key))
@@ -473,6 +483,11 @@ def regrade_from(identifier:str,body:dict,current=Depends(user)):
         if first['user_id']!=current['id'] or first['status']!='completed':raise HTTPException(409,'请选择本人已完成的一份评分')
         template,_=question_for(db,first['template_id'],first['question_id'])
         _ensure_group_unlocked(require(db,template['group_id'],'groups'))
+        if current['role'] not in ('admin', 'manager'):
+            assigns = find(db, 'assignments', template_id=template['id'], question_id=first['question_id'])
+            allowed_pool = {uid for a in assigns for uid in (*(a.get('user_ids') or []), *(a.get('arbitrator_ids') or []))}
+            if current['id'] not in allowed_pool:
+                raise HTTPException(403, '您已移出本题阅卷池，无法加入重阅队列')
         tasks=sorted(find(db,'tasks',user_id=current['id'],template_id=template['id'],question_id=first['question_id'],status='completed'),key=lambda t:(t['created_at'],t['id']))
         tasks=[t for t in tasks if (t['created_at'],t['id'])>=(first['created_at'],first['id'])]
         position=time.time_ns()
@@ -516,8 +531,17 @@ def open_exception_report(db,task_id):
 
 def report_exception_in_db(db,task,reason,actor):
     _ensure_task_group_unlocked(db,task)
-    if current_report:=open_exception_report(db,task['id']):return current_report
-    return put(db,'exceptions',{'task_id':task['id'],'submission_id':task['submission_id'],'kind':'exception','reason':reason.strip(),'status':'open'},actor)
+    cleaned = reason.strip()
+    if current_report:=open_exception_report(db,task['id']):
+        existing_reason = (current_report.get('reason') or '').strip()
+        if cleaned and cleaned not in existing_reason:
+            notes = list(current_report.get('notes') or ([] if not existing_reason else [existing_reason]))
+            notes.append(cleaned)
+            current_report['notes'] = notes
+            current_report['reason'] = '；'.join(notes)[:1500]
+            return put(db, 'exceptions', current_report, actor)
+        return current_report
+    return put(db,'exceptions',{'task_id':task['id'],'submission_id':task['submission_id'],'kind':'exception','reason':cleaned,'status':'open'},actor)
 
 
 @router.get('/tasks/{identifier}/image')
@@ -545,8 +569,24 @@ def render_answer_image(submission,template,question,answer):
         page=int(region['page'])-1
         if page>=len(submission['pages']): raise HTTPException(409,'答卷缺页')
         with connect() as db:
-            if (get(db,source.get('page_id',submission['pages'][page]),'pages') or {}).get('upload_format')=='jpeg-sheet-1':
-                raise HTTPException(409,'请通过整页图片清单加载答卷，在浏览器中显示作答区域')
+            page_obj = get(db,source.get('page_id',submission['pages'][page]),'pages') or {}
+        if page_obj.get('upload_format')=='jpeg-sheet-1':
+            from .storage import materialize
+            from .scan_files import normalized_relative
+            with Image.open(materialize(normalized_relative(page_obj))) as full:
+                rgb = full.convert('RGB')
+                l, t, r, b = pixel_box(region)
+                l, t = max(0, l), max(0, t)
+                r, b = min(rgb.width, r), min(rgb.height, b)
+                if r > l and b > t:
+                    crop = rgb.crop((l, t, r, b))
+                    if source.get('masks'):
+                        from PIL import ImageDraw
+                        draw = ImageDraw.Draw(crop)
+                        for mx, my, mw, mh in source['masks']:
+                            draw.rectangle([mx - l, my - t, mx - l + mw, my - t + mh], fill=(255, 255, 255))
+                    pieces.append(crop)
+            continue
         from .scanner_pipeline import local_piece
         prepared=local_piece(source.get('page_id',submission['pages'][page]),question['id'],region,source.get('normalized_sha256'))
         if prepared is not None:
@@ -745,6 +785,18 @@ def card_result_rows(db,group,convert_scores=True):
         for student in members:
             if student['id'] not in seen:
                 output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
+    # Mark same-card duplicate actual submissions before conversion or publication.
+    from collections import Counter as _Counter
+    actual_counts = _Counter(r['student_id'] for r in output if r.get('submission_id') or r.get('status') != 'unscanned')
+    dup_sids = {sid for sid, cnt in actual_counts.items() if cnt > 1}
+    if dup_sids:
+        for r in output:
+            if r['student_id'] in dup_sids and (r.get('submission_id') or r.get('status') != 'unscanned'):
+                r['status'] = 'duplicate_subject'
+                r['total'] = None
+                r['scored_total'] = None
+                r['partial'] = False
+                r['converted_score'] = None
     if group.get('conversion_id') and convert_scores:
         from .conversion import apply,active_config
         conversion=active_config(group,require(db,group['conversion_id'],'score-conversions'))
@@ -761,6 +813,8 @@ def publish_results(body:dict,current=Depends(admin)):
         rows=results_for(db,group_id,current)
         unscanned=[r['student_id'] for r in rows if r['status']=='unscanned']
         group=require(db,group_id,'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, '成绩已发布；如需更新快照，请先发起成绩复核后再重新发布')
         from .workflow import overview,publication_blockers
         blockers=publication_blockers(overview(db,group,current))
         if blockers:raise HTTPException(409,'；'.join(blockers))
@@ -771,10 +825,13 @@ def publish_results(body:dict,current=Depends(admin)):
         put(db,'publication-events',{'group_id':group_id,'forced_unscanned':bool(unscanned),'unscanned_student_ids':unscanned,'reason':str(body.get('reason',''))},current['id'])
         from .conversion_bindings import resolve
         group=resolve(db,group)
-        if group.get('conversion_id') and not group.get('frozen'):
+        if group.get('conversion_id'):
             from copy import deepcopy
             group['conversion_snapshot']=deepcopy(require(db,group['conversion_id'],'score-conversions'))
             group['conversion_revision']=group['conversion_snapshot'].get('revision',1)
+        else:
+            group.pop('conversion_snapshot', None)
+            group.pop('conversion_revision', None)
         snapshot=put(db,'result-snapshots',{'group_id':group_id,'rows':rows},current['id'])
         group.update(frozen=True,published_at=time.time(),published_unscanned_count=len(unscanned),result_snapshot_id=snapshot['id'])
         return put(db,'groups',group,current['id'])

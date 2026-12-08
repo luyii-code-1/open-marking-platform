@@ -64,12 +64,12 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
             and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
             and (not term or any(term in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), r.get('scanned_candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))
         ]
-        subs_by_student = {s['student_id']: s for s in find(db, 'submissions', group_id=g['id'])}
+        subs_by_id = {s['id']: s for s in find(db, 'submissions', group_id=g['id'])}
         active_subs = []
         for r in filtered_students:
-            if r.get('status') in ('unscanned', 'absent'):
+            if r.get('status') in ('unscanned', 'absent', 'duplicate_subject'):
                 continue
-            sub = subs_by_student.get(r['student_id'])
+            sub = subs_by_id.get(r.get('submission_id')) if r.get('submission_id') else None
             if sub and sub.get('status') != 'absent':
                 active_subs.append(sub)
         selections_by_sub = {sub['id']: objective_selections(db, sub) for sub in active_subs}
@@ -159,8 +159,9 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         group = require(db, group_id, 'groups')
         if group.get('subject_id') not in subjects or subject_id and group['subject_id'] != subject_id:
             raise HTTPException(404, '题卡不属于当前范围')
+    from .school import group_grade_ids
     scope = [g for g in groups if (not subject_id or g['subject_id'] == subject_id)
-             and (not grade_id or (g.get('grade_id') or 'unassigned') == grade_id)
+             and (not grade_id or grade_id in (group_grade_ids(g) or ['unassigned']))
              and (not group_id or g['id'] == group_id)]
     unpublished_groups = sum(1 for g in scope if not g.get('frozen'))
     choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[], 'schools':[]}
@@ -172,7 +173,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         choices['groups'].append({'id':g['id'], 'name':s['name']+' · '+g['name']})
     filters = {k:selected(v) for k,v in [('subjects',subject_ids),('grades',grade_ids),('groups',group_ids),('classes',class_ids),('students',student_ids),('statuses',statuses),('schools',school_tags)]}
     groups = [g for g in scope if (not filters['subjects'] or g['subject_id'] in filters['subjects'])
-              and (not filters['grades'] or g.get('grade_id') in filters['grades'])
+              and (not filters['grades'] or bool(set(group_grade_ids(g)) & filters['grades']))
               and (not filters['groups'] or g['id'] in filters['groups'])]
     if view == 'options':
         return _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices)
@@ -183,11 +184,14 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     class_objects = {c['id']:c for c in db_objects(db,'classes')}
     school_names = school_tag_names(db)
     for g in groups:
-        rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
+        is_pub = bool(g.get('frozen'))
+        rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
         subject = subjects[g['subject_id']]
         subject_columns[subject['id']] = subject['name']
         for row in rows:
             row_schools = list(row.get('school_tags') or [])
+            if not row_schools and len(project.get('school_tags') or []) == 1:
+                row_schools = list(project['school_tags'])
             for sc in row_schools:
                 choices['schools'].append({'id': sc, 'name': sc})
             if row.get('class_id'):
@@ -202,12 +206,25 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     'schools':cls_schools,
                 })
             choices['students'].append({'id':row['student_id'],'name':row['name']+' · '+str(row.get('candidate_number',''))})
-            student = students.setdefault(row['student_id'], {**{k:row.get(k) for k in ('student_id','candidate_number','name','grade','class_id','class_name')}, 'extra_candidate_numbers':list(row.get('extra_candidate_numbers') or []), 'school_tags':row_schools, 'class_tags':list(row.get('class_tags') or []), '_scores':{}, '_records':[]})
+            is_actual = bool(row.get('submission_id') or row.get('status') != 'unscanned')
+            priority = (2 if is_actual else 0) + (1 if is_pub else 0)
+            student = students.get(row['student_id'])
+            if student is None:
+                student = {**{k:row.get(k) for k in ('student_id','candidate_number','name','grade','grade_id','class_id','class_name')}, 'extra_candidate_numbers':list(row.get('extra_candidate_numbers') or []), 'school_tags':row_schools, 'class_tags':list(row.get('class_tags') or []), '_scores':{}, '_records':[], '_priority':priority, '_item_keys':{}}
+                students[row['student_id']] = student
+            else:
+                if priority > student['_priority']:
+                    for k in ('grade','grade_id','class_id','class_name'):
+                        student[k] = row.get(k)
+                    student['_priority'] = priority
+                student['school_tags'] = list(dict.fromkeys([*(student.get('school_tags') or []), *row_schools]))
+                student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
             for number, score in row['scores'].items():
                 key = g['id']+':'+str(number)
                 question_columns[key] = subject['name']+' / '+g['name']+' / 第'+str(number)+'题'
+                student['_item_keys'].setdefault(subject['id'], set()).add(key)
                 student[key] = score
     if view == 'totals':
         columns += [{'key':sid, 'label':name} for sid,name in subject_columns.items()]
@@ -216,13 +233,15 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
     for student in students.values():
-        scores = student.pop('_scores'); student.pop('_records')
+        scores = student.pop('_scores'); student.pop('_records'); student.pop('_priority', None); item_keys_by_subj = student.pop('_item_keys', {})
         duplicate = []
         effective_rows = {}
         for sid, rows in scores.items():
             actual_rows = [r for r in rows if r.get('submission_id') or r.get('status') != 'unscanned']
-            if len(actual_rows) > 1:
+            if len(actual_rows) > 1 or any(r.get('status') == 'duplicate_subject' for r in actual_rows):
                 duplicate.append(sid)
+                for ik in item_keys_by_subj.get(sid, ()):
+                    student[ik] = None
             else:
                 effective_rows[sid] = actual_rows[0] if len(actual_rows) == 1 else rows[0]
         states = {r['status'] for r in effective_rows.values()}
@@ -230,6 +249,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         student['note'] = '、'.join(subject_columns[sid] for sid in duplicate)+'存在多张题卡，按异常卷处理' if duplicate else ''
         values = []
         raw_values = []
+        converted_raw_values = []
         raw_map = {}
         missing_conversion = False
         for sid, rows in scores.items():
@@ -241,16 +261,18 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             student[sid] = value
             if value is not None:
                 values.append(value)
+                if raw_value is not None:
+                    converted_raw_values.append(raw_value)
             if raw_value is not None:
                 raw_values.append(raw_value)
             if metric == 'converted' and view == 'totals':
-                raw_map[sid] = raw_value
+                raw_map[sid] = raw_value if value is not None else None
             if metric == 'converted' and not is_dup and row.get('status') != 'absent' and row.get('total') is not None and value is None:
                 missing_conversion = True
                 student['note'] += ('；' if student['note'] else '')+subject_columns[sid]+'未配置赋分'
         student['total'] = round(sum(values),2) if (values and not duplicate and not missing_conversion) else None
         if metric == 'converted' and view == 'totals':
-            raw_total = round(sum(raw_values),2) if raw_values and not duplicate else None
+            raw_total = round(sum(converted_raw_values),2) if converted_raw_values and not duplicate and not missing_conversion else None
             student['_raw'] = {**raw_map, 'total': raw_total}
         if student['status'] == 'pending' and student['total'] is not None:
             student['note'] += ('；' if student['note'] else '')+'按目前已评分题目累计'
@@ -263,6 +285,8 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         if row['status'] in ('completed','pending') and row['total'] is not None:row['rank'] = ranks.get(row['total'])
     # Rank against the full selected paper scope, before student/class search.
     output = [r for r in output if (not filters['classes'] or r['class_id'] in filters['classes'])
+              and (not grade_id or not r.get('grade_id') or r.get('grade_id') == grade_id)
+              and (not filters['grades'] or not r.get('grade_id') or r.get('grade_id') in filters['grades'])
               and (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
               and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))

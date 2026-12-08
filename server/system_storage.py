@@ -100,8 +100,13 @@ def cleanup_logs(body: dict | None = None, current=Depends(system_admin)):
     days = payload.get('days')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if days is None:
+        explicit_days = payload.get('days')
+        if explicit_days is None:
             days = _get_retention_days(db)
+            if days == 0:
+                return {'deleted_request_logs': 0, 'deleted_files': 0, 'freed_bytes': 0, 'days': 0}
+        else:
+            days = explicit_days
         if type(days) is not int or not 0 <= days <= 3650:
             raise HTTPException(422, '清理天数参数无效')
         if days == 0:
@@ -147,13 +152,15 @@ def export_logs(days: int = Query(30, ge=0, le=3650), current=Depends(system_adm
         with tempfile.NamedTemporaryFile(prefix='omp-logs-', suffix='.zip', delete=False) as tmp:
             tmp_path = Path(tmp.name)
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='milliseconds') if days > 0 else None
+        cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp() if days > 0 else None
         with connect() as db:
             db.execute('BEGIN')
             if cutoff:
-                req_rows = db.execute('SELECT * FROM request_log WHERE created >= ? ORDER BY seq DESC LIMIT 100000', (cutoff,)).fetchall()
+                req_rows = db.execute('SELECT * FROM request_log WHERE created >= ? ORDER BY seq DESC', (cutoff,)).fetchall()
+                audit_rows = db.execute('SELECT * FROM audit WHERE created >= ? ORDER BY rowid DESC', (cutoff,)).fetchall()
             else:
-                req_rows = db.execute('SELECT * FROM request_log ORDER BY seq DESC LIMIT 100000').fetchall()
-            audit_rows = db.execute('SELECT * FROM audit ORDER BY rowid DESC LIMIT 50000').fetchall()
+                req_rows = db.execute('SELECT * FROM request_log ORDER BY seq DESC').fetchall()
+                audit_rows = db.execute('SELECT * FROM audit ORDER BY rowid DESC').fetchall()
 
         with zipfile.ZipFile(tmp_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
             req_lines = '\n'.join(json.dumps(dict(r), ensure_ascii=False, default=str) for r in req_rows)
@@ -167,6 +174,7 @@ def export_logs(days: int = Query(30, ge=0, le=3650), current=Depends(system_adm
                     'days': days,
                     'request_log_rows': len(req_rows),
                     'audit_rows': len(audit_rows),
+                    'truncated': False,
                 }, ensure_ascii=False, indent=2).encode('utf-8'),
             )
             logs_dir = database.ROOT / 'logs'
@@ -174,6 +182,8 @@ def export_logs(days: int = Query(30, ge=0, le=3650), current=Depends(system_adm
                 for fp in logs_dir.rglob('*'):
                     if fp.is_file():
                         try:
+                            if cutoff_ts is not None and fp.stat().st_mtime < cutoff_ts:
+                                continue
                             zf.write(fp, arcname='files/' + str(fp.relative_to(logs_dir)).replace('\\', '/'))
                         except OSError:
                             pass

@@ -800,7 +800,8 @@ function TeacherTemplateWorkbench({
 
   function change(update: Partial<Template>) {
     if (readOnly || saving) return
-    const next = uniformSubjectiveWidths({ ...valueRef.current, ...update })
+    const merged = { ...valueRef.current, ...update }
+    const next = merged.external_sheet ? merged : uniformSubjectiveWidths(merged)
     setValue(next)
     setDirty(true)
   }
@@ -829,6 +830,12 @@ function TeacherTemplateWorkbench({
       change({
         questions: current.questions.map(q => {
           if (q.id !== target.id) return q
+          if (q.print_parts?.length) {
+            const pIdx = q.regions[target.index]?.print_part
+            if (typeof pIdx === 'number' && q.print_parts[pIdx]) {
+              return { ...q, print_parts: q.print_parts.map((pp, i) => (i === pIdx ? { ...pp, content_html: html } : pp)) }
+            }
+          }
           if (!q.parts) return { ...q, content_html: html }
           const number = q.regions[target.index]?.part_number
           return { ...q, parts: q.parts.map(part => (part.number === number ? { ...part, content_html: html } : part)) }
@@ -900,6 +907,7 @@ function TeacherTemplateWorkbench({
           subject_name: subjectName,
           description,
           definition: prepared,
+          expected_updated_at: row.updated_at,
           ...(reopen ? { reopen: true } : {}),
         },
         'PUT',

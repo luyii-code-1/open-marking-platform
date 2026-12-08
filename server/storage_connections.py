@@ -112,7 +112,15 @@ def _active_connection_assets(db,identifier):
 def save(body,current,identifier=None):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        old=config(identifier,db) if identifier else None
+        old=None
+        if identifier:
+            try:
+                old=config(identifier,db)
+            except HTTPException as exc:
+                if exc.status_code==409 and str(body.get('access_key') or '').strip() and str(body.get('secret_key') or '').strip():
+                    old=require(db,identifier,'storage-connections')
+                else:
+                    raise
         value=validated(body,old)
         if old and any(value.get(k)!=old.get(k) for k in ('kind','endpoint','bucket','prefix')) and _active_connection_assets(db,identifier):
             raise HTTPException(409,'该连接已有文件登记；更换桶、端点或前缀请新增连接，原连接可更新凭据')

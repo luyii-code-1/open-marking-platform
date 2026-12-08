@@ -54,6 +54,12 @@ def calculator(config):
     validate_conversion(config)
     table={number(k):number(v) for k,v in config['table'].items()} if config.get('mode')=='table' else None
     ordered=[] if table is not None else sorted((tuple(number(s[k]) for k in ('min','max','target_min','target_max')) for s in config.get('segments',[])),reverse=config.get('boundary')=='upper')
+    if table is not None:
+        floor_target = max(Decimal('40'), min(table.values()))
+        ceil_target = max(table.values())
+    else:
+        floor_target = max(Decimal('40'), min(s[2] for s in ordered))
+        ceil_target = max(s[3] for s in ordered)
     def calculate(raw,percentile=None):
       try:
         if config.get('mode')=='table':
@@ -71,7 +77,15 @@ def calculator(config):
         rounding={'nearest':ROUND_HALF_UP,'up':ROUND_CEILING,'down':ROUND_FLOOR}[config.get('rounding','nearest')]
         step=number(config.get('step','0.01'))
         result=(result/step).quantize(Decimal(1),rounding=rounding)*step
+        if result < floor_target:
+            result = floor_target
+        elif result > ceil_target:
+            result = ceil_target
         result=float(result.quantize(Decimal(1).scaleb(-config.get('precision',2)),rounding=rounding))
+        if result < float(floor_target):
+            result = float(floor_target)
+        elif result > float(ceil_target):
+            result = float(ceil_target)
         if not math.isfinite(result):raise ValueError('赋分结果超出数值范围')
         return result
       except DecimalException:raise ValueError('赋分计算超出精度范围')
@@ -83,10 +97,15 @@ def convert(raw,config,percentile=None):return calculator(config)(raw,percentile
 
 def apply(rows,config):
     calculate=calculator(config)
-    counts=Counter(number(r['total']) for r in rows if r['total'] is not None and r['status']!='absent')
+    actual_counts=Counter(r.get('student_id') for r in rows if r.get('student_id') and (r.get('submission_id') or r.get('status')!='unscanned'))
+    dup_students={sid for sid,cnt in actual_counts.items() if cnt>1}
+    counts=Counter(number(r['total']) for r in rows if r['total'] is not None and r['status'] not in ('absent','duplicate_subject') and r.get('student_id') not in dup_students)
     total=sum(counts.values());percentiles={};less=0
     for raw,count in sorted(counts.items()):percentiles[raw]=100*(Decimal(less)+Decimal(count)/2)/total;less+=count
     for row in rows:
+        if row.get('status')=='duplicate_subject' or row.get('student_id') in dup_students:
+            row['converted_score']=None
+            continue
         if row['total'] is None:continue
         row['converted_score']=0 if row['status']=='absent' else calculate(row['total'],percentiles[number(row['total'])])
     return rows

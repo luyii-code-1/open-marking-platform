@@ -31,20 +31,26 @@ def class_catalog(current=Depends(user)):
         classes={c['id']:c for c in objects(db,'classes')};subjects={s['id']:s for s in objects(db,'subjects')}
         students={s['id']:s for s in objects(db,'students')};submissions=objects(db,'submissions');grades={g['id']:g['name'] for g in objects(db,'grades')}
         school_names=school_tag_names(db)
+        from .conversion_bindings import resolve as resolve_conversion
+        from .gradebook import published_rows
         cards=[]
         for card in objects(db,'groups'):
             if not card.get('template_id') or (visible is not None and card['id'] not in visible):continue
             subject=subjects.get(card['subject_id'])
             if not subject:continue
             is_pub=bool(card.get('frozen'))
-            members=group_students(db,card)
-            ids={s['class_id'] for s in members or []}
-            for sub in submissions:
-                if sub['group_id']!=card['id']:continue
-                student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
-                if student.get('class_id'):ids.add(student['class_id'])
+            if is_pub:
+                ids={r['class_id'] for r in published_rows(db,card,current) if r.get('class_id')}
+            else:
+                members=group_students(db,card)
+                ids={s['class_id'] for s in members or []}
+                for sub in submissions:
+                    if sub['group_id']!=card['id']:continue
+                    student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
+                    if student.get('class_id'):ids.add(student['class_id'])
             ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip(),published=is_pub))}
-            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(card.get('conversion_id')),'published':is_pub})
+            resolved_card=resolve_conversion(db,card)
+            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub})
         projects=[]
         for project in reversed(objects(db,'projects')):
             if project.get('category')=='statistics':continue
@@ -110,11 +116,11 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
     card=require(db,group_id,'groups');template=require(db,card['template_id'],'templates')
     subject=require(db,card['subject_id'],'subjects');project=require(db,subject['project_id'],'projects')
     questions=sorted(template.get('questions',[]),key=lambda q:q['number'])
-    subs={s['student_id']:s for s in find(db,'submissions',group_id=group_id)}
+    subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
     page_cache={};students=[]
     for row in data['students']:
-        sub=subs.get(row['student_id']);answers={}
-        if sub and row['status'] not in ('absent','unscanned'):
+        sub=subs.get(row.get('submission_id')) if row.get('submission_id') else None;answers={}
+        if sub and row['status'] not in ('absent','unscanned','duplicate_subject'):
             for q in questions:
                 if q['type']=='subjective':continue
                 if q['id'] in sub.get('objective_overrides',{}):selected=sub['objective_overrides'][q['id']]

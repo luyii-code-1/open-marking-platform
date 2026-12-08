@@ -64,15 +64,21 @@ def prepare(identifier,body,current,progress=None,plan_id=None,ownership=None):
     entries={e['path']:e for e in manifest};files=[]
     for index,page in enumerate(pages):
         if progress:progress(index,len(pages),'核对扫描文件')
-        from .scan_files import page_suffixes
+        from .scan_files import page_suffixes, hash_field
         for suffix in page_suffixes(page):
             relative='pages/'+page['id']+suffix;path=local_path(relative);refs=references.get(relative,[]);reference=refs[0] if refs else None
             if not path.exists() and not reference and not (page.get('status')=='recognized' or suffix=='.image'):continue
             entry=entries.get(relative)
             if not entry:raise HTTPException(409,'有扫描文件未被该归档覆盖，请重新归档：'+relative)
+            expected_page_hash=page.get(hash_field(suffix))
+            if expected_page_hash and expected_page_hash!=entry['sha256']:
+                raise HTTPException(409,'扫描文件版本已变化，与所选归档不一致，请重新归档：'+relative)
             if path.exists() and checksum(path)!=entry['sha256']:raise HTTPException(409,'扫描文件已变化，请重新归档：'+relative)
             remote=mode=='all' and reference is not None
             if remote:
+                for r in refs:
+                    if r.get('sha256') and r['sha256']!=entry['sha256']:
+                        raise HTTPException(409,'远端扫描文件版本与所选归档不一致，请重新归档后再释放：'+relative)
                 try:
                     for r in refs:for_reference(r)
                 except Exception:raise HTTPException(409,'远端位置与文件目录不一致，不能删除；请核对原连接')
@@ -169,7 +175,32 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
         from .jobs import guard
         guard(db,ownership)
         pages=purge_scope(db,identifier,ownership) if purge else scope(db,identifier)
-        if purge and sorted(p['id'] for p in pages)!=plan['page_ids']:raise HTTPException(409,'扫描记录已变化，请重新预览')
+        if purge:
+            if sorted(p['id'] for p in pages)!=plan['page_ids']:raise HTTPException(409,'扫描记录已变化，请重新预览')
+            planned_relatives={e['relative'] for e in plan['files']}
+            from .scan_files import page_suffixes
+            stored_rels={r['relative'] for r in objects(db,'storage-assets') if r.get('status')=='stored'}
+            for p in pages:
+                for suffix in page_suffixes(p):
+                    rel='pages/'+p['id']+suffix
+                    if (local_path(rel).exists() or rel in stored_rels) and rel not in planned_relatives:
+                        raise HTTPException(409,'扫描文件状态已变化（可能已从归档回填），请重新预览直接清理清单')
+        else:
+            from .scan_files import hash_field
+            pages_by_id={p['id']:p for p in pages}
+            for entry in plan['files']:
+                rel=entry['relative']
+                if rel.startswith('pages/'):
+                    pid_part=rel[len('pages/'):]
+                    pid,suffix=pid_part.split('.',1) if '.' in pid_part else (pid_part,'')
+                    pobj=pages_by_id.get(pid)
+                    p_hash=pobj.get(hash_field('.'+suffix)) if pobj and suffix else None
+                    if p_hash and p_hash!=entry.get('sha256'):
+                        raise HTTPException(409,'扫描文件版本已变化，与所选归档不一致，释放清单已失效：'+rel)
+                for remote_id in entry.get('remote_ids',[entry['remote_id']] if entry.get('remote_id') else []):
+                    ref_obj=require(db,remote_id,'storage-assets')
+                    if ref_obj.get('status')=='stored' and ref_obj.get('sha256') and ref_obj['sha256']!=entry.get('sha256'):
+                        raise HTTPException(409,'远端扫描文件版本与所选归档不一致，释放清单已失效：'+rel)
         project=require(db,identifier,'projects');plan=require(db,plan['id'],'release-plans')
         if plan.get('invalidated_by_deletion'):raise HTTPException(409,'考试层级已变化，请重新预览释放清单')
         if plan['status']=='running' and plan.get('lease_until',0)>time.time():raise Busy('该释放操作仍在运行')
@@ -189,6 +220,8 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
                 for remote_id in entry.get('remote_ids',[entry['remote_id']] if entry['remote_id'] else []):
                     with connect() as db:reference=require(db,remote_id,'storage-assets')
                     if reference['status']=='stored':
+                        if not purge and reference.get('sha256') and entry.get('sha256') and reference['sha256']!=entry['sha256']:
+                            raise HTTPException(409,'远端扫描文件版本与所选归档不一致，已停止删除：'+entry['relative'])
                         for_reference(reference).delete(reference['key'])
                         with connect() as db:
                             reference.update(status='purged' if purge else 'archived',archive_id=plan.get('archive_id'));put(db,'storage-assets',reference,current['id'])

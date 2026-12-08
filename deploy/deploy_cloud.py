@@ -393,7 +393,7 @@ def main():
         checked_domains=domains if args.health_domain is None else tuple(dict.fromkeys(
             (selected,*(domain for domain in domains if domain not in previous_domains))))
         config_only=old_revision==revision
-        recovery_id=revision
+        recovery_id=hashlib.sha256(f'{revision}:release:{time.time_ns()}'.encode()).hexdigest()[:40]
         if config_only:
             if domains==previous_domains and not previous_pow and not cdn_changed:
                 raise RuntimeError('This source commit and configuration are already deployed')
@@ -560,6 +560,13 @@ def main():
         command('docker cp '+shlex.quote(release+'/deploy/database_backup.py')+' omp-production-api-1:/tmp/omp-deployment-backup.py')
         backup=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-deployment-backup.py prepare '+recovery_id))
         phase('backup_verified',backup=backup['backup'])
+        deploy_lock_dir = BASE + '/.deploy.lock'
+        deploy_lock_acquired = False
+        try:
+            command('mkdir ' + shlex.quote(deploy_lock_dir))
+            deploy_lock_acquired = True
+        except Exception as lock_err:
+            raise RuntimeError('Another cloud deployment is already in progress (' + deploy_lock_dir + ')') from lock_err
         if command('readlink -f '+BASE+'/current')!=old:raise RuntimeError('Active release changed during preparation')
         changed=True
         command('install -d -m 0755 '+shlex.quote(shared_dir))
@@ -568,22 +575,30 @@ def main():
         caddy_swapped=False
         init_sql_swapped=False
         expected_caddy_sha=hashlib.sha256(content).hexdigest()
-        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
         caddy_swapped=True
+        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
         shared_config_updated=True
-        command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
         init_sql_swapped=True
-        if proxy_needs_update:
-            proxy_changed=True
-            # The API resolves its trusted proxy address at startup.
-            command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
-            if not local_overrides:
-                def _proxy_caddy_sha():
-                    return command('docker exec omp-production-proxy-1 sha256sum /etc/caddy/Caddyfile',timeout=30).split()[0]
+        command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
+        def _proxy_uses_shared_caddy():
+            try:
+                mounts = command("docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' omp-production-proxy-1 2>/dev/null || true", timeout=20)
+                return (shared_dir + '/Caddyfile->/etc/caddy/Caddyfile') in mounts
+            except Exception:
+                return not local_overrides
+        def _proxy_caddy_sha():
+            return command('docker exec omp-production-proxy-1 sha256sum /etc/caddy/Caddyfile',timeout=30).split()[0]
+        if proxy_needs_update or _proxy_uses_shared_caddy():
+            if proxy_needs_update:
+                proxy_changed=True
+                # The API resolves its trusted proxy address at startup.
+                command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
+            if _proxy_uses_shared_caddy():
                 if _proxy_caddy_sha()!=expected_caddy_sha:
+                    proxy_changed=True
                     # Single-file bind mounts retain the old inode across host atomic rename; recreate to pick up the new file.
                     command(release_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
-                else:
+                elif proxy_needs_update:
                     try:
                         command(
                             'docker exec omp-production-proxy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile '
@@ -717,7 +732,11 @@ def main():
             except Exception as rollback_error:
                 print('Cloud rollback needs attention: '+str(rollback_error),file=sys.stderr)
         raise
-    finally:sftp.close();ssh.close()
+    finally:
+        if locals().get('deploy_lock_acquired'):
+            try:command('rmdir '+shlex.quote(BASE+'/.deploy.lock'),timeout=15)
+            except Exception:pass
+        sftp.close();ssh.close()
 
 
 if __name__=='__main__':main()

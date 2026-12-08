@@ -377,21 +377,29 @@ def _assert_existing_page_matches(existing, identifier, side, sequence, manifest
             raise HTTPException(409, '页面已上传且本地更正与云端不一致，请在管理后台核查')
     if 'candidate_number' in manifest and existing.get('candidate_number') != manifest.get('candidate_number'):
         raise HTTPException(409, '页面已上传且本地考号与云端不一致，请在管理后台核查')
-    if corrected is not None and not manifest.get('recognition_review_id'):
+    if 'absent_mark' in manifest and existing.get('client_absent_mark') is not None:
+        if bool(existing['client_absent_mark']) != bool(manifest.get('absent_mark')):
+            raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
+    elif corrected is not None and not manifest.get('recognition_review_id'):
         expected_absent = bool(verified_absence(template, side, manifest, corrected))
         if bool(existing.get('absent_mark')) != expected_absent:
             raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
     elif 'absent_mark' in manifest:
-        expected_client_absent = existing.get('client_absent_mark')
-        if expected_client_absent is None:
-            expected_client_absent = existing.get('absent_mark')
+        expected_client_absent = existing.get('absent_mark')
         if bool(expected_client_absent) != bool(manifest.get('absent_mark')):
             raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
 
 
 def _cleanup_ros_keys(provider, keys):
+    ok = True
     for key in dict.fromkeys(k for k in keys if k):
-        provider.delete_object(key)
+        try:
+            res = provider.delete_object(key)
+            if res is False:
+                ok = False
+        except Exception:
+            ok = False
+    return ok
 
 
 def _sweep_expired_staging_intents(db, current_id, limit=20):
@@ -403,10 +411,20 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
         for item in all_intents
         if item.get('status') not in ('committed', 'cleaned', 'cleanup_pending') and item.get('object_key')
     }
+    for item in all_intents:
+        for lease in (item.get('active_commits') or []):
+            if isinstance(lease, dict) and lease.get('final_key') and (lease.get('started_at') or 0) > now - 3600:
+                active_final_keys.add(lease['final_key'])
     cleaned = 0
     for intent in all_intents:
         status = intent.get('status')
         if status in ('committed', 'cleaned'):
+            continue
+        live_leases = [
+            lease for lease in (intent.get('active_commits') or [])
+            if isinstance(lease, dict) and (lease.get('started_at') or 0) > now - 3600
+        ]
+        if live_leases:
             continue
         reclaim_at = intent.get('reclaim_after')
         if status == 'cleanup_pending':
@@ -434,15 +452,16 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
                         safe_final_keys.append(fk)
         if not final_check_ok:
             continue
-        all_keys = [*keys, *safe_final_keys]
-        if any(all_keys):
+        all_keys = [k for k in [*keys, *safe_final_keys] if k]
+        if all_keys:
             try:
                 provider = for_reference({
                     'connection_id': intent.get('connection_id'),
                     'backend': intent.get('backend'),
                     'location': intent.get('location'),
                 })
-                _cleanup_ros_keys(provider, all_keys)
+                if not _cleanup_ros_keys(provider, all_keys):
+                    continue
             except Exception:
                 continue
         db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
@@ -690,15 +709,33 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
         _cleanup_ros_keys(provider, [source_key, *stale_keys])
         raise
     final_key = f"projects/{intent['project_id']}/pages/{capture_id}-{digest}.jpg"
+    commit_token = uuid4().hex
+    if intent.get('id'):
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            cur_intent = get(db, intent['id'], 'scanner-upload-intents')
+            if not cur_intent or cur_intent.get('registration_id') != intent.get('registration_id') or cur_intent.get('status') == 'cleanup_pending':
+                raise HTTPException(409, '该直传凭据已被新的上传注册替换或失效，请重新提交')
+            leases = [l for l in (cur_intent.get('active_commits') or []) if isinstance(l, dict) and (l.get('started_at') or 0) > time.time() - 3600]
+            leases.append({'token': commit_token, 'final_key': final_key, 'started_at': time.time()})
+            put(db, 'scanner-upload-intents', {**cur_intent, 'active_commits': leases[-16:]}, current['id'])
     if source_key != final_key:
         provider.put_bytes(final_key, corrected, content_type=intent.get('content_type') or 'image/jpeg')
 
+    deferred_stale_keys = []
     try:
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             batch, group, template = batch_context(db, identifier, current)
             if side == 'back' and template['sides'] != 2:
                 raise HTTPException(422, '单面题卡不接受背面')
+            latest_intent = get(db, intent['id'], 'scanner-upload-intents') if intent.get('id') else None
+            if intent.get('id') and (
+                not latest_intent
+                or latest_intent.get('registration_id') != intent.get('registration_id')
+                or latest_intent.get('sha256') != digest
+            ):
+                raise HTTPException(409, '该直传凭据已被新的上传注册替换，请重新提交')
             direct_asset = {
                 'relative': intent['relative'],
                 'key': final_key,
@@ -709,8 +746,22 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             }
             page = _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
                                sheet_only=True, direct_asset=direct_asset)
-            if intent.get('id'):
-                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
+            if latest_intent:
+                remaining_leases = [l for l in (latest_intent.get('active_commits') or []) if isinstance(l, dict) and l.get('token') != commit_token]
+                deferred_stale_keys = list(dict.fromkeys(k for k in (latest_intent.get('stale_staging_keys') or []) if k))
+                pending_finals = [k for k in (latest_intent.get('pending_final_keys') or []) if k and k != final_key]
+                if deferred_stale_keys or pending_finals or remaining_leases:
+                    put(db, 'scanner-upload-intents', {
+                        **latest_intent,
+                        'status': 'cleanup_pending',
+                        'staging_key': source_key if source_key != final_key else None,
+                        'stale_staging_keys': deferred_stale_keys,
+                        'pending_final_keys': pending_finals,
+                        'active_commits': remaining_leases,
+                        'reclaim_after': time.time() + 310,
+                    }, current['id'])
+                else:
+                    db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (latest_intent['id'],))
     except Exception:
         # Defer canonical final_key reclamation so an in-flight concurrent commit for the same content is never broken.
         if source_key != final_key:
@@ -718,22 +769,30 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
                 _cleanup_ros_keys(provider, [source_key, *stale_keys])
             except Exception:
                 pass
-            try:
-                with connect() as db:
-                    db.execute('BEGIN IMMEDIATE')
-                    current_intent = get(db, intent.get('id'), 'scanner-upload-intents') if intent.get('id') else None
-                    if current_intent and current_intent.get('registration_id') == intent.get('registration_id'):
-                        pending_finals = list(dict.fromkeys([*(current_intent.get('pending_final_keys') or []), final_key]))[-16:]
+        try:
+            with connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                current_intent = get(db, intent.get('id'), 'scanner-upload-intents') if intent.get('id') else None
+                if current_intent:
+                    remaining_leases = [l for l in (current_intent.get('active_commits') or []) if isinstance(l, dict) and l.get('token') != commit_token]
+                    pending_finals = list(dict.fromkeys([*(current_intent.get('pending_final_keys') or []), final_key]))[-16:]
+                    if current_intent.get('registration_id') == intent.get('registration_id'):
                         put(db, 'scanner-upload-intents', {
                             **current_intent,
-                            'status': 'cleanup_pending',
-                            'staging_key': None,
-                            'stale_staging_keys': [],
+                            'status': 'cleanup_pending' if not remaining_leases else current_intent.get('status', 'registered'),
+                            'staging_key': None if not remaining_leases else current_intent.get('staging_key'),
                             'pending_final_keys': pending_finals,
-                            'reclaim_after': time.time() + 300,
+                            'active_commits': remaining_leases,
+                            'reclaim_after': time.time() + 310,
                         }, current['id'])
-            except Exception:
-                pass
+                    else:
+                        put(db, 'scanner-upload-intents', {
+                            **current_intent,
+                            'pending_final_keys': pending_finals,
+                            'active_commits': remaining_leases,
+                        }, current['id'])
+        except Exception:
+            pass
         raise
 
     if source_key != final_key:

@@ -49,7 +49,7 @@ def requests(request:Request,before:int|None=Query(None,ge=1),limit:int=Query(50
     if status is not None:clauses.append('a.status=?');params.append(status)
     if q.strip():
         fields=['u.name', 'a.actor', 'a.object_id', 'a.route', 'a.method', 'a.status', 'a.created', 'a.peer']
-        clauses.append('('+' OR '.join("instr(lower(COALESCE("+field+",'')),lower(?))>0" for field in fields)+')')
+        clauses.append('('+' OR '.join("instr(lower(COALESCE(CAST("+field+" AS TEXT),'')),lower(?))>0" for field in fields)+')')
         params.extend([q.strip()]*len(fields))
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
     source='request_log a LEFT JOIN users u ON u.id=a.actor'

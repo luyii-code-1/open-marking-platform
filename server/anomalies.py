@@ -37,13 +37,13 @@ def sync(db,scope,issues,actor=None):
     for rule,issue in issues.items():
         fingerprint=hashlib.sha256(json.dumps(issue,sort_keys=True).encode()).hexdigest()
         old=existing.get(rule)
-        if old and old.get('fingerprint')==fingerprint:continue
+        if old and old.get('fingerprint')==fingerprint and not old.get('auto_resolved'):continue
         value={**(old or {}),field:identifier,**issue,'rule':rule,'source':'automatic','kind':'automatic','status':'open','fingerprint':fingerprint,'detected_at':time.time()}
-        value.pop('resolution',None);value.pop('resolved_at',None)
+        value.pop('resolution',None);value.pop('resolved_at',None);value.pop('auto_resolved',None)
         put(db,'exceptions',value,actor)
     for rule,old in existing.items():
         if rule not in issues and old['status']=='open':
-            old.update(status='resolved',resolution='重新检查后该条件已消失或规则已关闭',resolved_at=time.time())
+            old.update(status='resolved',auto_resolved=True,resolution='重新检查后该条件已消失或规则已关闭',resolved_at=time.time())
             put(db,'exceptions',old,actor)
 
 

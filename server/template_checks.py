@@ -82,14 +82,22 @@ def issues(template,complete=False,*,require_answers=True):
                     if type(inclusive) is not bool or threshold<0 or (not inclusive and threshold==0) or (points is not None and threshold>points):raise ValueError()
                 except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'最大分差应大于0且不超过满分；原有含边界规则可设0')
             if q.get('style','line') not in ('line','grid','rich','none'):errors.append(label+'答题区样式无效')
-            if q.get('style','line')=='line' and 'lines' in q and (type(q['lines']) is not int or not 1<=q['lines']<=100):errors.append(label+'横线行数应为1至100')
+            if q.get('style','line')=='line':
+                if 'lines' in q and (type(q['lines']) is not int or not 1<=q['lines']<=100):errors.append(label+'横线行数应为1至100')
+                for r in regions:
+                    if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not 1<=r['lines']<=100):
+                        errors.append(label+'分区横线行数应为1至100')
+                        break
             if q.get('style')=='grid':
                 cell=q.get('cell_size',8)
                 if type(cell) not in (int,float) or not math.isfinite(cell) or not 4<=cell<=20:errors.append(label+'作文格大小应为4至20毫米')
-            if 'step' in q:
-                try:
-                    if cents(q['step'])<=0:raise ValueError()
-                except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'评分步长应为有限正数')
+            try:
+                step_val = q.get('step', 0.5)
+                step_cents = cents(step_val)
+                if step_cents<=0:raise ValueError()
+                if points is not None and points > 0 and points % step_cents != 0:
+                    errors.append(label+f'满分（{q.get("points")}）不能被评分步长（{step_val}）整除，请调整步长使满分可达')
+            except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'评分步长应为有限正数')
         if 'content_html' in q and not isinstance(q['content_html'],str):errors.append(label+'富文本内容应为文字')
         if q.get('image_asset_id'):
             value=q.get('image_height',25)

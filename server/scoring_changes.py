@@ -35,7 +35,7 @@ def preview(db,identifier,body):
         before=sum(prior)/100 if None not in prior else None
         after=sum(result_for(db,submission,q) for q in updated['questions'] if q['id'] in changed)
         rows.append({'id':submission['id'],'candidate_number':submission['candidate_number'],'before':before,'after':after/100})
-    digest=hashlib.sha256(json.dumps({'template':template,'changes':changes,'rows':rows,'frozen':group.get('frozen',False)},sort_keys=True).encode()).hexdigest()
+    digest=hashlib.sha256(json.dumps({'template':template,'changes':changes,'rows':rows,'frozen':group.get('frozen',False),'result_snapshot_id':group.get('result_snapshot_id'),'published_at':group.get('published_at')},sort_keys=True).encode()).hexdigest()
     return template,updated,group,{'preview_sha':digest,'questions':changed,'affected_submissions':len(rows),'changed_scores':sum(r['before']!=r['after'] for r in rows),'rows':rows,'published':bool(group.get('frozen'))}
 
 

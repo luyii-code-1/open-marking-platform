@@ -5,7 +5,7 @@ from .identifiers import InvalidIdentifier, canonical
 from .scoring import cents
 from .template_errors import TemplateValidationError
 
-PRINT_FIELDS=('number','points','style','lines','cell_size','content_html','image_asset_id','image_height','image_box')
+PRINT_FIELDS=('number','points','style','lines','cell_size','content_html','image_asset_id','image_height','image_box','print_label')
 BLOCK_FIELDS=(*PRINT_FIELDS[2:], 'print_label')
 
 
