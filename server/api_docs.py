@@ -14,11 +14,14 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from .browser_sessions import digest
+from .cards.api import CARD_PREFIX
 from .db import connect, get
 from .dependencies import authenticate_session, set_request_actor, user
 
 
-_PATHS = ('/openapi.json', '/docs', '/redoc')
+_CORE_PATHS = ('/openapi.json', '/docs', '/redoc')
+_CARD_DOC_PREFIX = '/api/card'
+_PATHS = (*_CORE_PATHS, *(_CARD_DOC_PREFIX + path for path in _CORE_PATHS))
 _COOKIE = 'omp_api_docs'
 _KIND = 'api-docs-sessions'
 _TTL = 30 * 60
@@ -93,7 +96,7 @@ def _authorized(request: Request):
 def _sign_in(request: Request):
     path = request.url.path
     if request.headers.get('Authorization') is None and (
-            path != '/openapi.json' or 'text/html' in request.headers.get('Accept', '').lower()):
+            not path.endswith('/openapi.json') or 'text/html' in request.headers.get('Accept', '').lower()):
         return RedirectResponse('/#/login?' + urlencode({'apiDocs': path}), status_code=303, headers=_PRIVATE)
     return JSONResponse({'detail': '请先登录'}, status_code=401, headers={**_PRIVATE, 'WWW-Authenticate': 'Bearer'})
 
@@ -101,13 +104,34 @@ def _sign_in(request: Request):
 @router.get('/openapi.json', include_in_schema=False)
 @router.get('/docs', include_in_schema=False)
 @router.get('/redoc', include_in_schema=False)
+@router.get('/api/card/openapi.json', include_in_schema=False)
+@router.get('/api/card/docs', include_in_schema=False)
+@router.get('/api/card/redoc', include_in_schema=False)
 def api_reference(request: Request):
     if not _authorized(request):
         return _sign_in(request)
     path = request.url.path
-    if path == '/openapi.json':
-        return JSONResponse(request.app.openapi(), headers=_PRIVATE)
-    params = {'openapi_url': '/openapi.json', 'title': f'{request.app.title} · API 文档'}
-    response = get_swagger_ui_html(**params) if path == '/docs' else get_redoc_html(**params)
+    card_reference = path.startswith(_CARD_DOC_PREFIX + '/')
+    title = request.app.title + (' · 制卡工作台 API' if card_reference else ' · 生产 API')
+    prefix = _CARD_DOC_PREFIX if card_reference else ''
+    if path.endswith('/openapi.json'):
+        schema = request.app.openapi()
+        all_paths = schema['paths']
+        if card_reference:
+            operations = {key: value for key, value in all_paths.items() if key.startswith(CARD_PREFIX + '/')}
+        else:
+            operations = {}
+            for key, value in all_paths.items():
+                if key.startswith(CARD_PREFIX + '/'):
+                    continue
+                if key.startswith('/api/v1/') and CARD_PREFIX + key[len('/api/v1'):] in all_paths:
+                    # The scanner also reads this catalog through the production API.
+                    if key == '/api/v1/templates':
+                        operations[key] = {'get': value['get']}
+                    continue
+                operations[key] = value
+        return JSONResponse({**schema, 'info': {**schema['info'], 'title': title}, 'paths': operations}, headers=_PRIVATE)
+    params = {'openapi_url': prefix + '/openapi.json', 'title': title}
+    response = get_swagger_ui_html(**params) if path.endswith('/docs') else get_redoc_html(**params)
     response.headers.update(_PRIVATE)
     return response

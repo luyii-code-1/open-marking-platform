@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 *.pyc
 data/
+!/server/data/
 .env
 dist/
 web/node_modules/

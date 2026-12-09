@@ -123,7 +123,7 @@ def pairing_status(identifier:str,current=Depends(admin)):
 def redeem(body:dict,request:Request):
     client_ip = getattr(request.state, 'access_client_ip', None)
     if not client_ip:
-        access = getattr(request.app.state, 'http_guard', None) if request else None
+        access = getattr(request.app.state, 'access_log', None) if request else None
         client_ip = access.client_ip(request.scope) if access and hasattr(access, 'client_ip') else (request.client.host if request and request.client else 'unknown')
     peer=hashlib.sha256(str(client_ip or 'unknown').encode()).hexdigest()
     code=str(body.get('code','')).upper().replace('-','').replace(' ','')

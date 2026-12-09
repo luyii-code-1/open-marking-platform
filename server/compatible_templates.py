@@ -23,7 +23,7 @@ from .lifecycle import writable
 from .omr import dimensions, recognize, absent_mark
 from .templates import require_replaceable
 
-router = APIRouter(prefix='/api/v1')
+router = APIRouter()
 MAX_UPLOAD = 30 * 1024 * 1024
 _slots = threading.BoundedSemaphore(3)
 

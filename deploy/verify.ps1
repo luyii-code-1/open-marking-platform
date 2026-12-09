@@ -5,7 +5,7 @@ $pythonPath = Join-Path $repoRoot '.venv/Scripts/python.exe'
 if (-not (Test-Path -LiteralPath $pythonPath)) { $pythonPath = 'python' }
 Push-Location $repoRoot
 try {
-    & $pythonPath -m compileall -q server deploy
+    & $pythonPath -m compileall -q server scan_core scanner_engine deploy
     if ($LASTEXITCODE -ne 0) { throw '后端语法检查失败' }
     Push-Location (Join-Path $repoRoot 'web')
     try {

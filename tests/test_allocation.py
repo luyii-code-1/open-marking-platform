@@ -86,7 +86,7 @@ def test_personal_review_projects_and_scoped_progress(tmp_path, monkeypatch):
 
 
 def test_hot_progress_reads_and_equal_size_roster_change(tmp_path, monkeypatch):
-    from server.request_log import Journal
+    from server.observability.requests import Journal
     # Suppress the independent log writer and background recovery in this SQL trace.
     monkeypatch.setattr(Journal, 'write', lambda self, batch: True)
     monkeypatch.setenv('OMP_TASK_MODE', 'test')

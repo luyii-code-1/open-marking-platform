@@ -16,7 +16,7 @@ from .browser_sessions import digest
 from .db import connect, get
 from .dependencies import is_manager, system_admin, user
 from .home_ai import PrivateAssistantRoute, _check_portal, ensure_assistant_session_replaceable, mint_assistant_session
-from .http_guard_adaptive import AdaptiveLimiter
+from .rate_limit import AdaptiveLimiter
 from .oauth_access import (
     ACCESS_KIND, CARD_SCOPES, CLIENT_ID, DEVICE_KIND, HOME_SCOPES, SCHOOL_SCOPE, SCOPE_LABELS,
     canonical_uuid, issue_access, live_access_accounts, parent_login, record_scope, revoke_access, revoke_previous_browser_access,
@@ -85,7 +85,7 @@ def _client_error(fields):
 
 
 def _client_source(request):
-    guard = getattr(request.app.state, 'http_guard', None)
+    guard = getattr(request.app.state, 'access_log', None)
     if guard is not None:
         return guard.client_ip(request.scope)
     return request.client.host if request.client else ''

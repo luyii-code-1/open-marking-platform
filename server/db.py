@@ -5,9 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from . import postgres, postgres_schema
-from .postgres import Connection
 from .cache import discard_db_dirty, flush_db_dirty, mark_db_dirty
+from .data.database import Connection, adapter_for
 
 ROOT = Path(os.getenv('OMP_DATA', Path(__file__).resolve().parents[1] / 'data'))
 
@@ -15,12 +14,13 @@ ROOT = Path(os.getenv('OMP_DATA', Path(__file__).resolve().parents[1] / 'data'))
 def database_url():
     url = os.getenv('OMP_DATABASE_URL')
     if not url:
-        raise RuntimeError('请设置 OMP_DATABASE_URL 连接 PostgreSQL')
+        raise RuntimeError('请设置 OMP_DATABASE_URL')
     return url
 
 
-def open_connection(root=None):
-    return postgres.open_connection(database_url())
+def open_connection(root=None) -> Connection:
+    url = database_url()
+    return adapter_for(url).connect(url)
 
 
 @contextmanager
@@ -43,7 +43,7 @@ def initialize(root=None):
     directory = Path(root) if root is not None else ROOT
     directory.mkdir(parents=True, exist_ok=True)
     with connect(root) as db:
-        postgres_schema.initialize(db)
+        adapter_for(database_url()).initialize(db)
         if (directory / 'omp.sqlite3').is_file():
             migrated = db.execute("SELECT 1 FROM schema_migrations WHERE name='sqlite-import-v1'").fetchone()
             if not migrated:
@@ -77,7 +77,12 @@ def get(db, identifier, kind=None):
     return json.loads(row['body']) if row and (kind is None or row['kind']==kind) else None
 
 
-def put(db, kind, body, actor=None):
+def add_audit(db, actor, action, object_id, body):
+    db.execute('INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
+               (str(uuid4()), actor, action, object_id, json.dumps(body, ensure_ascii=False)))
+
+
+def put(db, kind, body, actor=None, *, audit_action=None, audit_details=None):
     if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
     body = dict(body)
     if 'id' not in body:body['id']=str(uuid4())
@@ -96,6 +101,10 @@ def put(db, kind, body, actor=None):
         db.execute('UPDATE objects SET body=? WHERE id=?',(encoded,body['id']))
     else:
         db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)',(body['id'],kind,encoded))
-    db.execute('INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',(str(uuid4()),actor,'update' if old else 'create',body['id'],encoded))
+    if audit_details is None:
+        db.execute('INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
+                   (str(uuid4()), actor, audit_action or ('update' if old else 'create'), body['id'], encoded))
+    else:
+        add_audit(db, actor, audit_action or ('update' if old else 'create'), body['id'], {**body, **audit_details})
     mark_db_dirty(db, kind)
     return body

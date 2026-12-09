@@ -7,7 +7,7 @@ import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { guardView, lessonPath, markingPath, objectiveReviewPath, scannerPath } from './examNavigation'
+import { trafficView, lessonPath, markingPath, objectiveReviewPath, scannerPath } from './examNavigation'
 import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { SessionActivity } from './SessionActivity'
@@ -21,7 +21,7 @@ import type { Platform } from './mobilePlatform'
 import './styles.css'
 
 const { Text } = Typography
-const HttpGuard = loadPage(() => import('./HttpGuard'))
+const SiteTraffic = loadPage(() => import('./SiteTraffic'))
 const Dashboard = loadPage(() => import('./Dashboard').then(module => ({ default: module.Dashboard })))
 const SubjectCatalog = loadPage(() => import('./Electives').then(module => ({ default: module.SubjectCatalog })))
 const Exams = loadPage(() => import('./Exams').then(module => ({ default: module.Exams })))
@@ -54,10 +54,10 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
   const [reviewFilter, setReviewFilter] = useState<ProjectFilter>('in_progress')
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode()
   const setPage = (page: string) => navigate('#/' + page)
-  if (location.page === 'http-guard') {
+  if (location.page === 'site-traffic') {
     if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 站点访问统计" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
     return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
-        <HttpGuard view={guardView(location.section)} onView={view => navigate('#/http-guard/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
+        <SiteTraffic view={trafficView(location.section)} onView={view => navigate('#/site-traffic/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
     </>
   }
   const items = [
@@ -73,7 +73,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
     ...(management ? [{ type: 'group' as const, key: 'management', label: '基础管理', children: [
       { key: 'people', icon: <TeamOutlined />, label: '人员与班级' },
       { key: 'archives', icon: <BookOutlined />, label: '文件管理' },
-      ...(user.role==='admin'?[{ key: 'http-guard', icon: <AuditOutlined />, label: '站点访问统计' },{ key: 'settings', icon: <SettingOutlined />, label: '系统设置' }]:[]),
+      ...(user.role==='admin'?[{ key: 'site-traffic', icon: <AuditOutlined />, label: '站点访问统计' },{ key: 'settings', icon: <SettingOutlined />, label: '系统设置' }]:[]),
     ] }] : []),
     { key: 'account', icon: <SettingOutlined />, label: '个人账号' },
   ]
@@ -119,7 +119,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
           : <Alert type="warning" showIcon message="仅系统管理员可访问全局赋分方案管理" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} />)}
         {page === 'archives' && <ArchiveManager/>}
         {page === 'people' && <Personnel systemAdmin={user.role==='admin'} tab={location.section||'users'} onTab={key=>navigate('#/people/'+key)}/>}
-        {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} onTab={key=>navigate('#/settings/'+key)} />}
+        {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} auditObjectId={location.auditObjectId} onTab={key=>navigate('#/settings/'+key)} />}
         {page === 'scanner' && management && <ScannerDesk key={user.role} systemAdmin={user.role==='admin'} logDeviceId={location.scannerLogDeviceId} onLogClose={()=>navigate(scannerPath(),true)}/>}
         {page === 'account' && <Account user={user} onProfile={acceptUser} onLogout={endSession}/>}
       </Layout.Content>

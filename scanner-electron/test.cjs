@@ -10,10 +10,7 @@ test('Only the configured scanner page receives native access', () => {
   assert.equal(allowed('https://school.example/scanner.html?version=2',server,local),true)
   for (const url of ['https://other.example/scanner.html','https://school.example/','https://school.example/other.html','file:///C:/Windows/win.ini']) assert.equal(allowed(url,server,local),false)
   assert.equal(allowed(local,'',local),true)
-  const proof='https://school.example/api/waf-pow/?next=%2Fscanner.html'
-  assert.equal(navigationAllowed(proof,server,local),true)
-  assert.equal(allowed(proof,server,local),false)
-  assert.equal(navigationAllowed('https://other.example/api/waf-pow/',server,local),false)
+  assert.equal(navigationAllowed('https://other.example/scanner.html',server,local),false)
   for (const url of ['file:///C:/test','http://school.example','https://user:pass@school.example']) assert.throws(()=>serverUrl(url))
   assert.equal(serverUrl('http://localhost:8000'),'http://localhost:8000/api/v1/')
 })

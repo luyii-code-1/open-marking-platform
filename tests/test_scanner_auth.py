@@ -40,16 +40,14 @@ def connect(client,key,device):
     return {'Authorization':'Bearer '+response.json()['token']},challenge
 
 
-def test_adaptive_device_identity_rechecks_revocation_on_each_request(tmp_path, monkeypatch):
+def test_device_identity_rechecks_revocation_on_each_request(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         admin, _ = initialize(client)
         key, device, _ = enroll(client, admin)
         headers, _ = connect(client, key, device)
-        config = client.get('/api/v1/system/http-guard/settings', headers=admin).json()
-        assert client.put('/api/v1/system/http-guard/settings', headers=admin, json={
-            **config, 'mode': 'enforce', 'adaptive_enabled': True}).status_code == 200
         assert client.get('/api/v1/projects', headers=headers).status_code == 200
+        assert client.get('/api/card/v1/templates', headers=headers).status_code == 401
         # The same valid device bearer is insufficient for a browser-only dependency.
         assert client.get('/api/v1/users', headers=headers).status_code == 401
         url = f"/api/v1/scanner/devices/{device['id']}/status"
@@ -75,7 +73,7 @@ def test_device_scope_ownership_revocation_and_challenge_replay(tmp_path,monkeyp
             group['template_id']=template['id'];db.put(connection,'groups',group)
         project_view=client.get('/api/v1/projects',headers=headers).json()[0]
         assert isinstance(project_view.pop('created_at'), (int,float))
-        assert project_view=={'id':project['id'],'name':'考试','completed_at':None,'recently_completed':False,
+        assert project_view=={'id':project['id'],'name':'考试','completed_at':None,'recently_completed':False,'school_tags':[],
             'exam_status':'in_progress','exam_status_mode':'auto','auto_exam_status':'in_progress'}
         assert 'questions' not in client.get('/api/v1/templates',headers=headers).json()[0]
         assert 'reopen_reason' not in client.get('/api/v1/groups',headers=headers).json()[0]

@@ -155,7 +155,7 @@ export function resolvePostLoginHash(
   if (isDefaultEntry || !trimmed.startsWith('#/')) return fallback
   if (loc.page === 'dashboard' && trimmed !== '#/dashboard') return fallback
 
-  if (loc.page === 'http-guard') {
+  if (loc.page === 'site-traffic') {
     return role === 'admin' ? trimmed : '#/dashboard'
   }
   if (loc.page === 'marking') {

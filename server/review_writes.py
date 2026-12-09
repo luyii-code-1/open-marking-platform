@@ -40,7 +40,7 @@ def apply_batch(db, batch):
                 # travels with the final writes. PostgreSQL skips RELEASE if
                 # an earlier statement fails, so the savepoint remains usable.
                 # Cold allocation can issue COPY, which needs a non-pipelined connection.
-                with db.raw.pipeline() if op.handler is score_in_transaction else nullcontext():
+                with db.pipeline() if op.handler is score_in_transaction else nullcontext():
                     db.execute('SAVEPOINT review_operation')
                     current = authenticate_session(db, op.request.headers.get('authorization'), op.request)
                     value = op.handler(db, prepared, current, *op.args)

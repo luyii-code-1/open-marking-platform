@@ -19,7 +19,7 @@ from .template_checks import asset_ids, issues
 from .asset_access import authorized_assets
 from .templates import DEFINITION_FIELDS, default_group
 
-router = APIRouter(prefix='/api/v1')
+router = APIRouter()
 
 
 def _default_definition(name: str) -> dict:

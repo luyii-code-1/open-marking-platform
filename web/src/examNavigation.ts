@@ -68,9 +68,9 @@ export function subjectGrades(subject:Row,groups:Row[],grades:Row[]=[]):Row[]{
 }
 const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
-const apiDocsPaths = ['/docs', '/redoc', '/openapi.json'] as const
+const apiDocsPaths = ['/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json'] as const
 export type ApiDocsPath = typeof apiDocsPaths[number]
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string }
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string }
 
 export function apiDocsLoginPath(target: ApiDocsPath, portal?: 'admin' | 'marking') {
   return `#/login${portal ? '/' + portal : ''}?${new URLSearchParams({ apiDocs: target })}`
@@ -115,11 +115,11 @@ export function objectiveReviewPath(groupId?: string) {
   if (groupId) params.set('group', groupId)
   return `#/exceptions?${params}`
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'http-guard', 'assistant-oauth'])
-export const guardViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
-export type GuardView = typeof guardViews[number]
-export function guardView(section?: string): GuardView {
-  return guardViews.find(view => view === section) ?? 'overview'
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
+export const trafficViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
+export type TrafficView = typeof trafficViews[number]
+export function trafficView(section?: string): TrafficView {
+  return trafficViews.find(view => view === section) ?? 'overview'
 }
 
 export function examPath(location: ExamLocation = {}) {
@@ -186,9 +186,13 @@ export function readLocation(hash: string): Location {
         ? { ...project, templateId: parts[4], questionId: parts[5] } : project
     }
     if (page==='people' && ['users','grades','classes','teaching','students','tags'].includes(parts[1])) return {page,section:parts[1]}
-    if (page==='http-guard') return {page,section:guardView(parts[1])}
-    if (page==='settings' && parts[1]==='http-guard') return {page:'http-guard',section:'overview'}
-    if (page==='settings' && ['login','domain','api','oauth','devices','storage','space','backups','audit'].includes(parts[1])) return {page,section:parts[1]}
+    if (page==='site-traffic') return {page,section:trafficView(parts[1])}
+    if (page==='settings' && parts[1]==='site-traffic') return {page:'site-traffic',section:'overview'}
+    if (page==='settings' && ['login','domain','api','oauth','devices','storage','space','backups','audit','logging'].includes(parts[1])) {
+      const id = new URLSearchParams(query).get('object_id')
+      return parts[1] === 'audit' && id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+        ? { page, section: 'audit', auditObjectId: id.toLowerCase() } : { page, section: parts[1] }
+    }
     if (page === 'exceptions' || page === 'objective-review') {
       const params = new URLSearchParams(query)
       const exceptionTab: 'anomalies' | 'objective' =

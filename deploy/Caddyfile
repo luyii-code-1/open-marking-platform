@@ -5,9 +5,6 @@
 import /etc/caddy/edge-origin/*.caddy
 
 {$OMP_DOMAIN:localhost} {$OMP_CADDY_ALIASES} {
-    ja3_ja4 {
-        max_entries 16000
-    }
     log {
         output stdout
         format filter {
@@ -20,22 +17,13 @@ import /etc/caddy/edge-origin/*.caddy
         }
     }
     log_append request_id {http.request.uuid}
-    log_append ja3 {tls.ja3}
-    log_append ja4 {tls.ja4}
     encode zstd gzip
-    @pow path /api/waf-pow/*
-    @regular not path /api/waf-pow/*
     route {
-        request_body @pow {
-            max_size 4KB
-        }
-        request_body @regular {
+        request_body {
             max_size 96MB
         }
         reverse_proxy api:8000 {
             header_up X-OMP-Request-ID {http.request.uuid}
-            header_up X-OMP-JA3 {tls.ja3}
-            header_up X-OMP-JA4 {tls.ja4}
         }
     }
 }

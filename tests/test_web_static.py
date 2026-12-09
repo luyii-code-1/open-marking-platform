@@ -10,9 +10,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 
-from server.http_guard import Guard, HttpGuardMiddleware, Policy
-from server.http_guard_adaptive import RouteIndex
-from server.request_log import RequestLogMiddleware
+from server.observability.access import AccessLog, AccessLogMiddleware
+from server.observability.requests import RequestLogMiddleware
 from server.web_static import WebStaticFiles, PublicAssetMiddleware
 
 
@@ -123,14 +122,13 @@ def test_old_build_and_stale_sidecars_fall_back_to_original(tmp_path):
     assert updated['etag'] != headers['etag']
 
 
-def test_public_routing_preserves_firewall_audit_and_private_api(distribution, tmp_path):
+def test_public_routing_preserves_access_logs_and_private_api(distribution, tmp_path):
     app = FastAPI()
     app.add_middleware(PublicAssetMiddleware, files=distribution)
     app.add_middleware(RequestLogMiddleware)
-    app.add_middleware(HttpGuardMiddleware)
-    guard = Guard(tmp_path)
-    guard.policy = Policy.compile({'mode': 'enforce', 'deny_ips': ['192.0.2.3']})
-    app.state.http_guard = guard
+    app.add_middleware(AccessLogMiddleware)
+    guard = AccessLog(tmp_path)
+    app.state.access_log = guard
     seen, logged = [], []
     guard.offer = seen.append
 
@@ -146,9 +144,7 @@ def test_public_routing_preserves_firewall_audit_and_private_api(distribution, t
         return {'real': 'api'}
 
     app.mount('/', distribution, name='web')
-    forbidden, headers, _ = request(app, '/', if_none_match='*')
-    assert forbidden == 403 and headers['cache-control'] == 'no-store' and seen[-1]['decision'] == 'blocked'
-    guard.policy = Policy.compile({'mode': 'observe'})
+    guard.prepare_routes(app)
     assert request(app, JS, 'HEAD')[0] == 200
     assert seen[-1]['bytes_out'] == 0 and logged[-1]['status'] == 200
     assert request(app, '/', accept_encoding='gzip')[0] == 200
@@ -159,6 +155,5 @@ def test_public_routing_preserves_firewall_audit_and_private_api(distribution, t
                  '/unknown.html'):
         assert via.get(path).status_code == 404
     assert via.post('/').status_code == 405
-    index = RouteIndex(app)
-    assert index.resource('GET', '/') and index.resource('GET', JS)
-    assert not index.resource('GET', '/.vite/manifest.json')
+    assert {'/', JS} <= guard.static_paths
+    assert '/.vite/manifest.json' not in guard.static_paths

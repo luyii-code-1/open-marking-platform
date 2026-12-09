@@ -13,11 +13,11 @@ import sys
 import threading
 import uuid
 import zipfile
-from server.scan_files import write_atomic
+from scan_core.files import write_atomic
 import cv2
 import numpy as np
-from server.omr import ENGINE_VERSION, absent_mark, code, decode, dimensions, recognize, manual_binding
-from server import compatible_omr, statistics_sheet
+from scan_core.omr import ENGINE_VERSION, absent_mark, code, decode, dimensions, recognize, manual_binding
+from scan_core import compatible_omr, statistics_sheet
 
 MAX_MESSAGE = 2 * 1024 * 1024
 

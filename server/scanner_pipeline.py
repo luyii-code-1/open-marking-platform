@@ -591,7 +591,7 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         project_id = subject['project_id']
         provider = Storage(project_id=project_id)
         _sweep_expired_staging_intents(db, current['id'])
-        if provider.kind in ('s3', 'ros'):
+        if provider.supports_direct_upload:
             relative = f'pages/{capture_id}.jpg'
             final_key = f'projects/{project_id}/pages/{capture_id}-{sha256}.jpg'
             staging_key = f'projects/{project_id}/staging/pages/{capture_id}/{uuid4().hex}.jpg'

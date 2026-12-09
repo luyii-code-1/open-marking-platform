@@ -34,6 +34,7 @@ from .template_checks import asset_ids, issues
 from .templates import DEFINITION_FIELDS, require_replaceable, save_draft_in_db
 
 router = APIRouter(prefix='/api/v1')
+workbench_router = APIRouter(route_class=router.route_class)
 ADMIN = '/groups/{group_id}/compatible/ai-sessions'
 PAPER_ADMIN = '/groups/{group_id}/paper-ai-sessions'
 EXTERNAL = '/compatible-ai/{session_id}'
@@ -412,7 +413,7 @@ def _session_record(db, group_id, template, owner_id, *, mode='compatible'):
     return state, retired
 
 
-@router.post(ADMIN)
+@workbench_router.post(ADMIN)
 def create_session(
     group_id: str, files: list[UploadFile] = File(), targets: str = Form(),
     template_id: str = Form(), base_version: int = Form(), apply_grayscale: bool = Form(True),
@@ -468,7 +469,7 @@ def create_session(
     return _json(_browser_status(state))
 
 
-@router.post(PAPER_ADMIN)
+@workbench_router.post(PAPER_ADMIN)
 def create_paper_session(group_id: str, body: dict, current=Depends(admin)):
     template_id, base_version = body.get('template_id'), body.get('base_version')
     if not _valid_uuid(template_id) or type(base_version) is not int or base_version < 1:
@@ -486,7 +487,7 @@ def create_paper_session(group_id: str, body: dict, current=Depends(admin)):
     return _json(_browser_status(state))
 
 
-@router.post(ADMIN + '/edit')
+@workbench_router.post(ADMIN + '/edit')
 def create_edit_session(group_id: str, body: dict, current=Depends(admin)):
     template_id, base_version = body.get('template_id'), body.get('base_version')
     if not _valid_uuid(template_id) or type(base_version) is not int or base_version < 1:
@@ -502,7 +503,7 @@ def create_edit_session(group_id: str, body: dict, current=Depends(admin)):
     return _json(_browser_status(state))
 
 
-@router.get(ADMIN)
+@workbench_router.get(ADMIN)
 def latest_session(group_id: str, template_id: str, mode: Literal['compatible', 'paper', 'edit'] | None = None,
                    current=Depends(admin)):
     with database.connect() as db:
@@ -528,7 +529,7 @@ def latest_session(group_id: str, template_id: str, mode: Literal['compatible', 
         return _json(public)
 
 
-@router.delete(ADMIN + '/{session_id}/authorization')
+@workbench_router.delete(ADMIN + '/{session_id}/authorization')
 def revoke_authorization(group_id: str, session_id: str, current=Depends(admin)):
     with database.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -538,7 +539,7 @@ def revoke_authorization(group_id: str, session_id: str, current=Depends(admin))
     return _json(_browser_status(state))
 
 
-@router.delete(ADMIN + '/{session_id}')
+@workbench_router.delete(ADMIN + '/{session_id}')
 def revoke_session(group_id: str, session_id: str, current=Depends(admin)):
     with database.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -551,7 +552,7 @@ def revoke_session(group_id: str, session_id: str, current=Depends(admin)):
     return _json(_browser_status(state))
 
 
-@router.get(ADMIN + '/{session_id}/pages/{page}')
+@workbench_router.get(ADMIN + '/{session_id}/pages/{page}')
 def admin_preview(group_id: str, session_id: str, page: int, current=Depends(admin)):
     with database.connect() as db:
         state = _admin_state(db, group_id, session_id, current)

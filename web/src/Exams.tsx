@@ -650,6 +650,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           key={group.id}
           group={group}
           project={project}
+          systemAdmin={user.role === 'admin'}
           section={location.section || 'overview'}
           onSection={(section, tab) => go({ ...base, section, exceptionTab: section === 'exceptions' ? tab : undefined })}
           exceptionTab={location.exceptionTab}

@@ -53,10 +53,7 @@ public partial class DesktopWindow : Window
             Browser.CoreWebView2.Settings.IsGeneralAutofillEnabled=false;
             Browser.CoreWebView2.NewWindowRequested+=(_,e)=>e.Handled=true;
             Browser.CoreWebView2.NavigationStarting+=(_,e)=>{
-                var proofPage = Uri.TryCreate(e.Uri,UriKind.Absolute,out var target) && _controller.Server.Length>0
-                    && target.UserInfo.Length==0 && target.AbsolutePath=="/api/waf-pow/"
-                    && target.GetLeftPart(UriPartial.Authority)==new Uri(_controller.Server).GetLeftPart(UriPartial.Authority);
-                if(!Allowed(e.Uri)&&!proofPage)e.Cancel=true;
+                if(!Allowed(e.Uri))e.Cancel=true;
             };
             Browser.CoreWebView2.NavigationCompleted+=(_,e)=>
             {

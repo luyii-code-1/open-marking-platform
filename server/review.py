@@ -96,7 +96,12 @@ def result_for(db,submission,question,scored_task=None,*,selections=None):
         else:
             tasks.append(scored_task)
             tasks.sort(key=lambda task: task['created_at'])
-    return final_score([t['score_cents'] for t in tasks],question.get('review_mode','single'),question.get('threshold',0),question.get('threshold_inclusive',True))
+    return adopted_score(question, tasks)
+
+
+def adopted_score(question, tasks):
+    return final_score([t['score_cents'] for t in tasks], question.get('review_mode', 'single'),
+                       question.get('threshold', 0), question.get('threshold_inclusive', True))
 
 
 @router.get('/tasks')
@@ -414,12 +419,13 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if not 1<=len(key)<=200: raise HTTPException(422,'需要提交幂等编号')
     row=db.execute("""
         SELECT t.body, s.body AS submission, k.task_id AS prior_task, k.score AS prior_score,
-               (SELECT round FROM review_allocations a
-                WHERE a.submission_id=t.body::jsonb #>> '{submission_id}' AND a.question_id=t.body::jsonb #>> '{question_id}'
-                  AND a.user_id=t.body::jsonb #>> '{user_id}' LIMIT 1) AS review_round
-        FROM objects t LEFT JOIN objects s ON s.id=t.body::jsonb #>> '{submission_id}'
+               r.final_cents, (SELECT round FROM review_allocations a
+                WHERE a.submission_id=json_extract(t.body,'$.submission_id') AND a.question_id=json_extract(t.body,'$.question_id')
+                  AND a.user_id=json_extract(t.body,'$.user_id') LIMIT 1) AS review_round
+        FROM objects t LEFT JOIN objects s ON s.id=json_extract(t.body,'$.submission_id')
             AND s.kind='submissions' AND s.deleted=0
         LEFT JOIN scores k ON k.user_id=? AND k.idempotency_key=?
+        LEFT JOIN review_results r ON r.submission_id=s.id AND r.question_id=json_extract(t.body,'$.question_id')
         WHERE t.id=? AND t.kind='tasks' AND t.deleted=0
         """,(current['id'],key,identifier)).fetchone()
     if row is None:raise HTTPException(404,'记录不存在')
@@ -445,12 +451,33 @@ def score_in_transaction(db, prepared, current, identifier, body):
         revision=body.get('base_score_revision')
         if type(revision) is not int or revision<0:raise HTTPException(422,'缺少有效的评分版本')
         if revision!=task.get('score_revision',0):raise HTTPException(409,'评分已在其他窗口更新，本地记录已保留，请核对后再评阅')
-    if not 0<=amount<=cents(question['points']): raise HTTPException(422,'分值超出范围')
-    step=cents(question.get('step',.5))
-    if step<=0 or amount%step: raise HTTPException(422,'分值不符合评分步长')
-    task.update(status='completed',score_cents=amount,score=amount/100,score_revision=task.get('score_revision',0)+1)
     if submission is None:raise HTTPException(404,'记录不存在')
-    final=result_for(db,submission,question,scored_task=task)
+    validate_review_amount(question, amount)
+    final=result_for(db,submission,question,scored_task={**task,'score_cents':amount})
+    task=save_review_score(db, task, submission, question, current['id'], key, amount, final,
+                           previous_final=row['final_cents'], round_number=row['review_round'])
+    return {**public_task(task,db,submission=submission,group=group,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
+
+
+def validate_review_amount(question, amount):
+    if not 0 <= amount <= cents(question['points']):
+        raise HTTPException(422, '分值超出范围')
+    step = cents(question.get('step', .5))
+    if step <= 0 or amount % step:
+        raise HTTPException(422, '分值不符合评分步长')
+
+
+def save_review_score(db, task, submission, question, actor, key, amount, final, *,
+                      previous_final, round_number, action='score', reason=None,
+                      operation_id=None, history_id=None):
+    details = {'previous_score': task.get('score'),
+               'previous_final': previous_final / 100 if previous_final is not None else None,
+               'reason': reason, 'operation_id': operation_id, 'history_id': history_id}
+    task = {**task, 'status': 'completed', 'score_cents': amount, 'score': amount / 100,
+            'score_revision': task.get('score_revision', 0) + 1,
+            'final_score': final / 100 if final is not None else None}
+    if round_number is not None:
+        task['review_round'] = round_number
     db.execute('INSERT INTO review_results VALUES(?,?,?) ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',(submission['id'],question['id'],final))
     if final is not None and question.get('review_mode') == 'double':
         # If updated ordinary scores now agree within threshold, clear any unstarted arbitration allocation.
@@ -462,11 +489,10 @@ def score_in_transaction(db, prepared, current, identifier, body):
                 AND json_extract(t.body,'$.user_id')=review_allocations.user_id
                 AND json_extract(t.body,'$.status')='completed'
             )""", (submission['id'], question['id']))
-    task['final_score']=final/100 if final is not None else None
-    put(db,'tasks',task,current['id'])
-    db.execute('INSERT INTO scores VALUES(?,?,?,?,?)',(str(uuid4()),identifier,current['id'],amount,key))
-    db.execute('DELETE FROM regrade_queue WHERE task_id=?',(identifier,))
-    return {**public_task(task,db,submission=submission,group=group,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
+    put(db, 'tasks', task, actor, audit_action=f'review.{action}', audit_details={'review_event': details})
+    db.execute('INSERT INTO scores VALUES(?,?,?,?,?)', (str(uuid4()), task['id'], actor, amount, key))
+    db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
+    return task
 
 
 @router.get('/review/offline-capabilities')
@@ -493,7 +519,7 @@ def regrade_from(identifier:str,body:dict,current=Depends(user)):
         position=time.time_ns()
         for i,task in enumerate(tasks):
             db.execute('INSERT INTO regrade_queue VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET position=excluded.position',(task['id'],current['id'],template['id'],first['question_id'],position+i))
-        put(db,'regrade-events',{'task_id':identifier,'template_id':template['id'],'question_id':first['question_id'],'user_id':current['id'],'reason':body['reason'],'count':len(tasks)},current['id'])
+        put(db,'regrade-events',{'task_id':identifier,'template_id':template['id'],'question_id':first['question_id'],'user_id':current['id'],'reason':body['reason'],'count':len(tasks)},current['id'],audit_action='review.regrade-request')
         return {'queued':len(tasks)}
 
 

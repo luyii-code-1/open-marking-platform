@@ -22,6 +22,7 @@ LABELS = {
     'submissions': '答卷', 'statistics-responses': '统计答卷', 'assignments': '教师分配', 'tasks': '阅卷任务',
     'answer-slices': '答题图版本', 'exceptions': '异常与优秀卷记录',
     'page-alignments': '页面定位记录', 'publication-events': '成绩发布记录', 'regrade-events': '重阅记录',
+    'review-batches': '批量阅卷操作',
     'statistics-group-creation-requests': '题卡创建请求',
 }
 # Follow ownership only. Shared students, accounts, assets, libraries and archives
@@ -36,7 +37,7 @@ CHILDREN = (
     ('answer-slices', ('group_id', 'template_id', 'submission_id')),
     ('exceptions', ('group_id', 'batch_id', 'page_id', 'submission_id', 'task_id')),
     ('page-alignments', ('page_id',)), ('publication-events', ('group_id',)),
-    ('regrade-events', ('template_id', 'task_id')),
+    ('regrade-events', ('template_id', 'task_id')), ('review-batches', ('template_id',)),
     ('result-snapshots', ('group_id',)),
 )
 FILE_JOBS = ('archive-project', 'preview-release', 'release-project', 'restore-archive', 'delete-hierarchy')

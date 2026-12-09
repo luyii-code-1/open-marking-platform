@@ -17,6 +17,7 @@ COPY server/fonts/ /app/server/fonts/
 RUN find /app/server -maxdepth 1 -mindepth 1 ! -name fonts -exec rm -rf {} + \
     && rm -rf /app/web/dist
 COPY server-code/ /app/server/
+COPY scan_core/ /app/scan_core/
 COPY web/dist/ /app/web/dist/
 ARG OMP_BUILD_COMMIT
 LABEL org.opencontainers.image.revision=$OMP_BUILD_COMMIT
@@ -27,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 po
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY server/ ./server/
+COPY scan_core/ ./scan_core/
 COPY --from=web /build/web/dist/ ./web/dist/
 ENV OMP_DATA=/data PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1
 EXPOSE 8000

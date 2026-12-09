@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, clearSession, clearSessionNotice, currentSession, currentSessionNotice, currentToken, request, updateSession, watchSession, watchSessionNotice, type AuthSession, type User } from './api'
-import { startWafExpirationMonitor, watchWafChallengeResolved } from './wafChallenge'
-import { WafChallengeModal } from './WafChallengeModal'
-import { hasUnsavedChanges, useNavigation } from './useNavigation'
-import { hasPendingMutations } from './updatePolicy'
-import { apiDocsLoginPath, assistantOAuthPath, guardView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
+import { useNavigation } from './useNavigation'
+import { apiDocsLoginPath, assistantOAuthPath, trafficView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
 import { Login, type Portal } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
@@ -19,18 +16,12 @@ export function App() {
   const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
   const [sessionNotice,setSessionNoticeState]=useState(currentSessionNotice)
-  const [wafRetry, setWafRetry] = useState(0)
   const { location, navigate } = useNavigation()
   const { platform, setPlatform } = usePlatform()
   function endSession(){if(!clearSession(authToken)&&currentToken())return;sessionStorage.removeItem('omp-review-user');setExamContextOwner('');setUser(null);setOfflineAccess(false)}
   function acceptUser(person:User,expected=authToken){if(currentToken()!==expected)return;setExamContextOwner(person.id);setUser(person);setVerifiedToken(expected);setOfflineAccess(false);void rememberReviewUser(person).catch(()=>{})}
   useEffect(()=>watchSession(value=>setAuthToken(value?.token||'')),[])
   useEffect(()=>watchSessionNotice(setSessionNoticeState),[])
-  useEffect(()=>watchWafChallengeResolved(()=>{if(currentToken()&&!user)setWafRetry(count=>count+1)}),[user])
-  useEffect(()=>{
-    if(import.meta.env.DEV||offlineAccess)return
-    return startWafExpirationMonitor({ canReload: () => !hasUnsavedChanges() && !hasPendingMutations() })
-  },[offlineAccess])
   useEffect(()=>{
     if (!authToken) return
     const initialPage = readLocation(window.location.hash).page
@@ -65,7 +56,7 @@ export function App() {
       }finally{if(active)setChecking(false)}
     })()
     return()=>{active=false}
-  },[authToken,wafRetry])
+  },[authToken])
   useEffect(()=>{
     if(!user||offlineAccess)return
     if(user.role==='admin'){
@@ -80,27 +71,26 @@ export function App() {
       navigate(platform==='mobile'&&next==='marking'?'#/marking':'#/dashboard',true)
     }
   },[user,offlineAccess,location.page,location.section,location.apiDocs,portal,platform])
-  const guardPage = location.page === 'http-guard'
+  const trafficPage = location.page === 'site-traffic'
   const assistantAuthorization = location.page === 'assistant-oauth'
   const isTeacherLink = location.page === 'marking' || (platform === 'mobile' && ['lesson', 'results'].includes(location.page))
   const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
-  const loginPortal = guardPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
+  const loginPortal = trafficPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
   const admin = user?.role==='admin'||user?.role==='manager', management = admin && (user.role==='admin'||(portal==='admin'&&location.page!=='marking'))&&!offlineAccess
   const page = management&&location.page==='marking'?'dashboard':offlineAccess?'marking':(location.page==='settings'||location.page==='conversions')&&user?.role==='manager'?'dashboard':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
   const waiting = checking || !!user && verifiedToken !== authToken
   const displayed = assistantAuthorization ? null : !user ? (loginPortal ? 'login/' + loginPortal : 'login')
-    : guardPage ? (user.role === 'admin' && !offlineAccess ? 'http-guard/' + guardView(location.section) : null)
+    : trafficPage ? (user.role === 'admin' && !offlineAccess ? 'site-traffic/' + trafficView(location.section) : null)
     : page === 'login' || location.apiDocs ? null : page
-  usePageViews(waiting ? null : displayed, guardPage ? guardView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
-  const wafOverlay = <WafChallengeModal />
-  if (assistantAuthorization && window.self !== window.top) return <>{wafOverlay}<main className="screen-center login-content">
+  usePageViews(waiting ? null : displayed, trafficPage ? trafficView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
+  if (assistantAuthorization && window.self !== window.top) return <main className="screen-center login-content">
     <section className="login-card">
       <h3>AI 助手授权</h3>
       <a className="login-button primary" href={assistantOAuthPath(location.assistantUserCode)} target="_blank" rel="noopener noreferrer">在新标签页打开授权</a>
     </section>
-  </main></>
-  if (waiting) return <>{wafOverlay}<div className="screen-center"><PageLoading/></div></>
-  if (!user) return <>{wafOverlay}<Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
+  </main>
+  if (waiting) return <div className="screen-center"><PageLoading/></div>
+  if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
     if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
   }} onLogin={(person,selected)=>{
     clearSessionNotice()
@@ -110,18 +100,18 @@ export function App() {
     if (readLocation(hash).apiDocs) setChecking(true)
     else acceptUser(person,currentToken())
     navigate(resolvePostLoginHash(hash, person.role, next, platform), true)
-  }} /></>
-  if (assistantAuthorization) return <>{wafOverlay}<AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
+  }} />
+  if (assistantAuthorization) return <AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
     user={user} code={location.assistantUserCode} mobile={platform === 'mobile'} offline={offlineAccess}
     home={platform === 'mobile' && !management ? markingPath() : '#/dashboard'}
-    onCode={code => navigate(assistantOAuthPath(code), true)} /></>
-  if (location.apiDocs) return <>{wafOverlay}<ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} /></>
+    onCode={code => navigate(assistantOAuthPath(code), true)} />
+  if (location.apiDocs) return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />
   if (platform === 'mobile' && !management) {
-    return <>{wafOverlay}<MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
+    return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
       page={page} location={location} navigate={navigate} setPortal={setPortal}
-      acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} /></>
+      acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />
   }
-  return <>{wafOverlay}<AuthenticatedApp key={user.id + ':' + authToken} user={user} authToken={authToken} offlineAccess={offlineAccess}
+  return <AuthenticatedApp key={user.id + ':' + authToken} user={user} authToken={authToken} offlineAccess={offlineAccess}
     management={management} page={page} location={location} navigate={navigate} setPortal={setPortal}
-    acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} /></>
+    acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />
 }

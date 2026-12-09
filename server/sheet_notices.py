@@ -1,6 +1,7 @@
 """Built-in, printable exam notices transcribed from the supplied reference sheet."""
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
+from scan_core.geometry import notice_enabled as enabled, notice_geometry as geometry
 from .paper_fonts import FONT
 from .template_errors import TemplateValidationError
 
@@ -15,10 +16,6 @@ NOTICES = (
 )
 
 
-def enabled(template):
-    return template.get('notice_template') == STANDARD and template.get('layout_version', 2) >= 3
-
-
 def wrap(text, width, size):
     lines=[];line=''
     for character in text:
@@ -27,15 +24,6 @@ def wrap(text, width, size):
         line+=character
     if line:lines.append(line)
     return lines
-
-
-def geometry(template):
-    from .omr import dimensions,panels
-    from . import sheet_style
-    width,_=dimensions(template);count=panels(template)
-    panel_width=(width-24-(count-1)*8)/count
-    left=sheet_style.header_geometry(template)['notice_left'] if sheet_style.enabled(template) else max(70,22+(template.get('candidate_length',8)-1)*6)
-    return left,12+panel_width-left
 
 
 def fitted_notices(width):

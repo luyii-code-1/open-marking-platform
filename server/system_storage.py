@@ -52,7 +52,7 @@ def storage_summary(current=Depends(system_admin)):
         ('backups', '数据库备份（backups）', root / 'backups'),
         ('assets', '题卡底图与资源（assets）', root / 'assets'),
         ('scanner-distribution', '扫描端安装包（scanner-distribution）', root / 'scanner-distribution'),
-        ('http-guard', '安全防护数据（http-guard）', root / 'http-guard'),
+        ('access-analytics', '站点访问统计', root / 'http-guard'),
         ('logs', '文件日志（logs）', root / 'logs'),
     ]
     breakdown = []

@@ -6,12 +6,14 @@ VERSION = 'postgres-v1'
 DROP_IDENTIFIERS_VERSION = 'drop-identifiers-v1'
 SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
 PERF_INDEXES_VERSION = 'perf-indexes-v1'
+LOG_RETENTION_VERSION = 'log-retention-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
     DROP_IDENTIFIERS_VERSION,
     SCANNER_DIAGNOSTICS_VERSION,
     PERF_INDEXES_VERSION,
+    LOG_RETENTION_VERSION,
 })
 SCHEMA = Path(__file__).with_suffix('.sql')
 
@@ -88,3 +90,6 @@ def initialize(db):
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s) ON CONFLICT DO NOTHING', (VERSION,))
         _add_scanner_diagnostics(connection)
         _add_perf_indexes(connection)
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (LOG_RETENTION_VERSION,)).fetchone():
+            connection.execute('CREATE INDEX IF NOT EXISTS request_log_retention ON request_log(created,seq)')
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOG_RETENTION_VERSION,))

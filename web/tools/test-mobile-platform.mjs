@@ -100,8 +100,8 @@ assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'admin', 'deskto
 assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'admin', 'desktop'), templateVersionLink)
 assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'marking', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash(templateVersionLink, 'teacher', 'marking', 'mobile'), '#/marking')
-assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'teacher', 'marking', 'mobile'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/http-guard/traffic', 'admin', 'admin', 'desktop'), '#/http-guard/traffic')
+assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'teacher', 'marking', 'mobile'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'admin', 'admin', 'desktop'), '#/site-traffic/traffic')
 assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')
 assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'admin', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
 for (const section of ['api', 'oauth', 'domain']) {

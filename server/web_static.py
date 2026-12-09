@@ -107,7 +107,7 @@ class WebStaticFiles(StaticFiles):
         for folder, directories, names in os.walk(root):
             base = Path(folder)
             directories[:] = [name for name in directories if not name.startswith('.')
-                              and not (base / name).is_symlink() and (base != root or name not in ('api', 'waf-pow'))]
+                              and not (base / name).is_symlink() and (base != root or name != 'api')]
             for name in names:
                 path = base / name
                 if name.startswith('.') or path.is_symlink() or not path.is_file():
@@ -170,7 +170,7 @@ class WebStaticFiles(StaticFiles):
 
 
 class PublicAssetMiddleware:
-    """Resolve known web routes inside the WAF and request journal, before the API router."""
+    """Resolve known web routes inside the request journal, before the API router."""
     def __init__(self, app, files):
         self.app = app
         self.files = files

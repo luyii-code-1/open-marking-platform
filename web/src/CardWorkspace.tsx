@@ -429,6 +429,7 @@ function CardOverviewDashboard({
 export function CardWorkspace({
   group,
   project,
+  systemAdmin = false,
   section,
   onSection,
   exceptionTab,
@@ -439,6 +440,7 @@ export function CardWorkspace({
 }: {
   group: Row
   project: Row
+  systemAdmin?: boolean
   section: string
   onSection: (section: string, exceptionTab?: 'anomalies' | 'objective') => void
   exceptionTab?: 'anomalies' | 'objective'
@@ -549,7 +551,18 @@ export function CardWorkspace({
                 defaultActiveKey="teachers"
                 items={[
                   { key: 'answers', label: '答卷池', children: <AnswerPool groupId={group.id} projectId={project.id} /> },
-                  { key: 'teachers', label: '阅卷池', children: <ReviewAllocation templateId={group.template_id} frozen={!!group.frozen} /> },
+                  {
+                    key: 'teachers',
+                    label: '阅卷池',
+                    children: (
+                      <ReviewAllocation
+                        templateId={group.template_id}
+                        frozen={!!group.frozen}
+                        systemAdmin={systemAdmin}
+                        onOpenResults={() => onSection('results')}
+                      />
+                    ),
+                  },
                 ]}
               />
             ) : key === 'exceptions' ? (

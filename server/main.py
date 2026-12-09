@@ -4,9 +4,6 @@ import json
 import secrets
 import time
 import os
-import threading
-import asyncio
-from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import quote
 from uuid import uuid4
@@ -17,58 +14,12 @@ from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from .app_runtime import lifespan
 from .lifecycle import RESULTS_REVIEW_GUIDE
-from .db import connect, find, get, initialize, objects, put
+from .db import connect, find, get, objects, put
 from .scoring import cents, final_score
 from . import db as database
 from . import paper, statistics_sheet
-
-
-@asynccontextmanager
-async def lifespan(app):
-    import anyio
-    try:
-        tokens = max(16, int(os.getenv('OMP_THREADPOOL_TOKENS', '64')))
-        anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
-    except Exception:
-        pass
-    initialize()
-    from .passkeys import migrate_legacy_credentials
-    migrate_legacy_credentials()
-    from .school import migrate
-    migrate()
-    from .statistics_projects import restore_empty_project_workspaces
-    restore_empty_project_workspaces()
-    from .request_log import Journal
-    app.state.request_journal=Journal(database.ROOT)
-    from .realtime import Hub
-    app.state.event_hub=await Hub().start()
-    stop=threading.Event();recovery=None
-    if os.getenv('OMP_TASK_MODE','inline')=='inline':
-        from .jobs import recover
-        recover()
-        def resume_local():
-            while not stop.wait(15):
-                try:recover()
-                except Exception:pass
-        recovery=threading.Thread(target=resume_local,daemon=True,name='omp-local-recovery');recovery.start()
-    from .review_writes import ReviewWriter
-    review_writer = ReviewWriter(database.ROOT, persistent=True)
-    from .http_access import AccessLog
-    guard = AccessLog(database.ROOT)
-    await asyncio.to_thread(guard.prepare_routes, app)
-    await asyncio.to_thread(guard.start)
-    app.state.http_guard = guard
-    try:yield {'review_writer': review_writer}
-    finally:
-        stop.set()
-        if recovery:recovery.join(timeout=1)
-        await review_writer.close()
-        await app.state.event_hub.stop()
-        await asyncio.to_thread(app.state.request_journal.close)
-        await asyncio.to_thread(guard.close)
-        from .cache import close_cache
-        close_cache()
 
 
 app = FastAPI(title='Open Marking Platform',version='0.1.0',lifespan=lifespan,
@@ -82,26 +33,10 @@ if web_files is not None:
     app.add_middleware(PublicAssetMiddleware, files=web_files)
 from .paper_fonts import router as paper_fonts_router
 app.include_router(paper_fonts_router)
-from .request_log import RequestLogMiddleware
+from .observability.requests import RequestLogMiddleware
 app.add_middleware(RequestLogMiddleware)
-from .http_access import AccessLogMiddleware
+from .observability.access import AccessLogMiddleware
 app.add_middleware(AccessLogMiddleware)
-
-
-# Older installed clients can finish their startup check during a rolling update.
-@app.get('/api/waf-pow/status', include_in_schema=False)
-def retired_verification_status():
-    return JSONResponse({'status': 'disabled'}, headers={'Cache-Control': 'no-store'})
-
-
-@app.post('/api/waf-pow/challenge', include_in_schema=False)
-def retired_verification_challenge():
-    return JSONResponse({'code': 'pow_disabled'}, status_code=404, headers={'Cache-Control': 'no-store'})
-
-
-@app.get('/api/waf-pow/', include_in_schema=False)
-def retired_verification_page():
-    return RedirectResponse('/', status_code=303, headers={'Cache-Control': 'no-store'})
 
 
 from .identifiers import InvalidIdentifier,IdentifierConflict,prepare_questions
@@ -427,9 +362,16 @@ def create_route(kind):
     return endpoint
 
 
+from .cards.api import register_card_api, shared_template_routes
+
+
 for kind in KINDS:
     app.add_api_route('/api/v1/'+kind,list_route(kind),methods=['GET'],name='list_'+kind)
     app.add_api_route('/api/v1/'+kind,create_route(kind),methods=['POST'],name='create_'+kind)
+
+shared_template_routes.add_api_route('/templates', list_route('templates'), methods=['GET'], name='list_card_templates')
+shared_template_routes.add_api_route('/templates', create_route('templates'), methods=['POST'], name='create_card_template')
+register_card_api(app)
 
 
 @app.get('/api/v1/dashboard')
@@ -454,73 +396,6 @@ def dashboard(current=Depends(user)):
         }
 
 
-@app.put('/api/v1/templates/{identifier}')
-def edit_template(identifier:str,body:dict,current=Depends(admin)):
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        old=require(db,identifier,'templates')
-        if old.get('statistics_sheet') or body.get('statistics_sheet'):raise HTTPException(422,'请在统计项目中设计题卡')
-        if old['status'] in ('published','superseded'): raise HTTPException(409,'已发布版式不能直接编辑，请复制新题卡')
-        if body.get('draft_version',0)!=old.get('draft_version',0):raise HTTPException(409,'草稿已更新，请重新载入后编辑')
-        body={**old,**body,'id':identifier,'group_id':old['group_id'],'status':'draft','revision':old['revision'],'layout_version':3,'draft_version':old.get('draft_version',0)+1}
-        body['external_trials']=old.get('external_trials',{}) if 'external_sheet' in body else None
-        if body['external_trials'] is None:body.pop('external_trials')
-        body.pop('draft_request_id',None);body.pop('draft_signature',None)
-        body.setdefault('notice_template','standard-v1')
-        from .sheet_style import defaults
-        defaults(body)
-        prepare_questions(body)
-        from .statistics_projects import set_template_mode
-        group=require(db,old['group_id'],'groups')
-        set_template_mode(db,group,body,previous=old)
-        return put(db,'templates',body,current['id'])
-
-
-@app.post('/api/v1/templates/{identifier}/publish')
-def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        template=require(db,identifier,'templates')
-        group=require(db,template['group_id'],'groups')
-        if body is not None and 'draft_version' in body:
-            expected=body['draft_version']
-            if type(expected) is not int or expected<0:raise HTTPException(422,'草稿版本无效')
-            if expected!=template.get('draft_version',0):raise HTTPException(409,'草稿已更新，请核对最新内容后再发布')
-        if template['status']!='published':
-            if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
-            if template['status']!='draft':raise HTTPException(409,'请选择草稿发布')
-            if group.get('template_id')!=(body or {}).get('replace_id'):
-                raise HTTPException(409,'当前正式版本已变化，请重新载入后确认替换')
-            from .templates import require_replaceable
-            require_replaceable(db,group['id'])
-        from .template_checks import issues,asset_ids
-        if template['status']=='draft' and not group.get('statistics_group'):
-            from .statistics_projects import set_template_mode
-            set_template_mode(db,group,template)
-        errors=issues(template,complete=True,require_answers=False)
-        if errors:raise HTTPException(422,'；'.join(errors))
-        if template['status']!='published' and template.get('external_sheet'):
-            from .compatible_templates import trials_current
-            if not trials_current(template):raise HTTPException(422,'请对当前标定配置逐面试扫并核对识读结果')
-        try:assets=asset_ids(template)
-        except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
-        from .asset_access import authorized_assets
-        authorized_assets(db, assets, current, for_template=True)
-        if template['status']!='published':
-            versions=find(db,'templates',group_id=group['id'])
-            if group.get('template_id'):
-                previous=require(db,group['template_id'],'templates')
-                put(db,'templates',{**previous,'status':'superseded'},current['id'])
-            template.update(status='published',revision=max((v.get('revision',0) for v in versions),default=0)+1)
-            put(db,'templates',template,current['id'])
-            group=require(db,template['group_id'],'groups')
-            group['template_id']=identifier
-            if group.get('statistics_group'):
-                group.update(statistics_external_draft_id=None,statistics_draft=None)
-            put(db,'groups',group,current['id'])
-        return template
-
-
 @app.get('/api/v1/scan-batches/{identifier}')
 def batch(identifier:str,current=Depends(scan_admin)):
     with connect() as db:
@@ -532,23 +407,6 @@ def batch(identifier:str,current=Depends(scan_admin)):
 def health():
     with connect() as db: db.execute('SELECT 1')
     return {'status':'ok'}
-
-
-@app.get('/api/v1/templates/{identifier}/pdf')
-def print_template(identifier:str,current=Depends(admin)):
-    with connect() as db: template=require(db,identifier,'templates')
-    if template['status']=='draft':
-        from .template_checks import issues
-        from .templates import check_assets
-        if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后导出')
-        errors=issues(template,complete=True,require_answers=False)
-        if errors:raise HTTPException(422,'；'.join(errors))
-        check_assets(template,current)
-    elif template['status'] not in ('published','superseded'):
-        raise HTTPException(409,'当前版式无法导出')
-    try:content=paper.pdf(template)
-    except ValueError as error:raise HTTPException(422,str(error))
-    return Response(content,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename=answer-sheet.pdf','Cache-Control':'private, no-store'})
 
 
 @app.get('/api/v1/scan-batches/{identifier}/pages')
@@ -739,128 +597,8 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         return receipt(put(db,'scan-batches',batch,current['id']))
 
 
-from .review import router as review_router
-app.include_router(review_router)
-from .operations import router as operations_router
-app.include_router(operations_router)
-from .corrections import router as corrections_router
-app.include_router(corrections_router)
-from .accounts import router as accounts_router
-app.include_router(accounts_router)
-from .passkeys import router as passkeys_router
-app.include_router(passkeys_router)
-from .anomalies import router as anomalies_router
-app.include_router(anomalies_router)
-from .analysis import router as analysis_router
-app.include_router(analysis_router)
-from .student_sheets import router as student_sheets_router
-app.include_router(student_sheets_router)
-from .result_reports import router as result_reports_router
-app.include_router(result_reports_router)
-from .paper_lesson import router as paper_lesson_router
-app.include_router(paper_lesson_router)
-from .roster import router as roster_router
-app.include_router(roster_router)
-from .release import router as release_router
-app.include_router(release_router)
-from .storage_jobs import router as storage_jobs_router
-app.include_router(storage_jobs_router)
-from .storage_connections import router as storage_connections_router
-app.include_router(storage_connections_router)
-from .system_storage import router as system_storage_router
-app.include_router(system_storage_router)
-from .alignment import router as alignment_router
-app.include_router(alignment_router)
-from .scanner_auth import router as scanner_auth_router
-app.include_router(scanner_auth_router)
-from .templates import router as templates_router
-app.include_router(templates_router)
-from .compatible_templates import router as compatible_templates_router
-app.include_router(compatible_templates_router)
-from .compatible_ai_sessions import router as compatible_ai_sessions_router
-app.include_router(compatible_ai_sessions_router)
-from .statistics_projects import router as statistics_projects_router
-app.include_router(statistics_projects_router)
-from .teacher_templates import router as teacher_templates_router
-app.include_router(teacher_templates_router)
-from .realtime import router as realtime_router
-app.include_router(realtime_router)
-from .audit import router as audit_router
-app.include_router(audit_router)
-from .conversion_routes import router as conversion_router
-app.include_router(conversion_router)
-from .deletion import router as deletion_router
-app.include_router(deletion_router)
-from .scanner_pipeline import router as scanner_pipeline_router
-app.include_router(scanner_pipeline_router)
-from .scanner_reviews import router as scanner_reviews_router
-app.include_router(scanner_reviews_router)
-from .room_tags import router as room_tags_router
-app.include_router(room_tags_router)
-from .scanner_workbench import router as scanner_workbench_router
-app.include_router(scanner_workbench_router)
-from .scanner_diagnostics import router as scanner_diagnostics_router
-app.include_router(scanner_diagnostics_router)
-
-from .school import router as school_router
-app.include_router(school_router)
-from .tags import router as tags_router
-app.include_router(tags_router)
-from .student_import import router as student_import_router
-app.include_router(student_import_router)
-
-from .scoring_changes import router as scoring_changes_router
-app.include_router(scoring_changes_router)
-
-from .workflow import router as workflow_router
-app.include_router(workflow_router)
-
-from .teaching import router as teaching_router
-app.include_router(teaching_router)
-from .electives import router as electives_router
-app.include_router(electives_router)
-
-from .record_deletion import router as record_deletion_router
-app.include_router(record_deletion_router)
-
-from .login_footer import router as login_footer_router
-app.include_router(login_footer_router)
-from .exam_catalog import router as exam_catalog_router
-app.include_router(exam_catalog_router)
-from .exam_status import router as exam_status_router
-app.include_router(exam_status_router)
-from .selection_import import router as selection_import_router
-app.include_router(selection_import_router)
-from .http_access_api import router as http_access_router
-app.include_router(http_access_router)
-from .http_guard_analytics import router as http_analytics_router
-app.include_router(http_analytics_router)
-
-from .gradebook import router as gradebook_router
-app.include_router(gradebook_router)
-from .objective_review import router as objective_review_router
-app.include_router(objective_review_router)
-from .conversion_bindings import router as conversion_bindings_router
-app.include_router(conversion_bindings_router)
-
-from .file_management import router as file_management_router
-app.include_router(file_management_router)
-
-from .workspace_activity import router as workspace_activity_router
-app.include_router(workspace_activity_router)
-
-from .comparison import router as comparison_router
-app.include_router(comparison_router)
-
-from .ai_admin import router as ai_admin_router
-app.include_router(ai_admin_router)
-
-from .home_ai import router as home_ai_router
-app.include_router(home_ai_router)
-from .home_ai_oauth import router as home_ai_oauth_router
-app.include_router(home_ai_oauth_router)
-from .site_domain_settings import router as site_domain_settings_router
-app.include_router(site_domain_settings_router)
+from .api_registry import register_domain_routes
+register_domain_routes(app)
 
 
 @app.get('/marking', include_in_schema=False)

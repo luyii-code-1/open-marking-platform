@@ -125,11 +125,15 @@ docker compose up -d --build
 
 | 目录 | 说明 |
 | --- | --- |
-| [`server/`](server) | 服务端：FastAPI、PostgreSQL 16、Celery + Redis |
+| [`server/`](server) | FastAPI 服务端，使用 PostgreSQL 16、Celery 和 Redis |
+| [`server/data/`](server/data) | 数据库接入契约和对象存储适配器 |
+| [`server/cards/`](server/cards) / [`server/reviews/`](server/reviews) | 制卡工作台 API 与阅卷记录管理 |
+| [`server/observability/`](server/observability) | 操作审计、访问日志、访问统计与 Syslog 转发 |
 | [`web/`](web) | 管理后台与阅卷台：React、TypeScript、Ant Design、Vite |
 | [`scanner/`](scanner) | Windows 扫描客户端：.NET 10、WebView2 |
 | [`scanner-electron/`](scanner-electron) | Electron 版扫描客户端外壳 |
 | [`scanner_engine/`](scanner_engine) | 答题卡识读引擎：OpenCV、ZXing-C++ |
+| [`scan_core/`](scan_core) | 扫描引擎与服务端共用的识读、题卡几何和文件操作 |
 | [`scanner-plugins/`](scanner-plugins) | 扫描仪设备插件 |
 | [`deploy/`](deploy) | Compose 生产配置、Caddy 反向代理与备份脚本 |
 | [`tools/`](tools) | 压测、冒烟测试与打包脚本 |
@@ -137,6 +141,12 @@ docker compose up -d --build
 ### 本地运行
 
 服务端需要一个 UTF-8 编码的 PostgreSQL 16 数据库，连接串通过环境变量 `OMP_DATABASE_URL` 传入。
+
+生产业务 API 使用 `/api/v1`，制卡工作台使用 `/api/card/v1`。启用登录保护的 API 文档后，可分别访问 `/docs` 和 `/api/card/docs`。既有集成仍可使用原路径。
+
+项目可使用本地、S3 兼容、WebDAV 或 SFTP 存储。数据库适配器负责连接和初始化，新增数据库需实现对应的事务、查询方言、迁移和备份恢复。
+
+系统管理员可在「系统设置 → 日志设置」设置访问日志保留期，以及通过 TCP 或 TLS 转发业务审计和 HTTP 访问日志。Syslog 默认关闭，接收端、CA 证书、来源与级别在运行中的系统配置。转发包含事件元数据，完整审计内容可在后台查询。转发格式和传输见 [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424.html)、[RFC 5425](https://www.rfc-editor.org/rfc/rfc5425.html) 和 [RFC 6587](https://www.rfc-editor.org/rfc/rfc6587.html)。
 
 ```powershell
 python -m venv .venv
@@ -161,14 +171,13 @@ npm run dev
 # 前端构建与校验
 Set-Location web
 npm run build
-npm run test:http-guard
+npm run test:site-traffic
 ```
 
 更多说明：
 
 - [扫描设备插件开发](scanner/DEVICE-PLUGIN.md)
 - [Electron 扫描客户端构建](scanner-electron/README.md)
-- [HTTP 检测引擎（libinjection）构建](third_party/libinjection/README.md)
 
 欢迎提交 [Pull Request](https://github.com/luyii-code-1/open-marking-platform/pulls) 参与改进。
 

@@ -1,5 +1,4 @@
 using System.IO;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -36,7 +35,7 @@ public sealed partial class ApiClient : IDisposable
 
     public async Task<string> Login(string username, string password, CancellationToken cancel = default, IEnumerable<string>? adoptBatches = null)
     {
-        var body = await RegisterRequest("auth/login", new { username, password }, cancel);
+        var body = await PostCore("auth/login", new { username, password }, cancel);
         var token = body.GetProperty("token").GetString();
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidDataException("登录响应缺少访问令牌。");
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -53,7 +52,6 @@ public sealed partial class ApiClient : IDisposable
         {
             try { await PostCore("auth/logout", new { }, cancel); } catch { }
             _http.DefaultRequestHeaders.Authorization = null;
-            _http.DefaultRequestHeaders.Remove("X-OMP-PoW");
         }
         await AuthenticateDevice(cancel);
         return body.GetProperty("user").GetProperty("name").GetString() ?? username;
@@ -69,84 +67,9 @@ public sealed partial class ApiClient : IDisposable
     public async Task<string> Pair(string code,CancellationToken cancel=default)
     {
         _identity?.Dispose();_identity=new DeviceIdentity(ServerUrl,_deviceRoot,selfTest:_selfTest);
-        JsonElement result;
-        try
-        {
-            result = await RegisterRequest("scanner/pair", new { code, public_key = _identity.PublicKey, label = Environment.MachineName }, cancel);
-        }
-        finally { _http.DefaultRequestHeaders.Remove("X-OMP-PoW"); }
+        var result = await PostCore("scanner/pair", new { code, public_key = _identity.PublicKey, label = Environment.MachineName }, cancel);
         _identity.SetDevice(result.GetProperty("device").GetProperty("id").GetString()!);
         await AuthenticateDevice(cancel);return result.GetProperty("owner_name").GetString()??"";
-    }
-
-    private async Task<JsonElement> RegisterRequest(string route, object body, CancellationToken cancel)
-    {
-        using var initial = await _http.PostAsJsonAsync(route, body, cancel);
-        if (initial.StatusCode != HttpStatusCode.Unauthorized || _selfTest)
-            return await Read(initial, cancel);
-
-        var responseText = await initial.Content.ReadAsStringAsync(cancel);
-        if (!RequiresProof(responseText))
-            return await Read(initial, cancel);
-
-        _http.DefaultRequestHeaders.Remove("X-OMP-PoW");
-        _http.DefaultRequestHeaders.Add("X-OMP-PoW", await BrowserProof(cancel));
-        using var admitted = await _http.PostAsJsonAsync(route, body, cancel);
-        try { return await Read(admitted, cancel); }
-        catch
-        {
-            _http.DefaultRequestHeaders.Remove("X-OMP-PoW");
-            throw;
-        }
-    }
-
-    private static bool RequiresProof(string body)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(body);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("code", out var code)
-                && code.ValueKind == JsonValueKind.String && code.GetString() == "pow_required";
-        }
-        catch (JsonException) { return false; }
-    }
-
-    private async Task<string> BrowserProof(CancellationToken cancel)
-    {
-        var origin = new Uri(new Uri(ServerUrl), "/");
-        var handoffUri = new Uri(origin, "api/waf-pow/handoff");
-        using var response = await _http.PostAsJsonAsync(handoffUri, new { }, cancel);
-        var handoff = await Read(response, cancel);
-        var verification = handoff.GetProperty("verification_url").GetString() ?? "";
-        if (!verification.StartsWith("/api/waf-pow/?handoff=", StringComparison.Ordinal)
-            || !Uri.TryCreate(origin, verification, out var browserUrl) || browserUrl.Authority != origin.Authority)
-            throw new InvalidDataException("安全验证链接无效");
-        using var shell = Process.Start(new ProcessStartInfo(browserUrl.AbsoluteUri) { UseShellExecute = true });
-
-        var pollUri = new Uri(origin, "api/waf-pow/redeem");
-        var poll = new
-        {
-            handoff_id = handoff.GetProperty("handoff_id").GetString(),
-            poll_token = handoff.GetProperty("poll_token").GetString()
-        };
-        var expiresAt = Environment.TickCount64 + Math.Clamp(handoff.GetProperty("expires_in").GetInt32(), 1, 600) * 1000L;
-        var interval = TimeSpan.FromSeconds(Math.Clamp(handoff.GetProperty("interval").GetInt32(), 5, 30));
-        var delay = interval;
-        while (Environment.TickCount64 < expiresAt)
-        {
-            await Task.Delay(delay, cancel);
-            using var result = await _http.PostAsJsonAsync(pollUri, poll, cancel);
-            if (result.StatusCode is HttpStatusCode.Accepted or HttpStatusCode.TooManyRequests)
-            {
-                var retry = result.Headers.RetryAfter?.Delta ?? interval;
-                delay = retry >= interval && retry <= TimeSpan.FromSeconds(60) ? retry : interval;
-                continue;
-            }
-            var verified = await Read(result, cancel);
-            return verified.GetProperty("pass_token").GetString() ?? throw new InvalidDataException("安全验证结果无效");
-        }
-        throw new TimeoutException("安全验证已超时，请重新开始登记");
     }
 
     private async Task<string> AuthenticateDevice(CancellationToken cancel, bool updateLoginOnFailure = true)
@@ -229,7 +152,7 @@ public sealed partial class ApiClient : IDisposable
     internal async Task<JsonElement> SubmitAdministratorReview(string username, string password, Guid? cloudPage,
         object body, CancellationToken cancel)
     {
-        var login = await RegisterRequest("auth/login", new { username, password, portal = "system_admin" }, cancel);
+        var login = await PostCore("auth/login", new { username, password, portal = "system_admin" }, cancel);
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.GetProperty("token").GetString());
         try
         {

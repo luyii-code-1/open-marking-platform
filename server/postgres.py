@@ -1,5 +1,6 @@
 """PostgreSQL connections for the API, workers, and grouped review writes."""
 import atexit
+from contextlib import contextmanager
 import os
 import re
 from functools import lru_cache
@@ -101,7 +102,7 @@ def _json_value(match):
     text = f"({column}::jsonb #>> '{{{path.replace('.', ',')}}}')"
     if path in ('expires_at', 'skipped_at'):
         return f'{text}::double precision'
-    if path == 'frozen':
+    if path in ('frozen', 'revoked'):
         return f'{text}::boolean::integer'
     return text
 
@@ -172,6 +173,18 @@ class Connection:
     @property
     def in_transaction(self):
         return self.raw.info.transaction_status != TransactionStatus.IDLE
+
+    def pipeline(self):
+        return self.raw.pipeline()
+
+    @contextmanager
+    def service_lock(self, name):
+        acquired = self.raw.execute('SELECT pg_try_advisory_lock(%s, hashtext(current_schema()::text))', (name,)).fetchone()[0]
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                self.raw.execute('SELECT pg_advisory_unlock(%s, hashtext(current_schema()::text))', (name,))
 
     def _begin_write(self):
         if self._writes and self.in_transaction:

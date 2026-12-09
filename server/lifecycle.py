@@ -18,7 +18,7 @@ PARENTS = {
     'exceptions': ('group_id', 'batch_id', 'page_id', 'submission_id', 'task_id'),
     'page-alignments': ('page_id',), 'publication-events': ('group_id',),
     'statistics-group-creation-requests': ('subject_id',),
-    'regrade-events': ('template_id', 'task_id'),
+    'regrade-events': ('template_id', 'task_id'), 'review-batches': ('template_id',),
 }
 
 

@@ -250,7 +250,6 @@ def ensure_remote_fonts(command, sftp, exists, fonts_dir: Path, digest: str, out
 
 
 def verify_public_cdn():
-    from deploy.waf_release import verify_pow
     with connect() as ssh, ssh.open_sftp() as sftp:
         with sftp.file(BASE+'/deployment.json') as stream:
             metadata=json.load(stream)
@@ -262,8 +261,6 @@ def verify_public_cdn():
         if out.channel.recv_exit_status() or not metadata['commit'].startswith(build['commit']):
             raise RuntimeError('Cannot verify the deployed build identity')
     with httpx.Client(timeout=12,trust_env=False) as http:
-        if metadata.get('pow_enabled'):
-            verify_pow(http,'https://'+domain)
         verify_domain(http,domain,build)
     print(json.dumps({'phase':'cdn_verified','domain':domain,'build':build}),flush=True)
 
@@ -275,7 +272,6 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-verify',action='store_true',help='Use only after deploy/verify.ps1 passed for this commit')
     parser.add_argument('--clear-existing-archives',action='store_true',help='Restore referenced originals then remove all existing generated archives')
-    parser.add_argument('--pow', choices=('off',), help='The application no longer issues browser challenges.')
     parser.add_argument('--domain',help='Set the primary ingress hostname. The old hostname remains an alias unless aliases are specified.')
     parser.add_argument('--domain-aliases',help='Set the entire comma-separated hostname alias list. An empty value clears aliases.')
     parser.add_argument('--cdn-domain',help='Pass an empty value to retire a previously configured HTTP origin during migration.')
@@ -290,7 +286,7 @@ def main():
     args=parser.parse_args()
     if args.prune_scanner_installers:
         if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
-                                               args.health_domain,args.connect_address,args.pow)) or args.clear_existing_archives:
+                                               args.health_domain,args.connect_address)) or args.clear_existing_archives:
             parser.error('--prune-scanner-installers is a separate maintenance action')
         with connect() as ssh:
             def remote_command(cmd, timeout):
@@ -303,7 +299,7 @@ def main():
         return
     if args.verify_cdn:
         if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
-                                               args.health_domain,args.connect_address,args.pow)) or args.clear_existing_archives:
+                                               args.health_domain,args.connect_address)) or args.clear_existing_archives:
             parser.error('--verify-cdn is a separate public acceptance check')
         verify_public_cdn()
         return
@@ -311,7 +307,7 @@ def main():
         parser.error('Health check hostname cannot be empty')
     revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip()
     if not re.fullmatch('[a-f0-9]{40}',revision):raise RuntimeError('Invalid source revision')
-    if subprocess.check_output(['git','status','--porcelain','--untracked-files=normal','--','server','web','deploy','compose.yaml','Dockerfile','requirements.txt','third_party/libinjection'],cwd=REPO,text=True).strip():
+    if subprocess.check_output(['git','status','--porcelain','--untracked-files=normal','--','server','scan_core','web','deploy','compose.yaml','Dockerfile','requirements.txt'],cwd=REPO,text=True).strip():
         raise RuntimeError('Commit the intended source changes before deploying')
     remote=subprocess.check_output(['git','ls-remote','origin','refs/heads/main'],cwd=REPO,text=True).split()[0]
     if remote!=revision:raise RuntimeError('Push or merge the current main revision before deploying')
@@ -352,7 +348,6 @@ def main():
 
     def phase(name,**values):print(json.dumps({'phase':name,**values},ensure_ascii=False),flush=True)
     release=BASE+'/releases/'+revision[:10]
-    pool_changed=False
     shared_config_updated=False
     caddy_swapped=False
     init_sql_swapped=False
@@ -364,7 +359,6 @@ def main():
         if not old.startswith(BASE+'/releases/'):raise RuntimeError('Unexpected active release path')
         with sftp.file(BASE+'/deployment.json') as stream:prior=json.load(stream)
         old_revision=prior.get('commit') or prior['source_commit']
-        previous_pow=bool(prior.get('pow_enabled',False))
         subprocess.run(['git','merge-base','--is-ancestor',old_revision,revision],cwd=REPO,check=True)
         # Preserve any server-local compose override files attached to the running proxy.
         raw_configs=command("docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.config_files\"}}' omp-production-proxy-1 2>/dev/null || true")
@@ -395,7 +389,7 @@ def main():
         config_only=old_revision==revision
         recovery_id=hashlib.sha256(f'{revision}:release:{time.time_ns()}'.encode()).hexdigest()[:40]
         if config_only:
-            if domains==previous_domains and not previous_pow and not cdn_changed:
+            if domains==previous_domains and not cdn_changed:
                 raise RuntimeError('This source commit and configuration are already deployed')
             if args.clear_existing_archives:
                 raise RuntimeError('Archive cleanup requires a code release')
@@ -410,8 +404,8 @@ def main():
         tag=image if config_only else 'openmarkingplatform/api:workspace-'+revision[:10]
         command('install -d -m 0755 '+shlex.quote(release+'/deploy'))
         managed_deploy_files={'compose.production.yaml','init-postgres.sql','Caddyfile','Dockerfile.caddy',
-                              'compose.domains.yaml','database_backup.py','reset_archives.py'}
-        for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql'):
+                              'compose.domains.yaml','database_backup.py','reset_archives.py','edge-origin.caddy'}
+        for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql','deploy/edge-origin.caddy'):
             if config_only and exists(old+'/'+relative):
                 with sftp.file(old+'/'+relative) as stream:content=stream.read()
             else:
@@ -488,7 +482,7 @@ def main():
         release_compose=compose(release,include_domains=True,extra_overrides=local_overrides)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
         values={'OMP_IMAGE':tag,'OMP_DOMAIN':domains[0],'OMP_DOMAIN_ALIASES':','.join(domains[1:]),
-                'OMP_API_DOCS':'off','OMP_POW_ENABLED':'off','OMP_SHARED_CONFIG':shared_dir}
+                'OMP_API_DOCS':'off','OMP_SHARED_CONFIG':shared_dir}
         values.update(OMP_CDN_DOMAIN=cdn_domain,OMP_CDN_ORIGIN_HOST=cdn_origin_host)
         if not cdn_domain:
             values['OMP_CDN_ORIGIN_TOKEN']=''
@@ -540,6 +534,7 @@ def main():
                 archive.add(REPO/'requirements.txt',arcname='requirements.txt')
                 archive.add(wheels,arcname='wheels')
                 archive.add(REPO/'server',arcname='server-code',filter=_server_filter)
+                archive.add(REPO/'scan_core',arcname='scan_core',filter=_server_filter)
                 archive.add(REPO/'web/dist',arcname='web/dist')
             command('install -d -m 0755 '+shlex.quote(release+'/build'))
             sftp.put(str(bundle),release+'/build/context.tar.gz')
@@ -617,16 +612,17 @@ def main():
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
             for domain in checked_domains:
                 verify_domain(http,domain,local_build)
-                status=http.get('https://'+domain+'/api/waf-pow/status').raise_for_status().json()
-                if status.get('status')!='disabled':
-                    raise RuntimeError('Unexpected browser challenge on '+domain)
+                for protected in ('/api/v1/system/logging', '/api/card/v1/templates/versions'):
+                    if http.get('https://'+domain+protected).status_code != 401:
+                        raise RuntimeError('Anonymous request was not rejected on '+domain+protected)
             route_inventory='from server.main import app; import json; print(json.dumps(sorted(app.openapi()["paths"])))'
             routes=set(json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory))))
-            log_routes={p for p in routes if p.startswith('/api/v1/system/http-guard')}
-            if log_routes!={'/api/v1/system/http-guard/'+suffix for suffix in ('overview','events','analytics','timeline')}:
+            log_routes={p for p in routes if p.startswith('/api/v1/system/access')}
+            if log_routes!={'/api/v1/system/access/'+suffix for suffix in ('overview','events','analytics','timeline')}:
                 raise RuntimeError('The application must expose only its four read-only access statistics routes')
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
-                          '/api/v1/system/site-domains','/api/v1/system/site-origin',
+                          '/api/v1/system/site-domains','/api/v1/system/site-origin','/api/v1/system/logging',
+                          '/api/v1/templates/{template_id}/review-records','/api/card/v1/templates/versions',
                           '/api/v1/assistant/operations','/api/v1/assistant/actions',
                           '/api/v1/assistant-oauth/device-authorization','/api/v1/assistant-oauth/token',
                           '/api/v1/assistant-oauth/verification','/api/v1/assistant-oauth/decision',
@@ -655,10 +651,7 @@ def main():
         command('ln -sfn '+shlex.quote(release)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
         published=True
         image_id=command("docker image inspect --format '{{.Id}}' "+shlex.quote(tag))
-        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'pow_enabled':False,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
-        if previous_pow:
-            pool_changed=True
-            command(release_compose+'stop pow-pool',timeout=45)
+        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
         write(release+'/deployment.before.json',json.dumps(prior))
         write(BASE+'/deployment.json',json.dumps(metadata))
         # Rotate only recovery points registered by this release tool.
@@ -697,7 +690,7 @@ def main():
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
-        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'pow_enabled':False,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'HTTPS health, build identity, access analytics, disabled browser challenge, core routes and assistant OAuth'}
+        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'HTTPS health, build identity, access analytics, core routes and assistant OAuth'}
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:
@@ -715,8 +708,6 @@ def main():
                         command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.rollback')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
                     else:
                         command('rm -f '+shlex.quote(shared_dir+'/init-postgres.sql'))
-                if pool_changed and previous_pow:
-                    command(old_compose+'up -d --no-build --no-deps pow-pool',timeout=45)
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
                 if deps_updated:
                     command(old_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 redis postgres',timeout=180)

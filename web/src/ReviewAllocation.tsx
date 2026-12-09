@@ -1,18 +1,35 @@
-import {useState} from 'react'
+import {useEffect, useState} from 'react'
 import {Alert,App,Form,Modal,Progress,Radio,Space,Tag,Typography} from 'antd'
 import {Button} from './Button'
 import {Table} from './DataTable'
+import {ListActionButton} from './ListActions'
 import {RecordPicker,type FilterField} from './RecordPicker'
 import {useResource,send,request,type Row,type Question,type Template} from './api'
+import {loadPage} from './loadPage'
 import {questionLabel} from './mergeQuestions'
+import {EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash, parsePoolRouteState, type PoolRouteState} from './reviewRecordsModel'
 
-export function ReviewAllocation({templateId,frozen}:{templateId:string;frozen:boolean}){
+const ReviewRecords = loadPage(() => import('./ReviewRecords').then(module => ({ default: module.ReviewRecords })))
+
+export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResults}:{templateId:string;frozen:boolean;systemAdmin?:boolean;onOpenResults?:()=>void}){
   const templates=useResource<Template[]>('/templates',[]),users=useResource<Row[]>('/users',[])
   const assignments=useResource<Row[]>('/assignments',[]),summary=useResource<Row[]>(`/review-allocation-progress?template_id=${templateId}`,[])
   const classes=useResource<Row[]>('/classes',[]),grades=useResource<Row[]>('/grades',[])
   const questions=templates.data.find(t=>t.id===templateId)?.questions.filter(q=>q.type==='subjective')||[]
   const [editing,setEditing]=useState<Question|null>(null),[saving,setSaving]=useState(false),[pool,setPool]=useState<'user_ids'|'arbitrator_ids'|null>(null)
   const [form]=Form.useForm(),{message}=App.useApp()
+  const [routeState,setRouteState]=useState<PoolRouteState>(()=>parsePoolRouteState(window.location.hash,systemAdmin))
+  useEffect(()=>{
+    const sync=()=>setRouteState(parsePoolRouteState(window.location.hash,systemAdmin))
+    sync()
+    window.addEventListener('hashchange',sync)
+    return()=>window.removeEventListener('hashchange',sync)
+  },[systemAdmin])
+  function updatePoolRoute(next:Partial<PoolRouteState>&{view:'allocation'|'records'}){
+    const nextHash=buildPoolRouteHash(window.location.hash,next,systemAdmin)
+    setRouteState(parsePoolRouteState(nextHash,systemAdmin))
+    if(window.location.hash!==nextHash)window.location.hash=nextHash
+  }
   const graders:string[]=Form.useWatch('user_ids',form)||[],arbiters:string[]=Form.useWatch('arbitrator_ids',form)||[]
   const teacherLabel=(u:Row)=>u.name+'（'+u.username+'）'
   const assignment=(q:Question)=>assignments.data.find(a=>a.template_id===templateId&&a.question_id===q.id)
@@ -44,10 +61,16 @@ export function ReviewAllocation({templateId,frozen}:{templateId:string;frozen:b
   const error=templates.error||assignments.error||users.error||summary.error
   const unassigned=templates.loaded&&assignments.loaded?questions.filter(q=>!assignment(q)?.user_ids?.length):[]
   function poolField(name:'user_ids'|'arbitrator_ids',label:string,ids:string[]){return <Form.Item label={label} required><Form.Item name={name} hidden rules={[{required:true,type:'array',min:1,message:'请选择'+label+'教师'}]}><input/></Form.Item><Space wrap>{ids.map(id=><Tag key={id} closable onClose={()=>form.setFieldValue(name,ids.filter(value=>value!==id))}>{users.data.find(u=>u.id===id)?.name||id}</Tag>)}<Button onClick={()=>setPool(name)}>选择教师</Button></Space></Form.Item>}
+  if(systemAdmin && routeState.view==='records'){
+    return <ReviewRecords templateId={templateId} frozen={frozen} systemAdmin={systemAdmin} routeState={routeState} onRouteChange={updatePoolRoute} onOpenResults={onOpenResults} onApplied={async()=>{await summary.reload()}}/>
+  }
   return <><Space direction="vertical" size={20} style={{width:'100%'}}>{error&&<Alert type="error" showIcon message={error} action={<Button onClick={()=>{void templates.reload();void assignments.reload();void users.reload();void summary.reload()}}>重试</Button>}/>}
     {frozen&&<Alert type="info" showIcon message="当前题卡成绩已发布，阅卷教师分配已锁定。如需调整分配，请先在「成绩」中发起成绩复核。"/>}
     {!frozen&&unassigned.length>0&&<Alert type="warning" showIcon message={`第 ${unassigned.map(questionLabel).join('、')} 题尚未分配阅卷教师，分配后教师即可在阅卷中心领取任务。`}/>}
-    <Radio.Group value="equal" aria-label="分配模式"><Radio.Button value="equal">按题等量分配</Radio.Button><Radio.Button value="whole" disabled>单一批卷</Radio.Button></Radio.Group>
+    <Space wrap style={{width:'100%',justifyContent:'space-between'}}>
+      <Radio.Group value="equal" aria-label="分配模式"><Radio.Button value="equal">按题等量分配</Radio.Button><Radio.Button value="whole" disabled>单一批卷</Radio.Button></Radio.Group>
+      {systemAdmin&&<Button onClick={()=>updatePoolRoute({view:'records',filters:EMPTY_REVIEW_RECORD_FILTERS,page:1,limit:50,taskId:''})}>阅卷记录</Button>}
+    </Space>
     <Typography.Text type="secondary">各题在阅卷池中等量分配。调整教师后，已完成和正在评阅的答卷保留，其余答卷重新分配。</Typography.Text>
     <Table<Question> rowKey="id" dataSource={questions} loading={!templates.loaded||!assignments.loaded} locale={{emptyText:'当前题卡没有主观题'}} columns={[
       {title:'题目',render:(_,q)=>'第 '+questionLabel(q)+' 题'},
@@ -61,7 +84,8 @@ export function ReviewAllocation({templateId,frozen}:{templateId:string;frozen:b
       {title:'教师',render:(_,r)=>users.data.find(u=>u.id===r.user_id)?.name||r.user_id},
       {title:'阅卷',render:(_,r)=>`${r.ordinary_completed} / ${r.ordinary_total} 份`},
       {title:'仲裁',render:(_,r)=>`${r.arbitration_completed} / ${r.arbitration_total} 份`},
-      {title:'进度',render:(_,r)=>{const total=r.ordinary_total+r.arbitration_total,done=r.ordinary_completed+r.arbitration_completed;return <Progress percent={total?Math.round(done/total*100):0} size="small" style={{minWidth:140}}/>}}
+      {title:'进度',render:(_,r)=>{const total=r.ordinary_total+r.arbitration_total,done=r.ordinary_completed+r.arbitration_completed;return <Progress percent={total?Math.round(done/total*100):0} size="small" style={{minWidth:140}}/>}},
+      ...(systemAdmin?[{title:'操作',className:'row-actions',render:(_:unknown,r:Row)=><ListActionButton onClick={()=>updatePoolRoute({view:'records',filters:{...EMPTY_REVIEW_RECORD_FILTERS,question_id:r.question_id,reviewer_id:r.user_id},page:1,limit:50,taskId:''})}>阅卷记录</ListActionButton>}]:[])
     ]}/></div></Space>
     <Modal width={760} forceRender title={editing?'第 '+questionLabel(editing)+' 题 · 分配教师':'分配教师'} open={!!editing} onCancel={()=>!saving&&setEditing(null)} confirmLoading={saving} okText="保存分配" onOk={save}>
       <Form layout="vertical" form={form} preserve={false}>{poolField('user_ids','阅卷池',graders)}{editing?.review_mode==='double'&&poolField('arbitrator_ids','仲裁池',arbiters)}</Form>

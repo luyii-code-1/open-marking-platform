@@ -24,7 +24,7 @@ const workspace = entry(main, 'AuthenticatedApp')
 const core = staticTree(main, staticTree('index.html'))
 assert.ok(!core.has(workspace))
 const authenticated = staticTree(workspace)
-for (const name of ['Dashboard', 'ScannerDesk', 'Exams', 'ReviewTasks', 'Marking', 'Results', 'Personnel', 'Account', 'HttpGuard']) {
+for (const name of ['Dashboard', 'ScannerDesk', 'Exams', 'ReviewTasks', 'Marking', 'Results', 'Personnel', 'Account', 'SiteTraffic']) {
   const route = entry(workspace, name)
   assert.ok(!authenticated.has(route), name + ' must load on navigation')
 }

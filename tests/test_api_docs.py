@@ -31,14 +31,21 @@ def test_api_reference_requires_a_live_login(tmp_path, monkeypatch):
         issued = client.post('/api/v1/auth/api-docs-session', headers=bearer).raise_for_status()
         assert issued.json() == {'ready': True} and issued.headers['Cache-Control'] == 'private, no-store'
         cookies = issued.headers.get_list('set-cookie')
-        assert len(cookies) == 3
-        for path in ('/docs', '/redoc', '/openapi.json'):
+        assert len(cookies) == 6
+        for path in ('/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json'):
             cookie = next(value for value in cookies if f'Path={path};' in value)
             assert 'HttpOnly' in cookie and 'Secure' in cookie and 'SameSite=lax' in cookie and token not in cookie
             result = client.get(path).raise_for_status()
             assert result.headers['Cache-Control'] == 'private, no-store'
             if path == '/openapi.json':
                 assert '/api/v1/auth/api-docs-session' in result.json()['paths']
+                assert not any(p.startswith('/api/card/v1/') for p in result.json()['paths'])
+                assert '/api/v1/templates/versions' not in result.json()['paths']
+                assert 'get' in result.json()['paths']['/api/v1/templates']
+            elif path == '/api/card/openapi.json':
+                paths = result.json()['paths']
+                assert '/api/card/v1/templates/versions' in paths
+                assert all(p.startswith('/api/card/v1/') for p in paths)
             else:
                 assert '/openapi.json' in result.text
         assert client.get('/api/v1/auth/me').status_code == 401
@@ -47,7 +54,7 @@ def test_api_reference_requires_a_live_login(tmp_path, monkeypatch):
         with monkeypatch.context() as production:
             production.setenv('OMP_API_DOCS', 'off')
             assert client.get('/api/v1/auth/me', headers=bearer).status_code == 200
-            for path in ('/docs', '/redoc', '/openapi.json'):
+            for path in ('/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json'):
                 for accept in ('text/html', 'application/json'):
                     for auth in ({}, admin):
                         closed = client.get(path, headers={**auth, 'Accept': accept})

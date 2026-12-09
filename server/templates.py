@@ -19,7 +19,7 @@ from .template_checks import issues,asset_ids
 from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
 
-router=APIRouter(prefix='/api/v1')
+router=APIRouter()
 _render_slots=threading.BoundedSemaphore(4)
 _preview_cache_lock=threading.Lock()
 _preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str]]=OrderedDict()

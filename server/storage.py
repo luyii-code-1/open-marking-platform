@@ -4,13 +4,13 @@ import json
 import time
 import threading
 from uuid import uuid4
-import posixpath
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 from fastapi import HTTPException
 import httpx
 from . import db as database
 from .db import connect,objects,put,find,get
+from .data.blobs import DirectObjectAdapter, LocalFiles, S3Files, SFTPFiles, WebDAVFiles
 
 
 def safe_key(key):
@@ -82,7 +82,20 @@ class Storage:
         self.kind=self.settings.get('kind',backend())
         self.prefix=self.settings.get('prefix',os.getenv('OMP_STORAGE_PREFIX','omp')).strip('/')
         self.bucket=self.settings.get('bucket',os.getenv('OMP_S3_BUCKET'))
-        if self.kind not in ('local','s3','ros','webdav','sftp'):raise ValueError('储存后端无效')
+        s3 = lambda: S3Files(self.s3, self.bucket)
+        drivers = {
+            'local': lambda: LocalFiles(local_path),
+            's3': s3, 'ros': s3,
+            'webdav': lambda: WebDAVFiles(self.dav, os.environ['OMP_WEBDAV_URL']),
+            'sftp': lambda: SFTPFiles(self.ssh, os.getenv('OMP_SFTP_ROOT', '.')),
+        }
+        if self.kind not in drivers:
+            raise ValueError('储存后端无效')
+        self.adapter = drivers[self.kind]()
+
+    @property
+    def supports_direct_upload(self):
+        return isinstance(self.adapter, DirectObjectAdapter)
     def location(self):
         if not self.connection_id:return location()
         return hashlib.sha256(json.dumps({k:self.settings.get(k) for k in ('kind','endpoint','bucket','prefix')},sort_keys=True).encode()).hexdigest()
@@ -93,7 +106,6 @@ class Storage:
         return boto3.client('s3',endpoint_url=self.settings.get('endpoint',os.getenv('OMP_S3_ENDPOINT')) or None,region_name=self.settings.get('region',os.getenv('OMP_S3_REGION','us-east-1')),aws_access_key_id=self.settings.get('access_key') or os.environ['OMP_S3_ACCESS_KEY'],aws_secret_access_key=self.settings.get('secret_key') or os.environ['OMP_S3_SECRET_KEY'],config=Config(signature_version='s3v4',s3={'addressing_style':self.settings.get('addressing',os.getenv('OMP_S3_ADDRESSING','path'))},connect_timeout=10,read_timeout=30,retries={'max_attempts':2}))
     def dav(self):
         return httpx.Client(auth=(os.environ['OMP_WEBDAV_USER'],os.environ['OMP_WEBDAV_PASSWORD']),timeout=60,follow_redirects=False)
-    def dav_url(self,key):return os.environ['OMP_WEBDAV_URL'].rstrip('/')+'/'+quote(self.key(key),safe='/')
     def ssh(self):
         import paramiko
         client=paramiko.SSHClient();client.load_system_host_keys()
@@ -101,77 +113,47 @@ class Storage:
         client.connect(os.environ['OMP_SFTP_HOST'],port=int(os.getenv('OMP_SFTP_PORT','22')),username=os.environ['OMP_SFTP_USER'],password=os.getenv('OMP_SFTP_PASSWORD'),key_filename=os.getenv('OMP_SFTP_KEY') or None,timeout=15)
         return client
     def upload(self,source,key):
-        key=safe_key(key)
-        if self.kind=='local':return
-        if self.kind in ('s3','ros'):
-            self.s3().upload_file(str(source),self.bucket,self.key(key));return
-        if self.kind=='webdav':
-            with self.dav() as client:
-                url=os.environ['OMP_WEBDAV_URL'].rstrip('/')
-                for part in self.key(key).split('/')[:-1]:
-                    url+='/'+quote(part,safe='');response=client.request('MKCOL',url)
-                    if response.status_code not in (201,204,405):response.raise_for_status()
-                with open(source,'rb') as stream:client.put(self.dav_url(key),content=stream).raise_for_status()
-            return
-        ssh=self.ssh()
-        try:
-            with ssh.open_sftp() as client:
-                remote=posixpath.join(os.getenv('OMP_SFTP_ROOT','.'),self.key(key));directory=posixpath.dirname(remote);parts=directory.split('/');built='/' if directory.startswith('/') else ''
-                for part in parts:
-                    if not part:continue
-                    built=posixpath.join(built,part)
-                    try:client.stat(built)
-                    except FileNotFoundError:client.mkdir(built)
-                client.put(str(source),remote)
-        finally:ssh.close()
+        self.adapter.upload(source, self.object_key(key))
+
+    def object_key(self, key):
+        return safe_key(key) if self.kind == 'local' else self.key(key)
+
     def download(self,key,target,expected=None):
-        key=safe_key(key);target.parent.mkdir(parents=True,exist_ok=True)
+        key=self.object_key(key);target.parent.mkdir(parents=True,exist_ok=True)
         temporary=target.parent/(uuid4().hex+'.download')
         try:
-            if self.kind in ('s3','ros'):self.s3().download_file(self.bucket,self.key(key),str(temporary))
-            elif self.kind=='webdav':
-                with self.dav() as client,client.stream('GET',self.dav_url(key)) as response:
-                    response.raise_for_status()
-                    with temporary.open('xb') as stream:
-                        for chunk in response.iter_bytes():stream.write(chunk)
-            elif self.kind=='sftp':
-                ssh=self.ssh()
-                try:
-                    with ssh.open_sftp() as client:client.get(posixpath.join(os.getenv('OMP_SFTP_ROOT','.'),self.key(key)),str(temporary))
-                finally:ssh.close()
-            else:raise FileNotFoundError(key)
+            self.adapter.download(key, temporary)
             if expected:
                 with temporary.open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
                 if digest!=expected:raise FileNotFoundError('远端文件与当前记录版本不一致')
             temporary.replace(target)
         finally:temporary.unlink(missing_ok=True)
     def signed_url(self,key,expires=120):
-        if self.kind not in ('s3','ros'):return None
-        return self.s3().generate_presigned_url('get_object',Params={'Bucket':self.bucket,'Key':self.key(key)},ExpiresIn=expires)
+        if self.supports_direct_upload:
+            return self.adapter.signed_url(self.key(key), expires)
     def presigned_put_url(self,key,content_type='image/jpeg',expires=300):
-        if self.kind not in ('s3','ros'):return None
-        return self.s3().generate_presigned_url('put_object',Params={'Bucket':self.bucket,'Key':self.key(key),'ContentType':content_type},ExpiresIn=expires)
+        if self.supports_direct_upload:
+            return self.adapter.signed_url(self.key(key), expires, content_type=content_type)
     def put_bytes(self,key,data,content_type='application/octet-stream'):
         key=safe_key(key)
-        if self.kind in ('s3','ros'):
-            self.s3().put_object(Bucket=self.bucket,Key=self.key(key),Body=data,ContentType=content_type)
+        if self.supports_direct_upload:
+            self.adapter.put(self.key(key), data, content_type)
             return
         raise HTTPException(409,'当前存储后端不支持对象直接写入')
     def delete_object(self,key):
         key=safe_key(key)
-        if self.kind in ('s3','ros'):
+        if self.supports_direct_upload:
             try:
-                self.s3().delete_object(Bucket=self.bucket,Key=self.key(key))
+                self.adapter.delete(self.key(key))
             except Exception:
                 pass
     def read_bytes(self,key):
         key=safe_key(key)
-        if self.kind in ('s3','ros'):
+        if self.supports_direct_upload:
             try:
-                response=self.s3().get_object(Bucket=self.bucket,Key=self.key(key))
+                body=self.adapter.stream(self.key(key))
             except Exception as error:
                 raise HTTPException(409,'对象存储中未找到已直传文件，请重新上传') from error
-            body=response['Body']
             try:
                 return body.read(32*1024*1024+1)
             finally:
@@ -201,21 +183,9 @@ class Storage:
             image.load()
         return data
     def delete(self,key):
-        key=safe_key(key)
-        if self.kind=='local':return
-        if self.kind in ('s3','ros'):
-            self.s3().delete_object(Bucket=self.bucket,Key=self.key(key));return
-        if self.kind=='webdav':
-            with self.dav() as client:
-                response=client.delete(self.dav_url(key))
-                if response.status_code!=404:response.raise_for_status()
-            return
-        ssh=self.ssh()
-        try:
-            with ssh.open_sftp() as client:
-                try:client.remove(posixpath.join(os.getenv('OMP_SFTP_ROOT','.'),self.key(key)))
-                except FileNotFoundError:pass
-        finally:ssh.close()
+        safe_key(key)
+        if self.kind != 'local':
+            self.adapter.delete(self.key(key))
 
 
 def for_reference(reference):

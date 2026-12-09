@@ -57,8 +57,6 @@ nativeActivity.interact(true);nativeActivity.stop()
 assert.equal(nativeScheduled,1);assert.equal(nativeCancelled,1)
 
 const subscriptions=[],timers=new Map(),sockets=[]
-const socketProof=Promise.withResolvers()
-let socketRenewals=0
 class MockSocket {
   static OPEN=1
   static CLOSING=2
@@ -72,7 +70,7 @@ const realtime={exports:{}}
 vm.runInNewContext(await compile('RealtimeStatus.tsx'),{
   module:realtime,exports:realtime.exports,
   require:name=>name==='react'?{useRef:current=>({current}),useEffect:fn=>subscriptions.push(fn)}
-    :name==='./siteProof'?{ensureSiteProof:()=>{socketRenewals++;return socketProof.promise}}:{currentToken:()=>'session'},
+    :{currentToken:()=>'session'},
   WebSocket:MockSocket,URL,location:new URL('https://exam.test'),navigator:{onLine:true},
   window:new EventTarget(),document:new EventTarget(),
   setTimeout:fn=>{const id=Symbol();timers.set(id,fn);return id},clearTimeout:id=>timers.delete(id),
@@ -95,17 +93,6 @@ assert.equal(stalled.readyState,MockSocket.CLOSED)
 nextSocketTimer()
 assert.notEqual(sockets.at(-1),stalled,'A stalled handshake reconnects with the current session')
 stopStalled()
-const stopAfterRenewal=startSocket()
-nextSocketTimer()
-const beforeRenewal=sockets.length
-sockets.at(-1).onclose({code:4403})
-assert.equal(socketRenewals,1)
-assert.equal(timers.size,0)
-socketProof.resolve();await Promise.resolve()
-nextSocketTimer()
-assert.equal(sockets.length,beforeRenewal+1,'The realtime connection resumes after proof renewal')
-stopAfterRenewal()
-
 const nav={exports:{}},windowEvents=new EventTarget()
 let disposeGuard
 vm.runInNewContext(await compile('useNavigation.ts'),{exports:nav.exports,module:nav,
@@ -143,27 +130,16 @@ resolvers[2]({count:3});resolvers[3]({count:4})
 assert.equal((await fresh).count,3);assert.equal((await refreshed).count,4);assert.equal((await afterRefresh).count,4)
 assert.equal(await reads.read('a','/dashboard',async()=>5),5,'Completed results must not survive as a private API cache')
 
-const proofSource=await compile('siteProof.ts'),verifierSource=await compile('../waf-pow/verifyBrowser.ts')
+const apiService={exports:{}}
+vm.runInNewContext(await compile('apiService.ts'),{module:apiService,exports:apiService.exports})
 function browser(local){
-  const win=new EventTarget(),module={exports:{}};let handler=async()=>new Response('{}')
-  let passed=false,solves=0,solver=async()=>{}
-  const proof={exports:{}},verification={exports:{}}
-  class WorkerFixture {
-    postMessage(){solves++;void solver().then(()=>this.onmessage({data:{proof:'test-proof'}}))}
-    terminate(){}
-  }
-  const locks={request:async(name,options,work)=>work()}
-  vm.runInNewContext(verifierSource,{module:verification,exports:verification.exports,navigator:{locks},AbortSignal,setTimeout,clearTimeout,
-    fetch:async path=>{
-      if(path.endsWith('/status'))return Response.json(passed?{status:'passed',expires_in:43200}:{status:'required',expires_in:0})
-      if(path.endsWith('/challenge'))return Response.json({id:'test',expires_in:300,search_space:2})
-      assert.ok(path.endsWith('/verify'));passed=true;return Response.json({status:'passed',expires_in:43200})
-    }})
-  vm.runInNewContext(proofSource,{module:proof,exports:proof.exports,require:()=>verification.exports,Worker:WorkerFixture,window:win,Event,Date,AbortSignal,setTimeout,clearTimeout})
-  const dependencies={react:{},'./siteProof':proof.exports,'./sharedSession':shared.exports,'./resourceReads':readsModule.exports,'./networkPolicy':{resilientFetch:(...args)=>handler(...args)},'./updatePolicy':{beginMutation:()=>()=>{},watchMutations:()=>{},hasPendingMutations:()=>false}}
+  const win=new EventTarget(),module={exports:{}}
+  let handler=async()=>new Response('{}')
+  const dependencies={react:{},'./apiService':apiService.exports,'./sharedSession':shared.exports,'./resourceReads':readsModule.exports,
+    './networkPolicy':{resilientFetch:(...args)=>handler(...args)},'./updatePolicy':{beginMutation:()=>()=>{},watchMutations:()=>{},hasPendingMutations:()=>false}}
   vm.runInNewContext(apiSource,{exports:module.exports,module,require:name=>dependencies[name],
-    localStorage:local,sessionStorage:storage(),window:win,EventTarget,Event,CustomEvent,Headers,FormData,AbortSignal,ReadableStream,fetch:(...args)=>handler(...args),setTimeout,clearTimeout})
-  return {api:module.exports,setFetch:fn=>handler=fn,setSolver(fn){passed=false;solver=fn},passed:()=>passed,solves:()=>solves,
+    localStorage:local,sessionStorage:storage(),window:win,EventTarget,Event,CustomEvent,Headers,FormData,AbortSignal,ReadableStream,setTimeout,clearTimeout})
+  return {api:module.exports,setFetch:fn=>handler=fn,
     refresh(){const event=new Event('storage');Object.defineProperty(event,'key',{value:sessionKey});win.dispatchEvent(event)}}
 }
 const local=storage(),first=browser(local),second=browser(local),lease={expires_at:100,server_time:1,user:{id:'a'}}
@@ -186,67 +162,15 @@ assert.ok(first.api.currentSessionNotice().includes('其他设备登录'),'Repla
 first.api.setToken('fresh-token',lease)
 assert.equal(first.api.currentSessionNotice(),'','Fresh login clears previous session notice')
 
-const challenge=(marked=true)=>Response.json({code:'pow_required'},{status:401,headers:marked?{'X-OMP-PoW-Required':'1'}:{}})
-const entered=Promise.withResolvers(),finish=Promise.withResolvers(),submitted=[]
-first.setSolver(()=>{entered.resolve();return finish.promise})
+const submitted=[]
 first.setFetch(async(path,init)=>{
   assert.equal(init.headers.get('Authorization'),'Bearer fresh-token')
-  if(!first.passed())return challenge()
   submitted.push([path,init.body])
-  return path.endsWith('/image')?new Response('image'):Response.json({saved:true})
+  return path.endsWith('/image') ? new Response('image') : Response.json({saved:true})
 })
-const read=first.api.request('/dashboard')
-const score=first.api.send('/score',{value:4})
-const blob=first.api.requestBlob('/image')
-await entered.promise
-assert.equal(first.api.currentToken(),'fresh-token')
-finish.resolve()
-assert.equal((await read).saved,true);assert.equal((await score).saved,true);assert.equal(await (await blob).text(),'image')
-assert.equal(first.solves(),1)
-assert.deepEqual(submitted.filter(([path])=>path.endsWith('/score')),[['/api/v1/score','{"value":4}']])
-assert.equal(first.api.currentSessionNotice(),'')
-
-const switched=Promise.withResolvers(),resume=Promise.withResolvers()
-first.setSolver(()=>{switched.resolve();return resume.promise})
-let callsBeforeSwitch=0
-first.setFetch(async()=>{callsBeforeSwitch++;return challenge(false)})
-const previousAccount=first.api.send('/score',{value:5})
-await switched.promise
-second.api.setToken('replacement',lease)
-resume.resolve()
-await assert.rejects(previousAccount,/账号已切换/)
-assert.equal(callsBeforeSwitch,1)
-assert.equal(first.api.currentToken(),'replacement')
-const aborted=Promise.withResolvers(),finishAborted=Promise.withResolvers(),abortRequest=new AbortController()
-first.setSolver(()=>{aborted.resolve();return finishAborted.promise})
-let canceledSends=0
-first.setFetch(async()=>{canceledSends++;return challenge()})
-const canceled=first.api.request('/score',{method:'POST',body:'{}',signal:abortRequest.signal})
-await aborted.promise;abortRequest.abort()
-await assert.rejects(canceled,{name:'AbortError'})
-finishAborted.resolve();await new Promise(resolve=>setImmediate(resolve))
-assert.equal(canceledSends,1)
-let repeated=0
-first.setFetch(async()=>{repeated++;return challenge()})
-await assert.rejects(first.api.request('/dashboard'),/安全验证/)
-assert.equal(repeated,2)
-assert.equal(first.api.currentToken(),'replacement')
-
-const monitor={exports:{}},page=new EventTarget(),tab=new EventTarget(),network={onLine:true}
-let elapsed=0,leaseChecks=0,deadline
-page.visibilityState='visible'
-vm.runInNewContext(proofSource,{module:monitor,exports:monitor.exports,window:tab,document:page,navigator:network,Event,
-  Date:{now:()=>elapsed},setTimeout:(work,ms)=>{deadline={work,ms};return 1},clearTimeout:()=>{},
-  require:()=>({verifySiteAccess:async()=>{leaseChecks++;return {status:'passed',expires_in:43200}}})})
-const stopMonitoring=monitor.exports.monitorSiteProof()
-await new Promise(resolve=>setImmediate(resolve))
-assert.equal(leaseChecks,1);assert.equal(deadline.ms,43200250)
-page.visibilityState='hidden';elapsed=deadline.ms;deadline.work()
-assert.equal(leaseChecks,1)
-page.visibilityState='visible';page.dispatchEvent(new Event('visibilitychange'));await new Promise(resolve=>setImmediate(resolve))
-assert.equal(leaseChecks,2,'Waking past the clearance deadline checks the server immediately')
-network.onLine=false;tab.dispatchEvent(new Event('focus'));network.onLine=true;tab.dispatchEvent(new Event('online'))
-await new Promise(resolve=>setImmediate(resolve))
-assert.equal(leaseChecks,3,'Connectivity recovery rechecks the clearance')
-stopMonitoring()
-console.log('Browser sessions passed: login, concurrent proof renewal, protected write delivery, cancellation, account isolation, websocket reconnect and wake from expiry')
+assert.equal((await first.api.request('/dashboard')).saved,true)
+assert.equal((await first.api.send('/score',{value:4})).saved,true)
+assert.equal(await (await first.api.requestBlob('/image')).text(),'image')
+await first.api.request('/templates/versions?group_id=test')
+assert.deepEqual(submitted.map(([path])=>path), ['/api/v1/dashboard','/api/v1/score','/api/v1/image','/api/card/v1/templates/versions?group_id=test'])
+console.log('Browser sessions passed: account isolation, session expiry, reconnect, API routing and writes')

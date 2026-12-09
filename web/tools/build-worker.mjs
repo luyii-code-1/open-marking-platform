@@ -6,7 +6,7 @@ const root=path.resolve('dist')
 async function files(folder) {
   const output=[]
   for(const item of await readdir(folder,{withFileTypes:true})) {
-    if(item.name.startsWith('.')||folder===root&&item.name==='waf-pow')continue
+    if(item.name.startsWith('.'))continue
     const full=path.join(folder,item.name)
     if(item.isDirectory())output.push(...await files(full))
     else if(/\.(html|js|css|png|svg|webmanifest|ico)$/.test(item.name)&&item.name!=='worker.js')output.push(full)
@@ -59,7 +59,6 @@ const SHELL=new Set(${JSON.stringify(shell)}),CORE=${JSON.stringify(core)},REVIE
 const CORE_MARK='/.omp-split-shell',REVIEW_MARK='/.omp-offline-review';
 const readyClients=new Set();
 let pending=null,warmingCore,warmingReview;
-function isHtmlResponse(response){return /text\\/html|application\\/xhtml/i.test(response?.headers?.get?.('Content-Type')||'');}
 async function isValidCachedAsset(url,response){
   if(!response||response.status!==200||response.redirected)return false;
   if(/\\.html$/i.test(url)){
@@ -74,34 +73,15 @@ async function isValidCachedAsset(url,response){
   }
   return true;
 }
-async function probeWafBlocked(){
-  try{
-    const response=await fetch('/index.html',{cache:'no-store',headers:{Accept:'application/json'}});
-    if(response.status===468)return true;
-    if(response.status===401){
-      const data=await response.json().catch(()=>({}));
-      if(data&&data.code==='pow_required')return true;
-    }
-    if(isHtmlResponse(response)){
-      const text=await response.text().catch(()=>'');
-      if(!text.includes('<meta name="omp-build" content="'+VERSION+'">'))return true;
-    }
-  }catch{}
-  return false;
-}
 async function prepareCore(){
   if(warmingCore)return warmingCore;
   warmingCore=(async()=>{
     const cache=await caches.open(CACHE);
     if(await cache.match(CORE_MARK))return true;
-    try{await cache.addAll(CORE)}catch(error){
-      if(await probeWafBlocked())return false;
-      throw error;
-    }
+    await cache.addAll(CORE);
     for(const url of CORE){
       if(!await isValidCachedAsset(url,await cache.match(url))){
         await Promise.all(CORE.map(entry=>cache.delete?.(entry)).filter(Boolean));
-        if(await probeWafBlocked())return false;
         throw Error('Shell version mismatch');
       }
     }
