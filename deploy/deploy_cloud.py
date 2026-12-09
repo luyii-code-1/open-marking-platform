@@ -427,11 +427,14 @@ def main():
         else:
             content=proxy_caddyfile((REPO/'deploy/Caddyfile').read_bytes())
             caddy_dockerfile=(REPO/'deploy/Dockerfile.caddy').read_bytes()
-            caddy_tag='openmarkingplatform/caddy:'+hashlib.sha256(caddy_dockerfile).hexdigest()[:12]
             write(release+'/deploy/Dockerfile.caddy',caddy_dockerfile)
-            command('docker image inspect '+shlex.quote(caddy_tag)+' >/dev/null 2>&1 || docker build -q -t '
-                    +shlex.quote(caddy_tag)+' -f '+shlex.quote(release+'/deploy/Dockerfile.caddy')+' '
-                    +shlex.quote(release+'/deploy'),timeout=600)
+            # Operator-managed Compose overlays may pair a mounted Caddyfile with an extended image.
+            caddy_tag=None
+            if not local_overrides:
+                caddy_tag='openmarkingplatform/caddy:'+hashlib.sha256(caddy_dockerfile).hexdigest()[:12]
+                command('docker image inspect '+shlex.quote(caddy_tag)+' >/dev/null 2>&1 || docker build -q -t '
+                        +shlex.quote(caddy_tag)+' -f '+shlex.quote(release+'/deploy/Dockerfile.caddy')+' '
+                        +shlex.quote(release+'/deploy'),timeout=600)
         domain_override_json=domain_override(domains,cdn_domain,cdn_origin_host)
         write(release+'/deploy/Caddyfile',content)
         write(release+'/'+DOMAIN_OVERRIDE,domain_override_json)
@@ -493,6 +496,12 @@ def main():
         write(release+'/.env',set_environment(env,values))
         write(release+'/source-commit.txt',revision+'\n',0o644)
         command(release_compose+'config --quiet')
+        if local_overrides:
+            # Validate the actual service image, environment and mounts while the live proxy keeps serving.
+            command(release_compose+shlex.join([
+                'run','--rm','--no-deps','--entrypoint','caddy','-e','OMP_CADDY_ALIASES='+' '.join(domains[1:]),
+                'proxy','validate','--config','/etc/caddy/Caddyfile','--adapter','caddyfile',
+            ]),timeout=90)
         old_deps_sig=command(old_compose+'config --format json 2>/dev/null || true')
         new_deps_sig=command(release_compose+'config --format json 2>/dev/null || true')
         def _deps_slice(raw):
