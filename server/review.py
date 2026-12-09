@@ -691,18 +691,47 @@ def exception_details(identifier:str,current=Depends(admin)):
         task=get(db,item.get('task_id'),'tasks')
         if not submission and task:submission=get(db,task['submission_id'],'submissions')
         page=get(db,item.get('page_id'),'pages')
-        if not page and submission and submission['pages']:page=get(db,submission['pages'][0],'pages')
-        batch=get(db,item.get('batch_id') or (page or {}).get('batch_id'),'scan-batches')
+        pages=[get(db,page_id,'pages') for page_id in submission.get('pages',[])] if submission else [page]
+        pages=[entry for entry in pages if entry]
+        page=page or next(iter(pages),None)
+        batch=get(db,(page or {}).get('batch_id') or item.get('batch_id'),'scan-batches')
         group=get(db,item.get('group_id') or (submission or batch or {}).get('group_id'),'groups')
         subject=get(db,(group or {}).get('subject_id'),'subjects')
         project=get(db,(subject or {}).get('project_id'),'projects')
-        pages=[get(db,p,'pages') for p in submission['pages']] if submission else [page] if page else []
-        template=get(db,(submission or {}).get('template_id') or (batch or {}).get('template_id'),'templates')
+        template_id=next((source['template_id'] for source in (submission,task,batch)
+                          if source and source.get('template_id')),None)
+        template=get(db,template_id,'templates')
         student=(submission or {}).get('student_snapshot') or get(db,(submission or {}).get('student_id'),'students')
         from .school import student_view
         from .room_tags import view as room_view
         if student and (group or {}).get('grade_id'):student=student_view(db,student)
-        return {'exception':item,'context':{'project_id':(project or {}).get('id'),'subject_id':(subject or {}).get('id'),'group_id':(group or {}).get('id'),'grade_id':(group or {}).get('grade_id'),'batch_id':(batch or {}).get('id'),'submission_id':(submission or {}).get('id'),'page_id':(page or {}).get('id'),'project':(project or {}).get('name'),'subject':(subject or {}).get('name'),'group':(group or {}).get('name'),'room':(batch or {}).get('room'),'room_tags':room_view(db,(submission or batch or {}).get('room_tags',[])), 'grade':(get(db,(group or {}).get('grade_id'),'grades') or {}).get('name'),'candidate_number':(submission or page or {}).get('candidate_number'),'student_name':(student or {}).get('name')},'pages':[{'id':p['id'],'side':p['side'],'sequence':p['sequence'],'status':p['status'],'image_url':f"/api/v1/pages/{p['id']}/image",'selections':{str(q['number']):p.get('selections',{}).get(q['id'],[]) for q in (template or {}).get('questions',[]) if q['type']!='subjective' and q['id'] in p.get('selections',{})}} for p in pages if p],'answer_image_url':f"/api/v1/tasks/{task['id']}/image" if task else None}
+        context = {
+            'project_id': (project or {}).get('id'), 'subject_id': (subject or {}).get('id'),
+            'group_id': (group or {}).get('id'), 'grade_id': (group or {}).get('grade_id'),
+            'batch_id': (batch or {}).get('id'), 'submission_id': (submission or {}).get('id'),
+            'page_id': (page or {}).get('id'), 'template_id': (template or {}).get('id'),
+            'task_id': (task or {}).get('id'), 'task_status': (task or {}).get('status'),
+            'batch_status': (batch or {}).get('status'), 'group_frozen': bool((group or {}).get('frozen')),
+            'scans_purged': bool((project or {}).get('scans_purged')),
+            'project': (project or {}).get('name'), 'subject': (subject or {}).get('name'),
+            'group': (group or {}).get('name'), 'room': (batch or {}).get('room'),
+            'room_tags': room_view(db,(submission or batch or {}).get('room_tags',[])),
+            'grade': (get(db,(group or {}).get('grade_id'),'grades') or {}).get('name'),
+            'candidate_number': (submission or page or {}).get('candidate_number'),
+            'student_name': (student or {}).get('name'),
+        }
+        questions = (template or {}).get('questions', [])
+        page_views = []
+        for entry in pages:
+            selections = entry.get('selections', {})
+            page_views.append({
+                'id': entry['id'], 'side': entry['side'], 'sequence': entry['sequence'],
+                'status': entry['status'], 'image_url': f"/api/v1/pages/{entry['id']}/image",
+                'selections': {str(q['number']): selections[q['id']] for q in questions
+                               if q['type'] != 'subjective' and q['id'] in selections},
+            })
+        return {'exception': item, 'context': context, 'pages': page_views,
+                'answer_image_url': f"/api/v1/tasks/{task['id']}/image" if task else None}
 
 
 @router.post('/exceptions/resolve')

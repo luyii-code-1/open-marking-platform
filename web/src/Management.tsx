@@ -45,5 +45,5 @@ export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: 
     { key: 'audit', label: '操作记录', children: <AuditLog key={auditObjectId || 'audit'} objectId={auditObjectId} /> },
     { key: 'logging', label: '日志设置', children: <LogSettings /> },
   ]
-  return <Tabs tabPosition="left" activeKey={items.some(item => item.key === tab) ? tab : 'login'} onChange={onTab} items={items} />
+  return <Tabs className="settings-tabs" tabPosition="left" activeKey={items.some(item => item.key === tab) ? tab : 'login'} onChange={onTab} items={items} />
 }

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
+import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
+import { objectiveReviewPath } from './examNavigation'
 import { request, requestBlob, send, useResource, type Row } from './api'
 import { validatePage } from './reviewImages'
 
@@ -489,7 +490,80 @@ function StudentObjectiveDrawer({
   )
 }
 
-export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId?: string; initialGroupId?: string } = {}) {
+export function ObjectiveSubmissionQuickDrawer({
+  groupId,
+  submissionId,
+  open,
+  onClose,
+  onSaved,
+}: {
+  groupId?: string
+  submissionId?: string
+  open: boolean
+  onClose: () => void
+  onSaved: () => Promise<unknown>
+}) {
+  const reviewPath =
+    open && groupId && submissionId
+      ? `/groups/${groupId}/objective-review?submission_id=${encodeURIComponent(submissionId)}`
+      : null
+  const data = useResource<Row | null>(reviewPath, null)
+  const questions: Row[] = data.data?.questions || []
+  const students: Row[] = data.data?.students || []
+  const student = submissionId ? students.find(s => s.submission_id === submissionId) || null : null
+
+  if (!open) return null
+  if (student) {
+    return (
+      <StudentObjectiveDrawer
+        key={student.submission_id}
+        student={student}
+        questions={questions}
+        published={Boolean(data.data?.group?.published)}
+        onClose={() => onClose()}
+        onSaved={async () => {
+          await data.reload()
+          await onSaved()
+        }}
+      />
+    )
+  }
+
+  return (
+    <Drawer open={open} width="min(880px, 94vw)" onClose={onClose} title="核查与重批客观题">
+      <ErrorNotice error={data.error} retry={data.reload} />
+      {data.loading || !data.loaded ? (
+        <div className="workspace-loading">
+          <Spin />
+        </div>
+      ) : (
+        <Alert
+          type="warning"
+          showIcon
+          message="未找到该份答卷的客观题批阅记录"
+          description="该题卡可能尚未包含客观题，或对应答卷记录已被移除。"
+          action={
+            groupId && (
+              <Button size="small" href={objectiveReviewPath(groupId, submissionId)} onClick={onClose}>
+                打开客观题核查总表
+              </Button>
+            )
+          }
+        />
+      )}
+    </Drawer>
+  )
+}
+
+export function ObjectiveReview({
+  fixedGroupId,
+  initialGroupId,
+  initialSubmissionId,
+}: {
+  fixedGroupId?: string
+  initialGroupId?: string
+  initialSubmissionId?: string
+} = {}) {
   const { message } = App.useApp()
   const catalog = useResource<Row[]>(fixedGroupId ? null : '/exam-catalog', [])
   const tags = useResource<Row[]>('/tags?category=school', [])
@@ -509,6 +583,7 @@ export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId
   const [batchModalMode, setBatchModalMode] = useState<'reprocess' | 'clear_overrides' | null>(null)
   const [batchReason, setBatchReason] = useState('恢复客观题自动识别结果')
   const [batchBusy, setBatchBusy] = useState(false)
+  const autoOpenedSubmission = useRef('')
 
   useEffect(() => {
     if (fixedGroupId) {
@@ -589,6 +664,19 @@ export function ObjectiveReview({ fixedGroupId, initialGroupId }: { fixedGroupId
   const students: Row[] = data.data?.students || []
   const inspectStudent = students.find(s => s.submission_id === inspectStudentId) || null
   const activeJob = reprocessJobs.find(j => j.status === 'pending' || j.status === 'running')
+
+  useEffect(() => {
+    if (!initialSubmissionId) {
+      autoOpenedSubmission.current = ''
+      return
+    }
+    const targetKey = `${groupId}:${initialSubmissionId}`
+    if (autoOpenedSubmission.current === targetKey) return
+    if (students.some(s => s.submission_id === initialSubmissionId)) {
+      autoOpenedSubmission.current = targetKey
+      setInspectStudentId(initialSubmissionId)
+    }
+  }, [groupId, initialSubmissionId, students])
 
   useEffect(() => {
     if (!activeJob) return

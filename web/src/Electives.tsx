@@ -1,6 +1,6 @@
 import {DeleteRecord} from './DeleteRecord'
 import {useEffect,useMemo,useState} from 'react'
-import {App,Card,Empty,Space,Upload,Tag,Tabs,Modal,Alert,Typography} from 'antd'
+import {App,Card,Empty,Space,Tag,Tabs,Alert,Typography} from 'antd'
 import {Table} from './DataTable'
 import {Button} from './Button'
 import {RecordPicker} from './RecordPicker'
@@ -31,7 +31,7 @@ export function Electives({grades,students,classes}:{grades:Row[];students:Row[]
         <Button type="primary" loading={busy} disabled={!grade||!subject||busy} onClick={save}>保存名单</Button>
       </Space>
     </Space>
-      {subjects.loaded&&!subjects.data.length&&<Typography.Paragraph type="secondary">尚未维护全校科目，<a href="#/subject-catalog">前往科目管理添加科目</a>。</Typography.Paragraph>}
+      {subjects.loaded&&!subjects.data.length&&<Typography.Paragraph type="secondary">尚未维护全校科目，<a href="#/people/tags">前往人员与班级「标签」页维护科目</a>。</Typography.Paragraph>}
       {kind==='elective'?<Table<Row> rowKey="id" dataSource={roster.filter(s=>ids.includes(s.id))} columns={studentColumns}/>:<Tag>使用该年级全体学生</Tag>}
     </Card>
     <RecordPicker<Row> open={picker} onClose={()=>setPicker(false)} title="选择应考学生" records={roster} columns={studentColumns} value={ids} onChange={setIds} label={s=>`${s.name}（${s.candidate_number}）`} fields={[{key:'tag',label:'班级标签',options:tagOptions,values:s=>classById.get(s.class_id)?.tags||[]},{key:'class',label:'行政班',options:[...classNames].map(([value,label])=>({value,label})),values:s=>[s.class_id]}]}
@@ -44,19 +44,8 @@ export function ElectiveManagement(){
   return <>{(grades.error||students.error||classes.error)&&<Alert type="error" showIcon message={grades.error||students.error||classes.error} action={<Button onClick={()=>{void grades.reload();void students.reload();void classes.reload()}}>重试</Button>}/>}<Electives grades={grades.data} students={students.data} classes={classes.data}/></>
 }
 
-export function SubjectCatalog(){
-  const tags=useResource<Row[]>('/subject-tags',[]),[name,setName]=useState(''),[busy,setBusy]=useState(false),[editing,setEditing]=useState<Row|null>(null),[open,setOpen]=useState(false),{message}=App.useApp()
-  function edit(row?:Row){setEditing(row||null);setName(row?.name||'');setOpen(true)}
-  async function save(){setBusy(true);try{await send(editing?'/subject-tags/'+editing.id:'/subject-tags',{name:name.trim()},editing?'PUT':'POST');await tags.reload();setOpen(false);message.success(editing?'科目名称已保存':'科目已添加')}catch(e){message.error((e as Error).message)}finally{setBusy(false)}}
-  return <><Card title="全校科目" extra={<Button onClick={tags.reload} loading={tags.loading}>刷新</Button>}>{tags.error&&<Alert type="error" showIcon message={tags.error} action={<Button onClick={tags.reload}>重试</Button>} style={{marginBottom:12}}/>}<Space wrap style={{marginBottom:12}}>
-    <Button type="primary" disabled={busy} onClick={()=>edit()}>添加科目</Button>
-    <Upload accept=".csv,.xlsx" showUploadList={false} disabled={busy} beforeUpload={async file=>{const body=new FormData();body.append('file',file);setBusy(true);try{const result=await request<{created:number}>('/subject-tags/import',{method:'POST',body});await tags.reload();message.success(`新增 ${result.created} 个科目`)}catch(e){message.error((e as Error).message)}finally{setBusy(false)}return false}}><Button title="Excel 或 CSV，表头为“科目”">导入科目表</Button></Upload>
-    </Space><Table<Row> rowKey="id" dataSource={tags.data} loading={tags.loading} columns={[{title:'科目',dataIndex:'name'},{title:'操作',render:(_,row)=><Space><Button disabled={busy} onClick={()=>edit(row)}>编辑</Button><DeleteRecord kind="subject-tags" row={row} reload={tags.reload}/></Space>}]}/></Card>
-    <Modal title={editing?'修改科目名称':'添加科目'} open={open} onCancel={()=>!busy&&setOpen(false)} onOk={save} confirmLoading={busy} okButtonProps={{disabled:!name.trim()}}><TagPicker allowCustom maxLength={100} aria-label="科目名称" customPlaceholder="点击上方科目标签快速填充，或输入自定义科目名称" value={name} onChange={v=>setName(v||'')} options={SUBJECT_PRESETS.map(s=>({label:s,value:s,disabled:!editing&&tags.data.some(t=>t.name===s)}))}/></Modal></>
-}
-
 export function CatalogPicker({value=[],onChange}:{value?:string[];onChange?:(ids:string[])=>void}){
   const tags=useResource<Row[]>('/subject-tags',[])
   const options=tags.data.map(t=>({label:t.name,value:t.id}))
-  return <Space direction="vertical" style={{width:'100%'}}>{options.length>0?<MultiTagPicker showSelectAll options={options} value={value} onChange={v=>onChange?.(v.map(String))}/>:tags.error?<Alert type="error" message={tags.error} action={<Button onClick={tags.reload}>重新加载科目</Button>}/>:tags.loaded&&<Space wrap><a href="#/subject-catalog" target="_blank" rel="noopener noreferrer">在新标签页打开科目管理，添加科目</a><Button onClick={tags.reload} loading={tags.loading}>刷新科目</Button></Space>}</Space>
+  return <Space direction="vertical" style={{width:'100%'}}>{options.length>0?<MultiTagPicker showSelectAll options={options} value={value} onChange={v=>onChange?.(v.map(String))}/>:tags.error?<Alert type="error" message={tags.error} action={<Button onClick={tags.reload}>重新加载科目</Button>}/>:tags.loaded&&<Space wrap><a href="#/people/tags" target="_blank" rel="noopener noreferrer">在新标签页打开人员「标签」页，维护科目</a><Button onClick={tags.reload} loading={tags.loading}>刷新科目</Button></Space>}</Space>
 }

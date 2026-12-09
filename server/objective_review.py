@@ -26,10 +26,13 @@ def group_objective_review(
     class_id: str | None = None,
     q: str = '',
     filter_mode: str = 'all',
+    submission_id: str | None = None,
     current=Depends(admin),
 ):
     if filter_mode not in ('all', 'blank', 'multi', 'overridden', 'wrong'):
         raise HTTPException(422, '筛选条件无效')
+    if submission_id is not None:
+        return _build_objective_review(group_id, None, None, '', 'all', submission_id=submission_id)
 
     cache_key = f'{group_id}:{school_tag or ""}:{class_id or ""}:{q.strip()}:{filter_mode}'
     domains = ('groups', 'subjects', 'projects', 'templates', 'submissions', 'scan-batches', 'pages', 'classes', 'students', 'tags', 'jobs')
@@ -43,8 +46,10 @@ def group_objective_review(
     )
 
 
-def _build_objective_review(group_id: str, school_tag: str | None, class_id: str | None, q: str, filter_mode: str):
-
+def _build_objective_review(
+    group_id: str, school_tag: str | None, class_id: str | None, q: str, filter_mode: str,
+    *, submission_id: str | None = None,
+):
     with connect() as db:
         db.execute('BEGIN')
         group = require(db, group_id, 'groups')
@@ -52,7 +57,10 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
         project = get(db, subject.get('project_id'), 'projects') or {}
         if project.get('category') == 'statistics':
             raise HTTPException(404, '请在统计项目中查看选项汇总')
-        template_id = group.get('template_id')
+        target_submission = require(db, submission_id, 'submissions') if submission_id is not None else None
+        if target_submission and target_submission.get('group_id') != group_id:
+            raise HTTPException(404, '该答卷不属于当前题卡组')
+        template_id = (target_submission or {}).get('template_id') or group.get('template_id')
         if not template_id:
             raise HTTPException(409, '本题卡组尚未关联正式题卡')
         template = require(db, template_id, 'templates')
@@ -62,9 +70,20 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
         )
         full_obj_score = round(sum(float(item.get('points', 0)) for item in objective_questions), 2)
 
-        submissions = find(db, 'submissions', group_id=group_id)
-        batches = find(db, 'scan-batches', group_id=group_id)
-        pages_by_id = {p['id']: p for b in batches for p in find(db, 'pages', batch_id=b['id'])}
+        if target_submission:
+            submissions = [target_submission]
+            pages_by_id = {}
+            student = get(db, target_submission.get('student_id'), 'students')
+            student_snapshot = target_submission.get('student_snapshot') or student or {}
+            classroom = get(db, student_snapshot.get('class_id'), 'classes')
+            classes_map = {classroom['id']: classroom} if classroom else {}
+            live_students = {student['id']: student} if student else {}
+        else:
+            submissions = find(db, 'submissions', group_id=group_id)
+            batches = find(db, 'scan-batches', group_id=group_id)
+            pages_by_id = {p['id']: p for b in batches for p in find(db, 'pages', batch_id=b['id'])}
+            classes_map = {c['id']: c for c in objects(db, 'classes')}
+            live_students = {s['id']: s for s in objects(db, 'students')}
         for sub in submissions:
             for pid in sub.get('pages', []):
                 if pid not in pages_by_id:
@@ -72,8 +91,6 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
                     if page:
                         pages_by_id[pid] = page
 
-        classes_map = {c['id']: c for c in objects(db, 'classes')}
-        live_students = {s['id']: s for s in objects(db, 'students')}
         school_names = school_tag_names(db)
         project_schools = list(project.get('school_tags') or [])
         live = bool(group.get('grade_id'))
@@ -286,10 +303,12 @@ def _build_objective_review(group_id: str, school_tag: str | None, class_id: str
             st['average'] = round(cnt / 100 / analyzed, 2) if analyzed and st['answer'] else None
             question_summaries.append(st)
 
-        project_jobs = [
-            j for j in find(db, 'jobs', project_id=project.get('id'))
-            if j.get('kind') == 'objective-reprocess' and (j.get('payload') or {}).get('group_id') == group_id
-        ]
+        project_jobs = []
+        if target_submission is None:
+            project_jobs = [
+                j for j in find(db, 'jobs', project_id=project.get('id'))
+                if j.get('kind') == 'objective-reprocess' and (j.get('payload') or {}).get('group_id') == group_id
+            ]
         project_jobs.sort(key=lambda j: j.get('created_at', 0), reverse=True)
         reprocess_jobs = [
             {

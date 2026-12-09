@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftOutlined, RightOutlined } from '@ant-design/icons'
-import { Alert, App, Breadcrumb, Card, Empty, Form, Modal, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Breadcrumb, Card, Divider, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import { CardWorkspace } from './CardWorkspace'
 import { ScopeConversionPanel } from './ConversionWorkspace'
@@ -14,7 +14,7 @@ import {
   Rename,
   StatisticsOverviewPanel,
 } from './ExamWorkspaces'
-import { HierarchyDelete } from './HierarchyDelete'
+import { HierarchyDelete, useHierarchyDelete } from './HierarchyDelete'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { ProjectCardTree } from './ProjectCardTree'
 import { useReviewWorkspace } from './ReviewWorkspace'
@@ -34,7 +34,7 @@ import {
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
 import { loadPage } from './loadPage'
 import type { ProjectFilter } from './reviewProjects'
-import { send, useResource, type Row } from './api'
+import { announceChanges, send, useResource, type Row } from './api'
 import './cardFlow.css'
 
 const ArchiveManager = loadPage(() => import('./ArchiveManager').then(module => ({ default: module.ArchiveManager })))
@@ -96,9 +96,11 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const backgroundJobs = useResource<Row[]>('/jobs', [])
   const [statusFilter, setStatusFilter] = useState<ProjectFilter>('in_progress')
   const [schoolFilter, setSchoolFilter] = useState('')
-  const [schoolEditProject, setSchoolEditProject] = useState<Row | null>(null)
+  const [editingProject, setEditingProject] = useState<Row | null>(null)
+  const [editingName, setEditingName] = useState('')
   const [editingSchools, setEditingSchools] = useState<string[]>([])
-  const [savingSchools, setSavingSchools] = useState(false)
+  const [editingStatusMode, setEditingStatusMode] = useState<'auto' | 'in_progress' | 'pending_review' | 'completed'>('auto')
+  const [savingProject, setSavingProject] = useState(false)
   const { message } = App.useApp()
 
   const ready = projects.loaded && subjects.loaded && groups.loaded && grades.loaded
@@ -106,6 +108,67 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const { user } = useReviewWorkspace()
   const recentKey = `omp-recent-exams:${user.id}`
   const [recent, setRecent] = useState<string[]>([])
+
+  const error = projects.error || subjects.error || groups.error || grades.error
+  const refresh = async () => {
+    await Promise.all([projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
+  }
+  const { openDelete: openProjectDelete, busy: deletingProject, modal: projectDeleteModal } = useHierarchyDelete(async () => {
+    await refresh()
+  })
+
+  useEffect(() => {
+    if (!editingProject || !projects.loaded) return
+    const latest = projects.data.find(p => p.id === editingProject.id)
+    if (!latest) setEditingProject(null)
+    else if (latest !== editingProject) setEditingProject(latest)
+  }, [editingProject, projects.loaded, projects.data])
+
+  function openProjectEditor(row: Row) {
+    setEditingProject(row)
+    setEditingName(String(row.name || ''))
+    setEditingSchools(Array.isArray(row.school_tags) ? row.school_tags.map(String) : [])
+    const mode = row.exam_status_mode
+    setEditingStatusMode(
+      mode === 'in_progress' || mode === 'pending_review' || mode === 'completed' ? mode : 'auto',
+    )
+  }
+
+  async function saveProjectEditor() {
+    if (!editingProject || savingProject) return
+    const trimmedName = editingName.trim()
+    if (!trimmedName) {
+      message.warning('请填写项目名称')
+      return
+    }
+    const prevName = String(editingProject.name || '').trim()
+    const prevSchools = Array.isArray(editingProject.school_tags) ? editingProject.school_tags.map(String) : []
+    const prevStatusMode = editingProject.exam_status_mode || 'auto'
+    const nameChanged = trimmedName !== prevName
+    const schoolsChanged = JSON.stringify(editingSchools) !== JSON.stringify(prevSchools)
+    const statusChanged = editingStatusMode !== prevStatusMode
+    if (!nameChanged && !schoolsChanged && !statusChanged) {
+      setEditingProject(null)
+      return
+    }
+    setSavingProject(true)
+    try {
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        school_tags: editingSchools,
+        ...(statusChanged ? { exam_status_mode: editingStatusMode } : {}),
+      }
+      await send(`/projects/${editingProject.id}`, payload, 'PUT')
+      announceChanges(['projects', 'exam-catalog', 'review-projects'])
+      await Promise.all([refresh(), schoolTags.reload()])
+      setEditingProject(null)
+      message.success('项目设置已保存')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSavingProject(false)
+    }
+  }
 
   useEffect(() => {
     if (!ready || invalid) return
@@ -181,10 +244,6 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const gradeId = location.gradeId
   const grade = subject ? subjectGrades(subject, groups.data, grades.data).find(g => g.id === gradeId) : undefined
   const base = { projectId: project?.id, subjectId: subject?.id, gradeId, groupId: group?.id }
-  const error = projects.error || subjects.error || groups.error || grades.error
-  const refresh = async () => {
-    await Promise.all([projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
-  }
   const statistics = project?.category === 'statistics'
   const canonical = !!group && (statistics ? !!gradeId : !gradeId || (gradeId === unassignedGrade && !!group.grade_id))
 
@@ -568,58 +627,115 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                         className: 'row-actions',
                         render: (_: unknown, row: Row) => (
                           <ListActionGroup>
-                            <Rename kind="projects" row={row} refresh={refresh} />
-                            <ListActionButton
-                              onClick={() => {
-                                setSchoolEditProject(row)
-                                setEditingSchools(Array.isArray(row.school_tags) ? row.school_tags.map(String) : [])
-                              }}
-                            >
-                              所属学校
-                            </ListActionButton>
-                            <ExamStatusMenu row={row} refresh={refresh} />
-                            <HierarchyDelete kind="projects" target={row} onDeleted={refresh} />
+                            <ListActionButton onClick={() => openProjectEditor(row)}>编辑</ListActionButton>
                           </ListActionGroup>
                         ),
                       },
                     ]}
                   />
                   <Modal
-                    title={`设置所属学校 · ${schoolEditProject?.name || ''}`}
-                    open={!!schoolEditProject}
-                    confirmLoading={savingSchools}
-                    onCancel={() => setSchoolEditProject(null)}
-                    onOk={async () => {
-                      if (!schoolEditProject) return
-                      setSavingSchools(true)
-                      try {
-                        await send(`/projects/${schoolEditProject.id}/school-tags`, { school_tags: editingSchools }, 'PUT')
-                        await Promise.all([refresh(), schoolTags.reload()])
-                        setSchoolEditProject(null)
-                        message.success('已保存项目所属学校')
-                      } catch (e) {
-                        message.error((e as Error).message)
-                      } finally {
-                        setSavingSchools(false)
-                      }
-                    }}
+                    width={640}
+                    title={
+                      editingProject ? (
+                        <Space wrap size={8}>
+                          <span>编辑考试项目 · {editingProject.name}</span>
+                          {editingProject.category === 'statistics' && <Tag>统计</Tag>}
+                          <ExamStatusTag row={editingProject} />
+                        </Space>
+                      ) : (
+                        '编辑考试项目'
+                      )
+                    }
+                    open={!!editingProject}
+                    confirmLoading={savingProject}
+                    maskClosable={!savingProject && !deletingProject}
+                    closable={!savingProject && !deletingProject}
+                    keyboard={!savingProject && !deletingProject}
+                    okText="保存修改"
+                    okButtonProps={{ disabled: !editingName.trim() || deletingProject }}
+                    cancelButtonProps={{ disabled: savingProject || deletingProject }}
+                    onCancel={() => !savingProject && !deletingProject && setEditingProject(null)}
+                    onOk={() => void saveProjectEditor()}
                   >
-                    <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                      <Typography.Text type="secondary">
-                        支持绑定一所或多所学校（适用于单校统考或校际联考）；未在列表中出现的学校可直接输入回车添加。
-                      </Typography.Text>
-                      <Select
-                        mode="tags"
-                        allowClear
-                        style={{ width: '100%' }}
-                        placeholder="选择或输入所属学校"
-                        value={editingSchools}
-                        options={schoolTagOptions}
-                        tokenSeparators={[',', '，', '、']}
-                        onChange={vals => setEditingSchools(vals.map(String))}
-                      />
-                    </Space>
+                    {editingProject && (
+                      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                        <Form layout="vertical">
+                          <Form.Item label="项目名称" required style={{ marginBottom: 14 }}>
+                            <Input
+                              aria-label="项目名称"
+                              maxLength={100}
+                              disabled={savingProject}
+                              value={editingName}
+                              onChange={e => setEditingName(e.target.value)}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            label="所属学校"
+                            extra="支持绑定一所或多所学校（适用于单校统考或校际联考）；未在列表中出现的学校可直接输入回车添加。"
+                            style={{ marginBottom: 14 }}
+                          >
+                            <Select
+                              mode="tags"
+                              allowClear
+                              disabled={savingProject}
+                              style={{ width: '100%' }}
+                              placeholder="选择或输入所属学校"
+                              value={editingSchools}
+                              options={schoolTagOptions}
+                              tokenSeparators={[',', '，', '、']}
+                              onChange={vals => setEditingSchools(vals.map(String))}
+                            />
+                          </Form.Item>
+                          <Form.Item label="考试状态" style={{ marginBottom: 0 }}>
+                            <Select
+                              aria-label="考试状态设置"
+                              disabled={savingProject}
+                              value={editingStatusMode}
+                              onChange={value => setEditingStatusMode(value)}
+                              options={[
+                                {
+                                  value: 'auto',
+                                  label: `自动判断（当前自动：${editingProject.auto_exam_status === 'pending_review' ? '等待审查' : '进行中'}）`,
+                                },
+                                { value: 'in_progress', label: '手动设为进行中' },
+                                { value: 'pending_review', label: '手动设为等待审查' },
+                                { value: 'completed', label: '手动结束（标记为已完成）' },
+                              ]}
+                            />
+                          </Form.Item>
+                        </Form>
+
+                        <Divider style={{ margin: '4px 0' }} />
+
+                        <div className="project-edit-danger">
+                          <div className="project-edit-danger-text">
+                            <Typography.Text strong type="danger">
+                              删除考试项目
+                            </Typography.Text>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              {backgroundJobs.data.some(
+                                j =>
+                                  j.project_id === editingProject.id &&
+                                  j.kind === 'hierarchy-delete' &&
+                                  ['pending', 'running', 'failed'].includes(j.status),
+                              )
+                                ? '当前存在删除任务（进行中或失败），可打开查看任务进度或取消并解除写锁。'
+                                : '清理项目及其下属科目、题卡、扫描原卷与评分记录；支持先生成归档并预览影响范围。'}
+                            </Typography.Text>
+                          </div>
+                          <Button
+                            danger
+                            loading={deletingProject}
+                            disabled={savingProject || deletingProject}
+                            onClick={() => void openProjectDelete('projects', editingProject)}
+                          >
+                            删除项目
+                          </Button>
+                        </div>
+                      </Space>
+                    )}
                   </Modal>
+                  {projectDeleteModal}
                   {projects.data.length > 0 && !filteredProjects.data.length && (
                     <Alert
                       style={{ marginTop: 12 }}

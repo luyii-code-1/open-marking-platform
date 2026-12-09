@@ -122,6 +122,11 @@ export function SystemStorage() {
           <Progress percent={usedPercent} status={usedPercent >= 90 ? 'exception' : 'normal'} />
           <Table<{ key: string; label: string; bytes: number; files: number }>
             rowKey="key"
+            size="small"
+            query=""
+            exportable={false}
+            columnChooser={false}
+            serverSort
             pagination={false}
             loading={resource.loading}
             dataSource={resource.data.breakdown}

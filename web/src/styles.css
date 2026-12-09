@@ -192,3 +192,38 @@
 .template-reuse-card-text{display:flex;flex-direction:column;gap:2px;min-width:0}
 .template-reuse-card-desc{font-size:12px;line-height:1.5}
 @media(max-width:960px){.template-create-grid{grid-template-columns:1fr}}
+
+/* System settings & compact storage connections */
+.settings-tabs{align-items:flex-start}
+.settings-tabs>.ant-tabs-nav{min-width:154px}
+.settings-tabs>.ant-tabs-nav .ant-tabs-tab{padding:8px 16px 8px 12px;margin:2px 0;border-radius:6px 0 0 6px}
+.settings-tabs>.ant-tabs-content-holder{min-width:0;padding-left:20px}
+.settings-tabs .ant-card{border-radius:8px}
+.storage-conn-list{display:grid;gap:10px}
+.storage-conn-row{display:grid;grid-template-columns:minmax(220px,1fr) auto auto;align-items:center;gap:10px 16px;padding:12px 14px;border:1px solid #e3e7ed;border-radius:8px;background:#fff;transition:border-color 160ms cubic-bezier(0.23,1,0.32,1),background-color 160ms ease}
+.storage-conn-row.is-default{border-color:#91caff;background:#f8fbff}
+.storage-conn-main{display:grid;gap:4px;min-width:0}
+.storage-conn-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.storage-conn-name{font-size:14px;font-weight:600;color:#141414}
+.storage-conn-title .ant-tag{margin-inline-end:0}
+.storage-conn-sub{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:12.5px;color:#595959;min-width:0}
+.storage-conn-sub>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.storage-conn-status .ant-tag{margin-inline-end:0}
+.storage-conn-actions{justify-self:end}
+@media(hover:hover) and (pointer:fine){.storage-conn-row:hover{border-color:#8db8ff}}
+@media(max-width:920px){
+  .storage-conn-row{grid-template-columns:1fr}
+  .storage-conn-actions{justify-self:start}
+}
+@media(max-width:760px){
+  .settings-tabs{flex-direction:column}
+  .settings-tabs>.ant-tabs-nav{width:100%}
+  .settings-tabs>.ant-tabs-content-holder{width:100%;padding-left:0;padding-top:12px;border-left:0}
+}
+
+/* Project edit modal danger zone & exception action panel */
+.project-edit-danger{margin-top:8px;padding:12px 14px;border:1px solid #ffccc7;border-radius:8px;background:#fff7f6;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.project-edit-danger-text{display:grid;gap:2px;min-width:0;flex:1}
+.exception-actions-panel{padding:12px 14px;border:1px solid #d6e4ff;border-radius:8px;background:#f7faff;display:grid;gap:10px}
+.exception-actions-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+@media(prefers-reduced-motion:reduce){.storage-conn-row{transition:none}}

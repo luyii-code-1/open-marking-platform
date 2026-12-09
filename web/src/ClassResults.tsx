@@ -26,25 +26,32 @@ export function ClassLessonReports({admin, mobile = false, navigation}: {
   const [local, setLocal] = useState<ClassRoute>({})
   const {lessonScope, lessonCard} = navigation?.location ?? local
   const scope = lessonScope ?? {}
+  const effectiveScope = admin && lessonCard && !scope.card ? {...scope, card: lessonCard} : scope
+  const activeLessonCard = admin ? undefined : lessonCard
   const [refresh, setRefresh] = useState(0)
-  const previousLesson = useRef(lessonCard)
+  const previousLesson = useRef(activeLessonCard)
   useEffect(() => {
-    if (previousLesson.current && !lessonCard) setRefresh(n => n + 1)
-    previousLesson.current = lessonCard
-  }, [lessonCard])
+    if (previousLesson.current && !activeLessonCard) setRefresh(n => n + 1)
+    previousLesson.current = activeLessonCard
+  }, [activeLessonCard])
+  useEffect(() => {
+    if (admin && lessonCard && navigation) {
+      navigation.navigate(classResultsPath(effectiveScope), true)
+    }
+  }, [admin, lessonCard, navigation, effectiveScope])
 
   function show(next: LessonScope, card?: string, replace = false) {
-    if (navigation) navigation.navigate(classResultsPath(next, card), replace)
-    else setLocal({lessonScope: next, lessonCard: card})
+    if (navigation) navigation.navigate(classResultsPath(next, admin ? undefined : card), replace)
+    else setLocal({lessonScope: next, lessonCard: admin ? undefined : card})
   }
 
   return <>
-    <div hidden={!!lessonCard}>
-      <ClassResults admin={admin} scope={scope} refreshKey={refresh}
+    <div hidden={!!activeLessonCard}>
+      <ClassResults admin={admin} scope={effectiveScope} refreshKey={refresh}
         onScopeChange={next => show(next, undefined, true)}
-        onLesson={target => show({...scope, project: target.project, cls: target.cls}, target.card)}/>
+        onLesson={!admin ? target => show({...scope, project: target.project, cls: target.cls}, target.card) : undefined}/>
     </div>
-    {lessonCard && <PaperLesson mobile={mobile} initial={{...scope, card: lessonCard}} onBack={() => show(scope, undefined, true)}/>}
+    {activeLessonCard && <PaperLesson mobile={mobile} initial={{...scope, card: activeLessonCard}} onBack={() => show(scope, undefined, true)}/>}
   </>
 }
 
@@ -144,7 +151,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
       {!projectId&&!groupId&&schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>{setSchoolFilter(v||'');selectScope({});setManaging(false)}}/>}
       {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="label" value={project?.id} placeholder="选择考试" options={projects.map(p=>({label:p.name,value:p.id}))} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
       {cls&&<><Button type="text" icon={<ArrowLeftOutlined/>} onClick={()=>{selectScope({project:project?.id,cls:card&&!groupId?cls.id:undefined});setManaging(false)}}>{card&&!groupId?'班级总表':'班级列表'}</Button><strong>{[cls.grade,cls.name,card?.subject].filter(Boolean).join(' / ')}</strong></>}
-      {onLesson&&cls&&project&&(card?card.published||!admin:cards.some(c=>c.published)||!admin&&cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}
+      {!admin&&onLesson&&cls&&project&&(card?card.published:cards.some(c=>c.published)||cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}
       {admin&&managementCard&&<Button className="class-management" onClick={()=>setManaging(true)}>成绩管理</Button>}
     </div>
     {!project?<Empty description={admin?'暂无可查看的考试成绩，请先在考试项目中发布题卡并配置应考名单或扫描答卷':'暂无已发布的任教班级成绩'}/>:!cls?<ClassDirectory key={project.id} classes={classes} onSelect={id=>selectScope({project:project.id,cls:id})}/>:card?<ClassCardReports key={card.id+cls.id} project={project} card={card} cls={cls}/>:<ClassTotals key={project.id+cls.id} admin={admin} project={project} cls={cls} cards={cards} onCard={chooseCard}/>}

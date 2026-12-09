@@ -103,6 +103,13 @@ assert.equal(resolvePostLoginHash(templateVersionLink, 'teacher', 'marking', 'mo
 assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'teacher', 'marking', 'mobile'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'admin', 'admin', 'desktop'), '#/site-traffic/traffic')
 assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')
+assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'admin', 'admin', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'admin', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'marking', 'desktop'), '#/lesson?project=p1')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'admin', 'admin', 'desktop'), '#/people/tags')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'admin', 'desktop'), '#/people/tags')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'marking', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'teacher', 'marking', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'admin', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
 for (const section of ['api', 'oauth', 'domain']) {
   const path = '#/settings/' + section

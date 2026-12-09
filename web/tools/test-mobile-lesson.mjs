@@ -65,6 +65,7 @@ const antdMobileStub = {
   NoticeBar: ({ content, extra }) => h('div', null, content, extra),
   Popup: ({ children }) => h(Fragment, null, children),
   ProgressBar: ({ percent }) => h('div', { 'data-percent': percent }),
+  PullToRefresh: ({ children }) => h(Fragment, null, children),
   SafeArea: () => null,
   SearchBar: ({ placeholder }) => h('input', { placeholder, readOnly: true }),
   Selector: ({ options = [], 'aria-label': label }) => h('div', { 'aria-label': label }, options.map(o => h('span', { key: o.value }, o.label))),

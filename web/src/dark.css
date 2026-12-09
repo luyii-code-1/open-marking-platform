@@ -203,3 +203,25 @@
 :root[data-theme='dark'] .exam-tree-status.is-active {
   color: #5b9dff;
 }
+:root[data-theme='dark'] .storage-conn-row {
+  background: var(--surface);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .storage-conn-row.is-default {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.55);
+}
+:root[data-theme='dark'] .storage-conn-name {
+  color: var(--text-primary);
+}
+:root[data-theme='dark'] .storage-conn-sub {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark'] .project-edit-danger {
+  background: #28161a;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+:root[data-theme='dark'] .exception-actions-panel {
+  background: rgba(59, 130, 246, 0.08);
+  border-color: rgba(59, 130, 246, 0.35);
+}

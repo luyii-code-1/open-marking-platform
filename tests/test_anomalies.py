@@ -33,7 +33,19 @@ def test_configurable_anomalies_pair_details_acknowledgement_and_bulk(tmp_path,m
         assert run['evidence']['runs']==[{'answer':'A','question_numbers':[1,3,5,7,9]}]
         detail=client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()
         assert detail['context']['room']=='考场1' and detail['context']['student_name']=='张同学'
+        assert detail['context']['template_id'] == template['id']
+        assert detail['context']['batch_id'] == batch['id'] and detail['context']['batch_status'] == 'paired'
+        assert detail['context']['page_id'] == page['id'] and detail['context']['submission_id'] == run['submission_id']
+        assert detail['context']['task_id'] is None and detail['context']['group_frozen'] is False
         assert detail['pages'][0]['selections']['11']==['A','B']
+        objective_path = f"/api/v1/groups/{group['id']}/objective-review"
+        objective_detail = client.get(objective_path, params={'submission_id': run['submission_id']}, headers=headers)
+        assert objective_detail.status_code == 200
+        objective_rows = objective_detail.json()['students']
+        assert [row['submission_id'] for row in objective_rows] == [run['submission_id']]
+        assert objective_rows[0]['page_ids'] == [page['id']]
+        assert objective_rows[0]['original_selections'][questions[5]['id']] == ['A','B']
+        assert client.get(objective_path, params={'submission_id': str(uuid4())}, headers=headers).status_code == 404
         # An invalid item prevents every change in an atomic bulk operation.
         assert client.post('/api/v1/exceptions/resolve',json={'ids':[run['id'],str(uuid4())],'resolution':'人工核对'},headers=headers).status_code==404
         assert client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()['exception']['status']=='open'
@@ -59,6 +71,8 @@ def test_configurable_anomalies_pair_details_acknowledgement_and_bulk(tmp_path,m
         assert client.put(path,json={},headers=headers).status_code==200
         assert client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()==[]
         assert client.post('/api/v1/results/publish',json={'group_id':group['id']},headers=headers).status_code==200
+        published_detail=client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()['context']
+        assert published_detail['group_frozen'] is True and published_detail['scans_purged'] is False
         assert client.put(path,json=rules,headers=headers).status_code==409
         assert client.put(correction_path,json={'reason':'核对','selections':{questions[0]['id']:[]}},headers=headers).status_code==409
 

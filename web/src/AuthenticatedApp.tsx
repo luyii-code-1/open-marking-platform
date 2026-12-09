@@ -23,7 +23,6 @@ import './styles.css'
 const { Text } = Typography
 const SiteTraffic = loadPage(() => import('./SiteTraffic'))
 const Dashboard = loadPage(() => import('./Dashboard').then(module => ({ default: module.Dashboard })))
-const SubjectCatalog = loadPage(() => import('./Electives').then(module => ({ default: module.SubjectCatalog })))
 const Exams = loadPage(() => import('./Exams').then(module => ({ default: module.Exams })))
 const Marking = loadPage(() => import('./Marking').then(module => ({ default: module.Marking })))
 const ReviewTasks = loadPage(() => import('./ReviewTasks').then(module => ({ default: module.ReviewTasks })))
@@ -63,11 +62,10 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
   const items = [
     { key: 'dashboard', icon: <ApartmentOutlined />, label: '工作概览' },
     { type: 'group' as const, key: 'work', label: '考试工作', children: [
-      ...(management ? [{key:'scanner',icon:<ScanOutlined/>,label:'扫描台'},{ key: 'exams', icon: <BookOutlined />, label: '考试项目' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '教师制卡审核' },{key:'subject-catalog',icon:<BookOutlined/>,label:'科目管理'}] : []),
+      ...(management ? [{key:'scanner',icon:<ScanOutlined/>,label:'扫描台'},{ key: 'exams', icon: <BookOutlined />, label: '考试项目' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '教师制卡审核' }] : []),
       ...(!management ? [{ key: 'marking', icon: <AuditOutlined />, label: '阅卷中心' },{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '制卡中心' }] : []),
       ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }] : []),
       { key: 'results', icon: <BarChartOutlined />, label: '成绩总览' },
-      ...(management ? [{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' }] : []),
       ...(management && user.role==='admin' ? [{key:'conversions',icon:<ReadOutlined/>,label:'赋分方案'}] : []),
     ] },
     ...(management ? [{ type: 'group' as const, key: 'management', label: '基础管理', children: [
@@ -99,7 +97,6 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       ] }}><Button type="text" style={{ paddingInline: 6 }}><Space size={6}><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text></Space></Button></Dropdown></Space></Layout.Header>
       <Layout.Content className={page==='marking'?'page-content marking-content':'page-content'}>
         {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : user.role === 'teacher' ? undefined : 'teaching'} />}
-        {page === 'subject-catalog'&&management&&<SubjectCatalog/>}
         {page === 'electives'&&management&&<Personnel systemAdmin={user.role==='admin'} tab="tags" onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'exams' && <Exams location={location} navigate={navigate} />}
         {page === 'teacher-templates' && <TeacherTemplates management={management} initialTemplateId={location.templateId} onNavigate={hash => navigate(hash)} />}
@@ -109,11 +106,12 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
           <Exceptions
             initialTab={location.exceptionTab}
             initialGroupId={location.groupId}
+            initialSubmissionId={location.submissionId}
             onTabChange={tab => navigate(tab === 'objective' ? objectiveReviewPath(location.groupId) : '#/exceptions', true)}
           />
         )}
         {page === 'results' && <Results admin={management} navigation={{location, navigate}} />}
-        {page === 'lesson' && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
+        {page === 'lesson' && !management && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
         {page === 'conversions' && management && (user.role === 'admin'
           ? <Conversions systemAdmin />
           : <Alert type="warning" showIcon message="仅系统管理员可访问全局赋分方案管理" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} />)}

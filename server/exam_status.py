@@ -119,6 +119,15 @@ class ProjectSchoolTagsUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     school_tags: list[str] = Field(default_factory=list, max_length=50)
     name: str | None = Field(default=None, max_length=120)
+    exam_status_mode: ExamStatusMode | None = None
+
+
+def _set_exam_status_mode(project, mode):
+    project['exam_status_mode'] = mode
+    if mode == 'completed':
+        project['completed_at'] = time.time()
+    else:
+        project.pop('completed_at', None)
 
 
 @router.put('/projects/{identifier}')
@@ -135,6 +144,8 @@ def update_project_school_tags(identifier: str, body: ProjectSchoolTagsUpdate, c
                 raise HTTPException(422, '请填写项目名称')
             project['name'] = name
         project['school_tags'] = clean_school_tags(db, body.school_tags, current['id'])
+        if body.exam_status_mode is not None and body.exam_status_mode != (project.get('exam_status_mode') or 'auto'):
+            _set_exam_status_mode(project, body.exam_status_mode)
         project = put(db, 'projects', project, current['id'])
         return project_views(db, [project])[0]
 
@@ -144,10 +155,6 @@ def update_status(identifier: str, body: ExamStatusUpdate, current=Depends(admin
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         project = require(db, identifier, 'projects')
-        project['exam_status_mode'] = body.mode
-        if body.mode == 'completed':
-            project['completed_at'] = time.time()
-        else:
-            project.pop('completed_at', None)
+        _set_exam_status_mode(project, body.mode)
         project = put(db, 'projects', project, current['id'])
         return project_views(db, [project])[0]

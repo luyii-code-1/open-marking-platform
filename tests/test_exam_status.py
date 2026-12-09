@@ -88,6 +88,25 @@ def test_manual_override_persists_and_reset_tracks_current_publication(exam):
             (saved['id'],f['actor'])).fetchone()[0]==4
 
 
+def test_project_editor_saves_identity_and_status_together(exam):
+    request = exam['request']
+    path = 'projects/' + exam['project']['id']
+    saved = request('PUT', path, {'name': '期末考试', 'school_tags': ['一中'], 'exam_status_mode': 'completed'})
+    assert (saved['name'], saved['school_tags'], saved['exam_status_mode']) == ('期末考试', ['一中'], 'completed')
+    assert saved['completed_at'] is not None
+
+    request('PUT', path, {'name': '未保存', 'school_tags': ['校' * 41], 'exam_status_mode': 'auto'}, 422)
+    current = exam['view']()
+    assert (current['name'], current['school_tags'], current['exam_status_mode']) == ('期末考试', ['一中'], 'completed')
+
+    renamed = request('PUT', path, {'name': '期末联考', 'school_tags': ['一中'], 'exam_status_mode': 'completed'})
+    assert renamed['completed_at'] == saved['completed_at']
+    legacy = request('PUT', path + '/school-tags', {'school_tags': ['二中']})
+    assert (legacy['name'], legacy['school_tags'], legacy['exam_status_mode']) == ('期末联考', ['二中'], 'completed')
+    reset = request('PUT', path, {'school_tags': ['二中'], 'exam_status_mode': 'auto'})
+    assert reset['exam_status_mode'] == 'auto' and reset['completed_at'] is None
+
+
 def test_result_review_uses_current_publication_and_requires_management(exam):
     request = exam['request']
     group, _ = exam['card']()

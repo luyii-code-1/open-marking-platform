@@ -59,11 +59,18 @@ export function App() {
   },[authToken])
   useEffect(()=>{
     if(!user||offlineAccess)return
+    const hashPage = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0]
     if(user.role==='admin'){
       if(portal!=='admin'){setPortal('admin');sessionStorage.setItem('omp-portal','admin')}
-      if(location.page==='marking')navigate('#/dashboard',true)
-    }else if(user.role==='manager'&&location.page==='marking'&&portal!=='marking'){
-      setPortal('marking');sessionStorage.setItem('omp-portal','marking')
+      if(location.page==='marking'||location.page==='lesson')navigate('#/dashboard',true)
+      else if(hashPage==='subject-catalog')navigate('#/people/tags',true)
+    }else if(user.role==='manager'){
+      if(location.page==='marking'&&portal!=='marking'){
+        setPortal('marking');sessionStorage.setItem('omp-portal','marking')
+      }else if(portal==='admin'){
+        if(location.page==='lesson')navigate('#/dashboard',true)
+        else if(hashPage==='subject-catalog')navigate('#/people/tags',true)
+      }
     }
     if(location.page==='login' && !location.apiDocs){
       const next:Portal=user.role==='admin'||location.section==='admin'&&user.role==='manager'?'admin':'marking'
@@ -77,7 +84,7 @@ export function App() {
   const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
   const loginPortal = trafficPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
   const admin = user?.role==='admin'||user?.role==='manager', management = admin && (user.role==='admin'||(portal==='admin'&&location.page!=='marking'))&&!offlineAccess
-  const page = management&&location.page==='marking'?'dashboard':offlineAccess?'marking':(location.page==='settings'||location.page==='conversions')&&user?.role==='manager'?'dashboard':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
+  const page = management&&(location.page==='marking'||location.page==='lesson')?'dashboard':offlineAccess?'marking':(location.page==='settings'||location.page==='conversions')&&user?.role==='manager'?'dashboard':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
   const waiting = checking || !!user && verifiedToken !== authToken
   const displayed = assistantAuthorization ? null : !user ? (loginPortal ? 'login/' + loginPortal : 'login')
     : trafficPage ? (user.role === 'admin' && !offlineAccess ? 'site-traffic/' + trafficView(location.section) : null)

@@ -60,7 +60,6 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         ['scanner', '打开扫描台', '设备配对、扫描记录与补扫'],
         ['exceptions', '核查异常', '待处理记录与原卷'],
         ['results', '成绩总览', '多次对比与成绩导出'],
-        ['lesson', '讲评试卷', '按班逐题讲评已发布题卡与课堂模式'],
       ]
     : [
         ['marking', '阅卷中心', '按考试领取主观题评阅与仲裁任务'],

@@ -9,7 +9,7 @@ export function defaultTemplateVersion(versions: Template[], publishedId?: strin
     ?? versions.find(version => version.status === 'draft')
 }
 export type GroupSection = typeof groupSections[number][0]
-export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget; exceptionTab?: 'anomalies' | 'objective' }
+export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget; exceptionTab?: 'anomalies' | 'objective'; submissionId?: string }
 export const unassignedGrade='unassigned'
 export const cardName=(group:Row,subject?:Row)=>group.is_default||group.name==='Default'?`${subject?.name||''}题卡`:group.name
 export function groupGradeIds(group: Row): string[] {
@@ -110,9 +110,10 @@ export function markingPath(projectId?: string, templateId?: string, questionId?
 export function scannerPath(logDeviceId?: string) {
   return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner'
 }
-export function objectiveReviewPath(groupId?: string) {
+export function objectiveReviewPath(groupId?: string, submissionId?: string) {
   const params = new URLSearchParams({ tab: 'objective' })
   if (groupId) params.set('group', groupId)
+  if (submissionId) params.set('submission', submissionId)
   return `#/exceptions?${params}`
 }
 const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
@@ -193,15 +194,18 @@ export function readLocation(hash: string): Location {
       return parts[1] === 'audit' && id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
         ? { page, section: 'audit', auditObjectId: id.toLowerCase() } : { page, section: parts[1] }
     }
+    if (page === 'subject-catalog') return { page: 'people', section: 'tags' }
     if (page === 'exceptions' || page === 'objective-review') {
       const params = new URLSearchParams(query)
       const exceptionTab: 'anomalies' | 'objective' =
         page === 'objective-review' || params.get('tab') === 'objective' ? 'objective' : 'anomalies'
       const groupId = params.get('group') || undefined
+      const submissionId = exceptionTab === 'objective' ? (params.get('submission') || undefined) : undefined
       return {
         page: 'exceptions',
         ...(exceptionTab === 'objective' ? { exceptionTab } : {}),
         ...(groupId ? { groupId } : {}),
+        ...(submissionId ? { submissionId } : {}),
       }
     }
     if (page === 'teacher-templates') {
@@ -242,6 +246,9 @@ export function readLocation(hash: string): Location {
         if(value)target[key]=value
       }
       if(Object.keys(target).length)location.correction=target
+    } else if (location.groupId && location.section==='scans' && query) {
+      const batchId=new URLSearchParams(query).get('batch')
+      if(batchId)location.correction={batchId}
     }
     if (location.groupId && location.section === 'exceptions' && query) {
       const params = new URLSearchParams(query)

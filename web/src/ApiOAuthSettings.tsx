@@ -96,7 +96,7 @@ export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
   const copyEndpoint = (path: string) => site.data ? { text: site.data.origin + path } : false
   const scopes = resource.data?.scopes ?? []
   const scopeStatus = (scope: Scope) => <Tag color={scope.enabled ? 'success' : 'default'}>{scope.enabled ? '已启用' : '已停用'}</Tag>
-  const scopeTable = <Table<Scope> rowKey="id" size="small" pagination={false} loading={resource.loading} exportable={false} columnChooser={false}
+  const scopeTable = <Table<Scope> rowKey="id" size="small" query="" pagination={false} loading={resource.loading} exportable={false} columnChooser={false}
     dataSource={scopes} scroll={{ x: 600 }} columns={[
       { title: '授权范围', dataIndex: 'label', render: (_, scope) => <Space direction="vertical" size={2}>
         <span>{scope.label}</span><Typography.Text type="secondary" code>{scope.id}</Typography.Text>
@@ -137,7 +137,7 @@ export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
     </> : <>
       <Card title="授权范围">{scopeTable}</Card>
       <Card title="有效授权" extra={<Button loading={resource.loading} onClick={() => void reload()}>刷新</Button>}>
-        <Table<Grant> rowKey="id" size="small" pagination={false} loading={resource.loading} exportable={false} columnChooser={false} dataSource={resource.data?.grants ?? []}
+        <Table<Grant> rowKey="id" size="small" query="" pagination={false} loading={resource.loading} exportable={false} columnChooser={false} dataSource={resource.data?.grants ?? []}
           locale={{ emptyText: '当前没有有效授权' }} scroll={{ x: 720 }} columns={[
             { title: '授权账号', render: (_, grant) => grant.owner_name
               ? <Space direction="vertical" size={2}><span>{grant.owner_name}</span><Typography.Text type="secondary">{grant.owner_username}</Typography.Text></Space>

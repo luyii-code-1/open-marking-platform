@@ -9,7 +9,7 @@ import {describeStatus,download,request,send,useResource,type Row} from './api'
 import {HierarchyPicker} from './HierarchyPicker'
 import {ErrorNotice} from './EntityTable'
 import {AssetImage} from './components'
-import {cardScopeLabel,examPath,groupGradeIds,unassignedGrade} from './examNavigation'
+import {cardScopeLabel,examPath,groupGradeIds,readLocation,unassignedGrade} from './examNavigation'
 import {rowNavigation} from './rowNavigation'
 
 export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,selectedBatch:externalBatch,onBatchChange,onOpenCorrection}:{groupId?:string;selectedGroup?:string;onGroupChange?:(id:string)=>void;selectedBatch?:string;onBatchChange?:(id:string)=>void;onOpenCorrection?:(batchId:string)=>void}){
@@ -44,6 +44,9 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   const workflowBatches=new Map<string,Row>((workflow.data.batches||[]).map((b:Row)=>[b.id,b]))
   const rows=batches.data.map(b=>({...b,...workflowBatches.get(b.id)})).filter(b=>(!group||b.group_id===group)&&(!status||b.status===status)&&(!selectedGrade||b.statistics_grade_id===selectedGrade))
   const label=(id:string)=>cardScopeLabel(groups.data.find(g=>g.id===id),subjects.data,projects.data,grades.data)
+  const routeLocation=readLocation(window.location.hash)
+  const routeBatchId=groupId&&routeLocation.groupId===groupId?routeLocation.correction?.batchId:undefined
+  useEffect(()=>{if(routeBatchId&&!selectedId&&batches.data.some(b=>b.id===routeBatchId))setSelected(routeBatchId)},[routeBatchId,batches.data,selectedId])
   useEffect(()=>{if(!pages.loading)setSequence(Math.max(0,...pageRows.filter(p=>p.side===side).map(p=>p.sequence))+1)},[selectedId,side,pages.data,pages.loading])
   function openImport(){
     if(gradeIds.length>1){setCreateGrade('');setCreateOpen(true)}
