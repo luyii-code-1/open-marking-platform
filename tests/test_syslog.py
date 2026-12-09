@@ -1,11 +1,20 @@
 import json
 import socket
+import ssl
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from server import db
 from server.main import app
 from server.observability import syslog
+from server.observability.log_settings import SyslogConfig
 from tests.test_scanner_auth import initialize
 
 
@@ -56,3 +65,41 @@ def test_syslog_configuration_and_committed_delivery(tmp_path, monkeypatch):
         assert event['object_id'] == rec['id'] and event['action'] == 'review.change' and 'body' not in event
         assert '不转发'.encode() not in packet
         assert client.get(path, headers=admin).json()['delivery']['last_success_at']
+
+
+def test_tls_sends_complete_frame_and_verifies_receiver(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')])
+    now = datetime.now(timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(minutes=5))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address('127.0.0.1'))]), critical=False)
+        .sign(key, hashes.SHA256()))
+    cert_path = tmp_path / 'cert.pem'
+    key_path = tmp_path / 'key.pem'
+    cert_pem = certificate.public_bytes(serialization.Encoding.PEM)
+    cert_path.write_bytes(cert_pem)
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_path, key_path)
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as executor:
+        listener.bind(('127.0.0.1', 0))
+        listener.settimeout(5)
+        listener.listen(1)
+        config = SyslogConfig(host='127.0.0.1', port=listener.getsockname()[1], ca_pem=cert_pem.decode())
+        payload = syslog.message(config, 'probe', 5, {'created': syslog.now(), 'event': '测试'})
+
+        def receive():
+            accepted, _ = listener.accept()
+            accepted.settimeout(5)
+            with context.wrap_socket(accepted, server_side=True) as secured:
+                data = b''.join(iter(lambda: secured.recv(4096), b''))
+                secured.unwrap().close()
+                return data
+
+        received = executor.submit(receive)
+        syslog.send(config, [payload])
+        assert received.result(timeout=6) == str(len(payload)).encode() + b' ' + payload

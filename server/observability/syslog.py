@@ -46,7 +46,12 @@ def send(config, messages):
                 connection.sendall(str(len(payload)).encode('ascii') + b' ' + payload)
         finally:
             if connection is not raw:
-                connection.close()
+                try:
+                    connection.settimeout(1)
+                    connection.unwrap().close()
+                except OSError:
+                    # The receiver may close as soon as it has read the complete frame.
+                    connection.close()
 
 
 def error_message(error):
