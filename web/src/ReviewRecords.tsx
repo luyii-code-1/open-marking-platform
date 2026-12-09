@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeftOutlined, HistoryOutlined, LinkOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, HistoryOutlined, LinkOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Descriptions, Drawer, Input, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
@@ -801,7 +801,8 @@ export function ReviewRecords({
                 title: '得分变更',
                 render: (_: unknown, row) => (
                   <span>
-                    {formatRecordScore(row.previous_score)} →{' '}
+                    {formatRecordScore(row.previous_score)}{' '}
+                    <ArrowRightOutlined aria-label="改为" style={{ fontSize: 11, marginInline: 2 }} />{' '}
                     <strong>{formatRecordScore(row.score)}</strong>
                   </span>
                 ),
@@ -1109,7 +1110,8 @@ export function ReviewRecords({
                       title: '得分变化',
                       render: (_: unknown, item) => (
                         <span>
-                          {formatRecordScore(item.score_before)} →{' '}
+                          {formatRecordScore(item.score_before)}{' '}
+                          <ArrowRightOutlined aria-label="改为" style={{ fontSize: 11, marginInline: 2 }} />{' '}
                           <strong>{formatRecordScore(item.score_after)}</strong>
                         </span>
                       ),
@@ -1118,7 +1120,8 @@ export function ReviewRecords({
                       title: '采用分变化',
                       render: (_: unknown, item) => (
                         <span>
-                          {formatRecordScore(item.final_before, '未结分')} →{' '}
+                          {formatRecordScore(item.final_before, '未结分')}{' '}
+                          <ArrowRightOutlined aria-label="改为" style={{ fontSize: 11, marginInline: 2 }} />{' '}
                           <strong>{formatRecordScore(item.final_after, '未结分')}</strong>
                         </span>
                       ),

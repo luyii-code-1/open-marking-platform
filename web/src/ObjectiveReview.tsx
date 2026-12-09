@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Tabs, Tag, Typography } from 'antd'
-import { ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
@@ -969,7 +969,11 @@ export function ObjectiveReview({
                                   <div>
                                     识读：{raw.length ? raw.join('') : '空白'}
                                     {isOverride && (
-                                      <span style={{ color: '#1677ff', fontWeight: 600 }}> → 现 {eff.length ? eff.join('') : '空白'}</span>
+                                      <span style={{ color: '#1677ff', fontWeight: 600 }}>
+                                        {' '}
+                                        <ArrowRightOutlined aria-hidden="true" style={{ fontSize: 10, marginInline: 2 }} /> 现{' '}
+                                        {eff.length ? eff.join('') : '空白'}
+                                      </span>
                                     )}
                                   </div>
                                   {ans.length > 0 && (
