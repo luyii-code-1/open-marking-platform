@@ -44,7 +44,7 @@ services:
   worker:
     build: .
     restart: unless-stopped
-    command: [celery, -A, server.jobs:celery, worker, --loglevel=INFO, --concurrency=4, --max-tasks-per-child=200]
+    command: [python, -m, celery, -A, server.jobs:celery, worker, --loglevel=INFO, --concurrency=4, --max-tasks-per-child=200]
     env_file: .env
     environment:
       OMP_DATA: /data
@@ -63,7 +63,7 @@ services:
   scheduler:
     build: .
     restart: unless-stopped
-    command: [celery, -A, server.jobs:celery, beat, --loglevel=INFO, --schedule=/data/celerybeat-schedule]
+    command: [python, -m, celery, -A, server.jobs:celery, beat, --loglevel=INFO, --schedule=/data/celerybeat-schedule]
     env_file: .env
     environment:
       OMP_DATA: /data
