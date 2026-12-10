@@ -134,3 +134,107 @@ def test_objective_reprocess_preserves_identity_overrides_and_subjective_scores(
             assert updated['candidate_number']=='111' and updated['selections'][objective['id']]==['A']
             assert db.get(connection,submission['id'])['objective_overrides']=={objective['id']:['C']}
             assert db.get(connection,task['id'])['score_cents']==1000
+
+
+def test_admin_can_override_adopted_score_and_reset_rounds_or_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        scope = seed(2, 'double')
+        tid, qid = scope['template_id'], scope['question_id']
+        base = f'/api/v1/templates/{tid}/review-records'
+        with db.connect() as conn:
+            group_id = db.get(conn, tid, 'templates')['group_id']
+            for submission in db.find(conn, 'submissions', template_id=tid):
+                page = db.put(conn, 'pages', {'status': 'recognized', 'side': 'front', 'selections': {}})
+                db.put(conn, 'submissions', {**submission, 'pages': [page['id']]})
+        assignment = {**scope, 'user_ids': [t[0] for t in teachers[:2]],
+                      'arbitration_mode': 'fixed', 'arbitrator_ids': [teachers[2][0]]}
+        client.post('/api/v1/assignments', json=assignment, headers=admin).raise_for_status()
+
+        def claim(index):
+            return client.post('/api/v1/tasks/claim', json=scope, headers=teachers[index][1]).raise_for_status().json()
+
+        def submit(index, task, score):
+            return client.post(f"/api/v1/tasks/{task['id']}/score", headers=teachers[index][1],
+                               json={'score': score, 'idempotency_key': str(uuid4())})
+
+        def preview(action, items):
+            body = {'action': action, 'reason': '核查作答', 'items': items}
+            result = client.post(base + '/preview', json=body, headers=admin).raise_for_status().json()
+            return result['items'], {**body, 'operation_id': result['operation_id'], 'preview_token': result['preview_token']}
+
+        def apply(payload):
+            return client.post(base + '/apply', json=payload, headers=admin)
+
+        def record(task):
+            data = client.get(base, headers=admin, params={'q': task['id']}).raise_for_status().json()
+            return data['items'][0]
+
+        assessed = [{}, {}, {}]
+        for index, score in enumerate((8, 5, 7)):
+            for _ in range(2):
+                task = claim(index)
+                submit(index, task, score).raise_for_status()
+                assessed[index][task['submission_id']] = task
+        selected, other = list(assessed[0])
+        first, second, old_arbiter = (round_tasks[selected] for round_tasks in assessed)
+        with db.connect() as conn:
+            assert conn.execute('SELECT COUNT(*) FROM review_allocations WHERE template_id=? AND round=3', (tid,)).fetchone()[0] == 2
+            conn.execute('DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3', (other, qid))
+
+        resetting = [{'task_id': first['id']}]
+        items, reset = preview('reset_round', resetting)
+        assert items[0]['invalidated_scores'] == 2 and items[0]['final_before'] == 7 and items[0]['final_after'] is None
+        submit(0, first, 9).raise_for_status()
+        assert apply(reset).status_code == 409
+        _, reset = preview('reset_round', resetting)
+        assert apply(reset).raise_for_status().json()['affected'] == 1
+        assert record(first)['status'] == record(old_arbiter)['status'] == 'invalidated'
+        assert record(second)['status'] == 'completed' and record(second)['pending_round'] == 1
+        assert record(assessed[2][other])['final_score'] == 7
+
+        outstanding = claim(0)
+        assert outstanding['submission_id'] == selected
+        approval = [{'task_id': old_arbiter['id'], 'score': 6, 'answer_slice_id': outstanding['answer_slice_id']}]
+        rejected = client.post(base + '/preview', json={'action': 'force', 'items': approval, 'reason': '核查作答'}, headers=teachers[0][1])
+        assert rejected.status_code == 403
+        invalid_crop = [{**approval[0], 'answer_slice_id': str(uuid4())}]
+        assert client.post(base + '/preview', json={'action': 'force', 'items': invalid_crop, 'reason': '核查作答'}, headers=admin).status_code == 409
+        items, override = preview('force', approval)
+        assert items[0]['final_before'] is None and items[0]['final_after'] == 6
+        done = apply(override).raise_for_status().json()
+        assert apply(override).raise_for_status().json() == done
+        assert record(second)['score'] == 5 and record(second)['final_score'] == 6 and record(second)['manual_final']
+        blocked = submit(0, outstanding, 8)
+        assert blocked.status_code == 409 and blocked.json()['detail'] == '本题已核定采用分'
+        records = client.get('/api/v1/review-allocation-progress', params={'template_id': tid}, headers=admin).raise_for_status().json()
+        arbiter = next(row for row in records[0]['teachers'] if row['user_id'] == teachers[2][0])
+        assert arbiter['arbitration_total'] == arbiter['arbitration_completed'] == 1
+        assert client.post(base + '/preview', headers=admin, json={
+            'action': 'reset_round', 'items': [{'task_id': second['id']}], 'reason': '核查作答',
+        }).status_code == 409
+
+        old_other_arbiter = assessed[2][other]
+        items, reset_arbiter = preview('reset_round', [{'task_id': old_other_arbiter['id']}])
+        assert items[0]['invalidated_scores'] == 1
+        apply(reset_arbiter).raise_for_status()
+        assert record(old_other_arbiter)['pending_round'] == 3
+        assert record(assessed[0][other])['status'] == record(assessed[1][other])['status'] == 'completed'
+        new_other_arbiter = claim(2)
+        assert new_other_arbiter['submission_id'] == other and new_other_arbiter['id'] != old_other_arbiter['id']
+        assert submit(2, new_other_arbiter, 7).raise_for_status().json()['final_score'] == 7
+
+        targets = [{'task_id': task['id']} for task in (first, second, assessed[2][other])]
+        items, reset = preview('reset_answer', targets)
+        assert len(items) == 2 and sum(item['invalidated_scores'] for item in items) == 4
+        assert apply(reset).raise_for_status().json()['affected'] == 2
+        for task in (second, assessed[0][other], assessed[1][other], new_other_arbiter):
+            result = record(task)
+            assert result['status'] == 'invalidated' and result['final_score'] is None and not result['manual_final']
+        assert claim(0)['id'] not in {task['id'] for task in assessed[0].values()}
+
+        with db.connect() as conn:
+            group = db.get(conn, group_id, 'groups')
+            db.put(conn, 'groups', {**group, 'frozen': True})
+        assert client.post(base + '/preview', json={'action': 'force', 'items': approval, 'reason': '核查作答'}, headers=admin).status_code == 409

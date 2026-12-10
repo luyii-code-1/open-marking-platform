@@ -76,6 +76,9 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
     total = db.execute('SELECT count(*) ' + RECORD_SOURCE + base, values).fetchone()[0]
     rows = db.execute("""SELECT t.body,u.name AS reviewer_name,a.round,r.final_cents,r.submission_id IS NOT NULL AS has_result,
         json_extract(s.body,'$.candidate_number') AS candidate_number,
+        json_extract(s.body,'$.template_id') AS current_template_id,
+        (s.body::jsonb->'answer_slice_ids') #>> ARRAY[json_extract(t.body,'$.question_id')] AS answer_slice_id,
+        COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides',json_extract(t.body,'$.question_id')),false) AS manual_final,
         json_extract(s.body,'$.status') AS submission_status, q.task_id AS queued,
         CASE WHEN r.final_cents IS NULL AND json_extract(s.body,'$.status')='ready' THEN (
             SELECT array_agg(CAST(v.body::jsonb #>> '{review_round}' AS INTEGER))
@@ -103,17 +106,20 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
         if question and row['submission_status'] == 'ready' and row['final_cents'] is None:
             pending_round = pending_review_round(question, row['completed_rounds'] or (), row['has_result'])
         # A removed question can still have a score with useful historical context.
-        eligible = not locked and task['status'] == 'completed' and row['submission_status'] == 'ready' and question is not None
+        actionable = not locked and row['submission_status'] == 'ready' and row['current_template_id'] == template['id'] and question is not None
+        eligible = actionable and task['status'] == 'completed'
         items.append({
             'id': task['id'], 'submission_id': task['submission_id'], 'candidate_number': row['candidate_number'],
             'question_id': task['question_id'], 'question_label': question_label(question) if question else task['question_id'],
             'reviewer_id': task['user_id'], 'reviewer_name': row['reviewer_name'] or task['user_id'],
             'round': review_round(task, question or {'review_mode': 'unknown'}, row['round']),
             'status': task['status'], 'score': as_points(task['score_cents']), 'final_score': as_points(row['final_cents']),
-            'pending_round': pending_round,
+            'pending_round': pending_round, 'manual_final': row['manual_final'],
+            'can_manage_answer': actionable, 'answer_slice_id': row['answer_slice_id'],
+            'answer_image_url': f"/api/v1/analysis/groups/{group['id']}/answers/{task['submission_id']}/{task['question_id']}/image" if actionable else None,
             'score_revision': task.get('score_revision', 0), 'points': question['points'] if question else None,
             'step': question.get('step', .5) if question else None, 'queued': row['queued'] is not None,
-            'can_edit': eligible, 'can_regrade': eligible and row['queued'] is None and reviewer_available(task, assignments.get(task['question_id'])),
+            'can_edit': eligible, 'can_regrade': eligible and not row['manual_final'] and row['queued'] is None and reviewer_available(task, assignments.get(task['question_id'])),
         })
     return {'items': items, 'total': total, 'frozen': bool(group.get('frozen')),
             'questions': [{'id': qid, 'label': question_label(q)} for qid, q in questions.items()],

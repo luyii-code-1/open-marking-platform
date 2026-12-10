@@ -6,8 +6,8 @@ from fastapi import HTTPException
 from ..allocation import ensure, pools
 from ..db import find, get, put
 from ..dependencies import require
-from ..review import (_ensure_group_unlocked, close_exception, question_for, result_for, review_amount,
-                      save_review_score, store_review_result, tasks_for_answer, validate_review_amount)
+from ..review import (_ensure_group_unlocked, close_exception, question_for, result_for, retire_review_task, review_amount,
+                      save_review_score, set_subjective_override, store_review_result, tasks_for_answer, validate_review_amount)
 
 
 def target(db, item):
@@ -79,12 +79,6 @@ def action_payload(body):
     return {'action': action, 'amount': review_amount(body.get('score')), 'reason': reason}
 
 
-def retire_task(db, task, actor):
-    db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
-    if task['status'] != 'invalidated':
-        put(db, 'tasks', {**task, 'status': 'invalidated', 'invalidated_at': time.time()}, actor)
-
-
 def apply(db, item, body, current):
     payload = action_payload(body)
     action = payload['action']
@@ -109,16 +103,7 @@ def apply(db, item, body, current):
     tasks = tasks_for_answer(db, sid, qid)
     result = {**item, 'review_action': {'request': payload, 'actor': actor, 'previous_final': previous}}
     if action == 'force':
-        overrides = {**submission.get('subjective_overrides', {}), qid: amount}
-        put(db, 'submissions', {**submission, 'subjective_overrides': overrides}, actor,
-            audit_action='review.force-final', audit_details={'question_id': qid, 'exception_id': item['id'],
-                                                              'previous_final': previous, 'score_cents': amount, 'reason': reason})
-        store_review_result(db, sid, qid, amount)
-        for task in tasks:
-            if task['status'] == 'completed':
-                db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
-            elif task['status'] != 'invalidated':
-                retire_task(db, task, actor)
+        set_subjective_override(db, submission, question, tasks, actor, amount, previous, reason, exception_id=item['id'])
         return close_exception(db, result, reason, actor)
 
     if qid in submission.get('subjective_overrides', {}):
@@ -135,7 +120,7 @@ def apply(db, item, body, current):
 
     if any(t['id'] != source['id'] and t['user_id'] == source['user_id'] and t['status'] in ('claimed', 'completed') for t in tasks):
         raise HTTPException(409, '该作答已有新的阅卷记录，请刷新')
-    retire_task(db, source, actor)
+    retire_review_task(db, source, actor)
     new_id = str(uuid4())
     replacement = put(db, 'tasks', {
         'id': new_id, 'template_id': template['id'], 'question_id': qid, 'submission_id': sid,

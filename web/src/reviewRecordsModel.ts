@@ -18,6 +18,10 @@ export type ReviewRecordItem = {
   score: number | null
   final_score: number | null
   pending_round?: ReviewRound | null
+  manual_final?: boolean
+  can_manage_answer?: boolean
+  answer_slice_id?: string | null
+  answer_image_url?: string | null
   score_revision: number
   points: number
   step: number
@@ -49,12 +53,14 @@ export type ReviewRecordHistoryItem = {
   can_restore: boolean
 }
 
-export type ReviewRecordOperationAction = 'regrade' | 'change' | 'restore'
+export type ReviewResetAction = 'reset_round' | 'reset_answer'
+export type ReviewRecordOperationAction = 'regrade' | 'change' | 'restore' | 'force' | ReviewResetAction
 
 export type ReviewRecordOperationItemInput = {
   task_id: string
   score?: number
   history_id?: string
+  answer_slice_id?: string | null
 }
 
 export type ReviewRecordPreviewItem = {
@@ -63,6 +69,8 @@ export type ReviewRecordPreviewItem = {
   score_after: number | null
   final_before: number | null
   final_after: number | null
+  invalidated_scores?: number
+  invalidated_tasks?: number
 }
 
 export type ReviewRecordPreviewResponse = {

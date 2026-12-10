@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeftOutlined, ArrowRightOutlined, HistoryOutlined, LinkOutlined } from '@ant-design/icons'
-import { Alert, App, Card, Descriptions, Drawer, Input, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Card, Descriptions, Drawer, Input, InputNumber, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
+import { AssetImage } from './components'
 import { ListActionButton, ListActionGroup, ListMoreMenu } from './ListActions'
 import { ApiError, announceChanges, send, useResource } from './api'
 import {
@@ -30,6 +31,7 @@ import {
   type ReviewRecordPreviewResponse,
   type ReviewRecordsFilters,
   type ReviewRecordsResponse,
+  type ReviewResetAction,
 } from './reviewRecordsModel'
 
 const EMPTY_RESPONSE: ReviewRecordsResponse = {
@@ -41,7 +43,7 @@ const EMPTY_RESPONSE: ReviewRecordsResponse = {
 }
 
 type OperationDraft = {
-  action: ReviewRecordOperationAction
+  action: 'regrade' | 'change' | 'restore' | 'force' | 'reset'
   rows: ReviewRecordItem[]
   excludedCount: number
   historyItem?: ReviewRecordHistoryItem
@@ -49,9 +51,11 @@ type OperationDraft = {
   clearSelectionOnSuccess: boolean
 }
 
-function opTitle(action: ReviewRecordOperationAction, count: number): string {
+function opTitle(action: OperationDraft['action'], count: number): string {
   if (action === 'regrade') return count > 1 ? `批量回评（${count} 条）` : '回评此任务'
   if (action === 'change') return count > 1 ? `批量改分（${count} 条）` : '修改评分'
+  if (action === 'force') return '核定采用分'
+  if (action === 'reset') return '批量重置阅卷'
   return '恢复指定历史分'
 }
 
@@ -79,6 +83,7 @@ export function ReviewRecords({
   const [cachedTasks, setCachedTasks] = useState<Record<string, ReviewRecordItem>>({})
 
   const [operation, setOperation] = useState<OperationDraft | null>(null)
+  const [resetScope, setResetScope] = useState<ReviewResetAction>()
   const [reason, setReason] = useState('')
   const [targetScores, setTargetScores] = useState<Record<string, number | null>>({})
   const [preview, setPreview] = useState<ReviewRecordPreviewResponse | null>(null)
@@ -151,6 +156,13 @@ export function ReviewRecords({
   const editEligible = useMemo(() => selectedRows.filter(row => row.can_edit), [selectedRows])
   const batchOverLimit = selectedKeys.length > MAX_REVIEW_RECORDS_BATCH
   const opBusy = previewing || applying
+  const resetting = operation?.action === 'reset'
+  const forcing = operation?.action === 'force'
+  const operationAction = operation?.action === 'reset' ? resetScope : operation?.action
+  const forceTarget = forcing ? operation?.rows[0] : undefined
+  const canResetRounds = operation?.rows.every(row => row.can_edit && !row.manual_final)
+  const canResetSelection = selectedRows.length === selectedKeys.length && selectedRows.length > 0
+    && selectedRows.every(row => row.can_manage_answer)
 
   function updateFilters(patch: Partial<ReviewRecordsFilters>) {
     onRouteChange({
@@ -196,12 +208,13 @@ export function ReviewRecords({
 
   function openOperation(draft: OperationDraft) {
     setOperation(draft)
+    setResetScope(undefined)
     setReason('')
     setPreview(null)
     setPreviewPayload(null)
     setOpError('')
     setOpConflict(false)
-    if (draft.action === 'change') {
+    if (draft.action === 'change' || draft.action === 'force') {
       const scores: Record<string, number | null> = {}
       for (const row of draft.rows) scores[row.id] = null
       setTargetScores(scores)
@@ -219,8 +232,9 @@ export function ReviewRecords({
     setOpConflict(false)
   }
 
-  function buildOperationItems(draft: OperationDraft): { items: ReviewRecordOperationItemInput[]; error: string } {
-    if (draft.action === 'regrade') {
+  function buildOperationItems(draft: OperationDraft, action: ReviewRecordOperationAction): { items: ReviewRecordOperationItemInput[]; error: string } {
+    if (action === 'regrade' || action === 'reset_round' || action === 'reset_answer') {
+      if (action === 'reset_round' && !canResetRounds) return { items: [], error: '请选有效评分，或改用整题重置' }
       return { items: draft.rows.map(row => ({ task_id: row.id })), error: '' }
     }
     if (draft.action === 'restore') {
@@ -239,13 +253,13 @@ export function ReviewRecords({
           error: `考号 ${row.candidate_number || row.id}（第 ${row.question_label} 题）：${err}`,
         }
       }
-      items.push({ task_id: row.id, score: score as number })
+      items.push({ task_id: row.id, score: score as number, ...(action === 'force' ? { answer_slice_id: row.answer_slice_id ?? null } : {}) })
     }
     return { items, error: '' }
   }
 
   async function runPreview() {
-    if (!operation || opBusy) return
+    if (!operation || !operationAction || opBusy) return
     if (isFrozen) {
       setOpError('当前题卡成绩已发布，请先在「成绩」中发起复核后再执行变更。')
       return
@@ -259,7 +273,7 @@ export function ReviewRecords({
       setOpError(`单次最多处理 ${MAX_REVIEW_RECORDS_BATCH} 条记录`)
       return
     }
-    const built = buildOperationItems(operation)
+    const built = buildOperationItems(operation, operationAction)
     if (built.error) {
       setOpError(built.error)
       return
@@ -269,7 +283,7 @@ export function ReviewRecords({
     setOpConflict(false)
     try {
       const payload = {
-        action: operation.action,
+        action: operationAction,
         reason: trimmedReason,
         items: built.items,
       }
@@ -302,9 +316,12 @@ export function ReviewRecords({
           preview_token: preview.preview_token,
         },
       )
-      const label =
-        operation.action === 'regrade' ? '回评下发' : operation.action === 'change' ? '批量改分' : '历史分恢复'
-      message.success(`${label}已完成，共影响 ${res.affected} 条记录`)
+      if (forcing) message.success('采用分已核定')
+      else if (resetting) message.success(`已重置 ${res.affected} 份作答的评分`)
+      else {
+        const label = operation.action === 'regrade' ? '回评下发' : operation.action === 'change' ? '批量改分' : '历史分恢复'
+        message.success(`${label}已完成，共影响 ${res.affected} 条记录`)
+      }
       const shouldClearSelection = operation.clearSelectionOnSuccess
       setOperation(null)
       setPreview(null)
@@ -331,6 +348,7 @@ export function ReviewRecords({
 
   async function handleConflictRefresh() {
     if (opBusy) return
+    if (forcing || resetting) closeOperation()
     setPreview(null)
     setPreviewPayload(null)
     setOpError('')
@@ -466,6 +484,12 @@ export function ReviewRecords({
             </Space>
             <Space wrap size={8}>
               <Button
+                disabled={isFrozen || batchOverLimit || !canResetSelection}
+                onClick={() => openOperation({ action: 'reset', rows: selectedRows, excludedCount: 0, clearSelectionOnSuccess: true })}
+              >
+                批量重置
+              </Button>
+              <Button
                 disabled={isFrozen || batchOverLimit || !regradeEligible.length}
                 onClick={() =>
                   openOperation({
@@ -503,6 +527,7 @@ export function ReviewRecords({
             totalRows={records.data.total}
             exportable={{ filename: '阅卷记录' }}
             rowSelection={{
+              preserveSelectedRowKeys: true,
               selectedRowKeys: selectedKeys,
               onChange: (keys, rows) => {
                 const stringKeys = keys.map(String)
@@ -574,7 +599,12 @@ export function ReviewRecords({
               {
                 title: '采用分',
                 dataIndex: 'final_score',
-                render: (value: number | null, row) => formatRecordResult(value, row.pending_round),
+                render: (value: number | null, row) => (
+                  <Space size={4}>
+                    <span>{formatRecordResult(value, row.pending_round)}</span>
+                    {row.manual_final && <Tag color="blue">核定</Tag>}
+                  </Space>
+                ),
               },
               {
                 title: '状态',
@@ -633,6 +663,12 @@ export function ReviewRecords({
                               excludedCount: 0,
                               clearSelectionOnSuccess: false,
                             }),
+                        },
+                        {
+                          key: 'force',
+                          label: '核定采用分',
+                          disabled: isFrozen || !row.can_manage_answer,
+                          onClick: () => openOperation({ action: 'force', rows: [row], excludedCount: 0, clearSelectionOnSuccess: false }),
                         },
                         { type: 'divider' },
                         {
@@ -776,6 +812,12 @@ export function ReviewRecords({
               >
                 修改当前得分
               </Button>
+              <Button
+                disabled={!activeHistoryTask.can_manage_answer}
+                onClick={() => openOperation({ action: 'force', rows: [activeHistoryTask], excludedCount: 0, clearSelectionOnSuccess: false })}
+              >
+                核定采用分
+              </Button>
             </Space>
           )}
 
@@ -857,7 +899,7 @@ export function ReviewRecords({
       </Drawer>
 
       <Modal
-        width={operation?.action === 'change' || preview ? 860 : 560}
+        width={operation?.action === 'change' || forcing || preview ? 860 : 560}
         title={
           operation
             ? `${opTitle(operation.action, operation.rows.length)}${preview ? ' · 变更预览确认' : ''}`
@@ -885,8 +927,8 @@ export function ReviewRecords({
               <Button disabled={opBusy} onClick={closeOperation}>
                 取消
               </Button>
-              <Button type="primary" loading={applying} disabled={opBusy || opConflict} onClick={() => void applyOperation()}>
-                确认提交
+              <Button type="primary" danger={resetting} loading={applying} disabled={opBusy || opConflict} onClick={() => void applyOperation()}>
+                {resetting ? '确认重置' : forcing ? '确认核定' : '确认提交'}
               </Button>
             </Space>
           ) : (
@@ -897,7 +939,7 @@ export function ReviewRecords({
               <Button
                 type="primary"
                 loading={previewing}
-                disabled={opBusy || !reason.trim() || operation.rows.length > MAX_REVIEW_RECORDS_BATCH}
+                disabled={opBusy || !operationAction || !reason.trim() || operation.rows.length > MAX_REVIEW_RECORDS_BATCH}
                 onClick={() => void runPreview()}
               >
                 预览变更
@@ -939,6 +981,48 @@ export function ReviewRecords({
                     showIcon
                     message={`将 ${operation.rows.length} 条记录发回原评阅人重阅，教师重新提交前继续沿用当前得分。`}
                   />
+                )}
+
+                {resetting && (
+                  <Space direction="vertical" size={8}>
+                    <Typography.Text strong>重置范围</Typography.Text>
+                    <Radio.Group
+                      aria-label="重置范围"
+                      value={resetScope}
+                      disabled={opBusy}
+                      onChange={event => { setResetScope(event.target.value); setOpError('') }}
+                    >
+                      <Space direction="vertical">
+                        <Radio value="reset_round" disabled={!canResetRounds}>重置所选评次</Radio>
+                        <Radio value="reset_answer">重置所选作答的整题</Radio>
+                      </Space>
+                    </Radio.Group>
+                    <Typography.Text type="secondary">
+                      {resetScope === 'reset_answer' ? '作废本题各轮评分及核定采用分，重新阅卷。'
+                        : resetScope === 'reset_round' ? '重开所选评次，重新计算采用分和仲裁需求。'
+                          : !canResetRounds ? '含作废记录或核定分的选中项适用整题重置。' : ''}
+                    </Typography.Text>
+                  </Space>
+                )}
+
+                {forceTarget && (
+                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                    <Typography.Text strong>{forceTarget.candidate_number} · 第 {forceTarget.question_label} 题</Typography.Text>
+                    {forceTarget.answer_image_url && (
+                      <div style={{ maxHeight: 320, overflow: 'auto' }}>
+                        <AssetImage src={forceTarget.answer_image_url} />
+                      </div>
+                    )}
+                    <Space wrap>
+                      <label htmlFor="review-final-score">采用分</label>
+                      <InputNumber id="review-final-score" aria-label="采用分" autoFocus
+                        min={0} max={forceTarget.points} step={forceTarget.step}
+                        value={targetScores[forceTarget.id] ?? null} disabled={opBusy}
+                        onChange={value => setTargetScores({ [forceTarget.id]: value })} />
+                      <Typography.Text type="secondary">满分 {forceTarget.points}</Typography.Text>
+                    </Space>
+                    <Typography.Text type="secondary">核定后结束本题待评和重阅。</Typography.Text>
+                  </Space>
                 )}
 
                 {operation.action === 'restore' && operation.historyItem && (
@@ -1064,7 +1148,7 @@ export function ReviewRecords({
                     disabled={opBusy}
                     value={reason}
                     onChange={event => setReason(event.target.value)}
-                    placeholder="请填写本次回评、改分或恢复历史分的原因（将同步记入操作审计）"
+                    placeholder="填写原因"
                   />
                 </div>
               </>
@@ -1073,8 +1157,9 @@ export function ReviewRecords({
                 <Alert
                   type="warning"
                   showIcon
-                  message={`请核对以下 ${preview.items.length} 条预览变更；确认提交后将立即写入并同步记录审计。`}
-                  description={`操作编号：${preview.operation_id} · 原因：${previewPayload?.reason || reason.trim()}`}
+                  message={resetting ? `${resetScope === 'reset_round' ? '重置所选评次' : '整题重置'} · ${preview.items.length} 份作答`
+                    : forcing ? '确认作答与采用分' : `核对 ${preview.items.length} 条变更`}
+                  description={previewPayload?.reason || reason.trim()}
                 />
                 <Table<ReviewRecordPreviewItem>
                   rowKey="task_id"
@@ -1099,23 +1184,24 @@ export function ReviewRecords({
                         return row ? `第 ${row.question_label} 题` : '—'
                       },
                     },
-                    {
+                    ...(!resetting && !forcing ? [{
                       title: '评阅人',
-                      render: (_: unknown, item) => {
+                      render: (_: unknown, item: ReviewRecordPreviewItem) => {
                         const row = operation.rows.find(r => r.id === item.task_id) || cachedTasks[item.task_id]
                         return row?.reviewer_name || '—'
                       },
                     },
                     {
                       title: '得分变化',
-                      render: (_: unknown, item) => (
+                      render: (_: unknown, item: ReviewRecordPreviewItem) => (
                         <span>
                           {formatRecordScore(item.score_before)}{' '}
                           <ArrowRightOutlined aria-label="改为" style={{ fontSize: 11, marginInline: 2 }} />{' '}
                           <strong>{formatRecordScore(item.score_after)}</strong>
                         </span>
                       ),
-                    },
+                    }] : []),
+                    ...(resetting ? [{ title: '作废评分', dataIndex: 'invalidated_scores' }] : []),
                     {
                       title: '采用分变化',
                       render: (_: unknown, item) => (

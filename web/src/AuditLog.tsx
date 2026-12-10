@@ -9,7 +9,10 @@ const empty:Filters={q:'',actor:'',object_id:'',kind:'',status:null}
 const reviewActions: Record<string,string> = { 'review.score': '提交评分', 'review.regrade': '发回重评',
   'review.regrade-request': '教师发起重阅',
   'review.change': '修改评分', 'review.restore': '恢复历史分', 'review.batch.regrade': '批量回评',
-  'review.batch.change': '批量改分', 'review.batch.restore': '恢复历史评分批次' }
+  'review.batch.change': '批量改分', 'review.batch.restore': '恢复历史评分批次',
+  'review.force-final': '核定采用分', 'review.batch.force': '核定采用分',
+  'review.reset-round': '重置评次', 'review.reset-answer': '整题重置',
+  'review.batch.reset_round': '批量重置评次', 'review.batch.reset_answer': '批量整题重置' }
 
 export function AuditLog({ objectId = '' }: { objectId?: string }){
   const initial={...empty,object_id:objectId}

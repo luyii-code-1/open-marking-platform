@@ -18,10 +18,11 @@ class Item(BaseModel):
     task_id: UUID
     score: Decimal | None = None
     history_id: UUID | None = None
+    answer_slice_id: UUID | None = None
 
 
 class Batch(BaseModel):
-    action: Literal['change', 'regrade', 'restore']
+    action: Literal['change', 'regrade', 'restore', 'force', 'reset_round', 'reset_answer']
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     items: list[Item] = Field(min_length=1, max_length=200)
 

@@ -227,12 +227,26 @@ def allocation_summary(template_id:str,current=Depends(admin)):
     from .allocation import read_progress
     def read(db, prepare):
         template=require(db,template_id,'templates')
+        regrades = {(row[0], row[1]): (row[2], row[3]) for row in db.execute("""
+            SELECT q.question_id, q.user_id,
+                   COUNT(*) FILTER (WHERE COALESCE(json_extract(t.body,'$.review_round')::int,a.round,1)<>3),
+                   COUNT(*) FILTER (WHERE COALESCE(json_extract(t.body,'$.review_round')::int,a.round,1)=3)
+            FROM regrade_queue q JOIN objects t ON t.id=q.task_id AND t.deleted=0 AND t.kind='tasks'
+            LEFT JOIN review_allocations a ON a.template_id=q.template_id AND a.question_id=q.question_id
+                AND a.submission_id=json_extract(t.body,'$.submission_id') AND a.user_id=q.user_id
+            WHERE q.template_id=? AND json_extract(t.body,'$.status')='completed'
+            GROUP BY q.question_id, q.user_id
+            """, (template_id,))}
         rows=[]
         for assignment in find(db,'assignments',template_id=template_id):
             question=next((q for q in template['questions'] if q['id']==assignment['question_id']),None)
             if not question:continue
             prepare(db,template,question,assignment)
-            rows.append({'question_id':question['id'],'teachers':allocation_progress(db,template_id,question['id'],assignment)})
+            teachers=allocation_progress(db,template_id,question['id'],assignment)
+            for teacher in teachers:
+                ordinary, arbitration = regrades.get((question['id'], teacher['user_id']), (0, 0))
+                teacher.update(ordinary_regrade_pending=ordinary, arbitration_regrade_pending=arbitration)
+            rows.append({'question_id':question['id'],'teachers':teachers})
         return rows
     return read_progress(read)
 
@@ -435,7 +449,10 @@ def claim_in_transaction(db, prepared, current, body):
         allocate_arbitration(db, template, question, assignment)
         arbitration_pending = db.execute("""SELECT 1 FROM review_allocations a JOIN objects s ON s.id=a.submission_id
             WHERE a.user_id=? AND a.question_id=? AND a.template_id=? AND a.round=3 AND s.deleted=0
-            AND json_extract(s.body,'$.status')='ready' AND NOT EXISTS (
+            AND json_extract(s.body,'$.status')='ready'
+            AND NOT EXISTS (SELECT 1 FROM review_results r WHERE r.submission_id=a.submission_id
+                AND r.question_id=a.question_id AND r.final_cents IS NOT NULL)
+            AND NOT EXISTS (
                 SELECT 1 FROM objects t INDEXED BY object_task_answer WHERE t.kind='tasks' AND t.deleted=0
                 AND json_extract(t.body,'$.submission_id')=+a.submission_id AND json_extract(t.body,'$.question_id')=a.question_id
                 AND json_extract(t.body,'$.status')='completed' AND json_extract(t.body,'$.user_id')=a.user_id) LIMIT 1""",
@@ -554,7 +571,10 @@ def score_in_transaction(db, prepared, current, identifier, body):
     authorize_task(db,task,current)
     submission=json.loads(row['submission']) if row['submission'] is not None else None
     review_role='arbitration' if row['review_round']==3 else 'ordinary'
-    if task['status']=='invalidated': raise HTTPException(409,'作答已更正，需要重新评阅')
+    if task['status']=='invalidated':
+        if submission and task['question_id'] in submission.get('subjective_overrides', {}):
+            raise HTTPException(409,'本题已核定采用分')
+        raise HTTPException(409,'该评阅任务已作废，请重新领取')
     if row['prior_task'] is not None:
         if row['prior_task']!=identifier or row['prior_score']!=amount: raise HTTPException(409,'提交编号已用于其他评分')
         return {**public_task(task,db,submission=submission,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
@@ -595,6 +615,27 @@ def store_review_result(db, submission_id, question_id, final):
                (submission_id, question_id, final))
 
 
+def retire_review_task(db, task, actor, *, audit_action=None, audit_details=None):
+    db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
+    if task['status'] != 'invalidated':
+        put(db, 'tasks', {**task, 'status': 'invalidated', 'invalidated_at': time.time()}, actor,
+            audit_action=audit_action, audit_details=audit_details)
+
+
+def set_subjective_override(db, submission, question, tasks, actor, amount, previous_final, reason, **context):
+    question_id = question['id']
+    override = {**submission.get('subjective_overrides', {}), question_id: amount}
+    put(db, 'submissions', {**submission, 'subjective_overrides': override}, actor,
+        audit_action='review.force-final', audit_details={'question_id': question_id, 'previous_final': previous_final,
+                                                          'score_cents': amount, 'reason': reason, **context})
+    store_review_result(db, submission['id'], question_id, amount)
+    for task in tasks:
+        if task['status'] == 'completed':
+            db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
+        else:
+            retire_review_task(db, task, actor)
+
+
 def save_review_score(db, task, submission, question, actor, key, amount, final, *,
                       previous_final, round_number, action='score', reason=None,
                       operation_id=None, history_id=None):
@@ -607,6 +648,7 @@ def save_review_score(db, task, submission, question, actor, key, amount, final,
     if round_number is not None:
         task['review_round'] = round_number
     store_review_result(db,submission['id'],question['id'],final)
+    put(db, 'tasks', task, actor, audit_action=f'review.{action}', audit_details={'review_event': details})
     if final is not None and question.get('review_mode') == 'double':
         # If updated ordinary scores now agree within threshold, clear any unstarted arbitration allocation.
         db.execute("""DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3
@@ -617,7 +659,6 @@ def save_review_score(db, task, submission, question, actor, key, amount, final,
                 AND json_extract(t.body,'$.user_id')=review_allocations.user_id
                 AND json_extract(t.body,'$.status')='completed'
             )""", (submission['id'], question['id']))
-    put(db, 'tasks', task, actor, audit_action=f'review.{action}', audit_details={'review_event': details})
     db.execute('INSERT INTO scores VALUES(?,?,?,?,?)', (str(uuid4()), task['id'], actor, amount, key))
     db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
     return task

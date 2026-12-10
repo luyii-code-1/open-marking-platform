@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react'
-import {Alert,App,Form,Modal,Progress,Radio,Space,Tag,Typography} from 'antd'
+import {Alert,App,Form,Modal,Progress,Radio,Select,Space,Tag,Typography} from 'antd'
 import {Button} from './Button'
 import {Table} from './DataTable'
 import {ListActionButton} from './ListActions'
@@ -19,6 +19,7 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
   const questions=templates.data.find(t=>t.id===templateId)?.questions.filter(q=>q.type==='subjective')||[]
   const [editing,setEditing]=useState<Question|null>(null),[saving,setSaving]=useState(false),[pool,setPool]=useState<'user_ids'|'arbitrator_ids'|null>(null)
   const [autoOpen,setAutoOpen]=useState(false)
+  const [progressTeacher,setProgressTeacher]=useState<string>()
   const [form]=Form.useForm(),{message}=App.useApp()
   const [routeState,setRouteState]=useState<PoolRouteState>(()=>parsePoolRouteState(window.location.hash,systemAdmin))
   useEffect(()=>{
@@ -62,7 +63,16 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
     }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
   }
   const poolTags=(ids:string[]=[],weights:Record<string,number>={})=>ids.length?ids.map(id=><Tag key={id}>{users.data.find(u=>u.id===id)?.name||id}{weights[id]===0?'（暂停）':''}</Tag>):<Tag color="orange">待分配</Tag>
-  const progressRows=summary.data.flatMap(q=>(q.teachers||[]).map((teacher:Row)=>({...teacher,id:q.question_id+':'+teacher.user_id,question_id:q.question_id})))
+  const progressRows=summary.data.flatMap(q=>(q.teachers||[]).map((teacher:Row)=>({
+    ...teacher,id:q.question_id+':'+teacher.user_id,question_id:q.question_id,
+    ordinaryDone:Math.max(0,teacher.ordinary_completed-(teacher.ordinary_regrade_pending||0)),
+    arbitrationDone:Math.max(0,teacher.arbitration_completed-(teacher.arbitration_regrade_pending||0)),
+    regradePending:(teacher.ordinary_regrade_pending||0)+(teacher.arbitration_regrade_pending||0),
+  })))
+  const progressTeacherOptions=[...new Set<string>(progressRows.map(row=>row.user_id))].map(id=>{
+    const teacher=users.data.find(u=>u.id===id)
+    return {value:id,label:teacher?teacherLabel(teacher):id}
+  })
   const error=templates.error||assignments.error||users.error||summary.error
   const unassigned=templates.loaded&&assignments.loaded?questions.filter(q=>!assignment(q)?.user_ids?.length):[]
   function poolField(name:'user_ids'|'arbitrator_ids',label:string,ids:string[]){return <Form.Item label={label} required><Form.Item name={name} hidden rules={[{required:true,type:'array',min:1,message:'请选择'+label+'教师'}]}><input/></Form.Item><Space wrap>{ids.map(id=><Tag key={id} closable onClose={()=>form.setFieldValue(name,ids.filter(value=>value!==id))}>{users.data.find(u=>u.id===id)?.name||id}</Tag>)}<Button onClick={()=>setPool(name)}>选择教师</Button></Space></Form.Item>}
@@ -87,12 +97,22 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
       {title:'仲裁池',render:(_,q)=>{const a=assignment(q);return q.review_mode==='double'?poolTags(a?.arbitration_mode==='random'?a.user_ids:a?.arbitrator_ids,a?.arbitrator_weights):'—'}},
       {title:'操作',render:(_,q)=><Button disabled={frozen||!users.loaded||!!error} onClick={()=>edit(q)}>分配教师</Button>}
     ]}/>
-    <div><Space style={{marginBottom:12}}><Typography.Text strong>教师任务与进度</Typography.Text><Button size="small" onClick={()=>summary.reload()}>刷新进度</Button></Space><Table<Row> rowKey="id" dataSource={progressRows} loading={summary.loading} locale={{emptyText:'保存教师分配后显示任务进度'}} columns={[
+    <div><Space wrap style={{marginBottom:12}}><Typography.Text strong>教师任务与进度</Typography.Text>
+      <Select aria-label="筛选教师进度" allowClear showSearch optionFilterProp="label" placeholder="全部教师" style={{minWidth:180}}
+        value={progressTeacher} options={progressTeacherOptions} onChange={setProgressTeacher}/>
+      <Button size="small" onClick={()=>summary.reload()}>刷新进度</Button></Space>
+      <Table<Row> rowKey="id" dataSource={progressRows.filter(row=>!progressTeacher||row.user_id===progressTeacher)} loading={summary.loading} locale={{emptyText:'暂无教师任务'}} columns={[
       {title:'题目',render:(_,r)=>'第 '+questionLabel(questions.find(q=>q.id===r.question_id)||{number:0} as Question)+' 题'},
       {title:'教师',render:(_,r)=>users.data.find(u=>u.id===r.user_id)?.name||r.user_id},
-      {title:'阅卷',render:(_,r)=>`${r.ordinary_completed} / ${r.ordinary_total} 份`},
-      {title:'仲裁',render:(_,r)=>`${r.arbitration_completed} / ${r.arbitration_total} 份`},
-      {title:'进度',render:(_,r)=>{const total=r.ordinary_total+r.arbitration_total,done=r.ordinary_completed+r.arbitration_completed;return <Progress percent={total?Math.round(done/total*100):0} size="small" style={{minWidth:140}}/>}},
+      {title:'阅卷',render:(_,r)=>`${r.ordinaryDone} / ${r.ordinary_total} 份`},
+      {title:'仲裁',render:(_,r)=>`${r.arbitrationDone} / ${r.arbitration_total} 份`},
+      {title:'待重阅',dataIndex:'regradePending'},
+      {title:'进度',render:(_,r)=>{
+        const total=r.ordinary_total+r.arbitration_total
+        const done=r.ordinaryDone+r.arbitrationDone
+        const percent=total?Math.min(done<total?99.9:100,Math.round(done/total*1000)/10):0
+        return <Progress percent={percent} size="small" style={{minWidth:140}}/>
+      }},
       ...(systemAdmin?[{title:'操作',className:'row-actions',render:(_:unknown,r:Row)=><ListActionButton onClick={()=>updatePoolRoute({view:'records',filters:{...EMPTY_REVIEW_RECORD_FILTERS,question_id:r.question_id,reviewer_id:r.user_id},page:1,limit:50,taskId:''})}>阅卷记录</ListActionButton>}]:[])
     ]}/></div></Space>
     <Modal width={760} forceRender title={editing?'第 '+questionLabel(editing)+' 题 · 分配教师':'分配教师'} open={!!editing} onCancel={()=>!saving&&setEditing(null)} confirmLoading={saving} okText="保存分配" onOk={save}>

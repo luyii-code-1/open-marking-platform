@@ -197,6 +197,17 @@ def progress(db, template_id, question_id, assignment, user_id=None):
         sql += ' AND a.user_id=?'
         params.append(user_id)
         filters['user_id'] = user_id
+    # Completed arbitration scores can outlast their allocation in older data.
+    sql += """ UNION SELECT json_extract(t.body,'$.user_id'),3,s.id FROM objects t
+        JOIN objects s ON s.id=json_extract(t.body,'$.submission_id') AND s.kind='submissions' AND s.deleted=0
+        WHERE t.kind='tasks' AND t.deleted=0 AND json_extract(t.body,'$.template_id')=?
+          AND json_extract(t.body,'$.question_id')=? AND json_extract(t.body,'$.status')='completed'
+          AND CAST(json_extract(t.body,'$.review_round') AS INTEGER)=3
+          AND json_extract(s.body,'$.template_id')=? AND json_extract(s.body,'$.status')='ready'"""
+    params.extend((template_id, question_id, template_id))
+    if user_id is not None:
+        sql += " AND json_extract(t.body,'$.user_id')=?"
+        params.append(user_id)
     rows = db.execute(sql, params)
     done = {(t['submission_id'], t['user_id']) for t in find(db,'tasks',**filters)}
     user_ids = participants(assignment)

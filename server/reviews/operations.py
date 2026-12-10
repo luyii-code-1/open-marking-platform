@@ -12,6 +12,7 @@ from ..dependencies import require
 from ..lifecycle import writable
 from ..review import _ensure_group_unlocked, adopted_score, completed, save_review_score, validate_review_amount
 from ..scoring import cents
+from . import score_management
 from .records import as_points, assignments_for, review_round, reviewer_available, score_history
 
 
@@ -128,15 +129,26 @@ def operation_token(operation_id, actor, request, state):
     return digest([operation_id, actor, request, state])
 
 
+def batch_request(template_id, body):
+    exclude = {'operation_id': True, 'preview_token': True}
+    if body.action != 'force':
+        exclude['items'] = {'__all__': {'answer_slice_id'}}
+    return [template_id, body.model_dump(mode='json', exclude=exclude)]
+
+
 def preview(db, template_id, actor, body):
-    answers, state = inspect(db, template_id, body)
+    if body.action in score_management.ACTIONS:
+        decisions, state = score_management.inspect(db, template_id, body)
+        items = [decision.preview() for decision in decisions]
+    else:
+        answers, state = inspect(db, template_id, body)
+        items = [{'task_id': change.task['id'], 'score_before': as_points(change.task['score_cents']),
+                  'score_after': as_points(change.amount), 'final_before': as_points(answer.before),
+                  'final_after': as_points(answer.after)} for answer in answers for change in answer.changes]
     operation_id = str(uuid4())
-    request = [template_id, body.model_dump(mode='json')]
+    request = batch_request(template_id, body)
     return {'operation_id': operation_id, 'preview_token': operation_token(operation_id, actor, request, state),
-            'items': [{'task_id': change.task['id'], 'score_before': as_points(change.task['score_cents']),
-                       'score_after': as_points(change.amount), 'final_before': as_points(answer.before),
-                       'final_after': as_points(answer.after)}
-                      for answer in answers for change in answer.changes]}
+            'items': items}
 
 
 def apply(db, template_id, actor, body):
@@ -144,34 +156,42 @@ def apply(db, template_id, actor, body):
     if role is None or role['role'] != 'admin':
         raise HTTPException(403, '需要系统管理员权限')
     operation_id = str(body.operation_id)
-    request = [template_id, body.model_dump(mode='json', exclude={'operation_id', 'preview_token'})]
+    request = batch_request(template_id, body)
     request_hash = digest([actor, request, body.preview_token])
     previous = get(db, operation_id, 'review-batches')
     if previous is not None:
         if previous['request_hash'] != request_hash:
             raise HTTPException(409, '批次编号已用于其他操作')
         return previous['result']
-    answers, state = inspect(db, template_id, body)
+    managed = body.action in score_management.ACTIONS
+    answers, state = score_management.inspect(db, template_id, body) if managed else inspect(db, template_id, body)
     if not compare_preview(operation_id, actor, request, state, body.preview_token):
         raise HTTPException(409, '评分、队列或题目配置已变化，请刷新后重新预览')
+    if managed:
+        score_management.apply(db, answers, actor, body.action, body.reason, operation_id)
+    else:
+        apply_review_changes(db, answers, actor, body.action, body.reason, operation_id)
+    result = {'operation_id': operation_id, 'action': body.action, 'affected': len(answers) if managed else len(body.items)}
+    put(db, 'review-batches', {'id': operation_id, 'template_id': template_id, 'reason': body.reason,
+                              'task_ids': [str(item.task_id) for item in body.items], 'request_hash': request_hash,
+                              'created_at': time.time(), 'result': result}, actor, audit_action=f'review.batch.{body.action}')
+    return result
+
+
+def apply_review_changes(db, answers, actor, action, reason, operation_id):
     position = time.time_ns()
     for answer in answers:
         for change in answer.changes:
-            if body.action == 'regrade':
-                enqueue(db, change.task, actor, body.reason, position, final=answer.before,
+            if action == 'regrade':
+                enqueue(db, change.task, actor, reason, position, final=answer.before,
                         operation_id=operation_id)
                 position += 1
             else:
                 save_review_score(db, change.task, answer.submission, answer.question, actor,
                                   f'review-batch:{operation_id}:{change.task["id"]}', change.amount, answer.after,
                                   previous_final=answer.before, round_number=change.round_number,
-                                  action=body.action, reason=body.reason, operation_id=operation_id,
+                                  action=action, reason=reason, operation_id=operation_id,
                                   history_id=change.source_id)
-    result = {'operation_id': operation_id, 'action': body.action, 'affected': len(body.items)}
-    put(db, 'review-batches', {'id': operation_id, 'template_id': template_id, 'reason': body.reason,
-                              'task_ids': [str(item.task_id) for item in body.items], 'request_hash': request_hash,
-                              'created_at': time.time(), 'result': result}, actor, audit_action=f'review.batch.{body.action}')
-    return result
 
 
 def compare_preview(operation_id, actor, request, state, token):
