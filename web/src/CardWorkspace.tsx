@@ -556,6 +556,7 @@ export function CardWorkspace({
                     label: '阅卷池',
                     children: (
                       <ReviewAllocation
+                        key={group.template_id}
                         templateId={group.template_id}
                         frozen={!!group.frozen}
                         systemAdmin={systemAdmin}

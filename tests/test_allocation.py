@@ -29,6 +29,43 @@ def seed(count, mode='single'):
     return {'template_id':template['id'],'question_id':question['id']}
 
 
+def test_automatic_assignment_commits_only_pending_questions(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        a, b, c = [teacher[0] for teacher in teachers]
+        scope = seed(2)
+        template_id = scope['template_id']
+        double_id = str(uuid.uuid4())
+        with db.connect() as conn:
+            template = db.get(conn, template_id, 'templates')
+            template['questions'].append({**template['questions'][0], 'id': double_id, 'number': 2, 'review_mode': 'double'})
+            db.put(conn, 'templates', template)
+        single = {'question_id': scope['question_id'], 'user_ids': [a]}
+        double = {'question_id': double_id, 'user_ids': [a, b], 'arbitrator_ids': [c]}
+        plan = {'template_id': template_id, 'assignments': [single, double]}
+        url = '/api/v1/assignments/auto'
+        assert client.post(url, json=plan, headers=teachers[0][1]).status_code == 403
+
+        invalid = {**plan, 'assignments': [single, {**double, 'arbitrator_ids': [a]}]}
+        assert client.post(url, json=invalid, headers=admin).status_code == 422
+        assert client.get('/api/v1/assignments', headers=admin).json() == []
+
+        response = client.post(url, json=plan, headers=admin)
+        assert response.status_code == 200, response.text
+        assert response.json() == {'count': 2}
+        saved = client.get('/api/v1/assignments', headers=admin).json()
+        assert [(row['user_ids'], row['arbitrator_ids']) for row in saved] == [([a], []), ([a, b], [c])]
+        assert client.post(url, json=plan, headers=admin).status_code == 409
+        assert client.get('/api/v1/assignments', headers=admin).json() == saved
+        with db.connect() as conn:
+            assert conn.execute('SELECT COUNT(*) FROM review_allocations').fetchone()[0] == 6
+            group = db.get(conn, template['group_id'], 'groups')
+            db.put(conn, 'groups', {**group, 'frozen': True})
+        response = client.post(url, json=plan, headers=admin)
+        assert response.status_code == 409 and '成绩已锁定' in response.json()['detail']
+
+
 def test_personal_review_projects_and_scoped_progress(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:

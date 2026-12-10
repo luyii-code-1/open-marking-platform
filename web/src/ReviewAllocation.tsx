@@ -7,6 +7,7 @@ import {RecordPicker,type FilterField} from './RecordPicker'
 import {useResource,send,request,type Row,type Question,type Template} from './api'
 import {loadPage} from './loadPage'
 import {questionLabel} from './mergeQuestions'
+import {ReviewAutoAllocation} from './ReviewAutoAllocation'
 import {EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash, parsePoolRouteState, type PoolRouteState} from './reviewRecordsModel'
 
 const ReviewRecords = loadPage(() => import('./ReviewRecords').then(module => ({ default: module.ReviewRecords })))
@@ -17,6 +18,7 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
   const classes=useResource<Row[]>('/classes',[]),grades=useResource<Row[]>('/grades',[])
   const questions=templates.data.find(t=>t.id===templateId)?.questions.filter(q=>q.type==='subjective')||[]
   const [editing,setEditing]=useState<Question|null>(null),[saving,setSaving]=useState(false),[pool,setPool]=useState<'user_ids'|'arbitrator_ids'|null>(null)
+  const [autoOpen,setAutoOpen]=useState(false)
   const [form]=Form.useForm(),{message}=App.useApp()
   const [routeState,setRouteState]=useState<PoolRouteState>(()=>parsePoolRouteState(window.location.hash,systemAdmin))
   useEffect(()=>{
@@ -32,7 +34,8 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
   }
   const graders:string[]=Form.useWatch('user_ids',form)||[],arbiters:string[]=Form.useWatch('arbitrator_ids',form)||[]
   const teacherLabel=(u:Row)=>u.name+'（'+u.username+'）'
-  const assignment=(q:Question)=>assignments.data.find(a=>a.template_id===templateId&&a.question_id===q.id)
+  const cardAssignments=assignments.data.filter(a=>a.template_id===templateId&&questions.some(q=>q.id===a.question_id))
+  const assignment=(q:Question)=>cardAssignments.find(a=>a.question_id===q.id)
   const gradeNames=new Map(grades.data.map(g=>[g.id,g.name]))
   const relationClasses=(u:Row)=>classes.data.filter(c=>c.teacher_ids?.includes(u.id)||c.teaching?.[u.id])
   const subjects=(u:Row)=>[...new Set<string>(relationClasses(u).flatMap(c=>c.teaching?.[u.id]?.subjects||[]))]
@@ -42,6 +45,8 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
     {key:'classes',label:'行政班',options:classes.data.map(c=>({value:c.id,label:[gradeNames.get(c.grade_id)||c.grade,c.name].filter(Boolean).join(' · ')})),values:u=>relationClasses(u).map(c=>c.id)},
     {key:'homeroom',label:'班主任',options:[{value:'yes',label:'班主任'}],values:u=>relationClasses(u).some(c=>c.teaching?.[u.id]?.homeroom)?['yes']:[]}
   ]
+  const teacherColumns=[{title:'姓名',dataIndex:'name'},{title:'账号',dataIndex:'username'},{title:'任教科目',render:(_:unknown,u:Row)=>subjects(u).join('、')||'—'},{title:'任教班级',render:(_:unknown,u:Row)=>relationClasses(u).map(c=>[gradeNames.get(c.grade_id)||c.grade,c.name].filter(Boolean).join(' · ')).join('、')||'—'}]
+  const reloadAllocation=()=>Promise.all([assignments.reload(),summary.reload()])
   function edit(q:Question){
     const a=assignment(q);setPool(null);form.resetFields()
     form.setFieldsValue({user_ids:a?.user_ids||[],arbitrator_ids:a&&(a.arbitration_mode==='random'||(!a.arbitration_mode&&!a.arbitrator_ids?.length))&&q.review_mode==='double'?a.user_ids:a?.arbitrator_ids||[]})
@@ -53,7 +58,7 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
     try{
       const ids:string[]=v.user_ids,arbIds:string[]=editing.review_mode==='double'?v.arbitrator_ids||[]:[]
       await send('/assignments',{template_id:templateId,question_id:editing.id,user_ids:ids,weights:Object.fromEntries(ids.map(id=>[id,assignment(editing)?.weights?.[id]===0?0:1])),arbitration_mode:'weighted',arbitrator_ids:arbIds,arbitrator_weights:Object.fromEntries(arbIds.map(id=>[id,assignment(editing)?.arbitrator_weights?.[id]===0?0:1]))})
-      await Promise.all([assignments.reload(),summary.reload()]);setEditing(null);message.success('分配已保存')
+      await reloadAllocation();setEditing(null);message.success('分配已保存')
     }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
   }
   const poolTags=(ids:string[]=[],weights:Record<string,number>={})=>ids.length?ids.map(id=><Tag key={id}>{users.data.find(u=>u.id===id)?.name||id}{weights[id]===0?'（暂停）':''}</Tag>):<Tag color="orange">待分配</Tag>
@@ -69,7 +74,10 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
     {!frozen&&unassigned.length>0&&<Alert type="warning" showIcon message={`第 ${unassigned.map(questionLabel).join('、')} 题尚未分配阅卷教师，分配后教师即可在阅卷中心领取任务。`}/>}
     <Space wrap style={{width:'100%',justifyContent:'space-between'}}>
       <Radio.Group value="equal" aria-label="分配模式"><Radio.Button value="equal">按题等量分配</Radio.Button><Radio.Button value="whole" disabled>单一批卷</Radio.Button></Radio.Group>
-      {systemAdmin&&<Button onClick={()=>updatePoolRoute({view:'records',filters:EMPTY_REVIEW_RECORD_FILTERS,page:1,limit:50,taskId:''})}>阅卷记录</Button>}
+      <Space wrap>
+        <Button disabled={frozen||!unassigned.length||!users.loaded||!!error} onClick={()=>setAutoOpen(true)}>自动分配</Button>
+        {systemAdmin&&<Button onClick={()=>updatePoolRoute({view:'records',filters:EMPTY_REVIEW_RECORD_FILTERS,page:1,limit:50,taskId:''})}>阅卷记录</Button>}
+      </Space>
     </Space>
     <Typography.Text type="secondary">各题在阅卷池中等量分配。调整教师后，已完成和正在评阅的答卷保留，其余答卷重新分配。</Typography.Text>
     <Table<Question> rowKey="id" dataSource={questions} loading={!templates.loaded||!assignments.loaded} locale={{emptyText:'当前题卡没有主观题'}} columns={[
@@ -91,7 +99,12 @@ export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResu
       <Form layout="vertical" form={form} preserve={false}>{poolField('user_ids','阅卷池',graders)}{editing?.review_mode==='double'&&poolField('arbitrator_ids','仲裁池',arbiters)}</Form>
     </Modal>
     <RecordPicker<Row> open={!!pool&&!!editing} onClose={()=>setPool(null)} title={pool==='arbitrator_ids'?'选择仲裁教师':'选择阅卷教师'} records={users.data} value={pool==='arbitrator_ids'?arbiters:graders} onChange={ids=>pool&&form.setFieldValue(pool,ids)} label={teacherLabel} fields={fields} loading={users.loading||classes.loading||grades.loading}
-      columns={[{title:'姓名',dataIndex:'name'},{title:'账号',dataIndex:'username'},{title:'任教科目',render:(_,u)=>subjects(u).join('、')||'—'},{title:'任教班级',render:(_,u)=>relationClasses(u).map(c=>[gradeNames.get(c.grade_id)||c.grade,c.name].filter(Boolean).join(' · ')).join('、')||'—'}]}
+      columns={teacherColumns}
       importer={{templateUrl:'/selection/users/template',templateName:'教师选择模板.xlsx',upload:async file=>{const body=new FormData();body.append('file',file);return (await request<{ids:string[]}>('/selection/users/match',{method:'POST',body})).ids}}}/>
+    {autoOpen&&<ReviewAutoAllocation templateId={templateId} questions={unassigned}
+      assignments={cardAssignments.map(a=>({question_id:a.question_id,user_ids:a.user_ids??[],arbitrator_ids:a.arbitrator_ids??[]}))}
+      teachers={users.data} fields={fields} teacherColumns={teacherColumns} teacherLabel={teacherLabel} frozen={frozen}
+      loading={users.loading||assignments.loading||templates.loading} onClose={()=>setAutoOpen(false)}
+      onApplied={()=>Promise.all([reloadAllocation(),users.reload()])}/>}
   </>
 }

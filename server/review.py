@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from math import ceil
 from PIL import Image
+from pydantic import BaseModel, Field
 from .db import connect, get, objects, put,find
 from . import db as database
 from .dependencies import user,admin,require
@@ -200,6 +201,62 @@ def allocation_summary(template_id:str,current=Depends(admin)):
             rows.append({'question_id':question['id'],'teachers':allocation_progress(db,template_id,question['id'],assignment)})
         return rows
     return read_progress(read)
+
+
+class PlannedAssignment(BaseModel):
+    question_id: str
+    user_ids: list[str] = Field(min_length=1)
+    arbitrator_ids: list[str] = Field(default_factory=list)
+
+
+class AssignmentPlan(BaseModel):
+    template_id: str
+    assignments: list[PlannedAssignment] = Field(min_length=1)
+
+
+@router.post('/assignments/auto')
+def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
+    from .allocation import validate
+
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        template = require(db, plan.template_id, 'templates')
+        group = require(db, template['group_id'], 'groups')
+        _ensure_group_unlocked(group)
+        if group.get('template_id') != template['id']:
+            raise HTTPException(409, '题卡版本已变更，请刷新后重新分配')
+        if template.get('statistics_mode') or template.get('statistics_sheet'):
+            raise HTTPException(422, '请选择考试题卡分配评阅')
+
+        questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
+        question_ids = {item.question_id for item in plan.assignments}
+        if len(question_ids) != len(plan.assignments) or not question_ids <= questions.keys():
+            raise HTTPException(422, '请选择当前题卡中不重复的主观题')
+        existing = find(db, 'assignments', template_id=template['id'])
+        if any(a['question_id'] in question_ids and a.get('user_ids') for a in existing):
+            raise HTTPException(409, '预览中的题目已有分配，请重新生成预览')
+        previous = {a['question_id']: a['id'] for a in existing}
+
+        teacher_ids = set().union(*(item.user_ids + item.arbitrator_ids for item in plan.assignments))
+        active_ids = {row[0] for row in db.execute('SELECT id FROM users WHERE id=ANY(?::text[])', (list(teacher_ids),))}
+        if teacher_ids != active_ids:
+            raise HTTPException(422, '预览中的教师账号已变更，请重新选择')
+
+        for item in plan.assignments:
+            question = questions[item.question_id]
+            members = item.user_ids + item.arbitrator_ids
+            if len(set(members)) != len(members):
+                raise HTTPException(422, '同一题的阅卷与仲裁教师须各自独立')
+            if item.arbitrator_ids and question.get('review_mode') != 'double':
+                raise HTTPException(422, '请为双评题指定仲裁教师')
+            value = {**item.model_dump(), 'template_id': template['id'], 'arbitration_mode': 'weighted'}
+            if item.question_id in previous:
+                value['id'] = previous[item.question_id]
+            validate(value, question)
+            assignment = put(db, 'assignments', value, current['id'], audit_details={'source': 'automatic'})
+            ensure(db, template, question, assignment)
+
+    return {'count': len(plan.assignments)}
 
 
 _PERSONAL_PROJECT_ASSIGNMENTS = """

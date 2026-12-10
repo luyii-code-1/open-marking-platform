@@ -8,14 +8,15 @@ import './recordPicker.css'
 
 export type {FilterField} from './recordFilters'
 type Importer={templateUrl:string;templateName:string;upload:(file:File)=>Promise<string[]>}
-export function RecordPicker<T extends object>({open,onClose,title,records,columns,fields=[],value,onChange,label,rowKey='id',loading=false,importer,extra,multiple=true}: {
+export function RecordPicker<T extends object>({open,onClose,title,records,columns,fields=[],recordFilter,value,onChange,label,rowKey='id',loading=false,importer,extra,multiple=true}: {
   open:boolean;onClose:()=>void;title:string;records:readonly T[];columns:TableColumnsType<T>;fields?:FilterField<T>[]
-  value:string[];onChange:(ids:string[])=>void;label?:(row:T)=>string;rowKey?:string;loading?:boolean;importer?:Importer;extra?:ReactNode;multiple?:boolean
+  value:string[];onChange:(ids:string[])=>void;label?:(row:T)=>string;rowKey?:string;loading?:boolean;importer?:Importer;extra?:ReactNode;multiple?:boolean;recordFilter?:(row:T)=>boolean
 }){
   const [checked,setChecked]=useState<string[]>([]),[filters,setFilters]=useState<FilterValues>({}),[query,setQuery]=useState(''),[searchField,setSearchField]=useState(''),[onlySelected,setOnlySelected]=useState(false),[importing,setImporting]=useState(false),[error,setError]=useState('')
   const {message}=App.useApp(),key=(row:T)=>String((row as Record<string,unknown>)[rowKey]),byId=new Map(records.map(row=>[key(row),row]))
   useEffect(()=>{if(open){setChecked(value);setFilters({});setQuery('');setSearchField('');setOnlySelected(false);setError('')}},[open])
-  const filtered=filterRecords(records,fields,filters,query,searchField),rows=onlySelected?filtered.filter(row=>checked.includes(key(row))):filtered
+  const eligible=recordFilter?records.filter(recordFilter):records
+  const filtered=filterRecords(eligible,fields,filters,query,searchField),rows=onlySelected?filtered.filter(row=>checked.includes(key(row))):filtered
   function remove(id:string){setChecked(current=>current.filter(v=>v!==id))}
   return <Modal title={title} open={open} width="80vw" className="record-picker-modal" style={{top:'5vh'}} onCancel={()=>!importing&&onClose()} destroyOnHidden
     footer={<Space><Typography.Text type="secondary">已选 {checked.length} 项</Typography.Text><Button disabled={importing} onClick={onClose}>取消</Button><Button type="primary" disabled={importing||loading} onClick={()=>{onChange([...new Set(checked)]);onClose()}}>确认选择</Button></Space>}>
