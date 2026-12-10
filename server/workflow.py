@@ -313,7 +313,19 @@ def publication_actions(state):
     if state['open_batches']:add('仍有未完成的扫描批次','scans','核对扫描记录并确认入库')
     if state.get('active_objective_reprocess'):add('客观题重新识别正在进行，请等待完成后发布','exceptions','查看重批进度')
     if state['open_exceptions']:add('仍有影响成绩的异常','exceptions','打开异常核查')
-    if state['results']['pending'] or state['regrades']:add('评分或重阅尚未完成','marking','查看阅卷分配与教师进度')
+    pending = state['results']['pending']
+    regrades = state['regrades']
+    arbitration = state.get('subjective', {}).get('arbitration', 0)
+    marking = []
+    if pending:
+        issue = f'{pending} 份答卷待结分'
+        if arbitration:
+            issue += f'，其中 {arbitration} 题次待仲裁'
+        marking.append(issue)
+    if regrades:
+        marking.append(f'{regrades} 题次待重阅')
+    if marking:
+        add(' · '.join(marking), 'marking', '查看阅卷分配与教师进度')
     if not sum(state['results'].values()):add('没有可发布的学生记录','roster','检查应考名单')
     return issues
 

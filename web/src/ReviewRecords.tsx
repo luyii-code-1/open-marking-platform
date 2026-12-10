@@ -602,12 +602,12 @@ export function ReviewRecords({
                 render: (value: number | null, row) => (
                   <Space size={4}>
                     <span>{formatRecordResult(value, row.pending_round)}</span>
-                    {row.manual_final && <Tag color="blue">核定</Tag>}
+                    {row.manual_final && <Tag color="blue">已核定</Tag>}
                   </Space>
                 ),
               },
               {
-                title: '状态',
+                title: '评阅状态',
                 dataIndex: 'status',
                 render: (value: string, row) => {
                   const meta = recordStatusMeta(value)

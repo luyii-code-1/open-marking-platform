@@ -10,8 +10,7 @@ import { MultipleRecordSelect } from './RecordSelect'
 import { ClassTags, DEFAULT_CLASS_TAGS, TAG_COLOR_CHOICES, classTagColor, gradeColor } from './SchoolTags'
 import { MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { request, send, useResource, type Row } from './api'
-
-type CategoryFilter = 'all' | 'role' | 'school' | 'custom' | 'grade' | 'elective'
+import type { FilterField, FilterValues } from './recordFilters'
 
 type PermissionConfig = {
   enabled: boolean
@@ -49,6 +48,13 @@ const categoryLabels: Record<string, string> = {
   custom: '自定义标签',
 }
 
+const tagFilterFields: FilterField<Row>[] = [{
+  key: 'category',
+  label: '标签类别',
+  options: Object.entries(categoryLabels).map(([value, label]) => ({ value, label })),
+  values: row => [row.category],
+}]
+
 export function TagsManager({
   classes,
   students,
@@ -72,8 +78,7 @@ export function TagsManager({
 }) {
   const tags = useResource<Row[]>('/tags', [])
   const electives = useResource<Row[]>('/electives', [])
-  const [category, setCategory] = useState<CategoryFilter>('all')
-  const [search, setSearch] = useState('')
+  const [filters, setFilters] = useState<FilterValues>({})
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Row | null>(null)
@@ -122,21 +127,6 @@ export function TagsManager({
     [subjectNames],
   )
   const teacherRecords = useMemo(() => users.filter(u => u.role === 'teacher' || teacherIds.includes(u.id)), [users, teacherIds])
-
-  const visibleTags = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return tags.data.filter(t => {
-      if (category !== 'all' && t.category !== category) return false
-      if (
-        q &&
-        !String(t.name || '').toLowerCase().includes(q) &&
-        !String(t.description || '').toLowerCase().includes(q) &&
-        !String(t.permission_summary || '').toLowerCase().includes(q)
-      )
-        return false
-      return true
-    })
-  }, [tags.data, category, search])
 
   const validSelectedIds = useMemo(
     () => selectedIds.filter(id => tags.data.some(t => t.id === id && !t.builtin)),
@@ -304,9 +294,12 @@ export function TagsManager({
       )}
       <Table<Row>
         rowKey="id"
-        query={search}
+        filterFields={tagFilterFields}
+        filterValues={filters}
+        onFilterValuesChange={setFilters}
+        searchText={row => categoryLabels[row.category]}
         loading={tags.loading}
-        dataSource={visibleTags}
+        dataSource={tags.data}
         pagination={{ defaultPageSize: 50, showSizeChanger: true }}
         rowSelection={{
           selectedRowKeys: validSelectedIds,
@@ -314,36 +307,15 @@ export function TagsManager({
           getCheckboxProps: row => ({ disabled: !!row.builtin }),
         }}
         toolbar={
-          <div className="entity-toolbar">
-            <Input.Search
-              className="entity-search"
-              placeholder="搜索标签名称、说明或权限范围"
-              allowClear
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
-            <Space wrap>
-              <Segmented<CategoryFilter>
-                value={category}
-                onChange={setCategory}
-                options={[
-                  { value: 'all', label: '全部' },
-                  { value: 'role', label: '权限标签' },
-                  { value: 'school', label: '学校标签' },
-                  { value: 'custom', label: '自定义' },
-                  { value: 'grade', label: '年级' },
-                  { value: 'elective', label: '选科' },
-                ]}
-              />
-              <Button onClick={() => void Promise.all([tags.reload(), electives.reload()])} loading={tags.loading}>
-                刷新
-              </Button>
-              <Button onClick={() => openCreate('school')}>新建学校标签</Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate('custom')}>
-                新建标签
-              </Button>
-            </Space>
-          </div>
+          <Space wrap>
+            <Button onClick={() => void Promise.all([tags.reload(), electives.reload()])} loading={tags.loading}>
+              刷新
+            </Button>
+            <Button onClick={() => openCreate('school')}>新建学校标签</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate('custom')}>
+              新建标签
+            </Button>
+          </Space>
         }
         columns={[
           {
@@ -379,13 +351,10 @@ export function TagsManager({
                 <Tag
                   style={{ cursor: 'pointer', marginInlineEnd: 0 }}
                   title="点击按此类别筛选"
-                  onClick={() =>
-                    setCategory(
-                      value === 'grade' || value === 'elective' || value === 'custom' || value === 'school' || value === 'role'
-                        ? value
-                        : 'all',
-                    )
-                  }
+                  onClick={() => setFilters(current => ({
+                    ...current,
+                    category: current.category?.length === 1 && current.category[0] === value ? [] : [value],
+                  }))}
                 >
                   {categoryLabels[value] || value}
                 </Tag>

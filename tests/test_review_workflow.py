@@ -220,10 +220,17 @@ def test_admin_can_override_adopted_score_and_reset_rounds_or_answers(tmp_path, 
         assert items[0]['invalidated_scores'] == 1
         apply(reset_arbiter).raise_for_status()
         assert record(old_other_arbiter)['pending_round'] == 3
+        assert record(old_arbiter)['status'] == 'invalidated' and record(old_arbiter)['final_score'] == 6
         assert record(assessed[0][other])['status'] == record(assessed[1][other])['status'] == 'completed'
+        workflow = f'/api/v1/groups/{group_id}/workflow'
+        state = client.get(workflow, headers=admin).raise_for_status().json()
+        assert state['results']['completed'] == state['results']['pending'] == 1
+        assert state['publication_blockers'] == ['1 份答卷待结分，其中 1 题次待仲裁']
         new_other_arbiter = claim(2)
         assert new_other_arbiter['submission_id'] == other and new_other_arbiter['id'] != old_other_arbiter['id']
         assert submit(2, new_other_arbiter, 7).raise_for_status().json()['final_score'] == 7
+        state = client.get(workflow, headers=admin).raise_for_status().json()
+        assert state['results']['completed'] == 2 and state['publication_blockers'] == []
 
         targets = [{'task_id': task['id']} for task in (first, second, assessed[2][other])]
         items, reset = preview('reset_answer', targets)
