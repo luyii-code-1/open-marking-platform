@@ -4,13 +4,13 @@ import secrets
 from uuid import uuid4
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .db import connect, objects, put
 from .dependencies import is_manager, password_hash, set_request_actor
 from .home_ai import PrivateAssistantRoute
 from .oauth_access import read_access
-from .school import clean_class_tags
+from .school import class_name_key, classes_at_school, clean_class_tags, entity_school_tags, school_tag_names
 from .teaching import TeacherClassAssignment, TeacherProfileConfig, save_teacher_profile
 
 router = APIRouter(prefix='/api/v1/ai', tags=['ai-admin'], route_class=PrivateAssistantRoute)
@@ -34,10 +34,17 @@ def _norm(text: str) -> str:
     return re.sub(r'\s+', '', str(text or '')).strip()
 
 
-def _norm_class_name(name: str) -> str:
-    s = _norm(name)
-    m = re.fullmatch(r'(\d+)班?', s)
-    return f'{int(m.group(1))}班' if m else s
+class ClassReference(BaseModel):
+    class_id: str = Field(default='', max_length=60)
+    grade: str = Field(default='', max_length=60)
+    class_name: str = Field(default='', max_length=60)
+    school_tag: str = Field(default='', max_length=40)
+
+    @model_validator(mode='after')
+    def check_reference(self):
+        if not self.class_id.strip() and not (self.grade.strip() and self.class_name.strip()):
+            raise ValueError('请提供班级编号，或同时填写年级与班级')
+        return self
 
 
 def _resolve_teacher(users: list[dict], ref: str) -> dict | None:
@@ -51,15 +58,18 @@ def _resolve_teacher(users: list[dict], ref: str) -> dict | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _resolve_class(classes: list[dict], grade_map: dict[str, str], grade_ref: str, class_ref: str) -> dict | None:
-    g_key = _norm(grade_ref)
-    c_key = _norm_class_name(class_ref)
-    for cls in classes:
-        gname = _norm(grade_map.get(cls.get('grade_id'), cls.get('grade', '')))
-        cname = _norm_class_name(cls.get('name', ''))
-        if gname == g_key and cname == c_key:
-            return cls
-    return None
+def _resolve_class(classes, grade_map, ref: ClassReference, school_names):
+    if ref.class_id.strip():
+        matches = [cls for cls in classes if cls['id'] == ref.class_id.strip()]
+    else:
+        grade = _norm(ref.grade)
+        name = class_name_key(ref.class_name)
+        matches = [cls for cls in classes if class_name_key(cls['name']) == name and (
+            cls.get('grade_id') == grade or _norm(grade_map.get(cls.get('grade_id'), cls.get('grade'))) == grade)]
+    matches = classes_at_school(matches, ref.school_tag.strip(), school_names)
+    if len(matches) > 1:
+        raise HTTPException(409, '班级匹配不唯一，请提供班级编号或学校标签', headers=_PRIVATE)
+    return matches[0] if matches else None
 
 
 @router.get('/capabilities')
@@ -80,11 +90,11 @@ def ai_capabilities(request: Request, authorization: str | None = Header(default
             {
                 'method': 'POST',
                 'path': '/api/v1/ai/homerooms/batch',
-                'summary': '按「年级 + 班级名 + 教师姓名/账号」批量设置班主任，支持 dry_run 预览',
+                'summary': '按班级编号批量设置班主任，也可按年级、班名和学校标签选择班级',
                 'body': {
                     'dry_run': False,
                     'replace_existing': True,
-                    'items': [{'grade': '高一', 'class_name': '1班', 'teacher': 'teacher-account'}],
+                    'items': [{'class_id': '班级编号', 'teacher': 'teacher-account'}],
                 },
             },
             {
@@ -101,7 +111,7 @@ def ai_capabilities(request: Request, authorization: str | None = Header(default
                             'subjects': ['数学'],
                             'grades': ['高一'],
                             'tags': ['2+4'],
-                            'classes': [{'grade': '高一', 'class_name': '1班', 'subjects': ['数学'], 'homeroom': False}],
+                            'classes': [{'class_id': '班级编号', 'subjects': ['数学'], 'homeroom': False}],
                         }
                     ],
                 },
@@ -109,10 +119,10 @@ def ai_capabilities(request: Request, authorization: str | None = Header(default
             {
                 'method': 'POST',
                 'path': '/api/v1/ai/classes/batch-tags',
-                'summary': '按「年级 + 班级名」批量设置/追加/清空班级标签',
+                'summary': '按班级编号批量设置、追加或清空标签',
                 'body': {
                     'dry_run': False,
-                    'items': [{'grade': '高一', 'class_name': '1班', 'tags': ['直卓'], 'mode': 'replace'}],
+                    'items': [{'class_id': '班级编号', 'tags': ['直卓'], 'mode': 'replace'}],
                 },
             },
         ],
@@ -128,6 +138,7 @@ def school_snapshot(request: Request, authorization: str | None = Header(default
         users = [dict(r) for r in db.execute('SELECT id, username, name, role FROM users ORDER BY role, username')]
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
+        school_names = school_tag_names(db)
         subject_tags = [t['name'] for t in objects(db, 'subject-tags') if t.get('name')]
         profiles = {p['id']: p for p in objects(db, 'teacher-profiles')}
 
@@ -167,6 +178,7 @@ def school_snapshot(request: Request, authorization: str | None = Header(default
             'grade': gname,
             'name': cls['name'],
             'tags': cls.get('tags') or [],
+            'school_tags': entity_school_tags(cls.get('tags'), school_names),
             'homeroom_teachers': homeroom_teachers,
             'teachers': class_teachers,
         }
@@ -221,9 +233,7 @@ def school_snapshot(request: Request, authorization: str | None = Header(default
     })
 
 
-class HomeroomItem(BaseModel):
-    grade: str = Field(min_length=1, max_length=60)
-    class_name: str = Field(min_length=1, max_length=60)
+class HomeroomItem(ClassReference):
     teacher: str = Field(min_length=1, max_length=100)
 
 
@@ -242,12 +252,13 @@ def batch_set_homerooms(body: BatchHomerooms, request: Request, authorization: s
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
         grade_map = {g['id']: g['name'] for g in grades}
+        school_names = school_tag_names(db)
 
         matched = []
         errors = []
         updated = 0
         for idx, item in enumerate(body.items, 1):
-            cls = _resolve_class(classes, grade_map, item.grade, item.class_name)
+            cls = _resolve_class(classes, grade_map, item, school_names)
             teacher = _resolve_teacher(users, item.teacher)
             if not cls:
                 errors.append({'index': idx, 'item': item.model_dump(), 'error': '未找到匹配班级'})
@@ -286,9 +297,7 @@ def batch_set_homerooms(body: BatchHomerooms, request: Request, authorization: s
         return _json({'dry_run': body.dry_run, 'updated': updated, 'matched': matched, 'errors': errors})
 
 
-class BatchTeacherClassRef(BaseModel):
-    grade: str = Field(min_length=1, max_length=60)
-    class_name: str = Field(min_length=1, max_length=60)
+class BatchTeacherClassRef(ClassReference):
     subjects: list[str] | None = None
     homeroom: bool | None = None
 
@@ -320,12 +329,17 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
         profiles = {p['id']: p for p in objects(db, 'teacher-profiles')}
         grade_map = {g['id']: g['name'] for g in grades}
         grade_by_norm = {_norm(g['name']): g['id'] for g in grades}
+        school_names = school_tag_names(db)
 
         results = []
         created_accounts = []
         errors = []
 
         for idx, item in enumerate(body.items, 1):
+            references = [(ref, _resolve_class(classes, grade_map, ref, school_names)) for ref in item.classes or []]
+            if any(cls is None for _, cls in references):
+                errors.append({'index': idx, 'teacher': item.teacher, 'error': '存在无法匹配的班级'})
+                continue
             teacher = _resolve_teacher(users, item.teacher)
             key_ref = _norm(item.teacher)
             same_name_matches = [u for u in users if _norm(u['name']) == key_ref] if (not teacher and key_ref) else []
@@ -370,11 +384,7 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
                                 subjects=list(existing.get('subjects') or []),
                                 homeroom=bool(existing.get('homeroom')),
                             )
-                for cref in item.classes:
-                    cls = _resolve_class(classes, grade_map, cref.grade, cref.class_name)
-                    if not cls:
-                        errors.append({'index': idx, 'teacher': item.teacher, 'error': f'未找到班级：{cref.grade} {cref.class_name}'})
-                        continue
+                for cref, cls in references:
                     prev = by_cid.get(cls['id'])
                     subs = cref.subjects if cref.subjects is not None else (merged_subjects or (prev.subjects if prev else []))
                     if body.merge and prev and cref.subjects is not None:
@@ -401,9 +411,7 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
                       'created_accounts': created_accounts, 'errors': errors})
 
 
-class BatchClassTagItem(BaseModel):
-    grade: str = Field(min_length=1, max_length=60)
-    class_name: str = Field(min_length=1, max_length=60)
+class BatchClassTagItem(ClassReference):
     tags: list[str] = Field(default_factory=list)
     mode: str = Field(default='replace', pattern='^(replace|add|clear)$')
 
@@ -421,10 +429,11 @@ def batch_class_tags(body: BatchClassTags, request: Request, authorization: str 
         grades = objects(db, 'grades')
         classes = objects(db, 'classes')
         grade_map = {g['id']: g['name'] for g in grades}
+        school_names = school_tag_names(db)
         updated = 0
         errors = []
         for idx, item in enumerate(body.items, 1):
-            cls = _resolve_class(classes, grade_map, item.grade, item.class_name)
+            cls = _resolve_class(classes, grade_map, item, school_names)
             if not cls:
                 errors.append({'index': idx, 'item': item.model_dump(), 'error': '未找到匹配班级'})
                 continue

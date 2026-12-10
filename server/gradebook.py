@@ -15,12 +15,7 @@ router = APIRouter(prefix='/api/v1')
 
 
 def published_rows(db, group, current):
-    # Resolve authorization before reading the stored publication.
-    from .review import result_class_scope
-    allowed = result_class_scope(db, group, current)
-    snapshot = get(db, group.get('result_snapshot_id'), 'result-snapshots')
-    rows = snapshot['rows'] if snapshot else results_for(db, group['id'], current)
-    return [r for r in rows if allowed is None or r['class_id'] in allowed]
+    return results_for(db, group['id'], current)
 
 
 def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices):

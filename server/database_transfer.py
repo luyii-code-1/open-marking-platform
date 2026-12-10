@@ -18,6 +18,7 @@ BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
                'review_results', 'review_allocations', 'allocation_state', 'regrade_queue',
                'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
 TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs')
+RUNTIME_TABLES = {'password_login_attempts'}
 SEQUENCES = {'objects': 'rowid', 'audit': 'rowid', 'request_log': 'seq'}
 CORE = ('users', 'objects', 'audit', 'scores')
 FORMAT = 'omp-postgresql-copy-v1'
@@ -52,7 +53,7 @@ def count(cur, table):
 def check_pg_tables(cur):
     cur.execute("""SELECT table_name FROM information_schema.tables
         WHERE table_schema=current_schema() AND table_type='BASE TABLE'""")
-    if {row[0] for row in cur} != set(TABLES):
+    if {row[0] for row in cur} - RUNTIME_TABLES != set(TABLES):
         raise ValueError('PostgreSQL 表清单与当前 OMP 备份版本不符')
 
 

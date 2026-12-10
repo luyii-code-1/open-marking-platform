@@ -1,9 +1,11 @@
 """Give each database test its own PostgreSQL schema, including child processes."""
 import os
+from secrets import token_urlsafe
 from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -35,3 +37,21 @@ def pg_database_url():
 @pytest.fixture(autouse=True)
 def database_environment(monkeypatch, pg_database_url):
     monkeypatch.setenv('OMP_DATABASE_URL', pg_database_url())
+
+
+@pytest.fixture(autouse=True)
+def bootstrap_token(monkeypatch):
+    token = token_urlsafe(32)
+    name = 'X-OMP-Bootstrap-Token'
+    monkeypatch.setenv('OMP_BOOTSTRAP_TOKEN', token)
+    request = TestClient.request
+
+    def attach_token(client, method, url, **kwargs):
+        if method.upper() == 'POST' and str(url) == '/api/v1/auth/bootstrap':
+            headers = kwargs.get('headers')
+            if headers is None:
+                kwargs['headers'] = {name: token}
+        return request(client, method, url, **kwargs)
+
+    monkeypatch.setattr(TestClient, 'request', attach_token)
+    return token

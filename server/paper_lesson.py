@@ -185,7 +185,8 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
         project_obj=get(db,subject_obj.get('project_id'),'projects') or {}
         if group.get('statistics_mode') or project_obj.get('category')=='statistics':
             raise HTTPException(404,'统计项目请使用统计汇总入口')
-        is_pub=bool(group.get('frozen'))
+        if not group.get('frozen'):
+            raise HTTPException(403, '成绩发布后可讲评')
         allowed=result_class_scope(db,group,current)
         if allowed is not None and class_id not in allowed:raise HTTPException(403,'无权讲评该班本科目')
         classes={c['id']:c for c in objects(db,'classes')}
@@ -197,31 +198,23 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
             all_classes=True
             ids=set(peers)
         else:
+            from .school import entity_school_tags
             from .visibility import has_grade_wide_subject, resolve_teacher_permissions
             ctx=resolve_teacher_permissions(db,current['id'])
-            # Direct subject teaching or permission tags grant grade-wide comparison within permitted schools.
-            teaches_subject=bool(grade[1]) and any(
+            teaching_peers=[c for cid,c in peers.items() if
                 cid in allowed and subject in c.get('teaching',{}).get(current['id'],{}).get('subjects',[])
-                for cid,c in peers.items()
-            )
-            perm_grade_wide=bool(grade[1]) and has_grade_wide_subject(db,current['id'],cls.get('grade_id'),subject,published=is_pub,ctx=ctx)
-            all_classes=teaches_subject or perm_grade_wide
-            if teaches_subject and not any(not r.is_teaching for r in ctx.rules):
-                ids=set(peers)
-            elif all_classes:
-                school_restricted=bool(ctx.school_names and ctx.teacher_schools and any(not r.is_teaching for r in ctx.rules))
-                if school_restricted or (perm_grade_wide and not teaches_subject):
-                    # When scoped by school or granted via permission tags, restrict peer comparison to allowed classes.
-                    ids=allowed.intersection(peers)
-                else:
+            ]
+            ids=allowed.intersection(peers)
+            all_classes=bool(grade[1]) and has_grade_wide_subject(db,current['id'],cls.get('grade_id'),subject,ctx=ctx)
+            if grade[1] and teaching_peers:
+                if not ctx.school_names:
                     ids=set(peers)
-            else:
-                ids=allowed.intersection(peers)
-        if is_pub:
-            snap=get(db,group.get('result_snapshot_id'),'result-snapshots')
-            base_rows=snap['rows'] if snap else card_result_rows(db,group,convert_scores=False)
-        else:
-            base_rows=card_result_rows(db,group,convert_scores=False)
+                else:
+                    teaching_schools={school for c in teaching_peers for school in entity_school_tags(c.get('tags'),ctx.school_names)}
+                    same_schools=teaching_schools.intersection(entity_school_tags(cls.get('tags'),ctx.school_names))
+                    ids.update(cid for cid,c in peers.items()
+                               if same_schools.intersection(entity_school_tags(c.get('tags'),ctx.school_names)))
+        base_rows=card_result_rows(db,group,convert_scores=False)
         rows=[r for r in base_rows if r['class_id'] in ids]
         own=[r for r in rows if r['class_id']==class_id]
         if not own:raise HTTPException(404,'该班无此题卡的成绩记录')

@@ -336,6 +336,10 @@ def verify_result(template, side, result, original, normalized, cuts):
                 if info.file_size > min(LIMIT, width * height * 4 + 65536) or info.file_size != entry.get('size'): raise ValueError('切题文件大小无效')
                 data = package.read(entry['entry'])
                 if checksum(data) != entry.get('sha256'): raise ValueError('切题文件校验失败')
+                try:
+                    _validate_image_bytes(data, (width, height), 'PNG')
+                except HTTPException as error:
+                    raise ValueError('切题图格式或尺寸无效') from error
                 decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
                 if decoded is None or decoded.shape != (height, width): raise ValueError('切题图尺寸无效')
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, RuntimeError) as error: raise HTTPException(422, str(error))
@@ -415,7 +419,7 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
         for lease in (item.get('active_commits') or []):
             if isinstance(lease, dict) and lease.get('final_key') and (lease.get('started_at') or 0) > now - 3600:
                 active_final_keys.add(lease['final_key'])
-    cleaned = 0
+    attempted = 0
     for intent in all_intents:
         status = intent.get('status')
         if status in ('committed', 'cleaned'):
@@ -452,6 +456,9 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
                         safe_final_keys.append(fk)
         if not final_check_ok:
             continue
+        if attempted >= limit:
+            break
+        attempted += 1
         all_keys = [k for k in [*keys, *safe_final_keys] if k]
         if all_keys:
             try:
@@ -460,14 +467,14 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
                     'backend': intent.get('backend'),
                     'location': intent.get('location'),
                 })
-                if not _cleanup_ros_keys(provider, all_keys):
-                    continue
+                removed = _cleanup_ros_keys(provider, all_keys)
             except Exception:
+                removed = False
+            if not removed:
+                put(db, 'scanner-upload-intents', {**intent, 'status': 'cleanup_pending',
+                    'cleanup_error': '暂存对象删除未完成', 'reclaim_after': now + 300}, current_id)
                 continue
         db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
-        cleaned += 1
-        if cleaned >= limit:
-            break
 
 
 def _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current, *,
@@ -750,7 +757,7 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
                 remaining_leases = [l for l in (latest_intent.get('active_commits') or []) if isinstance(l, dict) and l.get('token') != commit_token]
                 deferred_stale_keys = list(dict.fromkeys(k for k in (latest_intent.get('stale_staging_keys') or []) if k))
                 pending_finals = [k for k in (latest_intent.get('pending_final_keys') or []) if k and k != final_key]
-                if deferred_stale_keys or pending_finals or remaining_leases:
+                if source_key != final_key or deferred_stale_keys or pending_finals or remaining_leases:
                     put(db, 'scanner-upload-intents', {
                         **latest_intent,
                         'status': 'cleanup_pending',
@@ -780,7 +787,7 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
                         put(db, 'scanner-upload-intents', {
                             **current_intent,
                             'status': 'cleanup_pending' if not remaining_leases else current_intent.get('status', 'registered'),
-                            'staging_key': None if not remaining_leases else current_intent.get('staging_key'),
+                            'staging_key': current_intent.get('staging_key') if source_key != final_key or remaining_leases else None,
                             'pending_final_keys': pending_finals,
                             'active_commits': remaining_leases,
                             'reclaim_after': time.time() + 310,

@@ -142,11 +142,9 @@ class Storage:
         raise HTTPException(409,'当前存储后端不支持对象直接写入')
     def delete_object(self,key):
         key=safe_key(key)
-        if self.supports_direct_upload:
-            try:
-                self.adapter.delete(self.key(key))
-            except Exception:
-                pass
+        if not self.supports_direct_upload:
+            raise HTTPException(409,'当前存储后端不支持对象直接删除')
+        self.adapter.delete(self.key(key))
     def read_bytes(self,key):
         key=safe_key(key)
         if self.supports_direct_upload:

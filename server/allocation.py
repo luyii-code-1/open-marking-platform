@@ -78,6 +78,12 @@ def ensure(db, template, question, assignment):
         return
     ordinary, arbiters = pools(assignment)
     validate(assignment, question)
+    db.execute("""DELETE FROM regrade_queue q USING objects t
+        WHERE q.question_id=? AND t.id=q.task_id AND t.kind='tasks'
+          AND NOT (q.user_id=ANY(?::text[]))
+          AND json_extract(t.body,'$.exception_assignment') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=q.user_id AND u.role='admin')""",
+               (qid, list(participants(assignment))))
     slots = 2 if question.get('review_mode', 'single') == 'double' else 1
     rows = db.execute("SELECT id FROM objects INDEXED BY object_submission WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.template_id')=? AND json_extract(body,'$.status')='ready'", (tid,)).fetchall()
     # Randomized paper order with stable teacher quotas across restarts.

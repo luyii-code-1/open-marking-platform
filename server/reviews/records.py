@@ -74,7 +74,8 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
         values.extend((text.lower(), text.lower()))
 
     total = db.execute('SELECT count(*) ' + RECORD_SOURCE + base, values).fetchone()[0]
-    rows = db.execute("""SELECT t.body,u.name AS reviewer_name,a.round,r.final_cents,r.submission_id IS NOT NULL AS has_result,
+    rows = db.execute("""SELECT t.body,COALESCE(u.name,json_extract(t.body,'$.reviewer_name')) AS reviewer_name,
+        a.round,r.final_cents,r.submission_id IS NOT NULL AS has_result,
         json_extract(s.body,'$.candidate_number') AS candidate_number,
         json_extract(s.body,'$.template_id') AS current_template_id,
         (s.body::jsonb->'answer_slice_ids') #>> ARRAY[json_extract(t.body,'$.question_id')] AS answer_slice_id,
@@ -89,10 +90,11 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
         ) END AS completed_rounds
         """ + RECORD_SOURCE + base + ' ORDER BY t.rowid DESC LIMIT ? OFFSET ?',
         [*values, limit, (page - 1) * limit]).fetchall()
-    reviewers = db.execute("""SELECT DISTINCT json_extract(t.body,'$.user_id') AS id, u.name
+    reviewers = db.execute("""SELECT DISTINCT json_extract(t.body,'$.user_id') AS id,
+        COALESCE(u.name,json_extract(t.body,'$.reviewer_name')) AS name
         FROM objects t LEFT JOIN users u ON u.id=json_extract(t.body,'$.user_id')
         WHERE t.kind='tasks' AND t.deleted=0 AND json_extract(t.body,'$.template_id')=?
-          AND json_extract(t.body,'$.score_cents') IS NOT NULL ORDER BY u.name,id""", (template['id'],))
+          AND json_extract(t.body,'$.score_cents') IS NOT NULL ORDER BY name,id""", (template['id'],))
     assignments = assignments_for(db, template['id'])
     project_id = project_for(db, 'templates', template)
     project = get(db, project_id, 'projects') or {}
@@ -127,6 +129,7 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
 
 
 def score_history(db, task_id):
+    task = get(db, task_id, 'tasks') or {}
     rows = db.execute("""SELECT a.id,a.created,a.action,a.actor,a.body,u.name AS actor_name
         FROM audit a LEFT JOIN users u ON u.id=a.actor WHERE a.object_id=? ORDER BY a.rowid""", (task_id,))
     history = []
@@ -147,7 +150,9 @@ def score_history(db, task_id):
         history.append({
             'id': row['id'], 'action': action, 'score': score,
             'previous_score': details.get('previous_score', previous), 'final_score': snapshot.get('final_score'),
-            'actor_id': row['actor'], 'actor_name': row['actor_name'], 'reason': details.get('reason'),
+            'actor_id': row['actor'], 'actor_name': row['actor_name'] or (
+                task.get('reviewer_name') if row['actor'] == task.get('user_id') else None),
+            'reason': details.get('reason'),
             'created': row['created'], 'can_restore': action != 'regrade' and score is not None,
         })
         if action != 'regrade':

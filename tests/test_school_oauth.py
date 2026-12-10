@@ -37,3 +37,21 @@ def test_school_integration_accepts_only_its_oauth_scope(tmp_path, monkeypatch):
         created, = response.json()['created_accounts']
         assert created['username'] == 'oauth-example-teacher'
         assert created['password_setup_required'] and 'password' not in created
+
+
+def test_school_class_reference_requires_unambiguous_scope():
+    import pytest
+    from fastapi import HTTPException
+    from server.ai_admin import ClassReference, _resolve_class
+
+    classes = [
+        {'id': 'first', 'grade_id': 'grade', 'name': '1班', 'tags': ['甲校']},
+        {'id': 'second', 'grade_id': 'grade', 'name': '1班', 'tags': ['乙校']},
+    ]
+    grades = {'grade': '高一'}
+    schools = {'甲校', '乙校'}
+    with pytest.raises(HTTPException) as rejected:
+        _resolve_class(classes, grades, ClassReference(grade='高一', class_name='01班'), schools)
+    assert rejected.value.status_code == 409
+    assert _resolve_class(classes, grades, ClassReference(grade='高一', class_name='1班', school_tag='乙校'), schools) == classes[1]
+    assert _resolve_class(classes, grades, ClassReference(class_id='first'), schools) == classes[0]

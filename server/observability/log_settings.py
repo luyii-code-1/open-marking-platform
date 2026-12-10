@@ -61,7 +61,9 @@ class LogSettings(BaseModel):
 
 
 def tls_context(config):
-    return ssl.create_default_context(cadata=config.ca_pem.strip() or None)
+    context = ssl.create_default_context(cadata=config.ca_pem.strip() or None)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
 
 
 def read(db):

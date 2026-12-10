@@ -312,6 +312,11 @@ def delegated_questions(db, user_id, **filters):
             if task.get('exception_assignment') and task['status']!='invalidated'}
 
 
+def current_review_pool(db, template_id, question_id):
+    assignments = find(db, 'assignments', template_id=template_id, question_id=question_id)
+    return participants(assignments[-1]) if assignments else set()
+
+
 _PERSONAL_PROJECT_ASSIGNMENTS = """
     FROM objects a
     JOIN objects t ON t.id=json_extract(a.body,'$.template_id') AND t.kind='templates' AND t.deleted=0
@@ -569,6 +574,8 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if row is None:raise HTTPException(404,'记录不存在')
     task=json.loads(row['body'])
     authorize_task(db,task,current)
+    if current['role'] != 'admin' and task['user_id'] != current['id']:
+        raise HTTPException(403, '无权评阅该任务')
     submission=json.loads(row['submission']) if row['submission'] is not None else None
     review_role='arbitration' if row['review_round']==3 else 'ordinary'
     if task['status']=='invalidated':
@@ -594,6 +601,12 @@ def score_in_transaction(db, prepared, current, identifier, body):
         if revision!=task.get('score_revision',0):raise HTTPException(409,'评分已在其他窗口更新，本地记录已保留，请核对后再评阅')
     if submission is None:raise HTTPException(404,'记录不存在')
     if question['id'] in submission.get('subjective_overrides', {}):raise HTTPException(409,'本题已核定采用分')
+    if task['status'] == 'completed' and current['role'] != 'admin' and not task.get('exception_assignment'):
+        pool_key = ('rescore-pool', task['template_id'], task['question_id'])
+        if pool_key not in prepared:
+            prepared[pool_key] = current_review_pool(db, task['template_id'], task['question_id'])
+        if current['id'] not in prepared[pool_key]:
+            raise HTTPException(403, '您已移出本题阅卷池')
     if task.get('exception_report_id') and open_exception_report(db,identifier):raise HTTPException(409,'该作答正在核查')
     validate_review_amount(question, amount)
     final=result_for(db,submission,question,scored_task={**task,'score_cents':amount,'review_round':row['review_round'] or task.get('review_round')})
@@ -678,13 +691,12 @@ def regrade_from(identifier:str,body:dict,current=Depends(user)):
         if first['user_id']!=current['id'] or first['status']!='completed':raise HTTPException(409,'请选择本人已完成的一份评分')
         template,_=question_for(db,first['template_id'],first['question_id'])
         _ensure_group_unlocked(require(db,template['group_id'],'groups'))
-        if current['role'] not in ('admin', 'manager'):
-            assigns = find(db, 'assignments', template_id=template['id'], question_id=first['question_id'])
-            allowed_pool = {uid for a in assigns for uid in (*(a.get('user_ids') or []), *(a.get('arbitrator_ids') or []))}
-            if current['id'] not in allowed_pool and not first.get('exception_assignment'):
-                raise HTTPException(403, '您已移出本题阅卷池，无法加入重阅队列')
+        assigned = current['role'] == 'admin' or current['id'] in current_review_pool(db, template['id'], first['question_id'])
+        if not assigned and not first.get('exception_assignment'):
+            raise HTTPException(403, '您已移出本题阅卷池，无法加入重阅队列')
         tasks=sorted(find(db,'tasks',user_id=current['id'],template_id=template['id'],question_id=first['question_id'],status='completed'),key=lambda t:(t['created_at'],t['id']))
-        tasks=[t for t in tasks if (t['created_at'],t['id'])>=(first['created_at'],first['id'])]
+        tasks=[t for t in tasks if (t['created_at'],t['id'])>=(first['created_at'],first['id'])
+               and (assigned or t.get('exception_assignment'))]
         forced={row[0] for row in db.execute("""SELECT id FROM objects WHERE kind='submissions' AND deleted=0
             AND json_extract(body,'$.template_id')=? AND jsonb_exists(body::jsonb->'subjective_overrides',?)""",
             (template['id'],first['question_id']))}
@@ -1018,13 +1030,19 @@ def result_class_scope(db,group,current):
 
 def card_result_rows(db,group,convert_scores=True):
     """Internal scoring rows before applying a caller-authorized view."""
+    if group.get('frozen'):
+        snapshot = get(db, group.get('result_snapshot_id'), 'result-snapshots')
+        if snapshot is not None:
+            if convert_scores:
+                return snapshot['rows']
+            return [{k: v for k, v in row.items() if k != 'converted_score'} for row in snapshot['rows']]
     from .conversion_bindings import resolve
     group=resolve(db,group)
     group_id=group['id']
     roster=require(db,group['roster_id'],'rosters') if group.get('roster_id') else None
     from .school import entity_school_tags, group_students, school_tag_names, student_view
     from .room_tags import view as room_view
-    live=bool(group.get('grade_id'))
+    live=bool(group.get('grade_id') and not group.get('frozen'))
     members=group_students(db,group)
     roster_students={s['id']:s for s in members or []}
     classes={c['id']:c for c in objects(db,'classes')}

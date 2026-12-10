@@ -108,6 +108,20 @@ def entity_school_tags(tags, school_names):
     return [t for t in (tags or []) if t in school_names]
 
 
+def class_name_key(name):
+    import re
+    value = re.sub(r'\s+', '', str(name or ''))
+    numbered = re.sub(r'^(?:高[一二三]|初[一二三]|[一二三四五六七八九十]+年级)', '', value)
+    match = re.fullmatch(r'[（(]?0*(\d+)[）)]?(?:班)?', numbered)
+    return f'{int(match[1])}班' if match else value
+
+
+def classes_at_school(classes, school_tag, school_names):
+    if not school_tag:
+        return list(classes)
+    return [row for row in classes if school_tag in entity_school_tags(row.get('tags'), school_names)]
+
+
 def _student_with_class(student, cls, grade):
     return {
         **student,

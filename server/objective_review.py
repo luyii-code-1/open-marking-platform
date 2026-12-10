@@ -409,8 +409,10 @@ def reprocess_submission_objective(
             raw_sel = reprocess_page_omr(page, template, alignments.get(page.get('alignment_request_id')))
             filtered = filter_selections(raw_sel, template, question_ids)
             computed.append((page, filtered))
-        except (ValueError, FileNotFoundError) as error:
-            failed_pages.append({'page_id': page['id'], 'reason': str(error)})
+        except FileNotFoundError:
+            failed_pages.append({'page_id': page['id'], 'reason': '找不到扫描图，请核对文件或补扫'})
+        except ValueError:
+            failed_pages.append({'page_id': page['id'], 'reason': '扫描图无法识读，请检查图像和题卡版式'})
 
     succeeded_qids = set()
     with connect() as db:

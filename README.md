@@ -65,13 +65,11 @@ Open Marking Platform（OMP）是一套开源的全流程网上阅卷系统，<b
 - [x] 赋分方案：自定义分段，或导入外部对照表
 - [x] 分数修改留痕，成绩报表导出与归档
 
-### HTTP 防护工作台
+### HTTP 访问记录
 
 - [x] 站点访问概览：页面浏览量（PV）、独立浏览器与活跃账号三种口径，配合请求趋势图
-- [x] 访问日志按 IP、账号、处理结果、命中规则和状态码筛选
-- [x] 跨页勾选日志，批量预览后按精确 IP 封禁（默认 24 小时）或放行
-- [x] SQL 注入、XSS 检测与敏感路径防护，可选观察或拦截模式
-- [x] 单 IP 频率限制与 IP 归属地策略
+- [x] 访问日志按 IP、账号、接口和状态码筛选
+- [x] 密码登录按来源和账号限制失败次数
 - [x] 接口性能统计：平均耗时、P95 与 5xx 错误一览
 
 ### 运维与数据安全
@@ -101,13 +99,13 @@ Open Marking Platform（OMP）是一套开源的全流程网上阅卷系统，<b
 git clone https://github.com/luyii-code-1/open-marking-platform.git
 cd open-marking-platform
 cp .env.example .env
-# 编辑 .env：设置 OMP_DOMAIN 和随机生成的 OMP_POSTGRES_PASSWORD
+# 编辑 .env，设置 OMP_DOMAIN、OMP_POSTGRES_PASSWORD 和 OMP_BOOTSTRAP_TOKEN
 docker compose up -d --build
 ```
 
 **2. 创建管理员**
 
-在浏览器中打开 `https://你的域名/`，按提示创建第一个系统管理员账号。
+用 `openssl rand -hex 32` 生成初始化令牌并保存到 `.env` 的 `OMP_BOOTSTRAP_TOKEN`。启动后打开部署域名，选择「首次部署创建管理员」，输入令牌并创建账号。初始化资格在首个管理员入库时结束。
 
 **3. 连接扫描电脑**
 

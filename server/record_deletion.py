@@ -2,11 +2,12 @@
 from copy import deepcopy
 import json
 import re
+import time
 from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from .db import connect, get, objects, put
+from .db import connect, find, get, objects, put
 from .dependencies import admin, require
 from .lifecycle import writable
 
@@ -211,6 +212,9 @@ def _apply_unlink_to_copy(okind, obj, unlink_spec):
         if remove_teachers:
             updated['user_ids'] = [uid for uid in updated.get('user_ids', []) if uid not in remove_teachers]
             updated['arbitrator_ids'] = [uid for uid in updated.get('arbitrator_ids', []) if uid not in remove_teachers]
+            for key in ('weights', 'arbitrator_weights'):
+                if key in updated:
+                    updated[key] = {uid: weight for uid, weight in (updated[key] or {}).items() if uid not in remove_teachers}
     elif okind == 'rosters':
         remove_students = unlink_spec.get('students', set())
         if remove_students:
@@ -567,20 +571,24 @@ def _execute_plan(db, plan, current, cascade: bool, force: bool = False):
                 "UPDATE objects SET deleted=1 WHERE kind IN ('passkey','auth-challenge','recovery-code','teacher-profiles') AND (id=? OR json_extract(body,'$.user_id')=?)",
                 (oid, oid),
             )
+            for task in find(db, 'tasks', user_id=oid):
+                retained = {**task, 'reviewer_name': row['name']}
+                if task['status'] not in ('completed', 'reported', 'invalidated'):
+                    retained.update(status='invalidated', invalidated_at=time.time())
+                put(db, 'tasks', retained, actor, audit_action='review.retain-teacher-record')
+            db.execute('DELETE FROM regrade_queue WHERE user_id=?', (oid,))
+            db.execute("""DELETE FROM review_allocations a WHERE a.user_id=?
+                AND NOT EXISTS (SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
+                    AND json_extract(t.body,'$.submission_id')=a.submission_id
+                    AND json_extract(t.body,'$.question_id')=a.question_id
+                    AND json_extract(t.body,'$.user_id')=a.user_id
+                    AND json_extract(t.body,'$.status') IN ('completed','reported'))""", (oid,))
             if force:
-                db.execute("UPDATE objects SET deleted=1 WHERE kind='tasks' AND json_extract(body,'$.user_id')=?", (oid,))
-                for tbl in ('review_allocations', 'regrade_queue'):
-                    try:
-                        db.execute(f'DELETE FROM {tbl} WHERE user_id=?', (oid,))
-                    except Exception:
-                        pass
                 for asgn in objects(db, 'assignments'):
                     uids = asgn.get('user_ids') or []
                     aids = asgn.get('arbitrator_ids') or []
                     if oid in uids or oid in aids:
-                        asgn['user_ids'] = [u for u in uids if u != oid]
-                        asgn['arbitrator_ids'] = [u for u in aids if u != oid]
-                        put(db, 'assignments', asgn, actor)
+                        put(db, 'assignments', _apply_unlink_to_copy('assignments', asgn, {'teachers': {oid}}), actor)
                 for cls in objects(db, 'classes'):
                     teaching = dict(cls.get('teaching') or {})
                     tids = list(cls.get('teacher_ids') or [])

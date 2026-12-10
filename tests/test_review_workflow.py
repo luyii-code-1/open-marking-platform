@@ -8,6 +8,104 @@ from server.main import app
 from test_allocation import setup,seed
 
 
+def test_reset_two_overrides_on_one_answer_preserves_the_other_question(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        scope = seed(1)
+        tid = scope['template_id']
+        with db.connect() as connection:
+            template = db.get(connection, tid, 'templates')
+            original = template['questions'][0]
+            template['questions'] += [{**original, 'id': str(uuid4()), 'number': number} for number in (2, 3)]
+            db.put(connection, 'templates', template)
+        reviewer = teachers[0][1]
+        base = f'/api/v1/templates/{tid}/review-records'
+
+        def apply(action, items):
+            payload = {'action': action, 'reason': '核对多题评分', 'items': items}
+            preview = client.post(base + '/preview', json=payload, headers=admin).raise_for_status().json()
+            client.post(base + '/apply', json={**payload, 'operation_id': preview['operation_id'],
+                        'preview_token': preview['preview_token']}, headers=admin).raise_for_status()
+
+        targets = []
+        for number, question in enumerate(template['questions'], 1):
+            spec = {'template_id': tid, 'question_id': question['id']}
+            client.post('/api/v1/assignments', json={**spec, 'user_ids': [teachers[0][0]]}, headers=admin).raise_for_status()
+            task = client.post('/api/v1/tasks/claim', json=spec, headers=reviewer).raise_for_status().json()
+            client.post(f"/api/v1/tasks/{task['id']}/score", json={'score': 5, 'idempotency_key': str(uuid4())},
+                        headers=reviewer).raise_for_status()
+            apply('force', [{'task_id': task['id'], 'score': 6 + number, 'answer_slice_id': task.get('answer_slice_id')}])
+            targets.append({'task_id': task['id']})
+        apply('reset_answer', targets[:2])
+        rows = client.get('/api/v1/results', params={'group_id': template['group_id']}, headers=admin).raise_for_status().json()
+        assert rows[0]['scores'] == {'1': None, '2': None, '3': 9.0}
+        task = client.post('/api/v1/tasks/claim', json=scope, headers=reviewer).raise_for_status().json()
+        assert task['id'] != targets[0]['task_id']
+        client.post(f"/api/v1/tasks/{task['id']}/score", json={'score': 4, 'idempotency_key': str(uuid4())},
+                    headers=reviewer).raise_for_status()
+
+
+def test_revoked_reviewer_can_finish_live_claim_and_cannot_change_completed_score(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        scope = seed(2)
+        first_id, reviewer = teachers[0]
+        client.post('/api/v1/assignments', json={**scope, 'user_ids': [first_id]}, headers=admin).raise_for_status()
+        scored = client.post('/api/v1/tasks/claim', json=scope, headers=reviewer).raise_for_status().json()
+        first_score = {'score': 8, 'idempotency_key': str(uuid4())}
+        path = f"/api/v1/tasks/{scored['id']}/score"
+        client.post(path, json=first_score, headers=reviewer).raise_for_status()
+        still_held = client.post('/api/v1/tasks/claim', json=scope, headers=reviewer).raise_for_status().json()
+        client.post(f"/api/v1/tasks/{scored['id']}/regrade-from", json={'reason': '核对分数'},
+                    headers=reviewer).raise_for_status()
+        client.post('/api/v1/assignments', json={**scope, 'user_ids': [teachers[1][0]]}, headers=admin).raise_for_status()
+        denied = client.post(path, json={'score': 9, 'idempotency_key': str(uuid4())}, headers=reviewer)
+        assert denied.status_code == 403
+        assert client.post(path, json=first_score, headers=reviewer).raise_for_status().json()['score'] == 8
+        client.post(f"/api/v1/tasks/{still_held['id']}/score", json={'score': 7, 'idempotency_key': str(uuid4())},
+                    headers=reviewer).raise_for_status()
+        with db.connect() as connection:
+            assert connection.execute('SELECT 1 FROM regrade_queue WHERE task_id=?', (scored['id'],)).fetchone() is None
+
+
+def test_publication_retains_teacher_score_and_exam_identity(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        scope = seed(1)
+        tid = scope['template_id']
+        with db.connect() as connection:
+            template = db.get(connection, tid, 'templates')
+            gid = template['group_id']
+            group = db.get(connection, gid, 'groups')
+            project = db.put(connection, 'projects', {'name': '期末考试'})
+            subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '数学'})
+            grade = db.put(connection, 'grades', {'name': '高三'})
+            classroom = db.put(connection, 'classes', {'name': '1班', 'grade_id': grade['id']})
+            moved_class = db.put(connection, 'classes', {'name': '2班', 'grade_id': grade['id']})
+            student = db.objects(connection, 'students')[0]
+            db.put(connection, 'students', {**student, 'class_id': classroom['id']})
+            db.put(connection, 'groups', {**group, 'subject_id': subject['id'], 'grade_id': grade['id']})
+        uid, reviewer = teachers[0]
+        client.post('/api/v1/assignments', json={**scope, 'user_ids': [uid]}, headers=admin).raise_for_status()
+        task = client.post('/api/v1/tasks/claim', json=scope, headers=reviewer).raise_for_status().json()
+        client.post(f"/api/v1/tasks/{task['id']}/score", json={'score': 8, 'idempotency_key': str(uuid4())},
+                    headers=reviewer).raise_for_status()
+        client.post('/api/v1/results/publish', json={'group_id': gid}, headers=admin).raise_for_status()
+        with db.connect() as connection:
+            db.put(connection, 'students', {**student, 'name': '转班学生', 'candidate_number': '002', 'class_id': moved_class['id']})
+        client.delete(f'/api/v1/records/users/{uid}', params={'force': True}, headers=admin).raise_for_status()
+        row = client.get('/api/v1/results', params={'group_id': gid}, headers=admin).raise_for_status().json()[0]
+        assert (row['name'], row['candidate_number'], row['class_id'], row['total']) == (student['name'], '0', classroom['id'], 8)
+        records = client.get(f'/api/v1/templates/{tid}/review-records', headers=admin).raise_for_status().json()['items']
+        assert (records[0]['reviewer_name'], records[0]['score'], records[0]['status']) == ('教师0', 8, 'completed')
+        with db.connect() as connection:
+            assert db.get(connection, task['id'], 'tasks')['status'] == 'completed'
+            assert connection.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone() is None
+
+
 def test_removed_teacher_completed_work_is_retained_but_expired_claim_is_reassigned(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path)
     with TestClient(app) as client:

@@ -21,9 +21,12 @@ def test_teacher_lesson_exact_answers_grade_averages_and_identity_boundary(tmp_p
             subject=put('subjects',name='物理',project_id=project['id'])
             grade=put('grades',name='高一')
             other_grade=put('grades',name='高二')
-            own=put('classes',name='1班',grade_id=grade['id'],teacher_ids=[uid],teaching={uid:{'subjects':['物理']}})
-            peer=put('classes',name='2班',grade_id=grade['id'])
-            outside=put('classes',name='3班',grade_id=other_grade['id'])
+            put('tags', name='甲校', category='school')
+            put('tags', name='乙校', category='school')
+            own=put('classes',name='1班',grade_id=grade['id'],teacher_ids=[uid],teaching={uid:{'subjects':['物理']}},tags=['甲校'])
+            peer=put('classes',name='2班',grade_id=grade['id'],tags=['甲校'])
+            outside=put('classes',name='3班',grade_id=other_grade['id'],tags=['甲校'])
+            other_school=put('classes',name='乙校1班',grade_id=grade['id'],tags=['乙校'])
             card=put('groups',name='期中卷',subject_id=subject['id'],frozen=True)
             obj={'id':str(uuid4()),'type':'multiple','number':1,'points':2,'options':4,'answer':['A','C'],
                  'rule':{'mode':'per_option','correct_points':1,'wrong_penalty':0}}
@@ -34,7 +37,7 @@ def test_teacher_lesson_exact_answers_grade_averages_and_identity_boundary(tmp_p
             for cls,name,selected,score in [
                 (own,'甲',['A','C'],8),(own,'乙',['D'],4),(own,'丙',[],0),(own,'丁',['A','C','D'],None),
                 (own,'待核查',['B'],8),(own,'缺考生',[],None),(own,'未扫描生',[],None),
-                (peer,'别班学生',['A','C'],4),(outside,'别年级学生',[],0)]:
+                (peer,'别班学生',['A','C'],4),(outside,'别年级学生',[],0),(other_school,'别校学生',[],0)]:
                 number=str(len(roster)+1).zfill(3)
                 student=put('students',name=name,class_id=cls['id'],candidate_number=number)
                 roster.append(student)

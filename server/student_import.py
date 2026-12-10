@@ -115,18 +115,15 @@ def _ensure_school_tag(db, name: str, actor: str) -> str:
 
 
 def plan(db, tables, settings, commit, actor):
-    from .school import school_tag_names
+    from .school import class_name_key, classes_at_school, school_tag_names
     grades = {g['name']: g for g in objects(db, 'grades') if not g.get('archived')}
     fixed_grade = next((g for g in grades.values() if g['id'] == settings.get('grade_id')), None)
     all_students = objects(db, 'students')
     existing = by_number(all_students)
     classes = defaultdict(list)
-    def class_key(name):
-        cleaned = re.sub(r'^(?:高[一二三]|初[一二三]|[一二三四五六七八九十]+年级)\s*', '', str(name).strip())
-        number = re.fullmatch(r'[（(]?0*(\d+)[）)]?(?:班)?', cleaned)
-        return str(int(number[1])) + '班' if number else str(name).strip()
-    for cls in objects(db, 'classes'):
-        classes[(cls.get('grade_id'), class_key(cls['name']))].append(cls)
+    classes_by_id = {cls['id']: cls for cls in objects(db, 'classes')}
+    for cls in classes_by_id.values():
+        classes[(cls.get('grade_id'), class_name_key(cls['name']))].append(cls)
     school_names = school_tag_names(db)
     students_by_class_name = defaultdict(list)
     for s in all_students:
@@ -144,7 +141,8 @@ def plan(db, tables, settings, commit, actor):
     report = dict(new=0, updated=0, skipped=0, duplicates=0, classes=0, errors=[], conflicts=[], sample=[])
     seen, actions, new_classes = {}, [], {}
     pending_by_id = {}
-    class_schools_to_add = defaultdict(set)
+    resolved_classes = {}
+    school_omissions = {}
     schools_to_ensure = set()
     if fixed_school:
         schools_to_ensure.add(fixed_school)
@@ -180,7 +178,17 @@ def plan(db, tables, settings, commit, actor):
             if row_school:
                 schools_to_ensure.add(row_school)
 
-            key = grade['id'], class_key(cls_name)
+            base_key = grade['id'], class_name_key(cls_name)
+            matches = classes_at_school(classes[base_key], row_school, school_names)
+            if len(matches) > 1:
+                report['errors'].append(source + '：班级匹配不唯一，请填写或核对学校')
+                continue
+            cls = matches[0] if matches else None
+            key = (*base_key, row_school)
+            if cls:
+                resolved_classes[key] = cls
+            if not row_school:
+                school_omissions.setdefault(base_key, source)
             identity = candidate, name, key
             row_numbers = [candidate, *extras]
             conflict_in_file = False
@@ -196,12 +204,6 @@ def plan(db, tables, settings, commit, actor):
                 continue
             for num in row_numbers:
                 seen[num] = identity
-
-            matches = classes[key]
-            if len(matches) > 1:
-                report['errors'].append(source + '：同年级有多个同名班级')
-                continue
-            cls = matches[0] if matches else None
 
             matched_owners = {}
             multi_owner_err = False
@@ -273,7 +275,7 @@ def plan(db, tables, settings, commit, actor):
 
                 old_extras = effective_extras
                 merged_extras = clean_extra_numbers([*old_extras, *extras, candidate], primary=effective_primary) if policy == 'update' else extras
-                old_cls = next((c for c_list in classes.values() for c in c_list if c['id'] == old.get('class_id')), None)
+                old_cls = classes_by_id.get(old.get('class_id'))
                 old_schools = ((set(old_cls.get('tags') or []) if old_cls else set()) | set(old.get('tags') or [])) & school_names
                 cur_all = all_numbers({**old, 'candidate_number': effective_primary, 'extra_candidate_numbers': old_extras})
                 if cls and old['class_id'] == cls['id'] and old['name'] == name and set(row_numbers).issubset(set(cur_all)) and (not row_school or row_school in old_schools or row_school == queued_school):
@@ -296,8 +298,6 @@ def plan(db, tables, settings, commit, actor):
                     continue
                 if not cls:
                     new_classes[key] = grade
-                if row_school:
-                    class_schools_to_add[key].add(row_school)
                 merged_update_extras = clean_extra_numbers([*old_extras, effective_primary, *extras, candidate], primary=candidate)
                 if queued_idx is not None:
                     prev = actions[queued_idx]
@@ -310,11 +310,11 @@ def plan(db, tables, settings, commit, actor):
 
             if not cls:
                 new_classes[key] = grade
-            if row_school:
-                class_schools_to_add[key].add(row_school)
             report['new'] += 1
             actions.append((None, key, name, candidate, extras, row_school, False))
 
+    for base_key in {key[:2] for key in new_classes if key[2]} & school_omissions.keys():
+        report['errors'].append(school_omissions[base_key] + '：本次导入包含同名班级，请填写学校')
     report['classes'] = len(new_classes)
     report['can_import'] = not report['errors'] and not (policy == 'block' and report['conflicts'])
     if commit:
@@ -323,20 +323,10 @@ def plan(db, tables, settings, commit, actor):
         for sname in sorted(schools_to_ensure):
             _ensure_school_tag(db, sname, actor)
         for key, grade in new_classes.items():
-            cls_schools = sorted(class_schools_to_add.get(key, set()))
-            cls_tags = [cls_schools[0]] if len(cls_schools) == 1 else []
-            classes[key] = [put(db, 'classes', {'name': key[1], 'grade_id': grade['id'], 'grade': grade['name'], 'tags': cls_tags, 'teacher_ids': []}, actor)]
-        for key, sset in class_schools_to_add.items():
-            if len(sset) == 1 and key in classes and classes[key]:
-                cls = classes[key][0]
-                sname = next(iter(sset))
-                existing_cls_schools = [t for t in (cls.get('tags') or []) if t in school_names or t in schools_to_ensure]
-                if not existing_cls_schools and sname not in (cls.get('tags') or []):
-                    cls['tags'] = [*(cls.get('tags') or []), sname]
-                    put(db, 'classes', cls, actor)
-        classes_by_id = {c['id']: c for c_list in classes.values() for c in c_list}
+            resolved_classes[key] = put(db, 'classes', {'name': key[1], 'grade_id': grade['id'],
+                'grade': grade['name'], 'tags': [key[2]] if key[2] else [], 'teacher_ids': []}, actor)
         for old, key, name, candidate, extras, row_school, _ in actions:
-            target_cls = classes[key][0]
+            target_cls = resolved_classes[key]
             old_cls_obj = classes_by_id.get(old.get('class_id')) if old else None
             old_grade_id = old_cls_obj.get('grade_id') if old_cls_obj else None
             new_grade_id = target_cls.get('grade_id')

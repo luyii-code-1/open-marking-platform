@@ -1,3 +1,4 @@
+from collections import defaultdict
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -121,6 +122,22 @@ def calculate(submission, question, task_id, tasks, allocations, before, action,
 
 
 def apply(db, decisions, actor, action, reason, operation_id):
+    if action == 'reset_answer':
+        resets = defaultdict(list)
+        for decision in decisions:
+            resets[decision.submission['id']].append(decision)
+        for answer_resets in resets.values():
+            submission = answer_resets[0].submission
+            overrides = submission.get('subjective_overrides', {})
+            cleared = {d.question['id']: overrides[d.question['id']] for d in answer_resets
+                       if d.question['id'] in overrides}
+            if cleared:
+                remaining = {qid: amount for qid, amount in overrides.items() if qid not in cleared}
+                put(db, 'submissions', {**submission, 'subjective_overrides': remaining}, actor,
+                    audit_action='review.reset-answer', audit_details={
+                        'operation_id': operation_id, 'reason': reason, 'previous_overrides': cleared,
+                    })
+
     for decision in decisions:
         if action == 'force':
             set_subjective_override(db, decision.submission, decision.question, decision.tasks, actor,
@@ -132,11 +149,6 @@ def apply(db, decisions, actor, action, reason, operation_id):
         audit_action = f"review.{action.replace('_', '-')}"
         audit = {'operation_id': operation_id, 'reason': reason, 'question_id': question_id,
                  'previous_final': decision.before, 'final_cents': decision.after}
-        overrides = decision.submission.get('subjective_overrides', {})
-        if action == 'reset_answer' and question_id in overrides:
-            remaining = {key: value for key, value in overrides.items() if key != question_id}
-            put(db, 'submissions', {**decision.submission, 'subjective_overrides': remaining}, actor,
-                audit_action=audit_action, audit_details=audit)
         for task in decision.retired:
             retire_review_task(db, task, actor, audit_action=audit_action, audit_details=audit)
         store_review_result(db, submission_id, question_id, decision.after)

@@ -82,7 +82,11 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
         return
       }
       if (mode === 'bootstrap') {
-        await send('/auth/bootstrap', { username: account, name: value('name'), password: value('password') })
+        await request('/auth/bootstrap', {
+          method: 'POST',
+          headers: { 'X-OMP-Bootstrap-Token': value('initialization_token').trim() },
+          body: JSON.stringify({ username: account, name: value('name'), password: value('password') }),
+        })
         setCanCreate(false); setMode('password'); setUsername(account)
       }
       const targetPortal: Portal = mode === 'bootstrap' ? 'admin' : role
@@ -120,7 +124,6 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
     {error && <div className="login-error" role="alert">{error}</div>}
     {notice && <div className="login-notice" role="status">{notice}</div>}
     {recovery && <p>使用已保存的恢复码设置新密码。恢复码仅可使用一次，重置后原登录会话失效。</p>}
-    {bootstrap && <p>仅首次部署可创建管理员。</p>}
     <form onSubmit={submit} key={recovery ? 'reset' : bootstrap ? 'create' : 'login'}>
       {recovery ? <>
         <Field name="username" label="账号" autoComplete="username" value={resetUsername} onChange={e => setResetUsername(e.target.value)}/>
@@ -128,6 +131,7 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
         <Field name="new_password" type="password" label="新密码" autoComplete="new-password" minLength={10} maxLength={200}/>
         <Field name="confirm_password" type="password" label="确认新密码" autoComplete="new-password"/>
       </> : bootstrap ? <>
+        <Field name="initialization_token" type="password" label="初始化令牌" autoComplete="one-time-code" minLength={32} maxLength={256}/>
         <Field name="username" label="账号" autoComplete="username"/><Field name="name" label="姓名" autoComplete="name" pattern={'.*\\S.*'}/>
         <Field name="password" type="password" label="密码" autoComplete="new-password" minLength={10} maxLength={200}/>
       </> : <>

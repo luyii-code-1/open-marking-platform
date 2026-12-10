@@ -16,6 +16,34 @@ from server.scanner_pipeline import configuration
 from test_templates import setup
 
 
+def test_staging_cleanup_retries_when_object_storage_delete_fails(tmp_path, monkeypatch):
+    from server import scanner_pipeline
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    db.initialize()
+    received = []
+
+    class ObjectStore:
+        def delete_object(self, *, Bucket, Key):
+            received.append((Bucket, Key))
+            if len(received) == 1:
+                raise OSError('暂时无法删除')
+
+    monkeypatch.setattr(storage.Storage, 's3', lambda self: ObjectStore())
+    provider = storage.Storage(settings={'kind': 's3', 'bucket': 'tests', 'prefix': 'scans'})
+    monkeypatch.setattr(scanner_pipeline, 'for_reference', lambda record: provider)
+    with db.connect() as connection:
+        intent = db.put(connection, 'scanner-upload-intents', {
+            'status': 'cleanup_pending', 'staging_key': 'pending/test.jpg', 'reclaim_after': 0,
+        })
+        scanner_pipeline._sweep_expired_staging_intents(connection, None)
+        pending = db.get(connection, intent['id'], 'scanner-upload-intents')
+        assert pending['status'] == 'cleanup_pending' and pending['cleanup_error']
+        db.put(connection, 'scanner-upload-intents', {**pending, 'reclaim_after': 0})
+        scanner_pipeline._sweep_expired_staging_intents(connection, None)
+        assert db.get(connection, intent['id'], 'scanner-upload-intents') is None
+    assert received == [('tests', 'scans/pending/test.jpg')] * 2
+
+
 @pytest.fixture
 def pipeline(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path/'server');monkeypatch.setenv('OMP_TASK_MODE','celery');monkeypatch.setattr(jobs.run,'apply_async',lambda **kw:None)

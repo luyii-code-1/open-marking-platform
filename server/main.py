@@ -79,13 +79,19 @@ def bootstrap_status():
 
 
 @app.post('/api/v1/auth/bootstrap')
-def bootstrap(body: Account,request:Request=None):
+def bootstrap(body: Account,request:Request=None,
+              initialization_token: Annotated[str | None, Header(alias='X-OMP-Bootstrap-Token')]=None):
     if len(body.password)<10:
         raise HTTPException(422,'管理员密码至少10个字符')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():
             raise HTTPException(409,'管理员已创建')
+        configured = os.getenv('OMP_BOOTSTRAP_TOKEN', '').strip()
+        if len(configured) < 32 or not hmac.compare_digest(
+            configured.encode('utf-8'), (initialization_token or '').encode('utf-8')
+        ):
+            raise HTTPException(403, '初始化令牌未配置或无效')
         identifier=str(uuid4())
         db.execute('INSERT INTO users VALUES(?,?,?,?,?)',(identifier,body.username,body.name,'admin',password_hash(body.password)))
         put(db,'account-events',{'user_id':identifier,'action':'bootstrap','username':body.username,'name':body.name,'role':'admin'},identifier)
@@ -95,6 +101,11 @@ def bootstrap(body: Account,request:Request=None):
 
 @app.post('/api/v1/auth/login')
 def login(body: Login,request:Request=None):
+    from .rate_limit import credit_password_success, reserve_password_attempt
+    source = (getattr(request.state, 'access_client_ip', None)
+              or (request.client.host if request.client else None)) if request else None
+    with connect() as db:
+        reservations = reserve_password_attempt(db, body.username, source or 'unknown')
     with connect() as db:
         row=db.execute('SELECT * FROM users WHERE username=?',(body.username,)).fetchone()
         stored=row['password'] if row else password_hash('invalid-password')
@@ -109,6 +120,7 @@ def login(body: Login,request:Request=None):
         if not latest or not hmac.compare_digest(latest['password'],stored) or latest['role']!=row['role']:
             raise HTTPException(401,'账号凭据或权限已变更，请重新登录')
         value=session(db,dict(latest),'password')
+        credit_password_success(db, reservations)
         set_request_actor(request, dict(latest))
         return value
 

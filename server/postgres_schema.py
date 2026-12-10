@@ -7,6 +7,7 @@ DROP_IDENTIFIERS_VERSION = 'drop-identifiers-v1'
 SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
 PERF_INDEXES_VERSION = 'perf-indexes-v1'
 LOG_RETENTION_VERSION = 'log-retention-v1'
+LOGIN_ATTEMPTS_VERSION = 'login-attempts-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -14,6 +15,7 @@ INITIAL_MIGRATIONS = frozenset({
     SCANNER_DIAGNOSTICS_VERSION,
     PERF_INDEXES_VERSION,
     LOG_RETENTION_VERSION,
+    LOGIN_ATTEMPTS_VERSION,
 })
 SCHEMA = Path(__file__).with_suffix('.sql')
 
@@ -93,3 +95,9 @@ def initialize(db):
         if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (LOG_RETENTION_VERSION,)).fetchone():
             connection.execute('CREATE INDEX IF NOT EXISTS request_log_retention ON request_log(created,seq)')
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOG_RETENTION_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (LOGIN_ATTEMPTS_VERSION,)).fetchone():
+            connection.execute("""CREATE TABLE IF NOT EXISTS password_login_attempts (
+                key text PRIMARY KEY, expires_at bigint NOT NULL, attempts integer NOT NULL
+            )""")
+            connection.execute('CREATE INDEX IF NOT EXISTS password_login_attempts_expiry ON password_login_attempts(expires_at)')
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOGIN_ATTEMPTS_VERSION,))
