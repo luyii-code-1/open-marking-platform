@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import time
@@ -12,6 +13,13 @@ from .db import connect,find,get,objects,put
 from .dependencies import admin,system_admin,user,require,password_hash,set_request_actor,authenticate_session
 
 router=APIRouter(prefix='/api/v1/scanner')
+WEBVIEW2_PROTOCOL = 'OMP-SCANNER-WEBVIEW2-1'
+
+
+def require_client_protocol(protocol):
+    if os.getenv('OMP_SCANNER_REQUIRE_WEBVIEW2') == '1' and protocol != WEBVIEW2_PROTOCOL:
+        raise HTTPException(426, '请在管理后台的「扫描台」下载安装最新版 Windows 扫描客户端（WebView2）',
+                            headers={'Cache-Control': 'private, no-store'})
 
 
 def encode(value):return base64.urlsafe_b64encode(value).decode().rstrip('=')
@@ -39,6 +47,7 @@ def devices(current=Depends(system_admin)):
 
 @router.post('/devices')
 def enroll(body:dict,current=Depends(admin)):
+    require_client_protocol(body.get('protocol'))
     try:
         encoded=decode(body.get('public_key'))
         key=serialization.load_der_public_key(encoded)
@@ -99,6 +108,10 @@ def adopt(identifier:str,body:dict,current=Depends(system_admin)):
 
 @router.post('/challenge')
 def challenge(body:dict):
+    protocol = body.get('protocol')
+    require_client_protocol(protocol)
+    if protocol not in (None, WEBVIEW2_PROTOCOL):
+        raise HTTPException(422, '设备认证协议无效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');device=active(db,body.get('device_id'))
         recent_count = db.execute(
@@ -106,11 +119,16 @@ def challenge(body:dict):
             (device['id'], time.time()-60),
         ).fetchone()[0]
         if recent_count>=5:raise HTTPException(429,'设备验证请求过于频繁，请稍后重试')
-        value=put(db,'scanner-challenges',{'device_id':device['id'],'nonce':secrets.token_urlsafe(32),'created_at':time.time(),'expires_at':time.time()+60,'used':False})
-        return {k:value[k] for k in ('id','device_id','nonce','expires_at')}
+        fields = {'device_id': device['id'], 'nonce': secrets.token_urlsafe(32), 'expires_at': time.time()+60}
+        if protocol is not None:
+            fields['protocol'] = protocol
+        value = put(db, 'scanner-challenges', {**fields, 'created_at': time.time(), 'used': False})
+        return {**fields, 'id': value['id']}
 
 
-def message(challenge):return ('OMP-SCANNER-1\n'+challenge['id']+'\n'+challenge['nonce']+'\n'+challenge['device_id']).encode('utf-8')
+def message(challenge):
+    protocol = challenge.get('protocol', 'OMP-SCANNER-1')
+    return f"{protocol}\n{challenge['id']}\n{challenge['nonce']}\n{challenge['device_id']}".encode('utf-8')
 
 
 @router.post('/authenticate')
@@ -118,6 +136,7 @@ def authenticate(body:dict,request:Request=None):
     # Consume the challenge in its own committed transaction, including failures.
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');value=require(db,body.get('challenge_id'),'scanner-challenges');device=active(db,value['device_id'])
+        require_client_protocol(value.get('protocol'))
         if value['used'] or value['expires_at']<time.time():raise HTTPException(409,'设备挑战已使用或过期')
         value['used']=True;put(db,'scanner-challenges',value)
     try:
@@ -127,7 +146,10 @@ def authenticate(body:dict,request:Request=None):
     token=secrets.token_urlsafe(40)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');device=active(db,device['id'])
-        put(db,'scanner-sessions',{'device_id':device['id'],'token_hash':hashlib.sha256(token.encode()).hexdigest(),'expires_at':time.time()+900},device['id'])
+        session = {'device_id': device['id'], 'token_hash': hashlib.sha256(token.encode()).hexdigest(), 'expires_at': time.time()+900}
+        if 'protocol' in value:
+            session['protocol'] = value['protocol']
+        put(db, 'scanner-sessions', session, device['id'])
         device['last_authenticated_at']=time.time();put(db,'scanner-devices',device,device['id'])
     set_request_actor(request, {'id':device['id'],'role':'scanner','name':device.get('label','')})
     return {'token':token,'expires_in':900,'device':public(device)}
@@ -144,5 +166,6 @@ def scan_user(authorization):
         if not sessions or sessions[0]['expires_at']<time.time():raise HTTPException(401,'设备连接已过期，请重新连接')
         device=active(db,sessions[0]['device_id'])
         if sessions[0].get('revoked'):raise HTTPException(401,'旧设备连接已失效，请重新连接')
+        require_client_protocol(sessions[0].get('protocol'))
         return {'id':device['id'],'role':'scanner','name':device.get('label',''),
                 'device_id':device['id'],'owner_id':device['owner_id']}

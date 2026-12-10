@@ -13,7 +13,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from . import db as database
 from .db import connect, find, get, put
 from .dependencies import admin, is_manager, require, scan_admin
-from .scanner_auth import active, decode, encode, public
+from .scanner_auth import active, decode, encode, public, require_client_protocol
 from .site_domain_settings import public_origin
 
 router=APIRouter(prefix='/api/v1/scanner')
@@ -123,6 +123,7 @@ def pairing_status(identifier:str,current=Depends(admin)):
 
 @router.post('/pair')
 def redeem(body:dict,request:Request):
+    require_client_protocol(body.get('protocol'))
     client_ip = getattr(request.state, 'access_client_ip', None)
     if not client_ip:
         access = getattr(request.app.state, 'access_log', None) if request else None

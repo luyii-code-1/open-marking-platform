@@ -37,6 +37,7 @@ services:
     environment:
       WEB_CONCURRENCY: "4"
       OMP_API_DOCS: "off"
+      OMP_SCANNER_REQUIRE_WEBVIEW2: "1"
     ulimits:
       nofile:
         soft: 16384

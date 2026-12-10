@@ -43,7 +43,7 @@ public sealed partial class ApiClient : IDisposable
         {
             if (body.GetProperty("user").GetProperty("role").GetString() is not ("admin" or "manager")) throw new InvalidOperationException("设备注册需要管理账号。");
             _identity?.Dispose(); _identity = new DeviceIdentity(ServerUrl, _deviceRoot, selfTest: _selfTest);
-            var device = await PostCore("scanner/devices", new { label = Environment.MachineName, public_key = _identity.PublicKey, password }, cancel);
+            var device = await PostCore("scanner/devices", new { label = Environment.MachineName, public_key = _identity.PublicKey, password, protocol = DeviceIdentity.WebView2Protocol }, cancel);
             _identity.SetDevice(device.GetProperty("id").GetString()!);
             var batches = adoptBatches?.Distinct().ToArray() ?? Array.Empty<string>();
             if (batches.Length > 0) await PostCore($"scanner/devices/{_identity.DeviceId}/adopt-batches", new { batch_ids = batches }, cancel);
@@ -67,7 +67,7 @@ public sealed partial class ApiClient : IDisposable
     public async Task<string> Pair(string code,CancellationToken cancel=default)
     {
         _identity?.Dispose();_identity=new DeviceIdentity(ServerUrl,_deviceRoot,selfTest:_selfTest);
-        var result = await PostCore("scanner/pair", new { code, public_key = _identity.PublicKey, label = Environment.MachineName }, cancel);
+        var result = await PostCore("scanner/pair", new { code, public_key = _identity.PublicKey, label = Environment.MachineName, protocol = DeviceIdentity.WebView2Protocol }, cancel);
         _identity.SetDevice(result.GetProperty("device").GetProperty("id").GetString()!);
         await AuthenticateDevice(cancel);return result.GetProperty("owner_name").GetString()??"";
     }
@@ -75,7 +75,7 @@ public sealed partial class ApiClient : IDisposable
     private async Task<string> AuthenticateDevice(CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         if (_identity is null) throw new InvalidOperationException("设备密钥未初始化。");
-        var challenge = await PostCore("scanner/challenge", new { device_id = _identity.DeviceId }, cancel, updateLoginOnFailure);
+        var challenge = await PostCore("scanner/challenge", new { device_id = _identity.DeviceId, protocol = DeviceIdentity.WebView2Protocol }, cancel, updateLoginOnFailure);
         var session = await PostCore("scanner/authenticate", new { challenge_id = challenge.GetProperty("id").GetString(), signature = _identity.Sign(challenge) }, cancel, updateLoginOnFailure);
         var token = session.GetProperty("token").GetString();
         _accessToken = token;
@@ -102,6 +102,7 @@ public sealed partial class ApiClient : IDisposable
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
         var status = (int)response.StatusCode;
+        if (response.StatusCode == HttpStatusCode.UpgradeRequired) _renewAt = 0;
         if (!response.IsSuccessStatusCode) return (status, null);
 
         await response.Content.LoadIntoBufferAsync(4096, cancel);
@@ -117,7 +118,7 @@ public sealed partial class ApiClient : IDisposable
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         request.Content = JsonContent.Create(new { client_version = version, events });
         using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
-        if (response.StatusCode == HttpStatusCode.Unauthorized) _renewAt = 0;
+        if (RequiresRenewal(response.StatusCode)) _renewAt = 0;
         if (response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
         if (!response.IsSuccessStatusCode) return false;
         await response.Content.LoadIntoBufferAsync(4096, cancel);
@@ -239,13 +240,15 @@ public sealed partial class ApiClient : IDisposable
         catch (JsonException) { throw new ApiException((int)response.StatusCode, $"服务器返回无法解析的响应（HTTP {(int)response.StatusCode}）。"); }
         if (!response.IsSuccessStatusCode)
         {
-            if (updateLoginOnFailure && response.StatusCode == HttpStatusCode.Unauthorized) _renewAt = 0;
+            if (updateLoginOnFailure && RequiresRenewal(response.StatusCode)) _renewAt = 0;
             if (updateLoginOnFailure && response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
             var message = body.TryGetProperty("detail", out var detail) ? detail.ToString() : $"HTTP {(int)response.StatusCode}";
             throw new ApiException((int)response.StatusCode, message);
         }
         return body;
     }
+
+    private static bool RequiresRenewal(HttpStatusCode code) => code is HttpStatusCode.Unauthorized or HttpStatusCode.UpgradeRequired;
 
     internal void CheckTestKey() => _identity!.CheckTestExportPolicy();
     internal void DeleteTestKey() => _identity?.DeleteTestKey();

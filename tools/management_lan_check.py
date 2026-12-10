@@ -14,7 +14,7 @@ import httpx
 from PIL import Image
 from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from server.scanner_auth import encode,message
+from server.scanner_auth import WEBVIEW2_PROTOCOL,encode,message
 
 
 def validate(system,ca_file,revision,installer_sha,on_account=None,remote_check=None):
@@ -47,10 +47,10 @@ def validate(system,ca_file,revision,installer_sha,on_account=None,remote_check=
         assert digest.hexdigest()==installer_sha and size==package['size'];checkpoint(installer_download='passed')
         pair=post(api,'scanner/pairings',status=201);key=ec.generate_private_key(ec.SECP256R1())
         public=encode(key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
-        body={'code':pair['code'],'public_key':public,'label':'管理扫描台自动验证'}
+        body={'code':pair['code'],'public_key':public,'label':'管理扫描台自动验证','protocol':WEBVIEW2_PROTOCOL}
         device=post(api,'scanner/pair',body)['device'];checkpoint(device_id=device['id'])
         assert api.post('scanner/pair',json=body).status_code==403
-        challenge=post(api,'scanner/challenge',{'device_id':device['id']})
+        challenge=post(api,'scanner/challenge',{'device_id':device['id'],'protocol':WEBVIEW2_PROTOCOL})
         session=post(api,'scanner/authenticate',{'challenge_id':challenge['id'],'signature':encode(key.sign(message(challenge),ec.ECDSA(hashes.SHA256())))})
         with httpx.Client(base_url=str(system.base_url),verify=ca_file,timeout=60,headers={'Authorization':'Bearer '+session['token']}) as scanner:
             response=scanner.get('scanner/catalog');response.raise_for_status()

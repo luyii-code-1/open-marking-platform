@@ -7,6 +7,8 @@ namespace OMP.Scanner;
 
 public sealed class DeviceIdentity : IDisposable
 {
+    internal const string WebView2Protocol = "OMP-SCANNER-WEBVIEW2-1";
+    private const string LegacyProtocol = "OMP-SCANNER-1";
     private readonly ECDsaCng _signer;
     private readonly string _file;
     private readonly string _keyName;
@@ -78,7 +80,9 @@ public sealed class DeviceIdentity : IDisposable
     public string Sign(JsonElement challenge)
     {
         if (challenge.GetProperty("device_id").GetString() != DeviceId) throw new InvalidDataException("设备挑战归属不符。");
-        var message = "OMP-SCANNER-1\n" + challenge.GetProperty("id").GetString() + "\n" + challenge.GetProperty("nonce").GetString() + "\n" + DeviceId;
+        var protocol = challenge.TryGetProperty("protocol", out var advertised) ? advertised.GetString() : LegacyProtocol;
+        if (protocol is not (WebView2Protocol or LegacyProtocol)) throw new InvalidDataException("服务器返回了未知的设备认证协议。");
+        var message = protocol + "\n" + challenge.GetProperty("id").GetString() + "\n" + challenge.GetProperty("nonce").GetString() + "\n" + DeviceId;
         return Base64Url(_signer.SignData(Encoding.UTF8.GetBytes(message), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
     }
 

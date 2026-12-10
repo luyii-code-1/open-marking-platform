@@ -9,11 +9,13 @@ from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from server import db
 from server.main import app
+from server.scanner_auth import WEBVIEW2_PROTOCOL
 
 
 def b64(value):return base64.urlsafe_b64encode(value).decode().rstrip('=')
 def signed(key,challenge):
-    content=f"OMP-SCANNER-1\n{challenge['id']}\n{challenge['nonce']}\n{challenge['device_id']}".encode()
+    protocol=challenge.get('protocol','OMP-SCANNER-1')
+    content=f"{protocol}\n{challenge['id']}\n{challenge['nonce']}\n{challenge['device_id']}".encode()
     return b64(key.sign(content,ec.ECDSA(hashes.SHA256())))
 
 
@@ -53,6 +55,51 @@ def test_device_identity_rechecks_revocation_on_each_request(tmp_path, monkeypat
         url = f"/api/v1/scanner/devices/{device['id']}/status"
         assert client.post(url, json={'enabled': False, 'reason': '设备停用验证'}, headers=admin).status_code == 200
         assert client.get('/api/v1/projects', headers=headers).status_code == 403
+
+
+def test_webview2_cutover_rejects_active_legacy_sessions_and_challenges(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.delenv('OMP_SCANNER_REQUIRE_WEBVIEW2', raising=False)
+    with TestClient(app) as client:
+        admin, _ = initialize(client)
+        key, device, registration = enroll(client, admin)
+        legacy_headers, _ = connect(client, key, device)
+        challenge = {'device_id': device['id']}
+        pending = client.post('/api/v1/scanner/challenge', json=challenge).json()
+        assert client.get('/api/v1/scanner/catalog', headers=legacy_headers).status_code == 200
+        pair = client.post('/api/v1/scanner/pairings', headers=admin).json()
+        pairing = {'code': pair['code'], 'label': registration['label'], 'public_key': registration['public_key']}
+
+        monkeypatch.setenv('OMP_SCANNER_REQUIRE_WEBVIEW2', '1')
+        response = client.get('/api/v1/scanner/catalog', headers=legacy_headers)
+        assert response.status_code == 426 and 'no-store' in response.headers['Cache-Control']
+        page_url = f'/api/v1/scanner/batches/{uuid4()}/pages/register'
+        assert client.post(page_url, json={}, headers=legacy_headers).status_code == 426
+        assert client.post('/api/v1/scanner/challenge', json=challenge).status_code == 426
+        assert client.post('/api/v1/scanner/authenticate', json={
+            'challenge_id': pending['id'], 'signature': signed(key, pending), 'protocol': WEBVIEW2_PROTOCOL,
+        }).status_code == 426
+        assert client.post('/api/v1/scanner/pair', json=pairing).status_code == 426
+        assert client.post('/api/v1/scanner/devices', json=registration, headers=admin).status_code == 426
+        accepted = client.post('/api/v1/scanner/pair', json={**pairing, 'protocol': WEBVIEW2_PROTOCOL})
+        assert accepted.status_code == 200 and accepted.json()['device']['id'] == device['id']
+
+        advertised = {**challenge, 'protocol': WEBVIEW2_PROTOCOL}
+        current = client.post('/api/v1/scanner/challenge', json=advertised).json()
+        assert current['protocol'] == WEBVIEW2_PROTOCOL
+        legacy_signature = {key: value for key, value in current.items() if key != 'protocol'}
+        assert client.post('/api/v1/scanner/authenticate', json={
+            'challenge_id': current['id'], 'signature': signed(key, legacy_signature),
+        }).status_code == 403
+
+        current = client.post('/api/v1/scanner/challenge', json=advertised).json()
+        upgraded = client.post('/api/v1/scanner/authenticate', json={
+            'challenge_id': current['id'], 'signature': signed(key, current),
+        })
+        upgraded.raise_for_status()
+        headers = {'Authorization': 'Bearer ' + upgraded.json()['token']}
+        assert client.get('/api/v1/scanner/catalog', headers=headers).status_code == 200
+        assert client.get('/api/v1/scanner/catalog', headers=legacy_headers).status_code == 426
 
 
 def test_device_scope_ownership_revocation_and_challenge_replay(tmp_path,monkeypatch):
