@@ -165,7 +165,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       submitted.current=task.id
       setSaveState('');setOsd({text:`评分：${value}分`});setCount(n=>n+1)
       const elapsed=(Date.now()-started.current)/1000;setSeconds(n=>n+elapsed)
-      void workspace.sync().then(() => { if (!workspace.offline) void progress.reload() })
+      void workspace.sync()
       if(automatic)await advance(task.id)
     }catch(e){setError((e as Error).message)}})
     refocusScore()
@@ -219,6 +219,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   async function loadHistory() { const context=historyContext.current,version=++historyVersion.current;try { const rows=(await request<Row[]>(`/tasks/history?template_id=${templateId}&question_id=${questionId}`)).reverse();if(context===historyContext.current&&version===historyVersion.current){setHistory(rows);return rows} } catch (e) { if(context===historyContext.current&&version===historyVersion.current)setError((e as Error).message) } }
   const origin=[project?.name,subject?.name,group?.grade_name,group?.name,template?.name].filter(Boolean).join(' / ')
   const myCompleted=progress.data.my_completed??0,myTotal=progress.data.my_total??0
+  const myProgress=progress.data.my_progress??0
   const fmtAvg=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'—'
   const myAvg=fmtAvg(progress.data.my_average),overallAvg=fmtAvg(progress.data.overall_average)
   function openHistory(){setHistoryOpen(true);void loadHistory()}
@@ -297,8 +298,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     </main>:<div className="marking-empty"><Empty description={published?'成绩已锁定：题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中点击「发起成绩复核」。':reopened?(busy||templateResource.loading?'正在加载作答':'复核中 · 可回评：当前没有待领作答，可通过「复核回评」查看并回评历史作答'):onExit?(busy||templateResource.loading?"正在加载作答":"当前没有可领取的作答"):"选择题目，进入阅卷"}>{onExit&&<Space>{published?<Button disabled={!question||locked||workspace.offline} onClick={openHistory}>查看记录</Button>:<><Button disabled={!question||locked||workspace.offline} onClick={openHistory}>{reopened?'复核回评':'历史与回评'}</Button><Button disabled={!question||locked||workspace.offline} onClick={next}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty></div>}
     {osd&&<div className="score-osd" role="status">{osd.text}</div>}
     <footer className="marking-progress-footer">
-      <div className="marking-progress-summary"><strong>我的进度 <b>{myCompleted}</b> / {myTotal} 份</strong><span>{Number(progress.data.my_progress||0).toFixed(0)}%</span></div>
-      <Progress percent={progress.data.my_progress||0} showInfo={false} size="small"/>
+      <div className="marking-progress-summary"><strong>我的进度 <b>{myCompleted}</b> / {myTotal} 份</strong><span>{myProgress}%</span></div>
+      <Progress percent={myProgress} showInfo={false} size="small"/>
       <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>
@@ -337,7 +338,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     <Drawer title="评阅进度" width={400} open={progressOpen} onClose={()=>setProgressOpen(false)}>
       <ErrorNotice error={progress.error}/><p>我的任务 {myCompleted} / {myTotal} 份</p><p>正在评阅 {progress.data.my_in_progress||0} · 待重阅 {progress.data.my_regrade_pending||0} · 本题作答 {progress.data.total_submissions||0}</p>
       <p>平均分（我 / 全体）：<strong>{myAvg}</strong>（{progress.data.my_scored_count??0} 份） / <strong>{overallAvg}</strong>（{progress.data.overall_scored_count??0} 份）</p>
-      <p>我的进度</p><Progress percent={progress.data.my_progress||0}/><p>本题全员进度</p><Progress percent={progress.data.question_progress||0}/><p>本卷全员进度</p><Progress percent={progress.data.paper_progress||0}/>
+      <p>我的进度</p><Progress percent={myProgress}/><p>本题全员进度</p><Progress percent={progress.data.question_progress||0}/><p>本卷全员进度</p><Progress percent={progress.data.paper_progress||0}/>
       <Button loading={progress.loading} disabled={workspace.offline} onClick={progress.reload}>刷新</Button>
     </Drawer>
     <Drawer title="阅卷设置" width={360} open={settingsOpen} onClose={()=>setSettingsOpen(false)}>

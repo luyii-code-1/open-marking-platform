@@ -167,11 +167,18 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
             prepare(db, template, question, assignments[-1])
         count, finalized, all_final = shared.counts(db)
         mine=find(db,'tasks',user_id=current['id'],template_id=template_id,question_id=question_id)
-        regrade_count=db.execute('SELECT COUNT(*) FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=?',(current['id'],template_id,question_id)).fetchone()[0]
+        regrade_ids = {row[0] for row in db.execute(
+            'SELECT task_id FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=?',
+            (current['id'], template_id, question_id),
+        )}
         objective=sum(1 for q in template['questions'] if q['type']!='subjective' and q.get('answer'))
         personal=next(iter(allocation_progress(db,template_id,question_id,assignments[-1],user_id=current['id'])),{}) if assignments else {}
         my_total=personal.get('ordinary_total',0)+personal.get('arbitration_total',0)
-        my_completed_scores=[t['score_cents'] for t in mine if t.get('status')=='completed' and t.get('score_cents') is not None]
+        completed_tasks = [task for task in mine if task['status'] == 'completed']
+        my_completed = sum(task['id'] not in regrade_ids for task in completed_tasks)
+        progress_limit = 100 if my_completed >= my_total else 99.9
+        my_progress = min(progress_limit, round(100 * my_completed / my_total, 1)) if my_total else 0
+        my_completed_scores = [task['score_cents'] for task in completed_tasks if task.get('score_cents') is not None]
         my_average=round(sum(my_completed_scores)/len(my_completed_scores)/100,2) if my_completed_scores else None
         all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
             FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.template_id')=?
@@ -191,7 +198,25 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
                 if vals:overall_values.append(sum(vals)/len(vals))
         overall_average=round(sum(overall_values)/len(overall_values)/100,2) if overall_values else None
         can_arbitrate=bool(assignments and current['id'] in pools(assignments[-1])[1]) or personal.get('arbitration_total',0)>0
-        return {**{'my_'+key:value for key,value in personal.items() if key!='user_id'},'can_arbitrate':can_arbitrate,'my_regrade_pending':regrade_count,'my_total':my_total,'my_progress':round(100*sum(t['status']=='completed' for t in mine)/my_total,1) if my_total else 0,'total_submissions':count,'my_completed':sum(t['status']=='completed' for t in mine),'my_in_progress':sum(t['status']=='claimed' and t['expires_at']>time.time() for t in mine),'my_scored_count':len(my_completed_scores),'my_average':my_average,'overall_scored_count':len(overall_values),'overall_average':overall_average,'question_completed':finalized,'question_progress':round(100*finalized/count,1) if count else 0,'paper_progress':round(100*(all_final+objective*count)/(len(template['questions'])*count),1) if count and template['questions'] else 0,**_group_lock_dict(group)}
+        return {
+            **{'my_' + key: value for key, value in personal.items() if key != 'user_id'},
+            'can_arbitrate': can_arbitrate,
+            'my_regrade_pending': len(regrade_ids),
+            'my_total': my_total,
+            'my_completed': my_completed,
+            'my_progress': my_progress,
+            'my_in_progress': sum(t['status'] == 'claimed' and t['expires_at'] > time.time() for t in mine),
+            'my_scored_count': len(my_completed_scores),
+            'my_average': my_average,
+            'overall_scored_count': len(overall_values),
+            'overall_average': overall_average,
+            'total_submissions': count,
+            'question_completed': finalized,
+            'question_progress': round(100 * finalized / count, 1) if count else 0,
+            'paper_progress': round(100 * (all_final + objective * count) / (len(template['questions']) * count), 1)
+            if count and template['questions'] else 0,
+            **_group_lock_dict(group),
+        }
     result = read_progress(read)
     shared.publish()
     return result

@@ -443,7 +443,6 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setSeconds(n => n + elapsed)
     setOsd({ text: `已确认：${operation.score} 分` })
     setFeedback('服务器已确认')
-    void progress.reload()
     if (automatic && !published && !workspace.updateLocked) void next()
   }, [record?.status, record?.task.score_revision, record?.task.accepted_operation?.id, busy, reported])
 
@@ -691,6 +690,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const heading = subjectName ? `${subjectName} · ${qLabel}` : qLabel
   const myCompleted = progress.data.my_completed ?? 0
   const myTotal = progress.data.my_total ?? 0
+  const myProgress = progress.data.my_progress ?? 0
   const presets = question ? scorePresets(question.points, Math.max(step, question.step ?? 0.5)).filter(n => !scoreInputError(String(n), question.points, question.step)) : []
   const canSubmit = !!task && editable && !savingDraft && value !== null && !scoreError && !submitted.current
   const queueStatus = record?.status === 'queued' ? '评分已保存，等待服务器确认'
@@ -1073,7 +1073,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 title="待处理与总量"
                 description={`正在评阅 ${progress.data.my_in_progress || 0} · 待重阅 ${progress.data.my_regrade_pending || 0}${(progress.data.my_arbitration_pending || 0) > 0 ? ` · 待仲裁 ${progress.data.my_arbitration_pending}` : ''} · 本题总作答 ${progress.data.total_submissions || 0}`}
               />
-              <List.Item title="我的进度" extra={`${Math.round(Number(progress.data.my_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.my_progress || 0))} style={{ marginTop: 6 }} />} />
+              <List.Item title="我的进度" extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
               <List.Item title="本题全员进度" extra={`${Math.round(Number(progress.data.question_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.question_progress || 0))} style={{ marginTop: 6 }} />} />
               <List.Item title="本卷全员进度" extra={`${Math.round(Number(progress.data.paper_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.paper_progress || 0))} style={{ marginTop: 6 }} />} />
             </List>

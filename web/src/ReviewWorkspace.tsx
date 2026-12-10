@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { createPortal } from 'react-dom'
 import { Alert, App, Button, Modal, Popconfirm, Space } from 'antd'
 import { Table } from './DataTable'
-import { apiResponse, currentToken, setSessionNotice, type User } from './api'
+import { announceChanges, apiResponse, currentToken, setSessionNotice, type User } from './api'
 import { sessionEndedMessage } from './sharedSession'
 import { forgetReview, hasUnsentReview, isReviewUpdateLocked, listReviews, retryFailedReview, watchReviewChanges, type ReviewRecord } from './reviewStore'
 import {useUnsavedChanges} from './useNavigation'
@@ -79,6 +79,7 @@ export function ReviewWorkspace({user,offline,onVerified,onLoginRequired,renderQ
       }
       if(alive()){
         setStatus(result)
+        if(result.sent)announceChanges(['review-progress'])
         if(result.profile)current.current.onVerified(result.profile)
         if(result.state==='login'){
           if((await listReviews(owner)).some(hasUnsentReview))message.warning('评分已保存在本机，请使用原账号重新登录')

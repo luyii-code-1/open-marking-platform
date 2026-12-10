@@ -206,17 +206,24 @@ def test_weighted_quotas_skip_and_reallocation(tmp_path,monkeypatch):
             task=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[1][1]).json()
             completed.append(task)
             assert client.post('/api/v1/tasks/'+task['id']+'/score',json={'score':10,'idempotency_key':str(uuid.uuid4())},headers=teachers[1][1]).status_code==200
+        def regrade_progress():
+            progress=client.get('/api/v1/review-progress',params=scope,headers=teachers[1][1]).raise_for_status().json()
+            return tuple(progress[key] for key in ('my_completed','my_total','my_progress','my_regrade_pending','my_scored_count','my_average'))
+
+        assert regrade_progress()==(3,6,50,0,3,10)
         response=client.post('/api/v1/tasks/'+completed[1]['id']+'/regrade-from',json={'reason':'统一调整评分尺度'},headers=teachers[1][1])
         assert response.json()['queued']==2
+        assert regrade_progress()==(1,6,16.7,2,3,10)
         assert client.post('/api/v1/tasks/'+completed[1]['id']+'/regrade-from',json={'reason':'重新核对'},headers=teachers[0][1]).status_code==403
         revisited=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[1][1]).json()
         assert revisited['id']==completed[1]['id'] and revisited['regrading'] and revisited['score']==10
         assert client.post('/api/v1/tasks/'+revisited['id']+'/skip',headers=teachers[1][1]).status_code==200
+        assert regrade_progress()==(1,6,16.7,2,3,10)
         last=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[1][1]).json()
         assert last['id']==completed[2]['id']
-        for task in (last,revisited):
+        for task, expected in ((last,(2,6,33.3,1,3,10.67)), (revisited,(3,6,50,0,3,11.33))):
             assert client.post('/api/v1/tasks/'+task['id']+'/score',json={'score':12,'idempotency_key':str(uuid.uuid4())},headers=teachers[1][1]).status_code==200
-        assert client.get('/api/v1/review-progress',params=scope,headers=teachers[1][1]).json()['my_regrade_pending']==0
+            assert regrade_progress()==expected
         with db.connect() as connection:
             assert connection.execute('SELECT COUNT(*) FROM scores WHERE user_id=?',(teachers[1][0],)).fetchone()[0]==5
         first=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[0][1]).json()
@@ -260,9 +267,14 @@ def test_fixed_arbiter_has_access_and_cannot_mark_first(tmp_path,monkeypatch):
         with db.connect() as connection:
             group_id=db.get(connection,scope['template_id'])['group_id']
         assert client.post('/api/v1/tasks/'+first['id']+'/regrade-from',json={'reason':'核对尺度'},headers=teachers[0][1]).status_code==200
+        progress=client.get('/api/v1/review-progress',params=scope,headers=teachers[0][1]).raise_for_status().json()
+        assert progress['my_completed']==0 and progress['my_total']==1 and progress['my_progress']==0
+        assert progress['my_regrade_pending']==1 and progress['my_average']==10 and progress['question_progress']==100
         blocked=client.post('/api/v1/results/publish',json={'group_id':group_id},headers=admin)
         assert blocked.status_code==409 and '重阅' in blocked.text
         assert client.post('/api/v1/tasks/'+first['id']+'/score',json={'score':11,'idempotency_key':str(uuid.uuid4())},headers=teachers[0][1]).status_code==200
+        progress=client.get('/api/v1/review-progress',params=scope,headers=teachers[0][1]).raise_for_status().json()
+        assert progress['my_completed']==1 and progress['my_progress']==100 and progress['my_regrade_pending']==0
         assert client.post('/api/v1/results/publish',json={'group_id':group_id},headers=admin).status_code==200
         assert client.post('/api/v1/tasks/'+first['id']+'/regrade-from',json={'reason':'再次检查'},headers=teachers[0][1]).status_code==409
         invalid={**assignment,'arbitrator_ids':[teachers[0][0]]}
