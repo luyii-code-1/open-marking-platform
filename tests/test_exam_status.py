@@ -180,6 +180,38 @@ def test_catalog_filtering_and_scanner_read_only_status(exam):
         r('GET',endpoint+'?exam_status=invalid',status=422)
 
 
+def test_published_statistics_do_not_block_class_results_or_same_named_exam_exports(exam):
+    request = exam['request']
+    project = exam['project']
+    recent = request('POST', 'projects', {'name': project['name']})
+    subject = request('POST', 'subjects', {'name': '数学', 'project_id': recent['id']})
+    group, _ = exam['card'](subject['id'])
+    request('POST', 'results/publish', {'group_id': group['id']})
+    with db.connect() as connection:
+        statistics = db.put(connection, 'projects', {'name': '统计', 'category': 'statistics'})
+        stats_subject = db.put(connection, 'subjects', {'name': '问卷', 'project_id': statistics['id']})
+        unit = db.put(connection, 'groups', {'name': '扫描单位', 'subject_id': stats_subject['id'], 'frozen': True})
+        sheet = db.put(connection, 'templates', {'name': '问卷', 'group_id': unit['id'], 'questions': []})
+        db.put(connection, 'groups', {**unit, 'template_id': sheet['id']})
+
+    classroom_id = exam['classroom']['id']
+    catalog = request('GET', 'analysis/class-catalog')['projects']
+    assert [item['id'] for item in catalog] == [recent['id']]
+    assert catalog[0]['cards'][0]['class_ids'] == [classroom_id]
+    scope = f"project_id={recent['id']}&class_ids={classroom_id}"
+    summary = request('GET', f'analysis/project/class-summary?{scope}')
+    assert [column['id'] for column in summary['columns']] == [group['id']]
+
+    choices = request('GET', 'analysis/exams')
+    assert {item['id'] for item in choices if item['name'] == project['name']} == {project['id'], recent['id']}
+    assert statistics['id'] not in {item['id'] for item in choices}
+    preview = request('GET', f'gradebook?{scope}')
+    assert preview['total'] == 1
+    export = exam['client'].get(f'/api/v1/gradebook?{scope}&format=csv&preview_version={preview["version"]}', headers=exam['headers'])
+    assert export.status_code == 200
+    assert export.headers['content-type'].startswith('text/csv')
+
+
 def test_teacher_filter_preserves_visibility_and_uses_whole_exam(exam):
     f=exam; r=f['request']; group,template=f['card']()
     credentials={'username':'teacher','password':'teacher-long-password','name':'阅卷教师','role':'teacher'}

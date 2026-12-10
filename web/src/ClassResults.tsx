@@ -3,6 +3,7 @@ import {Alert,Drawer,Empty,Input,Select,Space,Spin,Tag,Typography} from 'antd'
 import {ArrowLeftOutlined,ReadOutlined} from '@ant-design/icons'
 import {Button} from './Button'
 import {Table} from './DataTable'
+import {examOption} from './ExamName'
 import {useResource,type Row} from './api'
 import {ResultExport} from './ResultExport'
 import {PaperLesson,type LessonScope} from './PaperLesson'
@@ -149,7 +150,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
   return <section className="class-results">
     <div className="class-results-heading">
       {!projectId&&!groupId&&schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>{setSchoolFilter(v||'');selectScope({});setManaging(false)}}/>}
-      {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="label" value={project?.id} placeholder="选择考试" options={projects.map(p=>({label:p.name,value:p.id}))} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
+      {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="searchText" value={project?.id} placeholder="选择考试" options={projects.map(examOption)} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
       {cls&&<><Button type="text" icon={<ArrowLeftOutlined/>} onClick={()=>{selectScope({project:project?.id,cls:card&&!groupId?cls.id:undefined});setManaging(false)}}>{card&&!groupId?'班级总表':'班级列表'}</Button><strong>{[cls.grade,cls.name,card?.subject].filter(Boolean).join(' / ')}</strong></>}
       {!admin&&onLesson&&cls&&project&&(card?card.published:cards.some(c=>c.published)||cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}
       {admin&&managementCard&&<Button className="class-management" onClick={()=>setManaging(true)}>成绩管理</Button>}

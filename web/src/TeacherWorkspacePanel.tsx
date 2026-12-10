@@ -4,6 +4,7 @@ import { BarChartOutlined, BookOutlined, HistoryOutlined, ReadOutlined } from '@
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
+import { ExamName } from './ExamName'
 import { ClassTags, GradeTag } from './SchoolTags'
 import { classResultsPath, lessonPath } from './examNavigation'
 
@@ -123,7 +124,7 @@ export function TeacherWorkspacePanel({
     if (!q) return activeClass.exams
     return activeClass.exams.filter(
       exam =>
-        exam.project_name.toLocaleLowerCase().includes(q) ||
+        exam.project_name.toLocaleLowerCase().includes(q) || exam.project_id.toLowerCase().includes(q) ||
         exam.cards.some(card => card.subject.toLocaleLowerCase().includes(q) || card.name.toLocaleLowerCase().includes(q)),
     )
   }, [activeClass, examQuery])
@@ -323,7 +324,7 @@ export function TeacherWorkspacePanel({
                 render: (name: string, row) => (
                   <Space size={6}>
                     <BookOutlined />
-                    <strong>{name}</strong>
+                    <strong><ExamName name={name} id={row.project_id} /></strong>
                   </Space>
                 ),
               },
@@ -437,7 +438,7 @@ export function TeacherWorkspacePanel({
                         <Card
                           key={exam.project_id}
                           size="small"
-                          title={exam.project_name}
+                          title={<ExamName name={exam.project_name} id={exam.project_id} />}
                           extra={
                             <Space size={8}>
                               <Button

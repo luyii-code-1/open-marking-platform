@@ -4,6 +4,7 @@ import { Alert, Card, Checkbox, Drawer, Empty, Select, Space, Tag, Typography } 
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
+import { ExamName } from './ExamName'
 import { ComparisonChart, ComparisonExport } from './ComparisonPresentation'
 import { MultipleRecordSelect, RecordSelect } from './RecordSelect'
 import { FilterSummaryBar, type FilterChip } from './ReportToolkit'
@@ -174,7 +175,7 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
       dataIndex: 'project',
       render: (name: string, row: Row) => (
         <Button type="link" onClick={() => onOpenExam(row.project_id)}>
-          {name}
+          <ExamName name={name} id={row.project_id} />
         </Button>
       ),
     },
@@ -238,6 +239,8 @@ export function ResultOverview({ projectId, groupId, onOpenExam }: { projectId?:
               <RecordSelect
                 title="考试项目"
                 records={options('project_id').map(o => ({ id: o.value, name: o.label }))}
+                columns={[{ title: '考试名称', dataIndex: 'name', render: (name, row) => <ExamName name={name} id={row.id} /> }]}
+                label={row => <ExamName name={row.name} id={row.id} />}
                 value={project}
                 onChange={setProject}
               />

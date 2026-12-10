@@ -10,7 +10,7 @@ export type {FilterField} from './recordFilters'
 type Importer={templateUrl:string;templateName:string;upload:(file:File)=>Promise<string[]>}
 export function RecordPicker<T extends object>({open,onClose,title,records,columns,fields=[],recordFilter,value,onChange,label,rowKey='id',loading=false,importer,extra,multiple=true}: {
   open:boolean;onClose:()=>void;title:string;records:readonly T[];columns:TableColumnsType<T>;fields?:FilterField<T>[]
-  value:string[];onChange:(ids:string[])=>void;label?:(row:T)=>string;rowKey?:string;loading?:boolean;importer?:Importer;extra?:ReactNode;multiple?:boolean;recordFilter?:(row:T)=>boolean
+  value:string[];onChange:(ids:string[])=>void;label?:(row:T)=>ReactNode;rowKey?:string;loading?:boolean;importer?:Importer;extra?:ReactNode;multiple?:boolean;recordFilter?:(row:T)=>boolean
 }){
   const [checked,setChecked]=useState<string[]>([]),[filters,setFilters]=useState<FilterValues>({}),[query,setQuery]=useState(''),[searchField,setSearchField]=useState(''),[onlySelected,setOnlySelected]=useState(false),[importing,setImporting]=useState(false),[error,setError]=useState('')
   const {message}=App.useApp(),key=(row:T)=>String((row as Record<string,unknown>)[rowKey]),byId=new Map(records.map(row=>[key(row),row]))

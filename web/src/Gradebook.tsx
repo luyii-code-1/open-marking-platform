@@ -4,6 +4,7 @@ import { Alert, Card, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typogra
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
+import { examOption } from './ExamName'
 import { MultipleRecordSelect } from './RecordSelect'
 import { ExportPreviewModal, FilterSummaryBar, type FilterChip, type ReportColumn } from './ReportToolkit'
 import { ClassTags, DEFAULT_CLASS_TAGS, gradeColor } from './SchoolTags'
@@ -88,13 +89,13 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
 }
 
 export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
-  const projects = useResource<Row[]>('/projects', [])
+  const projects = useResource<Row[]>('/analysis/exams', [])
   const schoolTags = useResource<Row[]>('/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
   const [chosen, setChosen] = useState('')
-  const selectable = projects.data.filter(
-    p => p.category !== 'statistics' && (!schoolFilter || (p.school_tags || []).includes(schoolFilter)),
-  )
+  const selectable = useMemo(() => projects.data.filter(
+    p => !schoolFilter || (p.school_tags || []).includes(schoolFilter),
+  ).reverse().sort((a, b) => (b.created_at || 0) - (a.created_at || 0)), [projects.data, schoolFilter])
   const project = projectId || (selectable.some(p => p.id === chosen) ? chosen : selectable[0]?.id || '')
   const projectName = projects.data.find(p => p.id === project)?.name || ''
   const schoolOptions = useMemo(() => {
@@ -128,11 +129,11 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
               <Select
                 aria-label="选择考试项目"
                 showSearch
-                optionFilterProp="label"
+                optionFilterProp="searchText"
                 placeholder="选择考试项目"
                 loading={projects.loading}
                 value={project || undefined}
-                options={selectable.map(p => ({ label: p.name, value: p.id }))}
+                options={selectable.map(examOption)}
                 onChange={setChosen}
                 style={{ minWidth: 260, maxWidth: 'min(420px, 85vw)' }}
               />

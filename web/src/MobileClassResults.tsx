@@ -18,6 +18,7 @@ import {
 } from 'antd-mobile'
 import { DesktopOutlined, ReadOutlined } from '@ant-design/icons'
 import { useResource, type Row } from './api'
+import { ExamName } from './ExamName'
 import { cardName, classResultsPath } from './examNavigation'
 import MobilePaperLesson from './MobilePaperLesson'
 import { MobileResultExport } from './MobileResultExport'
@@ -429,7 +430,7 @@ export default function MobileClassResults({
           <>
             <List mode="card">
               <List.Item
-                title={project.name}
+                title={<ExamName name={project.name} id={project.id} />}
                 description={cls ? `${cls.grade || '未设置年级'} · ${cls.name}` : `共 ${classes.length} 个班级`}
                 extra={<Tag color="primary" fill="outline">切换考试</Tag>}
                 arrow
@@ -516,7 +517,7 @@ export default function MobileClassResults({
               {projects.map(p => (
                 <List.Item
                   key={p.id}
-                  title={p.name}
+                  title={<ExamName name={p.name} id={p.id} />}
                   extra={project?.id === p.id ? <Tag color="primary">当前</Tag> : null}
                   onClick={() => { show({ project: p.id }); setExamOpen(false) }}
                 />

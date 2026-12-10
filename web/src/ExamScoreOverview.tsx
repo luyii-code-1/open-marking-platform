@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Alert, Card, Checkbox, Col, Empty, Row as AntRow, Select, Space, Statistic, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
+import { ExamName } from './ExamName'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
@@ -152,7 +153,7 @@ export function ExamScoreOverview({
             size="small"
             title={
               <Space wrap>
-                <span>{data?.project_name || '全科总览'}</span>
+                {data?.project_name ? <ExamName name={data.project_name} id={projectId} /> : '全科总览'}
                 {(data?.school_tags || []).map(tag => (
                   <Tag key={tag} color="blue">{tag}</Tag>
                 ))}

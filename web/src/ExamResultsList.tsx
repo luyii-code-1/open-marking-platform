@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { Card, Empty, Progress, Space, Tag } from 'antd'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
+import { ExamName } from './ExamName'
 import { ExamScoreOverview } from './ExamScoreOverview'
 import { ListActionButton } from './ListActions'
 import { examPath, examResultsPath, examStatuses, examStatusMeta } from './examNavigation'
@@ -40,7 +41,7 @@ export function ExamResultsList({ projectId, admin }: { projectId?: string; admi
             filterFields={schoolField.options.length ? [statusField, schoolField] : [statusField]}
             locale={{ emptyText: '暂无可查看的考试' }}
             columns={[
-              { title: '考试名称', dataIndex: 'name', render: (name, row) => <a href={examResultsPath(row.id)}>{name}</a> },
+              { title: '考试名称', dataIndex: 'name', render: (name, row) => <a href={examResultsPath(row.id)}><ExamName name={name} id={row.id} /></a> },
               { title: '所属学校', dataIndex: 'school_tags', render: (tags: string[]) => tags.join('、') || '—' },
               { title: '考试状态', dataIndex: 'exam_status', render: status => {
                 const meta = examStatusMeta(status)

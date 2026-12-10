@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Button, Empty, List, Popup, SearchBar, Space, Tag } from 'antd-mobile'
 import { BarChartOutlined, ReadOutlined } from '@ant-design/icons'
+import { ExamName } from './ExamName'
 import { classResultsPath, lessonPath } from './examNavigation'
 import type { TeacherClassItem, TeacherWorkspaceData } from './TeacherWorkspacePanel'
 
@@ -33,7 +34,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
     const q = examQuery.trim().toLowerCase()
     if (!q) return selectedClass.exams
     return selectedClass.exams.filter(exam =>
-      exam.project_name.toLowerCase().includes(q)
+      exam.project_name.toLowerCase().includes(q) || exam.project_id.toLowerCase().includes(q)
       || exam.cards.some(card => `${card.subject} ${card.name}`.toLowerCase().includes(q)),
     )
   }, [selectedClass, examQuery])
@@ -174,7 +175,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
             filteredExams.map(exam => (
               <div key={exam.project_id} className="m-app-exam-card">
                 <div className="m-app-exam-card-head">
-                  <strong>{exam.project_name}</strong>
+                  <strong><ExamName name={exam.project_name} id={exam.project_id} /></strong>
                   <Tag fill="outline">{exam.card_count} 科</Tag>
                 </div>
                 <div className="m-adm-tag-row">

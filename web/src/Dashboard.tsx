@@ -3,6 +3,7 @@ import { Alert, Card, Empty, List, Progress, Space, Statistic, Tag, Typography }
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
+import { ExamName } from './ExamName'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
@@ -159,7 +160,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
               dataSource={activeExams}
               locale={{ emptyText: progressError ? '无法加载考试进度' : '暂无进行中或待复核的考试' }}
               columns={[
-                { title: '考试', dataIndex: 'name', render: (name: string, row: any) => <a href={`#/exams/${row.id}`}>{name}</a> },
+                { title: '考试', dataIndex: 'name', render: (name: string, row: Row) => <a href={examPath({ projectId: row.id })}><ExamName name={name} id={row.id} /></a> },
                 { title: '考试状态', dataIndex: 'exam_status', render: (status: string) => {
                   const meta = examStatusMeta(status)
                   return <Tag color={meta.color}>{meta.label}</Tag>

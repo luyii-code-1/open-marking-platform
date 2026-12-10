@@ -28,7 +28,10 @@ def class_catalog(current=Depends(user)):
         admin=current['role'] in ('admin','manager')
         ctx=None if admin else resolve_teacher_permissions(db,current['id'])
         visible=None if admin else result_groups(db,current['id'],ctx=ctx)
-        classes={c['id']:c for c in objects(db,'classes')};subjects={s['id']:s for s in objects(db,'subjects')}
+        exams=[p for p in reversed(objects(db,'projects')) if p.get('category')!='statistics']
+        exam_ids={p['id'] for p in exams}
+        subjects={s['id']:s for s in objects(db,'subjects') if s.get('project_id') in exam_ids}
+        classes={c['id']:c for c in objects(db,'classes')}
         students={s['id']:s for s in objects(db,'students')};submissions=objects(db,'submissions');grades={g['id']:g['name'] for g in objects(db,'grades')}
         school_names=school_tag_names(db)
         from .conversion_bindings import resolve as resolve_conversion
@@ -36,7 +39,7 @@ def class_catalog(current=Depends(user)):
         cards=[]
         for card in objects(db,'groups'):
             if not card.get('template_id') or (visible is not None and card['id'] not in visible):continue
-            subject=subjects.get(card['subject_id'])
+            subject=subjects.get(card.get('subject_id'))
             if not subject:continue
             is_pub=bool(card.get('frozen'))
             if is_pub:
@@ -52,8 +55,7 @@ def class_catalog(current=Depends(user)):
             resolved_card=resolve_conversion(db,card)
             cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub})
         projects=[]
-        for project in reversed(objects(db,'projects')):
-            if project.get('category')=='statistics':continue
+        for project in exams:
             selected=[c for c in cards if c['project_id']==project['id']]
             if not selected:continue
             ids=set().union(*(set(c['class_ids']) for c in selected))

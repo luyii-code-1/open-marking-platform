@@ -11,6 +11,7 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons'
 import { Button } from './Button'
+import { examOption } from './ExamName'
 import { ClassChart, DifficultyTag, QuestionResult, type Comparison, type Question } from './LessonStatistics'
 import { gradeColor } from './SchoolTags'
 import { TagPicker } from './TagPicker'
@@ -497,9 +498,9 @@ export function PaperLesson({
           <Select
             aria-label="讲评考试"
             showSearch
-            optionFilterProp="label"
+            optionFilterProp="searchText"
             value={project.id}
-            options={projects.map(p => ({ label: p.name, value: p.id }))}
+            options={projects.map(examOption)}
             onChange={id => updateChoice({ project: id })}
           />
         </div>

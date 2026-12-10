@@ -7,6 +7,7 @@ import { ScopeConversionPanel } from './ConversionWorkspace'
 import { CatalogPicker } from './Electives'
 import { EntityTable, ErrorNotice } from './EntityTable'
 import { ExamCatalog } from './ExamCatalog'
+import { ExamName } from './ExamName'
 import {
   CardGrade,
   ExamStatusMenu,
@@ -302,7 +303,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
 
   const crumbs = [
     { title: <a href={examPath()}>考试项目</a> },
-    ...(project ? [{ title: group ? <a href={examPath({ projectId: project.id })}>{project.name}</a> : project.name }] : []),
+    ...(project ? [{ title: group ? <a href={examPath({ projectId: project.id })}><ExamName name={project.name} id={project.id} /></a> : project.name }] : []),
     ...(group ? [{ title: cardName(group, subject) }] : []),
   ]
 
@@ -387,7 +388,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                 onClick={() => go(back)}
               />
               <Title level={3} className="workspace-heading-title">
-                {group ? cardName(group, subject) : project.name}
+                {group ? cardName(group, subject) : <ExamName name={project.name} id={project.id} />}
               </Title>
               {!group && <ExamStatusTag row={project} />}
               {group && subject && (
@@ -483,7 +484,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                             >
                               <div className="recent-exam-card-head">
                                 <span className="recent-exam-card-name" title={p.name}>
-                                  {p.name}
+                                  <ExamName name={p.name} id={p.id} />
                                 </span>
                                 <Tag
                                   color={p.exam_status === 'completed' ? 'default' : p.exam_status === 'pending_review' ? 'warning' : 'processing'}
@@ -569,7 +570,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                         dataIndex: 'name',
                         render: (name: string, row: Row) => (
                           <Space>
-                            <a href={examPath({ projectId: row.id })}>{name}</a>
+                            <a href={examPath({ projectId: row.id })}><ExamName name={name} id={row.id} /></a>
                             {row.category === 'statistics' && <Tag>统计</Tag>}
                           </Space>
                         ),

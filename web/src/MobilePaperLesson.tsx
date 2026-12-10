@@ -17,6 +17,7 @@ import {
   Tag,
 } from 'antd-mobile'
 import { EyeInvisibleOutlined, EyeOutlined, LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
+import { ExamName } from './ExamName'
 import { ClassChart, difficultyMeta, type Comparison, type Difficulty, type Question } from './LessonStatistics'
 import type { LessonScope } from './PaperLesson'
 import { useResource, type Row } from './api'
@@ -674,7 +675,7 @@ export default function MobilePaperLesson({
                 aria-label="讲评考试"
                 columns={1}
                 value={[project.id]}
-                options={projects.map(p => ({ label: p.name, value: p.id }))}
+                options={projects.map(p => ({ label: <ExamName name={p.name} id={p.id} />, value: p.id }))}
                 onChange={arr => arr[0] && updateChoice({ project: arr[0] })}
               />
             </div>

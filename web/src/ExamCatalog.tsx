@@ -3,6 +3,7 @@ import {Card,Segmented,Space,Tag} from 'antd'
 import {Button} from './Button'
 import {Table} from './DataTable'
 import {ErrorNotice} from './EntityTable'
+import {ExamName} from './ExamName'
 import {useResource,type Row} from './api'
 import {cardName,examPath,unassignedGrade} from './examNavigation'
 import type {FilterField} from './recordFilters'
@@ -25,7 +26,7 @@ export function ExamCatalog(){
       {value:'in_progress',label:'进行中'},{value:'pending_review',label:'待复核'},{value:'completed',label:'已完成'},{value:'all',label:'全部'},
     ]}/><Button onClick={catalog.reload} loading={catalog.loading}>刷新</Button></Space>}><ErrorNotice error={catalog.error||classes.error||grades.error} retry={catalog.reload}/>
     <Table<Row> rowKey="id" dataSource={visible} loading={catalog.loading} filterFields={fields} locale={{emptyText}} scroll={{x:'max-content'}} columns={[
-      {title:'考试',dataIndex:'project_name'},
+      {title:'考试',dataIndex:'project_name',render:(name,r)=><ExamName name={name} id={r.project_id}/>},
       {title:'考试状态',render:(_,r)=><Tag color={r.project_exam_status==='completed'?'default':r.project_exam_status==='pending_review'?'warning':'processing'}>{r.project_exam_status==='completed'?'已完成':r.project_exam_status==='pending_review'?'待复核':'进行中'}</Tag>},
       {title:'科目',dataIndex:'subject_name'},
       {title:'年级',dataIndex:'grade_name'},

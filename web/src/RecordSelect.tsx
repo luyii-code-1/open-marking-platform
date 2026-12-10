@@ -1,10 +1,10 @@
-import {useState} from 'react'
+import {useState,type ReactNode} from 'react'
 import {Space,Tag,type TableColumnsType} from 'antd'
 import {Button} from './Button'
 import {RecordPicker,type FilterField} from './RecordPicker'
 import {request,type Row} from './api'
 
-type Options={title:string;records:Row[];columns?:TableColumnsType<Row>;fields?:FilterField<Row>[];label?:(row:Row)=>string;disabled?:boolean;kind?:'users'|'students'|'classes'|'grades'|'subject-tags'}
+type Options={title:string;records:Row[];columns?:TableColumnsType<Row>;fields?:FilterField<Row>[];label?:(row:Row)=>ReactNode;disabled?:boolean;kind?:'users'|'students'|'classes'|'grades'|'subject-tags'}
 function RecordSelection({title,records,columns,fields,label,disabled,kind,ids,onChange,multiple}:Options&{ids:string[];onChange:(ids:string[])=>void;multiple:boolean}){
   const [open,setOpen]=useState(false),name=(row:Row)=>label?.(row)||row.name
   return <><Space wrap><Button disabled={disabled} onClick={()=>setOpen(true)}>选择{title}{multiple?`（${ids.length}）`:''}</Button>{ids.map(id=><Tag key={id} closable={!disabled} onClose={()=>onChange(ids.filter(v=>v!==id))}>{records.find(row=>row.id===id)?name(records.find(row=>row.id===id)!):id}</Tag>)}</Space>
