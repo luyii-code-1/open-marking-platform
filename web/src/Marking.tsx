@@ -45,6 +45,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const reportable=!!record&&!locked&&!published&&!reported&&['draft','confirmed'].includes(record.status)
   const pageRef=useRef<HTMLDivElement>(null),scoreRef=useRef<HTMLDivElement>(null)
   const [historyOpen,setHistoryOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[progressOpen,setProgressOpen]=useState(false),[fullSheetOpen,setFullSheetOpen]=useState(false)
+  const [regradeTaskId, setRegradeTaskId] = useState('')
+  const [regradeReason, setRegradeReason] = useState('')
+  const [regradeError, setRegradeError] = useState('')
+  const startingRegrade = action.pending === 'regrade'
   const [reportTaskId,setReportTaskId]=useState('')
   const overlayOpen=historyOpen||settingsOpen||progressOpen||fullSheetOpen||!!reportTaskId
   function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen&&!reported)focusScoreInput(scoreRef.current)})}
@@ -86,20 +90,21 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       project_id:subject?.project_id||initialProjectId,project_name:project?.name,subject_name:subject?.name,exam_status:project?.exam_status},selected,new Blob([]),sheet)
   }
   async function openTask(row:Row){showRecord(await cacheTask(row))}
-  async function availableTask(from?:string):Promise<ReviewRecord|null>{
+  async function availableTask(from?:string,startRegrade=false):Promise<ReviewRecord|null>{
     const local=(await listReviews(workspace.user.id)).filter(r=>r.template.id===templateId&&r.question.id===questionId)
     const drafts=local.filter(r=>r.status==='draft'&&r.task.id!==from&&(hasUnsentReview(r)||workspace.offline||r.task.status!=='claimed'||r.task.expires_at*1000>Date.now()))
     const cached=drafts.find(hasUnsentReview)||drafts.at(-1)
-    if(cached&&hasUnsentReview(cached))return cached
-    if(workspace.offline||!navigator.onLine)return cached||null
+    if(!startRegrade&&cached&&hasUnsentReview(cached))return cached
+    if(workspace.offline||!navigator.onLine)return startRegrade?null:cached||null
     const held=local.filter(r=>r.operation).map(r=>r.task.id)
     if(from&&!held.includes(from))held.push(from)
     let row:Row|null
     try{row=await send<Row|null>('/tasks/claim',{template_id:templateId,question_id:questionId,pending_task_ids:held})}
-    catch(error){if(cached&&(!(error instanceof ApiError)||error.status===403))return cached;throw error}
+    catch(error){if(!startRegrade&&cached&&(!(error instanceof ApiError)||error.status===403))return cached;throw error}
     if(!row||held.includes(row.id))return null
     const saved=await cacheTask(row)
-    return saved.status==='draft'?saved:null
+    if(saved.status!=='draft')return null
+    return row.regrading?{...saved,task:{...saved.task,regrading:true}}:saved
   }
   useEffect(()=>{
     if(published||!task||!record||record.status!=='draft'||!automatic||workspace.offline||workspace.updateLocked||
@@ -175,13 +180,39 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(value!==null&&!window.confirm('当前分数尚未提交，确认跳过这份作答？'))return
     await action.run('skip',async()=>{try{await settleReviewWrites(workspace.user.id);if(task.status==='claimed'||task.regrading)await send(`/tasks/${task.id}/skip`);await forgetReview(workspace.user.id,task.id,true);await advance(task.id,true)}catch(e){setError((e as Error).message)}})
   }
-  function regradeFrom(row:Row) {
-    if(published){message.warning('成绩已锁定，不可从此处重阅');return}
-    let reason=''
-    Modal.confirm({title:'从这份评分起顺序重阅',content:<Space direction="vertical"><Typography.Text>按评分历史的时间顺序，将这份及之后本题的本人评分加入重阅。提交新评分前保留原分，全部重阅完成后才能发布成绩。</Typography.Text><Input.TextArea placeholder="填写重阅原因" onChange={e=>reason=e.target.value}/></Space>,onOk:async()=>{
-      if(!reason.trim()){message.error('请填写重阅原因');throw new Error('请填写重阅原因')}
-      try{const result=await send<{queued:number}>(`/tasks/${row.id}/regrade-from`,{reason});await progress.reload();await next();message.success(`已加入 ${result.queued} 份重阅任务`)}catch(e){message.error((e as Error).message);throw e}
-    }})
+  function openRegrade(taskId: string) {
+    setRegradeReason('')
+    setRegradeError('')
+    setRegradeTaskId(taskId)
+  }
+  async function regradeFrom() {
+    const reason = regradeReason.trim()
+    if (!regradeTaskId || !reason || published || workspace.offline || locked) return
+    await action.run('regrade', async () => {
+      setRegradeError('')
+      let queued: number
+      try {
+        await settleReviewWrites(workspace.user.id)
+        const result = await send<{queued: number}>(`/tasks/${regradeTaskId}/regrade-from`, { reason })
+        queued = result.queued
+      } catch (failure) {
+        setRegradeError((failure as Error).message)
+        return
+      }
+      ahead.current = null
+      setRegradeTaskId('')
+      setHistoryOpen(false)
+      setError('')
+      void progress.reload()
+      message.success(`已加入 ${queued} 份重阅任务`)
+      try {
+        const first = await availableTask(undefined, true)
+        if (first) showRecord(first)
+        else setError('暂未领取到重阅作答，请稍后重新领取')
+      } catch (failure) {
+        setError((failure as Error).message)
+      }
+    })
   }
   useEffect(()=>watchChanges(roots=>{if(templateId&&questionId&&historyOpen&&(!roots||roots.includes('tasks')))void loadHistory()}),[templateId,questionId,historyOpen])
   useEffect(()=>watchChanges(roots=>{if(!roots||roots.includes('groups')||roots.includes('results')){void groups.reload();if(templateId&&questionId)void progress.reload()}}),[templateId,questionId])
@@ -272,7 +303,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>
     <Drawer title={published?'我的评分记录（成绩已锁定）':reopened?'我的历史与回评（复核中）':'我的历史与回评'}
-      width={840} open={historyOpen} onClose={()=>setHistoryOpen(false)} styles={{body:{display:'flex',flexDirection:'column'}}}>
+      width={840} open={historyOpen} onClose={()=>{if(!startingRegrade){setRegradeTaskId('');setHistoryOpen(false)}}} styles={{body:{display:'flex',flexDirection:'column'}}}>
       <div style={{flexShrink:0}}>
         <ErrorNotice error={error}/>
         {published&&<Alert type="warning" showIcon style={{marginBottom:12}} message="成绩已锁定" description="题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中发起复核。"/>}
@@ -287,10 +318,21 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
             {title:'评分时间',dataIndex:'created_at',render:v=>new Date(v*1000).toLocaleString()},
             {title:'操作',render:(_,row)=>published?<Tag color="red">成绩已锁定</Tag>:<Space>
               <Button disabled={workspace.offline||locked||record?.status==='queued'||record?.status==='conflict'} loading={action.pending===`history:${row.id}`} onClick={()=>reviewHistory(row)}>回评</Button>
-              <Button disabled={workspace.offline||locked} onClick={()=>regradeFrom(row)}>从此处重阅</Button>
+              <Button disabled={workspace.offline||locked} onClick={()=>openRegrade(row.id)}>从此处重阅</Button>
             </Space>},
           ]}/>
       </div>
+      <Modal title="从此处重阅" open={historyOpen && !!regradeTaskId} width={440} okText="开始重阅"
+        confirmLoading={startingRegrade} maskClosable={false} closable={!startingRegrade} keyboard={!startingRegrade}
+        okButtonProps={{disabled: !regradeReason.trim() || published || workspace.offline || locked}}
+        cancelButtonProps={{disabled: startingRegrade}} onCancel={() => { if (!startingRegrade) setRegradeTaskId('') }} onOk={regradeFrom}>
+        <Space direction="vertical" size={12} style={{width:'100%'}}>
+          <Typography.Text>从这份起按原评分顺序重阅。提交新评分前，原分继续有效。</Typography.Text>
+          <ErrorNotice error={regradeError}/>
+          <Input.TextArea aria-label="重阅原因" placeholder="填写重阅原因" rows={3}
+            disabled={startingRegrade} value={regradeReason} onChange={event => setRegradeReason(event.target.value)}/>
+        </Space>
+      </Modal>
     </Drawer>
     <Drawer title="评阅进度" width={400} open={progressOpen} onClose={()=>setProgressOpen(false)}>
       <ErrorNotice error={progress.error}/><p>我的任务 {myCompleted} / {myTotal} 份</p><p>正在评阅 {progress.data.my_in_progress||0} · 待重阅 {progress.data.my_regrade_pending||0} · 本题作答 {progress.data.total_submissions||0}</p>
