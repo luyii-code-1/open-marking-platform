@@ -4,6 +4,14 @@ export const groupSections = [
   ['overview', '工作台'], ['template', '制版工作台'], ['roster', '应考名单'],
   ['scans', '扫描与补扫'], ['sheets','答题卡查询'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
+export const examStatuses = {
+  pending_review: { label: '待复核', color: 'warning', order: 0 },
+  in_progress: { label: '进行中', color: 'processing', order: 1 },
+  completed: { label: '已完成', color: 'default', order: 2 },
+} as const
+export function examStatusMeta(value?: string) {
+  return examStatuses[value as keyof typeof examStatuses] ?? examStatuses.in_progress
+}
 export function defaultTemplateVersion(versions: Template[], publishedId?: string) {
   return versions.find(version => version.id === publishedId && version.status === 'published')
     ?? versions.find(version => version.status === 'draft')
@@ -70,7 +78,7 @@ const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
 const apiDocsPaths = ['/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json'] as const
 export type ApiDocsPath = typeof apiDocsPaths[number]
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string }
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string }
 
 export function apiDocsLoginPath(target: ApiDocsPath, portal?: 'admin' | 'marking') {
   return `#/login${portal ? '/' + portal : ''}?${new URLSearchParams({ apiDocs: target })}`
@@ -100,6 +108,9 @@ export function lessonPath(scope: LessonScope = {}, reviewProject?: string) {
 }
 export function classResultsPath(scope: LessonScope = {}, lessonCard?: string) {
   return scopedPath('results', scope, lessonCard)
+}
+export function examResultsPath(projectId?: string) {
+  return projectId ? '#/results/exams/' + encodeURIComponent(projectId) : '#/results'
 }
 export function markingPath(projectId?: string, templateId?: string, questionId?: string) {
   let path = '#/marking'
@@ -159,6 +170,9 @@ export function readLocation(hash: string): Location {
       const codes = new URLSearchParams(query).getAll('code')
       const assistantUserCode = codes.length === 1 ? normalizeAssistantUserCode(codes[0]) : undefined
       return assistantUserCode ? { page, assistantUserCode } : { page }
+    }
+    if (page === 'results' && parts[1] === 'exams' && parts.length === 3) {
+      return { page, resultProjectId: parts[2] }
     }
     if ((page === 'lesson' || page === 'results') && query) {
       const params = new URLSearchParams(query), lessonScope: LessonScope = {}

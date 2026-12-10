@@ -3,10 +3,11 @@ import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
 import { ExamScoreOverview } from './ExamScoreOverview'
+import { ExamResultsList } from './ExamResultsList'
 import { Gradebook } from './Gradebook'
 import { ResultOverview } from './ResultOverview'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
-import { examPath } from './examNavigation'
+import { examPath, examResultsPath } from './examNavigation'
 
 type ResultsProps = {
   admin: boolean
@@ -31,7 +32,7 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
               children: groupId ? (
                 <SingleSubjectOverview groupId={groupId} />
               ) : (
-                <ExamScoreOverview initialProjectId={projectId} />
+                <ExamScoreOverview projectId={projectId!} />
               ),
             },
             {
@@ -45,11 +46,17 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     )
   }
 
-  const [activeTab, setActiveTab] = useState(!navigation?.location.lessonScope && !navigation?.location.lessonCard ? 'overview' : 'class')
+  return <GlobalResults admin={admin} navigation={navigation} />
+}
+
+function GlobalResults({ admin, navigation }: ResultsProps) {
+  const [activeTab, setActiveTab] = useState('overview')
+  const location = navigation?.location
+  const routeTab = location?.resultProjectId ? 'overview' : location?.lessonScope || location?.lessonCard ? 'class' : null
   const overviewTab = {
     key: 'overview',
     label: '成绩总览',
-    children: <ExamScoreOverview onOpenCard={admin ? pid => { window.location.hash = examPath({ projectId: pid, section: 'summary' }) } : undefined} />,
+    children: <ExamResultsList projectId={location?.resultProjectId} admin={admin} />,
   }
 
   const classTab = {
@@ -65,6 +72,7 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
       if (admin) {
         window.location.hash = examPath({ projectId: id, section: 'summary' })
       } else {
+        navigation?.navigate(examResultsPath(id))
         setActiveTab('overview')
       }
     }} />,
@@ -78,8 +86,11 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
 
   return (
     <Tabs
-      activeKey={activeTab}
-      onChange={setActiveTab}
+      activeKey={routeTab || activeTab}
+      onChange={key => {
+        if (routeTab && key !== routeTab) navigation?.navigate('#/results')
+        setActiveTab(key)
+      }}
       items={admin ? [overviewTab, compareTab, classTab, exportTab] : [overviewTab, classTab, compareTab, exportTab]}
     />
   )

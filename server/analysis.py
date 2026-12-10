@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects
 from .dependencies import user, require
+from .exam_status import project_views
 from .export_tables import ExportTable, FileFormat, table_response, ranking_response
 from .review import results_for
 from .room_tags import includes
@@ -366,6 +367,34 @@ def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None
     with connect() as db:
         db.execute('BEGIN')
         return {'scopes':overview_rows(db,current,project_id,group_id,school_tag=school_tag)}
+
+
+@router.get('/analysis/exams')
+def result_exams(current=Depends(user)):
+    with connect() as db:
+        db.execute('BEGIN')
+        projects = [p for p in objects(db, 'projects') if p.get('category') != 'statistics']
+        subjects = objects(db, 'subjects')
+        groups = objects(db, 'groups')
+        visible = None
+        if current['role'] not in ('admin', 'manager'):
+            from .visibility import result_groups
+            visible = result_groups(db, current['id'])
+        project_ids = {s['id']: s.get('project_id') for s in subjects}
+        progress = {}
+        for group in groups:
+            if visible is not None and (group['id'] not in visible or not group.get('template_id')):
+                continue
+            counts = progress.setdefault(project_ids.get(group.get('subject_id')), {'cards': 0, 'published': 0})
+            counts['cards'] += 1
+            counts['published'] += bool(group.get('frozen'))
+        result = []
+        for project in project_views(db, projects, subjects, groups):
+            if visible is not None and project['id'] not in progress:
+                continue
+            result.append({k: project[k] for k in ('id', 'name', 'exam_status', 'exam_status_mode', 'school_tags', 'created_at')}
+                          | progress.get(project['id'], {'cards': 0, 'published': 0}))
+        return result
 
 
 @router.get('/analysis/overview/detail')

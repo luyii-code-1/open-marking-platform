@@ -4,17 +4,15 @@ import { ListActionButton } from './ListActions'
 import { gradeColor } from './SchoolTags'
 import { MultiTagPicker, TagPicker } from './TagPicker'
 import { announceChanges, send, type Row } from './api'
-import { groupGradeIds } from './examNavigation'
+import { examStatusMeta, groupGradeIds } from './examNavigation'
 import { loadPage } from './loadPage'
 
 export const StatisticsResults = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsResults })))
 export const StatisticsOverviewPanel = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsOverviewPanel })))
 
 export function ExamStatusTag({ row }: { row: Row }) {
-  const status = row.exam_status || 'in_progress'
   const manual = row.exam_status_mode && row.exam_status_mode !== 'auto'
-  const label = status === 'completed' ? '已完成' : status === 'pending_review' ? '等待审查' : '进行中'
-  const color = status === 'completed' ? 'default' : status === 'pending_review' ? 'warning' : 'processing'
+  const { label, color } = examStatusMeta(row.exam_status)
   return (
     <Space size={4}>
       <Tag color={color} style={{ marginInlineEnd: 0 }}>
@@ -29,14 +27,14 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
   const [busy, setBusy] = useState(false)
   const { message } = App.useApp()
   const mode = row.exam_status_mode || 'auto'
-  const autoText = row.auto_exam_status === 'pending_review' ? '等待审查' : '进行中'
+  const autoText = examStatusMeta(row.auto_exam_status).label
 
   async function update(nextMode: 'auto' | 'in_progress' | 'pending_review' | 'completed') {
     if (busy || nextMode === mode) return
     setBusy(true)
     try {
       await send(`/projects/${row.id}/exam-status`, { mode: nextMode }, 'PUT')
-      announceChanges(['projects', 'exam-catalog', 'review-projects'])
+      announceChanges(['projects', 'exam-catalog', 'review-projects', 'analysis'])
       await refresh()
       message.success(
         nextMode === 'auto'
@@ -44,7 +42,7 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
           : nextMode === 'completed'
             ? '已手动结束并标记为已完成'
             : nextMode === 'pending_review'
-              ? '已设为等待审查'
+              ? '已设为待复核'
               : '已设为进行中',
       )
     } catch (e) {
@@ -61,7 +59,7 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
         items: [
           { key: 'auto', label: `自动判断（当前自动：${autoText}）`, onClick: () => void update('auto') },
           { key: 'in_progress', label: '手动设为进行中', onClick: () => void update('in_progress') },
-          { key: 'pending_review', label: '手动设为等待审查', onClick: () => void update('pending_review') },
+          { key: 'pending_review', label: '手动设为待复核', onClick: () => void update('pending_review') },
           { key: 'completed', label: '手动结束（标记为已完成）', onClick: () => void update('completed') },
         ],
       }}

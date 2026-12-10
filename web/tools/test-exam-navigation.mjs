@@ -4,7 +4,9 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { apiDocsLoginPath, examPath, markingPath, objectiveReviewPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { apiDocsLoginPath, examPath, examResultsPath, markingPath, objectiveReviewPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+assert.deepEqual(readLocation(examResultsPath('exam-1')), { page: 'results', resultProjectId: 'exam-1' })
+assert.deepEqual(readLocation(examResultsPath()), { page: 'results' })
 const projects = [{ id: 'p1', name: '期中' }, { id: 'p2', name: '期末' }]
 const subjects = [{ id: 's1', name: '数学', project_id: 'p1', group_mode: 'custom' }, { id: 's2', name: '数学', project_id: 'p2', group_mode: 'default' }]
 const groups = [{ id: 'g1', name: '一中', subject_id: 's1' }, { id: 'g2', name: 'Default', is_default: true, subject_id: 's2' }]

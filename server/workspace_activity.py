@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends
 from .db import connect, objects
 from .dependencies import user, admin
+from .exam_status import project_views
 
 router=APIRouter(prefix='/api/v1')
 
@@ -40,10 +41,11 @@ def activity(current=Depends(admin)):
             counts=progress.setdefault(pid,{'completed':0,'total':0});counts['completed']+=cnt
             if counts['completed']>counts['total']:counts['total']=counts['completed']
         exams=[]
-        for project in projects:
+        for project in project_views(db, projects, subjects.values(), groups):
             cohort=[g for g in groups if subjects.get(g.get('subject_id'),{}).get('project_id')==project['id']]
             counts=progress.get(project['id'],{'completed':0,'total':0})
-            exams.append({'id':project['id'],'name':project['name'],'exam_status':project.get('exam_status','in_progress'),
+            exams.append({'id':project['id'],'name':project['name'],'exam_status':project['exam_status'],
+                          'category':project.get('category','exam'),
                           'cards':len(cohort),'published':sum(bool(g.get('frozen')) for g in cohort),**counts})
         # Only administrators see all users' activity. Summaries omit audit payloads.
         events=[]

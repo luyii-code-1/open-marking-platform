@@ -28,7 +28,7 @@ function useReviewList<T>(path:string|null, changes:string[], interval:number) {
 
 function Status({value}:{value:string}) {
   if (value==='cached') return <Tag>本机缓存</Tag>
-  if (value==='pending_review') return <Tag color="warning">等待审查</Tag>
+  if (value==='pending_review') return <Tag color="warning">待复核</Tag>
   return value==='completed'?<Tag>已结束</Tag>:<Tag color="processing">进行中</Tag>
 }
 

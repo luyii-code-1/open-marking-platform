@@ -340,7 +340,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
 
 function StatusTag({ value }: { value: string }) {
   if (value === 'cached') return <Tag fill="outline">本机缓存</Tag>
-  if (value === 'pending_review') return <Tag color="warning">等待审查</Tag>
+  if (value === 'pending_review') return <Tag color="warning">待复核</Tag>
   return value === 'completed' ? <Tag fill="outline">已结束</Tag> : <Tag color="primary">进行中</Tag>
 }
 

@@ -489,7 +489,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                                   color={p.exam_status === 'completed' ? 'default' : p.exam_status === 'pending_review' ? 'warning' : 'processing'}
                                   style={{ marginInlineEnd: 0 }}
                                 >
-                                  {p.exam_status === 'completed' ? '已完成' : p.exam_status === 'pending_review' ? '等待审查' : '进行中'}
+                                  {p.exam_status === 'completed' ? '已完成' : p.exam_status === 'pending_review' ? '待复核' : '进行中'}
                                 </Tag>
                               </div>
                               <div className="recent-exam-card-meta">
@@ -527,7 +527,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                           onChange={setStatusFilter}
                           options={[
                             { value: 'in_progress', label: `进行中 (${statusCounts.in_progress})` },
-                            { value: 'pending_review', label: `等待审查 (${statusCounts.pending_review})` },
+                            { value: 'pending_review', label: `待复核 (${statusCounts.pending_review})` },
                             { value: 'completed', label: `已完成 (${statusCounts.completed})` },
                             { value: 'all', label: `全部 (${statusCounts.all})` },
                           ]}
@@ -695,10 +695,10 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                               options={[
                                 {
                                   value: 'auto',
-                                  label: `自动判断（当前自动：${editingProject.auto_exam_status === 'pending_review' ? '等待审查' : '进行中'}）`,
+                                  label: `自动判断（当前自动：${editingProject.auto_exam_status === 'pending_review' ? '待复核' : '进行中'}）`,
                                 },
                                 { value: 'in_progress', label: '手动设为进行中' },
-                                { value: 'pending_review', label: '手动设为等待审查' },
+                                { value: 'pending_review', label: '手动设为待复核' },
                                 { value: 'completed', label: '手动结束（标记为已完成）' },
                               ]}
                             />

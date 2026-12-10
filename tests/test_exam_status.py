@@ -54,8 +54,13 @@ def test_all_subjects_and_cards_publish_reopen_and_legacy_records(exam):
     assert f['view']()['exam_status']=='in_progress'
     r('POST','results/publish',{'group_id':third['id']})
     assert f['view']()['exam_status']=='pending_review'
+    overview = next(item for item in r('GET', 'analysis/exams') if item['id'] == project['id'])
+    assert (overview['exam_status'], overview['published'], overview['cards']) == ('pending_review', 3, 3)
+    home = next(item for item in r('GET', 'workspace/activity')['exams'] if item['id'] == project['id'])
+    assert home['exam_status'] == overview['exam_status']
     r('POST','groups/'+group['id']+'/reopen',{'reason':'成绩复核'})
     assert f['view']()['exam_status']=='in_progress'
+    assert next(item for item in r('GET', 'analysis/exams') if item['id'] == project['id'])['published'] == 2
     r('POST','results/publish',{'group_id':group['id']})
     assert f['view']()['exam_status']=='pending_review'
     with db.connect() as connection:

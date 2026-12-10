@@ -8,6 +8,7 @@ import type { HomeAiPortal } from './homeAiPrompt'
 import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
 import { useResource } from './api'
+import { examPath, examResultsPath, examStatusMeta } from './examNavigation'
 
 const EMPTY_TEACHER_WORKSPACE: TeacherWorkspaceData = {
   summary: {
@@ -67,7 +68,10 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         ['results', '成绩总览', '查看和导出已授权的发布成绩'],
         ['teacher-templates', '制卡中心', '独立设计或导入答题卡并提交审核'],
       ]
-  const inProgressExams = exams.filter(e => e.exam_status !== 'completed')
+  const activeExams = [
+    ...exams.filter(e => e.exam_status === 'pending_review'),
+    ...exams.filter(e => e.exam_status === 'in_progress'),
+  ]
   const quickActionsCard = (
     <Card title="快捷操作" extra={<Button onClick={reloadDashboard} loading={resource.loading || (!admin && teacherWorkspace.loading)}>刷新</Button>}>
       <div className="workflow-grid">
@@ -143,16 +147,23 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
       {canViewActivity && (
         <>
           <ErrorNotice error={activityError} retry={reloadActivity} />
-          <Card title="进行中的考试与阅卷" extra={<Button size="small" loading={activityLoading} onClick={() => void reloadActivity()}>刷新</Button>}>
+          <Card title="考试与阅卷进度" extra={<Button size="small" loading={activityLoading} onClick={() => void reloadActivity()}>刷新</Button>}>
             <Table
               rowKey="id"
               loading={activityLoading && !activityLoaded}
-              dataSource={inProgressExams}
-              locale={{ emptyText: activityError ? '无法加载考试进度' : '暂无进行中的考试项目' }}
+              dataSource={activeExams}
+              locale={{ emptyText: activityError ? '无法加载考试进度' : '暂无进行中或待复核的考试' }}
               columns={[
                 { title: '考试', dataIndex: 'name', render: (name: string, row: any) => <a href={`#/exams/${row.id}`}>{name}</a> },
+                { title: '考试状态', dataIndex: 'exam_status', render: (status: string) => {
+                  const meta = examStatusMeta(status)
+                  return <Tag color={meta.color}>{meta.label}</Tag>
+                } },
                 { title: '已发布题卡', render: (_: unknown, row: any) => `${row.published} / ${row.cards}` },
                 { title: '阅卷进度', render: (_: unknown, row: any) => <Progress percent={row.total ? Math.round((100 * row.completed) / row.total) : 0} format={() => `${row.completed} / ${row.total}`} /> },
+                { title: '操作', render: (_: unknown, row: any) => row.category === 'statistics'
+                  ? <a href={examPath({ projectId: row.id })}>查看统计</a>
+                  : <a href={examResultsPath(row.id)}>查看成绩</a> },
               ]}
             />
           </Card>

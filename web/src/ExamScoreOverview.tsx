@@ -30,38 +30,24 @@ const fmt = (value: unknown, suffix = '') =>
   value === null || value === undefined || value === '' ? '—' : `${value}${suffix}`
 
 export function ExamScoreOverview({
-  initialProjectId,
+  projectId,
   onOpenCard,
 }: {
-  initialProjectId?: string
+  projectId: string
   onOpenCard?: (projectId: string, groupId: string) => void
 }) {
-  const projects = useResource<Row[]>('/projects', [])
   const tags = useResource<Row[]>('/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
-  const [chosenProject, setChosenProject] = useState(initialProjectId || '')
   const [gradeId, setGradeId] = useState('')
   const [classId, setClassId] = useState('')
   const [focusGroupId, setFocusGroupId] = useState('')
   const [includeAbsent, setIncludeAbsent] = useState(false)
 
-  const examProjects = useMemo(() => {
-    const base = projects.data.filter(p => p.category !== 'statistics')
-    if (!schoolFilter) return base
-    return base.filter(p => (p.school_tags || []).includes(schoolFilter))
-  }, [projects.data, schoolFilter])
-
-  const projectId = useMemo(() => {
-    if (chosenProject && examProjects.some(p => p.id === chosenProject)) return chosenProject
-    return examProjects[0]?.id || ''
-  }, [chosenProject, examProjects])
-
   const schoolOptions = useMemo(() => {
     const set = new Set<string>()
     tags.data.filter(t => t.category === 'school').forEach(t => { if (t.name) set.add(t.name) })
-    projects.data.forEach(p => (p.school_tags || []).forEach((s: string) => set.add(s)))
     return [...set].sort().map(s => ({ value: s, label: s }))
-  }, [tags.data, projects.data])
+  }, [tags.data])
 
   const query = useMemo(() => {
     if (!projectId) return null
@@ -78,7 +64,7 @@ export function ExamScoreOverview({
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <ErrorNotice error={projects.error || overview.error} retry={overview.reload} />
+      <ErrorNotice error={overview.error} retry={overview.reload} />
       <Card size="small">
         <Space wrap size={10}>
           <Select
@@ -90,23 +76,6 @@ export function ExamScoreOverview({
             options={schoolOptions}
             onChange={value => {
               setSchoolFilter(value || '')
-              setClassId('')
-              setFocusGroupId('')
-            }}
-          />
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder="选择考试项目"
-            style={{ minWidth: 260, maxWidth: 'min(420px, 85vw)' }}
-            loading={projects.loading}
-            value={projectId || undefined}
-            options={examProjects.map(p => ({
-              value: p.id,
-              label: (p.school_tags?.length ? `${p.name}（${p.school_tags.join('、')}）` : p.name),
-            }))}
-            onChange={value => {
-              setChosenProject(value)
               setGradeId('')
               setClassId('')
               setFocusGroupId('')
@@ -134,6 +103,7 @@ export function ExamScoreOverview({
             onChange={value => {
               setGradeId(value || '')
               setClassId('')
+              setFocusGroupId('')
             }}
           />
           <Select
@@ -160,11 +130,7 @@ export function ExamScoreOverview({
         </Space>
       </Card>
 
-      {!projectId ? (
-        <Card>
-          <Empty description={projects.loading ? '正在加载考试项目…' : '当前筛选下暂无考试项目'} />
-        </Card>
-      ) : focusGroupId ? (
+      {focusGroupId ? (
         <SingleSubjectOverview
           key={focusGroupId}
           groupId={focusGroupId}
