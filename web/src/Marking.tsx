@@ -271,8 +271,26 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>
-    <Drawer title={published?'我的评分记录（成绩已锁定）':reopened?'我的历史与回评（复核中）':'我的历史与回评'} width={840} open={historyOpen} onClose={()=>setHistoryOpen(false)}>
-      <ErrorNotice error={error}/>{published&&<Alert type="warning" showIcon style={{marginBottom:12}} message="成绩已锁定" description="题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中发起复核。"/>}{reopened&&<Alert type="info" showIcon style={{marginBottom:12}} message="复核中 · 可回评" description="管理员已发起成绩复核，当前可回评历史作答或从指定份数起顺序重阅；重新发布成绩后将再次锁定。"/>}<Table rowKey="id" dataSource={history} pagination={{defaultPageSize:50}} scroll={{x:700}} locale={{emptyText:'暂无历史评分'}} columns={[{title:'作答',dataIndex:'id',ellipsis:true},{title:'我的给分',dataIndex:'score'},{title:'实际给分',dataIndex:'final_score',render:v=>v??'待汇总'},{title:'评分时间',dataIndex:'created_at',render:v=>new Date(v*1000).toLocaleString()},{title:'操作',render:(_,row)=>published?<Tag color="red">成绩已锁定</Tag>:<Space><Button disabled={workspace.offline||locked||record?.status==='queued'||record?.status==='conflict'} loading={action.pending===`history:${row.id}`} onClick={()=>reviewHistory(row)}>回评</Button><Button disabled={workspace.offline||locked} onClick={()=>regradeFrom(row)}>从此处重阅</Button></Space>}]}/>
+    <Drawer title={published?'我的评分记录（成绩已锁定）':reopened?'我的历史与回评（复核中）':'我的历史与回评'}
+      width={840} open={historyOpen} onClose={()=>setHistoryOpen(false)} styles={{body:{display:'flex',flexDirection:'column'}}}>
+      <div style={{flexShrink:0}}>
+        <ErrorNotice error={error}/>
+        {published&&<Alert type="warning" showIcon style={{marginBottom:12}} message="成绩已锁定" description="题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中发起复核。"/>}
+        {reopened&&<Alert type="info" showIcon style={{marginBottom:12}} message="复核中 · 可回评" description="管理员已发起成绩复核，当前可回评历史作答或从指定份数起顺序重阅；重新发布成绩后将再次锁定。"/>}
+      </div>
+      <div style={{flex:1,minHeight:0,minWidth:0}}>
+        <Table fitParent rowKey="id" dataSource={history} pagination={{defaultPageSize:50}} scroll={{x:700}} locale={{emptyText:'暂无历史评分'}}
+          columns={[
+            {title:'作答',dataIndex:'id',ellipsis:true},
+            {title:'我的给分',dataIndex:'score'},
+            {title:'实际给分',dataIndex:'final_score',render:v=>v??'待汇总'},
+            {title:'评分时间',dataIndex:'created_at',render:v=>new Date(v*1000).toLocaleString()},
+            {title:'操作',render:(_,row)=>published?<Tag color="red">成绩已锁定</Tag>:<Space>
+              <Button disabled={workspace.offline||locked||record?.status==='queued'||record?.status==='conflict'} loading={action.pending===`history:${row.id}`} onClick={()=>reviewHistory(row)}>回评</Button>
+              <Button disabled={workspace.offline||locked} onClick={()=>regradeFrom(row)}>从此处重阅</Button>
+            </Space>},
+          ]}/>
+      </div>
     </Drawer>
     <Drawer title="评阅进度" width={400} open={progressOpen} onClose={()=>setProgressOpen(false)}>
       <ErrorNotice error={progress.error}/><p>我的任务 {myCompleted} / {myTotal} 份</p><p>正在评阅 {progress.data.my_in_progress||0} · 待重阅 {progress.data.my_regrade_pending||0} · 本题作答 {progress.data.total_submissions||0}</p>
