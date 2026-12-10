@@ -17,6 +17,7 @@ export type ReviewRecordItem = {
   status: string
   score: number | null
   final_score: number | null
+  pending_round?: ReviewRound | null
   score_revision: number
   points: number
   step: number
@@ -199,6 +200,10 @@ export function validateRecordTargetScore(
 export function formatRecordScore(value: number | null | undefined, emptyText = '—'): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return emptyText
   return String(value)
+}
+
+export function formatRecordResult(score: number | null | undefined, pendingRound?: ReviewRound | null): string {
+  return formatRecordScore(score, pendingRound ? `待${roundLabel(pendingRound).label}` : '未结分')
 }
 
 export function formatRecordTimestamp(value: string | number | null | undefined): string {

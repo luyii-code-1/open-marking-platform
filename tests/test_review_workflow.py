@@ -53,6 +53,56 @@ def test_arbitration_is_claimed_before_held_ordinary_work_and_reported_separatel
         assert state['subjective']['arbitration']==1
 
 
+@pytest.mark.parametrize('second_score,expected', [(5, 4.5), (8, None)])
+def test_changed_answer_slice_can_complete_after_old_arbitration_is_void(tmp_path, monkeypatch, second_score, expected):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client)
+        scope = seed(1, 'double')
+        template_id, question_id = scope['template_id'], scope['question_id']
+        assignment = {**scope, 'user_ids': [t[0] for t in teachers[:2]],
+                      'arbitration_mode': 'fixed', 'arbitrator_ids': [teachers[2][0]]}
+        client.post('/api/v1/assignments', json=assignment, headers=admin).raise_for_status()
+
+        def claim(index):
+            return client.post('/api/v1/tasks/claim', json=scope, headers=teachers[index][1]).raise_for_status().json()
+
+        def score(index, task, value):
+            return client.post(f"/api/v1/tasks/{task['id']}/score", headers=teachers[index][1],
+                               json={'score': value, 'idempotency_key': str(uuid4())}).raise_for_status().json()['final_score']
+
+        assert score(0, claim(0), 8) is None
+        assert score(1, claim(1), 5) is None
+        old_arbiter = claim(2)
+        assert score(2, old_arbiter, 8) == 8
+
+        def archived_record():
+            path = f'/api/v1/templates/{template_id}/review-records'
+            return client.get(path, headers=admin, params={'q': old_arbiter['id']}).raise_for_status().json()['items'][0]
+
+        with db.connect() as connection:
+            image = db.put(connection, 'assets', {'purpose': 'answer_image'})
+        path = f"/api/v1/submissions/{old_arbiter['submission_id']}/regions/{question_id}"
+        response = client.put(path, json={'asset_id': image['id'], 'reason': '更正切片'}, headers=admin).raise_for_status()
+        slice_id = response.json()['answer_slice_ids'][question_id]
+        assert archived_record()['pending_round'] == 1
+        assert archived_record()['status'] == 'invalidated' and archived_record()['final_score'] is None
+        first = claim(0)
+        assert first['answer_slice_id'] == slice_id and score(0, first, 4) is None
+        assert archived_record()['pending_round'] == 2 and claim(2) is None
+        second = claim(1)
+        assert second['answer_slice_id'] == slice_id and score(1, second, second_score) == expected
+        if expected is None:
+            assert archived_record()['pending_round'] == 3
+            renewed_arbiter = claim(2)
+            assert renewed_arbiter['id'] != old_arbiter['id'] and renewed_arbiter['answer_slice_id'] == slice_id
+            assert score(2, renewed_arbiter, 6) == 6
+            expected = 6
+        record = archived_record()
+        assert record['pending_round'] is None and record['final_score'] == expected
+        assert record['status'] == 'invalidated' and record['score'] == 8
+
+
 @pytest.mark.parametrize('sheet_only',[False,True])
 def test_objective_reprocess_preserves_identity_overrides_and_subjective_scores(tmp_path,monkeypatch,sheet_only):
     monkeypatch.setattr(db,'ROOT',tmp_path)

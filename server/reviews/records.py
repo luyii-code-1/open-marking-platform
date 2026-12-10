@@ -39,6 +39,17 @@ def review_round(task, question, allocation_round):
     return task.get('review_round') or allocation_round or (1 if question.get('review_mode', 'single') == 'single' else None)
 
 
+def pending_review_round(question, completed_rounds, has_result):
+    ordinary = [round_number for round_number in completed_rounds if round_number != 3]
+    if not ordinary:
+        return 1
+    if question.get('review_mode') != 'double':
+        return None
+    if len(ordinary) == 1:
+        return 1 if ordinary[0] == 2 else 2
+    return 3 if has_result and 3 not in completed_rounds else None
+
+
 def query(db, template, group, *, page, limit, question_id, reviewer_id, round_number, text):
     questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
     base = f' WHERE {RECORD_FILTER}'
@@ -63,9 +74,16 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
         values.extend((text.lower(), text.lower()))
 
     total = db.execute('SELECT count(*) ' + RECORD_SOURCE + base, values).fetchone()[0]
-    rows = db.execute("""SELECT t.body,u.name AS reviewer_name,a.round,r.final_cents,
+    rows = db.execute("""SELECT t.body,u.name AS reviewer_name,a.round,r.final_cents,r.submission_id IS NOT NULL AS has_result,
         json_extract(s.body,'$.candidate_number') AS candidate_number,
-        json_extract(s.body,'$.status') AS submission_status, q.task_id AS queued
+        json_extract(s.body,'$.status') AS submission_status, q.task_id AS queued,
+        CASE WHEN r.final_cents IS NULL AND json_extract(s.body,'$.status')='ready' THEN (
+            SELECT array_agg(CAST(v.body::jsonb #>> '{review_round}' AS INTEGER))
+            FROM objects v WHERE v.kind='tasks' AND v.deleted=0
+              AND v.body::jsonb #>> '{submission_id}'=s.id
+              AND v.body::jsonb #>> '{question_id}'=json_extract(t.body,'$.question_id')
+              AND v.body::jsonb #>> '{status}'='completed' AND v.body::jsonb #>> '{score_cents}' IS NOT NULL
+        ) END AS completed_rounds
         """ + RECORD_SOURCE + base + ' ORDER BY t.rowid DESC LIMIT ? OFFSET ?',
         [*values, limit, (page - 1) * limit]).fetchall()
     reviewers = db.execute("""SELECT DISTINCT json_extract(t.body,'$.user_id') AS id, u.name
@@ -81,6 +99,9 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
     for row in rows:
         task = json.loads(row['body'])
         question = questions.get(task['question_id'])
+        pending_round = None
+        if question and row['submission_status'] == 'ready' and row['final_cents'] is None:
+            pending_round = pending_review_round(question, row['completed_rounds'] or (), row['has_result'])
         # A removed question can still have a score with useful historical context.
         eligible = not locked and task['status'] == 'completed' and row['submission_status'] == 'ready' and question is not None
         items.append({
@@ -89,6 +110,7 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
             'reviewer_id': task['user_id'], 'reviewer_name': row['reviewer_name'] or task['user_id'],
             'round': review_round(task, question or {'review_mode': 'unknown'}, row['round']),
             'status': task['status'], 'score': as_points(task['score_cents']), 'final_score': as_points(row['final_cents']),
+            'pending_round': pending_round,
             'score_revision': task.get('score_revision', 0), 'points': question['points'] if question else None,
             'step': question.get('step', .5) if question else None, 'queued': row['queued'] is not None,
             'can_edit': eligible, 'can_regrade': eligible and row['queued'] is None and reviewer_available(task, assignments.get(task['question_id'])),

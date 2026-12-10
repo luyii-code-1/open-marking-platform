@@ -14,6 +14,7 @@ import {
   auditTaskPath,
   buildReviewRecordsQuery,
   clampReviewRecordsLimit,
+  formatRecordResult,
   formatRecordScore,
   formatRecordTimestamp,
   historyActionMeta,
@@ -566,14 +567,14 @@ export function ReviewRecords({
                 render: (value: string, row) => value || row.reviewer_id || '—',
               },
               {
-                title: '当前得分',
+                title: '评阅给分',
                 dataIndex: 'score',
                 render: (value: number | null) => formatRecordScore(value),
               },
               {
                 title: '采用分',
                 dataIndex: 'final_score',
-                render: (value: number | null) => formatRecordScore(value, '未结分'),
+                render: (value: number | null, row) => formatRecordResult(value, row.pending_round),
               },
               {
                 title: '状态',
@@ -732,7 +733,7 @@ export function ReviewRecords({
                 {
                   key: 'final',
                   label: '当前采用分',
-                  children: formatRecordScore(activeHistoryTask?.final_score, '未结分'),
+                  children: formatRecordResult(activeHistoryTask?.final_score, activeHistoryTask?.pending_round),
                 },
               ]}
             />
