@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Drawer, Empty, Segmented, Space, Tag, Typography } from 'antd'
+import { Alert, Drawer, Empty, Segmented, Space, Typography } from 'antd'
 import { ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { request, requestBlob } from './api'
@@ -65,17 +65,9 @@ async function redactInBrowser(source: FullSheetPageSource, blob: Blob): Promise
     for (const [rx, ry, rw, rh] of boxes) {
       ctx.fillStyle = '#ffffff'
       ctx.fillRect(rx, ry, rw, rh)
-      ctx.strokeStyle = '#cbd5e1'
-      ctx.lineWidth = 2
-      ctx.strokeRect(rx + 1, ry + 1, Math.max(2, rw - 2), Math.max(2, rh - 2))
-      ctx.fillStyle = '#64748b'
-      ctx.font = `${Math.max(14, Math.min(26, Math.floor(rh * 0.14)))}px sans-serif`
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('考生信息已脱敏隐藏', rx + rw / 2, ry + rh / 2)
     }
     const sanitizedBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(result => (result ? resolve(result) : reject(new Error('生成脱敏全卷失败'))), 'image/jpeg', 0.92)
+      canvas.toBlob(result => (result ? resolve(result) : reject(new Error('无法加载全卷'))), 'image/jpeg', 0.92)
     })
     return {
       key: source.key,
@@ -169,12 +161,7 @@ export function FullSheetViewer({
 
   return (
     <Drawer
-      title={
-        <Space>
-          <span>查看全卷（已脱敏）</span>
-          <Tag color="blue">浏览器本地自动去个人信息</Tag>
-        </Space>
-      }
+      title="全卷"
       width="min(960px, 94vw)"
       open={open}
       onClose={onClose}
@@ -240,11 +227,11 @@ export function FullSheetViewer({
           onPointerCancel={() => { drag.current = null }}
         >
           {loading ? (
-            <Empty description="正在加载并处理全卷脱敏图像…" />
+            <Empty description="正在加载全卷…" />
           ) : current ? (
             <img
               src={current.url}
-              alt="脱敏全卷"
+              alt="答卷全图"
               draggable={false}
               style={{
                 maxWidth: '100%',

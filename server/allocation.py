@@ -28,7 +28,9 @@ def allocation_current(db, question, assignment, signature):
             OR (a.round=3 AND a.user_id NOT IN (SELECT value FROM json_each(?))))
         AND NOT EXISTS(SELECT 1 FROM objects t INDEXED BY object_task_answer WHERE t.kind='tasks' AND t.deleted=0
             AND json_extract(t.body,'$.submission_id')=+a.submission_id AND json_extract(t.body,'$.question_id')=+a.question_id
-            AND json_extract(t.body,'$.user_id')=a.user_id AND (json_extract(t.body,'$.status')='completed'
+            AND json_extract(t.body,'$.user_id')=a.user_id AND (json_extract(t.body,'$.status') IN ('completed','reported')
+                OR (json_extract(t.body,'$.exception_assignment') IS NOT NULL
+                    AND json_extract(t.body,'$.status') IN ('assigned','skipped','expired','claimed'))
                 OR (json_extract(t.body,'$.status')='claimed' AND json_extract(t.body,'$.expires_at')>?))) LIMIT 1""",
         (question['id'], json.dumps(ordinary), json.dumps(arbiters), time.time())).fetchone()
     return stale is None
@@ -84,13 +86,15 @@ def ensure(db, template, question, assignment):
     active = {}
     now = time.time()
     for task in sorted(tasks, key=lambda t: t['created_at']):
-        if task['status'] == 'completed' or (task['status'] == 'claimed' and task['expires_at'] > now):
+        status=task['status']
+        if (status in ('completed','reported') or (status=='claimed' and task['expires_at']>now)
+            or (task.get('exception_assignment') and status in ('assigned','skipped','expired','claimed'))):
             active.setdefault(task['submission_id'], []).append(task)
     db.execute('DELETE FROM review_allocations WHERE question_id=?', (qid,))
     counts = {u: 0 for u in ordinary}
     records = []
     for sid in submissions:
-        pinned = active.get(sid, [])[:slots]
+        pinned = [task for task in active.get(sid, []) if task.get('review_round')!=3][:slots]
         for task in pinned:
             if task['user_id'] in counts:
                 counts[task['user_id']] += 1
@@ -124,8 +128,11 @@ def ensure(db, template, question, assignment):
                 heapq.heappush(ranked, entry)
         for round_number, teacher in enumerate(chosen, 1):
             allocations.append((sid, round_number, teacher))
-        if len(active.get(sid, [])) > slots:
-            uid = active[sid][2]['user_id']
+        papers=active.get(sid, [])
+        arbitration=next((task for task in papers if task.get('review_round')==3),None)
+        if not arbitration and slots==2 and len(papers)>slots:arbitration=papers[2]
+        if arbitration:
+            uid = arbitration['user_id']
             if uid not in arbiter_ids:
                 retained = True
             allocations.append((sid, 3, uid))
@@ -176,7 +183,8 @@ def progress(db, template_id, question_id, assignment, user_id=None):
         JOIN objects s ON s.id=a.submission_id AND s.deleted=0
         LEFT JOIN review_results r ON r.submission_id=a.submission_id AND r.question_id=a.question_id
         WHERE a.template_id=? AND a.question_id=? AND json_extract(s.body,'$.status')='ready'
-          AND (a.round != 3 OR r.final_cents IS NULL OR EXISTS(
+          AND ((a.round != 3 AND NOT COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides',a.question_id),false))
+               OR r.final_cents IS NULL OR EXISTS(
               SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
               AND json_extract(t.body,'$.submission_id')=a.submission_id
               AND json_extract(t.body,'$.question_id')=a.question_id

@@ -226,4 +226,5 @@
 .project-edit-danger-text{display:grid;gap:2px;min-width:0;flex:1}
 .exception-actions-panel{padding:12px 14px;border:1px solid #d6e4ff;border-radius:8px;background:#f7faff;display:grid;gap:10px}
 .exception-actions-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.exception-review-form{display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--ant-color-border-secondary,#d6e4ff)}
 @media(prefers-reduced-motion:reduce){.storage-conn-row{transition:none}}

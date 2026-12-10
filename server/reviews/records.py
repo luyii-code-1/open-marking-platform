@@ -19,7 +19,7 @@ RECORD_FILTER = """t.kind='tasks' AND t.deleted=0 AND s.deleted=0
     AND json_extract(t.body,'$.template_id')=?
     AND json_extract(t.body,'$.status') IN ('completed','invalidated')
     AND json_extract(t.body,'$.score_cents') IS NOT NULL"""
-AUDIT_ACTIONS = {'review.score': 'score', 'review.change': 'change',
+AUDIT_ACTIONS = {'review.score': 'score', 'review.exception-score': 'score', 'review.change': 'change',
                  'review.restore': 'restore', 'review.regrade': 'regrade'}
 
 

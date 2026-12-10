@@ -182,7 +182,13 @@ def list_route(kind):
             assigned=[a for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))]
             templates={a['template_id'] for a in assigned}
             if kind=='assignments': return assigned
-            if kind=='templates': return [t for t in values if t['id'] in templates]
+            from .review import delegated_questions
+            delegated=delegated_questions(db,current['id'])
+            if kind=='templates':
+                allowed_ids={tid for tid,_ in delegated}
+                return [t if t['id'] in templates else {**t,'questions':[q for q in t['questions']
+                        if (t['id'],q['id']) in delegated]} for t in values if t['id'] in templates or t['id'] in allowed_ids]
+            templates.update(tid for tid,_ in delegated)
             groups={t['group_id'] for t in objects(db,'templates') if t['id'] in templates}
             from .visibility import result_groups
             groups.update(result_groups(db,current['id']))

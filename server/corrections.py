@@ -59,11 +59,13 @@ def reason(body):
 
 
 def invalidate(db,submission,question_ids,actor):
+    if overrides := submission.get('subjective_overrides'):
+        submission['subjective_overrides'] = {qid: amount for qid, amount in overrides.items() if qid not in question_ids}
     for question_id in question_ids:
         db.execute('DELETE FROM review_results WHERE submission_id=? AND question_id=?',(submission['id'],question_id))
         db.execute('DELETE FROM allocation_state WHERE question_id=?',(question_id,))
     for task in find(db,'tasks',submission_id=submission['id']):
-        if task['question_id'] in question_ids and task['status'] not in ('invalidated','expired'):
+        if task['question_id'] in question_ids and task['status']!='invalidated' and (task['status']!='expired' or task.get('exception_assignment')):
             db.execute('DELETE FROM regrade_queue WHERE task_id=?',(task['id'],))
             task.update(status='invalidated',invalidated_at=time.time())
             put(db,'tasks',task,actor)

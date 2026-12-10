@@ -30,7 +30,9 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const historyVersion=useRef(0),historyContext=useRef('');historyContext.current=`${templateId}:${questionId}`
   const progress=useResource<Row>(templateId&&questionId?`/review-progress?template_id=${templateId}&question_id=${questionId}`:null,{} as Row)
   useEffect(() => { if(groupId && !templateId) { const published=templates.data.find(t=>t.id===groups.data.find(g=>g.id===groupId)?.template_id); if(published)setTemplateId(published.id) } },[groupId,templateId,templateResource.data,groups.data])
-  const record=workspace.records.find(r=>r.task.id===task?.id)
+  const [reportedRecord,setReportedRecord]=useState<ReviewRecord|null>(null)
+  const reported=task?.status==='reported'
+  const record=workspace.records.find(r=>r.task.id===task?.id)||(reported?reportedRecord:null)
   const template = templates.data.find(t => t.id === templateId), question = record?.question||template?.questions.find(q => q.id === questionId)
   const group=groups.data.find(g=>g.id===template?.group_id),subject=subjects.data.find(s=>s.id===group?.subject_id),project=projects.data.find(p=>p.id===subject?.project_id)
   const published=group?.frozen!==undefined?Boolean(group.frozen):Boolean((progress.data as Row|undefined)?.published)
@@ -39,12 +41,13 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const [saveState,setSaveState]=useState(''),saveVersion=useRef(0),restored=useRef(false),submitted=useRef<string|null>(null)
   const ahead=useRef<{from:string;work:Promise<ReviewRecord|null>}|null>(null)
   const locked=busy||workspace.updateLocked||!!workspace.storageError
-  const editable=record?.status==='draft'&&!locked&&!published
+  const editable=record?.status==='draft'&&!locked&&!published&&!reported
+  const reportable=!!record&&!locked&&!published&&!reported&&['draft','confirmed'].includes(record.status)
   const pageRef=useRef<HTMLDivElement>(null),scoreRef=useRef<HTMLDivElement>(null)
   const [historyOpen,setHistoryOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[progressOpen,setProgressOpen]=useState(false),[fullSheetOpen,setFullSheetOpen]=useState(false)
   const [reportTaskId,setReportTaskId]=useState('')
   const overlayOpen=historyOpen||settingsOpen||progressOpen||fullSheetOpen||!!reportTaskId
-  function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen)focusScoreInput(scoreRef.current)})}
+  function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen&&!reported)focusScoreInput(scoreRef.current)})}
   useLayoutEffect(()=>{
     const page=pageRef.current;if(!page)return
     const resize=()=>page.style.setProperty('--marking-height',`${Math.max(240,(window.visualViewport?.height??window.innerHeight)-page.getBoundingClientRect().top-12)}px`)
@@ -53,14 +56,22 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     return()=>{window.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('resize',resize);observer.disconnect()}
   },[])
   useEffect(()=>{if(!editable||overlayOpen)return;const frame=requestAnimationFrame(()=>focusScoreInput(scoreRef.current));return()=>cancelAnimationFrame(frame)},[task?.id,editable,overlayOpen])
-  useUnsavedChanges(saveState==='正在保存本地草稿'||saveState==='本地保存失败'||(record?.status==='draft'&&scoreText!==String(record.task.score??'')))
+  useUnsavedChanges(!reported&&(saveState==='正在保存本地草稿'||saveState==='本地保存失败'||(record?.status==='draft'&&scoreText!==String(record.task.score??''))))
   function showRecord(row:ReviewRecord){
     ++saveVersion.current;submitted.current=null;started.current=Date.now();setTemplateId(row.template.id);setQuestionId(row.question.id);setTask(row.task)
+    setReportedRecord(null)
     const text=row.draftText??String(row.draft??'')
     setScoreText(text);setScoreError(text?scoreInputError(text,row.question.points,row.question.step):'')
     setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0});setZoom(1)
   }
-  function clearTask(){++saveVersion.current;setTask(null);setScoreText('');setScoreError('');setSkipWarn(false);setSaveState('')}
+  function clearTask(){++saveVersion.current;setTask(null);setReportedRecord(null);setScoreText('');setScoreError('');setSkipWarn(false);setSaveState('')}
+  function showReported(id:string){
+    if(task?.id!==id||!record)return
+    ++saveVersion.current
+    setReportedRecord(record);setTask({...task,status:'reported'});setScoreText('-1');setScoreError('');setSkipWarn(false);setSaveState('')
+    void forgetReview(workspace.user.id,id,true).catch(e=>setError((e as Error).message))
+    void progress.reload()
+  }
   useEffect(()=>{if(initialTemplateId||!workspace.ready||restored.current)return;restored.current=true;const drafts=workspace.records.filter(r=>r.status==='draft'&&(!groupId||r.template.group_id===groupId));const row=drafts.find(hasUnsentReview)||drafts.at(-1);if(row)showRecord(row)},[workspace.ready,workspace.records,groupId])
 
   const [pan, setPan] = useState({ x: 0, y: 0 }), drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
@@ -155,9 +166,9 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     refocusScore()
   }
   useEffect(()=>{
-    if(!record||record.status!=='confirmed'||busy)return
+    if(!record||record.status!=='confirmed'||busy||reported)return
     if(task?.status!=='completed'||task.score_revision!==record.task.score_revision){setTask(record.task);setScoreText(String(record.task.score??''))}
-  },[record?.status,record?.task.score_revision,busy])
+  },[record?.status,record?.task.score_revision,busy,reported])
   async function skip() {
     if(!task||locked||workspace.offline||record?.status!=='draft')return
     if(value===null&&!skipWarn){setSkipWarn(true);refocusScore();return}
@@ -182,12 +193,12 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   function openHistory(){setHistoryOpen(true);void loadHistory()}
   async function reviewHistory(row:Row){
     if(published){message.warning('成绩已锁定，不可回评');return}
-    if(record?.status==='draft'&&value!==null&&record.task.id!==row.id&&!window.confirm('当前给分尚未提交，确认先回评历史作答？本地草稿会保留。'))return
+    if(!reported&&record?.status==='draft'&&value!==null&&record.task.id!==row.id&&!window.confirm('当前给分尚未提交，确认先回评历史作答？本地草稿会保留。'))return
     await action.run(`history:${row.id}`,async()=>{try{await openTask(await request<Row>(`/tasks/${row.id}`));setHistoryOpen(false)}catch(e){setError((e as Error).message)}})
   }
   async function previous(){
     if(published){message.warning('成绩已锁定，不可回评上一份');return}
-    if(record?.status==='draft'&&value!==null&&!window.confirm('当前给分尚未提交，确认回评上一份？本地草稿会保留。'))return
+    if(!reported&&record?.status==='draft'&&value!==null&&!window.confirm('当前给分尚未提交，确认回评上一份？本地草稿会保留。'))return
     await action.run('previous',async()=>{try{
       const rows=await loadHistory();if(!rows)return
       const row=previousReview(rows,task?.id)
@@ -206,8 +217,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         {onExit&&<Button onClick={leave}>退出阅卷</Button>}<Button icon={<HistoryOutlined/>} disabled={!question||workspace.offline||locked} onClick={openHistory}>{published?'评分记录':'历史'}</Button>
         <Button icon={<BarChartOutlined/>} disabled={!question} onClick={()=>setProgressOpen(true)}>进度</Button>
         {task&&question&&<Dropdown disabled={!task||workspace.offline} menu={{items:[
-          {key:'full-sheet',label:'查看全卷（已脱敏）',onClick:()=>setFullSheetOpen(true)},
-          {key:'report-exception',label:'报告异常卷',disabled:published,onClick:()=>setReportTaskId(task.id)},
+          {key:'full-sheet',label:'查看全卷',onClick:()=>setFullSheetOpen(true)},
+          {key:'report-exception',label:'报告异常卷',disabled:!reportable,onClick:()=>setReportTaskId(task.id)},
         ]}}><Button icon={<MoreOutlined/>} disabled={!task||workspace.offline}>更多</Button></Dropdown>}
         <Button icon={<SettingOutlined/>} onClick={()=>setSettingsOpen(true)}>设置</Button>
       </Space>
@@ -233,21 +244,21 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         </div>
       </section>
       <aside className="marking-score-panel" aria-label="评分板">
-        <div className="marking-score-heading"><strong>评分板</strong><span>{question.review_mode==='double'?'双评盲评':'单评'} · 满分 {question.points}</span>{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task.regrading&&<Tag color="orange">重阅</Tag>}</div>
+        <div className="marking-score-heading"><strong>评分板</strong><span>{question.review_mode==='double'?'双评盲评':'单评'} · 满分 {question.points}</span>{reported&&<Tag color="orange">已报告异常</Tag>}{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task.regrading&&<Tag color="orange">重阅</Tag>}</div>
         <div className="marking-score-body">
           <div className="marking-score-entry" ref={scoreRef}>
-            <label htmlFor="marking-score">给分 <span>Enter 提交</span></label>
+            <label htmlFor="marking-score">给分 {!reported&&<span>Enter 提交</span>}</label>
             <Input id="marking-score" aria-label="给分" aria-describedby="marking-score-hint" aria-invalid={!!scoreError||skipWarn}
               readOnly={!editable} status={scoreError||skipWarn?'error':undefined} size="large" inputMode="decimal" autoComplete="off"
               value={scoreText} onChange={e=>editScore(e.target.value)} onPressEnter={e=>{e.preventDefault();if(!e.nativeEvent.isComposing&&!e.repeat)void submit()}}/>
-            <div id="marking-score-hint" className={published||scoreError||skipWarn?'marking-score-hint error':'marking-score-hint'} role={scoreError||skipWarn?'alert':undefined}>{published?'成绩已锁定，不可修改评分或回评':scoreError||(skipWarn?'再次点下一份可跳过当前作答':'输入分数或选择预设，然后按 Enter')}</div>
+            <div id="marking-score-hint" className={published||scoreError||skipWarn?'marking-score-hint error':'marking-score-hint'} role={scoreError||skipWarn?'alert':undefined}>{reported?'等待核查':published?'成绩已锁定，不可修改评分或回评':scoreError||(skipWarn?'再次点下一份可跳过当前作答':'输入分数或选择预设，然后按 Enter')}</div>
           </div>
-          <div className="score-presets" aria-label="预设分值">{scorePresets(question.points,Math.max(step,question.step??.5)).filter(n=>!scoreInputError(String(n),question.points,question.step)).map(n=><Button key={n} type={value===n?'primary':'default'} disabled={!editable} onClick={()=>{editScore(String(n));refocusScore()}}>{n}</Button>)}</div>
+          {!reported&&<><div className="score-presets" aria-label="预设分值">{scorePresets(question.points,Math.max(step,question.step??.5)).filter(n=>!scoreInputError(String(n),question.points,question.step)).map(n=><Button key={n} type={value===n?'primary':'default'} disabled={!editable} onClick={()=>{editScore(String(n));refocusScore()}}>{n}</Button>)}</div>
           <Checkbox checked={automatic} onChange={e=>{setAutomatic(e.target.checked);refocusScore()}}>评分后自动下一份</Checkbox>
-          <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending==='score'} onClick={submit}>评分 / Enter</Button>
+          <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending==='score'} onClick={submit}>评分 / Enter</Button></>}
           <div className="marking-page-actions">
             <Button icon={<ArrowLeftOutlined/>} disabled={published||locked||workspace.offline||record?.status==='queued'||record?.status==='conflict'} loading={action.pending==='previous'} onClick={previous}>上一份</Button>
-            <Button icon={<ArrowRightOutlined/>} disabled={published||locked||(workspace.offline&&editable)} loading={action.pending==='skip'} onClick={()=>record?.status==='draft'?skip():next()}>下一份</Button>
+            <Button type={reported?'primary':'default'} icon={<ArrowRightOutlined/>} disabled={published||locked||(workspace.offline&&editable)} loading={action.pending==='skip'||action.pending==='claim'} onClick={()=>!reported&&record?.status==='draft'?skip():next()}>下一份</Button>
           </div>
 
         </div>
@@ -273,7 +284,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <Space direction="vertical" size={20} style={{width:'100%'}}><label>评分步进 <InputNumber aria-label="评分步进" min={.01} max={10} value={step} onChange={n=>setStep(n||.5)}/></label><Typography.Text type="secondary">预设分值只填入给分框，按 Enter 或“评分”后提交。</Typography.Text>
       {admin&&group&&subject&&project&&<Button href={examPath({projectId:project.id,subjectId:subject.id,gradeId:group.grade_id,groupId:group.id,section:'marking'})}>阅卷分配</Button>}</Space>
     </Drawer>
-    <MarkingExceptionReport taskId={reportTaskId} onClose={()=>setReportTaskId('')} afterClose={refocusScore}/>
+    <MarkingExceptionReport taskId={reportTaskId} onClose={()=>setReportTaskId('')} onReported={showReported}
+      beforeReport={()=>settleReviewWrites(workspace.user.id)} afterClose={refocusScore}/>
     <FullSheetViewer taskId={task?.id||''} open={fullSheetOpen} onClose={()=>setFullSheetOpen(false)} afterClose={refocusScore}/>
   </div>
 }

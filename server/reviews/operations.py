@@ -85,9 +85,13 @@ def inspect(db, template_id, body):
         changes = [change for change, _ in batch]
         amounts = {change.task['id']: change.amount for change in changes}
         if body.action == 'regrade':
+            if question_id in submission.get('subjective_overrides', {}):
+                raise HTTPException(409, '本题已核定采用分')
             after = before
         else:
-            after = adopted_score(question, [{**task, 'score_cents': amounts.get(task['id'], task['score_cents'])} for task in tasks])
+            after = submission.get('subjective_overrides', {}).get(question_id)
+            if after is None:
+                after = adopted_score(question, [{**task, 'score_cents': amounts.get(task['id'], task['score_cents'])} for task in tasks])
         answers.append(Answer(submission, question, before, after, changes))
         state.append({'submission_id': submission_id, 'question': question, 'final': before,
                       'scores': [(t['id'], t.get('score_revision', 0), t['score_cents']) for t in tasks],

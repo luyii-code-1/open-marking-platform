@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Alert, App, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
-import { describeStatus, download, send, useResource, type Row } from './api'
+import { announceChanges, describeStatus, download, send, useResource, type Row } from './api'
 import { AssetImage } from './components'
 import { ErrorNotice } from './EntityTable'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
@@ -12,6 +12,7 @@ import { useReviewWorkspace } from './ReviewWorkspace'
 import { cardScopeLabel, examPath, unassignedGrade } from './examNavigation'
 import { HierarchyPicker } from './HierarchyPicker'
 import { EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash } from './reviewRecordsModel'
+import { reviewExceptionLabel, reviewExceptionOptions } from './reviewExceptionCategories'
 
 const kinds: Record<string, string> = {
   automatic: '自动检查',
@@ -24,6 +25,12 @@ const rules: Record<string, string> = {
   blank_answers: '客观题留空数量',
   same_answer_run: '连续相同选项',
   invalid_single: '单选题多选',
+}
+const reviewActions = { review: '立即重批', assign: '改派教师', force: '强制给分' } as const
+type ReviewAction = keyof typeof reviewActions
+const taskLabels: Record<string, string> = {
+  reported: '待核查', skipped: '已跳过', assigned: '待阅卷', claimed: '评阅中',
+  expired: '待领取', completed: '已评分', invalidated: '已失效',
 }
 
 export function Exceptions({
@@ -50,9 +57,14 @@ export function Exceptions({
   const group = groupId || selectedGroup
   const [schoolTag, setSchoolTag] = useState('')
   const [status, setStatus] = useState<string | undefined>('open')
+  const [category, setCategory] = useState<string>()
   const [selected, setSelected] = useState<string[]>([])
   const [detailId, setDetailId] = useState('')
   const [resolution, setResolution] = useState('')
+  const [reviewAction, setReviewAction] = useState<ReviewAction>()
+  const [reviewScore, setReviewScore] = useState<number | null>(null)
+  const [reviewer, setReviewer] = useState<string>()
+  const [reviewReason, setReviewReason] = useState('')
   const [bulk, setBulk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [savingRules, setSavingRules] = useState(false)
@@ -81,10 +93,12 @@ export function Exceptions({
     ...(group ? { group_id: group } : {}),
     ...(status ? { status } : {}),
     ...(schoolTag ? { school_tag: schoolTag } : {}),
+    ...(category ? { category } : {}),
   })
   const list = useResource<Row[]>(`/exceptions?${queryParams}`, [])
   const configuration = useResource<Record<string, any>>(group ? `/groups/${group}/anomaly-rules` : null, {}, { live: false })
   const details = useResource<any>(detailId ? `/exceptions/${detailId}` : null, null)
+  const reviewers = useResource<Row[]>(detailId && reviewAction === 'assign' ? `/exceptions/${detailId}/reviewers` : null, [])
   const { message } = App.useApp()
 
   useEffect(() => {
@@ -94,6 +108,33 @@ export function Exceptions({
 
   async function refreshExceptionContext() {
     await Promise.all([list.reload(), detailId ? details.reload() : Promise.resolve()])
+  }
+
+  function selectReviewAction(action?: ReviewAction) {
+    setReviewAction(action)
+    setReviewScore(null)
+    setReviewer(undefined)
+    setReviewReason('')
+  }
+
+  async function submitReview(action: ReviewAction) {
+    if (busy || !detailId) return
+    setBusy(true)
+    try {
+      await send(`/exceptions/${detailId}/review`, {
+        action,
+        ...(action === 'assign' ? { user_id: reviewer } : { score: reviewScore }),
+        reason: reviewReason.trim(),
+      })
+      selectReviewAction()
+      announceChanges(['exceptions', 'tasks', 'review-projects', 'review-task-progress', 'review-progress', 'review-allocation-progress', 'results'])
+      await refreshExceptionContext()
+      message.success(action === 'assign' ? '已改派作答' : action === 'force' ? '采用分已保存' : '重批已保存')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function resolve(ids: string[]) {
@@ -133,6 +174,7 @@ export function Exceptions({
 
   const item = details.data?.exception
   const scope = details.data?.context
+  const subjective = scope?.subjective_question
   const currentGroupObj = groups.data.find(g => g.id === (scope?.group_id || group))
   const currentProjectObj = projects.data.find(
     p => p.id === (scope?.project_id || subjects.data.find(s => s.id === currentGroupObj?.subject_id)?.project_id),
@@ -207,17 +249,22 @@ export function Exceptions({
         )
       : undefined
 
-  const hasObjectiveWork = Boolean(!statistics && effectiveGroupId && effectiveSubmissionId)
+  const hasObjectiveWork = Boolean(!statistics && item?.kind === 'automatic' && effectiveGroupId && effectiveSubmissionId)
+  const scanIssue = item?.kind !== 'exception' || !item.category || item.category === 'scan'
   const isPairedBatch = scope?.batch_status === 'paired'
-  const hasPageWork = Boolean(effectiveGroupId && effectivePageId && !isPairedBatch)
-  const hasSubmissionWork = Boolean(effectiveGroupId && effectiveSubmissionId)
-  const hasBatchWork = Boolean(effectiveBatchId)
+  const hasPageWork = Boolean(scanIssue && effectiveGroupId && effectivePageId && !isPairedBatch)
+  const hasSubmissionWork = Boolean(scanIssue && effectiveGroupId && effectiveSubmissionId)
+  const hasBatchWork = Boolean(scanIssue && effectiveBatchId)
   const canResumeBatch = Boolean(
     hasBatchWork && !isFrozen && !isPurged && scope?.batch_status === 'frozen',
   )
   const missingTargets = Boolean(
     details.data && !effectivePageId && !effectiveSubmissionId && !effectiveBatchId && !effectiveTaskId,
   )
+  const canReview = Boolean(subjective && item.status === 'open' && !isFrozen)
+  const canSubmitReview = Boolean(canReview && (reviewAction === 'force' || !isPurged)
+    && (reviewAction === 'assign' ? reviewer && !reviewers.loading && !reviewers.error
+      : reviewScore !== null && (reviewAction !== 'force' || reviewReason.trim())))
 
   const anomalyView = (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -269,6 +316,9 @@ export function Exceptions({
               setSelected([])
             }}
           />
+          <Select allowClear placeholder="全部异常类别" style={{ minWidth: 150 }} value={category}
+            options={[...reviewExceptionOptions, { value: 'unclassified', label: '未分类' }]}
+            onChange={value => { setCategory(value); setSelected([]) }} />
           <Button onClick={() => download(`/exports/exceptions?${queryParams}`, '异常核查.csv').catch(e => message.error(e.message))}>
             导出
           </Button>
@@ -289,7 +339,7 @@ export function Exceptions({
           dataSource={list.data}
           rowSelection={{ selectedRowKeys: selected, onChange: keys => setSelected(keys.map(String)) }}
           columns={[
-            { title: '类型', dataIndex: 'kind', render: value => kinds[value] || value },
+            { title: '类型', render: (_, row) => row.kind === 'exception' ? reviewExceptionLabel(row.category) : kinds[row.kind] || row.kind },
             ...(!groupId
               ? [
                   {
@@ -352,6 +402,7 @@ export function Exceptions({
                   onClick={() => {
                     setDetailId(row.id)
                     setResolution(row.resolution || '')
+                    selectReviewAction()
                   }}
                 >
                   查看与处理
@@ -409,10 +460,14 @@ export function Exceptions({
         title="查看与核查"
         open={!!detailId}
         onCancel={() => setDetailId('')}
+        maskClosable={!busy}
+        closable={!busy}
+        keyboard={!busy}
+        cancelButtonProps={{ disabled: busy }}
         confirmLoading={busy}
-        okButtonProps={{ disabled: !resolution.trim() || details.loading || !!details.error }}
-        onOk={() => void resolve([detailId])}
-        okText="确认无误并记录结论"
+        okButtonProps={{ disabled: details.loading || !!details.error || (reviewAction ? !canSubmitReview : !resolution.trim()), danger: reviewAction === 'force' }}
+        onOk={() => void (reviewAction ? submitReview(reviewAction) : resolve([detailId]))}
+        okText={reviewAction === 'assign' ? '确认改派' : reviewAction === 'review' ? '提交评分' : reviewAction === 'force' ? '保存采用分' : '记录结论'}
       >
         <ErrorNotice error={details.error} retry={details.reload} />
         {details.loading && (
@@ -429,26 +484,29 @@ export function Exceptions({
                 考试: scope.project,
                 科目: scope.subject,
                 题卡: scope.group,
+                题目: subjective && `第 ${subjective.label} 题`,
                 ...(!statistics ? { 考场备注: scope.room } : {}),
                 准考证号: scope.candidate_number,
                 姓名: scope.student_name,
-                类型: kinds[item.kind] || item.kind,
+                类型: item.kind === 'exception' ? reviewExceptionLabel(item.category) : kinds[item.kind] || item.kind,
                 说明: item.reason,
-                原核查结论: item.resolution,
-              }).map(([label, value]) => ({ label, children: String(value || '—') }))}
+                核查结论: item.resolution,
+                采用分: item.review_action?.request?.action === 'force' ? `${item.review_action.request.amount / 100} 分` : undefined,
+              }).filter(([, value]) => value).map(([label, value]) => ({ label, children: String(value) }))}
             />
 
             <div className="exception-actions-panel">
               <div className="exception-actions-head">
                 <Space wrap size={6}>
-                  <Typography.Text strong>关联业务处理</Typography.Text>
-                  <Tag color={isFrozen ? 'blue' : undefined}>{isFrozen ? '题卡已发布锁定' : '题卡未锁定'}</Tag>
+                  <Typography.Text strong>处理</Typography.Text>
+                  {isFrozen && <Tag color="blue">成绩已锁定</Tag>}
                   {isPurged && <Tag color="orange">原卷文件已清理</Tag>}
-                  {scope?.batch_status && <Tag>批次：{describeStatus(scope.batch_status)}</Tag>}
-                  {scope?.task_status && <Tag>阅卷任务：{describeStatus(scope.task_status)}</Tag>}
+                  {scope?.batch_status && !isPairedBatch && <Tag>{describeStatus(scope.batch_status)}</Tag>}
+                  {scope?.task_status && taskLabels[scope.task_status] &&
+                    <Tag color={item.status === 'open' ? 'orange' : undefined}>{item.status === 'open' && ['reported', 'skipped'].includes(scope.task_status) ? '待核查' : taskLabels[scope.task_status]}</Tag>}
                 </Space>
                 <Button size="small" loading={details.loading} onClick={() => void refreshExceptionContext()}>
-                  刷新状态
+                  刷新
                 </Button>
               </div>
 
@@ -456,8 +514,7 @@ export function Exceptions({
                 <Alert
                   type="info"
                   showIcon
-                  message="当前题卡成绩已发布锁定，扫描纠正、客观题改选重批与主观题回评已禁用。"
-                  description="如需修改原卷或重新评分，请先在「成绩」中发起成绩复核后再操作。"
+                  message="请先发起成绩复核"
                   action={
                     resultsPath && (
                       <Button size="small" href={resultsPath} onClick={() => setDetailId('')}>
@@ -465,14 +522,6 @@ export function Exceptions({
                       </Button>
                     )
                   }
-                />
-              )}
-
-              {isPurged && (
-                <Alert
-                  type="warning"
-                  showIcon
-                  message="该考试的扫描原卷文件已清理，无法纠正原图、补扫换页或重新识别。"
                 />
               )}
 
@@ -491,13 +540,12 @@ export function Exceptions({
                 />
               )}
 
-              {item?.kind === 'exception' && !isSystemAdmin && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  若需对教师报告的主观题评分记录发起回评、改分或恢复历史分，请联系系统管理员在「阅卷记录」中处理。
-                </Typography.Text>
-              )}
-
               <Space wrap size={8}>
+                {canReview && <>
+                  <Button type="primary" disabled={isPurged || busy} onClick={() => selectReviewAction('review')}>{reviewActions.review}</Button>
+                  <Button disabled={isPurged || busy} onClick={() => selectReviewAction('assign')}>{reviewActions.assign}</Button>
+                  {isSystemAdmin && <Button danger disabled={busy} onClick={() => selectReviewAction('force')}>{reviewActions.force}</Button>}
+                </>}
                 {hasPageWork && (
                   <Button
                     type={item?.kind === 'recognition' || item?.kind === 'scan_quality' || item?.kind === 'wrong_paper' ? 'primary' : 'default'}
@@ -527,7 +575,7 @@ export function Exceptions({
                       })
                     }
                   >
-                    核查并重批客观题
+                    重批客观题
                   </Button>
                 )}
 
@@ -560,28 +608,37 @@ export function Exceptions({
                   </Button>
                 )}
 
-                {hasBatchWork && batchScansPath && (
-                  <Button href={batchScansPath} onClick={() => setDetailId('')}>
-                    {hasPageWork || hasSubmissionWork ? '打开批次纠正台' : '定位到该批次处理'}
+                {hasBatchWork && (correctionPath || batchScansPath) && (
+                  <Button type="link" href={correctionPath || batchScansPath} onClick={() => setDetailId('')}>
+                    扫描批次
                   </Button>
                 )}
 
                 {reviewRecordsPath && (
-                  <Button type="primary" href={reviewRecordsPath} onClick={() => setDetailId('')}>
-                    前往该任务阅卷记录
+                  <Button type="link" href={reviewRecordsPath} onClick={() => setDetailId('')}>
+                    阅卷记录
                   </Button>
-                )}
-
-                {correctionPath && (hasPageWork || hasSubmissionWork) && (
-                  <a href={correctionPath} target="_blank" rel="noopener noreferrer">
-                    在新标签页核对扫描关联
-                  </a>
                 )}
               </Space>
 
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                可直接通过上方按钮修改原卷、客观题选项或跳转阅卷记录；核实无误或处理完成后，在下方记录结论。
-              </Typography.Text>
+              {reviewAction && <div className="exception-review-form">
+                <Space wrap size={10}>
+                  {reviewAction === 'assign' ? <Select aria-label="阅卷教师" showSearch optionFilterProp="label"
+                    style={{ minWidth: 225 }} placeholder="选择阅卷教师" value={reviewer} onChange={setReviewer}
+                    loading={reviewers.loading} disabled={busy || reviewers.loading}
+                    options={reviewers.data.map(row => ({ value: row.id, label: `${row.name} · ${row.username}` }))} />
+                    : <label>{reviewAction === 'force' ? '本题采用分' : '本评次给分'}{' '}
+                      <InputNumber aria-label="分数" min={0} max={subjective.points} step={subjective.step}
+                        value={reviewScore} onChange={setReviewScore} disabled={busy} autoFocus key={reviewAction} />
+                      {' '} / {subjective.points}
+                    </label>}
+                  <Button type="link" disabled={busy} onClick={() => selectReviewAction()}>取消{reviewActions[reviewAction]}</Button>
+                </Space>
+                {reviewers.error && <ErrorNotice error={reviewers.error} retry={reviewers.reload} />}
+                <Input.TextArea rows={2} maxLength={500} disabled={busy} value={reviewReason}
+                  aria-label={reviewAction === 'force' ? '给分依据' : '处理说明'}
+                  placeholder={reviewAction === 'force' ? '给分依据' : '处理说明（选填）'} onChange={e => setReviewReason(e.target.value)} />
+              </div>}
             </div>
 
             {item.evidence && (
@@ -593,17 +650,17 @@ export function Exceptions({
             )}
             {details.data.answer_image_url && <AssetImage src={details.data.answer_image_url} />}
             <Tabs
-              items={details.data.pages.map((page: Row) => ({
+              items={details.data.pages.map((page: Row, index: number) => ({
                 key: page.id,
-                label: `${page.side === 'front' ? '正面' : '背面'} · 序号 ${page.sequence}`,
+                label: page.side === 'front' ? '正面' : page.side === 'back' ? '背面' : `第 ${index + 1} 面`,
                 children: (
                   <>
-                    <Typography.Paragraph>
+                    {hasObjectiveWork && <Typography.Paragraph>
                       识读选项：
                       {Object.entries(page.selections)
                         .map(([number, answer]) => `第${number}题 ${(answer as string[]).join('、') || '空白'}`)
                         .join('；') || '无客观题记录'}
-                    </Typography.Paragraph>
+                    </Typography.Paragraph>}
                     <AssetImage src={page.image_url} />
                   </>
                 ),
@@ -611,14 +668,14 @@ export function Exceptions({
             />
           </Space>
         )}
-        <div style={{ marginTop: 12 }}>
+        {!reviewAction && <div style={{ marginTop: 12 }}>
           <Input.TextArea
             rows={3}
             value={resolution}
             onChange={e => setResolution(e.target.value)}
-            placeholder="填写核查结论与处理结果（确认无误或完成上方更正后记录）"
+            placeholder="核查结论"
           />
-        </div>
+        </div>}
       </Modal>
 
       <Modal

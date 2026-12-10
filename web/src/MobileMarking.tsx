@@ -125,7 +125,9 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   )
 
   const value = scoreText.trim() !== '' && Number.isFinite(Number(scoreText)) ? Number(scoreText) : null
-  const record = workspace.records.find(r => r.task.id === task?.id)
+  const [reportedRecord, setReportedRecord] = useState<ReviewRecord | null>(null)
+  const reported = task?.status === 'reported'
+  const record = workspace.records.find(r => r.task.id === task?.id) || (reported ? reportedRecord : null)
   const template = templates.find(t => t.id === templateId)
   const question = record?.question || template?.questions.find(q => q.id === questionId)
   const group = groups.data.find(g => g.id === template?.group_id)
@@ -134,7 +136,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const published = group?.frozen !== undefined ? Boolean(group.frozen) : Boolean((progress.data as Row | undefined)?.published)
   const reopened = !published && Boolean(((group as Row | undefined)?.reopened_at && (group as Row | undefined)?.published_at) || (progress.data as Row | undefined)?.reopened)
   const locked = busy || workspace.updateLocked || !!workspace.storageError
-  const editable = record?.status === 'draft' && !locked && !published
+  const editable = record?.status === 'draft' && !locked && !published && !reported
+  const reportable = !!record && !locked && !published && !reported && ['draft', 'confirmed'].includes(record.status)
 
   useLayoutEffect(() => {
     const syncViewport = () => {
@@ -246,6 +249,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setTemplateId(row.template.id)
     setQuestionId(row.question.id)
     setTask(row.task)
+    setReportedRecord(null)
     const text = row.draftText ?? String(row.draft ?? '')
     setScoreText(text)
     setScoreError(text ? scoreInputError(text, row.question.points, row.question.step) : '')
@@ -264,6 +268,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     ++saveVersion.current
     submitted.current = undefined
     setTask(null)
+    setReportedRecord(null)
     setScoreText('')
     setScoreError('')
     setSkipWarn(false)
@@ -426,7 +431,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   }
 
   useEffect(() => {
-    if (!record || record.status !== 'confirmed' || busy) return
+    if (!record || record.status !== 'confirmed' || busy || reported) return
     setTask(record.task)
     setScoreText(String(record.task.score ?? ''))
     const operation = submitted.current
@@ -440,7 +445,21 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setFeedback('服务器已确认')
     void progress.reload()
     if (automatic && !published && !workspace.updateLocked) void next()
-  }, [record?.status, record?.task.score_revision, record?.task.accepted_operation?.id, busy])
+  }, [record?.status, record?.task.score_revision, record?.task.accepted_operation?.id, busy, reported])
+
+  function showReported(id: string) {
+    if (task?.id !== id || !record) return
+    ++saveVersion.current
+    setReportedRecord(record)
+    setTask({ ...task, status: 'reported' })
+    setScoreText('-1')
+    setScoreError('')
+    setSkipWarn(false)
+    setSaveState('')
+    setFeedback('等待核查')
+    void forgetReview(workspace.user.id, id, true).catch(e => setError((e as Error).message))
+    void progress.reload()
+  }
 
   async function skip() {
     if (!task || locked || workspace.offline || record?.status !== 'draft') return
@@ -507,7 +526,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       message.warning('成绩已锁定，不可回评')
       return
     }
-    if (record?.status === 'draft' && value !== null && record.task.id !== row.id) {
+    if (!reported && record?.status === 'draft' && value !== null && record.task.id !== row.id) {
       const ok = await Dialog.confirm({ content: '当前给分尚未提交，确认先回评历史作答？本地草稿会保留。', confirmText: '去回评', cancelText: '取消' })
       if (!ok) return
     }
@@ -526,7 +545,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       message.warning('成绩已锁定，不可回评上一份')
       return
     }
-    if (record?.status === 'draft' && value !== null) {
+    if (!reported && record?.status === 'draft' && value !== null) {
       const ok = await Dialog.confirm({ content: '当前给分尚未提交，确认回评上一份？本地草稿会保留。', confirmText: '回评上一份', cancelText: '取消' })
       if (!ok) return
     }
@@ -696,7 +715,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     { key: 'progress', text: '任务详情与评阅进度', onClick: () => setProgressOpen(true) },
     { key: 'settings', text: '阅卷设置', onClick: () => setSettingsOpen(true) },
     ...(workspace.pendingCount > 0 ? [{ key: 'queue', text: `本地待传记录（${workspace.pendingCount}）`, onClick: workspace.openQueueModal }] : []),
-    ...(task && question && !published && !workspace.offline ? [
+    ...(task && question && reportable && !workspace.offline ? [
       { key: 'exception', text: '报告异常卷', onClick: () => setReportTaskId(task.id) },
     ] : []),
     { key: 'desktop', text: '切换到桌面版阅卷台', onClick: onSwitchDesktop },
@@ -795,19 +814,20 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 {question.review_mode === 'double' && <Tag fill="outline">双评</Tag>}
                 {task.review_role === 'arbitration' && <Tag color="warning">仲裁</Tag>}
                 {task.regrading && <Tag color="warning">重阅</Tag>}
+                {reported && <Tag color="warning">已报告异常</Tag>}
                 {published && <Tag color="danger">已锁定</Tag>}
               </div>
-              <button
+              {!reported && <button
                 type="button"
                 className="m-link-btn"
                 aria-expanded={presetsOpen}
                 onClick={() => setPresetsOpen(v => !v)}
               >
                 {presetsOpen ? '收起选分' : '展开选分'}
-              </button>
+              </button>}
             </div>
 
-            {presetsOpen && (
+            {!reported && presetsOpen && (
               <div className="m-adm-presets-wrap" aria-label="常用分值">
                 <Selector
                   columns={wide ? 2 : 4}
@@ -842,7 +862,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 />
                 <span>/ {question.points}</span>
               </label>
-              <Button
+              {!reported && <Button
                 color="primary"
                 size="large"
                 className="m-send-btn"
@@ -851,7 +871,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 onClick={() => void submit()}
               >
                 {automatic ? '提交并下一份' : '提交评分'}
-              </Button>
+              </Button>}
             </div>
 
             <div className="m-deck-foot">
@@ -869,9 +889,9 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 <button
                   type="button"
                   disabled={published || locked || (workspace.offline && editable)}
-                  onClick={() => void (record?.status === 'draft' ? skip() : next())}
+                  onClick={() => void (!reported && record?.status === 'draft' ? skip() : next())}
                 >
-                  {record?.status === 'draft' ? '跳过' : '下一份'}
+                  {!reported && record?.status === 'draft' ? '跳过' : '下一份'}
                 </button>
               </div>
             </div>
@@ -913,7 +933,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         actions={moreActions}
         onClose={() => setMoreOpen(false)}
       />
-      <MarkingExceptionReport taskId={reportTaskId} onClose={() => setReportTaskId('')} />
+      <MarkingExceptionReport taskId={reportTaskId} onClose={() => setReportTaskId('')} onReported={showReported}
+        beforeReport={() => settleReviewWrites(workspace.user.id)} />
 
       <Popup
         visible={historyOpen}

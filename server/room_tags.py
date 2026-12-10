@@ -180,8 +180,12 @@ def export_scans(project_id:str|None=None,room_tag_id:str|None=None,group_id:str
 
 
 @router.get('/exports/exceptions')
-def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:str|None=None,school_tag:str|None=None,current=Depends(admin)):
+def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:str|None=None,school_tag:str|None=None,
+                      category:str|None=None,current=Depends(admin)):
+    from .review import REPORT_CATEGORIES
     from .school import entity_school_tags, school_tag_names
+    if category is not None and category not in (*REPORT_CATEGORIES,'unclassified'):
+        raise HTTPException(422,'请选择异常类别')
     with connect() as db:
         school_names=school_tag_names(db)
         groups_map={g['id']:g for g in objects(db,'groups')}
@@ -192,6 +196,7 @@ def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:st
         values=[]
         for v in objects(db,'exceptions'):
             if v.get('kind')=='excellent':continue
+            if category and (v['kind']!='exception' or (v.get('category') or 'unclassified')!=category):continue
             source=exception_source(db,v)
             gid=v.get('group_id') or source.get('group_id')
             grp=groups_map.get(gid) or {}
@@ -204,10 +209,12 @@ def export_exceptions(group_id:str|None=None,room_tag_id:str|None=None,status:st
             if school_tag and school_tag not in item_schools:continue
             values.append({**v,'room_tags':view(db,source.get('room_tags',[])),'group_id':gid})
         values=[v for v in values if includes(v,room_tag_id) and (not group_id or v.get('group_id')==group_id) and (not status or v['status']==status)]
+        def category_label(value):
+            return REPORT_CATEGORIES.get(value.get('category'),'未分类') if value['kind']=='exception' else ''
         if group_id and (get(db,project_for_group(db,group_id),'projects') or {}).get('category')=='statistics':
-            return export_csv(['记录编号','类型','说明','状态','核查结论'],
-                              [[v['id'],v['kind'],v.get('reason',''),v['status'],v.get('resolution','')] for v in values],'exceptions.csv')
-        return export_csv(['记录编号','类型','考场标签','说明','状态','核查结论'],[[v['id'],v['kind'],'、'.join(t.get('label',t['name']) for t in v['room_tags']),v.get('reason',''),v['status'],v.get('resolution','')] for v in values],'exceptions.csv')
+            return export_csv(['记录编号','类型','说明','状态','核查结论','异常类别'],
+                              [[v['id'],v['kind'],v.get('reason',''),v['status'],v.get('resolution',''),category_label(v)] for v in values],'exceptions.csv')
+        return export_csv(['记录编号','类型','考场标签','说明','状态','核查结论','异常类别'],[[v['id'],v['kind'],'、'.join(t.get('label',t['name']) for t in v['room_tags']),v.get('reason',''),v['status'],v.get('resolution',''),category_label(v)] for v in values],'exceptions.csv')
 
 @router.post('/projects/{identifier}/room-tags/batch')
 def create_batch(identifier:str,body:dict,current=Depends(admin)):

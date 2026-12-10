@@ -363,8 +363,7 @@ export function ReviewRecords({
             >
               返回阅卷池
             </Button>
-            <span>阅卷记录管理</span>
-            <Tag color="blue">仅系统管理员可见</Tag>
+            <span>阅卷记录</span>
           </Space>
         }
         extra={
