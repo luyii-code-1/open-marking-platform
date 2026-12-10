@@ -8,36 +8,19 @@ import { ErrorNotice } from './EntityTable'
 import { scannerPath } from './examNavigation'
 import { Scans } from './Management'
 import { ScannerDeviceLogs } from './ScannerDeviceLogs'
-import { probeLocalBridge, type BridgeHealth } from './scanner-bridge'
 
 type Props = { systemAdmin?: boolean; logDeviceId?: string; onLogClose: () => void }
 
 export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Props) {
   const release = useResource<any>('/scanner/distribution', null)
-  const pluginRelease = useResource<any>('/scanner/distribution?variant=plugin', null)
   const devices = useResource<Row[]>(systemAdmin ? '/scanner/devices' : '/scanner/my-devices', [])
   const users = useResource<Row[]>(systemAdmin ? '/users' : null, [])
   const [pair, setPair] = useState<any>(null)
   const [paired, setPaired] = useState<any>(null)
   const [revoking, setRevoking] = useState<Row | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
-  const [bridgeHealth, setBridgeHealth] = useState<BridgeHealth>({ ok: false, port: 18731 })
-  const [probingBridge, setProbingBridge] = useState(false)
   const { message } = App.useApp()
   const action = useAction()
-
-  async function checkBridge() {
-    setProbingBridge(true)
-    try {
-      setBridgeHealth(await probeLocalBridge(1500))
-    } finally {
-      setProbingBridge(false)
-    }
-  }
-
-  useEffect(() => {
-    void checkBridge()
-  }, [])
 
   useEffect(() => {
     if (!pair || paired) return
@@ -70,10 +53,10 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
     })
   }
 
-  async function getPackage(variant: 'webview2' | 'plugin' = 'plugin') {
-    await action.run('download:' + variant, async () => {
+  async function getPackage() {
+    await action.run('download', async () => {
       try {
-        const value = await send<{ url: string }>('/scanner/download-link', { variant })
+        const value = await send<{ url: string }>('/scanner/download-link')
         const a = document.createElement('a')
         a.href = value.url
         a.rel = 'noreferrer'
@@ -107,52 +90,25 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
   const serverOrigin = pair?.server_origin || window.location.origin
   const uri = pair ? 'omp-scanner://connect?' + new URLSearchParams({ server: serverOrigin, code: pair.code }) : ''
   const logDevice = devices.data.find(device => device.id === logDeviceId)
-  const webScannerHref = `/scanner.html?bridgePort=${bridgeHealth.port}`
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <ErrorNotice
-        error={release.error || pluginRelease.error || devices.error || users.error}
+        error={release.error || devices.error || users.error}
         retry={() => {
           void release.reload()
-          void pluginRelease.reload()
           void devices.reload()
           if (systemAdmin) void users.reload()
         }}
       />
-      <Card
-        title="浏览器扫描台与本地插件"
-        extra={
-          <Space>
-            <Tag color={bridgeHealth.ok ? 'green' : 'default'}>
-              {bridgeHealth.ok ? `本地插件已就绪（:${bridgeHealth.port}）` : `未检测到本地插件（:${bridgeHealth.port}）`}
-            </Tag>
-            <Button size="small" loading={probingBridge} onClick={() => void checkBridge()}>
-              重新检测
-            </Button>
-          </Space>
-        }
-      >
+      <Card title="Windows 扫描客户端">
         <Space direction="vertical" size={18} style={{ width: '100%', maxWidth: 780 }}>
-          <Typography.Text>
-            推荐使用浏览器打开扫描工作台：在本机安装并运行轻量扫描插件后，浏览器直接与本地插件通信并支持多线程识别与对象存储直传，无需频繁重装大型桌面壳。
-          </Typography.Text>
           <Space wrap size={12}>
-            <Button type="primary" href={webScannerHref} target="_blank" rel="noopener noreferrer">
-              打开浏览器扫描台
-            </Button>
             <Button
-              disabled={!pluginRelease.data?.available || action.busy}
-              loading={action.pending === 'download:plugin'}
-              onClick={() => getPackage('plugin')}
-            >
-              下载本地扫描插件
-              {pluginRelease.data?.available ? ` · ${Math.round(pluginRelease.data.size / 1024 / 1024)} MB` : ''}
-            </Button>
-            <Button
+              type="primary"
               disabled={!release.data?.available || action.busy}
-              loading={action.pending === 'download:webview2'}
-              onClick={() => getPackage('webview2')}
+              loading={action.pending === 'download'}
+              onClick={getPackage}
             >
               下载 Windows 桌面版（WebView2）
               {release.data?.available ? ` · ${Math.round(release.data.size / 1024 / 1024)} MB` : ''}
@@ -161,11 +117,8 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
               连接本机扫描端
             </Button>
           </Space>
-          <Typography.Text type="secondary">
-            如本机已安装 Windows 桌面版，也可通过命令行参数 <code>--bridge</code> 启动系统托盘插件模式，直接与浏览器工作台通信。
-          </Typography.Text>
-          {release.data && !release.data.available && pluginRelease.data && !pluginRelease.data.available && (
-            <Typography.Text type="secondary">扫描安装包或插件包尚未上传发布，请联系系统管理员。</Typography.Text>
+          {release.data && !release.data.available && (
+            <Typography.Text type="secondary">扫描安装包尚未发布，请联系系统管理员。</Typography.Text>
           )}
         </Space>
       </Card>

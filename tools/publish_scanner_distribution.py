@@ -17,8 +17,7 @@ def publish(installer,directory,version):
     installer=Path(installer).resolve(strict=True);directory=Path(directory).resolve()
     if installer.suffix.lower()!='.exe':raise ValueError('请选择Windows安装程序')
     directory.mkdir(parents=True,exist_ok=True)
-    root = directory.parent if directory.name == 'electron' else directory
-    with release_lock(root):
+    with release_lock(directory):
         return publish_locked(installer, directory, version)
 
 

@@ -1,37 +1,51 @@
-from pathlib import Path
+import hashlib
+import time
+
 from fastapi.testclient import TestClient
+from deploy.scanner_distribution import prune
 from server import db
 from server.main import app
 from tools.publish_scanner_distribution import publish
 
 
-def test_independent_webview_and_electron_downloads(tmp_path,monkeypatch):
+def test_webview_distribution_and_retired_downloads(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path/'data')
     monkeypatch.delenv('OMP_SCANNER_DISTRIBUTION',raising=False)
     source=tmp_path/'source';source.mkdir()
-    original=source/'scanner-webview2.exe';original.write_bytes(b'webview2-installer')
-    compatible=source/'scanner-electron.exe';compatible.write_bytes(b'electron-installer')
+    original=source/'OMP-Scanner-0.1.31-win-x64-Setup.exe';original.write_bytes(b'webview2-installer')
     distribution=tmp_path/'data/scanner-distribution'
-    publish(original,distribution,'test-webview2');publish(compatible,distribution/'electron','test-electron')
+    publish(original,distribution,'0.1.31')
     with TestClient(app) as client:
         account={'username':'admin','name':'管理员','password':'administrator-test-password'}
         client.post('/api/v1/auth/bootstrap',json=account)
-        headers={'Authorization':'Bearer '+client.post('/api/v1/auth/login',json=account).json()['token']}
-        urls={}
-        for variant,path in (('webview2',original),('electron',compatible)):
-            info=client.get('/api/v1/scanner/distribution',params={'variant':variant},headers=headers)
-            assert info.status_code==200 and info.json()['file']==path.name and info.json()['available']
+        login=client.post('/api/v1/auth/login',json=account).json()
+        headers={'Authorization':'Bearer '+login['token']}
+        info=client.get('/api/v1/scanner/distribution',headers=headers)
+        assert info.status_code==200 and info.json()['file']==original.name and info.json()['available']
+        response=client.post('/api/v1/scanner/download-link',headers=headers)
+        url=response.json()['url']
+        assert response.status_code==200 and client.get(url).content==original.read_bytes()
+
+        for variant in ('plugin','electron'):
+            installer=source/f'OMP-Scanner-{variant.capitalize()}-0.1.31-win-x64-Setup.exe'
+            installer.write_bytes(variant.encode())
+            retired=publish(installer,distribution/variant,'0.1.31')
+            with db.connect() as conn:
+                db.put(conn,'scanner-downloads',{'owner_id':login['user']['id'],'variant':variant,
+                    'token_hash':hashlib.sha256(variant.encode()).hexdigest(),
+                    'sha256':retired['sha256'],'expires_at':time.time()+120})
+            assert client.get('/api/v1/scanner/download/'+variant).status_code==410
+            assert client.get('/api/v1/scanner/distribution',params={'variant':variant},headers=headers).status_code==410
             response=client.post('/api/v1/scanner/download-link',json={'variant':variant},headers=headers)
-            assert response.status_code==200
-            urls[variant]=response.json()['url']
-            download=client.get(urls[variant]);assert download.status_code==200 and download.content==path.read_bytes()
-        # Publishing either installer only invalidates tickets for that installer.
-        next_file=source/'scanner-webview2-next.exe';next_file.write_bytes(b'next-webview2')
-        publish(next_file,distribution,'next-webview2')
-        assert client.get(urls['webview2']).status_code==409
-        assert client.get(urls['electron']).content==compatible.read_bytes()
-        legacy=client.post('/api/v1/scanner/download-link',headers=headers)
-        assert legacy.status_code==200 and client.get(legacy.json()['url']).content==next_file.read_bytes()
+            assert response.status_code==410
+        next_file=source/'OMP-Scanner-0.1.32-win-x64-Setup.exe';next_file.write_bytes(b'next-webview2')
+        publish(next_file,distribution,'0.1.32')
+        assert client.get(url).status_code==409
+        report=prune(distribution)
+        assert report['kept']==[next_file.name] and len(report['removed'])==4
+        assert prune(distribution)['removed']==[]
+        latest=client.post('/api/v1/scanner/download-link',headers=headers)
+        assert latest.status_code==200 and client.get(latest.json()['url']).content==next_file.read_bytes()
         assert client.get('/api/v1/scanner/distribution?variant=other',headers=headers).status_code==422
         assert client.post('/api/v1/scanner/download-link',json={'variant':'../other'},headers=headers).status_code==422
 
@@ -46,10 +60,8 @@ def test_scanner_release_readonly_endpoint_permissions_and_manifests(tmp_path,mo
     monkeypatch.delenv('OMP_SCANNER_DISTRIBUTION',raising=False)
     source=tmp_path/'source';source.mkdir()
     original=source/'scanner-webview2.exe';original.write_bytes(b'webview2-installer')
-    compatible=source/'scanner-electron.exe';compatible.write_bytes(b'electron-installer')
     distribution=tmp_path/'data/scanner-distribution'
     publish(original,distribution,'0.1.19')
-    publish(compatible,distribution/'electron','0.1.17')
     with TestClient(app) as client:
         account={'username':'admin','name':'管理员','password':'administrator-test-password'}
         client.post('/api/v1/auth/bootstrap',json=account)
@@ -75,8 +87,7 @@ def test_scanner_release_readonly_endpoint_permissions_and_manifests(tmp_path,mo
         wv=client.get('/api/v1/scanner/release',params={'variant':'webview2'},headers=scanner_headers)
         assert wv.status_code==200 and wv.json()=={'available':True,'variant':'webview2','version':'0.1.19'}
         assert wv.headers['Cache-Control']=='private, no-store'
-        el=client.get('/api/v1/scanner/release',params={'variant':'electron'},headers=scanner_headers)
-        assert el.status_code==200 and el.json()['available'] is True and el.json()['version']=='0.1.17' and el.json()['variant']=='electron'
+        assert client.get('/api/v1/scanner/release?variant=plugin',headers=scanner_headers).status_code==410
 
         # Legacy manifest missing version field should return available=True with version=None (not 500).
         manifest=json.loads((distribution/'release.json').read_text(encoding='utf-8'))
@@ -85,7 +96,6 @@ def test_scanner_release_readonly_endpoint_permissions_and_manifests(tmp_path,mo
         legacy_wv=client.get('/api/v1/scanner/release?variant=webview2',headers=scanner_headers)
         assert legacy_wv.status_code==200 and legacy_wv.json()['available'] is True and legacy_wv.json()['version'] is None
 
-        # Unpublished variant returns 200 available=False.
-        (distribution/'electron/release.json').unlink()
-        missing_el=client.get('/api/v1/scanner/release?variant=electron',headers=scanner_headers)
-        assert missing_el.status_code==200 and missing_el.json()=={'available':False,'variant':'electron','version':None}
+        (distribution/'release.json').unlink()
+        missing=client.get('/api/v1/scanner/release',headers=scanner_headers)
+        assert missing.status_code==200 and missing.json()=={'available':False,'variant':'webview2','version':None}

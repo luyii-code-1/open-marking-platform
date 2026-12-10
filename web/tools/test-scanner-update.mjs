@@ -42,13 +42,13 @@ assert.equal(webviewUpdate.latestVersion, '0.1.19')
 assert.equal(webviewUpdate.kind, 'update_available')
 assert.equal(webviewUpdate.showCompactBadge, true)
 
-// Plugin variant up-to-date
-const pluginSame = mod.summarizeScannerUpdate({
+// WebView2 up-to-date
+const webviewSame = mod.summarizeScannerUpdate({
   session_open: true,
   online: true,
   capabilities: { update_check: true },
   client_update: {
-    variant: 'plugin',
+    variant: 'webview2',
     local_version: '0.1.16',
     status: 'checked',
     checking: false,
@@ -58,10 +58,10 @@ const pluginSame = mod.summarizeScannerUpdate({
     error: '',
   },
 })
-assert.equal(pluginSame.variant, 'plugin')
-assert.equal(pluginSame.localVersion, '0.1.16')
-assert.equal(pluginSame.kind, 'up_to_date')
-assert.equal(pluginSame.showCompactBadge, false)
+assert.equal(webviewSame.variantLabel, 'Windows 桌面版（WebView2）')
+assert.equal(webviewSame.localVersion, '0.1.16')
+assert.equal(webviewSame.kind, 'up_to_date')
+assert.equal(webviewSame.showCompactBadge, false)
 
 // Older server unsupported / network error / offline -> no compact error badge
 const unsupported = mod.summarizeScannerUpdate({
@@ -104,4 +104,27 @@ const cachedOffline = mod.summarizeScannerUpdate({
 })
 assert.equal(cachedOffline.kind, 'offline')
 assert.equal(cachedOffline.showCompactBadge, false)
+const bridge = await readFile(new URL('../src/scanner-bridge.ts', import.meta.url), 'utf8')
+const { outputText: bridgeJs } = ts.transpileModule(bridge, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+})
+const bridgeUrl = `data:text/javascript;base64,${Buffer.from(bridgeJs).toString('base64')}`
+globalThis.window = {}
+const plain = await import(bridgeUrl)
+assert.equal(plain.hasScannerHost, false)
+await assert.rejects(plain.scannerCall('state'), /OMP 扫描台/)
+
+let receive
+globalThis.window = { chrome: { webview: {
+  addEventListener: (name, listener) => { assert.equal(name, 'message'); receive = listener },
+  postMessage: ({ id, protocol, method }) => {
+    assert.equal(protocol, 'omp-scanner-4')
+    assert.equal(method, 'state')
+    receive({ data: { id, ok: true, result: { ready: true } } })
+  },
+} } }
+const desktop = await import(bridgeUrl + '#desktop')
+assert.equal(desktop.hasScannerHost, true)
+assert.deepEqual(await desktop.scannerCall('state'), { ready: true })
+
 console.log('Scanner update presentation and compatibility checks passed')

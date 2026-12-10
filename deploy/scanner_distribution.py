@@ -1,4 +1,4 @@
-"""Keep the installer selected by each scanner client's release manifest."""
+"""Keep the published WebView2 installer and clear retired distribution files."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -61,33 +61,29 @@ def prune(root):
     if not root.is_dir():
         return {'kept': [], 'removed': [], 'bytes_reclaimed': 0}
     with release_lock(root):
-        directories = (root, root / 'plugin')
-        if any(directory.is_symlink() for directory in directories):
+        retired = (root / 'plugin', root / 'electron')
+        if any(directory.is_symlink() for directory in retired):
             raise ValueError('Unexpected installer variant directory link')
-        packages = [current_package(directory) for directory in directories]
-        result = {'kept': [], 'removed': [], 'bytes_reclaimed': 0}
-        for current in filter(None, packages):
-            removed, reclaimed = remove_old_installers(current)
-            result['kept'].append(current.name)
-            result['removed'].extend(removed)
-            result['bytes_reclaimed'] += reclaimed
-        legacy_electron = root / 'electron'
-        if legacy_electron.is_symlink():
-            raise ValueError('Unexpected installer variant directory link')
-        if legacy_electron.is_dir():
-            for path in sorted(legacy_electron.iterdir()):
+        current = current_package(root)
+        if current is None:
+            return {'kept': [], 'removed': [], 'bytes_reclaimed': 0}
+        removed, reclaimed = remove_old_installers(current)
+        for directory in retired:
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.iterdir()):
                 if path.is_symlink() or not path.is_file():
                     continue
                 if PACKAGE.fullmatch(path.name) or path.name == 'release.json':
                     size = path.stat().st_size
                     path.unlink()
-                    result['removed'].append(f'electron/{path.name}')
-                    result['bytes_reclaimed'] += size
+                    removed.append(f'{directory.name}/{path.name}')
+                    reclaimed += size
             try:
-                legacy_electron.rmdir()
+                directory.rmdir()
             except OSError:
                 pass
-    return result
+    return {'kept': [current.name], 'removed': removed, 'bytes_reclaimed': reclaimed}
 
 
 if __name__ == '__main__':

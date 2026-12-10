@@ -23,9 +23,7 @@ public static partial class ClientUpdate
 
     private static readonly AssemblyName InstalledAssembly = typeof(ClientUpdate).Assembly.GetName();
 
-    public static bool IsBridgeMode { get; set; }
-
-    public static string InstalledVariant => IsBridgeMode ? "plugin" : "webview2";
+    public const string InstalledVariant = "webview2";
 
     public static string InstalledVersion => InstalledAssembly.Version is { Build: >= 0 } version
         ? version.ToString(version.Revision > 0 ? 4 : 3)

@@ -6,9 +6,8 @@ data/
 !/server/data/
 .env
 dist/
-web/node_modules/
+node_modules/
 web/dist/
 **/bin/
 **/obj/
 /docs/
-scanner-electron/node_modules/

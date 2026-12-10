@@ -131,7 +131,6 @@ docker compose up -d --build
 | [`server/observability/`](server/observability) | 操作审计、访问日志、访问统计与 Syslog 转发 |
 | [`web/`](web) | 管理后台与阅卷台：React、TypeScript、Ant Design、Vite |
 | [`scanner/`](scanner) | Windows 扫描客户端：.NET 10、WebView2 |
-| [`scanner-electron/`](scanner-electron) | Electron 版扫描客户端外壳 |
 | [`scanner_engine/`](scanner_engine) | 答题卡识读引擎：OpenCV、ZXing-C++ |
 | [`scan_core/`](scan_core) | 扫描引擎与服务端共用的识读、题卡几何和文件操作 |
 | [`scanner-plugins/`](scanner-plugins) | 扫描仪设备插件 |
@@ -177,7 +176,6 @@ npm run test:site-traffic
 更多说明：
 
 - [扫描设备插件开发](scanner/DEVICE-PLUGIN.md)
-- [Electron 扫描客户端构建](scanner-electron/README.md)
 
 欢迎提交 [Pull Request](https://github.com/luyii-code-1/open-marking-platform/pulls) 参与改进。
 

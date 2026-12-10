@@ -17,7 +17,6 @@ import {
   Descriptions,
   Drawer,
   Dropdown,
-  InputNumber,
   Layout,
   Modal,
   Segmented,
@@ -28,7 +27,7 @@ import {
 } from 'antd'
 import { Button } from './Button'
 import zhCN from 'antd/locale/zh_CN'
-import { bridgeMode, getBridgePort, hasScannerHost, probeLocalBridge, scannerCall, setBridgePort, watchScanner, watchPendingTasks } from './scanner-bridge'
+import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks } from './scanner-bridge'
 import { useScannerInterfaceUpdate } from './scannerInterfaceUpdate'
 import { uiTheme } from './uiTheme'
 import { Brand } from './Brand'
@@ -154,10 +153,6 @@ function Scanner() {
   const [newBatchName, setNewBatchName] = useState('')
   const [newBatchCount, setNewBatchCount] = useState<number | null>(null)
   const [newBatchGradeId, setNewBatchGrade] = useState('')
-  const [bridgeReady, setBridgeReady] = useState(hasScannerHost)
-  const [bridgePortInput, setBridgePortInput] = useState(() => getBridgePort())
-  const [probingBridge, setProbingBridge] = useState(false)
-  const hostReadyRef = useRef(hasScannerHost)
   const [editBatchOpen, setEditBatchOpen] = useState(false)
   const [editBatchName, setEditBatchName] = useState('')
   const [editBatchCount, setEditBatchCount] = useState<number | null>(null)
@@ -204,12 +199,6 @@ function Scanner() {
   }
 
   const reload = useCallback(async (): Promise<void> => {
-    if (!hostReadyRef.current) {
-      const h = await probeLocalBridge(1200)
-      if (!h.ok) return
-      hostReadyRef.current = true
-      if (mounted.current) setBridgeReady(true)
-    }
     if (reloadBusy.current) { reloadQueued.current = true; return }
     reloadQueued.current = false
     reloadBusy.current = true
@@ -513,7 +502,7 @@ function Scanner() {
 
   async function checkClientUpdate(openPanel = true) {
     if (openPanel) setUpdateOpen(true)
-    if (!hostReadyRef.current || !updateInfo.supported || !sessionOpen || !state?.online) return
+    if (!updateInfo.supported || !sessionOpen || !state?.online) return
     setUpdateRequesting(true)
     try {
       await scannerCall('checkUpdate', { manual: true })
@@ -868,56 +857,6 @@ function Scanner() {
     )
   }
 
-  async function retryLocalBridge() {
-    setProbingBridge(true)
-    try {
-      setBridgePort(bridgePortInput)
-      const health = await probeLocalBridge(1800)
-      if (health.ok) {
-        hostReadyRef.current = true
-        setBridgeReady(true)
-        await reload()
-        message.success(`已连接本地扫描插件（:${health.port}）`)
-      } else {
-        message.warning(`未在 127.0.0.1:${health.port} 检测到本地扫描插件，请确认已启动插件。`)
-      }
-    } finally {
-      setProbingBridge(false)
-    }
-  }
-
-  if (!hasScannerHost && !bridgeReady) {
-    return (
-      <main className="scanner-unavailable" style={{ maxWidth: 640, margin: '48px auto', padding: 24 }}>
-        <Card title="OMP 浏览器扫描台 · 连接本地扫描插件">
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Alert
-              type="info"
-              showIcon
-              message={`浏览器扫描台通过本机回环端口（127.0.0.1:${bridgePortInput}）直接控制扫描仪与多线程识读上传。`}
-            />
-            <Typography.Paragraph style={{ marginBottom: 0 }}>
-              1. 如尚未安装本地扫描插件，请前往管理后台「扫描台」下载安装包；已安装桌面的电脑也可通过命令行运行 <code>OMP.Scanner.exe --bridge</code> 启动托盘插件。
-            </Typography.Paragraph>
-            <Space wrap>
-              <span>插件端口</span>
-              <InputNumber
-                min={1024}
-                max={65535}
-                value={bridgePortInput}
-                onChange={v => v && setBridgePortInput(Number(v))}
-              />
-              <Button type="primary" loading={probingBridge} onClick={() => void retryLocalBridge()}>
-                重新检测并连接本地插件
-              </Button>
-              <Button href="/#/scanner">打开管理后台下载插件</Button>
-            </Space>
-          </Space>
-        </Card>
-      </main>
-    )
-  }
-
   const currentBatchExpected = expectedForBatch(activeMergedBatch || batch)
   const fullDetail = scanView === 'room' && hostCaps.onlineWorkflow && Array.isArray(state?.merged_papers)
     const splitCounts = activeMergedBatch?.received_sheets !== undefined
@@ -1001,7 +940,7 @@ function Scanner() {
           <Card loading />
         ) : deviceOpen ? (
           <Card
-            title={<Space><SettingOutlined /><span>扫描与传输设置</span><Tag color="blue">{bridgeMode() === 'webview2' ? '桌面版' : '浏览器插件版'}</Tag></Space>}
+            title={<Space><SettingOutlined /><span>扫描与传输设置</span></Space>}
             extra={
               <Button type="primary" icon={<ArrowLeftOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
                 返回扫描工作台
@@ -1334,13 +1273,17 @@ function Scanner() {
   )
 }
 
-document.documentElement.classList.add('omp-scanner')
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ConfigProvider locale={zhCN} theme={uiTheme}>
-      <App>
-        <Scanner />
-      </App>
-    </ConfigProvider>
-  </React.StrictMode>,
-)
+if (hasScannerHost) {
+  document.documentElement.classList.add('omp-scanner')
+  createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <ConfigProvider locale={zhCN} theme={uiTheme}>
+        <App>
+          <Scanner />
+        </App>
+      </ConfigProvider>
+    </React.StrictMode>,
+  )
+} else {
+  window.location.replace('/#/scanner')
+}

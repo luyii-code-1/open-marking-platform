@@ -496,7 +496,7 @@ internal static class ScannerBridgeSelfTest
                 await controller.Invoke("setDefaultServer",JsonSerializer.SerializeToElement(new{server_url=second}));
                 var state=JsonSerializer.SerializeToElement(await controller.Invoke("state",JsonSerializer.SerializeToElement(new{})));
                 Check(state.GetProperty("capabilities").GetProperty("update_check").GetBoolean(),"Update check capability flag was missing.");
-                Check(state.GetProperty("client_update").GetProperty("variant").GetString() is "webview2" or "electron","Client variant was not reported.");
+                Check(state.GetProperty("client_update").GetProperty("variant").GetString() == "webview2","Client variant was not reported.");
                 Check(state.GetProperty("client_update").GetProperty("local_version").GetString()?.Length>0,"Client version was not reported.");
                 Check(state.GetProperty("client_update").GetProperty("comparison").GetString()=="not_checked","Initial update comparison was unexpected.");
                 var checkResult=JsonSerializer.SerializeToElement(await controller.Invoke("checkUpdate",JsonSerializer.SerializeToElement(new{manual=true})));

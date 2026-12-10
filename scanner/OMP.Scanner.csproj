@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>0.1.31</Version>
+    <Version>0.1.32</Version>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
@@ -12,26 +12,13 @@
     <RootNamespace>OMP.Scanner</RootNamespace>
     <StartupObject>OMP.Scanner.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(ElectronHost)' != 'true'">
     <Product>OMP 扫描台</Product>
     <AssemblyTitle>OMP 扫描台</AssemblyTitle>
     <Company>Open Marking Platform</Company>
     <ApplicationIcon>omp.ico</ApplicationIcon>
   </PropertyGroup>
-  <ItemGroup Condition="'$(ElectronHost)' != 'true'">
+  <ItemGroup>
     <Resource Include="omp.ico" />
-  </ItemGroup>
-  <PropertyGroup Condition="'$(ElectronHost)' == 'true'">
-    <OutputType>Exe</OutputType>
-    <AssemblyName>OMP.Scanner.Host</AssemblyName>
-    <StartupObject>OMP.Scanner.ElectronHost</StartupObject>
-    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
-    <EnableDefaultPageItems>false</EnableDefaultPageItems>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(ElectronHost)' == 'true'">
-    <Compile Remove="App.xaml.cs;DesktopWindow.xaml.cs;Program.cs" />
-    <PackageReference Remove="Microsoft.Web.WebView2" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../scanner-plugins/market/public-key.txt" LogicalName="OMP.MarketPublicKey" />
@@ -42,7 +29,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" Condition="'$(ElectronHost)' != 'true'" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <PackageReference Include="NAPS2.Sdk" Version="1.6.1" />
     <PackageReference Include="NAPS2.Images.Gdi" Version="1.6.1" />
     <PackageReference Include="NAPS2.Sdk.Worker.Win32" Version="1.6.1" />
@@ -52,7 +39,7 @@
     <PropertyGroup>
       <DevicePluginProject>$(MSBuildThisFileDirectory)..\scanner-plugins\Hi5100S\Hi5100S.csproj</DevicePluginProject>
     </PropertyGroup>
-    <MSBuild Projects="$(DevicePluginProject)" Targets="Restore;Publish" RemoveProperties="ElectronHost;PublishDir" Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true" />
+    <MSBuild Projects="$(DevicePluginProject)" Targets="Restore;Publish" RemoveProperties="PublishDir" Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true" />
     <ItemGroup>
       <DevicePluginFiles Include="$(MSBuildThisFileDirectory)../scanner-plugins/Hi5100S/bin/$(Configuration)/net10.0-windows/win-x64/publish/Hi5100S.*" />
     </ItemGroup>
