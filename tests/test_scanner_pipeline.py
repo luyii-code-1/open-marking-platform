@@ -487,7 +487,7 @@ def test_single_jpeg_upload_review_archive_and_cleanup(pipeline,monkeypatch,pg_d
     post('scan-batches/'+f['batch_id']+'/pair',{'local_pairs':[{'candidate_number':'123','pages':[p['id'] for p in f['pages']]}]})
     q=f['template']['questions'][1];task=post('tasks/claim',{'template_id':f['template']['id'],'question_id':q['id']})
     base='/api/v1/tasks/'+task['id']
-    def no_crop(*args,**kwargs):raise AssertionError('整页图片不得在服务端裁切')
+    def no_crop(*args,**kwargs):raise AssertionError('整页清单与图片代理不需要服务端裁切')
     with monkeypatch.context() as patch:
         patch.setattr(Image.Image,'crop',no_crop)
         manifest=client.get(base+'/image-manifest',headers=headers).json()
@@ -497,7 +497,8 @@ def test_single_jpeg_upload_review_archive_and_cleanup(pipeline,monkeypatch,pg_d
             response=client.get('/api/v1'+source['proxy_url'],headers=headers)
             assert response.status_code==200 and response.headers['content-type']=='image/jpeg'
             assert response.content in contents.values()
-        assert client.get(base+'/image',headers=headers).status_code==409
+    crop=client.get(base+'/image',headers=headers)
+    assert crop.status_code==200 and crop.headers['content-type']=='image/png'
     post('tasks/'+task['id']+'/score',{'score':2,'idempotency_key':'jpeg-graded'})
     close_scanning(client,f['group_id'],headers);post('results/publish',{'group_id':f['group_id']})
     with db.connect() as conn:sub=db.find(conn,'submissions',group_id=f['group_id'])[0]
