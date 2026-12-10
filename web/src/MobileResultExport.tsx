@@ -5,18 +5,19 @@ import { DownloadOutlined, DownOutlined } from '@ant-design/icons'
 import { download, useResource } from './api'
 import { useResultFilterOptions } from './ResultFilters'
 import {
+  cardReports,
+  exportClassFilters,
   formalReports,
+  projectReports,
   readResultFilters,
   resultExportExtension,
   resultExportRequest,
   withResultFilters,
+  type ResultExportScope,
   type ResultFilterValue,
   type ResultReport,
 } from './resultFilterParams'
 
-type ExportScope =
-  | { kind: 'card'; id: string; query: URLSearchParams; roomId?: string; studentCount: number }
-  | { kind: 'project'; id: string; query?: URLSearchParams; cardCount: number; studentCount?: number }
 
 const reports: Record<ResultReport, string> = {
   workbook: '完整成绩分析（五表）',
@@ -32,8 +33,6 @@ const reports: Record<ResultReport, string> = {
   ranking: '单科班级成绩与排名',
   'class-summary': '班级总表',
 }
-const cardReports: ResultReport[] = [...formalReports, 'ranking', 'students', 'classes', 'distribution']
-const projectReports: ResultReport[] = [...formalReports, 'class-summary', 'summary']
 
 export function MobileResultExport({
   scope,
@@ -44,7 +43,7 @@ export function MobileResultExport({
   quickReport = 'workbook',
 }: {
   quickReport?: ResultReport
-  scope: ExportScope
+  scope: ResultExportScope
   parts: string[]
   room?: string
   disabled: boolean
@@ -55,7 +54,8 @@ export function MobileResultExport({
   const [format, setFormat] = useState<'xlsx' | 'csv'>('xlsx')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [filters, setFilters] = useState<ResultFilterValue>(() => readResultFilters(scope.query))
+  const initialFilters = () => exportClassFilters(readResultFilters(scope.query), scope.classId)
+  const [filters, setFilters] = useState<ResultFilterValue>(initialFilters)
   const [step, setStep] = useState(10)
   const [ranks, setRanks] = useState('10,30,50,100,200')
   const { message } = App.useApp()
@@ -66,10 +66,11 @@ export function MobileResultExport({
   const fileFormat: 'xlsx' | 'csv' = formal ? 'xlsx' : format
   const noCards = scope.kind === 'project' && scope.cardCount === 0
   const choices = scope.kind === 'project' ? projectReports : cardReports
+  const quick = choices.includes(quickReport) ? quickReport : 'summary'
   const needsClasses = report === 'ranking' || report === 'class-summary'
 
   function queryFor(value: ResultFilterValue) {
-    const params = withResultFilters(scope.query || new URLSearchParams(), value)
+    const params = withResultFilters(scope.query || new URLSearchParams(), exportClassFilters(value, scope.classId))
     params.set(scope.kind === 'card' ? 'group_id' : 'project_id', scope.id)
     params.set('score_step', open ? String(step) : scope.query?.get('score_step') || '10')
     params.set('ranks', open ? ranks : scope.query?.get('ranks') || '10,30,50,100,200')
@@ -83,7 +84,7 @@ export function MobileResultExport({
 
   async function exportFile(selected: ResultReport, extension: 'xlsx' | 'csv') {
     if (busy || disabled || (formalReports.includes(selected) && noCards)) return
-    const value = open ? filters : readResultFilters(scope.query)
+    const value = open ? filters : initialFilters()
     if ((selected === 'ranking' || selected === 'class-summary') && !value.classIds.length) {
       setError('请先选择要导出的班级')
       return
@@ -105,9 +106,9 @@ export function MobileResultExport({
   }
 
   function openOptions() {
-    setReport(noCards ? 'summary' : initialReport)
+    setReport(noCards || !choices.includes(initialReport) ? 'summary' : initialReport)
     setFormat('xlsx')
-    setFilters(readResultFilters(scope.query))
+    setFilters(initialFilters())
     setStep(Number(scope.query?.get('score_step')) || 10)
     setRanks(scope.query?.get('ranks') || '10,30,50,100,200')
     setError('')
@@ -119,8 +120,8 @@ export function MobileResultExport({
   return (
     <>
       <Space style={{ '--gap': '6px' }}>
-        <Button size="mini" color="primary" loading={busy && !open} disabled={disabled || noCards} onClick={() => void exportFile(quickReport, 'xlsx')}>
-          <DownloadOutlined /> 导出
+        <Button size="mini" color="primary" loading={busy && !open} disabled={disabled || noCards} onClick={() => void exportFile(quick, 'xlsx')}>
+          <DownloadOutlined /> {quick === 'items' ? '导出小题分' : '导出'}
         </Button>
         <Button size="mini" fill="outline" aria-label="导出选项" disabled={disabled || busy} onClick={openOptions}>
           <DownOutlined />
@@ -168,7 +169,7 @@ export function MobileResultExport({
             )}
           </div>
 
-          {classOptions.length > 0 && (
+          {!scope.classId && classOptions.length > 0 && (
             <div>
               <div style={{ fontSize: 13, color: 'var(--adm-color-text-secondary)', marginBottom: 6 }}>导出班级范围</div>
               <Selector

@@ -97,7 +97,7 @@ function MobileClassSummary({
           title="班级成绩总表"
           extra={
             <MobileResultExport
-              scope={{ kind: 'project', id: project.id, query, cardCount: cards.length }}
+              scope={{ kind: 'project', id: project.id, classId: cls.id, query, cardCount: cards.length }}
               parts={[project.name, cls.grade, cls.name]}
               disabled={!summary.data || !!summary.error}
               initialReport="class-summary"
@@ -209,7 +209,7 @@ function MobileClassCardReport({
           }
           extra={
             <MobileResultExport
-              scope={{ kind: 'card', id: card.id, query, studentCount: total?.records || 0 }}
+              scope={{ kind: 'card', id: card.id, classId: cls.id, query, studentCount: total?.records || 0 }}
               quickReport={tab === 'scores' ? 'ranking' : tab}
               initialReport={tab === 'scores' ? 'ranking' : tab}
               parts={[project.name, cls.grade, cls.name, card.subject]}

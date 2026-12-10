@@ -100,7 +100,7 @@ function ClassTotals({admin,project,cls,cards,onCard}:{admin:boolean;project:Row
     return col.conversion_enabled?{key:col.id,title,children:[{key:col.id+'-raw',title:'原始分',width:76,render:score('raw')},{key:col.id+'-converted',title:'赋分',width:76,render:score('converted')}]}:{key:col.id,title,width:94,render:score('raw')}
   })
   return <section className="class-report-panel">
-    <div className="class-report-heading"><h3>班级成绩总表</h3><ResultExport scope={{kind:'project',id:project.id,query,cardCount:cards.length}} parts={[project.name,cls.grade,cls.name]} disabled={!data.data||!!data.error} initialReport="class-summary" quickReport="class-summary"/></div>
+    <div className="class-report-heading"><h3>班级成绩总表</h3><ResultExport scope={{kind:'project',id:project.id,classId:cls.id,query,cardCount:cards.length}} parts={[project.name,cls.grade,cls.name]} disabled={!data.data||!!data.error} initialReport="class-summary" quickReport="class-summary"/></div>
     {cards.length>0&&<Space wrap size={[8,8]} style={{marginBottom:12}}>
       <Typography.Text type="secondary">{admin ? '单科成绩与复核：' : '单科明细：'}</Typography.Text>
       {cards.map(c=><Button key={c.id} size="small" onClick={()=>onCard(c.id)}>{cardTitle(c)} <Tag color={c.published?'green':undefined} style={{marginInlineStart:4,marginInlineEnd:0}}>{c.published?'已发布':'未发布'}</Tag></Button>)}

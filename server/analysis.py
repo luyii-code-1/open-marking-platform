@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .export_tables import ExportTable, FileFormat, table_response, workbook_response,ranking_response
+from .export_tables import ExportTable, FileFormat, table_response, ranking_response
 from .review import results_for
 from .room_tags import includes
 from .result_filters import ResultFilters,result_filter_query,filter_rows,filter_options
@@ -586,9 +586,10 @@ def question_score_table(db, group, students, title):
 
 @router.get('/results/export')
 def export_results(group_id: str, room_tag_id: str | None = None, current=Depends(user), format: FileFormat = 'csv',filters:ResultFilters=Depends(result_filter_query)):
+    from .result_filters import question_export_scope
     with connect() as db:
         db.execute('BEGIN')
-        group = require(db, group_id, 'groups')
+        group = question_export_scope(db,current,group_id,filters.class_ids)
         from .gradebook import published_rows
         students = filter_rows(published_rows(db, group, current) if group.get('frozen') else results_for(db, group_id, current),filters,room_tag_id)
         table = question_score_table(db, group, students, '小题分')
@@ -626,27 +627,7 @@ def export_project(project_id:str,current=Depends(user),view:Literal['summary','
         data=project_class_summary(project_id,current,room_tag_id,include_absent,filters)
         return ranking_response(project_tables(data),'class-summary',format or 'xlsx')
     if view == 'items':
-        if format == 'csv':
-            raise HTTPException(422, '多题卡小题分请使用 Excel 工作簿')
-        selected_students={row['student_id'] for row in project_analysis(project_id,current,room_tag_id,filters)['students']}
-        with connect() as db:
-            db.execute('BEGIN')
-            _, subjects, groups = project_result_groups(db, project_id, current)
-            if filters.group_ids:groups=[group for group in groups if group['id'] in filters.group_ids]
-            grades = {g['id']: g['name'] for g in objects(db, 'grades')}
-            def sheets():
-                for group in groups:
-                    from .gradebook import published_rows
-                    base_rows = published_rows(db, group, current) if group.get('frozen') else results_for(db, group['id'], current)
-                    students = [row for row in base_rows if row['student_id'] in selected_students]
-                    if not students and current['role'] not in ('admin', 'manager'):
-                        continue
-                    subject = subjects[group['subject_id']]['name']
-                    grade = grades.get(group.get('grade_id'), '')
-                    card = subject + '题卡' if group.get('is_default') or group['name'] == 'Default' else group['name']
-                    title = '·'.join(part for part in (subject, grade, card) if part)
-                    yield question_score_table(db, group, students, title)
-            return workbook_response(sheets(), 'project-question-scores')
+        raise HTTPException(422,'请在题卡成绩中导出小题分')
     data=project_analysis(project_id,current,room_tag_id,filters)
     columns=data['columns']
     headers=['考号','姓名','班级','已完成记录','缺考记录','待结分记录','未扫描记录','已记录原始分合计','已记录采用分合计']

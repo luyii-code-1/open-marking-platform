@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .result_filters import ResultFilters, result_filter_query
+from .result_filters import ResultFilters, question_export_scope, result_filter_query
 from .merged_questions import label as question_label
 from .export_tables import worksheet_name, XLSX_TYPE
 
@@ -315,6 +315,8 @@ def export_reports(group_id:str|None=None,project_id:str|None=None,report:str='w
     if report!='workbook' and report not in REPORT_NAMES:raise HTTPException(422,'导出报表类型无效')
     with connect() as db:
         db.execute('BEGIN')
+        if report in ('workbook','items'):
+            question_export_scope(db,current,group_id,filters.class_ids)
         if group_id:
             content=xlsx(prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks),report)
             return Response(content,media_type=XLSX_TYPE,headers={'Content-Disposition':'attachment; filename="score-reports.xlsx"','Cache-Control':'private, no-store'})

@@ -47,6 +47,21 @@ def result_filter_query(class_ids:str='',student_ids:str='',statuses:str='',q:st
     return ResultFilters(selected(class_ids),selected(student_ids),states,q.strip().casefold(),selected(group_ids),selected(school_tags))
 
 
+def question_export_scope(db, current, group_id, class_ids):
+    from .dependencies import require
+    from .review import result_class_scope
+    if not group_id:
+        raise HTTPException(422,'请在题卡成绩中导出小题分')
+    group=require(db,group_id,'groups')
+    if current['role'] not in ('admin','manager'):
+        if len(class_ids)!=1:
+            raise HTTPException(422,'请选择一个班级导出小题分')
+        allowed=result_class_scope(db,group,current)
+        if allowed is not None and not class_ids.issubset(allowed):
+            raise HTTPException(403,'无权导出该班级的小题分')
+    return group
+
+
 def filter_rows(rows,filters=None,room_tag_id=None):
     from .room_tags import includes
     filters=filters or ResultFilters()

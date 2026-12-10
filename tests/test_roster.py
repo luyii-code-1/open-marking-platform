@@ -48,7 +48,7 @@ def test_roster_unscanned_force_publication_and_class_privacy(tmp_path,monkeypat
         assert client.get(path,headers=teacher_headers).status_code==403
         cross=client.get('/api/v1/analysis/project',params={'project_id':project['id']},headers=teacher_headers).json()
         assert cross['students'][0]['recorded_raw_sum'] is None and cross['students'][0]['unscanned_records']==1
-        exported=client.get('/api/v1/results/export',params={'group_id':group['id']},headers=teacher_headers)
+        exported=client.get('/api/v1/results/export',params={'group_id':group['id'],'class_ids':cls2['id']},headers=teacher_headers)
         rows=list(csv.reader(io.StringIO(exported.content.decode('utf-8-sig'))))
         assert rows[1][3]=='未扫描' and rows[1][4]==''
         assert client.put(path,json={'class_ids':[]},headers=admin).status_code==409

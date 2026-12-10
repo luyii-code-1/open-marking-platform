@@ -63,6 +63,16 @@ def test_formal_exports_class_catalog_visibility_and_pending_answers(tmp_path,mo
                 if i==2:continue
                 for j,value in enumerate((300,100) if i==0 else (200,100)):
                     db.put(connection,'tasks',{'submission_id':sub['id'],'template_id':template['id'],'question_id':q2['id'],'user_id':teacher['id'],'status':'completed','created_at':time.time()+j,'score_cents':value})
+            variant_student=db.put(connection,'students',{'name':'数学考生','candidate_number':'009','class_id':c1['id']})
+            math=db.put(connection,'subjects',{'name':'数学','project_id':project['id']})
+            variant=db.put(connection,'groups',{'name':'数学题卡','subject_id':math['id'],'frozen':True})
+            variant_question={**q1,'id':str(uuid4()),'number':9}
+            variant_template=db.put(connection,'templates',{'name':'数学题卡','group_id':variant['id'],'questions':[variant_question]})
+            variant_roster=db.put(connection,'rosters',{'group_id':variant['id'],'students':[variant_student]})
+            db.put(connection,'groups',{**variant,'template_id':variant_template['id'],'roster_id':variant_roster['id']})
+            page=db.put(connection,'pages',{'selections':{variant_question['id']:['A']}})
+            db.put(connection,'submissions',{'group_id':variant['id'],'template_id':variant_template['id'],
+                    'student_id':variant_student['id'],'candidate_number':'009','pages':[page['id']],'status':'ready'})
         catalog=client.get('/api/v1/analysis/class-catalog',headers=teacher_headers).json()['projects']
         assert len(catalog)==1 and [c['id'] for c in catalog[0]['classes']]==[c1['id']]
         params={'group_id':group['id'],'class_ids':c1['id']}
@@ -84,10 +94,30 @@ def test_formal_exports_class_catalog_visibility_and_pending_answers(tmp_path,mo
         assert sheet['B4'].value=='=公式姓名' and sheet['B4'].data_type=='s'
         single=client.get('/api/v1/analysis/reports/export',params={**params,'report':'questions'},headers=teacher_headers)
         assert len(load_workbook(io.BytesIO(single.content)).sheetnames)==1
-        packed=client.get('/api/v1/analysis/reports/export',params={'project_id':project['id'],'class_ids':c1['id']},headers=teacher_headers)
+        route='/api/v1/analysis/reports/export'
+        project_params={'project_id':project['id'],'class_ids':c1['id']}
+        for report_type in ('workbook','items'):
+            assert client.get(route,params={**project_params,'report':report_type},headers=admin).status_code==422
+            assert client.get(route,params={'group_id':group['id'],'report':report_type},headers=teacher_headers).status_code==422
+            assert client.get(route,params={**params,'class_ids':c1['id']+','+c2['id'],'report':report_type},headers=teacher_headers).status_code==422
+            assert client.get(route,params={**params,'class_ids':c2['id'],'report':report_type},headers=teacher_headers).status_code==403
+        packed=client.get(route,params={**project_params,'report':'questions'},headers=teacher_headers)
         assert packed.status_code==200 and 'zip' in packed.headers['content-type']
         with zipfile.ZipFile(io.BytesIO(packed.content)) as archive:
-            assert len(archive.namelist())==1 and len(load_workbook(io.BytesIO(archive.read(archive.namelist()[0]))).sheetnames)==5
+            assert len(archive.namelist())==2
+            assert all(load_workbook(io.BytesIO(archive.read(name))).sheetnames==['试题分析'] for name in archive.namelist())
+        second=client.get(route,params={**params,'group_id':variant['id'],'report':'items'},headers=teacher_headers).raise_for_status()
+        second_sheet=load_workbook(io.BytesIO(second.content))['小题分']
+        assert second_sheet['A4'].value=='009' and second_sheet.max_row==4
+        assert any('9' in str(cell.value) for cell in second_sheet[2])
+        assert not any('009'==row[0] for row in values[3:])
+        detail_params={'project_id':project['id'],'view':'items','format':'xlsx'}
+        assert client.get('/api/v1/analysis/project/export',params=detail_params,headers=admin).status_code==422
+        assert client.get('/api/v1/gradebook',params=detail_params,headers=admin).status_code==422
+        gradebook_params={**params,'project_id':project['id'],'view':'items'}
+        preview=client.get('/api/v1/gradebook',params=gradebook_params,headers=admin).raise_for_status().json()
+        gradebook_export=client.get('/api/v1/gradebook',params={**gradebook_params,'format':'xlsx','preview_version':preview['version']},headers=admin).raise_for_status()
+        assert preview['total']==4 and load_workbook(io.BytesIO(gradebook_export.content)).active.max_row==preview['total']+1
         # Query parameters cannot grant another class's records.
         hidden=client.get('/api/v1/analysis/reports',params={'group_id':group['id'],'class_ids':c2['id']},headers=teacher_headers).json()
         assert hidden['reports']['items']['rows']==[]

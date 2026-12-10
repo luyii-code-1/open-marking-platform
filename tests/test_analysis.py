@@ -110,18 +110,17 @@ def test_analysis_statistics_rank_scope_conversion_and_exports(tmp_path,monkeypa
         assert rows['006'][3:8] == ('未扫描', None, None, None, None)
         assert all(c.data_type != 'f' for record in sheet for c in record)
         assert sheet['A2'].data_type == 's'
-        filtered = workbook('results/export', {**params, 'room_tag_id': room['id']}, teacher_headers).active
+        own_class = {**params, 'class_ids':cls1['id']}
+        filtered = workbook('results/export', {**own_class, 'room_tag_id': room['id']}, teacher_headers).active
         assert filtered.max_row == 2 and filtered['A2'].value == '001' and filtered['J2'].value == '考场一'
         empty = workbook('results/export', {**params, 'room_tag_id': str(uuid4())}, admin).active
         assert list(empty.values) == [headers]
         project_params = {'project_id': project['id'], 'view': 'items'}
-        book = workbook('analysis/project/export', project_params, admin)
-        assert len(book.worksheets) == 2
-        assert list(book.worksheets[0].values) == list(sheet.values)
-        assert '第5、7题（合计）' not in next(book.worksheets[1].values)
-        visible_book = workbook('analysis/project/export', project_params, teacher_headers)
-        assert len(visible_book.worksheets) == 1
+        second_card = workbook('results/export', {'group_id':groups[1]['id']}, admin).active
+        assert '第5、7题（合计）' not in next(second_card.values)
+        visible_book = workbook('results/export', own_class, teacher_headers)
         assert {r[0] for r in list(visible_book.active.values)[1:]} == {'000', '001', '004', '006'}
+        assert client.get('/api/v1/analysis/project/export', params={**project_params, 'format':'xlsx'}, headers=admin).status_code == 422
         assert client.get('/api/v1/analysis/project/export', params={**project_params, 'format':'csv'}, headers=admin).status_code == 422
         for view in ('classes','questions','distribution','students'):
             assert workbook('analysis/group/export', {**params,'view':view}, teacher_headers).active.max_row > 1

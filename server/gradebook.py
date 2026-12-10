@@ -308,8 +308,11 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
               class_ids:str='', student_ids:str='', group_ids:str='', school_tags:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
               columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
               format:FileFormat|None=None, preview_version:str='', current=Depends(user)):
+    from .result_filters import question_export_scope
     with connect() as db:
         db.execute('BEGIN')
+        if format and view=='items':
+            question_export_scope(db,current,group_id,selected(class_ids))
         data = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric)
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')

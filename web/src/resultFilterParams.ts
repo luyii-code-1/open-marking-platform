@@ -15,9 +15,20 @@ export function withResultFilters(base:URLSearchParams,filters:ResultFilterValue
 }
 export type ResultReport='workbook'|'items'|'averages'|'ranks'|'bands'|'students'|'classes'|'questions'|'distribution'|'summary'|'ranking'|'class-summary'
 export const formalReports:ResultReport[]=['workbook','items','averages','questions','ranks','bands']
+export const cardReports:ResultReport[]=[...formalReports,'ranking','students','classes','distribution']
+export const projectReports:ResultReport[]=['averages','questions','ranks','bands','class-summary','summary']
+export type ResultExportScope={classId?:string}&(
+  |{kind:'card';id:string;query:URLSearchParams;roomId?:string;studentCount:number}
+  |{kind:'project';id:string;query?:URLSearchParams;cardCount:number;studentCount?:number}
+)
+export function exportClassFilters(filters:ResultFilterValue,classId?:string){
+  return classId?{...filters,classIds:[classId]}:filters
+}
 export const resultExportExtension=(kind:'card'|'project',report:ResultReport,format:'xlsx'|'csv')=>format==='xlsx'&&formalReports.includes(report)&&kind==='project'?'zip':format
 export function resultExportRequest(kind:'card'|'project',id:string,base:URLSearchParams,report:ResultReport,format:'xlsx'|'csv'){
+  if(kind==='project'&&(report==='items'||report==='workbook'))throw new Error('请在题卡成绩中导出小题分')
   const params=new URLSearchParams(base)
+  params.delete(kind==='card'?'project_id':'group_id')
   params.set(kind==='card'?'group_id':'project_id',id)
   params.set('format',format)
   if(format==='xlsx'&&formalReports.includes(report)){params.delete('view');params.set('report',report);return {path:'/analysis/reports/export',params}}

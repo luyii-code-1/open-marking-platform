@@ -261,6 +261,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
     const gradeNames = pickNames(filters.grade_ids?.length ? filters.grade_ids : gradeId ? [gradeId] : [], opts.grades)
     const tagNames = [...(filters.class_tags || []), ...(filters.tags || [])]
     const subjectNames = pickNames(filters.subject_ids?.length ? filters.subject_ids : subjectId ? [subjectId] : [], opts.subjects)
+    const cardName = opts.groups?.find(card => card.id === groupId)?.name
     const classNames = pickNames(filters.class_ids, opts.classes)
     const viewLabel =
       view === 'options'
@@ -274,12 +275,12 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
       summarizeNames(gradeNames),
       summarizeNames(tagNames),
       projectName || '',
-      summarizeNames(subjectNames),
+      cardName?.replace(/ · Default$/, '') || summarizeNames(subjectNames),
       summarizeNames(classNames),
       viewLabel,
     ].filter(Boolean)
     return parts.join('-') || '成绩'
-  }, [data.data.options, filters, gradeId, subjectId, projectName, view, activeMetric])
+  }, [data.data.options, filters, gradeId, subjectId, groupId, projectName, view, activeMetric])
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -487,9 +488,9 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                 <Button loading={data.loading} onClick={() => void data.reload()}>
                   刷新
                 </Button>
-                <Button type="primary" disabled={!data.loaded || data.loading || !!data.error} onClick={() => setExporting(true)}>
+                {(view !== 'items' || groupId) && <Button type="primary" disabled={!data.loaded || data.loading || !!data.error} onClick={() => setExporting(true)}>
                   导出与预览
-                </Button>
+                </Button>}
               </Space>
             </div>
           }
@@ -498,7 +499,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
         </Space>
       </Card>
 
-      {exporting && (
+      {exporting && (view !== 'items' || groupId) && (
         <ExportPreviewModal
           key={baseParams.toString()}
           title="导出配置与预览"
