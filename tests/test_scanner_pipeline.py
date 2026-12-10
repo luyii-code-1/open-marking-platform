@@ -31,13 +31,22 @@ def test_staging_cleanup_retries_when_object_storage_delete_fails(tmp_path, monk
     monkeypatch.setattr(storage.Storage, 's3', lambda self: ObjectStore())
     provider = storage.Storage(settings={'kind': 's3', 'bucket': 'tests', 'prefix': 'scans'})
     monkeypatch.setattr(scanner_pipeline, 'for_reference', lambda record: provider)
+    monkeypatch.setattr(scanner_pipeline, 'batch_context', lambda *args: ({}, {}, {}))
+    manifest = {'upload_format': 'jpeg-sheet-1', 'normalized_sha256': 'a' * 64}
     with db.connect() as connection:
+        page = db.put(connection, 'pages', {**manifest, 'batch_id': 'batch', 'side': 'front', 'sequence': 1})
         intent = db.put(connection, 'scanner-upload-intents', {
-            'status': 'cleanup_pending', 'staging_key': 'pending/test.jpg', 'reclaim_after': 0,
+            'capture_id': page['id'], 'batch_id': 'batch', 'status': 'cleanup_pending',
+            'staging_key': 'pending/test.jpg', 'reclaim_after': 0,
         })
         scanner_pipeline._sweep_expired_staging_intents(connection, None)
         pending = db.get(connection, intent['id'], 'scanner-upload-intents')
         assert pending['status'] == 'cleanup_pending' and pending['cleanup_error']
+    assert scanner_pipeline.commit_page_upload('batch', {
+        'capture_id': page['id'], 'side': 'front', 'sequence': 1, 'manifest': manifest,
+    }, {'id': 'scanner', 'role': 'scanner'})['id'] == page['id']
+    with db.connect() as connection:
+        assert db.get(connection, intent['id'], 'scanner-upload-intents') == pending
         db.put(connection, 'scanner-upload-intents', {**pending, 'reclaim_after': 0})
         scanner_pipeline._sweep_expired_staging_intents(connection, None)
         assert db.get(connection, intent['id'], 'scanner-upload-intents') is None
@@ -498,7 +507,7 @@ def test_single_jpeg_upload_review_archive_and_cleanup(pipeline,monkeypatch,pg_d
             assert response.status_code==200 and response.headers['content-type']=='image/jpeg'
             assert response.content in contents.values()
     crop=client.get(base+'/image',headers=headers)
-    assert crop.status_code==200 and crop.headers['content-type']=='image/png'
+    assert crop.status_code==200 and crop.headers['content-type']=='image/jpeg'
     post('tasks/'+task['id']+'/score',{'score':2,'idempotency_key':'jpeg-graded'})
     close_scanning(client,f['group_id'],headers);post('results/publish',{'group_id':f['group_id']})
     with db.connect() as conn:sub=db.find(conn,'submissions',group_id=f['group_id'])[0]

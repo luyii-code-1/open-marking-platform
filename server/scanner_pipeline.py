@@ -675,17 +675,10 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
     with connect() as db:
         batch, group, template = batch_context(db, identifier, current)
         existing = get(db, capture_id, 'pages')
-        intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
         if existing:
             _assert_existing_page_matches(existing, identifier, side, sequence, manifest, template, sheet_only=True)
-            if intent:
-                try:
-                    p_ref = for_reference({'connection_id': intent.get('connection_id'), 'backend': intent.get('backend'), 'location': intent.get('location')})
-                    _cleanup_ros_keys(p_ref, [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])])
-                except Exception:
-                    pass
-                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
             return existing
+        intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
         if not intent:
             raise HTTPException(404, '未找到该题卡页面的直传注册凭据，请重新注册并上传')
         if intent.get('status') == 'cleanup_pending':

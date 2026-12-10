@@ -7,7 +7,7 @@ import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
-import { useResource } from './api'
+import { useResource, type Row } from './api'
 import { examPath, examResultsPath, examStatusMeta } from './examNavigation'
 
 const EMPTY_TEACHER_WORKSPACE: TeacherWorkspaceData = {
@@ -51,6 +51,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   }
   const resource = useResource<Record<string, number>>('/dashboard', {})
   const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE)
+  const managerExams = useResource<Row[]>(admin && !canViewActivity ? '/analysis/exams' : null, [])
   const reloadDashboard = () => {
     void resource.reload()
     if (!admin) void teacherWorkspace.reload()
@@ -68,9 +69,13 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         ['results', '成绩总览', '查看和导出已授权的发布成绩'],
         ['teacher-templates', '制卡中心', '独立设计或导入答题卡并提交审核'],
       ]
+  const progressExams = canViewActivity ? exams : managerExams.data
+  const progressError = canViewActivity ? activityError : managerExams.error
+  const progressLoading = canViewActivity ? activityLoading : managerExams.loading
+  const reloadProgress = canViewActivity ? reloadActivity : managerExams.reload
   const activeExams = [
-    ...exams.filter(e => e.exam_status === 'pending_review'),
-    ...exams.filter(e => e.exam_status === 'in_progress'),
+    ...progressExams.filter(e => e.exam_status === 'pending_review'),
+    ...progressExams.filter(e => e.exam_status === 'in_progress'),
   ]
   const quickActionsCard = (
     <Card title="快捷操作" extra={<Button onClick={reloadDashboard} loading={resource.loading || (!admin && teacherWorkspace.loading)}>刷新</Button>}>
@@ -144,15 +149,15 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         />
       )}
       {quickActionsCard}
-      {canViewActivity && (
+      {admin && (
         <>
-          <ErrorNotice error={activityError} retry={reloadActivity} />
-          <Card title="考试与阅卷进度" extra={<Button size="small" loading={activityLoading} onClick={() => void reloadActivity()}>刷新</Button>}>
+          <ErrorNotice error={progressError} retry={reloadProgress} />
+          <Card title={canViewActivity ? '考试与阅卷进度' : '考试进度'} extra={<Button size="small" loading={progressLoading} onClick={() => void reloadProgress()}>刷新</Button>}>
             <Table
               rowKey="id"
-              loading={activityLoading && !activityLoaded}
+              loading={progressLoading}
               dataSource={activeExams}
-              locale={{ emptyText: activityError ? '无法加载考试进度' : '暂无进行中或待复核的考试' }}
+              locale={{ emptyText: progressError ? '无法加载考试进度' : '暂无进行中或待复核的考试' }}
               columns={[
                 { title: '考试', dataIndex: 'name', render: (name: string, row: any) => <a href={`#/exams/${row.id}`}>{name}</a> },
                 { title: '考试状态', dataIndex: 'exam_status', render: (status: string) => {
@@ -160,14 +165,14 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
                   return <Tag color={meta.color}>{meta.label}</Tag>
                 } },
                 { title: '已发布题卡', render: (_: unknown, row: any) => `${row.published} / ${row.cards}` },
-                { title: '阅卷进度', render: (_: unknown, row: any) => <Progress percent={row.total ? Math.round((100 * row.completed) / row.total) : 0} format={() => `${row.completed} / ${row.total}`} /> },
+                ...(canViewActivity ? [{ title: '阅卷进度', render: (_: unknown, row: Row) => <Progress percent={row.total ? Math.round((100 * row.completed) / row.total) : 0} format={() => `${row.completed} / ${row.total}`} /> }] : []),
                 { title: '操作', render: (_: unknown, row: any) => row.category === 'statistics'
                   ? <a href={examPath({ projectId: row.id })}>查看统计</a>
                   : <a href={examResultsPath(row.id)}>查看成绩</a> },
               ]}
             />
           </Card>
-          <Card title="最近操作" extra={<a href="#/settings/audit">查看全部</a>}>
+          {canViewActivity && <Card title="最近操作" extra={<a href="#/settings/audit">查看全部</a>}>
             <List
               size="small"
               loading={activityLoading && !activityLoaded}
@@ -184,7 +189,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
                 </List.Item>
               )}
             />
-          </Card>
+          </Card>}
         </>
       )}
       {admin && !resource.loading && !Object.keys(resource.data).length && !resource.error && <Empty description="尚无工作数据" />}
