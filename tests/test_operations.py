@@ -1,6 +1,8 @@
 import io
 import json
 import zipfile
+from uuid import uuid4
+
 import pytest
 from fastapi.testclient import TestClient
 from server import db
@@ -27,13 +29,22 @@ def test_archive_scopes_project_and_backup_is_readable(tmp_path,monkeypatch):
         headers={'Authorization':'Bearer '+client.post('/api/v1/auth/login',json=account).json()['token']}
         with db.connect() as connection:
             first=db.put(connection,'projects',{'name':'考试一'})
-            other=db.put(connection,'projects',{'name':'考试二'})
+            db.put(connection,'projects',{'name':'考试二'})
             subject=db.put(connection,'subjects',{'project_id':first['id'],'name':'语文'})
             group=db.put(connection,'groups',{'subject_id':subject['id'],'name':'组'})
             batch=db.put(connection,'scan-batches',{'group_id':group['id']})
-            page=db.put(connection,'pages',{'batch_id':batch['id']})
+            page_id = str(uuid4())
+            connection.executemany('INSERT INTO objects(id,kind,body) VALUES(?,?,?)', [
+                (page_id, 'pages', json.dumps({'batch_id': batch['id']})),
+                (str(uuid4()), 'api-docs-sessions', json.dumps({
+                    'token_hash': 'docs-token', 'browser_hash': 'browser', 'expires_at': 0,
+                })),
+                (str(uuid4()), 'session-revocations', json.dumps({
+                    'token_hash': 'revoked-token', 'reason': 'logout', 'expires_at': 0,
+                })),
+            ])
             directory=tmp_path/'pages'; directory.mkdir()
-            (directory/(page['id']+'.image')).write_bytes(b'image evidence')
+            (directory/(page_id+'.image')).write_bytes(b'image evidence')
         response=client.post('/api/v1/projects/'+first['id']+'/archive',headers=headers)
         assert response.status_code==200,response.text
         archive=response.json()
@@ -42,9 +53,9 @@ def test_archive_scopes_project_and_backup_is_readable(tmp_path,monkeypatch):
         with zipfile.ZipFile(io.BytesIO(download.content)) as package:
             data=json.loads(package.read('data.json'))
             ids={r['data']['id'] for r in data['records']}
-            assert first['id'] in ids and page['id'] in ids and other['id'] not in ids
-            assert package.read('pages/'+page['id']+'.image')==b'image evidence'
-            assert {entry['path'] for entry in json.loads(package.read('manifest.json'))}=={'data.json','pages/'+page['id']+'.image'}
+            assert ids == {first['id'], subject['id'], group['id'], batch['id'], page_id}
+            assert package.read('pages/'+page_id+'.image')==b'image evidence'
+            assert {entry['path'] for entry in json.loads(package.read('manifest.json'))}=={'data.json','pages/'+page_id+'.image'}
         backup=client.post('/api/v1/system/backup',headers=headers)
         assert backup.status_code==200
         from server.backups import inspect

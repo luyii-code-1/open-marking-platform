@@ -72,14 +72,19 @@ RETIRED_SCORE_OWNERS = """SELECT o.id FROM objects o JOIN objects p
 
 def collect(db,identifier):
     project=require(db,identifier,'projects')
-    items=[(r['kind'],json.loads(r['body'])) for r in db.execute('SELECT kind,body FROM objects WHERE deleted=0')]
+    items = [
+        (row['kind'], {**json.loads(row['body']), 'id': row['id']})
+        for row in db.execute("""SELECT id, kind, body FROM objects
+            WHERE deleted=0 AND kind NOT IN (
+                'archives', 'archive-files', 'api-docs-sessions', 'session-revocations'
+            )""")
+    ]
     selected={identifier};changed=True
     references=('project_id','subject_id','group_id','template_id','submission_id','batch_id','task_id','page_id')
-    excluded={'archives','archive-files'}
     while changed:
         before=len(selected)
-        for kind,item in items:
-            if kind not in excluded and any(item.get(k) in selected for k in references):selected.add(item['id'])
+        for _,item in items:
+            if any(item.get(k) in selected for k in references):selected.add(item['id'])
         changed=len(selected)!=before
     students={item['student_id'] for kind,item in items if item['id'] in selected and 'student_id' in item}
     students.update(s['id'] for kind,item in items if kind=='rosters' and item['id'] in selected for s in item['students'])
