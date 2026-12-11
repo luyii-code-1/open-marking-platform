@@ -187,7 +187,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   }
   async function regradeFrom() {
     const reason = regradeReason.trim()
-    if (!regradeTaskId || !reason || published || workspace.offline || locked) return
+    if (!regradeTaskId || published || workspace.offline || locked) return
     await action.run('regrade', async () => {
       setRegradeError('')
       let queued: number
@@ -325,12 +325,12 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       </div>
       <Modal title="从此处重阅" open={historyOpen && !!regradeTaskId} width={440} okText="开始重阅"
         confirmLoading={startingRegrade} maskClosable={false} closable={!startingRegrade} keyboard={!startingRegrade}
-        okButtonProps={{disabled: !regradeReason.trim() || published || workspace.offline || locked}}
+        okButtonProps={{disabled: published || workspace.offline || locked}}
         cancelButtonProps={{disabled: startingRegrade}} onCancel={() => { if (!startingRegrade) setRegradeTaskId('') }} onOk={regradeFrom}>
         <Space direction="vertical" size={12} style={{width:'100%'}}>
           <Typography.Text>从这份起按原评分顺序重阅。提交新评分前，原分继续有效。</Typography.Text>
           <ErrorNotice error={regradeError}/>
-          <Input.TextArea aria-label="重阅原因" placeholder="填写重阅原因" rows={3}
+          <Input.TextArea aria-label="重阅原因" placeholder="重阅说明（选填）" rows={3}
             disabled={startingRegrade} value={regradeReason} onChange={event => setRegradeReason(event.target.value)}/>
         </Space>
       </Modal>

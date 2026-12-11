@@ -59,10 +59,6 @@ export function PageCorrectionModal({
 
   async function save() {
     if (!page || busy) return
-    if (!reason.trim()) {
-      message.warning('请填写操作原因')
-      return
-    }
     setBusy(true)
     try {
       await send(
@@ -99,7 +95,6 @@ export function PageCorrectionModal({
       okButtonProps={{
         disabled:
           busy ||
-          !reason.trim() ||
           frozen ||
           (!excluded && !!pendingMarks?.questions.some(id => !(id in markSelections))),
       }}
@@ -131,7 +126,7 @@ export function PageCorrectionModal({
         ]}
       />
       <Form layout="vertical">
-        <Form.Item label="更正原因" required htmlFor="scan-page-reason">
+        <Form.Item label="更正说明（选填）" htmlFor="scan-page-reason">
           <Input.TextArea id="scan-page-reason" rows={2} value={reason} disabled={busy} onChange={e => onReasonChange(e.target.value)} />
         </Form.Item>
         {page?.side === 'front' && !anonymous && (
@@ -246,10 +241,6 @@ export function SubmissionCorrectionModal({
   }, [submission?.id])
 
   async function act(callback: () => Promise<Row | undefined>) {
-    if (!reason.trim()) {
-      message.warning('请填写操作原因')
-      return
-    }
     setBusy(true)
     try {
       const updated = await callback()
@@ -300,7 +291,7 @@ export function SubmissionCorrectionModal({
           disabled={busy || frozen}
           onChange={e => onReasonChange(e.target.value)}
           aria-label="补扫与更正原因"
-          placeholder="填写补扫与更正原因"
+          placeholder="补扫与更正说明（选填）"
         />
         <Space wrap>
           补扫页来源 {batchPicker}
@@ -750,10 +741,6 @@ export function Corrections({
   }
 
   async function act(callback: () => Promise<unknown>) {
-    if (!reason.trim()) {
-      message.warning('请填写操作原因')
-      return
-    }
     setBusy(true)
     try {
       await callback()
@@ -840,7 +827,7 @@ export function Corrections({
             />
           )}
           {batchPicker}
-          <Input placeholder="操作原因（所有纠正均记录）" style={{ width: 320 }} value={reason} onChange={e => setReason(e.target.value)} />
+          <Input placeholder="操作说明（选填）" style={{ width: 320 }} value={reason} onChange={e => setReason(e.target.value)} />
           <Button disabled={!currentBatch || frozen || currentBatch.status === 'paired'} loading={busy} onClick={() => void act(() => send(`/scan-batches/${batch}/resume`, { reason }))}>
             恢复该批次扫描
           </Button>
@@ -942,7 +929,7 @@ export function Corrections({
                             </label>
                           </>
                         }
-                        okButtonProps={{ disabled: !reason.trim() || busy || frozen }}
+                        okButtonProps={{ disabled: busy || frozen }}
                         onConfirm={() => void act(() => send(`/submissions/${row.id}/attendance`, { absent: row.status !== 'absent', reason }, 'PUT'))}
                       >
                         <Button disabled={frozen}>{row.status === 'absent' ? '更正为实考' : '更正为缺考'}</Button>

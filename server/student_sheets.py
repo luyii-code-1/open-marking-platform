@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from .class_memberships import class_type, memberships
 from .db import connect, find, get
 from .dependencies import user as session_user
 from .lifecycle import project_writable
@@ -71,10 +72,18 @@ def _expected_source_kind(page: dict) -> str | None:
     return None
 
 
-def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict], allowed_classes: set[str] | None):
+def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict], allowed_classes: set[str] | None, subject: str):
     live = bool(group.get('grade_id'))
     student_rec = get(db, student_id, 'students')
     classes = {c['id']: c for c in find(db, 'classes')}
+
+    def authorized_class(class_id):
+        if allowed_classes is None or (class_id in allowed_classes and class_type(classes.get(class_id, {})) == 'administrative'):
+            return None
+        for cls in memberships(student_rec or {}, classes, subject):
+            if cls['id'] in allowed_classes:
+                return cls
+        _deny(403, '无权查看该学生答题卡')
 
     if subs:
         sub = subs[0]
@@ -93,8 +102,9 @@ def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict]
             cls = classes.get(class_id) or {}
             class_name = snap.get('class_name') or cls.get('name', '')
             grade = snap.get('grade') or cls.get('grade', '')
-        if allowed_classes is not None and class_id not in allowed_classes:
-            _deny(403, '无权查看该学生答题卡')
+        target = authorized_class(class_id)
+        if target:
+            class_id, class_name, grade = target['id'], target['name'], target.get('grade', '')
         return {
             'student_id': student_id,
             'name': name,
@@ -133,8 +143,9 @@ def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict]
             'grade': member.get('grade') or cls.get('grade', ''),
             'status': 'unscanned',
         }
-    if allowed_classes is not None and class_id not in allowed_classes:
-        _deny(403, '无权查看该学生答题卡')
+    target = authorized_class(class_id)
+    if target:
+        info.update(class_id=target['id'], class_name=target['name'], grade=target.get('grade', ''))
     return info
 
 
@@ -155,7 +166,7 @@ def _authorize_student_sheet(db, group_id: str, student_id: str, current: dict):
         _deny(exc.status_code, str(exc.detail), exc.headers)
 
     subs = find(db, 'submissions', group_id=group['id'], student_id=student_id)
-    student = _resolve_student_identity(db, group, student_id, subs, allowed_classes)
+    student = _resolve_student_identity(db, group, student_id, subs, allowed_classes, subject['name'].strip())
     return project, subject, group, student, subs
 
 

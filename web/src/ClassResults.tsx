@@ -70,7 +70,7 @@ function ClassDirectory({classes,onSelect}:{classes:Row[];onSelect:(id:string)=>
     const clsSchools=Array.isArray(cls.schools)?cls.schools.map(String):[]
     if(schoolFilter&&!clsSchools.includes(schoolFilter))continue
     const grade=String(cls.grade||'未设置年级')
-    if(!([grade,...clsSchools,cls.name].join('')).toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))continue
+    if(!([grade,...clsSchools,cls.name,cls.subject,cls.class_type==='teaching'?'走班':'行政班'].join('')).toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))continue
     if(!grades.has(grade))grades.set(grade,[])
     grades.get(grade)!.push(cls)
   }
@@ -82,7 +82,7 @@ function ClassDirectory({classes,onSelect}:{classes:Row[];onSelect:(id:string)=>
         <Input.Search allowClear placeholder="搜索学校、年级或班级" aria-label="搜索年级或班级" value={term} onChange={e=>setTerm(e.target.value)}/>
       </Space>
     </div>
-    {[...grades].map(([grade,rows])=><section key={grade}><h4>{grade}</h4><div className="class-directory-list">{rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-CN',{numeric:true})).map(cls=><button key={cls.id} type="button" onClick={()=>onSelect(cls.id)}>{cls.schools?.length?`${cls.name}（${cls.schools.join('、')}）`:cls.name}</button>)}</div></section>)}
+    {[...grades].map(([grade,rows])=><section key={grade}><h4>{grade}</h4><div className="class-directory-list">{rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-CN',{numeric:true})).map(cls=><button key={cls.id} type="button" onClick={()=>onSelect(cls.id)}>{[cls.name,cls.class_type==='teaching'?`走班 · ${cls.subject}`:'',...(cls.schools||[])].filter(Boolean).join(' · ')}</button>)}</div></section>)}
     {!grades.size&&<Empty description={term||schoolFilter?'没有匹配的班级':'此范围暂无可查看的班级'}/>}
   </div>
 }
@@ -111,8 +111,8 @@ function ClassTotals({admin,project,cls,cards,onCard}:{admin:boolean;project:Row
     {data.data?.warnings?.length>0&&<Alert type="warning" message="同一学生同科有多张题卡，点击科目可核对各题卡成绩。"/>}
     <Table<Row> bordered columnChooser={false} rowKey="student_id" loading={data.loading} dataSource={data.data?.students||[]} scroll={{x:'max-content',y:'max(180px, calc(100dvh - 400px))'}} columns={[
       {title:'姓名',dataIndex:'name',width:92,fixed:'left'},{title:'准考证号',dataIndex:'candidate_number',width:122},
-      {title:cls.all_subjects?'班内名次':'合计班内名次',dataIndex:'class_rank',width:94,render:display,defaultSortOrder:'ascend',sorter:(a,b)=>(a.class_rank??Infinity)-(b.class_rank??Infinity)},
-      {title:cls.all_subjects?'总分':'任教科目合计',dataIndex:'total',width:100,render:display},...columns,
+      {title:cls.all_subjects||cls.class_type==='teaching'?'班内名次':'合计班内名次',dataIndex:'class_rank',width:94,render:display,defaultSortOrder:'ascend',sorter:(a,b)=>(a.class_rank??Infinity)-(b.class_rank??Infinity)},
+      {title:cls.class_type==='teaching'?'科目成绩':cls.all_subjects?'总分':'任教科目合计',dataIndex:'total',width:100,render:display},...columns,
       {title:'状态',dataIndex:'status',width:108,render:(s:string)=>resultState[s]||s},
     ]}/>
   </section>

@@ -61,7 +61,9 @@ def permissions(db,people):
 
 
 def task_topics(person, scope, previous, templates, owners):
-    if person['role'] in ('admin', 'manager'):
+    if person['role'] == 'admin':
+        return ADMIN_ROOTS['tasks']
+    if person['role']=='manager':
         return ADMIN_ROOTS['tasks']
     own = person['id'] in owners
     assigned = not templates.isdisjoint(scope['templates']) or not templates.isdisjoint(previous['templates'])
@@ -76,8 +78,9 @@ def task_topics(person, scope, previous, templates, owners):
 def topics(person,scope,previous,kind,body):
     if kind=='tasks':
         return task_topics(person, scope, previous, {body.get('template_id')}, {body.get('user_id')})
-    if person['role']=='manager' and kind in ('storage-connections','scanner-devices','score-conversions','database-backups','request-log'):return set()
-    if person['role'] in ('admin','manager'):return ADMIN_ROOTS.get(kind,{kind})
+    if person['role']=='admin':return ADMIN_ROOTS.get(kind,{kind})
+    if person['role']=='manager' and kind in ('groups','submissions','projects','subjects','score-conversions'):
+        return {'results','analysis','gradebook','comparison','workspace','review-records'}
     uid=person['id'];merged={k:scope[k]|previous[k] for k in scope}
     tid=body.get('template_id') if kind!='templates' else body.get('id')
     assigned=tid in merged['templates'];own=body.get('user_id')==uid

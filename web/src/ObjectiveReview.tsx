@@ -190,10 +190,6 @@ function StudentObjectiveDrawer({
       message.info('当前没有修改任何选项')
       return
     }
-    if (!reason.trim()) {
-      message.warning('请填写更正与重批原因')
-      return
-    }
     setSaving(true)
     try {
       await send(`/submissions/${targetSubId}/objective`, {
@@ -441,7 +437,7 @@ function StudentObjectiveDrawer({
             />
             <Space direction="vertical" size={8} style={{ width: '100%' }}>
               <Input
-                placeholder="填写更正/重批原因（必填）"
+                placeholder="更正说明（选填）"
                 value={reason}
                 maxLength={200}
                 disabled={published || student.status === 'absent'}
@@ -737,10 +733,6 @@ export function ObjectiveReview({
 
   async function submitBatchClearOverrides() {
     if (!groupId || !selectedRowKeys.length) return
-    if (!batchReason.trim()) {
-      message.warning('请填写操作原因')
-      return
-    }
     setBatchBusy(true)
     try {
       const res = await send<{ updated_submissions: number; skipped_absent: number }>(
@@ -1173,7 +1165,6 @@ export function ObjectiveReview({
         open={batchModalMode === 'clear_overrides'}
         confirmLoading={batchBusy}
         okText="确认清除并重算分数"
-        okButtonProps={{ disabled: !batchReason.trim() }}
         onCancel={() => setBatchModalMode(null)}
         onOk={() => void submitBatchClearOverrides()}
       >
@@ -1182,7 +1173,7 @@ export function ObjectiveReview({
             清除所选答卷的人工更正记录，恢复为扫描自动识别选项并重新计算客观题得分。
           </Typography.Paragraph>
           <Input
-            placeholder="请填写操作原因"
+            placeholder="操作说明（选填）"
             maxLength={200}
             value={batchReason}
             onChange={e => setBatchReason(e.target.value)}

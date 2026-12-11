@@ -8,6 +8,7 @@ from .dependencies import user, require
 from .analysis import project_result_groups
 from .review import objective_selections, results_for
 from .result_filters import selected, STATUS_NAMES
+from .class_memberships import class_rows
 from .scoring import objective_score
 from .export_tables import ExportTable, FileFormat, table_response
 
@@ -28,7 +29,7 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
 
     for g in scope:
         rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
-        for row in rows:
+        for row in class_rows(rows,expand=True):
             row_schools = list(row.get('school_tags') or [])
             for sc in row_schools:
                 choices.setdefault('schools', []).append({'id': sc, 'name': sc})
@@ -52,7 +53,7 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
         subject = subjects[g['subject_id']]
         rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
         filtered_students = [
-            r for r in rows
+            r for r in {row.get('submission_id') or row['student_id']: row for row in class_rows(rows,filters['classes'])}.values()
             if (not filters['classes'] or r.get('class_id') in filters['classes'])
             and (not filters['students'] or r.get('student_id') in filters['students'])
             and (not filters['statuses'] or r.get('status') in filters['statuses'])
@@ -183,7 +184,14 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
         subject = subjects[g['subject_id']]
         subject_columns[subject['id']] = subject['name']
-        for row in rows:
+        for row in class_rows(rows, expand=True):
+            if row.get('class_type') == 'teaching' and row['class_id']:
+                choices['classes'].append({'id': row['class_id'], 'name': f"{row['grade'] or ''} · {row['class_name']}",
+                                           'class_name': row['class_name'], 'grade_name': row['grade'] or '',
+                                           'tags': row['class_tags'], 'schools': row.get('school_tags', [])})
+        selected_teaching = any(class_objects.get(cid, {}).get('class_type') == 'teaching' for cid in filters['classes'])
+        projected = class_rows(rows, filters['classes']) if selected_teaching else rows
+        for row in projected:
             row_schools = list(row.get('school_tags') or [])
             if not row_schools and len(project.get('school_tags') or []) == 1:
                 row_schools = list(project['school_tags'])
@@ -203,10 +211,12 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             choices['students'].append({'id':row['student_id'],'name':row['name']+' · '+str(row.get('candidate_number',''))})
             is_actual = bool(row.get('submission_id') or row.get('status') != 'unscanned')
             priority = (2 if is_actual else 0) + (1 if is_pub else 0)
-            student = students.get(row['student_id'])
+            cohort = row['class_id'] if filters['classes'] and row.get('class_type') == 'teaching' else None
+            key = (row['student_id'], cohort)
+            student = students.get(key)
             if student is None:
                 student = {**{k:row.get(k) for k in ('student_id','candidate_number','name','grade','grade_id','class_id','class_name')}, 'extra_candidate_numbers':list(row.get('extra_candidate_numbers') or []), 'school_tags':row_schools, 'class_tags':list(row.get('class_tags') or []), '_scores':{}, '_records':[], '_priority':priority, '_item_keys':{}}
-                students[row['student_id']] = student
+                students[key] = student
             else:
                 if priority > student['_priority']:
                     for k in ('grade','grade_id','class_id','class_name'):

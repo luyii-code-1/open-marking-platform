@@ -64,16 +64,11 @@ export function App() {
       if(portal!=='admin'){setPortal('admin');sessionStorage.setItem('omp-portal','admin')}
       if(location.page==='marking'||location.page==='lesson')navigate('#/dashboard',true)
       else if(hashPage==='subject-catalog')navigate('#/people/tags',true)
-    }else if(user.role==='manager'){
-      if(location.page==='marking'&&portal!=='marking'){
-        setPortal('marking');sessionStorage.setItem('omp-portal','marking')
-      }else if(portal==='admin'){
-        if(location.page==='lesson')navigate('#/dashboard',true)
-        else if(hashPage==='subject-catalog')navigate('#/people/tags',true)
-      }
+    }else if(portal!=='marking'){
+      setPortal('marking');sessionStorage.setItem('omp-portal','marking')
     }
     if(location.page==='login' && !location.apiDocs){
-      const next:Portal=user.role==='admin'||location.section==='admin'&&user.role==='manager'?'admin':'marking'
+      const next:Portal=user.role==='admin'?'admin':'marking'
       setPortal(next);sessionStorage.setItem('omp-portal',next)
       navigate(platform==='mobile'&&next==='marking'?'#/marking':'#/dashboard',true)
     }
@@ -83,8 +78,8 @@ export function App() {
   const isTeacherLink = location.page === 'marking' || (platform === 'mobile' && ['lesson', 'results'].includes(location.page))
   const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
   const loginPortal = trafficPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
-  const admin = user?.role==='admin'||user?.role==='manager', management = admin && (user.role==='admin'||(portal==='admin'&&location.page!=='marking'))&&!offlineAccess
-  const page = management&&(location.page==='marking'||location.page==='lesson')?'dashboard':offlineAccess?'marking':(location.page==='settings'||location.page==='conversions')&&user?.role==='manager'?'dashboard':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
+  const management = user?.role==='admin'&&!offlineAccess
+  const page = management&&(location.page==='marking'||location.page==='lesson')?'dashboard':offlineAccess?'marking':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
   const waiting = checking || !!user && verifiedToken !== authToken
   const displayed = assistantAuthorization ? null : !user ? (loginPortal ? 'login/' + loginPortal : 'login')
     : trafficPage ? (user.role === 'admin' && !offlineAccess ? 'site-traffic/' + trafficView(location.section) : null)
@@ -99,9 +94,9 @@ export function App() {
   if (waiting) return <div className="screen-center"><PageLoading/></div>
   if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
     if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
-  }} onLogin={(person,selected)=>{
+  }} onLogin={(person)=>{
     clearSessionNotice()
-    const next:Portal=person.role==='admin'?'admin':(location.page==='marking'?'marking':selected)
+    const next:Portal=person.role==='admin'?'admin':'marking'
     setPortal(next);sessionStorage.setItem('omp-portal',next)
     const hash = window.location.hash
     if (readLocation(hash).apiDocs) setChecking(true)

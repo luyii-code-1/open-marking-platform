@@ -233,7 +233,7 @@ def check_template(body:dict,current=Depends(user)):
 @router.post('/templates/subjective-layout')
 def subjective_layout(body:dict,current=Depends(user)):
     if body.get('group_id'):
-        if current['role'] not in ('admin','manager'):raise HTTPException(403,'无权访问考试题卡分组')
+        if current['role']!='admin':raise HTTPException(403,'无权访问考试题卡分组')
         with connect() as db:
             group=require(db,body['group_id'],'groups')
             existing=get(db,body.get('id'),'templates')

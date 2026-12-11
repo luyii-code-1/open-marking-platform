@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from .answer_slices import sync as sync_answer_slices
 from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects, put
-from .dependencies import admin, require
+from .dependencies import grade_admin, require, operation_note
 from .lifecycle import RESULTS_REVIEW_GUIDE, writable
 from .omr import dimensions
 from .review_images import manifest_for, proxy_for
@@ -27,7 +27,7 @@ def group_objective_review(
     q: str = '',
     filter_mode: str = 'all',
     submission_id: str | None = None,
-    current=Depends(admin),
+    current=Depends(grade_admin),
 ):
     if filter_mode not in ('all', 'blank', 'multi', 'overridden', 'wrong'):
         raise HTTPException(422, '筛选条件无效')
@@ -361,7 +361,7 @@ def _build_objective_review(
 def reprocess_submission_objective(
     submission_id: str,
     body: dict | None = Body(default=None),
-    current=Depends(admin),
+    current=Depends(grade_admin),
 ):
     from .objective_reprocess import filter_selections, refresh_submission_after_omr, reprocess_page_omr
 
@@ -466,10 +466,8 @@ def reprocess_submission_objective(
 
 
 @router.post('/groups/{group_id}/objective/batch-override')
-def batch_override_objective(group_id: str, body: dict, current=Depends(admin)):
-    reason_text = str((body or {}).get('reason', '')).strip()
-    if not reason_text:
-        raise HTTPException(422, '请填写操作原因')
+def batch_override_objective(group_id: str, body: dict, current=Depends(grade_admin)):
+    reason_text = operation_note(body)
     submission_ids = (body or {}).get('submission_ids')
     if not isinstance(submission_ids, list) or not submission_ids or any(not isinstance(s, str) or not s.strip() for s in submission_ids):
         raise HTTPException(422, '请至少选择一份答卷')
@@ -593,7 +591,7 @@ def _submission_sheet_rows(db, submission_id):
 
 
 @router.get('/submissions/{submission_id}/sheet-images')
-def submission_sheet_images(submission_id: str, current=Depends(admin)):
+def submission_sheet_images(submission_id: str, current=Depends(grade_admin)):
     with connect() as db:
         mode, rows, objective_boxes = _submission_sheet_rows(db, submission_id)
     data = manifest_for(mode, rows, f'/submissions/{submission_id}/sheet-source', source_suffix='')
@@ -605,7 +603,7 @@ def submission_sheet_images(submission_id: str, current=Depends(admin)):
 
 
 @router.get('/submissions/{submission_id}/sheet-source/{index}')
-def submission_sheet_source(submission_id: str, index: int, version: str = '', current=Depends(admin)):
+def submission_sheet_source(submission_id: str, index: int, version: str = '', current=Depends(grade_admin)):
     with connect() as db:
         _, rows, _ = _submission_sheet_rows(db, submission_id)
     return proxy_for(rows, index, version)

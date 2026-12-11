@@ -120,6 +120,8 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
                 if item.class_id not in class_by_id:
                     raise HTTPException(422, f'班级不存在：{item.class_id}')
                 subs = sorted({s.strip() for s in item.subjects if s and s.strip()})
+                from .class_memberships import teaching_subjects
+                teaching_subjects(class_by_id[item.class_id], subs, item.homeroom)
                 if not subs and not item.homeroom:
                     continue
                 target[item.class_id] = {'subjects': subs, 'homeroom': bool(item.homeroom)}
@@ -135,6 +137,10 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
                 else:
                     subs = sorted({s.strip() for s in existing_role.get('subjects', []) if s and s.strip()})
                 is_homeroom = cid in homeroom_set
+                from .class_memberships import teaching_subjects
+                if class_by_id[cid].get('class_type') == 'teaching' and cid in taught_set:
+                    subs = [class_by_id[cid]['subject']]
+                teaching_subjects(class_by_id[cid], subs, is_homeroom)
                 if not subs and not is_homeroom:
                     continue
                 target[cid] = {'subjects': subs, 'homeroom': is_homeroom}
@@ -168,9 +174,12 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
 
 def save(db, relation, actor, remove=False):
     cls = get(db, relation.class_id, 'classes')
-    if not cls or not db.execute("SELECT 1 FROM users WHERE id=? AND role='teacher'", (relation.teacher_id,)).fetchone():
+    if not cls or not db.execute("SELECT 1 FROM users WHERE id=? AND role IN ('teacher','manager')", (relation.teacher_id,)).fetchone():
         raise HTTPException(422, '班级或教师账号不存在')
     subjects = sorted({s.strip() for s in relation.subjects if s.strip()})
+    if not remove:
+        from .class_memberships import teaching_subjects
+        teaching_subjects(cls, subjects, relation.homeroom)
     if not remove and not subjects and not relation.homeroom:
         raise HTTPException(422, '请选择任教学科或班主任')
     uid = relation.teacher_id
@@ -312,10 +321,10 @@ def build_teacher_workspace(db, user_id: str) -> dict:
 
     students = objects(db, 'students')
     student_by_id = {s['id']: s for s in students}
+    from .class_memberships import memberships
     student_counts: dict[str, int] = {}
     for s in students:
-        cid = s.get('class_id')
-        if cid in visible_classes_by_id:
+        for cid in {s.get('class_id'), *(s.get('teaching_class_ids') or [])} & visible_classes_by_id.keys():
             student_counts[cid] = student_counts.get(cid, 0) + 1
 
     visible_group_ids = result_groups(db, user_id, ctx=ctx) if visible_classes_by_id else set()
@@ -337,9 +346,11 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             continue
         subj_name = str(subj.get('name') or '').strip()
         is_published = bool(card.get('frozen'))
+        sids = {s.get('student_id') for s in subs_by_group.get(card['id'], [])}
         if is_published:
             snap = get(db, card.get('result_snapshot_id'), 'result-snapshots')
             if snap:
+                sids = {r.get('student_id') for r in snap.get('rows', [])}
                 cids = {r.get('class_id') for r in (snap.get('rows') or []) if r.get('class_id') in visible_classes_by_id}
             else:
                 cids = {
@@ -348,12 +359,15 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                 } & set(visible_classes_by_id)
         else:
             members = group_students(db, card) or []
+            sids.update(s['id'] for s in members)
             cids = {s.get('class_id') for s in members if s.get('class_id') in visible_classes_by_id}
             for sub in subs_by_group.get(card['id'], []):
                 stu = student_by_id.get(sub.get('student_id'), {}) if card.get('grade_id') else sub.get('student_snapshot') or student_by_id.get(sub.get('student_id'), {})
                 cid = stu.get('class_id')
                 if cid in visible_classes_by_id:
                     cids.add(cid)
+        cids.update(cls['id'] for sid in sids for cls in memberships(student_by_id.get(sid, {}), ctx.classes_by_id, subj_name)
+                    if cls['id'] in visible_classes_by_id)
         allowed_cids = sorted(cid for cid in cids if ctx.can_view(cid, subj_name, published=is_published))
         if not allowed_cids:
             continue
@@ -485,26 +499,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if user_id in ((a.get('user_ids') or []) + (a.get('arbitrator_ids') or []))
     }
     assigned_groups = len({t['group_id'] for t in objects(db, 'templates') if t['id'] in assigned_templates})
-    import time as _time
-    now_ts = _time.time()
-    pending_tasks = db.execute(
-        """SELECT COUNT(*) FROM review_allocations a
-           JOIN objects s ON s.id=a.submission_id AND s.deleted=0 AND json_extract(s.body,'$.status')='ready'
-           WHERE a.user_id=?
-             AND NOT EXISTS (
-                 SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
-                 AND json_extract(t.body,'$.submission_id')=a.submission_id
-                 AND json_extract(t.body,'$.question_id')=a.question_id
-                 AND json_extract(t.body,'$.user_id')=a.user_id
-                 AND json_extract(t.body,'$.status')='completed'
-             )""",
-        (user_id,),
-    ).fetchone()[0]
-    if pending_tasks == 0:
-        pending_tasks = db.execute(
-            "SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed' AND CAST(COALESCE(json_extract(body,'$.expires_at'),0) AS DOUBLE PRECISION)>?",
-            (user_id, now_ts),
-        ).fetchone()[0]
+    from .workspace_activity import pending_review_cards
+    pending_tasks = sum(row['pending'] for row in pending_review_cards(db,user_id))
     published_exams = [e for e in recent_exams if any(c.get('published') for c in (e.get('cards') or []))]
 
     return {

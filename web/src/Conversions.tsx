@@ -580,7 +580,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
             ]}
           />
           {source && (
-            <Form.Item name="reason" label="修改原因" rules={[{ required: true, whitespace: true }]}>
+            <Form.Item name="reason" label="修改说明（选填）">
               <Input.TextArea rows={2} maxLength={1000} />
             </Form.Item>
           )}

@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from ..allocation import ensure, pools
 from ..db import find, get, put
-from ..dependencies import require
+from ..dependencies import require, operation_note
 from ..review import (_ensure_group_unlocked, close_exception, question_for, result_for, retire_review_task, review_amount,
                       save_review_score, set_subjective_override, store_review_result, tasks_for_answer, validate_review_amount)
 
@@ -65,12 +65,7 @@ def action_payload(body):
     action = body.get('action')
     if action not in ('review', 'assign', 'force'):
         raise HTTPException(422, '请选择处理方式')
-    reason = body.get('reason', '')
-    if not isinstance(reason, str) or len(reason.strip()) > 500:
-        raise HTTPException(422, '处理说明最多 500 字')
-    reason = reason.strip()
-    if action == 'force' and not reason:
-        raise HTTPException(422, '请填写给分依据')
+    reason = operation_note(body, limit=500)
     if action == 'assign':
         user_id = body.get('user_id')
         if not isinstance(user_id, str) or not 1 <= len(user_id) <= 100:

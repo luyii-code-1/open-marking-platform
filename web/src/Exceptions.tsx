@@ -138,10 +138,7 @@ export function Exceptions({
   }
 
   async function resolve(ids: string[]) {
-    if (!resolution.trim()) {
-      message.warning('请填写核查结论')
-      return
-    }
+    if (!ids.length || busy) return
     setBusy(true)
     try {
       await send('/exceptions/resolve', { ids, resolution })
@@ -149,7 +146,7 @@ export function Exceptions({
       setBulk(false)
       setSelected([])
       await list.reload()
-      message.success('核查结论已保存')
+      message.success('异常已核查')
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -158,7 +155,7 @@ export function Exceptions({
   }
 
   async function submitBatchResume(batchId: string) {
-    if (!resumeReason.trim() || resuming) return
+    if (resuming) return
     setResuming(true)
     try {
       await send(`/scan-batches/${batchId}/resume`, { reason: resumeReason.trim() })
@@ -264,7 +261,7 @@ export function Exceptions({
   const canReview = Boolean(subjective && item.status === 'open' && !isFrozen)
   const canSubmitReview = Boolean(canReview && (reviewAction === 'force' || !isPurged)
     && (reviewAction === 'assign' ? reviewer && !reviewers.loading && !reviewers.error
-      : reviewScore !== null && (reviewAction !== 'force' || reviewReason.trim())))
+      : reviewScore !== null))
 
   const anomalyView = (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -465,7 +462,7 @@ export function Exceptions({
         keyboard={!busy}
         cancelButtonProps={{ disabled: busy }}
         confirmLoading={busy}
-        okButtonProps={{ disabled: details.loading || !!details.error || (reviewAction ? !canSubmitReview : !resolution.trim()), danger: reviewAction === 'force' }}
+        okButtonProps={{ disabled: details.loading || !!details.error || (reviewAction ? !canSubmitReview : !item), danger: reviewAction === 'force' }}
         onOk={() => void (reviewAction ? submitReview(reviewAction) : resolve([detailId]))}
         okText={reviewAction === 'assign' ? '确认改派' : reviewAction === 'review' ? '提交评分' : reviewAction === 'force' ? '保存采用分' : '记录结论'}
       >
@@ -637,7 +634,7 @@ export function Exceptions({
                 {reviewers.error && <ErrorNotice error={reviewers.error} retry={reviewers.reload} />}
                 <Input.TextArea rows={2} maxLength={500} disabled={busy} value={reviewReason}
                   aria-label={reviewAction === 'force' ? '给分依据' : '处理说明'}
-                  placeholder={reviewAction === 'force' ? '给分依据' : '处理说明（选填）'} onChange={e => setReviewReason(e.target.value)} />
+                  placeholder={reviewAction === 'force' ? '给分依据（选填）' : '处理说明（选填）'} onChange={e => setReviewReason(e.target.value)} />
               </div>}
             </div>
 
@@ -673,23 +670,23 @@ export function Exceptions({
             rows={3}
             value={resolution}
             onChange={e => setResolution(e.target.value)}
-            placeholder="核查结论"
+            placeholder="核查说明（选填）"
           />
         </div>}
       </Modal>
 
       <Modal
-        title={`批量记录核查结论（${selected.length} 条事项）`}
+        title={`批量结束核查（${selected.length} 条）`}
         open={bulk}
         onCancel={() => setBulk(false)}
         confirmLoading={busy}
-        okButtonProps={{ disabled: !resolution.trim() }}
+        okButtonProps={{ disabled: !selected.length }}
         onOk={() => void resolve(selected)}
       >
         <Typography.Paragraph>
           仅批量记录核查结论并结束待核查标记，不会批量修改识读数据或成绩。如需改分或重批，请打开单条记录处理。
         </Typography.Paragraph>
-        <Input.TextArea rows={4} value={resolution} onChange={e => setResolution(e.target.value)} placeholder="填写共同的核查结论" />
+        <Input.TextArea rows={4} value={resolution} onChange={e => setResolution(e.target.value)} placeholder="核查说明（选填）" />
       </Modal>
 
       <Modal
@@ -697,19 +694,19 @@ export function Exceptions({
         open={resumeOpen}
         onCancel={() => !resuming && setResumeOpen(false)}
         confirmLoading={resuming}
-        okButtonProps={{ disabled: !resumeReason.trim() || !effectiveBatchId }}
+        okButtonProps={{ disabled: !effectiveBatchId }}
         onOk={() => void submitBatchResume(effectiveBatchId)}
       >
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <Typography.Text type="secondary">
-            恢复批次状态后可继续补扫或确认配对入库，本次操作会同步记录原因。
+            恢复后可继续补扫或配对入库。
           </Typography.Text>
           <Input.TextArea
             rows={3}
             value={resumeReason}
             disabled={resuming}
             onChange={e => setResumeReason(e.target.value)}
-            placeholder="填写恢复扫描批次原因"
+            placeholder="恢复说明（选填）"
           />
         </Space>
       </Modal>

@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons'
 import { Button } from './Button'
 import { examOption } from './ExamName'
+import { LessonScopeWizard } from './LessonScopeWizard'
 import { ClassChart, DifficultyTag, QuestionResult, type Comparison, type Question } from './LessonStatistics'
 import { gradeColor } from './SchoolTags'
 import { TagPicker } from './TagPicker'
@@ -415,7 +416,10 @@ export function PaperLesson({
     )
   }
 
-  const matchedProject = choice.project ? projects.find(p => p.id === choice.project) : projects[0]
+  if (!choice.project || !choice.cls || !choice.card) {
+    return <LessonScopeWizard projects={projects} initial={choice} onStart={updateChoice} onBack={onBack} />
+  }
+  const matchedProject = projects.find(p => p.id === choice.project)
   if (!matchedProject) {
     return (
       <Empty description="当前考试暂无你可讲评的已发布题卡">

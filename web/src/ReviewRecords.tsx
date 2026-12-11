@@ -265,10 +265,6 @@ export function ReviewRecords({
       return
     }
     const trimmedReason = reason.trim()
-    if (!trimmedReason) {
-      setOpError('请填写变更原因')
-      return
-    }
     if (operation.rows.length > MAX_REVIEW_RECORDS_BATCH) {
       setOpError(`单次最多处理 ${MAX_REVIEW_RECORDS_BATCH} 条记录`)
       return
@@ -939,7 +935,7 @@ export function ReviewRecords({
               <Button
                 type="primary"
                 loading={previewing}
-                disabled={opBusy || !operationAction || !reason.trim() || operation.rows.length > MAX_REVIEW_RECORDS_BATCH}
+                disabled={opBusy || !operationAction || operation.rows.length > MAX_REVIEW_RECORDS_BATCH}
                 onClick={() => void runPreview()}
               >
                 预览变更
@@ -1139,7 +1135,7 @@ export function ReviewRecords({
 
                 <div>
                   <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
-                    变更原因 <span style={{ color: '#ff4d4f' }}>*</span>
+                    变更说明（选填）
                   </Typography.Text>
                   <Input.TextArea
                     aria-label="变更原因"
@@ -1148,7 +1144,7 @@ export function ReviewRecords({
                     disabled={opBusy}
                     value={reason}
                     onChange={event => setReason(event.target.value)}
-                    placeholder="填写原因"
+                    placeholder="变更说明"
                   />
                 </div>
               </>

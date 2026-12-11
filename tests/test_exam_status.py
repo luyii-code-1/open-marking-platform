@@ -127,11 +127,11 @@ def test_result_review_uses_current_publication_and_requires_management(exam):
     request('POST', 'users', teacher)
     token = request('POST', 'auth/login', teacher)['token']
     request('POST', card + '/reopen', form, 403, auth={'Authorization':'Bearer '+token})
-    request('POST', card + '/reopen', {**form,'reason':' '}, 422)
+    request('POST', card + '/reopen', {**form,'reason':42}, 422)
     request('POST', card + '/reopen', {'reason':'继续补扫','scan_only':True}, 409)
     request('POST', card + '/reopen', {**form,'expected_published_at':timestamp-1}, 409)
     assert request('GET', card + '/workflow')['published']
-    request('POST', card + '/reopen', form)
+    request('POST', card + '/reopen', {'expected_published_at': timestamp})
     reopened = request('GET', card + '/workflow')
     assert reopened['in_review'] and not reopened['published']
     request('POST', card + '/reopen', form, 409)

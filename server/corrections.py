@@ -13,14 +13,14 @@ from .school import enroll_students_in_group
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
 from .db import connect,objects,put,find,get
-from .dependencies import admin,user,require
+from .dependencies import admin,user,require,operation_note,grade_admin
 from .answer_slices import sync as sync_answer_slices
 
 router=APIRouter(prefix='/api/v1')
 
 
 @router.get('/submissions/{identifier}/objective')
-def objective_answers(identifier:str,current=Depends(admin)):
+def objective_answers(identifier:str,current=Depends(grade_admin)):
     with connect() as db:
         submission=require(db,identifier,'submissions');template=require(db,submission['template_id'],'templates')
         pages=[require(db,p,'pages') for p in submission['pages']]
@@ -33,8 +33,8 @@ def objective_answers(identifier:str,current=Depends(admin)):
 
 
 @router.put('/submissions/{identifier}/objective')
-def correct_objective(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+def correct_objective(identifier:str,body:dict,current=Depends(grade_admin)):
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         submission=require(db,identifier,'submissions');group=require(db,submission['group_id'],'groups')
@@ -48,14 +48,10 @@ def correct_objective(identifier:str,body:dict,current=Depends(admin)):
         for qid,answers in changes.items():
             if qid not in questions or not isinstance(answers,list) or any(not isinstance(a,str) or a not in alphabet[:questions[qid].get('options',4)] or len(a)!=1 for a in answers):raise HTTPException(422,'题目或选项无效')
         submission.setdefault('objective_overrides',{}).update({k:sorted(set(v)) for k,v in changes.items()})
-        submission['objective_correction_reason']=body['reason']
+        submission['objective_correction_reason']=note
         from .anomalies import check_submission
         check_submission(db,submission,current['id'])
         return sync_answer_slices(db,put(db,'submissions',submission,current['id']),template,current['id'])
-
-
-def reason(body):
-    if not str(body.get('reason','')).strip(): raise HTTPException(422,'请填写操作原因')
 
 
 def invalidate(db,submission,question_ids,actor):
@@ -80,7 +76,7 @@ def submissions(group_id:str,current=Depends(admin)):
 
 @router.put('/pages/{identifier}')
 def correct_page(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         page=require(db,identifier,'pages'); batch=require(db,page['batch_id'],'scan-batches')
@@ -110,7 +106,7 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             if body['review_snapshot'] != snapshot:
                 raise HTTPException(409,'识读结果已更新，请刷新后重新核对')
             changes = validated_changes(template, page['side'], {'changes': {k:body[k] for k in ('selections','candidate_number','absent_mark') if k in body}})
-            body = {**changes, 'reason': body['reason']}
+            body = changes
         if 'excluded' in body: page['excluded']=bool(body['excluded'])
         if 'sequence' in body:
             number=body['sequence']
@@ -149,9 +145,9 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             page['status']='recognized'
             for issue in find(db,'exceptions',page_id=identifier):
                 if issue['kind']=='recognition' and issue['status']=='open':
-                    issue.update(status='resolved',resolution=body['reason'],resolved_at=time.time())
+                    issue.update(status='resolved',resolution=note,resolved_at=time.time())
                     put(db,'exceptions',issue,current['id'])
-        page['correction_reason']=body['reason']
+        page['correction_reason']=note
         from .anomalies import check_candidate
         check_candidate(db,page,current['id'])
         return put(db,'pages',page,current['id'])
@@ -159,7 +155,7 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
 
 @router.post('/scan-batches/{identifier}/resume')
 def resume_batch(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         batch=require(db,identifier,'scan-batches')
@@ -167,13 +163,13 @@ def resume_batch(identifier:str,body:dict,current=Depends(admin)):
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if any(e.get('source')=='scanner' and e.get('status')=='open' for e in find(db,'exceptions',batch_id=identifier)):raise HTTPException(409,'请先核查扫描端报告的页面质量异常')
         if any(p['status']=='quarantined' and not p.get('excluded') for p in find(db,'pages',batch_id=identifier)): raise HTTPException(409,'请先排除混入的其他考卷页面')
-        batch.update(status='front',resume_reason=body['reason'])
+        batch.update(status='front',resume_reason=note)
         return put(db,'scan-batches',batch,current['id'])
 
 
 @router.post('/groups/{identifier}/reopen')
-def reopen(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+def reopen(identifier:str,body:dict,current=Depends(grade_admin)):
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         group=require(db,identifier,'groups')
@@ -185,7 +181,7 @@ def reopen(identifier:str,body:dict,current=Depends(admin)):
         project=database.get(db,(subject or {}).get('project_id'),'projects')
         if (project or {}).get('storage_operation',{}).get('until',0)>time.time():raise HTTPException(409,'项目正在处理扫描文件，请完成后再复核')
         group.pop('scan_close',None)
-        group.update(frozen=False,reopen_reason=body['reason'],reopened_at=time.time())
+        group.update(frozen=False,reopen_reason=note,reopened_at=time.time())
         return put(db,'groups',group,current['id'])
 
 
@@ -213,7 +209,7 @@ def _page_matches_submission_number(db, submission, page_number):
 
 @router.post('/submissions/{identifier}/replace-page')
 def replace_page(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         submission=require(db,identifier,'submissions'); group=require(db,submission['group_id'],'groups')
@@ -234,7 +230,7 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
         cleared_overrides = {qid: old_overrides.pop(qid) for qid in list(old_overrides) if qid in affected}
         if cleared_overrides:
             submission['objective_overrides'] = old_overrides
-        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':body['reason'],'at':time.time(),**({'cleared_overrides':cleared_overrides} if cleared_overrides else {})})
+        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':note,'at':time.time(),**({'cleared_overrides':cleared_overrides} if cleared_overrides else {})})
         submission['pages'][index]=page['id']
         if index == 0 or submission.get('status') != 'absent':
             submission['status'] = 'absent' if (index == 0 and uses_absence_mark(template) and page.get('absent_mark')) else 'ready'
@@ -250,7 +246,6 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
 
 @router.post('/groups/{identifier}/absent')
 def mark_absent(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
     with connect() as db:
         group=require(db,identifier,'groups')
         if group.get('frozen'): raise HTTPException(409,RESULTS_REVIEW_GUIDE)
@@ -264,7 +259,7 @@ def mark_absent(identifier:str,body:dict,current=Depends(admin)):
 
 @router.post('/submissions/{identifier}/attach-pages')
 def attach_pages(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         submission=require(db,identifier,'submissions');group=require(db,submission['group_id'],'groups')
@@ -280,9 +275,9 @@ def attach_pages(identifier:str,body:dict,current=Depends(admin)):
             page['linked_submission_id']=identifier;put(db,'pages',page,current['id'])
         enroll_replacement_student(db, group, submission, template, current['id'])
         invalidate(db,submission,{q['id'] for q in template['questions']},current['id'])
-        submission.setdefault('page_history',[]).append({'old_pages':submission['pages'],'new_pages':ids,'reason':body['reason'],'at':time.time()})
+        submission.setdefault('page_history',[]).append({'old_pages':submission['pages'],'new_pages':ids,'reason':note,'at':time.time()})
         from .room_tags import from_pages
-        submission.update(room_tags=from_pages(db,ids),pages=ids,status='ready',attendance_source='manual',attendance_reason=body['reason'])
+        submission.update(room_tags=from_pages(db,ids),pages=ids,status='ready',attendance_source='manual',attendance_reason=note)
         from .anomalies import check_submission
         check_submission(db,submission,current['id'])
         return sync_answer_slices(db,put(db,'submissions',submission,current['id']),template,current['id'])
@@ -290,7 +285,7 @@ def attach_pages(identifier:str,body:dict,current=Depends(admin)):
 
 @router.put('/submissions/{identifier}/attendance')
 def correct_attendance(identifier:str,body:dict,current=Depends(admin)):
-    reason(body)
+    note = operation_note(body)
     if type(body.get('absent')) is not bool:raise HTTPException(422,'请明确选择缺考或实考')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -305,7 +300,7 @@ def correct_attendance(identifier:str,body:dict,current=Depends(admin)):
             if len(submission['pages'])!=template['sides'] or any(require(db,p,'pages')['status']!='recognized' for p in submission['pages']):raise HTTPException(409,'恢复实考需先补齐可识读的完整答卷')
         if submission['status']==status:return submission
         invalidate(db,submission,{q['id'] for q in template['questions']},current['id'])
-        submission.update(status=status,attendance_source='manual',attendance_reason=body['reason'])
+        submission.update(status=status,attendance_source='manual',attendance_reason=note)
         from .anomalies import check_submission
         check_submission(db,submission,current['id'])
         return put(db,'submissions',submission,current['id'])
@@ -339,7 +334,6 @@ def asset(identifier:str,current=Depends(user)):
 
 @router.put('/submissions/{identifier}/regions/{question_id}')
 def override_regions(identifier:str,question_id:str,body:dict,current=Depends(admin)):
-    reason(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         submission=require(db,identifier,'submissions'); group=require(db,submission['group_id'],'groups')

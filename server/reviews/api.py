@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 from ..db import connect, get
-from ..dependencies import require, system_admin
+from ..dependencies import require, grade_admin
 from . import operations, records
 
 
 router = APIRouter(prefix='/api/v1/templates/{template_id}/review-records', tags=['review-records'])
-Admin = Annotated[dict, Depends(system_admin)]
+Admin = Annotated[dict, Depends(grade_admin)]
 
 
 class Item(BaseModel):
@@ -23,7 +23,7 @@ class Item(BaseModel):
 
 class Batch(BaseModel):
     action: Literal['change', 'regrade', 'restore', 'force', 'reset_round', 'reset_answer']
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ''
     items: list[Item] = Field(min_length=1, max_length=200)
 
 

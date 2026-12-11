@@ -287,7 +287,7 @@ export function MobileAccountPanel({
       <List mode="card" header="界面与入口">
         <List.Item prefix={<DesktopOutlined />} title="切换为桌面版界面" arrow onClick={onSwitchDesktop} />
         {user.role === 'manager' && (
-          <List.Item prefix={<SafetyOutlined />} title="进入管理后台（桌面版）" arrow onClick={onEnterManagement} />
+          <List.Item prefix={<SafetyOutlined />} title="管理成绩（桌面版）" arrow onClick={onEnterManagement} />
         )}
       </List>
 

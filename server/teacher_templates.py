@@ -110,7 +110,7 @@ def _serialize(row: dict) -> dict:
 
 
 def _check_read_access(row: dict, current: dict):
-    if current['role'] in ('admin', 'manager'):
+    if current['role']=='admin':
         return
     if row.get('owner_id') != current['id']:
         raise HTTPException(403, '无权访问他人的独立题卡')
@@ -120,7 +120,7 @@ def _check_read_access(row: dict, current: dict):
 def list_teacher_templates(status: str = '', current=Depends(user)):
     with connect() as db:
         rows = objects(db, 'teacher-templates')
-        if current['role'] not in ('admin', 'manager'):
+        if current['role']!='admin':
             rows = [r for r in rows if r.get('owner_id') == current['id']]
         if status and status != 'all':
             rows = [r for r in rows if r.get('status') == status]
@@ -133,7 +133,7 @@ def template_notifications(current=Depends(user)):
     with connect() as db:
         rows = objects(db, 'teacher-templates')
     items = []
-    is_admin = current['role'] in ('admin', 'manager')
+    is_admin = current['role']=='admin'
     for r in rows:
         if r.get('owner_id') == current['id'] and r.get('assigned_by') and r.get('status') in ('draft', 'rejected'):
             scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name'), r.get('target_grade_name'), r.get('target_group_name')) if v)
@@ -294,7 +294,7 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
-        is_admin = current['role'] in ('admin', 'manager')
+        is_admin = current['role']=='admin'
         if not is_admin:
             if row.get('owner_id') != current['id']:
                 raise HTTPException(403, '无权修改他人的独立题卡')
@@ -366,7 +366,7 @@ def submit_teacher_template(identifier: str, body: dict | None = None, current=D
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
-        if row.get('owner_id') != current['id'] and current['role'] not in ('admin', 'manager'):
+        if row.get('owner_id') != current['id'] and current['role']!='admin':
             raise HTTPException(403, '无权提交他人的独立题卡')
         definition = row.get('definition') or {}
         errors = issues(definition, complete=True, require_answers=False)

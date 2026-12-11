@@ -566,7 +566,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   async function regradeFrom() {
     const reason = regradeReason.trim()
-    if (!regradeStart || !reason || published || workspace.offline || locked) return
+    if (!regradeStart || published || workspace.offline || locked) return
     await action.run('regrade', async () => {
       try {
         await settleReviewWrites()
@@ -1021,7 +1021,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
             按评分历史的时间顺序，将这份（作答 #{String(regradeStart?.id || '').slice(0, 8)}）及之后本题的本人评分加入重阅。提交新评分前保留原分，全部重阅完成后才能发布成绩。
           </div>
           <TextArea
-            placeholder="请填写重阅原因"
+            placeholder="重阅说明（选填）"
             rows={3}
             value={regradeReason}
             onChange={setRegradeReason}
@@ -1031,7 +1031,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
             block
             color="primary"
             size="large"
-            disabled={!regradeReason.trim() || action.pending === 'regrade'}
+            disabled={action.pending === 'regrade'}
             loading={action.pending === 'regrade'}
             onClick={() => void regradeFrom()}
           >

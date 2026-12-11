@@ -11,7 +11,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect, find, get, objects, put
-from .dependencies import require, scan_admin, scan_batch
+from .dependencies import require, scan_admin, scan_batch, operation_note
 from .identifiers import canonical
 from .lifecycle import writable
 from .candidate_numbers import resolve_scanned_students, scanner_student_index
@@ -836,8 +836,9 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
 
 @router.post('/batches/{identifier}/exclude')
 def exclude(identifier: str, body: dict, current=Depends(scan_admin)):
-    ids = body.get('page_ids', []); reason = body.get('reason', '')
-    if not isinstance(ids, list) or not 1 <= len(ids) <= 2 or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 1000: raise HTTPException(422, '请提供整张纸的页面和排除原因')
+    ids = body.get('page_ids', [])
+    reason = operation_note(body, limit=1000)
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 2: raise HTTPException(422, '请提供整张纸的页面')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE'); batch, _, _ = batch_context(db, identifier, current)
         if batch['status'] == 'paired': raise HTTPException(409, '批次已配页，请在管理端补扫替换')

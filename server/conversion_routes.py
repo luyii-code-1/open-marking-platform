@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi import APIRouter,Body,Depends,HTTPException,File,Form,UploadFile
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect,objects,put
-from .dependencies import system_admin,admin,require
+from .dependencies import system_admin,admin,require,operation_note
 from .review import results_for
 from .conversion import validate_conversion,apply,import_table
 
@@ -27,8 +27,7 @@ def preview_table(file:UploadFile=File(),name:str=Form('外部对照表'),precis
 
 @router.put('/score-conversions/{identifier}')
 def edit_conversion(identifier:str,body:dict,current=Depends(system_admin)):
-    reason=body.get('reason','')
-    if not isinstance(reason,str) or not reason.strip():raise HTTPException(422,'请填写修改原因')
+    reason=operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         old=require(db,identifier,'score-conversions')

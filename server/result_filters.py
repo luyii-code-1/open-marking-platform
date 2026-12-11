@@ -65,6 +65,8 @@ def question_export_scope(db, current, group_id, class_ids):
 def filter_rows(rows,filters=None,room_tag_id=None):
     from .room_tags import includes
     filters=filters or ResultFilters()
+    from .class_memberships import class_rows
+    rows=class_rows(rows,filters.class_ids)
     return [row for row in rows if filters.matches(row) and includes(row,room_tag_id)]
 
 

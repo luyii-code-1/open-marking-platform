@@ -184,7 +184,7 @@ def _cancel(db, state, now):
 
 def _manager(db, identifier):
     current = db.execute('SELECT id,role FROM users WHERE id=?', (identifier,)).fetchone()
-    if current is None or current['role'] not in ('admin', 'manager'):
+    if current is None or current['role']!='admin':
         raise _error(403, '创建者已失去制版权限')
     return dict(current)
 

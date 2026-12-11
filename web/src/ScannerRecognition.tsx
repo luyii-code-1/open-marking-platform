@@ -58,7 +58,7 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
     </Space>
     <Modal title={'核对' + (front ? '正面' : '背面') + '识读结果'} open={!!draft} onCancel={() => { if (!saving) close() }}
       onOk={() => void save()} okText="验证并保存" confirmLoading={saving} maskClosable={false}
-      okButtonProps={{disabled:locked || !online || !face.review_editable || !reason.trim() || !username.trim() || !password}}>
+      okButtonProps={{disabled:locked || !online || !face.review_editable || !username.trim() || !password}}>
       {draft && <Form layout="vertical" disabled={saving}>
         {front && !anonymous && <Form.Item label="准考证号"><Input aria-label="更正准考证号" inputMode="numeric" value={draft.candidate_number ?? ''}
           onChange={e => setDraft({...draft,candidate_number:e.target.value.trim()})}/></Form.Item>}
@@ -74,7 +74,7 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
             onChange={(value:string | string[] | undefined) => setDraft({...draft,selections:{...draft.selections,
               [q.id]:Array.isArray(value) ? [...value].sort() : value ? [value] : []}})}/></Form.Item>
         })}</div>
-        <Form.Item label="更正原因" required><Input maxLength={500} value={reason} onChange={e => setReason(e.target.value)}/></Form.Item>
+        <Form.Item label="更正说明（选填）"><Input maxLength={500} value={reason} onChange={e => setReason(e.target.value)}/></Form.Item>
         <Form.Item label="系统管理员账号" required><Input autoComplete="username" value={username} onChange={e => setUsername(e.target.value)}/></Form.Item>
         <Form.Item label="密码" required><Input.Password autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/></Form.Item>
         {!face.review_editable && <Alert type="warning" message="页面状态已更新，请关闭后查看最新记录。"/>}

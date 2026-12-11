@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.exceptions import InvalidSignature,UnsupportedAlgorithm
 from .db import connect,find,get,objects,put
-from .dependencies import admin,system_admin,user,require,password_hash,set_request_actor,authenticate_session
+from .dependencies import admin,system_admin,user,require,password_hash,set_request_actor,authenticate_session,operation_note
 
 router=APIRouter(prefix='/api/v1/scanner')
 WEBVIEW2_PROTOCOL = 'OMP-SCANNER-WEBVIEW2-1'
@@ -33,7 +33,7 @@ def decode(value,limit=500):
 def active(db,identifier):
     device=require(db,identifier,'scanner-devices')
     owner=db.execute('SELECT role FROM users WHERE id=?',(device['owner_id'],)).fetchone()
-    if device.get('revoked') or not owner or owner['role'] not in ('admin','manager'):raise HTTPException(403,'扫描设备授权已停用，请联系管理员')
+    if device.get('revoked') or not owner or owner['role']!='admin':raise HTTPException(403,'扫描设备授权已停用，请联系管理员')
     return device
 
 
@@ -67,14 +67,15 @@ def enroll(body:dict,current=Depends(admin)):
 
 @router.post('/devices/{identifier}/status')
 def set_status(identifier:str,body:dict,current=Depends(system_admin)):
-    if type(body.get('enabled')) is not bool or not str(body.get('reason','')).strip():raise HTTPException(422,'请明确启用状态并填写原因')
+    if type(body.get('enabled')) is not bool:raise HTTPException(422,'请明确启用状态')
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');device=require(db,identifier,'scanner-devices')
         if body['enabled']:
             stored=db.execute('SELECT password FROM users WHERE id=?',(current['id'],)).fetchone()[0]
             if not hmac.compare_digest(stored,password_hash(str(body.get('password','')),stored.split(':')[0])):raise HTTPException(403,'重新启用需要验证管理员密码')
             device['owner_id']=current['id']
-        device.update(revoked=not body['enabled'],status_reason=body['reason'])
+        device.update(revoked=not body['enabled'],status_reason=note)
         now = time.time()
         for row in db.execute(
             "SELECT body FROM objects WHERE kind='scanner-sessions' AND deleted=0 AND json_extract(body,'$.device_id')=? AND COALESCE(CAST(json_extract(body,'$.revoked') AS INTEGER),0)=0 AND CAST(json_extract(body,'$.expires_at') AS DOUBLE PRECISION)>?",
@@ -90,6 +91,7 @@ def set_status(identifier:str,body:dict,current=Depends(system_admin)):
 @router.post('/devices/{identifier}/adopt-batches')
 def adopt(identifier:str,body:dict,current=Depends(system_admin)):
     ids=body.get('batch_ids',[])
+    note = operation_note(body)
     if not isinstance(ids,list) or len(ids)>1000 or any(not isinstance(i,str) for i in ids):raise HTTPException(422,'批次列表无效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');active(db,identifier)
@@ -97,11 +99,11 @@ def adopt(identifier:str,body:dict,current=Depends(system_admin)):
         for batch in batches:
             if batch.get('scanner_device_id') in (None,identifier):continue
             old=get(db,batch['scanner_device_id'],'scanner-devices')
-            if not old or not old.get('revoked') or body.get('migrate_revoked') is not True or not str(body.get('reason','')).strip():raise HTTPException(409,'批次归属其他设备；迁移需先停用旧设备并由管理员明确确认')
+            if not old or not old.get('revoked') or body.get('migrate_revoked') is not True:raise HTTPException(409,'批次归属其他设备；迁移需先停用旧设备并由管理员明确确认')
         for batch in batches:
             if batch.get('scanner_device_id')!=identifier:
                 batch['scanner_device_id']=identifier
-                if body.get('migrate_revoked'):batch['device_migration_reason']=body['reason']
+                if body.get('migrate_revoked'):batch['device_migration_reason']=note
                 put(db,'scan-batches',batch,current['id'])
     return {'adopted':len(batches)}
 

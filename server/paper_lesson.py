@@ -193,7 +193,11 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
         if class_id not in classes:raise HTTPException(404,'班级不存在')
         cls=classes[class_id];grade=grade_key(cls)
         subject=subject_obj['name'].strip()
-        peers={cid:c for cid,c in classes.items() if grade_key(c)==grade}
+        from .class_memberships import class_type, score_rows, class_rows
+        if class_type(cls)=='teaching' and cls.get('subject')!=subject:
+            raise HTTPException(403,'班级科目与题卡不一致')
+        peers={cid:c for cid,c in classes.items() if grade_key(c)==grade and class_type(c)==class_type(cls)
+               and (class_type(c)!='teaching' or c.get('subject')==subject)}
         if allowed is None:
             all_classes=True
             ids=set(peers)
@@ -206,7 +210,7 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
             ]
             ids=allowed.intersection(peers)
             all_classes=bool(grade[1]) and has_grade_wide_subject(db,current['id'],cls.get('grade_id'),subject,ctx=ctx)
-            if grade[1] and teaching_peers:
+            if grade[1] and teaching_peers and class_type(cls) == 'administrative':
                 if not ctx.school_names:
                     ids=set(peers)
                 else:
@@ -215,7 +219,7 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
                     ids.update(cid for cid,c in peers.items()
                                if same_schools.intersection(entity_school_tags(c.get('tags'),ctx.school_names)))
         base_rows=card_result_rows(db,group,convert_scores=False)
-        rows=[r for r in base_rows if r['class_id'] in ids]
+        rows=class_rows(score_rows(db,group,base_rows),ids)
         own=[r for r in rows if r['class_id']==class_id]
         if not own:raise HTTPException(404,'该班无此题卡的成绩记录')
         template=require(db,group['template_id'],'templates')

@@ -50,7 +50,10 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     const seconds = Math.max(0, Math.floor((clock - new Date(value.replace(' ', 'T') + 'Z').getTime()) / 1000))
     return seconds < 60 ? `${seconds}秒前` : seconds < 3600 ? `${Math.floor(seconds / 60)}分钟前` : `${Math.floor(seconds / 3600)}小时前`
   }
-  const resource = useResource<Record<string, number>>('/dashboard', {})
+  const resource = useResource<Partial<Record<'projects' | 'groups' | 'students' | 'exceptions' | 'pending_tasks', number>> & {
+    pending_card?: { project_id: string; subject_id: string; grade_id: string; group_id: string } | null
+  }>('/dashboard', {})
+  const { pending_card: pendingCard, pending_tasks: pendingTasks = 0, exceptions: pendingExceptions = 0 } = resource.data
   const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE)
   const managerExams = useResource<Row[]>(admin && !canViewActivity ? '/analysis/exams' : null, [])
   const reloadDashboard = () => {
@@ -118,15 +121,15 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <ErrorNotice error={resource.error || (!admin ? teacherWorkspace.error : '')} retry={reloadDashboard} />
-      {admin && (resource.data.exceptions > 0 || resource.data.pending_tasks > 0) && (
+      {admin && (pendingExceptions > 0 || pendingTasks > 0) && (
         <Alert
           type="info"
           showIcon
-          message={[resource.data.exceptions > 0 ? `${resource.data.exceptions} 项异常待核查` : '', resource.data.pending_tasks > 0 ? `${resource.data.pending_tasks} 份作答待评阅` : ''].filter(Boolean).join(' · ')}
+          message={[pendingExceptions > 0 ? `${pendingExceptions} 项异常待核查` : '', pendingTasks > 0 ? `${pendingTasks} 份答卷待评阅` : ''].filter(Boolean).join(' · ')}
           action={
             <Space wrap>
-              {resource.data.exceptions > 0 && <Button size="small" onClick={() => onNavigate('exceptions')}>前往异常总览</Button>}
-              {resource.data.pending_tasks > 0 && <Button size="small" onClick={() => onNavigate('exams')}>打开考试项目</Button>}
+              {pendingExceptions > 0 && <Button size="small" onClick={() => onNavigate('exceptions')}>前往异常总览</Button>}
+              {pendingCard && <Button size="small" href={examPath({projectId: pendingCard.project_id, subjectId: pendingCard.subject_id, gradeId: pendingCard.grade_id, groupId: pendingCard.group_id, section: 'marking'})}>前往阅卷分配</Button>}
             </Space>
           }
         />

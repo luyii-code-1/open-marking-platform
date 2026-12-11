@@ -79,6 +79,11 @@ export function Personnel({
   const [grade, setGrade] = useState('')
   const [candidate, setCandidate] = useState('')
   const [classId, setClassId] = useState('')
+  const [classType, setClassType] = useState('administrative')
+  const [classSubject, setClassSubject] = useState('')
+  const [classMembers, setClassMembers] = useState<string[]>([])
+  const [previousMembers, setPreviousMembers] = useState<string[]>([])
+  const [teachingClassIds, setTeachingClassIds] = useState<string[]>([])
   const [password, setPassword] = useState('')
   const [role, setRole] = useState('teacher')
   const [busy, setBusy] = useState(false)
@@ -257,12 +262,15 @@ export function Personnel({
   const gradeName = (id: string) => grades.data.find(g => g.id === id)?.name
   const classLabel = (id: string) => {
     const c = classes.data.find(item => item.id === id)
-    return c ? [gradeName(c.grade_id), c.name].filter(Boolean).join(' · ') : ''
+    return c ? [gradeName(c.grade_id), c.name, c.class_type === 'teaching' ? c.subject : ''].filter(Boolean).join(' · ') : ''
   }
   const teacherName = (id: string) => users.data.find(u => u.id === id)?.name || id
   const gradeOptions = grades.data.map(g => ({ value: g.id, label: g.name }))
-  const teacherOptions = users.data.filter(u => u.role === 'teacher').map(u => ({ value: u.id, label: u.name }))
+  const teacherOptions = users.data.filter(u => ['teacher', 'manager'].includes(u.role)).map(u => ({ value: u.id, label: u.name }))
+  const classTypeOptions = [{ value: 'administrative', label: '行政班' }, { value: 'teaching', label: '走班' }]
+  const teachingOptions = classes.data.filter(c => c.class_type === 'teaching').map(c => ({ value: c.id, label: classLabel(c.id), gradeId: c.grade_id }))
   const classFields: FilterField<Row>[] = [
+    { key: 'class_type', label: '班级属性', options: classTypeOptions, values: c => [c.class_type || 'administrative'] },
     { key: 'grade', label: '年级', options: gradeOptions, values: c => [c.grade_id] },
     ...(schoolTagOptions.length
       ? [{ key: 'school', label: '学校', options: schoolTagOptions, values: (c: Row) => (c.tags || []).filter((t: string) => schoolTagSet.has(t)) }]
@@ -396,7 +404,7 @@ export function Personnel({
   const studentFields: FilterField<Row>[] = [
     { key: 'grade', label: '年级', options: gradeOptions, values: s => [classes.data.find(c => c.id === s.class_id)?.grade_id || ''] },
     { key: 'tag', label: '标签', options: allTagOptions, values: s => studentAllTags(s) },
-    { key: 'class', label: '行政班', options: classes.data.map(c => ({ value: c.id, label: classLabel(c.id) })), values: s => [s.class_id] },
+    { key: 'class', label: '班级', options: classes.data.map(c => ({ value: c.id, label: classLabel(c.id) })), values: s => [s.class_id, ...(s.teaching_class_ids || [])] },
   ]
 
   const validUserIds = useMemo(
@@ -426,9 +434,12 @@ export function Personnel({
           ? {
               name,
               grade_id: grade,
+              class_type: classType,
+              subject: classType === 'teaching' ? classSubject : '',
+              ...(classType === 'teaching' ? { student_ids: classMembers, previous_student_ids: previousMembers } : {}),
               tags: [...new Set([...classSchoolTags, ...classTags.filter(t => !schoolTagSet.has(t))])],
               teacher_ids: teachers,
-              teaching: Object.fromEntries(teachers.filter(id => roles[id]).map(id => [id, roles[id]])),
+              teaching: Object.fromEntries(teachers.filter(id => classType === 'teaching' || roles[id]).map(id => [id, classType === 'teaching' ? { subjects: [classSubject], homeroom: false } : roles[id]])),
               previous_teaching: selected.teaching || {},
               previous_teacher_ids: selected.teacher_ids || [],
             }
@@ -438,6 +449,7 @@ export function Personnel({
                 candidate_number: candidate,
                 extra_candidate_numbers: studentExtraNumbers,
                 class_id: classId,
+                teaching_class_ids: teachingClassIds,
                 tags: studentTags,
                 ...(electives.loaded && !electives.error && editingStudentGradeId
                   ? { elective_subjects: studentElectives.filter(s => !requiredSubjectNames.includes(s)) }
@@ -447,7 +459,7 @@ export function Personnel({
         'PUT',
       )
       if (kind === 'users' && password) await send(`/users/${selected.id}/reset-password`, { password })
-      if (kind === 'users' && (role === 'teacher' || selected.role === 'teacher')) {
+      if (kind === 'users' && (['teacher', 'manager'].includes(role))) {
         if (teacherIsSubjectLeader && subjectLeaderScope.subject_mode === 'selected' && !subjectLeaderScope.subjects.length) {
           message.warning('学科组长选择“手动指定学科”时请至少选择一门科目')
           return
@@ -636,6 +648,14 @@ export function Personnel({
     setGrade(row.grade_id || '')
     setCandidate(row.candidate_number || '')
     setClassId(row.class_id || '')
+    setClassType(row.class_type || 'administrative')
+    setClassSubject(row.subject || '')
+    if (type === 'classes') {
+      const ids = students.data.filter(s => (s.teaching_class_ids || []).includes(row.id)).map(s => s.id)
+      setClassMembers(ids)
+      setPreviousMembers(ids)
+    }
+    setTeachingClassIds(row.teaching_class_ids || [])
     setPassword('')
   }
 
@@ -913,6 +933,7 @@ export function Personnel({
                 }
                 fields={[
                   { name: 'name', label: '班级名称' },
+                  { name: 'class_type', label: '班级属性', type: 'select', options: classTypeOptions, initial: 'administrative' },
                   {
                     name: 'grade_id',
                     label: '年级',
@@ -921,6 +942,14 @@ export function Personnel({
                   },
                 ]}
                 creationFields={
+                  <>
+                    <Form.Item noStyle shouldUpdate={(prev, next) => prev.class_type !== next.class_type}>
+                      {form => form.getFieldValue('class_type') === 'teaching' && (
+                        <Form.Item name="subject" label="走班科目" rules={[{ required: true, message: '请选择走班科目' }]}>
+                          <TagPicker allowCustom options={subjectChoices} />
+                        </Form.Item>
+                      )}
+                    </Form.Item>
                   <Form.Item name="tags" label="自定义标签（可选）">
                     <MultiTagPicker
                       allowCustom
@@ -928,9 +957,11 @@ export function Personnel({
                       customPlaceholder="输入自定义标签后按回车添加"
                     />
                   </Form.Item>
+                  </>
                 }
                 columns={[
                   { title: '班级', dataIndex: 'name' },
+                  { title: '属性', render: (_, c) => c.class_type === 'teaching' ? `走班 · ${c.subject}` : '行政班' },
                   {
                     title: '年级',
                     dataIndex: 'grade_id',
@@ -1047,9 +1078,9 @@ export function Personnel({
                   { name: 'candidate_number', label: '准考证号' },
                   {
                     name: 'class_id',
-                    label: '班级',
+                    label: '行政班',
                     type: 'select',
-                    options: classes.data.map(c => ({
+                    options: classes.data.filter(c => c.class_type !== 'teaching').map(c => ({
                       label: `${grades.data.find(g => g.id === c.grade_id)?.name || c.grade || ''} · ${c.name}`,
                       value: c.id,
                     })),
@@ -1057,6 +1088,15 @@ export function Personnel({
                 ]}
                 creationFields={
                   <>
+                    <Form.Item noStyle shouldUpdate={(prev, next) => prev.class_id !== next.class_id}>
+                      {form => {
+                        const classGrade = classes.data.find(c => c.id === form.getFieldValue('class_id'))?.grade_id
+                        return <Form.Item name="teaching_class_ids" label="走班班级">
+                          <Select mode="multiple" disabled={!classGrade} optionFilterProp="label"
+                            options={teachingOptions.filter(c => c.gradeId === classGrade)} />
+                        </Form.Item>
+                      }}
+                    </Form.Item>
                     <Form.Item name="extra_candidate_numbers" label="附加准考证号（可选）">
                       <Select
                         mode="tags"
@@ -1100,7 +1140,8 @@ export function Personnel({
                       return <GradeTag name={gradeName(gid)} colorMap={tagColors} onClick={gid ? () => applyStudentFilter('grade', gid) : undefined} />
                     },
                   },
-                  { title: '班级', dataIndex: 'class_id', render: id => classes.data.find(c => c.id === id)?.name || id },
+                  { title: '行政班', dataIndex: 'class_id', render: id => classes.data.find(c => c.id === id)?.name || id },
+                  { title: '走班', render: (_, student) => (student.teaching_class_ids || []).map(classLabel).filter(Boolean).join('、') || '—' },
                   { title: '标签', width: 240, render: (_, row) => <ClassTags tags={studentAllTags(row)} colorMap={tagColors} onTagClick={applyStudentTagFilter} /> },
                   {
                     title: '操作',
@@ -1184,13 +1225,28 @@ export function Personnel({
                   customPlaceholder="输入自定义标签后按回车添加"
                 />
               </Form.Item>
+              <Form.Item label="班级属性">
+                <Select value={classType} onChange={setClassType} options={classTypeOptions} />
+              </Form.Item>
+              {classType === 'teaching' && <Form.Item label="走班科目">
+                <TagPicker allowCustom value={classSubject} onChange={value => setClassSubject(value || '')} options={subjectChoices} />
+              </Form.Item>}
+              {classType === 'teaching' && <Form.Item label="走班学生">
+                <MultipleRecordSelect title="走班学生" kind="students" value={classMembers} onChange={setClassMembers}
+                  records={students.data.filter(s => classes.data.some(c => c.id === s.class_id && c.grade_id === grade))}
+                  fields={studentFields} columns={[
+                    { title: '姓名', dataIndex: 'name' },
+                    { title: '考号', dataIndex: 'candidate_number' },
+                    { title: '行政班', dataIndex: 'class_id', render: classLabel },
+                  ]} />
+              </Form.Item>}
               <Form.Item label="任教教师">
                 <MultipleRecordSelect
                   title="任教教师"
                   kind="users"
                   value={teachers}
                   onChange={setTeachers}
-                  records={users.data.filter(u => u.role === 'teacher')}
+                  records={users.data.filter(u => ['teacher', 'manager'].includes(u.role))}
                   fields={teacherFields}
                   columns={[
                     { title: '姓名', dataIndex: 'name' },
@@ -1198,7 +1254,7 @@ export function Personnel({
                   ]}
                 />
               </Form.Item>
-              {teachers.map(id => {
+              {classType === 'administrative' && teachers.map(id => {
                 const teacherRole = roles[id] || { subjects: [], homeroom: null }
                 return (
                   <Form.Item key={id} label={<Tag color="cyan">{teacherName(id)}</Tag>}>
@@ -1241,13 +1297,17 @@ export function Personnel({
                   onChange={vals => setStudentExtraNumbers(vals.map(v => String(v).trim()).filter(Boolean))}
                 />
               </Form.Item>
-              <Form.Item label="班级">
+              <Form.Item label="行政班">
                 <RecordSelect
                   title="行政班"
                   kind="classes"
                   value={classId}
-                  onChange={setClassId}
-                  records={classes.data}
+                  onChange={id => {
+                    setClassId(id)
+                    const nextGrade = classes.data.find(c => c.id === id)?.grade_id
+                    setTeachingClassIds(ids => ids.filter(cid => teachingOptions.some(c => c.value === cid && c.gradeId === nextGrade)))
+                  }}
+                  records={classes.data.filter(c => c.class_type !== 'teaching')}
                   fields={classFields}
                   label={c => classLabel(c.id)}
                   columns={[
@@ -1256,6 +1316,10 @@ export function Personnel({
                     { title: '标签', render: (_, c) => <ClassTags tags={c.tags} colorMap={tagColors} /> },
                   ]}
                 />
+              </Form.Item>
+              <Form.Item label="走班班级">
+                <Select mode="multiple" disabled={!editingStudentGradeId} value={teachingClassIds} onChange={setTeachingClassIds}
+                  optionFilterProp="label" options={teachingOptions.filter(c => c.gradeId === editingStudentGradeId)} />
               </Form.Item>
               <Form.Item
                 label="选课标签"
@@ -1307,7 +1371,7 @@ export function Personnel({
               />
             </Form.Item>
           )}
-          {kind === 'users' && (role === 'teacher' || selected?.role === 'teacher') && (
+          {kind === 'users' && (['teacher', 'manager'].includes(role)) && (
             <>
               <Form.Item label="任课科目">
                 <MultiTagPicker
@@ -1359,7 +1423,7 @@ export function Personnel({
                       kind="classes"
                       value={teacherHomeroomClassIds}
                       onChange={setTeacherHomeroomClassIds}
-                      records={classes.data}
+                      records={classes.data.filter(c => c.class_type !== 'teaching')}
                       fields={classFields}
                       columns={[
                         { title: '年级', render: (_, c) => gradeName(c.grade_id) },

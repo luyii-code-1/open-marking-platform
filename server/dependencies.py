@@ -49,7 +49,13 @@ def admin(current=Depends(user)):
     return current
 
 
-def is_manager(current):return current['role'] in ('admin','manager')
+def is_manager(current):return current['role']=='admin'
+
+
+def grade_admin(current=Depends(user)):
+    if current['role'] not in ('admin','manager'):
+        raise HTTPException(403,'需要成绩管理权限')
+    return current
 
 
 def system_admin(current=Depends(user)):
@@ -65,7 +71,7 @@ def scan_user(authorization:Annotated[str|None,Header()]=None,request:Request=No
 
 
 def scan_admin(current=Depends(scan_user)):
-    if current['role'] not in ('admin','manager','scanner'):raise HTTPException(403,'需要管理人员或扫描设备权限')
+    if current['role'] not in ('admin','scanner'):raise HTTPException(403,'需要管理人员或扫描设备权限')
     return current
 
 
@@ -74,6 +80,18 @@ def require(db, identifier, kind):
     if obj is None:
         raise HTTPException(404,'记录不存在')
     return obj
+
+
+def operation_note(body, field='reason', *, limit=None):
+    value = (body or {}).get(field)
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise HTTPException(422, '操作说明须为文本')
+    value = value.strip()
+    if limit is not None and len(value) > limit:
+        raise HTTPException(422, f'操作说明最多 {limit} 字')
+    return value
 
 
 def scan_batch(db,identifier,current):

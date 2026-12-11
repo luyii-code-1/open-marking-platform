@@ -8,7 +8,6 @@ export function ObjectiveCorrection({submissionId,reason,onSaved}:{submissionId:
   const answers=useResource<Row[]>(`/submissions/${submissionId}/objective`,[]),[draft,setDraft]=useState<Record<string,string[]>>({}),[busy,setBusy]=useState(false),{message}=App.useApp()
   useEffect(()=>setDraft(Object.fromEntries(answers.data.map(q=>[q.id,q.selected]))),[answers.data])
   async function save() {
-    if(!reason.trim()){message.warning('请填写操作原因');return}
     const changes=Object.fromEntries(answers.data.filter(q=>JSON.stringify([...(draft[q.id]||[])].sort())!==JSON.stringify([...q.selected].sort())).map(q=>[q.id,draft[q.id]||[]]))
     if(!Object.keys(changes).length){message.info('没有需要保存的选项更正');return}
     setBusy(true)

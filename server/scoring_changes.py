@@ -5,12 +5,21 @@ import json
 import time
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, put
-from .dependencies import admin, require
+from .dependencies import grade_admin, require, operation_note
+
+
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .review import result_for
 from .template_checks import issues
 
 router=APIRouter(prefix='/api/v1')
+
+
+@router.get('/groups/{identifier}/scoring-template')
+def scoring_template(identifier:str,current=Depends(grade_admin)):
+    with connect() as db:
+        group = require(db, identifier, 'groups')
+        return require(db, group.get('template_id'), 'templates')
 
 
 def preview(db,identifier,body):
@@ -40,7 +49,7 @@ def preview(db,identifier,body):
 
 
 @router.put('/templates/{identifier}/answer-key')
-def fill_answer_key(identifier:str,body:dict,current=Depends(admin)):
+def fill_answer_key(identifier:str,body:dict,current=Depends(grade_admin)):
     answers=body.get('answers')
     if not isinstance(answers,dict) or not answers:raise HTTPException(422,'请填写客观题答案')
     with connect() as db:
@@ -69,25 +78,26 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(admin)):
 
 
 @router.post('/templates/{identifier}/scoring-preview')
-def scoring_preview(identifier:str,body:dict,current=Depends(admin)):
+def scoring_preview(identifier:str,body:dict,current=Depends(grade_admin)):
     with connect() as db:
         db.execute('BEGIN')
         return preview(db,identifier,body)[3]
 
 
 @router.put('/templates/{identifier}/scoring')
-def apply_scoring(identifier:str,body:dict,current=Depends(admin)):
-    if body.get('confirm') is not True or not isinstance(body.get('reason'),str) or not body['reason'].strip():raise HTTPException(422,'请确认影响范围并填写调整原因')
+def apply_scoring(identifier:str,body:dict,current=Depends(grade_admin)):
+    if body.get('confirm') is not True:raise HTTPException(422,'请确认影响范围')
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         original,updated,group,report=preview(db,identifier,body)
         if body.get('preview_sha')!=report['preview_sha']:raise HTTPException(409,'题卡或答卷已变化，请重新预览')
-        group.update(frozen=False,reopen_reason=body['reason'].strip(),reopened_at=time.time())
+        group.update(frozen=False,reopen_reason=note,reopened_at=time.time())
         group.pop('scan_close',None)
         put(db,'groups',group,current['id'])
         updated['scoring_revision']=original.get('scoring_revision',1)+1
         put(db,'templates',updated,current['id'])
-        put(db,'regrade-events',{'template_id':identifier,'reason':body['reason'].strip(),'before':original['questions'],'after':updated['questions'],'impact':report,'at':time.time()},current['id'])
+        put(db,'regrade-events',{'template_id':identifier,'reason':note,'before':original['questions'],'after':updated['questions'],'impact':report,'at':time.time()},current['id'])
         from .anomalies import check_submission
         for submission in find(db,'submissions',group_id=group['id']):check_submission(db,submission,current['id'])
         return {'changed_scores':report['changed_scores'],'scoring_revision':updated['scoring_revision'],'requires_publication':True}

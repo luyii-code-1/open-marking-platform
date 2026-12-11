@@ -240,7 +240,7 @@ export default function MobileTeacherApp(props: Props) {
   )
 }
 
-function MobileWorkspace({ user, authToken, page, location, navigate, setPortal, acceptUser, endSession, onSwitchPlatform }: Props) {
+function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser, endSession, onSwitchPlatform }: Props) {
   const [filter, setFilter] = useState<ProjectFilter>('in_progress')
   const { offline, pendingCount } = useReviewWorkspace()
   const notifications = useWorkspaceNotifications()
@@ -280,10 +280,8 @@ function MobileWorkspace({ user, authToken, page, location, navigate, setPortal,
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
           onEnterManagement={() => {
             if (!confirmLeaving()) return
-            setPortal('admin')
-            sessionStorage.setItem('omp-portal', 'admin')
             onSwitchPlatform('desktop')
-            navigate('#/dashboard')
+            navigate('#/results')
           }}
           onLogout={endSession}
         />

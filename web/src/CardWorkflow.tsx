@@ -5,7 +5,7 @@ import {announceChanges,send,useResource,type Row} from './api'
 import {ErrorNotice} from './EntityTable'
 import {cardName,examPath,unassignedGrade} from './examNavigation'
 
-export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Promise<unknown>}){
+export function CardWorkflow({groupId,onSaved,scoreOnly=false}:{groupId:string;onSaved?:()=>Promise<unknown>;scoreOnly?:boolean}){
   const state=useResource<Row>(`/groups/${groupId}/workflow`,{} as Row)
   const s=state.data.group_id===groupId?state.data:null
   const [busy,setBusy]=useState(false),{message}=App.useApp()
@@ -29,7 +29,7 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
     finally{setBusy(false)}
   }
   async function reopen(){
-    if(!s?.published||!reason.trim()||busy||publicationChanged)return
+    if(!s?.published||busy||publicationChanged)return
     setBusy(true);setReviewError('')
     try{
       await send(`/groups/${groupId}/reopen`,{reason:reason.trim(),expected_published_at:publication})
@@ -48,7 +48,7 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
       {s.results.unscanned>0&&<Typography.Text>未扫描学生将保留空白成绩。</Typography.Text>}
       {!!s.publication_blockers?.length&&!s.published&&<Alert type="warning" showIcon message="发布前还需处理"
         description={<ul style={{margin:0,paddingInlineStart:18}}>{(s.publication_actions??s.publication_blockers.map((issue:string)=>({issue}))).map((a:{issue:string;section?:string;label?:string})=><li key={a.issue}>
-          {a.issue} {a.section&&cardLocation&&<a href={examPath({...cardLocation,section:a.section})}>{a.label}</a>}
+          {a.issue} {!scoreOnly&&a.section&&cardLocation&&<a href={examPath({...cardLocation,section:a.section})}>{a.label}</a>}
         </li>)}</ul>}/>}
       {s.published?<Space wrap>
         <Typography.Text>成绩已发布</Typography.Text>
@@ -58,7 +58,7 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
         {s.in_review&&<Alert type="info" showIcon message={`成绩复核中${s.reopen_reason?`（原因：${s.reopen_reason}）`:''}`}
           description={<Space direction="vertical" size={6}>
             <span>更正答卷、答案、名单或评分后，回到此处点击「重新发布成绩」。</span>
-            {cardLocation&&<Space wrap size={[12,4]}>
+            {!scoreOnly&&cardLocation&&<Space wrap size={[12,4]}>
               <span>前往更正：</span>
               <a href={examPath({...cardLocation,section:'scans',scanTab:'correct'})}>纠正与补扫</a>
               <a href={examPath({...cardLocation,section:'exceptions'})}>异常核查</a>
@@ -71,10 +71,10 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
       </>}
     </Space>}
     <Modal title="发起成绩复核" open={reviewing&&!!s?.published} onCancel={()=>!busy&&setReviewing(false)}
-      okText="确认发起复核" cancelText="取消" confirmLoading={busy} okButtonProps={{disabled:publicationChanged||!reason.trim()||!!state.error||!!s?.scans_purged}} onOk={reopen}>
+      okText="确认发起复核" cancelText="取消" confirmLoading={busy} okButtonProps={{disabled:publicationChanged||!!state.error||!!s?.scans_purged}} onOk={reopen}>
       <p>确认后，此题卡的成绩将转为未发布，教师暂时无法在成绩分析中查看。更正并核对后，请回到此处重新发布。</p>
-      <Form layout="vertical"><Form.Item label="复核原因" htmlFor={reasonId} required>
-        <Input.TextArea id={reasonId} autoFocus rows={3} value={reason} onChange={e=>setReason(e.target.value)} placeholder="例如：补扫一份答卷，需要核对该生总分"/>
+      <Form layout="vertical"><Form.Item label="复核说明（选填）" htmlFor={reasonId}>
+        <Input.TextArea id={reasonId} rows={3} value={reason} onChange={e=>setReason(e.target.value)}/>
       </Form.Item></Form>
       {publicationChanged&&<Alert type="warning" showIcon message="成绩已重新发布。请关闭此窗口，核对最新成绩后再发起复核。"/>}
       {reviewError&&<Alert type="error" showIcon message={reviewError} action={<Button size="small" disabled={busy||state.loading} onClick={async()=>{setReviewing(false);setReviewError('');await state.reload()}}>关闭并刷新</Button>}/>}

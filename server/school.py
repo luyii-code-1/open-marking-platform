@@ -38,6 +38,24 @@ def clean_class_tags(raw):
 
 
 def assign_class(db,value,body,actor=None):
+    from .class_memberships import class_type, teaching_subjects
+    previous_type = class_type(value)
+    selected_type = body.get('class_type', previous_type)
+    if selected_type not in ('administrative', 'teaching'):
+        raise HTTPException(422, '班级属性无效')
+    if value.get('id') and selected_type != previous_type:
+        if any(s.get('class_id') == value['id'] or value['id'] in s.get('teaching_class_ids', []) for s in objects(db, 'students')):
+            raise HTTPException(409, '班级仍有学生，请先调整学生归属再修改班级属性')
+    value['class_type'] = selected_type
+    if selected_type == 'teaching':
+        subject = body.get('subject', value.get('subject', ''))
+        if not isinstance(subject, str) or not 1 <= len(subject.strip()) <= 60:
+            raise HTTPException(422, '请选择走班科目')
+        value['subject'] = subject.strip()
+        for relation in (value.get('teaching') or {}).values():
+            teaching_subjects(value, relation.get('subjects', []), relation.get('homeroom', False))
+    else:
+        value.pop('subject', None)
     if 'grade_id' in body:
         grade=require(db,body['grade_id'],'grades')
         if grade.get('archived') and value.get('grade_id')!=grade['id']:raise HTTPException(422,'年级已停用')
@@ -49,6 +67,17 @@ def assign_class(db,value,body,actor=None):
         value['tags']=clean_class_tags(body['tags'])
     elif 'tags' not in value:
         value['tags']=[]
+    if value.get('id'):
+        classes = {c['id']: c for c in objects(db, 'classes')}
+        for student in objects(db, 'students'):
+            if student.get('class_id') == value['id']:
+                peers = [classes[cid] for cid in student.get('teaching_class_ids', []) if cid in classes]
+            elif value['id'] in student.get('teaching_class_ids', []):
+                peers = [classes.get(student.get('class_id'), {})]
+            else:
+                continue
+            if any(c.get('grade_id') != value.get('grade_id') for c in peers):
+                raise HTTPException(409, '请先调整学生的跨年级班级归属')
     return value
 
 

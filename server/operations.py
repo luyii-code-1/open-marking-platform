@@ -93,7 +93,7 @@ def edit_class(identifier:str,body:dict,current=Depends(admin)):
             if not isinstance(ids,list) or not all(isinstance(uid,str) for uid in ids) or not isinstance(roles,dict) or set(roles)-set(ids):
                 raise HTTPException(422,'教师列表无效')
             for uid in ids:
-                if not db.execute("SELECT 1 FROM users WHERE id=? AND role='teacher'",(uid,)).fetchone():raise HTTPException(422,'请选择有效的教师账号')
+                if not db.execute("SELECT 1 FROM users WHERE id=? AND role IN ('teacher','manager')",(uid,)).fetchone():raise HTTPException(422,'请选择有效的教师账号')
             from .teaching import Relation
             from pydantic import ValidationError
             try:
@@ -112,6 +112,9 @@ def edit_class(identifier:str,body:dict,current=Depends(admin)):
         if not str(item.get('name','')).strip(): raise HTTPException(422,'班级名称不能为空')
         for teacher in item.get('teacher_ids',[]):
             if not db.execute('SELECT 1 FROM users WHERE id=?',(teacher,)).fetchone(): raise HTTPException(422,'教师不存在')
+        if 'student_ids' in body:
+            from .class_memberships import set_teaching_members
+            set_teaching_members(db,item,body,current['id'])
         return put(db,'classes',item,current['id'])
 
 
@@ -156,6 +159,8 @@ def edit_student(identifier:str,body:dict,current=Depends(admin)):
             from .school import clean_class_tags
             item['tags']=clean_class_tags(body['tags'])
         new_cls=require(db,item['class_id'],'classes')
+        from .class_memberships import validate_student_classes
+        validate_student_classes(db,item,body)
         new_grade_id=new_cls.get('grade_id')
         if not item.get('name') or not item.get('candidate_number'): raise HTTPException(422,'姓名及考号不能为空')
         from .candidate_numbers import validate

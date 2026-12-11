@@ -119,6 +119,11 @@ const props = { user, authToken: 'fixture', location, page: location.page }
 const page = await render(MobileTeacherApp, props)
 assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog', lessonUrl])
 assert.doesNotMatch(page, /未发布试卷/)
+requests.length = 0
+const wizard = await render(MobileTeacherApp, { ...props, location: readLocation('#/lesson') })
+assert.match(wizard, /开始讲评/)
+assert.doesNotMatch(wizard, /本班示例甲/)
+assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog'])
 for (const label of [
   '讲评考试', '讲评年级标签', '讲评班级', '讲评题卡', '题单', '按题号定位', '低得分率优先', '原卷顺序',
   '课堂讲解', '本班作答', '跨班均分', '下一题', '上一题', '本班示例甲', '可见班级均分', '较难',

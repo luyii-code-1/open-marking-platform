@@ -33,9 +33,11 @@ const fmt = (value: unknown, suffix = '') =>
 export function ExamScoreOverview({
   projectId,
   onOpenCard,
+  openCardLabel = '项目明细',
 }: {
   projectId: string
   onOpenCard?: (projectId: string, groupId: string) => void
+  openCardLabel?: string
 }) {
   const tags = useResource<Row[]>('/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
@@ -244,7 +246,7 @@ export function ExamScoreOverview({
                       </ListActionButton>
                       {onOpenCard && (
                         <ListActionButton onClick={() => onOpenCard(data!.project_id, row.group_id)}>
-                          项目明细
+                          {openCardLabel}
                         </ListActionButton>
                       )}
                     </ListActionGroup>

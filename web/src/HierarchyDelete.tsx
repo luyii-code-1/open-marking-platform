@@ -71,7 +71,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
   }
 
   async function confirm() {
-    if (!previewState || !accepted || !reason.trim()) return
+    if (!previewState || !accepted) return
     const snapshot = previewState
     const seq = requestSeq.current
     setBusy(true); setError('')
@@ -88,7 +88,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
 
   const targetDisplayName = plan?.target?.name || active?.target.name || ''
   const modal = (
-    <Modal title={executing ? `删除任务 · ${targetDisplayName}` : `删除${label} · ${targetDisplayName}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPreviewState(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: busy || !accepted || !reason.trim() || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 || (!!plan.scans_purged && !skipArchive) }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPreviewState(null)}>关闭</Button> : undefined}>
+    <Modal title={executing ? `删除任务 · ${targetDisplayName}` : `删除${label} · ${targetDisplayName}`} width={720} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} open={!!plan} onCancel={() => !busy && setPreviewState(null)} confirmLoading={busy} onOk={confirm} okText={skipArchive ? '直接删除（不归档）' : '归档后清理并删除'} okButtonProps={{ danger: true, disabled: busy || !accepted || !!plan?.blockers?.length || !plan || plan.expires_at < Date.now() / 1000 || (!!plan.scans_purged && !skipArchive) }} cancelButtonProps={{ disabled: busy }} maskClosable={!busy} footer={executing ? <Button onClick={() => setPreviewState(null)}>关闭</Button> : undefined}>
       {plan && <Space direction="vertical" size={20} style={{ width: '100%' }}>
         <Typography.Text type="secondary">{plan.path.join(' / ')}</Typography.Text>
         {executing ? <>
@@ -119,7 +119,7 @@ export function useHierarchyDelete(onDeleted: () => void | Promise<unknown>) {
         {plan.blockers.map((item: Row) => <Alert key={item.id} type="warning" message={item.reason} />)}
         {plan.expires_at < Date.now() / 1000 && <Alert type="warning" message="预览已过期，请重新预览。" />}
         {error && <Alert type="error" message={error} action={active && <Button onClick={() => void openDelete(active.kind, active.target)} disabled={busy}>重新预览</Button>} />}
-        <div style={{ width: '100%' }}><Typography.Paragraph>删除原因</Typography.Paragraph><Input.TextArea value={reason} disabled={busy} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
+        <div style={{ width: '100%' }}><Typography.Paragraph>删除说明（选填）</Typography.Paragraph><Input.TextArea value={reason} disabled={busy} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></div>
         {plan.scans_purged && <Alert type="info" showIcon message="该考试的扫描原卷已清理，无法再生成新归档，需直接删除。" />}
         <Checkbox checked={skipArchive} disabled={busy || !!plan.scans_purged} onChange={event => setSkipArchive(event.target.checked)}>不归档，直接删除项目及扫描数据（跳过归档打包，删除后无法通过归档恢复）</Checkbox>
         <Checkbox checked={accepted} disabled={busy} onChange={event => setAccepted(event.target.checked)}>已核对以上范围，确认删除“{targetDisplayName}”</Checkbox>

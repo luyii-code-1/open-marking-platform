@@ -7,7 +7,7 @@ from .cache import cached_json, db_audit_epoch
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .statistics_sheet import uses_candidate_number
 from .db import connect, find, get, objects, put
-from .dependencies import admin, require
+from .dependencies import admin, grade_admin, require
 from .school import group_students, student_view
 
 router=APIRouter(prefix='/api/v1')
@@ -192,7 +192,7 @@ def overview(db,group,current):
 
 
 @router.get('/groups/{identifier}/workflow')
-def workflow(identifier:str,current=Depends(admin)):
+def workflow(identifier:str,current=Depends(grade_admin)):
     domains=('groups','subjects','projects','grades','templates','rosters','students','classes','scan-batches','pages','submissions','exceptions','room-tags','tasks','review_results','regrade_queue','statistics-responses')
 
     def _compute():

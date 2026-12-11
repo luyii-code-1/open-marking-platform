@@ -10,7 +10,7 @@ from .lifecycle import RESULTS_REVIEW_GUIDE
 from . import paper
 from .compatible_omr import UncertainMarks, profile
 from .db import connect,put,find
-from .dependencies import admin,require
+from .dependencies import admin,require,operation_note
 from .storage import local_path,materialize
 from .scan_files import normalized_relative
 
@@ -50,7 +50,7 @@ def alignment_source(identifier:str,rotation:int=0,current=Depends(admin)):
 
 @router.post('/pages/{identifier}/align')
 def align_page(identifier:str,body:dict,current=Depends(admin)):
-    if not str(body.get('reason','')).strip():raise HTTPException(422,'请填写人工定位原因')
+    body = {**body, 'reason': operation_note(body)}
     if not isinstance(body.get('corners'),list) or len(body['corners'])!=4:raise HTTPException(422,'请选择四个定位点')
     try:UUID(body.get('request_id',''))
     except (ValueError,TypeError,AttributeError):raise HTTPException(422,'需要有效的操作UUID')

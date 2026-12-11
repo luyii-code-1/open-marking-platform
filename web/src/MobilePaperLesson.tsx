@@ -18,6 +18,7 @@ import {
 } from 'antd-mobile'
 import { EyeInvisibleOutlined, EyeOutlined, LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import { ExamName } from './ExamName'
+import { LessonScopeWizard } from './LessonScopeWizard'
 import { ClassChart, difficultyMeta, type Comparison, type Difficulty, type Question } from './LessonStatistics'
 import type { LessonScope } from './PaperLesson'
 import { useResource, type Row } from './api'
@@ -567,7 +568,12 @@ export default function MobilePaperLesson({
     )
   }
 
-  const matchedProject = choice.project ? projects.find(p => p.id === choice.project) : projects[0]
+  if (!choice.project || !choice.cls || !choice.card) {
+    return <>{navBar}<main className="m-adm-body">
+      <LessonScopeWizard projects={projects} initial={choice} onStart={updateChoice} />
+    </main></>
+  }
+  const matchedProject = projects.find(p => p.id === choice.project)
   if (!matchedProject) {
     return (
       <>

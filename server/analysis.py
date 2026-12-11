@@ -64,17 +64,21 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     for cid in sorted({r['class_id'] for r in rows}):
         cohort=[r for r in rows if r['class_id']==cid]
         by_class.append({'id':cid,'name':cohort[0]['class_name'],'grade':cohort[0]['grade'],**summarize(cohort)})
+    unique_rows=list({r.get('submission_id') or r['student_id']:r for r in rows}.values())
     questions=[]
     for q in template['questions']:
-        values=[r['scores'][question_label(q)] for r in rows if r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
+        values=[r['scores'][question_label(q)] for r in unique_rows if r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
         questions.append({'id':q['id'],'number':question_label(q) if q.get('parts') else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
-    eligible=[r for r in rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
+    eligible=[r for r in unique_rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
     rank_eligible=[r for r in scope_rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
     # Competition ranks: ties share their rank and the next rank has a gap.
     score_counts={}
     class_counts={}
     for row in rank_eligible:
         value=effective_value(row);score_counts[value]=score_counts.get(value,0)+1
+    from .class_memberships import class_rows
+    for row in class_rows(rank_eligible,expand=True):
+        value=effective_value(row)
         counts=class_counts.setdefault(row['class_id'],{});counts[value]=counts.get(value,0)+1
     def rank_map(counts):
         rank=1;mapping={}
@@ -91,12 +95,12 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     buckets=max(1,(high-low+width-1)//width)
     distribution=[{'lower':(low+i*width)/100,'upper':min(high,low+(i+1)*width)/100,'upper_inclusive':i==buckets-1,'count':0} for i in range(buckets)]
     for value in values:distribution[min(buckets-1,max(0,(cents(value)-low)//width))]['count']+=1
-    summary=summarize(rows)
+    summary=summarize(unique_rows)
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
     project_schools=list(project.get('school_tags') or [])
     school_buckets={}
-    for row in rows:
+    for row in unique_rows:
         for sc in (row.get('school_tags') or project_schools):
             school_buckets.setdefault(sc,[]).append(row)
     schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
@@ -151,31 +155,37 @@ def project_result_groups(db,identifier,current):
     return project, subjects, groups
 
 
-def project_rows(db,identifier,current,group_ids=None):
+def project_rows(db,identifier,current,group_ids=None,class_ids=None):
     from .conversion_bindings import resolve as resolve_conversion
     from .gradebook import published_rows
     project,subjects,groups=project_result_groups(db,identifier,current)
     if group_ids:groups=[g for g in groups if g['id'] in group_ids]
     columns=[];students={}
+    teaching_selected = bool(class_ids and any(c['id'] in class_ids and c.get('class_type')=='teaching' for c in objects(db,'classes')))
     for group in groups:
         is_pub=bool(group.get('frozen'))
         rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
-        if not rows and current['role'] not in ('admin','manager'):continue
+        from .class_memberships import class_rows
+        rows=class_rows(rows,class_ids,expand=bool(current['role'] not in ('admin','manager')))
+        if not rows and (teaching_selected or current['role'] not in ('admin','manager')):continue
         resolved_group=resolve_conversion(db,group)
         grade=(get(db,group.get('grade_id'),'grades') or {}).get('name','')
         columns.append({'id':group['id'],'subject_id':group['subject_id'],'subject':subjects[group['subject_id']]['name'],'grade':grade,'group':group['name'],'conversion_enabled':bool(resolved_group.get('conversion_id')),'published':is_pub})
         by_student={}
         for row in rows:
-            by_student.setdefault(row['student_id'],[]).append(row)
-        for sid,srows in by_student.items():
+            cohort = row['class_id'] if row.get('class_type') == 'teaching' else None
+            by_student.setdefault((row['student_id'],cohort),[]).append(row)
+        for student_key,srows in by_student.items():
+            sid=student_key[0]
             actual=[r for r in srows if r.get('submission_id') or r.get('status')!='unscanned']
             primary=actual[0] if actual else srows[0]
             priority=(2 if actual else 0)+(1 if is_pub else 0)
-            student=students.get(sid)
+            student=students.get(student_key)
             if student is None:
                 student={k:primary[k] for k in ('student_id','candidate_number','name','class_id','class_name','grade')}
+                student['class_type']=primary.get('class_type','administrative')
                 student['_priority']=priority
-                students[sid]=student
+                students[student_key]=student
             elif priority>student.get('_priority',-1):
                 for k in ('class_id','class_name','grade'):
                     student[k]=primary[k]
@@ -222,7 +232,7 @@ def project_analysis(project_id:str,current=Depends(user),room_tag_id:str|None=N
     with connect() as db:
         db.execute('BEGIN')
         from .class_ranking import class_totals,filter_project
-        return filter_project(class_totals(project_rows(db,project_id,current,filters.group_ids)),filters,room_tag_id)
+        return filter_project(class_totals(project_rows(db,project_id,current,filters.group_ids,filters.class_ids)),filters,room_tag_id)
 
 
 @router.get('/analysis/project/class-summary')
@@ -230,7 +240,7 @@ def project_class_summary(project_id:str,current=Depends(user),room_tag_id:str|N
     with connect() as db:
         db.execute('BEGIN')
         from .class_ranking import class_totals,filter_project
-        return filter_project(class_totals(project_rows(db,project_id,current,filters.group_ids),include_absent),filters,room_tag_id)
+        return filter_project(class_totals(project_rows(db,project_id,current,filters.group_ids,filters.class_ids),include_absent),filters,room_tag_id)
 
 
 @router.get('/analysis/filter-options')
@@ -246,7 +256,8 @@ def result_filter_options(group_id:str|None=None,project_id:str|None=None,curren
             from .class_ranking import class_totals
             data=class_totals(project_rows(db,project_id,current));rows=data['students']
             groups=[{**column,'name':' · '.join(v for v in (column['subject'],column['grade'],column['group']) if v)} for column in data['columns']]
-        return {**filter_options(rows),'groups':groups}
+        from .class_memberships import class_rows
+        return {**filter_options(class_rows(rows,expand=True)),'groups':groups}
 
 
 def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school_tag=None):
@@ -478,6 +489,9 @@ def project_overview(project_id:str,school_tag:str|None=None,grade_id:str|None=N
                 full_score=sum(q['points'] for q in template.get('questions',[]))
                 is_pub=bool(g.get('frozen'))
                 rows=published_rows(db,g,current) if is_pub else results_for(db,g['id'],current)
+                if class_id:
+                    from .class_memberships import class_rows
+                    rows=class_rows(rows,{class_id})
                 for r in rows:
                     for sc in (r.get('school_tags') or []):school_options.add(sc)
                     if r.get('class_id'):

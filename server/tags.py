@@ -187,16 +187,17 @@ def summarize_permissions(db, perms: dict | None, grades_map=None, classes_map=N
     return ' · '.join(parts)
 
 
+def entity_tag_names(db):
+    return {
+        name.strip() for kind in ('classes', 'students') for entity in objects(db,kind)
+        for name in (entity.get('tags') or [])
+        if isinstance(name,str) and name.strip() and name.strip() not in RESERVED_TAG_NAMES
+    }
+
+
 def ensure_synced_custom_tags(db, actor=None):
-    """Ensure every class.tags entry has a corresponding tag object in 'tags'."""
     existing = {t['name']: t for t in objects(db, 'tags')}
-    classes = objects(db, 'classes')
-    needed_names = set()
-    for cls in classes:
-        for tname in cls.get('tags') or []:
-            text = str(tname).strip()
-            if text and text not in RESERVED_TAG_NAMES:
-                needed_names.add(text)
+    needed_names = entity_tag_names(db)
     defaults_map = dict(DEFAULT_CUSTOM_TAGS)
     for name in sorted(needed_names):
         if name not in existing:
@@ -448,10 +449,10 @@ def student_tag_index(db):
 @router.get('/tags')
 def list_tags(category: str | None = None, current=Depends(user)):
     cat = (category or '').strip() or None
-    if cat != 'school' and current['role'] not in ('admin', 'manager'):
-        raise HTTPException(403, '仅管理员或管理教师可查看完整标签目录')
+    if cat != 'school' and current['role']!='admin':
+        raise HTTPException(403, '需要管理权限')
     from .cache import cached_json
-    role_bucket = 'manager' if current['role'] in ('admin', 'manager') else 'teacher'
+    role_bucket = 'manager' if current['role']=='admin' else 'teacher'
 
     def _compute():
         with connect() as db:
@@ -468,12 +469,7 @@ def list_tags(category: str | None = None, current=Depends(user)):
                     if t.get('category') == 'school' and t.get('name')
                 ]
             existing_names = {t['name'] for t in objects(db, 'tags')}
-            needed_names = {
-                str(tname).strip()
-                for cls in objects(db, 'classes')
-                for tname in (cls.get('tags') or [])
-                if str(tname).strip() and str(tname).strip() not in RESERVED_TAG_NAMES
-            }
+            needed_names = entity_tag_names(db)
             if needed_names - existing_names:
                 db.execute('BEGIN IMMEDIATE')
                 ensure_synced_custom_tags(db, current['id'])

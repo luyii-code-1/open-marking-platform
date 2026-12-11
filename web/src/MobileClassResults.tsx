@@ -128,7 +128,7 @@ function MobileClassSummary({
                     <div className="m-adm-tag-row">
                       <strong>{stu.name}</strong>
                       <Tag color="primary" fill="outline">第 {display(stu.class_rank)} 名</Tag>
-                      <Tag fill="outline">{cls.all_subjects ? '总分' : '任教合计'} {display(stu.total)}</Tag>
+                      <Tag fill="outline">{cls.class_type === 'teaching' ? '科目成绩' : cls.all_subjects ? '总分' : '任教合计'} {display(stu.total)}</Tag>
                     </div>
                   }
                   description={
@@ -456,7 +456,7 @@ export default function MobileClassResults({
                       {rows
                         .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true }))
                         .map(c => (
-                          <List.Item key={c.id} title={c.name} arrow onClick={() => show({ project: project.id, cls: c.id })} />
+                          <List.Item key={c.id} title={c.class_type === 'teaching' ? `${c.name} · 走班 · ${c.subject}` : c.name} arrow onClick={() => show({ project: project.id, cls: c.id })} />
                         ))}
                     </List>
                   ))

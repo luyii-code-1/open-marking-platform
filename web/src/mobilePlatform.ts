@@ -135,10 +135,6 @@ export function usePlatform() {
 }
 
 const TEACHER_PAGES = new Set(['dashboard', 'marking', 'lesson', 'teacher-templates', 'results', 'account'])
-const MANAGER_PAGES = new Set([
-  'dashboard', 'scanner', 'electives', 'exams', 'teacher-templates',
-  'exceptions', 'results', 'people', 'archives', 'account',
-])
 
 export function resolvePostLoginHash(
   currentHash: string,
@@ -157,7 +153,7 @@ export function resolvePostLoginHash(
 
   const rawPage = trimmed.replace(/^#\/?/, '').split('?')[0].split('/')[0]
   if (rawPage === 'subject-catalog') {
-    return role === 'admin' || (role === 'manager' && portal === 'admin') ? '#/people/tags' : fallback
+    return role === 'admin' ? '#/people/tags' : fallback
   }
   if (loc.page === 'site-traffic') {
     return role === 'admin' ? trimmed : '#/dashboard'
@@ -165,14 +161,11 @@ export function resolvePostLoginHash(
   if (loc.page === 'marking') {
     return role === 'admin' ? '#/dashboard' : trimmed
   }
-  if (loc.page === 'lesson' && (role === 'admin' || (role === 'manager' && portal === 'admin'))) {
+  if (loc.page === 'lesson' && (role === 'admin')) {
     return '#/dashboard'
   }
   if (role === 'admin') {
     return trimmed
-  }
-  if (role === 'manager' && portal === 'admin') {
-    return MANAGER_PAGES.has(loc.page) ? trimmed : '#/dashboard'
   }
   return TEACHER_PAGES.has(loc.page) ? trimmed : fallback
 }

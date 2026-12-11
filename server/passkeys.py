@@ -152,7 +152,7 @@ def login_options(body:dict,request:Request):
         person=db.execute('SELECT id,username,name,role FROM users WHERE username=?',(str(body.get('username','')),)).fetchone()
         portal=body.get('portal')
         if portal not in (None,'admin','marking'):raise HTTPException(422,'登录入口无效')
-        if person and portal=='admin' and person['role'] not in ('admin','manager'):raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
+        if person and portal=='admin' and person['role']!='admin':raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
         available=_credentials(db,person['id'],rp) if person else []
         if not available:raise HTTPException(401,'该账号在此域名没有可用通行密钥')
         options=generate_authentication_options(rp_id=rp,allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(p['credential_id'])) for p in available],user_verification=UserVerificationRequirement.REQUIRED)
@@ -171,7 +171,7 @@ def login_verify(body:dict,request:Request):
         credential['sign_count']=verified.new_sign_count;put(db,'passkey',credential,item['user_id'])
         item['used']=True;put(db,'auth-challenge',item,item['user_id'])
         person=db.execute('SELECT id,username,name,role FROM users WHERE id=?',(item['user_id'],)).fetchone()
-        if item.get('portal')=='admin' and person['role'] not in ('admin','manager'):raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
+        if item.get('portal')=='admin' and person['role']!='admin':raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
         set_request_actor(request, dict(person))
         return session(db,dict(person),'passkey')
 

@@ -11,6 +11,7 @@ import { examPath, examResultsPath } from './examNavigation'
 
 type ResultsProps = {
   admin: boolean
+  manageScores?: boolean
   projectId?: string
   subjectId?: string
   gradeId?: string
@@ -18,7 +19,7 @@ type ResultsProps = {
   navigation?: ClassNavigation
 }
 
-export function Results({ admin, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
+export function Results({ admin, manageScores, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
   if (projectId || groupId) {
     return (
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -46,17 +47,17 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     )
   }
 
-  return <GlobalResults admin={admin} navigation={navigation} />
+  return <GlobalResults admin={admin} manageScores={manageScores} navigation={navigation} />
 }
 
-function GlobalResults({ admin, navigation }: ResultsProps) {
+function GlobalResults({ admin, manageScores, navigation }: ResultsProps) {
   const [activeTab, setActiveTab] = useState('overview')
   const location = navigation?.location
   const routeTab = location?.resultProjectId ? 'overview' : location?.lessonScope || location?.lessonCard ? 'class' : null
   const overviewTab = {
     key: 'overview',
     label: '成绩总览',
-    children: <ExamResultsList projectId={location?.resultProjectId} admin={admin} />,
+    children: <ExamResultsList projectId={location?.resultProjectId} admin={admin} manageScores={manageScores} />,
   }
 
   const classTab = {

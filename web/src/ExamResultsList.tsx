@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
-import { Card, Empty, Progress, Space, Tag } from 'antd'
+import { useMemo, useState } from 'react'
+import { Card, Drawer, Empty, Progress, Space, Tag } from 'antd'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
 import { ExamScoreOverview } from './ExamScoreOverview'
+import { CardScoreManagement } from './CardScoreManagement'
 import { ListActionButton } from './ListActions'
 import { examPath, examResultsPath, examStatuses, examStatusMeta } from './examNavigation'
 import { useResource, type Row } from './api'
@@ -17,7 +18,7 @@ const statusField: FilterField<Row> = {
 }
 const examDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
-export function ExamResultsList({ projectId, admin }: { projectId?: string; admin: boolean }) {
+export function ExamResultsList({ projectId, admin, manageScores }: { projectId?: string; admin: boolean; manageScores?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
   const exams = useMemo(() => [...projects.data].sort((a, b) =>
     examStatusMeta(a.exam_status).order - examStatusMeta(b.exam_status).order || (b.created_at || 0) - (a.created_at || 0)
@@ -29,6 +30,7 @@ export function ExamResultsList({ projectId, admin }: { projectId?: string; admi
     values: row => row.school_tags || [],
   }
   const project = exams.find(exam => exam.id === projectId)
+  const [scoreTarget, setScoreTarget] = useState<{ projectId: string; groupId: string }>()
   return (
     <>
       <ErrorNotice error={projects.error} retry={projects.reload} />
@@ -64,10 +66,15 @@ export function ExamResultsList({ projectId, admin }: { projectId?: string; admi
           </Space>
           {project ? (
             <ExamScoreOverview key={project.id} projectId={project.id}
-              onOpenCard={admin ? () => { window.location.hash = examPath({ projectId: project.id, section: 'summary' }) } : undefined} />
+              onOpenCard={admin ? () => { window.location.hash = examPath({ projectId: project.id, section: 'summary' }) }
+                : manageScores ? (projectId, groupId) => setScoreTarget({ projectId, groupId }) : undefined}
+              openCardLabel={manageScores ? '管理成绩' : undefined} />
           ) : projects.loaded && !projects.error && <Empty description="暂无此考试的可见成绩" />}
         </div>
       )}
+      {scoreTarget && scoreTarget.projectId === projectId && <Drawer title="管理题卡成绩" open onClose={() => setScoreTarget(undefined)} width="min(1100px, 100vw)">
+        <CardScoreManagement key={scoreTarget.groupId} groupId={scoreTarget.groupId} />
+      </Drawer>}
     </>
   )
 }

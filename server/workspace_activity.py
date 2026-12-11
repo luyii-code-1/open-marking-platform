@@ -13,6 +13,56 @@ router=APIRouter(prefix='/api/v1')
 _activity_cache = {}
 
 
+def pending_review_cards(db, user_id=None):
+    ready = """
+        SELECT s.id AS submission_id, t.id AS template_id, g.id AS group_id,
+               h.id AS subject_id, p.id AS project_id, COALESCE(g.body::jsonb->>'grade_id','unassigned') AS grade_id
+        FROM objects g
+        JOIN objects t ON t.id=g.body::jsonb->>'template_id' AND t.kind='templates' AND t.deleted=0
+        JOIN objects h ON h.id=g.body::jsonb->>'subject_id' AND h.kind='subjects' AND h.deleted=0
+        JOIN objects p ON p.id=h.body::jsonb->>'project_id' AND p.kind='projects' AND p.deleted=0
+        JOIN objects s ON s.body::jsonb->>'template_id'=t.id AND s.kind='submissions' AND s.deleted=0
+        WHERE g.kind='groups' AND g.deleted=0 AND (g.body::jsonb->>'frozen') IS DISTINCT FROM 'true'
+          AND (p.body::jsonb->>'scans_purged') IS DISTINCT FROM 'true'
+          AND (p.body::jsonb->>'category') IS DISTINCT FROM 'statistics'
+          AND s.body::jsonb->>'status'='ready'
+          AND NOT EXISTS (SELECT 1 FROM deletion_locks d WHERE d.project_id=p.id)
+    """
+    if user_id is None:
+        assignments = """SELECT t.id AS template_id, question->>'id' AS question_id, NULL::text AS user_id
+            FROM objects t CROSS JOIN LATERAL jsonb_array_elements(t.body::jsonb->'questions') question
+            WHERE t.kind='templates' AND t.deleted=0 AND question->>'type'='subjective'"""
+        available = "a.template_id=s.template_id"
+        params = ()
+        queue_scope = ""
+    else:
+        assignments = "SELECT template_id, question_id, submission_id, user_id FROM review_allocations WHERE user_id=?"
+        available = """a.template_id=s.template_id AND a.submission_id=s.submission_id
+            AND NOT EXISTS (
+                SELECT 1 FROM objects task WHERE task.kind='tasks' AND task.deleted=0
+                  AND task.body::jsonb->>'submission_id'=s.submission_id
+                  AND task.body::jsonb->>'question_id'=a.question_id AND task.body::jsonb->>'user_id'=a.user_id
+                  AND task.body::jsonb->>'status' IN ('completed','reported')
+            )"""
+        params = (user_id, user_id)
+        queue_scope = "AND q.user_id=?"
+    return [dict(row) for row in db.execute(f"""
+        WITH ready AS ({ready}), assignments AS ({assignments})
+        SELECT project_id,subject_id,grade_id,group_id,COUNT(*) AS pending
+        FROM ready s WHERE EXISTS (
+            SELECT 1 FROM assignments a
+            WHERE {available}
+              AND NOT EXISTS (SELECT 1 FROM review_results r WHERE r.submission_id=s.submission_id
+                AND r.question_id=a.question_id AND r.final_cents IS NOT NULL)
+        ) OR EXISTS (
+            SELECT 1 FROM regrade_queue q JOIN objects task ON task.id=q.task_id AND task.kind='tasks' AND task.deleted=0
+            WHERE q.template_id=s.template_id AND task.body::jsonb->>'submission_id'=s.submission_id
+              AND task.body::jsonb->>'status'='completed' {queue_scope}
+        )
+        GROUP BY project_id,subject_id,grade_id,group_id ORDER BY pending DESC,group_id
+    """, params)]
+
+
 @router.get('/workspace/activity')
 def activity(current=Depends(admin)):
     role = current['role']
@@ -56,7 +106,12 @@ def activity(current=Depends(admin)):
                     amount=body.get('score_cents')
                     item['detail']='评阅 '+str(amount/100)+' 分' if isinstance(amount,(int,float)) else '完成评阅'
                 events.append(item)
-        job_rows=db.execute("SELECT body FROM objects WHERE kind='jobs' AND deleted=0 AND json_extract(body,'$.status') IN ('pending','running','failed') ORDER BY rowid DESC LIMIT 50").fetchall()
+        job_rows=db.execute("""SELECT j.body FROM objects j WHERE j.kind='jobs' AND j.deleted=0
+            AND json_extract(j.body,'$.status') IN ('pending','running','failed')
+            AND (json_extract(j.body,'$.project_id') IS NULL OR EXISTS (
+                SELECT 1 FROM objects p WHERE p.id=json_extract(j.body,'$.project_id')
+                    AND p.kind='projects' AND p.deleted=0))
+            ORDER BY j.rowid DESC LIMIT 50""").fetchall()
         jobs=[json.loads(r['body']) for r in reversed(job_rows)]
         payload={'exams':exams,'events':events,'jobs':jobs}
         _activity_cache[role]=(now,payload)

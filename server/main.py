@@ -113,7 +113,7 @@ def login(body: Login,request:Request=None):
             raise HTTPException(401,'账号或密码错误')
         if body.portal not in (None,'admin','marking','system_admin'):raise HTTPException(422,'登录入口无效')
         if body.portal=='system_admin' and row['role']!='admin':raise HTTPException(403,'扫描台覆盖识读结果需要系统管理员权限')
-        if body.portal=='admin' and row['role'] not in ('admin','manager'):raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
+        if body.portal=='admin' and row['role']!='admin':raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
         from .accounts import session
         db.execute('BEGIN IMMEDIATE')
         latest=db.execute('SELECT * FROM users WHERE id=?',(row['id'],)).fetchone()
@@ -185,7 +185,7 @@ def list_route(kind):
                 statistics_subjects={s['id'] for s in objects(db,'subjects') if s.get('project_id') in statistics_projects}
                 values=[{**v,'grade_name':grades.get(v.get('grade_id'),''),'template_locked':v['id'] in scanned,
                          'statistics_mode':v.get('subject_id') in statistics_subjects} for v in values]
-            if current['role'] in ('admin','manager'):
+            if current['role']=='admin':
                 return values
             if current['role']=='scanner':
                 if kind=='templates':return [{k:v[k] for k in ('id','name','group_id','paper','sides','status','revision','layout_version') if k in v} for v in values]
@@ -326,6 +326,8 @@ def create_route(kind):
                 previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==value['question_id']]
                 if previous: value['id']=previous[-1]['id']
             if kind=='students':
+                from .class_memberships import validate_student_classes
+                validate_student_classes(db,value,body)
                 from .candidate_numbers import validate
                 value['extra_candidate_numbers']=validate(db,value.get('candidate_number'),extra_numbers=value.get('extra_candidate_numbers'))
                 if 'tags' in value:
@@ -394,23 +396,25 @@ register_card_api(app)
 
 @app.get('/api/v1/dashboard')
 def dashboard(current=Depends(user)):
+    from .workspace_activity import pending_review_cards
     with connect() as db:
-        if current['role'] not in ('admin','manager'):
+        if current['role'] != 'admin':
             assigned={a['template_id'] for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))}
             templates=[t for t in objects(db,'templates') if t['id'] in assigned]
-            pending=db.execute("SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.status')='claimed'",(current['id'],)).fetchone()[0]
+            pending=sum(row['pending'] for row in pending_review_cards(db,current['id']))
             return {'groups':len({t['group_id'] for t in templates}),'pending_tasks':pending}
         counts=dict(db.execute("""SELECT kind,COUNT(*) FROM objects WHERE deleted=0 AND
                    (kind IN ('projects','groups','students') OR (kind='exceptions' AND
                    json_extract(body,'$.status')='open' AND COALESCE(json_extract(body,'$.kind'),'')!='excellent'))
                    GROUP BY kind""").fetchall())
-        pending=db.execute("SELECT COUNT(*) FROM objects WHERE kind='tasks' AND deleted=0 AND COALESCE(json_extract(body,'$.status'),'')!='completed'").fetchone()[0]
+        pending_cards=pending_review_cards(db)
         return {
             'projects':counts.get('projects',0),
             'groups':counts.get('groups',0),
             'students':counts.get('students',0),
             'exceptions':counts.get('exceptions',0),
-            'pending_tasks':pending,
+            'pending_tasks':sum(card['pending'] for card in pending_cards),
+            'pending_card':pending_cards[0] if pending_cards else None,
         }
 
 

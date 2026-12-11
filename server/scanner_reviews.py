@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 
 from .candidate_numbers import valid_scan_number, resolve_scanned_students
 from .db import connect, get
-from .dependencies import system_admin, require, scan_admin, scan_batch
+from .dependencies import system_admin, require, scan_admin, scan_batch, operation_note
 from .lifecycle import writable
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 
@@ -88,9 +88,7 @@ def approved_review(db, receipt, batch, page_id, side, result):
 
 @router.post('/recognition-reviews')
 def approve_local_review(body: dict, current=Depends(system_admin)):
-    reason = body.get('reason')
-    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
-        raise HTTPException(422, '请填写更正原因，最多 500 字')
+    reason = operation_note(body, limit=500)
     try:
         batch_id, page_id = (str(UUID(body[k])) for k in ('batch_id', 'page_id'))
     except (ValueError, TypeError, KeyError, AttributeError):

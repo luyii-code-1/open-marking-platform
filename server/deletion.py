@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from .db import connect, get, put
-from .dependencies import admin, require
+from .dependencies import admin, require, operation_note
 
 router = APIRouter(prefix='/api/v1')
 Hierarchy = Literal['projects', 'subjects', 'groups']
@@ -210,8 +210,7 @@ def cancel_related(db, identifier, actor, release_plans):
 @router.post('/deletion-plans/{identifier}/confirm',status_code=202)
 def confirm(identifier: str, body: dict, current=Depends(admin)):
     if body.get('confirm') is not True: raise HTTPException(422, '请核对影响范围并确认删除')
-    reason = body.get('reason', '')
-    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 1000: raise HTTPException(422, '请填写1000字以内删除原因')
+    reason = operation_note(body, limit=1000)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         plan = require(db, identifier, 'deletion-plans')

@@ -48,7 +48,7 @@ export default function AuthenticatedApp(props: Props) {
   return <ConfigProvider locale={zhCN} button={{ autoInsertSpace: false }} theme={getUiTheme(resolved)}><AntApp><WorkspaceNotificationsProvider isAdmin={props.user.role === 'admin'}><Workspace {...props}/></WorkspaceNotificationsProvider></AntApp></ConfigProvider>
 }
 
-function Workspace({ user, authToken, offlineAccess, management, page, location, navigate, setPortal, acceptUser, endSession, onSwitchPlatform }: Props) {
+function Workspace({ user, authToken, offlineAccess, management, page, location, navigate, acceptUser, endSession, onSwitchPlatform }: Props) {
   const [collapsed, setCollapsed] = useState(false)
   const [reviewFilter, setReviewFilter] = useState<ProjectFilter>('in_progress')
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode()
@@ -82,7 +82,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       <Menu theme={resolvedTheme} mode="inline" items={items} selectedKeys={[page]} onClick={({ key }) => setPage(key)} />
     </Layout.Sider>
     <Layout>
-      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions">{user.role==='manager' && <Button size="small" type="text" onClick={()=>{if(!confirmLeaving())return;const next:Portal=management?'marking':'admin';setPortal(next);sessionStorage.setItem('omp-portal',next);navigate('#/dashboard')}}>{management?'切至教师端':'切至管理后台'}</Button>}<WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{ items: [
+      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions"><WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{ items: [
         { key: 'role-info', disabled: true, label: <span>{user.name}（{user.role==='admin'?'系统管理员':user.role==='manager'?'管理教师':'阅卷教师'}）</span> },
         { type: 'divider' as const },
         { key: 'account', icon: <SettingOutlined />, label: '个人账号', onClick: () => setPage('account') },
@@ -110,7 +110,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
             onTabChange={tab => navigate(tab === 'objective' ? objectiveReviewPath(location.groupId) : '#/exceptions', true)}
           />
         )}
-        {page === 'results' && <Results admin={management} navigation={{location, navigate}} />}
+        {page === 'results' && <Results admin={management} manageScores={user.role==='manager'} navigation={{location, navigate}} />}
         {page === 'lesson' && !management && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
         {page === 'conversions' && management && (user.role === 'admin'
           ? <Conversions systemAdmin />

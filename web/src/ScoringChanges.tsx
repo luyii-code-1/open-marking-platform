@@ -35,7 +35,7 @@ export function ScoringChanges({template,onSaved}:{template:Template;onSaved:()=
       <AnswerEntry active={filling} questions={keyQuestions} onChange={setKeyQuestions} readOnly={busy}/>
     </Modal>
     {template.status==='published'&&!missing.length&&<Button disabled={!template.questions.some(q=>q.type!=='subjective')} onClick={()=>{setJson(JSON.stringify(template.questions.filter(q=>q.type!=='subjective').map(q=>({id:q.id,answer:q.answer,rule:q.rule||{mode:'exact'}})),null,2));setQuestionId(template.questions.find(q=>q.type!=='subjective')?.id||'');setReason('');setReport(undefined);setConfirmed(false);setOpen(true)}}>调整答案与评分</Button>}
-    <Modal width={850} title="答案与评分复核" open={open} onCancel={()=>!busy&&setOpen(false)} footer={<Space><Button disabled={busy} onClick={()=>setOpen(false)}>取消</Button><Button loading={busy} onClick={()=>run()}>预览影响</Button><Button type="primary" loading={busy} disabled={!report||!confirmed||!reason.trim()} onClick={()=>run(true)}>确认复核并重新计分</Button></Space>}>
+    <Modal width={850} title="答案与评分复核" open={open} onCancel={()=>!busy&&setOpen(false)} footer={<Space><Button disabled={busy} onClick={()=>setOpen(false)}>取消</Button><Button loading={busy} onClick={()=>run()}>预览影响</Button><Button type="primary" loading={busy} disabled={!report||!confirmed} onClick={()=>run(true)}>确认复核并重新计分</Button></Space>}>
       <Space direction="vertical" size={20} style={{width:'100%'}}>
         <Typography.Paragraph>预览受影响的答卷及分数，确认后重新计分并进入待发布状态。</Typography.Paragraph>
         <Form layout="vertical"><Form.Item label="题目"><Select value={questionId} onChange={setQuestionId} options={template.questions.filter(q=>q.type!=='subjective').map(q=>({value:q.id,label:`第 ${q.number} 题 · ${q.points} 分`}))}/></Form.Item>
@@ -46,7 +46,7 @@ export function ScoringChanges({template,onSaved}:{template:Template;onSaved:()=
           </>}
         </Form>
         <Collapse items={[{key:'json',label:'高级 JSON',children:<Input.TextArea value={json} rows={10} onChange={e=>{setJson(e.target.value);setReport(undefined);setConfirmed(false)}} aria-label="答案与评分规则JSON"/>}]}/>
-        <Input.TextArea value={reason} rows={2} onChange={e=>setReason(e.target.value)} placeholder="填写调整原因"/>
+        <Input.TextArea value={reason} rows={2} onChange={e=>setReason(e.target.value)} placeholder="调整说明（选填）"/>
         {report&&<><Alert type="warning" message={`涉及 ${report.affected_submissions} 份答卷，其中 ${report.changed_scores} 份分数变化。确认后需重新发布成绩。`}/><Table rowKey="id" dataSource={report.rows} pagination={{defaultPageSize:50}} columns={[{title:'考号',dataIndex:'candidate_number'},{title:'受影响题目原得分',dataIndex:'before'},{title:'新得分',dataIndex:'after'}]}/><Checkbox checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}>已核对影响范围，确认进入复核并重新计分</Checkbox></>}
       </Space>
     </Modal></>

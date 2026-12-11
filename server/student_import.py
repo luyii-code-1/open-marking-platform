@@ -121,7 +121,7 @@ def plan(db, tables, settings, commit, actor):
     all_students = objects(db, 'students')
     existing = by_number(all_students)
     classes = defaultdict(list)
-    classes_by_id = {cls['id']: cls for cls in objects(db, 'classes')}
+    classes_by_id = {cls['id']: cls for cls in objects(db, 'classes') if cls.get('class_type') != 'teaching'}
     for cls in classes_by_id.values():
         classes[(cls.get('grade_id'), class_name_key(cls['name']))].append(cls)
     school_names = school_tag_names(db)

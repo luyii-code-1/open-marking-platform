@@ -13,7 +13,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from .db import connect, get, objects, put,find
 from . import db as database
-from .dependencies import user,admin,require
+from .dependencies import user,admin,require,operation_note,grade_admin
 from .scoring import cents,final_score,objective_score
 from .allocation import participants,ensure,allocate_arbitration,progress as allocation_progress,pools
 from .exam_status import project_views
@@ -42,7 +42,7 @@ def own_task(db,identifier,current):
 def authorize_task(db,task,current):
     from .lifecycle import writable
     writable(db,'tasks',task)
-    if current['role'] not in ('admin','manager') and task['user_id']!=current['id']: raise HTTPException(403,'无权访问该任务')
+    if current['role']!='admin' and task['user_id']!=current['id']: raise HTTPException(403,'无权访问该任务')
 
 
 def public_task(task,db=None,submission=None,group=None,review_role=None):
@@ -158,7 +158,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         template,question=question_for(db,template_id,question_id)
         group=require(db,template['group_id'],'groups')
         assignments=find(db,'assignments',template_id=template_id,question_id=question_id)
-        if current['role'] not in ('admin','manager') and not any(current['id'] in participants(a) for a in assignments):
+        if current['role']!='admin' and not any(current['id'] in participants(a) for a in assignments):
             if (template_id,question_id) not in delegated_questions(db,current['id'],template_id=template_id,question_id=question_id):
                 raise HTTPException(403,'未分配此题')
         if shared is None:
@@ -223,7 +223,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
 
 
 @router.get('/review-allocation-progress')
-def allocation_summary(template_id:str,current=Depends(admin)):
+def allocation_summary(template_id:str,current=Depends(grade_admin)):
     from .allocation import read_progress
     def read(db, prepare):
         template=require(db,template_id,'templates')
@@ -684,7 +684,7 @@ def offline_capabilities(current=Depends(user)):
 
 @router.post('/tasks/{identifier}/regrade-from')
 def regrade_from(identifier:str,body:dict,current=Depends(user)):
-    if not str(body.get('reason','')).strip():raise HTTPException(422,'请填写重阅原因')
+    note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         first=own_task(db,identifier,current)
@@ -705,7 +705,7 @@ def regrade_from(identifier:str,body:dict,current=Depends(user)):
         position=time.time_ns()
         for i,task in enumerate(tasks):
             db.execute('INSERT INTO regrade_queue VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET position=excluded.position',(task['id'],current['id'],template['id'],first['question_id'],position+i))
-        put(db,'regrade-events',{'task_id':identifier,'template_id':template['id'],'question_id':first['question_id'],'user_id':current['id'],'reason':body['reason'],'count':len(tasks)},current['id'],audit_action='review.regrade-request')
+        put(db,'regrade-events',{'task_id':identifier,'template_id':template['id'],'question_id':first['question_id'],'user_id':current['id'],'reason':note,'count':len(tasks)},current['id'],audit_action='review.regrade-request')
         return {'queued':len(tasks)}
 
 
@@ -973,8 +973,8 @@ def review_exception(identifier:str,body:dict,current=Depends(admin)):
 
 @router.post('/exceptions/resolve')
 def resolve_many(body:dict,current=Depends(admin)):
-    identifiers=body.get('ids',[]);resolution=str(body.get('resolution','')).strip()
-    if not isinstance(identifiers,list) or not 1<=len(identifiers)<=500 or any(not isinstance(i,str) for i in identifiers) or not resolution:raise HTTPException(422,'请选择1至500条记录并填写核查结论')
+    identifiers=body.get('ids',[]);resolution=operation_note(body, 'resolution')
+    if not isinstance(identifiers,list) or not 1<=len(identifiers)<=500 or any(not isinstance(i,str) for i in identifiers):raise HTTPException(422,'请选择1至500条记录')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         items=[require(db,i,'exceptions') for i in set(identifiers)]
@@ -985,11 +985,11 @@ def resolve_many(body:dict,current=Depends(admin)):
 
 @router.post('/exceptions/{identifier}/resolve')
 def resolve(identifier:str,body:dict,current=Depends(admin)):
-    if not str(body.get('resolution','')).strip():raise HTTPException(422,'请填写核查结论')
+    resolution = operation_note(body, 'resolution')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         exception=require(db,identifier,'exceptions')
-        return close_exception(db,exception,str(body['resolution']).strip(),current['id'])
+        return close_exception(db,exception,resolution,current['id'])
 
 
 def close_exception(db,item,resolution,actor):
@@ -1013,7 +1013,8 @@ def results_for(db,group_id,current,convert_scores=True):
     if is_statistics_group(db,group):raise HTTPException(404,'请选择考试项目查看成绩')
     allowed_classes=result_class_scope(db,group,current)
     rows=card_result_rows(db,group,convert_scores)
-    return [r for r in rows if allowed_classes is None or r['class_id'] in allowed_classes]
+    from .class_memberships import score_rows
+    return score_rows(db,group,rows,allowed_classes)
 
 
 def result_class_scope(db,group,current):
@@ -1112,7 +1113,7 @@ def card_result_rows(db,group,convert_scores=True):
 
 
 @router.post('/results/publish')
-def publish_results(body:dict,current=Depends(admin)):
+def publish_results(body:dict,current=Depends(grade_admin)):
     group_id=body.get('group_id')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')

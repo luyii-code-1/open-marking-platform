@@ -1073,7 +1073,7 @@ public sealed class DesktopController : IDisposable
         var reason = Text(args,"reason").Trim();
         if (Capturing || Processing || _revoked || !_online || _recoveryOnly || _api?.LoggedIn != true || _batchJobTask is { IsCompleted:false })
             throw new InvalidOperationException("请在本机连接服务器且当前扫描操作完成后核对。");
-        if (reason.Length is < 1 or > 500) throw new ArgumentException("请填写更正原因，最多 500 字。");
+        if (reason.Length > 500) throw new ArgumentException("更正说明最多 500 字。");
         var username = Text(args,"username");
         var password = Text(args,"password");
         using var reviewer = Api(server);

@@ -28,6 +28,9 @@ class PermissionContext:
 
     def can_view(self, class_id: str, subject_name: str, *, published: bool = True) -> bool:
         subject = (subject_name or '').strip()
+        cls = self.classes_by_id.get(class_id, {})
+        if cls.get('class_type') == 'teaching' and cls.get('subject') != subject:
+            return False
         for rule in self.rules:
             if not published and not rule.include_unpublished:
                 continue
@@ -45,7 +48,8 @@ class PermissionContext:
                 continue
             if rule.all_subjects or (subject and subject in rule.subjects):
                 allowed.update(rule.class_ids)
-        return allowed
+        return {cid for cid in allowed if self.classes_by_id.get(cid, {}).get('class_type') != 'teaching'
+                or self.classes_by_id[cid].get('subject') == subject}
 
     def all_subjects_for_class(self, class_id: str, *, published: bool = True) -> bool:
         for rule in self.rules:
@@ -379,6 +383,29 @@ def groups_for_classes(db, classes, *, include_unpublished: bool = False):
     groups.update(r[0] for r in rosters)
     dynamic = db.execute('''SELECT DISTINCT g.id FROM objects g JOIN objects c ON c.kind='classes' AND c.deleted=0 JOIN objects s ON s.kind='students' AND s.deleted=0 AND json_extract(s.body,'$.class_id')=c.id WHERE g.kind='groups' AND g.deleted=0''' + frozen_clause + ''' AND ((COALESCE(json_extract(g.body,'$.roster_mode'),'grade')!='selected' AND json_extract(c.body,'$.grade_id')=json_extract(g.body,'$.grade_id')) OR (COALESCE(json_extract(g.body,'$.roster_mode'),'grade')='selected' AND EXISTS (SELECT 1 FROM objects r, json_each(r.body,'$.student_ids') m WHERE r.id=json_extract(g.body,'$.roster_id') AND r.deleted=0 AND m.value=s.id))) AND c.id IN (''' + placeholders + ')', parameters)
     groups.update(r[0] for r in dynamic)
+    from .class_memberships import memberships
+    from .school import group_students
+    class_map = {c['id']: c for c in objects(db, 'classes')}
+    teaching = {cid for cid in classes if class_map.get(cid, {}).get('class_type') == 'teaching'}
+    if teaching:
+        students = {s['id']: s for s in objects(db, 'students')}
+        subjects = {s['id']: s.get('name', '').strip() for s in objects(db, 'subjects')}
+        submissions = objects(db, 'submissions')
+        for group in objects(db, 'groups'):
+            if not include_unpublished and not group.get('frozen'):
+                continue
+            subject = subjects.get(group.get('subject_id'), '')
+            target = {cid for cid in teaching if class_map[cid].get('subject') == subject}
+            if not target:
+                continue
+            if group.get('frozen') and group.get('result_snapshot_id'):
+                snapshot = get(db, group['result_snapshot_id'], 'result-snapshots') or {}
+                sids = {r.get('student_id') for r in snapshot.get('rows', [])}
+            else:
+                sids = {s['id'] for s in group_students(db, group) or []}
+                sids.update(s.get('student_id') for s in submissions if s.get('group_id') == group['id'])
+            if any(target.intersection(c['id'] for c in memberships(students.get(sid, {}), class_map, subject)) for sid in sids):
+                groups.add(group['id'])
     return groups
 
 

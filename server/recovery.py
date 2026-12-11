@@ -109,7 +109,7 @@ def restore(source,target,files_from=None,expected_sha256=None,database_only=Fal
     files=Path(files_from).resolve(strict=True) if files_from is not None else None
     if files and (not files.is_dir() or target.is_relative_to(files)):raise ValueError('恢复目标不能位于源文件目录内')
     if database_only and files:raise ValueError('仅恢复数据库时不应指定文件源目录')
-    if not isinstance(reason,str) or not 1<=len(reason.strip())<=1000:raise ValueError('请填写1000字以内恢复原因')
+    if not isinstance(reason,str) or len(reason.strip())>1000:raise ValueError('恢复原因不能超过1000字')
     digest=checksum(source)
     if expected_sha256 and digest!=expected_sha256.lower():raise ValueError('数据库备份SHA-256不一致')
     dsn = database_url or os.environ.get('OMP_RESTORE_DATABASE_URL')
