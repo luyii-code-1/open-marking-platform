@@ -40,5 +40,6 @@ for (const section of teacherSections) {
 }
 await writeFile(resolve(output, '_Sidebar.md'), sidebar);
 await writeFile(resolve(output, '登录、阅卷与成绩.md'), '# 登录、阅卷与成绩\n\n' + ['登录与账号', '阅卷操作', '成绩与讲评'].map(page => `- [${page}](${base}${encodeURIComponent(page)})`).join('\n') + '\n');
+await writeFile(resolve(output, '登录与设备.md'), `# 登录与设备\n\n[阅读登录与设备说明](${base}${encodeURIComponent('登录与账号')})\n`);
 await cp(resolve(docs, 'public'), resolve(output, 'assets'), { recursive: true });
-console.log('Exported 9 chapters, sidebar, legacy entry and sanitized assets for GitHub Wiki');
+console.log('Exported 9 chapters, sidebar, 2 legacy entries and sanitized assets for GitHub Wiki');
