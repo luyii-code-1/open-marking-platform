@@ -65,7 +65,13 @@ def test_independent_scopes_transfer_and_immediate_revocation(exam):
         assert r('GET', query, auth=old_auth)[0]['class_id'] == first
         r('GET', 'results?group_id=' + phys['id'], status=403, auth=old_auth)
         r('GET', query, status=403, auth=new_auth)
+    roster_path = f'teaching/my-workspace/classes/{first}/students'
+    roster = r('GET', roster_path, auth=old_auth)
+    assert roster
+    r('GET', roster_path, status=403, auth=new_auth)
     r('PUT', path, {'previous_revision': current['revision'], 'teacher_ids': [new]})
+    r('GET', roster_path, status=403, auth=old_auth)
+    assert r('GET', roster_path, auth=new_auth) == roster
     r('GET', query, status=403, auth=old_auth)
     assert r('GET', query, auth=new_auth)[0]['class_id'] == first
     assert r('GET', access)['rules'] == []

@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
-import { Button, Empty, List, Popup, SearchBar, Space, Tag } from 'antd-mobile'
+import { Button, Empty, List, Popup, SearchBar, Space, SpinLoading, Tag } from 'antd-mobile'
 import { BarChartOutlined, ReadOutlined } from '@ant-design/icons'
 import { ExamName } from './ExamName'
 import { classResultsPath, lessonPath } from './examNavigation'
 import type { TeacherClassItem, TeacherWorkspaceData } from './TeacherWorkspacePanel'
+import { classTitle, studentCountLabel, useClassStudents, useTeacherClassDetails } from './teacherClassDetails'
 
 function toPageTarget(hash: string) {
   return hash.replace(/^#\//, '')
@@ -15,9 +15,42 @@ type Props = {
   onNavigate: (target: string) => void
 }
 
+function MobileClassStudents({ cls }: { cls: TeacherClassItem }) {
+  const { students, query, setQuery, emptyText, total, pending, error, reload } = useClassStudents(cls)
+  if (error) {
+    return (
+      <Space align="center">
+        <span role="alert">{error}</span>
+        <Button size="small" onClick={reload}>重试</Button>
+      </Space>
+    )
+  }
+  if (pending) {
+    return <Space align="center"><SpinLoading color="primary" />正在加载学生名单…</Space>
+  }
+  if (!total) return <Empty description={emptyText} />
+  return (
+    <>
+      <SearchBar placeholder="搜索姓名或考号" clearable value={query} onChange={setQuery} />
+      {students.length ? (
+        <List header={query.trim() ? `匹配 ${students.length} 人，共 ${total} 人` : `共 ${total} 人`}>
+          {students.map(student => (
+            <List.Item
+              key={student.id}
+              description={`考号 ${student.candidate_number}`}
+              extra={student.class_name}
+            >
+              {student.name}
+            </List.Item>
+          ))}
+        </List>
+      ) : <Empty description={emptyText} />}
+    </>
+  )
+}
+
 export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
-  const [selectedClassId, setSelectedClassId] = useState<string | null>(null)
-  const [examQuery, setExamQuery] = useState('')
+  const { activeClass: selectedClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams } = useTeacherClassDetails(data)
 
   const classes = data.classes || []
   const scopedClasses = data.scoped_classes || []
@@ -27,23 +60,10 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
     { title: '我的任教班级', rows: classes, scoped: false },
     { title: '权限范围班级', rows: scopedClasses, scoped: true },
   ]
-  const allDisplayClasses = useMemo(() => [...classes, ...scopedClasses], [classes, scopedClasses])
+  const hasClasses = classes.length + scopedClasses.length > 0
   const summary = data.summary
-  const selectedClass: TeacherClassItem | undefined = useMemo(
-    () => allDisplayClasses.find(item => item.id === selectedClassId),
-    [allDisplayClasses, selectedClassId],
-  )
-  const filteredExams = useMemo(() => {
-    if (!selectedClass) return []
-    const q = examQuery.trim().toLowerCase()
-    if (!q) return selectedClass.exams
-    return selectedClass.exams.filter(exam =>
-      exam.project_name.toLowerCase().includes(q) || exam.project_id.toLowerCase().includes(q)
-      || exam.cards.some(card => `${card.subject} ${card.name}`.toLowerCase().includes(q)),
-    )
-  }, [selectedClass, examQuery])
 
-  if (!loading && allDisplayClasses.length === 0 && permissionTags.length === 0) return null
+  if (!loading && !hasClasses && permissionTags.length === 0) return null
 
   return (
     <>
@@ -88,7 +108,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
           </List>
         )}
 
-        {allDisplayClasses.length === 0 && (
+        {!hasClasses && (
           <List mode="card">
             <List.Item description={loading ? '正在加载班级…' : '当前授权范围内暂无符合选课条件的班级'} />
           </List>
@@ -101,14 +121,24 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
               <List.Item
                 key={cls.id}
                 arrow
-                onClick={() => {
-                  setExamQuery('')
-                  setSelectedClassId(cls.id)
-                }}
-                extra={<span className="m-app-item-hint">{cls.exam_count} 场考试</span>}
+                clickable={false}
+                onClick={() => openClass(cls)}
+                extra={
+                  <Button
+                    size="small"
+                    color="primary"
+                    fill="outline"
+                    onClick={e => {
+                      e.stopPropagation()
+                      openClass(cls, 'students')
+                    }}
+                  >
+                    学生名单
+                  </Button>
+                }
                 title={
                   <div className="m-adm-tag-row">
-                    <strong>{cls.grade ? `${cls.grade} ` : ''}{cls.name}</strong>
+                    <strong>{classTitle(cls)}</strong>
                     {cls.homeroom && <Tag color="primary" fill="outline">班主任</Tag>}
                     {cls.all_subjects && !cls.homeroom && <Tag color="warning" fill="outline">全科可查</Tag>}
                     {scoped && cls.schools?.map(s => <Tag key={s} fill="outline">{s}</Tag>)}
@@ -119,7 +149,8 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                   </div>
                 }
                 description={<>
-                  {scoped ? `覆盖 ${cls.student_count} 人` : `${cls.student_count} 名学生`} · {cls.latest_exam ? `最近：${cls.latest_exam.project_name}` : '暂无考试记录'}
+                  {studentCountLabel(cls, scoped)} · {cls.exam_count} 场考试
+                  {cls.latest_exam && <div>最近考试：{cls.latest_exam.project_name}</div>}
                 </>}
               />
             ))}
@@ -129,7 +160,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
 
       <Popup
         visible={!!selectedClass}
-        onMaskClick={() => setSelectedClassId(null)}
+        onMaskClick={closeClass}
         position="bottom"
         bodyStyle={{
           borderTopLeftRadius: 18,
@@ -142,25 +173,35 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
         <div className="m-app-sheet-handle" aria-hidden="true" />
         <div className="m-adm-popup-head">
           <div style={{ minWidth: 0 }}>
-            <strong>{selectedClass ? `${selectedClass.grade ? `${selectedClass.grade} ` : ''}${selectedClass.name}` : '历史考试'}</strong>
+            <strong>{selectedClass ? classTitle(selectedClass) : '班级详情'}</strong>
             {selectedClass && (
               <div className="m-app-sheet-sub">
                 {selectedClass.homeroom ? '班主任（可看全科）' : scopedClasses.includes(selectedClass)
                   ? `可查科目：${selectedClass.all_subjects ? '全科' : (selectedClass.subject_labels ?? selectedClass.subjects).join('、')}`
-                  : `任教：${(selectedClass.subject_labels ?? selectedClass.subjects).join('、') || '—'}`} · {selectedClass.student_count} 人
+                  : `任教：${(selectedClass.subject_labels ?? selectedClass.subjects).join('、') || '—'}`} · {studentCountLabel(selectedClass, scopedClasses.includes(selectedClass))}
                 {!!selectedClass.authorization_titles?.length && <div>{selectedClass.authorization_titles.join('、')}</div>}
               </div>
             )}
           </div>
-          <Button size="mini" fill="none" onClick={() => setSelectedClassId(null)}>关闭</Button>
+          <Button size="mini" fill="none" onClick={closeClass}>关闭</Button>
         </div>
 
-        <div className="m-adm-popup-body">
-          {selectedClass && selectedClass.exams.length > 4 && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, padding: '12px 16px 0' }}>
+          <Button size="small" color="primary" fill={tab === 'students' ? 'solid' : 'none'} aria-pressed={tab === 'students'} onClick={() => setTab('students')}>
+            学生名单
+          </Button>
+          <Button size="small" color="primary" fill={tab === 'exams' ? 'solid' : 'none'} aria-pressed={tab === 'exams'} onClick={() => setTab('exams')}>
+            历史考试
+          </Button>
+        </div>
+        <div className="m-adm-popup-body" key={tab}>
+          {tab === 'exams' && selectedClass && selectedClass.exams.length > 4 && (
             <SearchBar placeholder="搜索考试名称或科目" value={examQuery} onChange={setExamQuery} />
           )}
 
-          {!selectedClass || filteredExams.length === 0 ? (
+          {selectedClass && tab === 'students' ? (
+            <MobileClassStudents key={selectedClass.id} cls={selectedClass} />
+          ) : !selectedClass || filteredExams.length === 0 ? (
             <Empty description={examQuery.trim() ? '没有匹配的考试记录' : '该班级暂无历史考试记录'} />
           ) : (
             filteredExams.map(exam => (
@@ -183,7 +224,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                     fill="outline"
                     onClick={() => {
                       const clsId = selectedClass.id
-                      setSelectedClassId(null)
+                      closeClass()
                       onNavigate(toPageTarget(classResultsPath({ project: exam.project_id, cls: clsId })))
                     }}
                   >
@@ -195,7 +236,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                       fill="outline"
                       onClick={() => {
                         const clsId = selectedClass.id
-                        setSelectedClassId(null)
+                        closeClass()
                         onNavigate(toPageTarget(classResultsPath({ project: exam.project_id, cls: clsId, card: exam.cards[0].id })))
                       }}
                     >
@@ -207,7 +248,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                     fill="outline"
                     onClick={() => {
                       const clsId = selectedClass.id
-                      setSelectedClassId(null)
+                      closeClass()
                       onNavigate(toPageTarget(lessonPath({
                         project: exam.project_id,
                         cls: clsId,

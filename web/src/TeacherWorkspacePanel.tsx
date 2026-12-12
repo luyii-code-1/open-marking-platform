@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Card, Drawer, Empty, Input, Segmented, Space, Tag, Typography } from 'antd'
-import { BarChartOutlined, BookOutlined, HistoryOutlined, ReadOutlined } from '@ant-design/icons'
+import { useEffect, useState } from 'react'
+import { Card, Drawer, Empty, Input, Segmented, Space, Spin, Tag, Typography } from 'antd'
+import { BarChartOutlined, BookOutlined, HistoryOutlined, ReadOutlined, TeamOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { ErrorNotice } from './ErrorNotice'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ExamName } from './ExamName'
 import { ClassTags, GradeTag } from './SchoolTags'
 import { classResultsPath, lessonPath } from './examNavigation'
+import { classTitle, studentCountLabel, useClassStudents, useTeacherClassDetails, type ClassStudent, type ClassTab } from './teacherClassDetails'
 
 export type TeacherExamCard = {
   id: string
@@ -26,6 +28,7 @@ export type TeacherClassExam = {
 export type TeacherClassItem = {
   id: string
   name: string
+  class_type: 'teaching' | 'administrative'
   grade_id: string
   grade: string
   tags: string[]
@@ -84,8 +87,38 @@ function toPageTarget(hash: string) {
   return hash.replace(/^#\//, '')
 }
 
-function classTitle(cls: { grade?: string; name: string }) {
-  return [cls.grade, cls.name].filter(Boolean).join(' · ')
+function ClassStudents({ cls }: { cls: TeacherClassItem }) {
+  const { students, query, setQuery, emptyText, total, pending, loading, error, reload } = useClassStudents(cls)
+  if (error) return <ErrorNotice error={error} retry={reload} />
+  if (pending) return <Spin aria-label="正在加载学生名单" />
+  if (!total) return <Empty description={emptyText} />
+  return (
+    <Table<ClassStudent>
+      rowKey="id"
+      columnChooser={false}
+      exportable={false}
+      query=""
+      toolbar={
+        <Input.Search
+          allowClear
+          aria-label="搜索姓名或考号"
+          placeholder="搜索姓名或考号"
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+        />
+      }
+      loading={loading}
+      dataSource={students}
+      pagination={false}
+      scroll={{ y: 'min(50dvh, 540px)' }}
+      locale={{ emptyText }}
+      columns={[
+        { title: '姓名', dataIndex: 'name' },
+        { title: '考号', dataIndex: 'candidate_number' },
+        { title: '行政班', dataIndex: 'class_name' },
+      ]}
+    />
+  )
 }
 
 function AuthorizationTitles({ titles, color = 'cyan' }: { titles?: string[]; color?: string }) {
@@ -112,8 +145,7 @@ export function TeacherWorkspacePanel({
   onReload: () => void
   onNavigate: (target: string) => void
 }) {
-  const [activeClassId, setActiveClassId] = useState<string | null>(null)
-  const [examQuery, setExamQuery] = useState('')
+  const { activeClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams } = useTeacherClassDetails(data)
   const [scopeTab, setScopeTab] = useState<'taught' | 'scoped'>('taught')
 
   const scopedClasses = data.scoped_classes || []
@@ -130,27 +162,6 @@ export function TeacherWorkspacePanel({
   }, [data.classes.length, scopedClasses.length, scopeTab])
 
   const displayedClasses = scopeTab === 'scoped' ? scopedClasses : data.classes
-
-  const activeClass = useMemo(
-    () => [...data.classes, ...scopedClasses].find(item => item.id === activeClassId) || null,
-    [data.classes, scopedClasses, activeClassId],
-  )
-
-  const filteredExams = useMemo(() => {
-    if (!activeClass) return []
-    const q = examQuery.trim().toLocaleLowerCase()
-    if (!q) return activeClass.exams
-    return activeClass.exams.filter(
-      exam =>
-        exam.project_name.toLocaleLowerCase().includes(q) || exam.project_id.toLowerCase().includes(q) ||
-        exam.cards.some(card => card.subject.toLocaleLowerCase().includes(q) || card.name.toLocaleLowerCase().includes(q)),
-    )
-  }, [activeClass, examQuery])
-
-  const openClassHistory = (cls: TeacherClassItem) => {
-    setExamQuery('')
-    setActiveClassId(cls.id)
-  }
 
   const openClassResult = (projectId: string, classId: string, cardId?: string) => {
     onNavigate(toPageTarget(classResultsPath({ project: projectId, cls: classId, card: cardId })))
@@ -204,7 +215,7 @@ export function TeacherWorkspacePanel({
             )}
             {displayedClasses.length > 0 && (
               <Typography.Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
-                点击班级查看历史考试记录与成绩
+                点击班级查看学生名单与历史考试
               </Typography.Text>
             )}
           </Space>
@@ -229,15 +240,9 @@ export function TeacherWorkspacePanel({
                 <div
                   key={cls.id}
                   className="teacher-class-card"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openClassHistory(cls)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      openClassHistory(cls)
-                    }
-                  }}
+                  role="group"
+                  aria-label={classTitle(cls)}
+                  onClick={() => openClass(cls)}
                 >
                   <div className="teacher-class-card-head">
                     <Space size={6} wrap>
@@ -260,7 +265,7 @@ export function TeacherWorkspacePanel({
                   </div>
 
                   <div className="teacher-class-card-meta">
-                    <span>{scopeTab === 'scoped' ? `覆盖 ${cls.student_count} 人` : `${cls.student_count} 名学生`}</span>
+                    <span>{studentCountLabel(cls, scopeTab === 'scoped')}</span>
                     <span>·</span>
                     <span>{cls.exam_count} 场历史考试</span>
                   </div>
@@ -288,8 +293,11 @@ export function TeacherWorkspacePanel({
                   </div>
 
                   <div className="teacher-class-card-actions" onClick={e => e.stopPropagation()}>
-                    <Button size="small" icon={<HistoryOutlined />} onClick={() => openClassHistory(cls)}>
-                      历史考试（{cls.exam_count}）
+                    <Button size="small" icon={<TeamOutlined />} onClick={() => openClass(cls, 'students')}>
+                      学生名单
+                    </Button>
+                    <Button size="small" icon={<HistoryOutlined />} onClick={() => openClass(cls, 'exams')}>
+                      历史考试
                     </Button>
                     {latest && (
                       <Button
@@ -399,10 +407,10 @@ export function TeacherWorkspacePanel({
       )}
 
       <Drawer
-        title={activeClass ? `${classTitle(activeClass)} · 历史考试记录` : '班级历史考试记录'}
+        title={activeClass ? classTitle(activeClass) : '班级详情'}
         width={680}
         open={!!activeClass}
-        onClose={() => setActiveClassId(null)}
+        onClose={closeClass}
         extra={
           <Button size="small" onClick={() => onNavigate('results')}>
             成绩总览 / 多次对比
@@ -410,19 +418,17 @@ export function TeacherWorkspacePanel({
         }
       >
         {activeClass && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Card size="small">
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
                 <Space size={8} wrap>
-                  {activeClass.grade && <GradeTag name={activeClass.grade} />}
-                  <strong>{activeClass.name}</strong>
                   {activeClass.homeroom && (
                     <Tag color="gold" style={{ marginInlineEnd: 0 }}>
                       班主任（可查看全科成绩）
                     </Tag>
                   )}
                   <Typography.Text type="secondary">
-                    {scopedClasses.includes(activeClass) ? `覆盖 ${activeClass.student_count} 人` : `${activeClass.student_count} 名学生`} · {activeClass.exam_count} 场历史考试
+                    {studentCountLabel(activeClass, scopedClasses.includes(activeClass))} · {activeClass.exam_count} 场历史考试
                   </Typography.Text>
                 </Space>
                 <AuthorizationTitles titles={activeClass.authorization_titles} />
@@ -441,7 +447,19 @@ export function TeacherWorkspacePanel({
               </Space>
             </Card>
 
-            {activeClass.exams.length > 0 ? (
+            <Segmented<ClassTab>
+              block
+              aria-label="班级详情"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'students', label: '学生名单' },
+                { value: 'exams', label: '历史考试' },
+              ]}
+            />
+            {tab === 'students' ? (
+              <ClassStudents key={activeClass.id} cls={activeClass} />
+            ) : activeClass.exams.length > 0 ? (
               <>
                 <Input.Search
                   allowClear
@@ -466,7 +484,7 @@ export function TeacherWorkspacePanel({
                                 ghost
                                 icon={<BarChartOutlined />}
                                 onClick={() => {
-                                  setActiveClassId(null)
+                                  closeClass()
                                   openClassResult(exam.project_id, activeClass.id)
                                 }}
                               >
@@ -477,7 +495,7 @@ export function TeacherWorkspacePanel({
                                   size="small"
                                   icon={<ReadOutlined />}
                                   onClick={() => {
-                                    setActiveClassId(null)
+                                    closeClass()
                                     openClassLesson(exam.project_id, activeClass.id, firstPublished.id)
                                   }}
                                 >
@@ -497,7 +515,7 @@ export function TeacherWorkspacePanel({
                                 color="geekblue"
                                 style={{ cursor: 'pointer', marginInlineEnd: 0 }}
                                 onClick={() => {
-                                  setActiveClassId(null)
+                                  closeClass()
                                   openClassResult(exam.project_id, activeClass.id, card.id)
                                 }}
                               >

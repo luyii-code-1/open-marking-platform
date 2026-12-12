@@ -89,6 +89,8 @@ def topics(person,scope,previous,kind,body):
     if kind in ('tags','classes'):
         # A teacher may have access solely via a class label, with no teaching assignment.
         return RESULT_ACCESS_ROOTS | {kind}
+    if kind == 'electives' or (kind == 'students' and not (scope.get('classes') or scope.get('templates'))):
+        return {'teaching'}
     if person['role']=='manager' and kind in ('groups','submissions','projects','subjects','score-conversions'):
         return {'results','analysis','gradebook','comparison','workspace','review-records'}
     uid=person['id'];merged={k:scope[k]|previous[k] for k in scope}
@@ -102,7 +104,11 @@ def topics(person,scope,previous,kind,body):
     if kind in ('submissions','templates') and assigned:return {'templates','review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     if kind=='groups' and (body.get('id') in merged['groups'] or scope['classes']):return {'groups','subjects','projects','review-progress','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     if kind in ('subjects','projects') and body.get('id') in merged[kind]:return {kind}
-    if kind in ('students','grades','room-tags') and (scope['classes'] or scope['templates']):return {'groups','subjects','projects','tasks','results','analysis','gradebook','comparison','workspace','conversion-bindings','room-tags'}
+    if kind in ('students','grades','room-tags') and (scope['classes'] or scope['templates']):
+        roots = {'groups','subjects','projects','tasks','results','analysis','gradebook','comparison','workspace','conversion-bindings','room-tags'}
+        if kind == 'students':
+            roots.add('teaching')
+        return roots
     if kind=='score-conversions' and scope['classes']:return {'results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     return set()
 

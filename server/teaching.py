@@ -1,5 +1,5 @@
 import json
-from fastapi import Form, APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import Form, APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pathlib import Path
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -476,21 +476,56 @@ def _position_titles(grade, role, subjects, directions=()):
     return list(dict.fromkeys('-'.join(filter(None, (grade, name, role))) for name in names))
 
 
+class _WorkspaceRoster:
+    """Current student scope shared by class counts and on-demand class lists."""
+
+    def __init__(self, db, user_id):
+        from .visibility import resolve_teacher_permissions
+
+        self.ctx = resolve_teacher_permissions(db, user_id)
+        self.grades = {g['id']: g['name'] for g in objects(db, 'grades')}
+        self.students = {s['id']: s for s in objects(db, 'students')}
+        members, self.courses = _workspace_courses(db, self.ctx.classes_by_id, self.students.values())
+        self.grants, self.permission_tags = _workspace_grants(self.ctx, self.courses, self.grades)
+        # A legacy teacher_ids entry alone carries no subject or homeroom permission.
+        self.taught = {cid for rule in self.ctx.rules if rule.is_teaching for cid in rule.class_ids}
+        self.visible = {cid: members[cid] for cid in self.taught}
+        for cid in self.grants.keys() - self.taught:
+            if cid not in self.courses:
+                self.visible[cid] = members[cid]
+                continue
+            self.visible[cid] = set().union(*(
+                enrolled for subject, enrolled in self.courses[cid].items()
+                if any(rule.all_subjects or subject in subjects for rule, subjects in self.grants[cid])
+            ))
+
+    def class_students(self, class_id):
+        if class_id not in self.visible:
+            raise HTTPException(403, '无权查看该班学生名单')
+        rows = []
+        for sid in self.visible[class_id]:
+            student = self.students[sid]
+            primary = self.ctx.classes_by_id[student['class_id']]
+            rows.append({
+                'id': sid, 'name': student.get('name') or '',
+                'candidate_number': str(student.get('candidate_number') or ''),
+                'class_name': primary.get('name') or '',
+            })
+        return sorted(rows, key=lambda row: (row['candidate_number'], row['name'], row['id']))
+
+
 def build_teacher_workspace(db, user_id: str) -> dict:
     """Build teaching classes, permission-scoped classes, student counts, and exam history for the signed-in teacher."""
     from .school import entity_school_tags, group_students
-    from .visibility import resolve_teacher_permissions, result_groups
-
-    grades = {g['id']: g['name'] for g in objects(db, 'grades')}
-    ctx = resolve_teacher_permissions(db, user_id)
-    students = objects(db, 'students')
-    student_by_id = {s['id']: s for s in students}
+    from .visibility import result_groups
     from .class_memberships import memberships
-    class_members, courses = _workspace_courses(db, ctx.classes_by_id, students)
-    grants, permission_tags = _workspace_grants(ctx, courses, grades)
-    taught_classes = [cls for cid, cls in ctx.classes_by_id.items() if cid in ctx.taught_class_ids]
-    scoped_only_ids = grants.keys() - ctx.taught_class_ids
-    visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in ctx.taught_class_ids | scoped_only_ids}
+
+    roster = _WorkspaceRoster(db, user_id)
+    ctx, grades, student_by_id = roster.ctx, roster.grades, roster.students
+    courses, grants = roster.courses, roster.grants
+    taught_classes = [cls for cid, cls in ctx.classes_by_id.items() if cid in roster.taught]
+    scoped_only_ids = grants.keys() - roster.taught
+    visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in roster.visible}
 
     visible_group_ids = result_groups(db, user_id, ctx=ctx) if visible_classes_by_id else set()
     subjects_by_id = {s['id']: s for s in objects(db, 'subjects')}
@@ -634,19 +669,17 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             if rule.all_subjects:
                 role_subjects = [cls['subject'] if is_teaching_class else '全科']
             positions.extend(_position_titles(grade_label, rule.tag_name, role_subjects, rule.subjects))
-        students_in_scope = class_members[cid]
+        students_in_scope = roster.visible[cid]
         if cid in scoped_only_ids:
             if is_teaching_class:
                 cls_subjects = [cls['subject']]
             elif not all_subj:
                 cls_subjects = sorted({s for _, subjects in class_grants for s in subjects})
-            if cid in courses:
-                subjects_in_scope = courses[cid].keys() if all_subj else cls_subjects
-                students_in_scope = set().union(*(courses[cid][subject] for subject in subjects_in_scope))
             scoped_students.update(students_in_scope)
         return {
             'id': cid,
             'name': cls.get('name') or '',
+            'class_type': 'teaching' if is_teaching_class else 'administrative',
             'grade_id': cls.get('grade_id') or '',
             'grade': grade_label,
             'tags': cls_tags,
@@ -693,7 +726,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'scoped_class_count': len(scoped_class_items),
             'scoped_student_count': len(scoped_students),
             'homeroom_count': homeroom_count,
-            'student_count': sum(item['student_count'] for item in class_items),
+            'student_count': len(set().union(*(roster.visible[cid] for cid in roster.taught))),
             'exam_count': len(recent_exams),
             'published_exam_count': len(published_exams),
             'assigned_groups': assigned_groups,
@@ -701,7 +734,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         },
         'subjects': all_subjects,
         'school_tags': ctx.teacher_schools,
-        'permission_tags': permission_tags,
+        'permission_tags': roster.permission_tags,
         'classes': class_items,
         'scoped_classes': scoped_class_items,
         'recent_exams': recent_exams,
@@ -726,3 +759,11 @@ def my_workspace(current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN')
         return build_teacher_workspace(db, current['id'])
+
+
+@router.get('/my-workspace/classes/{class_id}/students')
+def my_class_students(class_id: str, response: Response, current=Depends(user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    with connect() as db:
+        db.execute('BEGIN')
+        return _WorkspaceRoster(db, current['id']).class_students(class_id)

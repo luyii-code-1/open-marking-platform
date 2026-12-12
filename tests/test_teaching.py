@@ -1,5 +1,5 @@
 from test_grade_rooms import school
-from server import db
+from server import db, realtime
 from server.visibility import class_scope
 from server.teaching_matrix import matrix_import
 
@@ -28,6 +28,9 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     def workspace():
         return request('GET', 'teaching/my-workspace', auth=auth)
 
+    def roster(cid, status=200):
+        return request('GET', f'teaching/my-workspace/classes/{cid}/students', status=status, auth=auth)
+
     assert {c['id'] for c in workspace()['scoped_classes']} == {selected_class, other, walking}
     request('PUT', 'electives', {'grade_id': grade, 'subject': '技术', 'student_ids': [student]})
     data = workspace()
@@ -42,14 +45,20 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
         assert cls['subject_labels'] == ['技术/信息技术']
         assert cls['authorization_titles'] == ['高一-信息-学科组长']
         assert cls['exam_count'] == 0
+        assert [s['id'] for s in roster(cls['id'])] == [student]
+    roster(other, 403)
+    roster(geography, 403)
 
     second = school['students'][1]['id']
     request('PUT', 'electives', {'grade_id': grade, 'subject': '信息技术', 'student_ids': [student, second]})
     data = workspace()
     assert {c['id']: c['student_count'] for c in data['scoped_classes']} == {selected_class: 2, walking: 1}
     assert data['summary']['scoped_student_count'] == 2
+    assert [s['id'] for s in roster(selected_class)] == [student, second]
+    assert [s['id'] for s in roster(walking)] == [student]
     request('PUT', 'electives', {'grade_id': grade, 'subject': '技术', 'student_ids': []})
     assert [c['id'] for c in workspace()['scoped_classes']] == [selected_class]
+    roster(walking, 403)
     request('PUT', 'electives', {'grade_id': grade, 'subject': '信息技术', 'student_ids': []})
     data = workspace()
     assert data['scoped_classes'] == []
@@ -64,6 +73,46 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     assert data['summary']['scoped_student_count'] == 4
     assert all(c['authorization_titles'] == ['高一-语文-年级段长'] for c in data['scoped_classes'])
     assert all(c['subjects'] == ['语文'] for c in data['scoped_classes'])
+    assert len(roster(selected_class)) == 3
+    request('PUT', 'teaching/teacher/' + teacher['id'], {**profile, 'tags': [], 'permission_scopes': {}})
+    roster(selected_class, 403)
+    for kind in ('students', 'electives'):
+        assert 'teaching' in realtime.topics(teacher, {}, {}, kind, {})
+
+
+def test_workspace_students_require_active_assignment_and_follow_walking_membership(school):
+    request, post = school['request'], school['post']
+    primary = school['cls']['id']
+    student = school['students'][0]
+    walk = post('classes', {'name': '技术走班', 'grade_id': school['grade']['id'],
+                            'class_type': 'teaching', 'subject': '技术'})['id']
+    account = {'username': 'class-teacher', 'name': '任教教师', 'password': 'teacher-password-long'}
+    teacher = post('users', account)
+    auth = {'Authorization': 'Bearer ' + post('auth/login', account)['token']}
+    path = 'teaching/teacher/' + teacher['id']
+    base = 'teaching/my-workspace'
+    students = f'{base}/classes/{walk}/students'
+    request('GET', students, status=403, auth=auth)
+    request('PUT', 'classes/' + primary, {'teacher_ids': [teacher['id']]})
+    request('GET', f'{base}/classes/{primary}/students', status=403, auth=auth)
+    request('PUT', path, {'assignments': [
+        {'class_id': primary, 'homeroom': True}, {'class_id': walk, 'subjects': ['技术']},
+    ]})
+    assert request('GET', students, auth=auth) == []
+    request('PUT', 'students/' + student['id'], {'teaching_class_ids': [walk]})
+    data = request('GET', base, auth=auth)
+    assert {c['class_type']: c['student_count'] for c in data['classes']} == {'administrative': 3, 'teaching': 1}
+    assert data['summary']['student_count'] == 3
+    assert all('students' not in c for c in data['classes'])
+    assert len(request('GET', f'{base}/classes/{primary}/students', auth=auth)) == 3
+    assert request('GET', students, auth=auth) == [{
+        'id': student['id'], 'name': student['name'], 'candidate_number': '000000001',
+        'class_name': school['cls']['name'],
+    }]
+    request('PUT', 'students/' + student['id'], {'teaching_class_ids': []})
+    assert request('GET', students, auth=auth) == []
+    request('PUT', path, {'assignments': []})
+    request('GET', students, status=403, auth=auth)
 
 
 def test_legacy_teacher_profile_preserves_class_subjects(school):
