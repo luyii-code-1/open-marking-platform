@@ -1,0 +1,21 @@
+{
+  "captured_on": "2026-12-12",
+  "browser": "Microsoft Edge",
+  "dimensions": {
+    "width": 1920,
+    "height": 1080
+  },
+  "data": "demonstration account and answer card",
+  "images": [
+    "card-answers.png",
+    "card-back.png",
+    "card-batch.png",
+    "card-create.png",
+    "card-list.png",
+    "card-notes.png",
+    "card-objective.png",
+    "card-question-settings.png",
+    "card-subjective.png",
+    "login.png"
+  ]
+}

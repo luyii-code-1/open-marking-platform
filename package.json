@@ -1,0 +1,16 @@
+{
+  "name": "open-marking-platform-wiki",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev docs",
+    "build": "vitepress build docs",
+    "preview": "vitepress preview docs",
+    "diagrams": "node scripts/generate-diagrams.mjs",
+    "check": "node scripts/check-docs.mjs",
+    "wiki:export": "node scripts/export-github-wiki.mjs"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}
