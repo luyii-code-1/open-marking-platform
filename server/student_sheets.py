@@ -73,7 +73,7 @@ def _expected_source_kind(page: dict) -> str | None:
 
 
 def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict], allowed_classes: set[str] | None, subject: str):
-    live = bool(group.get('grade_id'))
+    live = bool(group.get('grade_id') and not group.get('frozen'))
     student_rec = get(db, student_id, 'students')
     classes = {c['id']: c for c in find(db, 'classes')}
 
@@ -84,6 +84,20 @@ def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict]
             if cls['id'] in allowed_classes:
                 return cls
         _deny(403, '无权查看该学生答题卡')
+
+    # Published results keep the exam-time administrative class. Teaching-class
+    # membership is still evaluated live, as it is in class_memberships.score_rows.
+    if group.get('frozen') and group.get('result_snapshot_id'):
+        snapshot = get(db, group['result_snapshot_id'], 'result-snapshots')
+        if snapshot is not None:
+            row = next((r for r in snapshot['rows'] if r.get('student_id') == student_id), None)
+            if not row or (len(subs) == 1 and row.get('submission_id') != subs[0]['id']):
+                _deny(403, '无权查看该学生答题卡')
+            target = authorized_class(row.get('class_id'))
+            info = {k: row.get(k) for k in ('student_id', 'name', 'candidate_number', 'class_id', 'class_name', 'grade', 'status')}
+            if target:
+                info.update(class_id=target['id'], class_name=target['name'], grade=target.get('grade', ''))
+            return info
 
     if subs:
         sub = subs[0]

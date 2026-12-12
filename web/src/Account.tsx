@@ -20,6 +20,7 @@ export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:Use
   }
   return <div className="account-grid">
     <Card title="个人资料"><Form layout="vertical" disabled={profileAction.busy||passwordAction.busy} initialValues={{name:user.name}} onFinish={values=>act('profile',async()=>{const current=await send<User>('/auth/profile',values,'PUT');onProfile(current);message.success('姓名已更新')})}>
+      {user.role==='manager'&&<Form.Item label="成绩权限">管理教师 · 全校成绩只读</Form.Item>}
       <Form.Item name="name" label="姓名" rules={[{required:true}]}><Input maxLength={100}/></Form.Item>
       <Button htmlType="submit" loading={profileAction.pending==='profile'}>保存资料</Button>
     </Form><div style={{marginTop:16,paddingTop:12,borderTop:'1px solid var(--border-subtle, #e8e8e8)'}}><Typography.Text type="secondary" style={{display:'block',marginBottom:8}}>界面外观</Typography.Text><Segmented value={themeMode} onChange={value=>setThemeMode(value as ThemeMode)} options={[{label:'浅色模式',value:'light'},{label:'深色模式',value:'dark'},{label:'跟随系统',value:'system'}]}/></div></Card>

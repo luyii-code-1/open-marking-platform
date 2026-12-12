@@ -13,7 +13,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from .db import connect, get, objects, put,find
 from . import db as database
-from .dependencies import user,admin,require,operation_note,grade_admin
+from .dependencies import user,admin,require,operation_note,grade_admin,system_admin
 from .scoring import cents,final_score,objective_score
 from .allocation import participants,ensure,allocate_arbitration,progress as allocation_progress,pools
 from .exam_status import project_views
@@ -1022,10 +1022,9 @@ def result_class_scope(db,group,current):
     allowed_classes=None
     if current['role'] not in ('admin','manager'):
         from .visibility import class_scope,groups_for_classes
-        published=bool(group.get('frozen'))
-        allowed_classes=class_scope(db,current['id'],group.get('subject_id'),published=published)
-        if not allowed_classes or group_id not in groups_for_classes(db,sorted(allowed_classes),include_unpublished=not published):
-            raise HTTPException(403,'成绩尚未发布或不属于可见范围')
+        allowed_classes=class_scope(db,current['id'],group.get('subject_id'))
+        if not allowed_classes or group_id not in groups_for_classes(db,sorted(allowed_classes)):
+            raise HTTPException(403,'无权查看该题卡成绩')
     return allowed_classes
 
 
@@ -1113,7 +1112,7 @@ def card_result_rows(db,group,convert_scores=True):
 
 
 @router.post('/results/publish')
-def publish_results(body:dict,current=Depends(grade_admin)):
+def publish_results(body:dict,current=Depends(system_admin)):
     group_id=body.get('group_id')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')

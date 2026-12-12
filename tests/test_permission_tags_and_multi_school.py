@@ -91,6 +91,13 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
         # Only the system administrator may change teaching assignments and grants.
         assert client.put(f"/api/v1/teaching/teacher/{manager_u['id']}", json={'tags': ['年级段长']}, headers=manager_h).status_code == 403
         assert client.put(f"/api/v1/teaching/teacher/{subj_leader['id']}", json={'tags': ['学科组长']}, headers=manager_h).status_code == 403
+        for grp in (grp_math_pub, grp_math_unpub):
+            query = {'group_id': grp['id']}
+            assert {r['candidate_number'] for r in client.get('/api/v1/results', params=query, headers=manager_h).json()} == {'1001', '1002', '2001'}
+            assert client.get('/api/v1/analysis/paper-lesson', params={**query, 'class_id': c_b1['id']}, headers=manager_h).status_code == 200
+            assert client.get(f"/api/v1/analysis/groups/{grp['id']}/students/{s_b1['id']}/answer-sheet", headers=manager_h).status_code == 200
+            exported = client.get('/api/v1/results/export', params=query, headers=manager_h)
+            assert exported.status_code == 200 and '二中丙' in exported.text
 
         # subj_leader: 一中 + 学科组长 (inherits 高一, 数学, 一中)
         r = client.put(f"/api/v1/teaching/teacher/{subj_leader['id']}", json={
@@ -120,7 +127,7 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
             'permission_scopes': {'subject_leader': {'grade_ids': [g1['id']], 'subjects': ['数学'], 'school_mode': 'all', 'school_tags': []}},
         }, headers=admin_h).status_code == 200
 
-        # Create custom permission tag: 重点实验班物理权限 (only 高一 + 重点标签 + 物理 + 全部学校 + 仅已发布)
+        # Legacy include_unpublished flags no longer limit the selected scope.
         custom_tag = client.post('/api/v1/tags', json={
             'name': '重点物理督导',
             'category': 'custom',
@@ -150,13 +157,16 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
         assert client.get('/api/v1/results', params={'group_id': grp_phys_pub['id']}, headers=subj_h).status_code == 403
         assert client.get('/api/v1/results', params={'group_id': grp_g2_math['id']}, headers=subj_h).status_code == 403
 
-        # 2. Lessons require publication even when the teacher may already review results.
-        lesson_unpub = client.get('/api/v1/analysis/paper-lesson', params={'group_id': grp_math_unpub['id'], 'class_id': c_a2['id']}, headers=subj_h)
-        assert lesson_unpub.status_code == 403
-        lesson_pub = client.get('/api/v1/analysis/paper-lesson', params={'group_id': grp_math_pub['id'], 'class_id': c_a2['id']}, headers=subj_h)
-        assert lesson_pub.status_code == 200, lesson_pub.text
-        # Peers should NOT include 二中 (c_b1) because subj_leader is scoped to 一中
-        assert '二中' not in lesson_pub.text and '2001' not in lesson_pub.text
+        # 2. Lessons and exports respect school scope regardless of publication.
+        for grp in (grp_math_pub, grp_math_unpub):
+            query = {'group_id': grp['id']}
+            lesson = client.get('/api/v1/analysis/paper-lesson', params={**query, 'class_id': c_a2['id']}, headers=subj_h)
+            assert lesson.status_code == 200, lesson.text
+            assert '二中' not in lesson.text and '2001' not in lesson.text
+            assert client.get('/api/v1/analysis/paper-lesson', params={**query, 'class_id': c_b1['id']}, headers=subj_h).status_code == 403
+            assert client.get('/api/v1/results/export', params={**query, 'class_ids': c_b1['id']}, headers=subj_h).status_code == 403
+            exported = client.get('/api/v1/results/export', params={**query, 'class_ids': c_a2['id']}, headers=subj_h)
+            assert exported.status_code == 200 and '一中乙' in exported.text and '二中丙' not in exported.text
 
         # 3. Verify grade_leader sees all subjects (math + phys) in 一中 高一 (published & unpublished), NOT 二中, NOT 高二
         assert {r['candidate_number'] for r in client.get('/api/v1/results', params={'group_id': grp_math_pub['id']}, headers=grade_h).json()} == {'1001', '1002'}
@@ -184,6 +194,11 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
         assert phys_res.status_code == 200
         assert {r['candidate_number'] for r in phys_res.json()} == {'1001', '2001'}
         assert client.get('/api/v1/results', params={'group_id': grp_math_pub['id']}, headers=custom_h).status_code == 403
+        with db.connect() as conn:
+            group = db.get(conn, grp_phys_pub['id'], 'groups')
+            db.put(conn, 'groups', {**group, 'frozen': False})
+        phys_res = client.get('/api/v1/results', params={'group_id': grp_phys_pub['id']}, headers=custom_h)
+        assert {r['candidate_number'] for r in phys_res.json()} == {'1001', '2001'}
 
         # 6. Verify overview includes 'school' cohorts for multi-school comparison
         ov = client.get('/api/v1/analysis/overview', params={'project_id': proj['id']}, headers=admin_h).json()['scopes']
@@ -197,9 +212,17 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
         del_preview = client.post('/api/v1/records/tags/delete-preview', json={'ids': [custom_tag_id], 'mode': 'cascade'}, headers=admin_h).json()
         assert del_preview['can_delete'] is True
         assert all(d['kind'] != 'users' for d in del_preview['cascade_deletes'])
+        cached_reads = [
+            ('/api/v1/analysis/group', {'group_id': grp_phys_pub['id']}),
+            ('/api/v1/analysis/project-overview', {'project_id': proj['id']}),
+        ]
+        for endpoint, query in cached_reads:
+            assert client.get(endpoint, params=query, headers=custom_h).status_code == 200
         assert client.delete(f'/api/v1/records/tags/{custom_tag_id}?cascade=true', headers=admin_h).status_code == 200
         # custom_u account still exists and logs in, but lost access
         assert client.get('/api/v1/results', params={'group_id': grp_phys_pub['id']}, headers=custom_h).status_code == 403
+        for endpoint, query in cached_reads:
+            assert client.get(endpoint, params=query, headers=custom_h).status_code == 403
 
 
 def test_student_multiple_candidate_numbers_end_to_end(tmp_path, monkeypatch):
@@ -211,7 +234,8 @@ def test_student_multiple_candidate_numbers_end_to_end(tmp_path, monkeypatch):
 
         with db.connect() as conn:
             g1 = db.put(conn, 'grades', {'name': '高一', 'archived': False})
-            c1 = db.put(conn, 'classes', {'name': '1班', 'grade_id': g1['id'], 'grade': '高一', 'teacher_ids': []})
+            db.put(conn, 'tags', {'name': '本校', 'category': 'school'})
+            c1 = db.put(conn, 'classes', {'name': '1班', 'grade_id': g1['id'], 'grade': '高一', 'tags': ['本校'], 'teacher_ids': []})
 
         # Create student with extra candidate numbers
         s1 = client.post('/api/v1/students', json={

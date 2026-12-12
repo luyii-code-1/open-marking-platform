@@ -278,7 +278,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
           authToken={authToken}
           onProfile={acceptUser}
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
-          onEnterManagement={() => {
+          onViewResults={() => {
             if (!confirmLeaving()) return
             onSwitchPlatform('desktop')
             navigate('#/results')
@@ -701,14 +701,14 @@ function MobileAccount({
   authToken,
   onProfile,
   onSwitchDesktop,
-  onEnterManagement,
+  onViewResults,
   onLogout,
 }: {
   user: User
   authToken: string
   onProfile: (user: User) => void
   onSwitchDesktop: () => void
-  onEnterManagement: () => void
+  onViewResults: () => void
   onLogout: () => void
 }) {
   return (
@@ -723,7 +723,7 @@ function MobileAccount({
           authToken={authToken}
           onProfile={onProfile}
           onSwitchDesktop={onSwitchDesktop}
-          onEnterManagement={onEnterManagement}
+          onViewResults={onViewResults}
           onLogout={onLogout}
         />
       </main>

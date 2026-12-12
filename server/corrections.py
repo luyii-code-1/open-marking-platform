@@ -13,7 +13,7 @@ from .school import enroll_students_in_group
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
 from .db import connect,objects,put,find,get
-from .dependencies import admin,user,require,operation_note,grade_admin
+from .dependencies import admin,user,require,operation_note,grade_admin,system_admin
 from .answer_slices import sync as sync_answer_slices
 
 router=APIRouter(prefix='/api/v1')
@@ -33,7 +33,7 @@ def objective_answers(identifier:str,current=Depends(grade_admin)):
 
 
 @router.put('/submissions/{identifier}/objective')
-def correct_objective(identifier:str,body:dict,current=Depends(grade_admin)):
+def correct_objective(identifier:str,body:dict,current=Depends(system_admin)):
     note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -168,7 +168,7 @@ def resume_batch(identifier:str,body:dict,current=Depends(admin)):
 
 
 @router.post('/groups/{identifier}/reopen')
-def reopen(identifier:str,body:dict,current=Depends(grade_admin)):
+def reopen(identifier:str,body:dict,current=Depends(system_admin)):
     note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')

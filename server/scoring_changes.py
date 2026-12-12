@@ -5,7 +5,7 @@ import json
 import time
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, put
-from .dependencies import grade_admin, require, operation_note
+from .dependencies import grade_admin, require, operation_note, system_admin
 
 
 from .lifecycle import RESULTS_REVIEW_GUIDE
@@ -49,7 +49,7 @@ def preview(db,identifier,body):
 
 
 @router.put('/templates/{identifier}/answer-key')
-def fill_answer_key(identifier:str,body:dict,current=Depends(grade_admin)):
+def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
     answers=body.get('answers')
     if not isinstance(answers,dict) or not answers:raise HTTPException(422,'请填写客观题答案')
     with connect() as db:
@@ -78,14 +78,14 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(grade_admin)):
 
 
 @router.post('/templates/{identifier}/scoring-preview')
-def scoring_preview(identifier:str,body:dict,current=Depends(grade_admin)):
+def scoring_preview(identifier:str,body:dict,current=Depends(system_admin)):
     with connect() as db:
         db.execute('BEGIN')
         return preview(db,identifier,body)[3]
 
 
 @router.put('/templates/{identifier}/scoring')
-def apply_scoring(identifier:str,body:dict,current=Depends(grade_admin)):
+def apply_scoring(identifier:str,body:dict,current=Depends(system_admin)):
     if body.get('confirm') is not True:raise HTTPException(422,'请确认影响范围')
     note = operation_note(body)
     with connect() as db:

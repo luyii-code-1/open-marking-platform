@@ -70,7 +70,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     : [
         ['marking', '阅卷中心', '按考试领取主观题评阅与仲裁任务'],
         ['lesson', '讲评试卷', '按班逐题查看得分率、选项分布与课堂讲解'],
-        ['results', '成绩总览', '查看和导出已授权的发布成绩'],
+        ['results', '成绩总览', '查看和导出授权范围内的成绩'],
         ['teacher-templates', '制卡中心', '独立设计或导入答题卡并提交审核'],
       ]
   const progressExams = canViewActivity ? exams : managerExams.data

@@ -701,7 +701,7 @@ def answer_details(group_id:str,question_id:str,room_tag_id:str|None=None,includ
         db.execute('BEGIN')
         rows=filter_rows(results_for(db,group_id,current,convert_scores=False),filters,room_tag_id)
         q=detail_question(db,group_id,question_id)
-        subs={s['student_id']:s for s in find(db,'submissions',group_id=group_id)}
+        subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
         label=question_label(q)
         objective=q['type']!='subjective'
         counts={k:0 for k in 'ABCDEFG'[:q.get('options',4)]} if objective else {}
@@ -709,7 +709,7 @@ def answer_details(group_id:str,question_id:str,room_tag_id:str|None=None,includ
         versions={}
         for r in rows:
             if not includes(r,room_tag_id) or (r['status']=='absent' and not include_absent):continue
-            sub=subs.get(r['student_id'])
+            sub=subs.get(r.get('submission_id'))
             item={k:r[k] for k in ('student_id','candidate_number','name','class_name','status')}
             item['score']=r['scores'].get(label)
             if sub and r['status']!='absent':
@@ -737,7 +737,10 @@ def detail_image_context(group_id,submission_id,question_id,current):
         sub=require(db,submission_id,'submissions')
         from .lifecycle import writable
         writable(db,'submissions',sub)
-        if sub['group_id']!=group_id or not any(r['student_id']==sub['student_id'] for r in results_for(db,group_id,current,convert_scores=False)):
+        if sub['group_id']!=group_id or not any(
+            r.get('submission_id')==submission_id and r['student_id']==sub['student_id']
+            for r in results_for(db,group_id,current,convert_scores=False)
+        ):
             raise HTTPException(403,'无权查看该答卷')
         q=next((v for v in require(db,sub['template_id'],'templates')['questions'] if v['id']==question_id and v['type']=='subjective'),None)
         if not q:raise HTTPException(404,'主观题不存在')

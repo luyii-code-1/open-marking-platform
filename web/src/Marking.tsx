@@ -295,7 +295,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
 
         </div>
       </aside>
-    </main>:<div className="marking-empty"><Empty description={published?'成绩已锁定：题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中点击「发起成绩复核」。':reopened?(busy||templateResource.loading?'正在加载作答':'复核中 · 可回评：当前没有待领作答，可通过「复核回评」查看并回评历史作答'):onExit?(busy||templateResource.loading?"正在加载作答":"当前没有可领取的作答"):"选择题目，进入阅卷"}>{onExit&&<Space>{published?<Button disabled={!question||locked||workspace.offline} onClick={openHistory}>查看记录</Button>:<><Button disabled={!question||locked||workspace.offline} onClick={openHistory}>{reopened?'复核回评':'历史与回评'}</Button><Button disabled={!question||locked||workspace.offline} onClick={next}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty></div>}
+    </main>:<div className="marking-empty"><Empty description={published?'成绩已锁定：题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中点击「发起成绩复核」。':reopened?(busy||templateResource.loading?'正在加载作答':'复核中 · 可回评：当前没有待领作答，可通过「复核回评」查看并回评历史作答'):onExit?(busy||templateResource.loading?"正在加载作答":"当前没有可领取的作答"):"选择题目，进入阅卷"}>{onExit&&<Space>{published?<Button disabled={!question||locked||workspace.offline} onClick={openHistory}>查看记录</Button>:<><Button disabled={!question||locked||workspace.offline} onClick={openHistory}>{reopened?'复核回评':'历史与回评'}</Button><Button disabled={!question||locked||workspace.offline} onClick={next}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty></div>}
     {osd&&<div className="score-osd" role="status">{osd.text}</div>}
     <footer className="marking-progress-footer">
       <div className="marking-progress-summary"><strong>我的进度 <b>{myCompleted}</b> / {myTotal} 份</strong><span>{myProgress}%</span></div>
@@ -307,7 +307,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       width={840} open={historyOpen} onClose={()=>{if(!startingRegrade){setRegradeTaskId('');setHistoryOpen(false)}}} styles={{body:{display:'flex',flexDirection:'column'}}}>
       <div style={{flexShrink:0}}>
         <ErrorNotice error={error}/>
-        {published&&<Alert type="warning" showIcon style={{marginBottom:12}} message="成绩已锁定" description="题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员或管理教师，在该题卡的「成绩」中发起复核。"/>}
+        {published&&<Alert type="warning" showIcon style={{marginBottom:12}} message="成绩已锁定" description="题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中发起复核。"/>}
         {reopened&&<Alert type="info" showIcon style={{marginBottom:12}} message="复核中 · 可回评" description="管理员已发起成绩复核，当前可回评历史作答或从指定份数起顺序重阅；重新发布成绩后将再次锁定。"/>}
       </div>
       <div style={{flex:1,minHeight:0,minWidth:0}}>

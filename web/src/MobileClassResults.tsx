@@ -286,7 +286,7 @@ function MobileClassCardReport({
                     </div>
                   }
                   extra={
-                    card.published && stu.student_id ? (
+                    stu.student_id ? (
                       <Button
                         size="mini"
                         color="primary"
@@ -372,7 +372,7 @@ export default function MobileClassResults({
   const cards: Row[] = cls && !invalidClass ? (project?.cards || []).filter((c: Row) => c.class_ids.includes(cls.id)) : []
   const card = scope.card && !invalidClass ? cards.find(c => c.id === scope.card) : undefined
   const invalidCard = !!scope.card && !card
-  const publishedCard = !invalidCard && !invalidClass ? (card?.published ? card : cards.find(c => c.published)) : undefined
+  const lessonTarget = !invalidCard && !invalidClass ? card ?? cards.find(c => c.published) ?? cards[0] : undefined
 
   const navBack = cls
     ? () => show({ project: project?.id, cls: card ? cls.id : undefined }, undefined, true)
@@ -386,11 +386,11 @@ export default function MobileClassResults({
           onBack={navBack}
           right={
             <div className="m-adm-nav-right">
-              {cls && project && publishedCard && (
+              {cls && project && lessonTarget && (
                 <Button
                   size="mini"
                   color="primary"
-                  onClick={() => show({ ...scope, project: project.id, cls: cls.id }, publishedCard.id)}
+                  onClick={() => show({ ...scope, project: project.id, cls: cls.id }, lessonTarget.id)}
                 >
                   <ReadOutlined /> 讲评
                 </Button>
@@ -420,7 +420,7 @@ export default function MobileClassResults({
             <Button block color="primary" onClick={() => show({}, undefined, true)}>重新选择考试</Button>
           </>
         ) : !project ? (
-          <Empty description="暂无已发布的任教班级成绩" />
+          <Empty description="暂无可查看的班级成绩" />
         ) : invalidClass ? (
           <>
             <Empty description="当前年级与班级范围不匹配或无权限查看" />

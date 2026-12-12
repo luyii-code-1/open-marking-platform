@@ -112,6 +112,16 @@ assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '
 assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'admin', 'admin', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'admin', 'desktop'), '#/lesson?project=p1')
 assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'marking', 'desktop'), '#/lesson?project=p1')
+const scoreAdminLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/results'
+assert.equal(resolvePostLoginHash(scoreAdminLink, 'admin', 'admin', 'desktop'), scoreAdminLink)
+for (const role of ['teacher', 'manager']) {
+  for (const platform of ['mobile', 'desktop']) {
+    assert.equal(resolvePostLoginHash(scoreAdminLink, role, 'marking', platform), platform === 'mobile' ? '#/marking' : '#/dashboard')
+    for (const link of ['#/results?project=p1&cls=k1&card=c1', '#/lesson?project=p1&cls=k1&card=c1']) {
+      assert.equal(resolvePostLoginHash(link, role, 'marking', platform), link)
+    }
+  }
+}
 assert.equal(resolvePostLoginHash('#/subject-catalog', 'admin', 'admin', 'desktop'), '#/people/tags')
 assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'admin', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'marking', 'desktop'), '#/dashboard')

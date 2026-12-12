@@ -38,7 +38,8 @@ def test_admin_review_batches_preserve_round_scores_and_audit(tmp_path, monkeypa
         base = f'/api/v1/templates/{template_id}/review-records'
         teacher_score = f'/api/v1/tasks/{first["id"]}/score'
         assert client.get(base).status_code == 401
-        assert client.get(base, headers=manager_headers).status_code == 403
+        assert client.get(base, headers=manager_headers).status_code == 200
+        assert client.get(base, headers=grader).status_code == 403
         assert client.get(base + '/' + first['id'] + '/history', headers=grader).status_code == 403
 
         def score(value):
@@ -49,6 +50,7 @@ def test_admin_review_batches_preserve_round_scores_and_audit(tmp_path, monkeypa
         assert listing['total'] == 1 and listing['items'][0]['score'] == 5 and listing['items'][0]['final_score'] == 6
         history_url = base + '/' + first['id'] + '/history'
         source = client.get(history_url, headers=admin).raise_for_status().json()['items'][0]
+        assert client.get(history_url, headers=manager_headers).status_code == 200
         change = {'action': 'change', 'reason': '复核两份评分',
                   'items': [{'task_id': first['id'], 'score': 9}, {'task_id': second['id'], 'score': 9}]}
 
@@ -58,7 +60,12 @@ def test_admin_review_batches_preserve_round_scores_and_audit(tmp_path, monkeypa
 
         proposed, apply = preview(change)
         assert [row['final_after'] for row in proposed] == [9, 9]
-        assert client.post(base + '/apply', headers=manager_headers, json=apply).status_code == 403
+        for headers in (manager_headers, grader):
+            assert client.post(base + '/preview', headers=headers, json=change).status_code == 403
+            assert client.post(base + '/apply', headers=headers, json=apply).status_code == 403
+            for action in ('force', 'restore', 'reset_round', 'reset_answer', 'regrade'):
+                body = {'action': action, 'items': [{'task_id': first['id']}]}
+                assert client.post(base + '/preview', headers=headers, json=body).status_code == 403
         score(6)
         assert client.post(base + '/apply', headers=admin, json=apply).status_code == 409
         _, apply = preview(change)

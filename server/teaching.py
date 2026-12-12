@@ -36,6 +36,11 @@ class TeacherProfileConfig(BaseModel):
     homeroom_class_ids: list[str] | None = None
     assignments: list[TeacherClassAssignment] | None = None
     previous_assignments: list[TeacherClassAssignment] | None = None
+    previous_tags: list[str] | None = None
+    previous_school_tags: list[str] | None = None
+    previous_permission_scopes: dict | None = None
+    previous_subjects: list[str] | None = None
+    previous_grade_ids: list[str] | None = None
 
 
 def _assignment_map(items):
@@ -99,8 +104,11 @@ def _teacher_assignments(config, classes, teacher_id, profile_subjects):
 
 def _clean_leader_scope(raw: object, valid_grades: set[str], allow_subjects: bool) -> dict:
     if not isinstance(raw, dict):
-        return {}
-    gids = [gid for gid in dict.fromkeys(raw.get('grade_ids') or []) if isinstance(gid, str) and gid in valid_grades]
+        raise HTTPException(422, '职务权限设置无效')
+    selected = raw.get('grade_ids') or []
+    if not isinstance(selected, list) or any(not isinstance(gid, str) or gid not in valid_grades for gid in selected):
+        raise HTTPException(422, '负责年级已变更，请重新选择')
+    gids = list(dict.fromkeys(selected))
     school_mode = raw.get('school_mode', 'inherit')
     if school_mode not in ('inherit', 'all', 'selected'):
         raise HTTPException(422, '学校范围设置无效')
@@ -124,9 +132,14 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
     row = db.execute("SELECT id, username, name, role FROM users WHERE id=?", (teacher_id,)).fetchone()
     if not row:
         raise HTTPException(404, '教师账号不存在')
-    if actor_role == 'manager' and row['role'] != 'teacher':
-        raise HTTPException(403, '管理教师只能维护普通教师配置')
+    if actor_role != 'admin':
+        raise HTTPException(403, '需要系统管理员权限')
     existing_profile = get(db, teacher_id, 'teacher-profiles') or {}
+    for key in ('tags', 'school_tags', 'permission_scopes', 'subjects', 'grade_ids'):
+        previous = getattr(config, 'previous_' + key)
+        current_value = existing_profile.get(key) or ({} if key == 'permission_scopes' else [])
+        if previous is not None and previous != current_value:
+            raise HTTPException(409, '教师权限已更新，请刷新后重新编辑')
 
     def profile_values(key):
         return getattr(config, key) if key in config.model_fields_set else existing_profile.get(key) or []
@@ -142,6 +155,8 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
     for sname in clean_school_tags:
         if len(sname) > 30:
             raise HTTPException(422, '学校标签名称不能超过 30 字')
+        if sname in existing_tags_by_name and existing_tags_by_name[sname].get('category') != 'school':
+            raise HTTPException(422, f'「{sname}」已用作其他标签，请选择学校标签')
         if sname not in existing_tags_by_name:
             existing_tags_by_name[sname] = put(db, 'tags', {
                 'name': sname,
@@ -165,6 +180,9 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
             clean_scopes['grade_leader'] = _clean_leader_scope(raw_scopes['grade_leader'], valid_grades, allow_subjects=True)
     else:
         clean_scopes = existing_profile.get('permission_scopes') or {}
+    for name, key in (('学科组长', 'subject_leader'), ('年级段长', 'grade_leader')):
+        if name not in clean_tags:
+            clean_scopes.pop(key, None)
 
     profile = {
         'id': teacher_id,
@@ -262,6 +280,33 @@ def configure_teacher(teacher_id: str, body: TeacherProfileConfig, current=Depen
         db.execute('BEGIN IMMEDIATE')
         result = save_teacher_profile(db, teacher_id, body, current['id'], current.get('role', 'admin'))
     return {'saved': True, **result}
+
+
+@router.get('/teachers/{teacher_id}/result-access')
+def result_access(teacher_id: str, current=Depends(admin)):
+    """Show the effective scope and each contributing assignment without reading grades."""
+    from .subject_scope import TECHNOLOGY_SUBJECTS
+    from .visibility import resolve_teacher_permissions
+    with connect() as db:
+        db.execute('BEGIN')
+        person = db.execute('SELECT name, role FROM users WHERE id=?', (teacher_id,)).fetchone()
+        if not person:
+            raise HTTPException(404, '教师账号不存在')
+        ctx = resolve_teacher_permissions(db, teacher_id)
+        rules = []
+        if person['role'] == 'teacher':
+            for rule in ctx.rules:
+                subjects = set(rule.subjects)
+                if not subjects.isdisjoint(TECHNOLOGY_SUBJECTS):
+                    subjects.update(TECHNOLOGY_SUBJECTS)
+                rules.append({
+                    'source': '班主任' if rule.is_teaching and rule.all_subjects else rule.tag_name,
+                    'summary': rule.summary,
+                    'class_ids': sorted(rule.class_ids),
+                    'subjects': sorted(subjects),
+                    'all_subjects': rule.all_subjects,
+                })
+        return {**dict(person), 'school_tags': ctx.teacher_schools, 'rules': rules}
 
 
 class RelationRef(BaseModel):
@@ -396,12 +441,13 @@ def _workspace_courses(db, classes, students):
 def _workspace_grants(ctx, courses, grades):
     """Match each non-teaching grant independently, retaining its source for display."""
     grants = {}
-    metadata = {}
+    titles_by_tag = {}
+    classes_by_tag = {}
     for rule in ctx.rules:
         if rule.is_teaching:
             continue
         grade_names = set()
-        matched = 0
+        matched = classes_by_tag.setdefault(rule.tag_name, set())
         for cid in rule.class_ids:
             cls = ctx.classes_by_id[cid]
             grade_names.add(grades.get(cls.get('grade_id'), cls.get('grade') or ''))
@@ -414,13 +460,14 @@ def _workspace_grants(ctx, courses, grades):
             if not rule.all_subjects and not subjects:
                 continue
             grants.setdefault(cid, []).append((rule, subjects))
-            matched += 1
+            matched.add(cid)
         titles = [
             title for grade in sorted(grade_names)
             for title in _position_titles(grade, rule.tag_name, ['全科'] if rule.all_subjects else rule.subjects)
         ]
-        metadata[rule.tag_name] = {'titles': titles, 'class_count': matched}
-    tags = [{**tag, **metadata.get(tag['name'], {})} for tag in ctx.permission_tags]
+        titles_by_tag.setdefault(rule.tag_name, []).extend(titles)
+    tags = [{**tag, 'titles': list(dict.fromkeys(titles_by_tag.get(tag['name'], []))),
+             'class_count': len(classes_by_tag.get(tag['name'], set()))} for tag in ctx.permission_tags]
     return grants, tags
 
 
@@ -488,7 +535,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                     if cls['id'] in visible_classes_by_id)
         allowed_cids = sorted(
             cid for cid in cids
-            if ctx.can_view(cid, subj_name, published=is_published)
+            if ctx.can_view(cid, subj_name)
             and (cid not in scoped_only_ids or cid not in courses or covers_subject(courses[cid], subj_name))
         )
         if not allowed_cids:

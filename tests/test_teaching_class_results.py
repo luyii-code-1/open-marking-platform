@@ -1,6 +1,8 @@
 import csv
 import io
 
+import pytest
+
 from server import db
 from test_exam_status import exam
 
@@ -135,16 +137,49 @@ def test_walking_class_membership_controls_subject_scores_and_rank(exam):
     assert next(s for s in remaining if s['id'] == student_one['id'])['teaching_class_ids'] == [other_class]
 
 
-def test_manager_retains_scoring_and_loses_exam_administration(exam):
+@pytest.mark.parametrize('role', ['manager', 'teacher'])
+def test_only_admin_can_manage_scores(exam, role):
     request = exam['request']
-    group, _ = exam['card']()
-    credentials = {'username': 'score-manager', 'password': 'score-manager-password', 'name': '管理教师', 'role': 'manager'}
-    request('POST', 'users', credentials)
+    group, template = exam['card']()
+    credentials = {'username': 'score-' + role, 'password': 'score-reader-password', 'name': '教师', 'role': role}
+    person = request('POST', 'users', credentials)
     auth = {'Authorization': 'Bearer ' + request('POST', 'auth/login', credentials)['token']}
     request('POST', 'projects', {'name': '未授权'}, 403, auth=auth)
     request('GET', 'users', status=403, auth=auth)
-    request('GET', f"groups/{group['id']}/scoring-template", auth=auth)
-    request('POST', 'results/publish', {'group_id': group['id']}, auth=auth)
-    workflow = request('GET', f"groups/{group['id']}/workflow", auth=auth)
-    request('POST', f"groups/{group['id']}/reopen", {'expected_published_at': workflow['published_at']}, auth=auth)
+    gid, tid = group['id'], template['id']
+    qid = template['questions'][0]['id']
+    sid = request('GET', f'submissions?group_id={gid}')[0]['id']
+    if role == 'manager':
+        request('GET', f'groups/{gid}/scoring-template', auth=auth)
+        request('GET', f'submissions/{sid}/objective', auth=auth)
+        request('GET', f'results?group_id={gid}', auth=auth)
+
+    changes = {'questions': [{'id': qid, 'answer': ['B']}]}
+    for method, path, body in [
+        ('PUT', f'submissions/{sid}/objective', {'selections': {qid: ['B']}}),
+        ('POST', f'submissions/{sid}/objective/reprocess', {'clear_overrides': True}),
+        ('POST', f'groups/{gid}/objective/reprocess', {}),
+        ('POST', f'groups/{gid}/objective/batch-override', {'mode': 'clear_overrides', 'submission_ids': [sid]}),
+        ('PUT', f'templates/{tid}/answer-key', {'answers': {qid: ['B']}}),
+        ('POST', f'templates/{tid}/scoring-preview', changes),
+        ('PUT', f'templates/{tid}/scoring', {**changes, 'confirm': True}),
+        ('POST', 'results/publish', {'group_id': gid}),
+    ]:
+        request(method, path, body, 403, auth=auth)
+
+    request('POST', 'results/publish', {'group_id': gid})
+    workflow = request('GET', f'groups/{gid}/workflow', auth=auth if role == 'manager' else None)
+    reopen = {'expected_published_at': workflow['published_at']}
+    request('POST', f'groups/{gid}/reopen', reopen, 403, auth=auth)
+    request('POST', f'groups/{gid}/reopen', reopen)
     assert request('GET', 'dashboard', auth=auth)['pending_tasks'] == 0
+
+    # A queued recognition job must recheck the current role before writing.
+    from fastapi import HTTPException
+    from server.objective_reprocess import perform
+    with db.connect() as connection:
+        job = db.put(connection, 'jobs', {'kind': 'objective-reprocess', 'payload': {'group_id': gid},
+            'actor': person['id'], 'status': 'running', 'run_token': 'test'})
+    with pytest.raises(HTTPException) as denied:
+        perform(job, lambda *args: None)
+    assert denied.value.status_code == 403

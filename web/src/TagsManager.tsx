@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { App, Card, Checkbox, ColorPicker, Divider, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography } from 'antd'
+import { App, Card, ColorPicker, Divider, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import { Table } from './DataTable'
 import { Button } from './Button'
@@ -8,36 +8,14 @@ import { ErrorNotice } from './ErrorNotice'
 import { RecordPicker } from './RecordPicker'
 import { MultipleRecordSelect } from './RecordSelect'
 import { ClassTags, DEFAULT_CLASS_TAGS, TAG_COLOR_CHOICES, classTagColor, gradeColor } from './SchoolTags'
-import { MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
+import { SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { request, send, useResource, type Row } from './api'
+import { permissionDraft, permissionError, TagPermissionEditor } from './TagPermissionEditor'
 import type { FilterField, FilterValues } from './recordFilters'
 
-type PermissionConfig = {
-  enabled: boolean
-  school_mode: 'teacher' | 'all' | 'selected'
-  school_tags: string[]
-  grade_mode: 'teacher' | 'all' | 'selected'
-  grade_ids: string[]
-  class_mode: 'all' | 'tags' | 'selected' | 'taught'
-  class_tags: string[]
-  class_ids: string[]
-  subject_mode: 'all' | 'teacher' | 'selected'
-  subjects: string[]
-  include_unpublished: boolean
-}
-
-const DEFAULT_PERMS: PermissionConfig = {
-  enabled: false,
-  school_mode: 'teacher',
-  school_tags: [],
-  grade_mode: 'teacher',
-  grade_ids: [],
-  class_mode: 'all',
-  class_tags: [],
-  class_ids: [],
-  subject_mode: 'all',
-  subjects: [],
-  include_unpublished: true,
+function changedIds(ids: string[], original: string[] = []) {
+  const previous = new Set(original)
+  return ids.length !== previous.size || ids.some(id => !previous.has(id))
 }
 
 const categoryLabels: Record<string, string> = {
@@ -53,6 +31,11 @@ const tagFilterFields: FilterField<Row>[] = [{
   label: '标签类别',
   options: Object.entries(categoryLabels).map(([value, label]) => ({ value, label })),
   values: row => [row.category],
+}, {
+  key: 'permission',
+  label: '成绩授权',
+  options: [{ value: 'custom', label: '自定义权限' }, { value: 'role', label: '内置职务' }],
+  values: row => row.category === 'role' ? ['role'] : row.permissions?.enabled ? ['custom'] : [],
 }]
 
 export function TagsManager({
@@ -89,7 +72,7 @@ export function TagsManager({
   const [classIds, setClassIds] = useState<string[]>([])
   const [studentIds, setStudentIds] = useState<string[]>([])
   const [teacherIds, setTeacherIds] = useState<string[]>([])
-  const [perms, setPerms] = useState<PermissionConfig>(DEFAULT_PERMS)
+  const [perms, setPerms] = useState(() => permissionDraft())
   const [busy, setBusy] = useState(false)
 
   // Elective member editor state (for built-in elective tags)
@@ -105,7 +88,7 @@ export function TagsManager({
   const gradeName = (id?: string) => grades.find(g => g.id === id)?.name || ''
   const classLabel = (id?: string) => {
     const c = classes.find(item => item.id === id)
-    return c ? [gradeName(c.grade_id), c.name].filter(Boolean).join(' · ') : ''
+    return c ? [gradeName(c.grade_id), c.name, c.class_type === 'teaching' ? c.subject : ''].filter(Boolean).join(' · ') : ''
   }
 
   const schoolTagOptions = useMemo(
@@ -128,6 +111,14 @@ export function TagsManager({
   )
   const teacherRecords = useMemo(() => users.filter(u => u.role === 'teacher' || teacherIds.includes(u.id)), [users, teacherIds])
 
+  const teacherTagOptions = useMemo(
+    () => [...new Set<string>(teacherRecords.flatMap(u => u.tags ?? []))].map(value => ({ value, label: value })),
+    [teacherRecords],
+  )
+  const teacherSchools = (u: Row) => schoolTagOptions.map(t => t.value).filter(value =>
+    u.school_tags?.includes(value) || u.tags?.includes(value),
+  )
+
   const validSelectedIds = useMemo(
     () => selectedIds.filter(id => tags.data.some(t => t.id === id && !t.builtin)),
     [selectedIds, tags.data],
@@ -149,7 +140,7 @@ export function TagsManager({
     setClassIds([])
     setStudentIds([])
     setTeacherIds([])
-    setPerms(DEFAULT_PERMS)
+    setPerms(permissionDraft())
     setModalOpen(true)
   }
 
@@ -161,18 +152,7 @@ export function TagsManager({
     setClassIds(Array.isArray(row.class_ids) ? row.class_ids : [])
     setStudentIds(Array.isArray(row.direct_student_ids) ? row.direct_student_ids : [])
     setTeacherIds(Array.isArray(row.teacher_ids) ? row.teacher_ids : [])
-    const rawPerms = row.permissions || {}
-    setPerms({
-      ...DEFAULT_PERMS,
-      ...rawPerms,
-      enabled: Boolean(rawPerms.enabled),
-      school_tags: Array.isArray(rawPerms.school_tags) ? rawPerms.school_tags : [],
-      grade_ids: Array.isArray(rawPerms.grade_ids) ? rawPerms.grade_ids : [],
-      class_tags: Array.isArray(rawPerms.class_tags) ? rawPerms.class_tags : [],
-      class_ids: Array.isArray(rawPerms.class_ids) ? rawPerms.class_ids : [],
-      subjects: Array.isArray(rawPerms.subjects) ? rawPerms.subjects : [],
-      include_unpublished: rawPerms.include_unpublished !== false,
-    })
+    setPerms(permissionDraft(row.permissions))
     if (row.category === 'elective') {
       const firstGrade =
         electives.data.find(e => e.subject === row.name)?.grade_id ||
@@ -209,9 +189,13 @@ export function TagsManager({
 
   async function save() {
     if (!name.trim() || busy) return
+    if (effectiveCategory === 'custom' && perms.enabled) {
+      const error = permissionError(perms.rules)
+      if (error) return void message.warning(error)
+    }
+    const permissions = perms.enabled ? perms : { enabled: false }
     setBusy(true)
     try {
-      const effectiveCategory = editing ? editing.category : createCategory
       if (!editing) {
         await send('/tags', {
           name: name.trim(),
@@ -221,25 +205,22 @@ export function TagsManager({
           class_ids: classIds,
           student_ids: studentIds,
           teacher_ids: teacherIds,
-          ...(createCategory === 'custom' ? { permissions: perms } : {}),
+          ...(createCategory === 'custom' ? { permissions } : {}),
         })
         message.success('标签已创建')
       } else {
-        const body: Record<string, unknown> = { color }
+        const body: Record<string, unknown> = { color, previous_revision: editing.revision }
         if (editing.category !== 'role') {
           body.name = name.trim()
         }
-        if (editing.id === 'role:subject_leader' || editing.id === 'role:grade_leader') {
+        if (canEditTeachers && changedIds(teacherIds, editing.teacher_ids)) {
           body.teacher_ids = teacherIds
         }
         if (!editing.builtin) {
           body.description = description.trim()
-          body.class_ids = classIds
-          body.student_ids = studentIds
-          body.teacher_ids = teacherIds
-          if (effectiveCategory === 'custom') {
-            body.permissions = perms
-          }
+          if (changedIds(classIds, editing.class_ids)) body.class_ids = classIds
+          if (changedIds(studentIds, editing.direct_student_ids)) body.student_ids = studentIds
+          if (effectiveCategory === 'custom') body.permissions = permissions
         }
         await send(`/tags/${encodeURIComponent(editing.id)}`, body, 'PUT')
         message.success('标签已更新')
@@ -330,7 +311,7 @@ export function TagsManager({
                 }}
                 onClick={e => {
                   e.stopPropagation()
-                  if (row.category === 'role' && onFilterTeachersByTag) {
+                  if ((row.category === 'role' || row.permissions?.enabled) && onFilterTeachersByTag) {
                     onFilterTeachersByTag(value)
                   } else if (row.category === 'school' && row.class_count && onFilterClassesByTag) {
                     onFilterClassesByTag(row)
@@ -360,7 +341,7 @@ export function TagsManager({
                 </Tag>
                 {row.permissions?.enabled && (
                   <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                    含权限
+                    成绩授权 · {row.permissions.rules?.length ?? 1} 条
                   </Tag>
                 )}
               </Space>
@@ -417,7 +398,9 @@ export function TagsManager({
             render: (v: string, row: Row) => (
               <Space direction="vertical" size={2}>
                 {row.permission_summary && (
-                  <Typography.Text style={{ fontSize: 12 }}>{row.permission_summary}</Typography.Text>
+                  <Typography.Paragraph ellipsis={{ rows: 3, expandable: true, symbol: '展开' }} style={{ fontSize: 12, margin: 0 }}>
+                    {row.permission_summary}
+                  </Typography.Paragraph>
                 )}
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   {v || (row.permission_summary ? '' : '—')}
@@ -433,7 +416,7 @@ export function TagsManager({
                 <Button onClick={() => openEdit(row)}>
                   {row.category === 'elective'
                     ? '编辑 / 选科成员'
-                    : row.id === 'role:subject_leader' || row.id === 'role:grade_leader'
+                    : row.id === 'role:subject_leader' || row.id === 'role:grade_leader' || row.permissions?.enabled
                       ? '编辑 / 授权教师'
                       : '编辑'}
                 </Button>
@@ -462,7 +445,9 @@ export function TagsManager({
               : '新建自定义标签'
         }
         open={modalOpen}
-        width={680}
+        width={700}
+        destroyOnHidden
+        styles={{ body: { maxHeight: '68vh', overflowY: 'auto', paddingInlineEnd: 8 } }}
         onCancel={() => !busy && setModalOpen(false)}
         onOk={() => void save()}
         confirmLoading={busy}
@@ -586,165 +571,58 @@ export function TagsManager({
             </>
           )}
 
-          {effectiveCategory === 'custom' && !editing?.builtin && (
-            <>
-              <Divider style={{ margin: '12px 0' }} />
-              <Form.Item
-                label={
-                  <Space size={8}>
-                    <span>成绩查看权限设置</span>
-                    <Switch
-                      size="small"
-                      checked={perms.enabled}
-                      onChange={enabled => setPerms(prev => ({ ...prev, enabled }))}
-                    />
-                  </Space>
-                }
-                extra="启用后，拥有该标签的教师可按下方设置的学校、年级、班级与学科范围查看成绩、报表与讲评。"
-              >
-                {perms.enabled && (
-                  <Space direction="vertical" size={10} style={{ width: '100%', padding: 12, borderRadius: 8, border: '1px solid var(--border-subtle, #e8e8e8)' }}>
-                    <Form.Item label="学校范围" style={{ marginBottom: 4 }}>
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <Segmented
-                          size="small"
-                          value={perms.school_mode}
-                          onChange={v => setPerms(prev => ({ ...prev, school_mode: v as PermissionConfig['school_mode'] }))}
-                          options={[
-                            { value: 'teacher', label: '跟随教师所属学校' },
-                            { value: 'all', label: '全部学校' },
-                            { value: 'selected', label: '指定学校' },
-                          ]}
-                        />
-                        {perms.school_mode === 'selected' && (
-                          <MultiTagPicker
-                            compact
-                            value={perms.school_tags}
-                            onChange={school_tags => setPerms(prev => ({ ...prev, school_tags }))}
-                            options={schoolTagOptions}
-                          />
-                        )}
-                      </Space>
-                    </Form.Item>
-                    <Form.Item label="年级范围" style={{ marginBottom: 4 }}>
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <Segmented
-                          size="small"
-                          value={perms.grade_mode}
-                          onChange={v => setPerms(prev => ({ ...prev, grade_mode: v as PermissionConfig['grade_mode'] }))}
-                          options={[
-                            { value: 'teacher', label: '跟随任教年级' },
-                            { value: 'all', label: '全部年级' },
-                            { value: 'selected', label: '指定年级' },
-                          ]}
-                        />
-                        {perms.grade_mode === 'selected' && (
-                          <MultiTagPicker
-                            compact
-                            value={perms.grade_ids}
-                            onChange={grade_ids => setPerms(prev => ({ ...prev, grade_ids }))}
-                            options={grades.map(g => ({ value: g.id, label: g.name, color: gradeColor(g.name) }))}
-                          />
-                        )}
-                      </Space>
-                    </Form.Item>
-                    <Form.Item label="班级范围" style={{ marginBottom: 4 }}>
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <Segmented
-                          size="small"
-                          value={perms.class_mode}
-                          onChange={v => setPerms(prev => ({ ...prev, class_mode: v as PermissionConfig['class_mode'] }))}
-                          options={[
-                            { value: 'all', label: '全部班级' },
-                            { value: 'tags', label: '按班级标签' },
-                            { value: 'selected', label: '指定班级' },
-                            { value: 'taught', label: '仅任教班级' },
-                          ]}
-                        />
-                        {perms.class_mode === 'tags' && (
-                          <MultiTagPicker
-                            compact
-                            allowCustom
-                            value={perms.class_tags}
-                            onChange={class_tags => setPerms(prev => ({ ...prev, class_tags }))}
-                            options={customClassTagOptions}
-                            customPlaceholder="输入班级标签后按回车"
-                          />
-                        )}
-                        {perms.class_mode === 'selected' && (
-                          <MultipleRecordSelect
-                            title="选择授权班级"
-                            kind="classes"
-                            value={perms.class_ids}
-                            onChange={class_ids => setPerms(prev => ({ ...prev, class_ids }))}
-                            records={classes}
-                            label={c => classLabel(c.id)}
-                            fields={[{ key: 'grade', label: '年级', options: grades.map(g => ({ value: g.id, label: g.name })), values: c => [c.grade_id] }]}
-                            columns={[
-                              { title: '年级', render: (_, c) => gradeName(c.grade_id) },
-                              { title: '班级', dataIndex: 'name' },
-                            ]}
-                          />
-                        )}
-                      </Space>
-                    </Form.Item>
-                    <Form.Item label="学科范围" style={{ marginBottom: 4 }}>
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <Segmented
-                          size="small"
-                          value={perms.subject_mode}
-                          onChange={v => setPerms(prev => ({ ...prev, subject_mode: v as PermissionConfig['subject_mode'] }))}
-                          options={[
-                            { value: 'all', label: '全部学科' },
-                            { value: 'teacher', label: '跟随任课科目' },
-                            { value: 'selected', label: '指定学科' },
-                          ]}
-                        />
-                        {perms.subject_mode === 'selected' && (
-                          <MultiTagPicker
-                            compact
-                            allowCustom
-                            value={perms.subjects}
-                            onChange={subjects => setPerms(prev => ({ ...prev, subjects }))}
-                            options={subjectOptions}
-                            customPlaceholder="输入自定义学科后按回车"
-                          />
-                        )}
-                      </Space>
-                    </Form.Item>
-                    <Checkbox
-                      checked={perms.include_unpublished}
-                      onChange={e => setPerms(prev => ({ ...prev, include_unpublished: e.target.checked }))}
-                    >
-                      允许查看未发布成绩（包括未冻结题卡、讲评和答题卡）
-                    </Checkbox>
-                  </Space>
-                )}
-              </Form.Item>
-            </>
-          )}
-
           {canEditTeachers && (
             <Form.Item
-              label={
-                effectiveCategory === 'school'
-                  ? '所属教师（可选，关联后学科组长/年级段长默认按所属学校生效）'
-                  : '授权教师（可选）'
-              }
+              label={effectiveCategory === 'school' ? '所属教师' : '关联教师'}
+              extra={effectiveCategory === 'custom' && perms.enabled
+                ? '保存后，选中的阅卷教师获得下方范围。移除教师时，仅收回此标签授予的范围。'
+                : effectiveCategory === 'school' ? '学科组长和年级段长默认按所属学校授权。' : undefined}
             >
               <MultipleRecordSelect
-                title="选择教师"
+                title="教师"
                 kind="users"
                 value={teacherIds}
                 onChange={setTeacherIds}
                 records={teacherRecords}
                 label={u => `${u.name}（${u.username}）`}
+                fields={[
+                  ...(schoolTagOptions.length ? [{ key: 'school', label: '学校', options: schoolTagOptions, values: teacherSchools }] : []),
+                  { key: 'subject', label: '档案学科', options: subjectOptions, values: u => u.subjects ?? [] },
+                  { key: 'tag', label: '教师标签', options: teacherTagOptions, values: u => u.tags ?? [] },
+                ]}
                 columns={[
                   { title: '姓名', dataIndex: 'name' },
                   { title: '账号', dataIndex: 'username' },
+                  { title: '所属学校', render: (_, u) => teacherSchools(u).join('、') || '—' },
+                  { title: '档案学科', render: (_, u) => u.subjects?.join('、') || '—' },
+                  { title: '教师标签', render: (_, u) => u.tags?.join('、') || '—' },
                 ]}
               />
             </Form.Item>
+          )}
+
+          {effectiveCategory === 'custom' && !editing?.builtin && (
+            <>
+              <Space size={8} style={{ marginBottom: 8 }}>
+                <Typography.Text strong>成绩查看权限</Typography.Text>
+                <Switch size="small" aria-label="成绩查看权限" checked={perms.enabled}
+                  onChange={enabled => setPerms(prev => ({ ...prev, enabled }))} />
+              </Space>
+              {perms.enabled && (
+                <TagPermissionEditor
+                  rules={perms.rules}
+                  onChange={rules => setPerms(prev => ({ ...prev, rules }))}
+                  schools={schoolTagOptions}
+                  classes={classes}
+                  classTags={customClassTagOptions}
+                  grades={grades}
+                  subjects={subjectOptions}
+                  gradeName={gradeName}
+                  classLabel={classLabel}
+                />
+              )}
+              <Divider style={{ margin: '12px 0' }} />
+            </>
           )}
 
           {(!editing || !editing.builtin) && (
@@ -752,9 +630,10 @@ export function TagsManager({
               <Form.Item label="说明（可选）">
                 <Input value={description} maxLength={200} onChange={e => setDescription(e.target.value)} placeholder="简述该标签用途" />
               </Form.Item>
-              <Form.Item label="关联班级（班内学生自动继承该标签）">
+              <Form.Item label="关联班级（班内学生自动继承该标签）"
+                extra={effectiveCategory === 'custom' && perms.enabled ? '给班级加标签后，可在授权范围中按班级标签选择这些班级。' : undefined}>
                 <MultipleRecordSelect
-                  title="选择班级"
+                  title="班级"
                   kind="classes"
                   value={classIds}
                   onChange={setClassIds}
@@ -769,7 +648,7 @@ export function TagsManager({
               </Form.Item>
               <Form.Item label="直接关联学生（可选，单名学生可拥有多个标签）">
                 <MultipleRecordSelect
-                  title="选择学生"
+                  title="学生"
                   kind="students"
                   value={studentIds}
                   onChange={setStudentIds}

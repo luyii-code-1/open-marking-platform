@@ -19,6 +19,7 @@ import {
 import { EyeInvisibleOutlined, EyeOutlined, LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import { ExamName } from './ExamName'
 import { LessonScopeWizard } from './LessonScopeWizard'
+import { lessonCardLabel, lessonProjects } from './lessonCatalog'
 import { ClassChart, difficultyMeta, type Comparison, type Difficulty, type Question } from './LessonStatistics'
 import type { LessonScope } from './PaperLesson'
 import { useResource, type Row } from './api'
@@ -548,17 +549,13 @@ export default function MobilePaperLesson({
     )
   }
 
-  const projects = (catalog.data.projects || []).filter(p => {
-    const classIds = new Set((p.classes || []).map((c: Row) => c.id))
-    return (p.cards || []).some((c: Row) => c.published && Array.isArray(c.class_ids) && c.class_ids.some((id: string) => classIds.has(id)))
-  })
-
+  const projects = lessonProjects(catalog.data.projects || [])
   if (!projects.length) {
     return (
       <>
         {navBar}
         <main className="m-adm-body">
-          <Empty description="暂无可讲评的已发布题卡" />
+          <Empty description="暂无可讲评的题卡" />
           <Space justify="center" block>
             <Button size="small" onClick={() => void catalog.reload()}>刷新目录</Button>
             {onBack && <Button size="small" color="primary" onClick={onBack}>{backLabel}</Button>}
@@ -579,7 +576,7 @@ export default function MobilePaperLesson({
       <>
         {navBar}
         <main className="m-adm-body">
-          <Empty description="当前考试暂无你可讲评的已发布题卡" />
+          <Empty description="当前考试暂无可讲评的题卡" />
           <Space justify="center" wrap block>
             <Button size="small" color="primary" onClick={() => updateChoice({})}>查看可讲评目录</Button>
             <Button size="small" onClick={() => void catalog.reload()}>刷新范围</Button>
@@ -591,18 +588,14 @@ export default function MobilePaperLesson({
   }
 
   const project = matchedProject
-  const allClassIds = new Set((project.classes || []).map((c: Row) => c.id))
-  const published: Row[] = (project.cards || []).filter(
-    (c: Row) => c.published && Array.isArray(c.class_ids) && c.class_ids.some((id: string) => allClassIds.has(id)),
-  )
-  const classes: Row[] = (project.classes || []).filter((c: Row) => published.some(card => card.class_ids.includes(c.id)))
+  const { cards: projectCards, classes } = project
   const grades = new Map(classes.map(c => [gradeKey(c), gradeLabel(c)]))
   if (choice.grade && !grades.has(choice.grade)) {
     return (
       <>
         {navBar}
         <main className="m-adm-body">
-          <Empty description="当前年级暂无你可讲评的已发布题卡" />
+          <Empty description="当前年级暂无可讲评的题卡" />
           <Space justify="center" wrap block>
             <Button size="small" color="primary" onClick={() => updateChoice({ project: project.id })}>查看本场可讲评目录</Button>
             <Button size="small" onClick={() => updateChoice({})}>查看全部可讲评目录</Button>
@@ -618,7 +611,7 @@ export default function MobilePaperLesson({
       <>
         {navBar}
         <main className="m-adm-body">
-          <Empty description="当前班级暂无你可讲评的已发布题卡" />
+          <Empty description="当前班级暂无可讲评的题卡" />
           <Space justify="center" wrap block>
             <Button size="small" color="primary" onClick={() => updateChoice({ project: project.id })}>查看本场可讲评班级</Button>
             <Button size="small" onClick={() => updateChoice({})}>查看全部可讲评目录</Button>
@@ -631,14 +624,14 @@ export default function MobilePaperLesson({
   const grade = choice.grade && grades.has(choice.grade) ? choice.grade : gradeKey(requested || classes[0])
   const gradeClasses = classes.filter(c => gradeKey(c) === grade).sort((a, b) => order(a.name, b.name))
   const cls = (choice.cls ? gradeClasses.find(c => c.id === choice.cls) : undefined) || gradeClasses[0]
-  const cards = cls ? published.filter(c => c.class_ids.includes(cls.id)) : []
+  const cards = cls ? projectCards.filter(c => c.class_ids.includes(cls.id)) : []
   const card = choice.card ? cards.find(c => c.id === choice.card) : cards[0]
   if (!cls || !card) {
     return (
       <>
         {navBar}
         <main className="m-adm-body">
-          <Empty description="当前题卡未发布或不在你的讲评授权范围内" />
+          <Empty description="当前题卡不在你的讲评授权范围内" />
           <Space justify="center" wrap block>
             {cls && <Button size="small" color="primary" onClick={() => updateChoice({ project: project.id, grade, cls: cls.id })}>查看该班可讲评题卡</Button>}
             <Button size="small" onClick={() => updateChoice({})}>查看全部可讲评目录</Button>
@@ -654,7 +647,7 @@ export default function MobilePaperLesson({
       <main className="m-adm-body">
         <List mode="card">
           <List.Item
-            title={`${cls.name} · ${card.subject}${card.name && card.name !== 'Default' ? `（${card.name}）` : ''}`}
+            title={`${cls.name} · ${lessonCardLabel(card)}`}
             description={`${project.name} · ${grades.get(grade)}`}
             extra={<Tag color="primary" fill="outline">切换范围</Tag>}
             arrow
@@ -705,7 +698,7 @@ export default function MobilePaperLesson({
                 onChange={arr => {
                   const id = arr[0]
                   if (!id) return
-                  const nextCards = published.filter(c => c.class_ids.includes(id))
+                  const nextCards = projectCards.filter(c => c.class_ids.includes(id))
                   const keptCard = nextCards.some(c => c.id === card.id) ? card.id : undefined
                   updateChoice({ project: project.id, grade, cls: id, card: keptCard })
                 }}
@@ -717,7 +710,7 @@ export default function MobilePaperLesson({
                 aria-label="讲评题卡"
                 columns={2}
                 value={[card.id]}
-                options={cards.map(c => ({ label: `${c.subject} · ${c.name}`, value: c.id }))}
+                options={cards.map(c => ({ label: lessonCardLabel(c), value: c.id }))}
                 onChange={arr => arr[0] && updateChoice({ project: project.id, grade, cls: cls.id, card: arr[0] })}
               />
             </div>

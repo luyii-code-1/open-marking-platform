@@ -9,7 +9,7 @@ import {
   KeyOutlined,
   LockOutlined,
   LogoutOutlined,
-  SafetyOutlined,
+  BarChartOutlined,
   TeamOutlined,
 } from '@ant-design/icons'
 import { request, send, useResource, type Row, type User } from './api'
@@ -25,7 +25,7 @@ type Props = {
   authToken: string
   onProfile: (user: User) => void
   onSwitchDesktop: () => void
-  onEnterManagement: () => void
+  onViewResults: () => void
   onLogout: () => void
 }
 
@@ -36,7 +36,7 @@ export function MobileAccountPanel({
   authToken,
   onProfile,
   onSwitchDesktop,
-  onEnterManagement,
+  onViewResults,
   onLogout,
 }: Props) {
   const { mode, setMode } = useThemeMode()
@@ -286,8 +286,8 @@ export function MobileAccountPanel({
 
       <List mode="card" header="界面与入口">
         <List.Item prefix={<DesktopOutlined />} title="切换为桌面版界面" arrow onClick={onSwitchDesktop} />
-        {user.role === 'manager' && (
-          <List.Item prefix={<SafetyOutlined />} title="管理成绩（桌面版）" arrow onClick={onEnterManagement} />
+        {user.role === 'manager' && !workspace.offline && (
+          <List.Item prefix={<BarChartOutlined />} title="全校成绩（桌面版）" extra="只读" arrow onClick={onViewResults} />
         )}
       </List>
 

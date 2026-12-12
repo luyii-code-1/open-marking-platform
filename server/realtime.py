@@ -13,9 +13,12 @@ from .db import connect
 router=APIRouter(prefix='/api/v1')
 logger=logging.getLogger(__name__)
 POLL_SECONDS=1
+RESULT_ACCESS_ROOTS={'teaching','groups','subjects','projects','results','analysis','gradebook','comparison','workspace','room-tags','dashboard','conversion-bindings'}
 ADMIN_ROOTS={
+    'tags':RESULT_ACCESS_ROOTS | {'users','classes','students','tags'},
+    'teacher-profiles':RESULT_ACCESS_ROOTS | {'users','tags'},
     'grades':{'grades','classes','students','groups','room-tags','tasks','results','analysis','gradebook','comparison','workspace','conversion-bindings'},
-    'classes':{'classes','students','groups','results','analysis','gradebook','comparison','workspace','conversion-bindings','room-tags'},
+    'classes':RESULT_ACCESS_ROOTS | {'classes','students','tags'},
     'students':{'students','groups','results','analysis','gradebook','comparison','workspace','conversion-bindings','room-tags'},
     'room-tags':{'room-tags','groups','scan-batches','submissions','exceptions','tasks','results','analysis','gradebook','comparison','workspace','conversion-bindings'},
     'tasks':{'tasks','review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings'},
@@ -79,6 +82,11 @@ def topics(person,scope,previous,kind,body):
     if kind=='tasks':
         return task_topics(person, scope, previous, {body.get('template_id')}, {body.get('user_id')})
     if person['role']=='admin':return ADMIN_ROOTS.get(kind,{kind})
+    if kind=='teacher-profiles':
+        return RESULT_ACCESS_ROOTS if body.get('id')==person['id'] else set()
+    if kind in ('tags','classes'):
+        # A teacher may have access solely via a class label, with no teaching assignment.
+        return RESULT_ACCESS_ROOTS | {kind}
     if person['role']=='manager' and kind in ('groups','submissions','projects','subjects','score-conversions'):
         return {'results','analysis','gradebook','comparison','workspace','review-records'}
     uid=person['id'];merged={k:scope[k]|previous[k] for k in scope}
@@ -92,7 +100,6 @@ def topics(person,scope,previous,kind,body):
     if kind in ('submissions','templates') and assigned:return {'templates','review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     if kind=='groups' and (body.get('id') in merged['groups'] or scope['classes']):return {'groups','subjects','projects','review-progress','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     if kind in ('subjects','projects') and body.get('id') in merged[kind]:return {kind}
-    if kind=='classes' and (body.get('id') in merged['classes'] or uid in body.get('teacher_ids',[])):return {'classes','groups','subjects','projects','results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     if kind in ('students','grades','room-tags') and (scope['classes'] or scope['templates']):return {'groups','subjects','projects','tasks','results','analysis','gradebook','comparison','workspace','conversion-bindings','room-tags'}
     if kind=='score-conversions' and scope['classes']:return {'results','analysis','gradebook','comparison','workspace','conversion-bindings'}
     return set()

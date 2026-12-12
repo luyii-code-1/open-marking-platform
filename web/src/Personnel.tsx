@@ -4,6 +4,7 @@ import { BatchDeleteButton, DeleteRecord } from './DeleteRecord'
 import { ClassTags, DEFAULT_CLASS_TAGS, GradeTag, classTagColor, gradeColor } from './SchoolTags'
 import { MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { TagsManager } from './TagsManager'
+import { TeacherResultAccess } from './TeacherResultAccess'
 import { TeacherImport } from './Teaching'
 import { StudentImport } from './StudentImport'
 import { Grades } from './Grades'
@@ -75,6 +76,7 @@ export function Personnel({
   }>('/tags/student-map', { tags: [], by_student: {}, colors: {}, school_tags: [], permission_tags: [] })
 
   const [selected, setSelected] = useState<Row | null>(null)
+  const [accessTeacher, setAccessTeacher] = useState<Row | null>(null)
   const [kind, setKind] = useState('classes')
   const [name, setName] = useState('')
   const [grade, setGrade] = useState('')
@@ -206,18 +208,28 @@ export function Personnel({
     [tagMap.data.tags, classes.data, schoolTagSet],
   )
   const classTagOptions = useMemo(() => customTagNames.map(value => ({ value, label: value })), [customTagNames])
-  const teacherTagOptions = useMemo(() => {
-    const customPermMeta = new Map(
+  const permissionSummaries = useMemo(
+    () => new Map(
       (tagMap.data.tags || [])
         .filter(t => !t.builtin && t.category === 'custom' && t.permissions?.enabled)
         .map(t => [String(t.name), String(t.permission_summary || '')]),
-    )
-    return customTagNames.map(value => ({
+    ),
+    [tagMap.data.tags],
+  )
+  const teacherTagOptions = useMemo(() => {
+    const names = new Set(customTagNames)
+    for (const u of users.data) {
+      for (const tag of u.tags || []) {
+        if (tag && !schoolTagSet.has(tag) && !BUILTIN_ROLE_NAMES.has(tag)) names.add(tag)
+      }
+    }
+    return [...names].map(value => ({
       value,
-      label: customPermMeta.has(value) ? `${value}（权限）` : value,
+      label: permissionSummaries.has(value) ? `${value}（权限）` : value,
       color: classTagColor(value, tagColors),
     }))
-  }, [customTagNames, tagMap.data.tags, tagColors])
+  }, [customTagNames, users.data, schoolTagSet, permissionSummaries, tagColors])
+  const selectedPermissionTags = teacherCustomTags.filter(tag => permissionSummaries.has(tag))
   const allTagOptions = useMemo(
     () =>
       [...new Set([...(tagMap.data.tags || []).map(t => String(t.name)), ...customTagNames].filter(Boolean))].map(value => ({
@@ -334,11 +346,6 @@ export function Personnel({
           if (s && !meta.subjects.includes(s)) meta.subjects.push(s)
         }
         if (c.grade_id && !meta.gradeIds.includes(c.grade_id)) meta.gradeIds.push(c.grade_id)
-        for (const t of (c.tags || []) as string[]) {
-          if (!t) continue
-          if (schoolTagSet.has(t)) continue
-          if (!meta.tags.includes(t)) meta.tags.push(t)
-        }
         if (!meta.classes.some(item => item.id === c.id)) {
           meta.classes.push({ id: c.id, label, homeroom: roleInfo.homeroom === true })
         }
@@ -393,7 +400,7 @@ export function Personnel({
         { value: '班主任', label: '班主任' },
         { value: '学科组长', label: '学科组长' },
         { value: '年级段长', label: '年级段长' },
-        ...classTagOptions.filter(o => !BUILTIN_ROLE_NAMES.has(o.value)),
+        ...teacherTagOptions,
       ],
       values: u => teacherMetaById.get(u.id)?.tags || [],
     },
@@ -431,10 +438,14 @@ export function Personnel({
     if (!selected || busy) return
     setBusy(true)
     try {
+      if (kind === 'users' && password && (Array.from(password).length < 10 || Array.from(password).length > 200)) {
+        throw new Error('密码需 10 至 200 个字符')
+      }
       const editingTeacher = kind === 'users' && ['teacher', 'manager'].includes(role)
       const assignments = editingTeacher ? buildTeacherAssignments(
         classes.data, teacherClassIds, teacherIsHomeroom ? teacherHomeroomClassIds : [], classSubjects,
       ) : []
+      let teaching: Record<string, unknown> | undefined
       if (editingTeacher) {
         const missing = assignments.find(a => !a.subjects.length && !a.homeroom &&
           !previousAssignments.some(old => old.class_id === a.class_id && !old.subjects.length && !old.homeroom))
@@ -445,39 +456,12 @@ export function Personnel({
         if (teacherIsGradeLeader && gradeLeaderScope.subject_mode === 'selected' && !gradeLeaderScope.subjects.length) {
           throw new Error('请为年级段长指定负责学科')
         }
-      }
-      if (kind !== 'users' || name !== selected.name || role !== selected.role) await send(
-        `/${kind}/${selected.id}`,
-        kind === 'classes'
-          ? {
-              name,
-              grade_id: grade,
-              class_type: classType,
-              subject: classType === 'teaching' ? classSubject : '',
-              ...(classType === 'teaching' ? { student_ids: classMembers, previous_student_ids: previousMembers } : {}),
-              tags: [...new Set([...classSchoolTags, ...classTags.filter(t => !schoolTagSet.has(t))])],
-              teacher_ids: teachers,
-              teaching: Object.fromEntries(teachers.filter(id => classType === 'teaching' || roles[id]).map(id => [id, classType === 'teaching' ? { subjects: [classSubject], homeroom: false } : roles[id]])),
-              previous_teaching: selected.teaching || {},
-              previous_teacher_ids: selected.teacher_ids || [],
-            }
-          : kind === 'students'
-            ? {
-                name,
-                candidate_number: candidate,
-                extra_candidate_numbers: studentExtraNumbers,
-                class_id: classId,
-                teaching_class_ids: teachingClassIds,
-                tags: studentTags,
-                ...(electives.loaded && !electives.error && editingStudentGradeId
-                  ? { elective_subjects: studentElectives.filter(s => !requiredSubjectNames.includes(s)) }
-                  : {}),
-              }
-            : { name, ...(systemAdmin ? { role } : {}) },
-        'PUT',
-      )
-      if (kind === 'users' && password) await send(`/users/${selected.id}/reset-password`, { password })
-      if (editingTeacher) {
+        if (teacherIsSubjectLeader && subjectLeaderScope.school_mode === 'selected' && !subjectLeaderScope.school_tags.length) {
+          throw new Error('请为学科组长指定负责学校')
+        }
+        if (teacherIsGradeLeader && gradeLeaderScope.school_mode === 'selected' && !gradeLeaderScope.school_tags.length) {
+          throw new Error('请为年级段长指定负责学校')
+        }
         const mergedTags = [
           ...teacherCustomTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)),
           ...(teacherIsSubjectLeader ? ['学科组长'] : []),
@@ -502,19 +486,65 @@ export function Personnel({
             school_tags: gradeLeaderScope.school_mode === 'selected' ? gradeLeaderScope.school_tags : [],
           }
         }
-        await send(
-          `/teaching/teacher/${selected.id}`,
-          {
-            subjects: teacherSubjects,
-            grade_ids: teacherGradeIds,
-            school_tags: teacherSchoolTags,
-            tags: mergedTags,
-            permission_scopes: permissionScopes,
-            assignments,
-            previous_assignments: previousAssignments,
-          },
-          'PUT',
-        )
+        teaching = {
+          subjects: teacherSubjects,
+          grade_ids: teacherGradeIds,
+          school_tags: teacherSchoolTags,
+          tags: mergedTags,
+          permission_scopes: permissionScopes,
+          assignments,
+          previous_subjects: selected.subjects || [],
+          previous_grade_ids: selected.grade_ids || [],
+          previous_tags: selected.tags || [],
+          previous_school_tags: selected.school_tags || [],
+          previous_permission_scopes: selected.permission_scopes || {},
+          previous_assignments: previousAssignments,
+        }
+      }
+      if (kind === 'users') {
+        const accountChanged = name !== selected.name || role !== selected.role
+        if (accountChanged) {
+          await send(`/users/${selected.id}`, {
+            name, role, previous_name: selected.name, previous_role: selected.role, teaching,
+          }, 'PUT')
+        } else if (teaching) {
+          await send(`/teaching/teacher/${selected.id}`, teaching, 'PUT')
+        }
+        if (password) {
+          try {
+            await send(`/users/${selected.id}/reset-password`, { password })
+          } catch (error) {
+            if (!accountChanged && !teaching) throw error
+            setSelected(null)
+            await reloadAll()
+            throw new Error(`账号资料已保存，重置密码失败。${(error as Error).message}`)
+          }
+        }
+      } else if (kind === 'classes') {
+        await send(`/classes/${selected.id}`, {
+          name,
+          grade_id: grade,
+          class_type: classType,
+          subject: classType === 'teaching' ? classSubject : '',
+          ...(classType === 'teaching' ? { student_ids: classMembers, previous_student_ids: previousMembers } : {}),
+          tags: [...new Set([...classSchoolTags, ...classTags.filter(t => !schoolTagSet.has(t))])],
+          teacher_ids: teachers,
+          teaching: Object.fromEntries(teachers.filter(id => classType === 'teaching' || roles[id]).map(id => [id, classType === 'teaching' ? { subjects: [classSubject], homeroom: false } : roles[id]])),
+          previous_teaching: selected.teaching || {},
+          previous_teacher_ids: selected.teacher_ids || [],
+        }, 'PUT')
+      } else if (kind === 'students') {
+        await send(`/students/${selected.id}`, {
+          name,
+          candidate_number: candidate,
+          extra_candidate_numbers: studentExtraNumbers,
+          class_id: classId,
+          teaching_class_ids: teachingClassIds,
+          tags: studentTags,
+          ...(electives.loaded && !electives.error && editingStudentGradeId
+            ? { elective_subjects: studentElectives.filter(s => !requiredSubjectNames.includes(s)) }
+            : {}),
+        }, 'PUT')
       }
       message.success('已保存')
       setSelected(null)
@@ -677,7 +707,7 @@ export function Personnel({
 
   return (
     <>
-      <ErrorNotice error={classes.error || students.error || users.error || grades.error || electives.error} retry={reloadAll} />
+      <ErrorNotice error={classes.error || students.error || users.error || grades.error || electives.error || tagMap.error} retry={reloadAll} />
       <Tabs
         activeKey={tab === 'teaching' ? 'users' : tab}
         onChange={onTab}
@@ -877,6 +907,14 @@ export function Personnel({
                         <ListActionButton disabled={!systemAdmin && row.role !== 'teacher'} onClick={() => edit('users', row)}>
                           编辑 / 任教
                         </ListActionButton>
+                        {systemAdmin && (
+                          <ListActionButton
+                            disabled={!classes.loaded || !grades.loaded || !!classes.error || !!grades.error}
+                            onClick={() => setAccessTeacher(row)}
+                          >
+                            查看权限
+                          </ListActionButton>
+                        )}
                         {row.role === 'teacher' && (
                           <DeleteRecord
                             kind="users"
@@ -1199,6 +1237,17 @@ export function Personnel({
           },
         ]}
       />
+      {systemAdmin && accessTeacher && (
+        <TeacherResultAccess
+          key={accessTeacher.id}
+          teacher={accessTeacher}
+          classes={classes.data}
+          grades={grades.data}
+          schools={schoolTagSet}
+          subjects={subjectChoices.map(option => option.value)}
+          close={() => setAccessTeacher(null)}
+        />
+      )}
       <Modal
         title={kind === 'users' ? '编辑教师与任教设置' : '编辑信息'}
         width={720}
@@ -1478,8 +1527,10 @@ export function Personnel({
                 </Space>
               </Form.Item>
               <Form.Item
-                label="所属学校（多校联考标签，可选）"
-                extra="设置所属学校后，「学科组长」「年级段长」默认按所属学校范围查看成绩。"
+                label="所属学校"
+                extra={schoolTagNames.length || teacherSchoolTags.length
+                  ? '职务和权限标签选择「跟随所属学校」时，请先关联学校。留空时这些规则不授予成绩查看权限。'
+                  : '当前按单校管理。启用学校标签后，请为使用「跟随所属学校」的教师关联学校。'}
               >
                 <MultiTagPicker
                   allowCustom
@@ -1489,13 +1540,15 @@ export function Personnel({
                   customPlaceholder="输入学校名称后按回车添加"
                 />
               </Form.Item>
-              <Form.Item label="职务与成绩权限标签">
+              <Form.Item label="职务与成绩权限标签" extra={role === 'manager'
+                ? '管理教师可查看全校成绩。转为阅卷教师后，按任教、班主任、职务和标签确定范围。'
+                : '任教、班主任、职务和标签授予的范围合并生效。已发布和未发布成绩使用相同范围。'}>
                 <Space direction="vertical" size={10} style={{ width: '100%' }}>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border-subtle, #e8e8e8)' }}>
                     <Checkbox checked={teacherIsSubjectLeader} onChange={e => setTeacherIsSubjectLeader(e.target.checked)}>
                       <Tag color={tagColors['学科组长'] || 'cyan'} style={{ marginInlineEnd: 6 }}>学科组长</Tag>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        查看负责学科与年级的全部成绩（含未发布）
+                        查看负责年级和学科的成绩
                       </Typography.Text>
                     </Checkbox>
                     {teacherIsSubjectLeader && (
@@ -1571,7 +1624,7 @@ export function Personnel({
                     <Checkbox checked={teacherIsGradeLeader} onChange={e => setTeacherIsGradeLeader(e.target.checked)}>
                       <Tag color={tagColors['年级段长'] || 'volcano'} style={{ marginInlineEnd: 6 }}>年级段长</Tag>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        默认按任教科目与所属学校生效，也可手动指定或开放全科（含未发布）
+                        默认跟随任教科目与所属学校，可指定学科或开放全科
                       </Typography.Text>
                     </Checkbox>
                     {teacherIsGradeLeader && (
@@ -1644,7 +1697,15 @@ export function Personnel({
                   </div>
                 </Space>
               </Form.Item>
-              <Form.Item label="自定义权限标签与教师标签">
+              <Form.Item
+                label="自定义权限标签与教师标签"
+                extra={selectedPermissionTags.length > 0 && selectedPermissionTags.map(tag => (
+                  <div key={tag} style={{ marginTop: 4 }}>
+                    <Tag color={classTagColor(tag, tagColors)}>{tag}</Tag>
+                    {permissionSummaries.get(tag)}
+                  </div>
+                ))}
+              >
                 <MultiTagPicker
                   allowCustom
                   value={teacherCustomTags}

@@ -6,12 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 from ..db import connect, get
-from ..dependencies import require, grade_admin
+from ..dependencies import require, grade_admin, system_admin
 from . import operations, records
 
 
 router = APIRouter(prefix='/api/v1/templates/{template_id}/review-records', tags=['review-records'])
-Admin = Annotated[dict, Depends(grade_admin)]
+GradeReader = Annotated[dict, Depends(grade_admin)]
+Admin = Annotated[dict, Depends(system_admin)]
 
 
 class Item(BaseModel):
@@ -33,7 +34,7 @@ class Apply(Batch):
 
 
 @router.get('')
-def list_records(template_id: UUID, response: Response, current: Admin, page: int = Query(1, ge=1, le=1_000_000),
+def list_records(template_id: UUID, response: Response, current: GradeReader, page: int = Query(1, ge=1, le=1_000_000),
                  limit: int = Query(50, ge=1, le=100), question_id: UUID | None = None,
                  reviewer_id: UUID | None = None, round: int | None = Query(None, ge=1, le=3),
                  q: str = Query('', max_length=100)):
@@ -47,7 +48,7 @@ def list_records(template_id: UUID, response: Response, current: Admin, page: in
 
 
 @router.get('/{task_id}/history')
-def history(template_id: UUID, task_id: UUID, response: Response, current: Admin):
+def history(template_id: UUID, task_id: UUID, response: Response, current: GradeReader):
     response.headers['Cache-Control'] = 'private, no-store'
     with connect() as db:
         task = get(db, str(task_id), 'tasks')

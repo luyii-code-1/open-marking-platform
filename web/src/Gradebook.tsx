@@ -454,7 +454,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                 <Button onClick={resetAll}>重置条件</Button>
               </Empty>
             ) : (
-              <Empty description={groupId ? '当前题卡暂无成绩数据' : '当前范围暂无已发布成绩'} />
+              <Empty description={groupId ? '当前题卡暂无成绩数据' : '当前范围暂无成绩数据'} />
             ),
           }}
           toolbar={

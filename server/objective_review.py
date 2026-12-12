@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from .answer_slices import sync as sync_answer_slices
 from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects, put
-from .dependencies import grade_admin, require, operation_note
+from .dependencies import grade_admin, require, operation_note, system_admin
 from .lifecycle import RESULTS_REVIEW_GUIDE, writable
 from .omr import dimensions
 from .review_images import manifest_for, proxy_for
@@ -361,9 +361,9 @@ def _build_objective_review(
 def reprocess_submission_objective(
     submission_id: str,
     body: dict | None = Body(default=None),
-    current=Depends(grade_admin),
+    current=Depends(system_admin),
 ):
-    from .objective_reprocess import filter_selections, refresh_submission_after_omr, reprocess_page_omr
+    from .objective_reprocess import check_reprocess_admin, filter_selections, refresh_submission_after_omr, reprocess_page_omr
 
     body = body or {}
     clear_overrides = bool(body.get('clear_overrides'))
@@ -417,6 +417,7 @@ def reprocess_submission_objective(
     succeeded_qids = set()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        check_reprocess_admin(db, current['id'])
         submission = require(db, submission_id, 'submissions')
         group = require(db, submission['group_id'], 'groups')
         if group.get('frozen'):
@@ -466,7 +467,7 @@ def reprocess_submission_objective(
 
 
 @router.post('/groups/{group_id}/objective/batch-override')
-def batch_override_objective(group_id: str, body: dict, current=Depends(grade_admin)):
+def batch_override_objective(group_id: str, body: dict, current=Depends(system_admin)):
     reason_text = operation_note(body)
     submission_ids = (body or {}).get('submission_ids')
     if not isinstance(submission_ids, list) or not submission_ids or any(not isinstance(s, str) or not s.strip() for s in submission_ids):

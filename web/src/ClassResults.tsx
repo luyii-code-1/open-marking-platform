@@ -137,6 +137,7 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
   const cls=classes.find(c=>c.id===classId)
   const cards:Row[]=(project?.cards||[]).filter((c:Row)=>c.class_ids.includes(classId)&&(!groupId||c.id===groupId))
   const card=cards.find(c=>c.id===(groupId||cardId))
+  const lessonCard=groupId||cardId?card:cards.find(c=>c.published)||cards[0]
   const managementCard=groupId?undefined:(card||(cls&&cards.length===1?cards[0]:undefined))
   function chooseCard(id:string){
     selectScope({project:project?.id,cls:classId,card:id})
@@ -152,10 +153,10 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
       {!projectId&&!groupId&&schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>{setSchoolFilter(v||'');selectScope({});setManaging(false)}}/>}
       {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="searchText" value={project?.id} placeholder="选择考试" options={projects.map(examOption)} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
       {cls&&<><Button type="text" icon={<ArrowLeftOutlined/>} onClick={()=>{selectScope({project:project?.id,cls:card&&!groupId?cls.id:undefined});setManaging(false)}}>{card&&!groupId?'班级总表':'班级列表'}</Button><strong>{[cls.grade,cls.name,card?.subject].filter(Boolean).join(' / ')}</strong></>}
-      {!admin&&onLesson&&cls&&project&&(card?card.published:cards.some(c=>c.published)||cards.length>0)&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:card?.id||cards.find(c=>c.published)?.id||cards[0]?.id})}>讲评试卷</Button>}
+      {!admin&&onLesson&&cls&&project&&lessonCard&&<Button type="primary" icon={<ReadOutlined/>} onClick={()=>onLesson({project:project.id,cls:cls.id,card:lessonCard.id})}>讲评试卷</Button>}
       {admin&&managementCard&&<Button className="class-management" onClick={()=>setManaging(true)}>成绩管理</Button>}
     </div>
-    {!project?<Empty description={admin?'暂无可查看的考试成绩，请先在考试项目中发布题卡并配置应考名单或扫描答卷':'暂无已发布的任教班级成绩'}/>:!cls?<ClassDirectory key={project.id} classes={classes} onSelect={id=>selectScope({project:project.id,cls:id})}/>:card?<ClassCardReports key={card.id+cls.id} project={project} card={card} cls={cls}/>:<ClassTotals key={project.id+cls.id} admin={admin} project={project} cls={cls} cards={cards} onCard={chooseCard}/>}
+    {!project?<Empty description={admin?'暂无可查看的考试成绩，请先在考试项目中发布题卡并配置应考名单或扫描答卷':'暂无可查看的班级成绩'}/>:!cls?<ClassDirectory key={project.id} classes={classes} onSelect={id=>selectScope({project:project.id,cls:id})}/>:card?<ClassCardReports key={card.id+cls.id} project={project} card={card} cls={cls}/>:<ClassTotals key={project.id+cls.id} admin={admin} project={project} cls={cls} cards={cards} onCard={chooseCard}/>}
     {admin&&managementCard&&<Drawer title={`题卡成绩管理 · ${[project?.name,managementCard.grade,cardTitle(managementCard)].filter(Boolean).join(' / ')}`} width={720} open={managing} onClose={()=>setManaging(false)}><CardWorkflow key={managementCard.id} groupId={managementCard.id} onSaved={catalog.reload}/></Drawer>}
   </section>
 }

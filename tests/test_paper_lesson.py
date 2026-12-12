@@ -55,6 +55,13 @@ def test_teacher_lesson_exact_answers_grade_averages_and_identity_boundary(tmp_p
             card=put('groups',**{**card,'template_id':template['id'],'roster_id':members['id']})
         def lesson(cid):
             return client.get('/api/v1/analysis/paper-lesson',params={'group_id':card['id'],'class_id':cid},headers=auth)
+        assert [c['name'] for c in lesson(own['id']).json()['comparison']['classes']]==['1班']
+        assert lesson(peer['id']).status_code==403
+        with db.connect() as connection:
+            db.put(connection, 'tags', {'name':'跨班物理','category':'custom','permissions':{
+                'enabled':True,'school_mode':'all','grade_mode':'all','class_mode':'selected',
+                'class_ids':[peer['id']],'subject_mode':'selected','subjects':['物理']}})
+            db.put(connection, 'teacher-profiles', {'id':uid,'tags':['跨班物理']})
         response=lesson(own['id'])
         assert response.status_code==200,response.text
         data=response.json();question,essay=data['questions'];chart=data['comparison']
@@ -71,7 +78,11 @@ def test_teacher_lesson_exact_answers_grade_averages_and_identity_boundary(tmp_p
         assert {c['name'] for c in chart['classes']}=={'1班','2班'}
         assert all(set(c)=={'name','averages'} for c in chart['classes'])
         assert '别班学生' not in response.text and '别年级学生' not in response.text
+        assert lesson(peer['id']).status_code==200
+        with db.connect() as connection:
+            db.put(connection, 'teacher-profiles', {'id':uid,'tags':[]})
         assert lesson(peer['id']).status_code==403
+        assert [c['name'] for c in lesson(own['id']).json()['comparison']['classes']]==['1班']
         with db.connect() as connection:
             # Homeroom access to own-class details does not grant peer averages for an untaught subject.
             db.put(connection,'classes',{**own,'teaching':{uid:{'homeroom':True,'subjects':['历史']}}})
@@ -79,6 +90,13 @@ def test_teacher_lesson_exact_answers_grade_averages_and_identity_boundary(tmp_p
         assert not limited['grade_wide'] and [c['name'] for c in limited['classes']]==['1班']
         with db.connect() as connection:
             db.put(connection,'groups',{**card,'frozen':False})
+        live=lesson(own['id'])
+        assert live.status_code==200,live.text
+        assert live.json()['questions'][0]['options']==question['options']
+        assert live.json()['comparison']==limited
+        assert lesson(peer['id']).status_code==403
+        with db.connect() as connection:
+            db.put(connection,'classes',{**own,'teacher_ids':[],'teaching':{}})
         assert lesson(own['id']).status_code==403
 
 

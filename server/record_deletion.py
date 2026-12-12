@@ -181,15 +181,22 @@ def _apply_unlink_to_copy(okind, obj, unlink_spec):
             updated['student_ids'] = [sid for sid in updated.get('student_ids', []) if sid not in remove_students]
         remove_perm_tags = unlink_spec.get('perm_tags', set())
         if remove_perm_tags and isinstance(updated.get('permissions'), dict) and updated['permissions'].get('enabled'):
-            perms = dict(updated['permissions'])
-            for field in ('school_tags', 'class_tags'):
-                if field in perms:
-                    perms[field] = [t for t in (perms.get(field) or []) if t not in remove_perm_tags]
-            if (perms.get('school_mode') == 'selected' and not perms.get('school_tags')) or (
-                perms.get('class_mode') == 'tags' and not perms.get('class_tags')
-            ):
-                perms = {'enabled': False}
-            updated['permissions'] = perms
+            from .tags import permission_rules
+            perms = updated['permissions']
+            kept = []
+            for rule in permission_rules(perms):
+                for field in ('school_tags', 'class_tags'):
+                    if field in rule:
+                        rule[field] = [t for t in rule[field] if t not in remove_perm_tags]
+                if rule.get('school_mode') == 'selected' and not rule.get('school_tags'):
+                    continue
+                if rule.get('class_mode') == 'tags' and not rule.get('class_tags'):
+                    continue
+                kept.append(rule)
+            if not kept:
+                updated['permissions'] = {'enabled': False}
+            elif 'rules' in perms:
+                perms['rules'] = kept
     elif okind == 'teacher-profiles':
         remove_tags = unlink_spec.get('tags', set())
         if remove_tags:
@@ -396,7 +403,9 @@ def plan_deletion(db, kind: KINDS, raw_ids: list[str], mode: Literal['cascade', 
             perms = other_tag.get('permissions') or {}
             if not perms.get('enabled'):
                 continue
-            hit = tag_names & (set(perms.get('school_tags') or []) | set(perms.get('class_tags') or []))
+            from .tags import permission_rules
+            hit = tag_names & {name for rule in permission_rules(perms)
+                               for field in ('school_tags', 'class_tags') for name in rule.get(field) or []}
             if hit:
                 mark_unlink('tags', other_tag, 'perm_tags', hit, f"从权限标签规则移除引用（{'、'.join(sorted(hit))}）")
     elif kind == 'subject-tags':

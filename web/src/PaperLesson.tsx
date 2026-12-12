@@ -13,6 +13,7 @@ import {
 import { Button } from './Button'
 import { examOption } from './ExamName'
 import { LessonScopeWizard } from './LessonScopeWizard'
+import { lessonCardLabel, lessonProjects } from './lessonCatalog'
 import { ClassChart, DifficultyTag, QuestionResult, type Comparison, type Question } from './LessonStatistics'
 import { gradeColor } from './SchoolTags'
 import { TagPicker } from './TagPicker'
@@ -401,13 +402,10 @@ export function PaperLesson({
   </Space>} />
   if (!catalog.loaded) return <Spin />
 
-  const projects = (catalog.data.projects || []).filter(p => {
-    const classIds = new Set((p.classes || []).map((c: Row) => c.id))
-    return (p.cards || []).some((c: Row) => c.published && Array.isArray(c.class_ids) && c.class_ids.some((id: string) => classIds.has(id)))
-  })
+  const projects = lessonProjects(catalog.data.projects || [])
   if (!projects.length) {
     return (
-      <Empty description="暂无可讲评的已发布题卡">
+      <Empty description="暂无可讲评的题卡">
         <Space wrap>
           <Button onClick={catalog.reload}>刷新目录</Button>
           {onBack && <Button onClick={onBack}>返回班级成绩</Button>}
@@ -422,7 +420,7 @@ export function PaperLesson({
   const matchedProject = projects.find(p => p.id === choice.project)
   if (!matchedProject) {
     return (
-      <Empty description="当前考试暂无你可讲评的已发布题卡">
+      <Empty description="当前考试暂无可讲评的题卡">
         <Space wrap>
           <Button type="primary" onClick={() => updateChoice({})}>查看可讲评目录</Button>
           <Button onClick={catalog.reload}>刷新范围</Button>
@@ -433,28 +431,12 @@ export function PaperLesson({
   }
 
   const project = matchedProject
-  const allClassIds = new Set((project.classes || []).map((c: Row) => c.id))
-  const published: Row[] = (project.cards || []).filter(
-    (c: Row) => c.published && Array.isArray(c.class_ids) && c.class_ids.some((id: string) => allClassIds.has(id)),
-  )
-  const classes: Row[] = (project.classes || []).filter((c: Row) => published.some(card => card.class_ids.includes(c.id)))
-  if (!classes.length || !published.length) {
-    return (
-      <Empty description="当前考试暂无可讲评的班级与题卡">
-        <Space wrap>
-          {projects.length > 1 && <Button type="primary" onClick={() => updateChoice({})}>查看可讲评目录</Button>}
-          <Button onClick={catalog.reload}>刷新范围</Button>
-          {onBack && <Button onClick={onBack}>返回</Button>}
-        </Space>
-      </Empty>
-    )
-  }
-
+  const { cards: projectCards, classes } = project
   const grades = new Map(classes.map(c => [gradeKey(c), gradeLabel(c)]))
   const requested = choice.cls ? classes.find(c => c.id === choice.cls) : undefined
   if (choice.cls && !requested) {
     return (
-      <Empty description="当前班级暂无你可讲评的已发布题卡">
+      <Empty description="当前班级暂无可讲评的题卡">
         <Space wrap>
           <Button type="primary" onClick={() => updateChoice({ project: project.id })}>查看本场可讲评班级</Button>
           <Button onClick={() => updateChoice({})}>查看全部可讲评目录</Button>
@@ -478,11 +460,11 @@ export function PaperLesson({
     )
   }
 
-  const cards = published.filter(c => c.class_ids.includes(cls.id))
+  const cards = projectCards.filter(c => c.class_ids.includes(cls.id))
   const card = choice.card ? cards.find(c => c.id === choice.card) : cards[0]
   if (!card) {
     return (
-      <Empty description="当前题卡未发布或不在你的讲评授权范围内">
+      <Empty description="当前题卡不在你的讲评授权范围内">
         <Space wrap>
           <Button type="primary" onClick={() => updateChoice({ project: project.id, grade, cls: cls.id })}>
             查看该班可讲评题卡
@@ -540,7 +522,7 @@ export function PaperLesson({
             value={cls.id}
             options={gradeClasses.map(c => ({ label: c.name, value: c.id }))}
             onChange={id => {
-              const nextCards = published.filter(c => c.class_ids.includes(id))
+              const nextCards = projectCards.filter(c => c.class_ids.includes(id))
               const keptCard = nextCards.some(c => c.id === card.id) ? card.id : undefined
               updateChoice({ project: project.id, grade, cls: id, card: keptCard })
             }}
@@ -555,7 +537,7 @@ export function PaperLesson({
             showSearch
             optionFilterProp="label"
             value={card.id}
-            options={cards.map(c => ({ label: `${c.subject} · ${c.name}`, value: c.id }))}
+            options={cards.map(c => ({ label: lessonCardLabel(c), value: c.id }))}
             onChange={id => updateChoice({ project: project.id, grade, cls: cls.id, card: id })}
           />
         </div>
@@ -581,7 +563,7 @@ export function PaperLesson({
             >
               <div className="lesson-mobile-scope-text">
                 <strong>
-                  {cls.name} · {card ? `${card.subject}${card.name && card.name !== 'Default' ? `（${card.name}）` : ''}` : '选择题卡'}
+                  {cls.name} · {lessonCardLabel(card)}
                 </strong>
                 <small>
                   {project.name} · {grades.get(grade)}

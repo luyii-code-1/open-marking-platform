@@ -37,7 +37,7 @@ export function ClassCardReports({project,card,cls}:{project:Row;card:Row;cls:Ro
     {title:'班内名次',dataIndex:'class_rank',render:display,defaultSortOrder:'ascend',sorter:(a,b)=>(a.class_rank??Infinity)-(b.class_rank??Infinity)},
     {title:'可见范围名次',dataIndex:'scope_rank',render:display},
     {title:'状态',dataIndex:'status',render:s=>resultState[s]||s},
-    ...(card.published?[{title:'答题卡',key:'answer_sheet',width:108,render:(_:unknown,row:Row)=><Button type="link" size="small" disabled={!row.student_id} onClick={()=>setSheetStudent(row)}>查看答题卡</Button>}]:[]),
+    {title:'答题卡',key:'answer_sheet',width:108,render:(_,row)=><Button type="link" size="small" disabled={!row.student_id} onClick={()=>setSheetStudent(row)}>查看答题卡</Button>},
   ]
   return <section className="class-report-panel"><div className="class-report-heading"><h3>{card.name}</h3><ResultExport scope={{kind:'card',id:card.id,classId:cls.id,query,studentCount:total?.records||0}} quickReport={tab==='scores'?'ranking':tab==='overview'?'items':tab} initialReport={tab==='scores'?'ranking':tab==='overview'?'items':tab} parts={[project.name,cls.grade,cls.name,card.subject]} disabled={!data.data||!!data.error}/></div>
     {total&&<div className="report-counts"><span>应考 {total.records}</span><span>已结分 {total.completed}</span><span>待结分 {total.pending}</span><span>缺考 {total.absent}</span><span>未扫描 {total.unscanned}</span></div>}

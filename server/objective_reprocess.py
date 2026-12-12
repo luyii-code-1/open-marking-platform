@@ -60,6 +60,11 @@ def refresh_submission_after_omr(db, submission, template, actor, *, clear_overr
     return cleared
 
 
+def check_reprocess_admin(db, actor):
+    if not db.execute("SELECT 1 FROM users WHERE id=? AND role='admin'", (actor,)).fetchone():
+        raise HTTPException(403, '提交人的系统管理员权限已失效')
+
+
 def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, allowed_question_ids, succeeded_page_qids):
     if not pending_updates:
         return 0
@@ -67,6 +72,7 @@ def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, 
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         guard(db, db_ownership)
+        check_reprocess_admin(db, actor)
         if require(db, group_id, 'groups').get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE)
         for page, selections in pending_updates:
@@ -93,9 +99,7 @@ def perform(job, progress):
 
     with connect() as db:
         guard(db, ownership)
-        person = db.execute('SELECT role FROM users WHERE id=?', (job['actor'],)).fetchone()
-        if not person or person['role'] not in ('admin', 'manager'):
-            raise HTTPException(403, '提交人的管理权限已失效')
+        check_reprocess_admin(db, job['actor'])
         group = require(db, group_id, 'groups')
         writable(db, 'groups', group)
         if group.get('frozen'):
@@ -199,6 +203,7 @@ def perform(job, progress):
         if sub_succeeded_qids:
             db.execute('BEGIN IMMEDIATE')
             guard(db, ownership)
+            check_reprocess_admin(db, job['actor'])
             if require(db, group_id, 'groups').get('frozen'):
                 raise HTTPException(409, RESULTS_REVIEW_GUIDE)
             for sid in sorted(sub_succeeded_qids):

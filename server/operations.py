@@ -291,6 +291,8 @@ def edit_user(identifier:str,body:dict,current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT id,username,name,role FROM users WHERE id=?',(identifier,)).fetchone()
         if not row: raise HTTPException(404,'账号不存在')
+        if any('previous_'+key in body and body['previous_'+key] != row[key] for key in ('role', 'name')):
+            raise HTTPException(409, '账号已更新，请刷新后重新编辑')
         value=dict(row)
         for key in ('name','role'):
             if key in body: value[key]=body[key]
@@ -298,6 +300,16 @@ def edit_user(identifier:str,body:dict,current=Depends(admin)):
         if current['role']=='manager' and (row['role']!='teacher' or value['role']!='teacher'):raise HTTPException(403,'管理教师只能维护普通教师账号')
         if row['role']=='admin' and value['role']!='admin' and db.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]<=1: raise HTTPException(409,'至少保留一名管理员')
         db.execute('UPDATE users SET name=?,role=? WHERE id=?',(value['name'],value['role'],identifier))
+        if 'teaching' in body:
+            from pydantic import ValidationError
+            from .teaching import TeacherProfileConfig, save_teacher_profile
+            if value['role'] not in ('teacher','manager'):
+                raise HTTPException(422, '请选择教师账号')
+            try:
+                profile = TeacherProfileConfig.model_validate(body['teaching'])
+            except ValidationError as exc:
+                raise HTTPException(422, '教师档案或任教设置格式无效') from exc
+            save_teacher_profile(db, identifier, profile, current['id'], current['role'])
         from .browser_sessions import enforce_single_session_role
         enforce_single_session_role(db,identifier,value['role'])
         if row['role'] != value['role']:

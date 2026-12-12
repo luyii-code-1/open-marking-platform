@@ -40,18 +40,28 @@ def test_analysis_statistics_rank_scope_conversion_and_exports(tmp_path,monkeypa
                     if subject_index==0 and i not in (2,3):
                         db.put(connection,'tasks',{'template_id':template['id'],'question_id':subjective['id'],'submission_id':submission['id'],'user_id':teacher['id'],'status':'completed','created_at':time.time(),'score_cents':(700,400,0,0,700,600)[i]})
         path='/api/v1/analysis/group';params={'group_id':groups[0]['id']}
-        assert client.get(path,params=params,headers=teacher_headers).status_code==403
+        live=client.get(path,params=params,headers=teacher_headers).json()
+        assert not live['published'] and {s['class_id'] for s in live['students']}=={cls1['id']}
         data=client.get(path,params=params,headers=admin).json()
-        assert data['summary']['average']==8.25 and data['summary']['median']==9.5
-        assert data['summary']['analyzed']==4 and data['summary']['absent']==1 and data['summary']['pending']==1
-        assert data['summary']['pass_rate']==75 and data['summary']['excellent_rate']==75
+        # 丁 has 3 objective points so far. Raw statistics include these points,
+        # while the final total and conversion wait for the subjective score.
+        pending=next(r for r in data['students'] if r['candidate_number']=='003')
+        assert pending['status']=='pending' and pending['total'] is None
+        assert pending['scored_total']==pending['effective_score']==3 and pending['partial']
+        assert data['summary']['average']==7.2 and data['summary']['median']==9
+        assert data['summary']['analyzed']==5 and data['summary']['absent']==1 and data['summary']['pending']==1
+        assert data['summary']['completed']==4 and data['summary']['partial_count']==1
+        assert data['summary']['pass_rate']==60 and data['summary']['excellent_rate']==60
         assert data['questions'][0]['average']==2.4 and data['questions'][0]['analyzed']==5
-        assert [r['scope_rank'] for r in data['students']]==[1,4,None,None,1,3]
-        assert sum(b['count'] for b in data['distribution'])==4
+        assert [r['scope_rank'] for r in data['students']]==[1,4,None,5,1,3]
+        assert sum(b['count'] for b in data['distribution'])==5
         with_absent=client.get(path,params={**params,'include_absent':True},headers=admin).json()
-        assert with_absent['summary']['average']==6.6 and with_absent['summary']['analyzed']==5
+        assert with_absent['summary']['average']==6 and with_absent['summary']['analyzed']==6
+        assert [r['scope_rank'] for r in with_absent['students']]==[1,4,6,5,1,3]
         converted=client.get(path,params={**params,'metric':'converted'},headers=admin).json()
         assert converted['full_score']==100 and converted['summary']['average']==89.5
+        assert converted['summary']['analyzed']==4
+        assert [r['scope_rank'] for r in converted['students']]==[1,4,None,None,1,3]
         with db.connect() as connection:
             group=db.get(connection,groups[0]['id']);group['frozen']=True;db.put(connection,'groups',group)
         visible=client.get(path,params=params,headers=teacher_headers).json()
@@ -66,7 +76,8 @@ def test_analysis_statistics_rank_scope_conversion_and_exports(tmp_path,monkeypa
         assert [r['scope_rank'] for r in visible['students']]==[1,3,1]
         assert visible['summary']['average']==8 and len(visible['classes'])==1
         cross=client.get('/api/v1/analysis/project',params={'project_id':project['id']},headers=teacher_headers).json()
-        assert len(cross['columns'])==1 and len(cross['students'])==3
+        assert {c['id'] for c in cross['columns']}=={g['id'] for g in groups}
+        assert len(cross['students'])==3 and all(s['class_id']==cls1['id'] for s in cross['students'])
         cross=client.get('/api/v1/analysis/project',params={'project_id':project['id']},headers=admin).json()
         assert {c['id']:c['conversion_enabled'] for c in cross['columns']}=={g['id']:bool(g.get('conversion_id')) for g in groups}
         assert len(cross['columns'])==2 and cross['students'][0]['recorded_effective_sum']==120

@@ -515,7 +515,7 @@ export function TeacherWorkspacePanel({
                 )}
               </>
             ) : (
-              <Empty description="该班级暂无已发布的历史考试成绩" />
+              <Empty description="该班级暂无可查看的考试成绩" />
             )}
           </Space>
         )}

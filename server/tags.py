@@ -1,4 +1,6 @@
 """Unified tagging system: built-in grade/elective/role tags, school tags, and custom/permission tags."""
+import hashlib
+import json
 import re
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, get, objects, put
@@ -80,11 +82,42 @@ def _clean_str_list(raw, limit=100, max_len=60):
     return out
 
 
-def clean_permissions(db, raw) -> dict:
-    """Validate and normalize custom tag permission rules."""
-    if not raw or not isinstance(raw, dict) or not raw.get('enabled'):
-        return {'enabled': False}
+def permission_rules(permissions):
+    """Read both single-scope tags and the new list of independent scopes."""
+    if not isinstance(permissions, dict) or permissions.get('enabled') is not True:
+        return []
+    return permissions.get('rules', [permissions])
 
+
+def clean_permissions(db, raw) -> dict:
+    if raw is None or raw == {} or (isinstance(raw, dict) and raw.get('enabled') is False):
+        return {'enabled': False}
+    if not isinstance(raw, dict) or raw.get('enabled') is not True:
+        raise HTTPException(422, '请确认是否启用成绩查看权限')
+    rules = permission_rules(raw)
+    if not isinstance(rules, list) or not 1 <= len(rules) <= 30:
+        raise HTTPException(422, '每个权限标签需要 1 至 30 条授权规则')
+    valid_grades = {g['id'] for g in objects(db, 'grades')}
+    valid_classes = {c['id'] for c in objects(db, 'classes')}
+    valid_schools = {t['name'] for t in objects(db, 'tags') if t.get('category') == 'school'}
+    cleaned = []
+    for index, rule in enumerate(rules, start=1):
+        if not isinstance(rule, dict) or ('rules' in raw and not {
+            'school_mode', 'grade_mode', 'class_mode', 'subject_mode'
+        }.issubset(rule)):
+            raise HTTPException(422, f'第 {index} 条规则需明确学校、年级、班级和学科范围')
+        try:
+            scope = _clean_permission_rule(rule, valid_grades, valid_classes, valid_schools)
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, f'第 {index} 条规则：{exc.detail}') from exc
+        if scope not in cleaned:
+            cleaned.append(scope)
+    if 'rules' not in raw:
+        return {'enabled': True, **cleaned[0]}
+    return {'enabled': True, 'rules': cleaned}
+
+
+def _clean_permission_rule(raw, valid_grades, valid_classes, valid_schools):
     school_mode = raw.get('school_mode', 'teacher')
     grade_mode = raw.get('grade_mode', 'teacher')
     class_mode = raw.get('class_mode', 'all')
@@ -99,12 +132,11 @@ def clean_permissions(db, raw) -> dict:
         raise HTTPException(422, '学科范围设置无效')
 
     school_tags = _clean_str_list(raw.get('school_tags'), limit=50, max_len=30) if school_mode == 'selected' else []
-    if school_mode == 'selected' and not school_tags:
-        raise HTTPException(422, '按指定学校授权时请选择至少一个学校标签')
+    if school_mode == 'selected' and (not school_tags or not set(school_tags) <= valid_schools):
+        raise HTTPException(422, '请选择有效的学校标签')
 
     grade_ids = _clean_str_list(raw.get('grade_ids'), limit=50, max_len=80) if grade_mode == 'selected' else []
     if grade_mode == 'selected':
-        valid_grades = {g['id'] for g in objects(db, 'grades')}
         if not grade_ids or any(gid not in valid_grades for gid in grade_ids):
             raise HTTPException(422, '请选择有效的授权年级')
 
@@ -114,7 +146,6 @@ def clean_permissions(db, raw) -> dict:
 
     class_ids = _clean_str_list(raw.get('class_ids'), limit=300, max_len=80) if class_mode == 'selected' else []
     if class_mode == 'selected':
-        valid_classes = {c['id'] for c in objects(db, 'classes')}
         if not class_ids or any(cid not in valid_classes for cid in class_ids):
             raise HTTPException(422, '请选择有效的授权班级')
 
@@ -123,7 +154,6 @@ def clean_permissions(db, raw) -> dict:
         raise HTTPException(422, '按指定学科授权时请选择至少一个学科')
 
     return {
-        'enabled': True,
         'school_mode': school_mode,
         'school_tags': school_tags,
         'grade_mode': grade_mode,
@@ -133,7 +163,6 @@ def clean_permissions(db, raw) -> dict:
         'class_ids': class_ids,
         'subject_mode': subject_mode,
         'subjects': subjects,
-        'include_unpublished': bool(raw.get('include_unpublished', True)),
     }
 
 
@@ -144,7 +173,10 @@ def summarize_permissions(db, perms: dict | None, grades_map=None, classes_map=N
         grades_map = {g['id']: g['name'] for g in objects(db, 'grades')}
     if classes_map is None:
         classes_map = {c['id']: c['name'] for c in objects(db, 'classes')}
+    return ' ｜ '.join(summarize_scope(rule, grades_map, classes_map) for rule in permission_rules(perms))
 
+
+def summarize_scope(perms, grades_map, classes_map):
     parts = []
     sm = perms.get('school_mode', 'teacher')
     if sm == 'all':
@@ -182,8 +214,6 @@ def summarize_permissions(db, perms: dict | None, grades_map=None, classes_map=N
     else:
         parts.append('全部学科')
 
-    if perms.get('include_unpublished', True):
-        parts.append('含未发布')
     return ' · '.join(parts)
 
 
@@ -240,12 +270,10 @@ def _sync_tag_teachers(db, tag_name: str, is_school: bool, target_uids: list[str
         profile = dict(profiles.get(uid) or {'id': uid, 'subjects': [], 'grade_ids': [], 'tags': [], 'school_tags': []})
         tags_list = list(profile.get('tags') or [])
         schools_list = list(profile.get('school_tags') or [])
-        had = tag_name in schools_list if is_school else tag_name in tags_list
+        had = tag_name in tags_list or (is_school and tag_name in schools_list)
         should = uid in target_set
         if had == should:
             continue
-        if current.get('role') == 'manager' and urow['role'] != 'teacher':
-            raise HTTPException(403, '管理教师只能调整普通教师的标签授权')
         if is_school:
             if should:
                 if tag_name not in schools_list:
@@ -260,6 +288,11 @@ def _sync_tag_teachers(db, tag_name: str, is_school: bool, target_uids: list[str
                     tags_list.append(tag_name)
             else:
                 tags_list = [t for t in tags_list if t != tag_name]
+                scope_key = {'学科组长': 'subject_leader', '年级段长': 'grade_leader'}.get(tag_name)
+                if scope_key:
+                    (profile.get('permission_scopes') or {}).pop(scope_key, None)
+        if len(tags_list) > 20 or len(schools_list) > 20:
+            raise HTTPException(422, f"{urow['name']} 的教师标签或学校标签超过 20 个，请先调整")
         profile['tags'] = tags_list
         profile['school_tags'] = schools_list
         put(db, 'teacher-profiles', profile, current['id'])
@@ -429,6 +462,11 @@ def build_tag_catalog(db, sync_missing: bool = True):
             'permission_summary': perm_summary,
         })
 
+    for row in result:
+        if row['category'] in ('custom', 'school', 'role'):
+            # Include links stored on teacher profiles and classes as well as the tag definition.
+            encoded = json.dumps(row, ensure_ascii=False, sort_keys=True).encode()
+            row['revision'] = hashlib.sha256(encoded).hexdigest()
     return result
 
 
@@ -451,7 +489,7 @@ def list_tags(category: str | None = None, current=Depends(user)):
     cat = (category or '').strip() or None
     if cat != 'school' and current['role']!='admin':
         raise HTTPException(403, '需要管理权限')
-    from .cache import cached_json
+    from .cache import cached_json, db_audit_epoch
     role_bucket = 'manager' if current['role']=='admin' else 'teacher'
 
     def _compute():
@@ -481,7 +519,7 @@ def list_tags(category: str | None = None, current=Depends(user)):
             return catalog
 
     domains = ('tags', 'grades', 'classes', 'students', 'projects', 'users', 'teacher-profiles', 'electives', 'subject-tags')
-    return cached_json('tags-list', f'{role_bucket}:{cat or "all"}', domains, 180, _compute)
+    return cached_json('tags-list', f'{role_bucket}:{cat or "all"}', domains, 180, _compute, epoch_fn=db_audit_epoch)
 
 
 @router.get('/tags/student-map')
@@ -563,7 +601,7 @@ def create_tag(body: dict, current=Depends(admin)):
                 tags.append(name)
                 cls['tags'] = tags
                 put(db, 'classes', cls, current['id'])
-        if teacher_ids:
+        if 'teacher_ids' in body:
             _sync_tag_teachers(db, name, category == 'school', list(dict.fromkeys(teacher_ids)), current)
         return tag
 
@@ -611,12 +649,12 @@ def _rename_tag_references(db, old_name: str, new_name: str, is_school: bool, ac
         if not isinstance(perms, dict) or not perms.get('enabled'):
             continue
         changed = False
-        for field in ('school_tags', 'class_tags'):
-            vals = perms.get(field) or []
-            if old_name in vals:
-                perms = dict(perms)
-                perms[field] = list(dict.fromkeys(new_name if x == old_name else x for x in vals))
-                changed = True
+        for rule in permission_rules(perms):
+            for field in ('school_tags', 'class_tags'):
+                vals = rule.get(field) or []
+                if old_name in vals:
+                    rule[field] = list(dict.fromkeys(new_name if x == old_name else x for x in vals))
+                    changed = True
         if changed:
             other['permissions'] = perms
             put(db, 'tags', other, actor)
@@ -626,6 +664,10 @@ def _rename_tag_references(db, old_name: str, new_name: str, is_school: bool, ac
 def update_tag(identifier: str, body: dict, current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        if 'previous_revision' in body:
+            row = next((item for item in build_tag_catalog(db, sync_missing=False) if item['id'] == identifier), None)
+            if not row or not row.get('revision') or row['revision'] != body['previous_revision']:
+                raise HTTPException(409, '标签配置或关联成员已更新，请刷新后重新编辑')
         # Handle built-in grade tag edit (rename grade + color)
         if identifier.startswith('grade:'):
             gid = identifier.split(':', 1)[1]

@@ -4,25 +4,25 @@ import { Button } from './Button'
 import { examOption } from './ExamName'
 import type { Row } from './api'
 import type { LessonScope } from './examNavigation'
+import { lessonCardLabel, type LessonProject } from './lessonCatalog'
 
 const gradeKey = (cls: Row) => cls.grade_id ? `id:${cls.grade_id}` : `legacy:${cls.grade || ''}`
 
 export function LessonScopeWizard({ projects, initial, onStart, onBack }: {
-  projects: Row[]
+  projects: LessonProject[]
   initial: LessonScope
   onStart: (scope: LessonScope) => void
   onBack?: () => void
 }) {
   const [scope, setScope] = useState(initial)
   const project = projects.find(p => p.id === scope.project)
-  const published: Row[] = (project?.cards || []).filter((c: Row) => c.published)
-  const classes: Row[] = (project?.classes || []).filter((c: Row) => published.some(card => card.class_ids?.includes(c.id)))
+  const classes: Row[] = project?.classes || []
   const grades = new Map(classes.map(c => [gradeKey(c), c.grade || '未设置年级']))
   const currentClass = classes.find(c => c.id === scope.cls)
   const grade = (scope.grade && grades.has(scope.grade) ? scope.grade : undefined) || (currentClass ? gradeKey(currentClass) : undefined)
   const gradeClasses = classes.filter(c => gradeKey(c) === grade)
   const cls = gradeClasses.find(c => c.id === scope.cls)
-  const cards = cls ? published.filter(card => card.class_ids?.includes(cls.id)) : []
+  const cards = cls && project ? project.cards.filter(card => card.class_ids.includes(cls.id)) : []
   const card = cards.find(c => c.id === scope.card)
 
   return <Card title="选择讲评范围" size="small" style={{ width: '100%', maxWidth: 560 }}>
@@ -43,7 +43,7 @@ export function LessonScopeWizard({ projects, initial, onStart, onBack }: {
       </Form.Item>
       <Form.Item label="科目与题卡">
         <Select aria-label="讲评题卡" placeholder="选择科目与题卡" disabled={!cls} value={card?.id}
-          options={cards.map(c => ({ value: c.id, label: `${c.subject} · ${c.name}` }))}
+          options={cards.map(c => ({ value: c.id, label: lessonCardLabel(c) }))}
           onChange={id => setScope({ project: project?.id, grade, cls: cls?.id, card: id })} />
       </Form.Item>
       <Space>

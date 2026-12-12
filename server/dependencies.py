@@ -53,8 +53,9 @@ def is_manager(current):return current['role']=='admin'
 
 
 def grade_admin(current=Depends(user)):
+    """School-wide results reader. Score changes require system_admin."""
     if current['role'] not in ('admin','manager'):
-        raise HTTPException(403,'需要成绩管理权限')
+        raise HTTPException(403,'需要全校成绩查看权限')
     return current
 
 

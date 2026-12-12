@@ -18,7 +18,7 @@ const catalog = { projects: [{
     { id: 'other', name: '三班', grade: '高一', grade_id: 'g1' },
   ],
   cards: [
-    { id: 'unpublished', name: '未发布试卷', published: false, class_ids: ['own'] },
+    { id: 'unpublished', name: '随堂练习', subject: '数学', published: false, class_ids: ['own'] },
     { id: 'published', name: '期中卷', subject: '数学', published: true, class_ids: ['own', 'other'] },
   ],
 }] }
@@ -30,11 +30,13 @@ const question = {
 const comparison = { grade_wide: false, classes: [{ name: '一班', averages: { total: 2, q1: 2 } }], averages: { total: 2, q1: 2 } }
 const lesson = { group_id: 'published', class_id: 'own', full_score: 4, questions: [question], comparison }
 const lessonUrl = '/analysis/paper-lesson?group_id=published&class_id=own'
+const liveLessonUrl = '/analysis/paper-lesson?group_id=unpublished&class_id=own'
 let response = lesson
 let customUseResource = null
 function useResource(url, initial) {
   if (customUseResource) return customUseResource(url, initial)
   requests.push(url)
+  if (url === liveLessonUrl) return { loaded: true, data: { ...lesson, group_id: 'unpublished' } }
   assert.ok(url == null || url === '/analysis/class-catalog' || url === lessonUrl, 'Unexpected API path: ' + url)
   return { loaded: true, data: url === '/analysis/class-catalog' ? catalog : url === lessonUrl ? response : initial }
 }
@@ -118,7 +120,12 @@ const location = readLocation(deepLink)
 const props = { user, authToken: 'fixture', location, page: location.page }
 const page = await render(MobileTeacherApp, props)
 assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog', lessonUrl])
-assert.doesNotMatch(page, /未发布试卷/)
+assert.match(page, /随堂练习（未发布）/)
+requests.length = 0
+const liveLocation = readLocation('#/lesson?project=exam&cls=own&card=unpublished')
+const livePage = await render(MobileTeacherApp, { ...props, location: liveLocation })
+assert.match(livePage, /本班示例甲/)
+assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog', liveLessonUrl])
 requests.length = 0
 const wizard = await render(MobileTeacherApp, { ...props, location: readLocation('#/lesson') })
 assert.match(wizard, /开始讲评/)
@@ -129,7 +136,7 @@ for (const label of [
   '课堂讲解', '本班作答', '跨班均分', '下一题', '上一题', '本班示例甲', '可见班级均分', '较难',
 ]) assert.ok(page.includes(label), 'Mobile lesson control or statistic missing: ' + label)
 
-for (const scope of ['cls=unassigned', 'cls=own&card=unpublished', 'grade=id:g1&cls=own', 'grade=id:unknown']) {
+for (const scope of ['cls=unassigned', 'cls=other&card=unpublished', 'cls=own&card=unknown', 'grade=id:g1&cls=own', 'grade=id:unknown']) {
   requests.length = 0
   const invalidLocation = readLocation('#/lesson?project=exam&' + scope)
   const restricted = await render(MobileTeacherApp, { ...props, location: invalidLocation })
@@ -177,6 +184,9 @@ const cardReportHtml = await render(MobileClassResults, { location: readLocation
 assert.match(cardReportHtml, /小题分/)
 assert.match(cardReportHtml, /成绩与名次/)
 assert.match(cardReportHtml, /导出/)
+const liveReportHtml = await render(MobileClassResults, { location: readLocation('#/results?project=exam&cls=own&card=unpublished'), navigate: () => {}, onSwitchDesktop: () => {} })
+assert.match(liveReportHtml, /讲评/)
+assert.match(liveReportHtml, /导出/)
 const fromResultsLessonHtml = await render(MobileClassResults, { location: readLocation(classResultsPath({ project: 'exam', cls: 'own' }, 'published')), navigate: () => {}, onSwitchDesktop: () => {} })
 assert.match(fromResultsLessonHtml, /返回班级成绩/)
 assert.match(fromResultsLessonHtml, /本班示例甲/)

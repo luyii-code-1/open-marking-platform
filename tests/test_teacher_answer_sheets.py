@@ -288,29 +288,47 @@ def test_teacher_answer_sheet_permissions_sources_archive_and_lifecycle(tmp_path
         assert r_arch_img.headers['x-omp-sheet-source'] == 'original_scan'
         assert r_arch_img.content == png_front
 
-        # 10. Unpublished group -> 403 for BOTH teacher AND admin on this endpoint
-        assert client.get(f"/api/v1/analysis/groups/{grp_unpub['id']}/students/{stu_a1['id']}/answer-sheet", headers=math_h).status_code == 403
-        assert client.get(f"/api/v1/analysis/groups/{grp_unpub['id']}/students/{stu_a1['id']}/answer-sheet", headers=admin_h).status_code == 403
+        # 10. Live results share the same subject and class boundary.
+        live_url = f"/api/v1/analysis/groups/{grp_unpub['id']}/students/{stu_a1['id']}/answer-sheet"
+        for auth in (math_h, admin_h):
+            live_sheet = client.get(live_url, headers=auth)
+            assert live_sheet.status_code == 200, live_sheet.text
+            assert client.get(live_sheet.json()['pages'][0]['image_url'], headers=auth).content == png_front
+        assert client.get(live_url, headers=grader_h).status_code == 403
 
-        # 11. Reusing previously obtained image URL after unpublish (frozen=False) -> 403 on GET & Range
+        # 11. A transfer changes live visibility. Published sheets retain the exam class.
         cached_img_url = meta['pages'][0]['image_url']
+        with db.connect() as conn:
+            snapshot = db.put(conn, 'result-snapshots', {'group_id': grp_math['id'], 'rows': [{
+                'student_id': stu_a1['id'], 'submission_id': sub_a1['id'], 'class_id': cls_a['id'],
+                'class_name': cls_a['name'], 'candidate_number': stu_a1['candidate_number'], 'name': stu_a1['name'],
+            }]})
+            db.put(conn, 'groups', {**grp_math, 'result_snapshot_id': snapshot['id']})
+            db.put(conn, 'students', {**stu_a1, 'class_id': cls_b['id']})
+        assert client.get(cached_img_url, headers=math_h).content == png_front
+        assert client.get(live_url, headers=math_h).status_code == 403
+        with db.connect() as conn:
+            db.put(conn, 'students', stu_a1)
+
+        # 12. Publication alone does not affect access to metadata, GET or Range.
         with db.connect() as conn:
             grp_now = db.get(conn, grp_math['id'], 'groups')
             grp_now['frozen'] = False
             db.put(conn, 'groups', grp_now)
         r_unpub_get = client.get(cached_img_url, headers=math_h)
-        assert r_unpub_get.status_code == 403
+        assert r_unpub_get.status_code == 200 and r_unpub_get.content == png_front
         assert 'no-store' in r_unpub_get.headers.get('cache-control', '')
         r_unpub_range = client.get(cached_img_url, headers={**math_h, 'Range': 'bytes=0-15'})
-        assert r_unpub_range.status_code == 403
+        assert r_unpub_range.status_code == 206 and r_unpub_range.content == png_front[:16]
         assert 'no-store' in r_unpub_range.headers.get('cache-control', '')
 
-        # 12. Restore published, then revoke teaching -> 403 on metadata, direct GET, and Range
+        # 13. Restore published, then revoke teaching -> 403 on metadata, direct GET, and Range
         with db.connect() as conn:
             grp_now = db.get(conn, grp_math['id'], 'groups')
             grp_now['frozen'] = True
             db.put(conn, 'groups', grp_now)
         assert client.put(f"/api/v1/classes/{cls_a['id']}", json={'teacher_ids': [homeroom_t['id']]}, headers=admin_h).status_code == 200
+        assert client.get(live_url, headers=math_h).status_code == 403
         assert client.get(f"/api/v1/analysis/groups/{grp_math['id']}/students/{stu_a1['id']}/answer-sheet", headers=math_h).status_code == 403
         r_revoked_get = client.get(cached_img_url, headers=math_h)
         assert r_revoked_get.status_code == 403
@@ -320,7 +338,7 @@ def test_teacher_answer_sheet_permissions_sources_archive_and_lifecycle(tmp_path
         assert 'no-store' in r_revoked_range.headers.get('cache-control', '')
         assert client.get(f"/api/v1/analysis/groups/{grp_math['id']}/students/{stu_a1['id']}/answer-sheet", headers=homeroom_h).status_code == 200
 
-        # 13. scans_purged -> purged metadata & 410 on image without restoring
+        # 14. scans_purged -> purged metadata & 410 on image without restoring
         with db.connect() as conn:
             proj_now = db.get(conn, proj['id'], 'projects')
             proj_now['scans_purged'] = {'plan_id': 'done', 'purged_at': 1}

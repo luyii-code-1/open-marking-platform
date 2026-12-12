@@ -57,7 +57,8 @@ def class_catalog(current=Depends(user)):
                     student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
                     if student.get('class_id'):ids.add(student['class_id'])
             ids.update(c['id'] for sid in sids for c in memberships(students.get(sid,{}),classes,subject['name'].strip()))
-            ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip(),published=is_pub))}
+            ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip()))}
+            if not ids and not admin:continue
             resolved_card=resolve_conversion(db,card)
             cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub})
         projects=[]
@@ -69,7 +70,7 @@ def class_catalog(current=Depends(user)):
             for cid in ids:
                 cls=classes[cid];grade=grades.get(cls.get('grade_id'),cls.get('grade',''))
                 schools=entity_school_tags(cls.get('tags',[]),school_names)
-                all_subj=cls.get('class_type')!='teaching' and (admin or ctx.all_subjects_for_class(cid,published=True) or ctx.all_subjects_for_class(cid,published=False))
+                all_subj=cls.get('class_type')!='teaching' and (admin or ctx.all_subjects_for_class(cid))
                 rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj,'class_type':cls.get('class_type','administrative'),'subject':cls.get('subject')})
             projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
         return {'projects':projects}

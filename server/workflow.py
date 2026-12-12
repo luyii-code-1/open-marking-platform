@@ -7,7 +7,7 @@ from .cache import cached_json, db_audit_epoch
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .statistics_sheet import uses_candidate_number
 from .db import connect, find, get, objects, put
-from .dependencies import admin, grade_admin, require
+from .dependencies import admin, grade_admin, require, system_admin
 from .school import group_students, student_view
 
 router=APIRouter(prefix='/api/v1')
@@ -215,7 +215,7 @@ def roster_changes(identifier:str,current=Depends(admin)):
 
 
 @router.post('/groups/{identifier}/objective/reprocess',status_code=202)
-def reprocess_objective(identifier:str,body:dict|None=Body(default=None),current=Depends(admin)):
+def reprocess_objective(identifier:str,body:dict|None=Body(default=None),current=Depends(system_admin)):
     from .jobs import create_job,dispatch
     from .lifecycle import writable,project_for
     body = body or {}

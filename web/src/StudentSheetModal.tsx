@@ -175,7 +175,7 @@ export function StudentSheetModal({
           ) : null}
 
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            仅限任教范围内已发布成绩的只读原卡查看，关闭窗口后自动清理本地图像缓存。
+            可查看成绩授权范围内的答题卡原图。关闭窗口后自动清理本地图像缓存。
           </Typography.Text>
         </Space>
       )}
