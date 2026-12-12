@@ -4,6 +4,55 @@ from server.visibility import class_scope
 from server.teaching_matrix import matrix_import
 
 
+def test_workspace_matches_authorized_positions_to_class_enrolment(school):
+    request = school['request']
+    post = school['post']
+    grade = school['grade']['id']
+    selected_class = school['cls']['id']
+    student = school['students'][0]['id']
+    other = post('classes', {'grade_id': grade, 'name': '三班'})['id']
+    post('students', {'name': '其他选科', 'candidate_number': '000000005', 'class_id': other})
+    credentials = {'username': 'leader', 'password': 'leader-password-long', 'name': '组长'}
+    teacher = post('users', credentials)
+    auth = {'Authorization': 'Bearer ' + post('auth/login', credentials)['token']}
+    walking = post('classes', {'name': '技术走班', 'grade_id': grade, 'class_type': 'teaching', 'subject': '技术'})['id']
+    geography = post('classes', {'name': '地理走班', 'grade_id': grade, 'class_type': 'teaching', 'subject': '地理'})['id']
+    request('PUT', 'students/' + student, {'teaching_class_ids': [walking, geography]})
+    profile = {
+        'tags': ['学科组长'], 'grade_ids': [grade], 'subjects': ['信息技术', '技术'],
+        'assignments': [{'class_id': school['other_cls']['id'], 'subjects': ['数学']}],
+        'permission_scopes': {'subject_leader': {'grade_ids': [grade], 'subjects': ['信息技术', '技术']}},
+    }
+    request('PUT', 'teaching/teacher/' + teacher['id'], profile)
+
+    def workspace():
+        return request('GET', 'teaching/my-workspace', auth=auth)
+
+    assert {c['id'] for c in workspace()['scoped_classes']} == {selected_class, other, walking}
+    request('PUT', 'electives', {'grade_id': grade, 'subject': '技术', 'student_ids': [student]})
+    data = workspace()
+    assert [c['id'] for c in data['classes']] == [school['other_cls']['id']]
+    assert data['summary']['scoped_class_count'] == 2
+    assert {c['id'] for c in data['scoped_classes']} == {selected_class, walking}
+    assert set(data['permission_tags'][0]['titles']) == {'高一-信息-学科组长', '高一-技术-学科组长'}
+    for cls in data['scoped_classes']:
+        assert cls['subjects'] == ['技术']
+        assert cls['authorization_titles'] == ['高一-技术-学科组长']
+        assert cls['exam_count'] == 0
+
+    request('PUT', 'classes/' + walking, {'previous_student_ids': [student], 'student_ids': []})
+    request('PUT', 'electives', {'grade_id': grade, 'subject': '技术', 'student_ids': []})
+    assert workspace()['scoped_classes'] == []
+    request('PUT', 'electives', {'grade_id': grade, 'subject': '语文', 'kind': 'required', 'student_ids': []})
+    profile['tags'].append('年级段长')
+    profile['permission_scopes']['grade_leader'] = {'grade_ids': [grade], 'subjects': ['语文']}
+    request('PUT', 'teaching/teacher/' + teacher['id'], profile)
+    data = workspace()
+    assert {c['id'] for c in data['scoped_classes']} == {selected_class, other}
+    assert all(c['authorization_titles'] == ['高一-语文-年级段长'] for c in data['scoped_classes'])
+    assert all(c['subjects'] == ['语文'] for c in data['scoped_classes'])
+
+
 def test_elective_and_class_subject_scope(school):
     f=school
     r=f['request']

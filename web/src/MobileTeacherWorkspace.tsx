@@ -23,6 +23,10 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
   const scopedClasses = data.scoped_classes || []
   const permissionTags = data.permission_tags || []
   const schoolTags = data.school_tags || []
+  const classSections = [
+    { title: '我的任教班级', rows: classes, scoped: false },
+    { title: '权限范围班级', rows: scopedClasses, scoped: true },
+  ]
   const allDisplayClasses = useMemo(() => [...classes, ...scopedClasses], [classes, scopedClasses])
   const summary = data.summary
   const selectedClass: TeacherClassItem | undefined = useMemo(
@@ -64,25 +68,34 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
         </div>
 
         {(schoolTags.length > 0 || permissionTags.length > 0) && (
-          <List mode="card" header="权限标签与所属学校">
+          <List mode="card" header="授权职位与所属学校">
             {schoolTags.length > 0 && (
               <List.Item title="所属学校" extra={<Space wrap>{schoolTags.map(s => <Tag key={s} color="primary" fill="outline">{s}</Tag>)}</Space>} />
             )}
             {permissionTags.map(pt => (
               <List.Item
                 key={pt.id}
-                title={<Tag color="primary" fill="outline">{pt.name}</Tag>}
+                title={
+                  <div className="m-adm-tag-row">
+                    {(pt.titles?.length ? pt.titles : [pt.name]).map(title => (
+                      <Tag key={title} color="primary" fill="outline">{title}</Tag>
+                    ))}
+                  </div>
+                }
                 description={pt.summary}
               />
             ))}
           </List>
         )}
 
-        <List mode="card" header={classes.length > 0 ? `我的任教班级（${classes.length}）` : `权限范围班级（${scopedClasses.length}）`}>
-          {loading && allDisplayClasses.length === 0 ? (
-            <List.Item description="正在加载班级…" />
-          ) : (
-            (classes.length > 0 ? classes : scopedClasses).map(cls => (
+        {allDisplayClasses.length === 0 && (
+          <List mode="card">
+            <List.Item description={loading ? '正在加载班级…' : '当前授权范围内暂无符合选课条件的班级'} />
+          </List>
+        )}
+        {classSections.filter(section => section.rows.length).map(({ title, rows, scoped }) => (
+          <List mode="card" key={title} header={`${title}（${rows.length}）`}>
+            {rows.map(cls => (
               <List.Item
                 key={cls.id}
                 arrow
@@ -96,36 +109,11 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                     <strong>{cls.grade ? `${cls.grade} ` : ''}{cls.name}</strong>
                     {cls.homeroom && <Tag color="primary" fill="outline">班主任</Tag>}
                     {cls.all_subjects && !cls.homeroom && <Tag color="warning" fill="outline">全科可查</Tag>}
-                    {cls.subjects.map(sub => (
-                      <Tag key={sub} fill="outline">{sub}</Tag>
+                    {scoped && cls.schools?.map(s => <Tag key={s} fill="outline">{s}</Tag>)}
+                    {cls.subjects.map(sub => <Tag key={sub} fill="outline">{sub}</Tag>)}
+                    {cls.authorization_titles?.map(position => (
+                      <Tag key={position} color="primary" fill="outline">{position}</Tag>
                     ))}
-                  </div>
-                }
-                description={
-                  cls.latest_exam
-                    ? `${cls.student_count} 名学生 · 最近：${cls.latest_exam.project_name}`
-                    : `${cls.student_count} 名学生 · 暂无考试记录`
-                }
-              />
-            ))
-          )}
-        </List>
-        {classes.length > 0 && scopedClasses.length > 0 && (
-          <List mode="card" header={`权限范围班级（${scopedClasses.length}）`}>
-            {scopedClasses.map(cls => (
-              <List.Item
-                key={cls.id}
-                arrow
-                onClick={() => {
-                  setExamQuery('')
-                  setSelectedClassId(cls.id)
-                }}
-                extra={<span className="m-app-item-hint">{cls.exam_count} 场考试</span>}
-                title={
-                  <div className="m-adm-tag-row">
-                    <strong>{cls.grade ? `${cls.grade} ` : ''}{cls.name}</strong>
-                    {cls.all_subjects && <Tag color="warning" fill="outline">全科可查</Tag>}
-                    {cls.schools?.map(s => <Tag key={s} fill="outline">{s}</Tag>)}
                   </div>
                 }
                 description={
@@ -136,7 +124,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
               />
             ))}
           </List>
-        )}
+        ))}
       </section>
 
       <Popup
@@ -157,7 +145,10 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
             <strong>{selectedClass ? `${selectedClass.grade ? `${selectedClass.grade} ` : ''}${selectedClass.name}` : '历史考试'}</strong>
             {selectedClass && (
               <div className="m-app-sheet-sub">
-                {selectedClass.homeroom ? '班主任（可看全科）' : `任教：${selectedClass.subjects.join('、') || '—'}`} · {selectedClass.student_count} 人
+                {selectedClass.homeroom ? '班主任（可看全科）' : scopedClasses.includes(selectedClass)
+                  ? `可查科目：${selectedClass.all_subjects ? '全科' : selectedClass.subjects.join('、')}`
+                  : `任教：${selectedClass.subjects.join('、') || '—'}`} · {selectedClass.student_count} 人
+                {!!selectedClass.authorization_titles?.length && <div>{selectedClass.authorization_titles.join('、')}</div>}
               </div>
             )}
           </div>

@@ -305,27 +305,94 @@ def _natural_class_key(cls_row: dict):
     return (str(cls_row.get('grade') or ''), parts)
 
 
+def _workspace_courses(db, classes, students):
+    """Return current class members and the subjects with at least one enrolment."""
+    from .class_memberships import class_type
+
+    members = {cid: set() for cid in classes}
+    for student in students:
+        primary = classes.get(student.get('class_id'))
+        if not primary:
+            continue
+        members[primary['id']].add(student['id'])
+        for cid in student.get('teaching_class_ids') or []:
+            cls = classes.get(cid)
+            if cls and class_type(cls) == 'teaching' and cls.get('grade_id') == primary.get('grade_id'):
+                members[cid].add(student['id'])
+
+    catalogs = {}
+    for entry in objects(db, 'electives'):
+        catalog = catalogs.setdefault(entry.get('grade_id'), {})
+        catalog[entry['subject'].strip()] = (
+            None if entry.get('kind_of_subject') == 'required' else set(entry.get('student_ids') or [])
+        )
+
+    courses = {}
+    for cid, cls in classes.items():
+        catalog = catalogs.get(cls.get('grade_id'))
+        if not members[cid]:
+            courses[cid] = set()
+        elif class_type(cls) == 'teaching':
+            courses[cid] = {cls['subject']}
+        elif catalog is not None:
+            courses[cid] = {
+                subject for subject, selected in catalog.items()
+                if selected is None or not members[cid].isdisjoint(selected)
+            }
+        # A grade without a catalog still uses its configured permission subjects.
+    return members, courses
+
+
+def _workspace_grants(ctx, courses, grades):
+    """Match each non-teaching grant independently, retaining its source for display."""
+    grants = {}
+    metadata = {}
+    for rule in ctx.rules:
+        if rule.is_teaching:
+            continue
+        grade_names = set()
+        matched = 0
+        for cid in rule.class_ids:
+            cls = ctx.classes_by_id[cid]
+            grade_names.add(grades.get(cls.get('grade_id'), cls.get('grade') or ''))
+            available = courses.get(cid)
+            if available is not None and not available:
+                continue
+            subjects = rule.subjects if available is None else rule.subjects & available
+            if not rule.all_subjects and not subjects:
+                continue
+            grants.setdefault(cid, []).append((rule, subjects))
+            matched += 1
+        titles = [
+            title for grade in sorted(grade_names)
+            for title in _position_titles(grade, rule.tag_name, ['全科'] if rule.all_subjects else rule.subjects)
+        ]
+        metadata[rule.tag_name] = {'titles': titles, 'class_count': matched}
+    tags = [{**tag, **metadata.get(tag['name'], {})} for tag in ctx.permission_tags]
+    return grants, tags
+
+
+def _position_titles(grade, role, subjects):
+    # Short titles are display-only. Course and permission matching uses the full subject name.
+    names = ['信息' if subject == '信息技术' else subject for subject in sorted(subjects)]
+    return list(dict.fromkeys('-'.join(filter(None, (grade, name, role))) for name in names))
+
+
 def build_teacher_workspace(db, user_id: str) -> dict:
     """Build teaching classes, permission-scoped classes, student counts, and exam history for the signed-in teacher."""
     from .school import entity_school_tags, group_students
     from .visibility import resolve_teacher_permissions, result_groups
 
     grades = {g['id']: g['name'] for g in objects(db, 'grades')}
-    all_classes = objects(db, 'classes')
     ctx = resolve_teacher_permissions(db, user_id)
-    taught_by_id = {c['id']: c for c in all_classes if c['id'] in ctx.taught_class_ids}
-    taught_classes = list(taught_by_id.values())
-    covered_ids = ctx.covered_class_ids()
-    scoped_only_ids = covered_ids - set(taught_by_id)
-    visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in covered_ids if cid in ctx.classes_by_id}
-
     students = objects(db, 'students')
     student_by_id = {s['id']: s for s in students}
     from .class_memberships import memberships
-    student_counts: dict[str, int] = {}
-    for s in students:
-        for cid in {s.get('class_id'), *(s.get('teaching_class_ids') or [])} & visible_classes_by_id.keys():
-            student_counts[cid] = student_counts.get(cid, 0) + 1
+    class_members, courses = _workspace_courses(db, ctx.classes_by_id, students)
+    grants, permission_tags = _workspace_grants(ctx, courses, grades)
+    taught_classes = [cls for cid, cls in ctx.classes_by_id.items() if cid in ctx.taught_class_ids]
+    scoped_only_ids = grants.keys() - ctx.taught_class_ids
+    visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in ctx.taught_class_ids | scoped_only_ids}
 
     visible_group_ids = result_groups(db, user_id, ctx=ctx) if visible_classes_by_id else set()
     subjects_by_id = {s['id']: s for s in objects(db, 'subjects')}
@@ -368,7 +435,11 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                     cids.add(cid)
         cids.update(cls['id'] for sid in sids for cls in memberships(student_by_id.get(sid, {}), ctx.classes_by_id, subj_name)
                     if cls['id'] in visible_classes_by_id)
-        allowed_cids = sorted(cid for cid in cids if ctx.can_view(cid, subj_name, published=is_published))
+        allowed_cids = sorted(
+            cid for cid in cids
+            if ctx.can_view(cid, subj_name, published=is_published)
+            and (cid not in scoped_only_ids or cid not in courses or subj_name in courses[cid])
+        )
         if not allowed_cids:
             continue
         resolved_card = resolve_conversion(db, card)
@@ -454,14 +525,20 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         grade_label = grades.get(cls.get('grade_id'), cls.get('grade', '')) or ''
         cls_tags = list(cls.get('tags') or [])
         schools = entity_school_tags(cls_tags, ctx.school_names)
-        all_subj = ctx.all_subjects_for_class(cid, published=True) or ctx.all_subjects_for_class(cid, published=False)
-        permitted_subjects: list[str] = list(cls_subjects)
-        if not all_subj:
-            for rule in ctx.rules:
-                if cid in rule.class_ids:
-                    for s in sorted(rule.subjects):
-                        if s not in permitted_subjects:
-                            permitted_subjects.append(s)
+        class_grants = grants.get(cid, [])
+        is_teaching_class = cls.get('class_type') == 'teaching'
+        all_subj = is_homeroom or (not is_teaching_class and any(rule.all_subjects for rule, _ in class_grants))
+        positions = []
+        for rule, subjects in class_grants:
+            role_subjects = subjects
+            if rule.all_subjects:
+                role_subjects = [cls['subject'] if is_teaching_class else '全科']
+            positions.extend(_position_titles(grade_label, rule.tag_name, role_subjects))
+        if cid in scoped_only_ids:
+            if is_teaching_class:
+                cls_subjects = [cls['subject']]
+            elif not all_subj:
+                cls_subjects = sorted({s for _, subjects in class_grants for s in subjects})
         return {
             'id': cid,
             'name': cls.get('name') or '',
@@ -471,8 +548,9 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'schools': schools,
             'homeroom': is_homeroom,
             'all_subjects': all_subj,
-            'subjects': permitted_subjects,
-            'student_count': student_counts.get(cid, 0),
+            'subjects': cls_subjects,
+            'authorization_titles': list(dict.fromkeys(positions)),
+            'student_count': len(class_members[cid]),
             'exam_count': len(cls_exams),
             'latest_exam': cls_exams[0] if cls_exams else None,
             'exams': cls_exams,
@@ -516,7 +594,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         },
         'subjects': all_subjects,
         'school_tags': ctx.teacher_schools,
-        'permission_tags': ctx.permission_tags,
+        'permission_tags': permission_tags,
         'classes': class_items,
         'scoped_classes': scoped_class_items,
         'recent_exams': recent_exams,

@@ -33,6 +33,7 @@ export type TeacherClassItem = {
   homeroom: boolean
   all_subjects?: boolean
   subjects: string[]
+  authorization_titles?: string[]
   student_count: number
   exam_count: number
   latest_exam: TeacherClassExam | null
@@ -42,6 +43,7 @@ export type TeacherClassItem = {
 export type TeacherPermissionTag = {
   id: string
   name: string
+  titles?: string[]
   color: string
   builtin: boolean
   include_unpublished: boolean
@@ -82,6 +84,19 @@ function toPageTarget(hash: string) {
 
 function classTitle(cls: { grade?: string; name: string }) {
   return [cls.grade, cls.name].filter(Boolean).join(' · ')
+}
+
+function AuthorizationTitles({ titles, color = 'cyan' }: { titles?: string[]; color?: string }) {
+  if (!titles?.length) return null
+  return (
+    <div className="teacher-class-card-subjects">
+      {titles.map(title => (
+        <Tag key={title} color={color} style={{ marginInlineEnd: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+          {title}
+        </Tag>
+      ))}
+    </div>
+  )
 }
 
 export function TeacherWorkspacePanel({
@@ -157,16 +172,13 @@ export function TeacherWorkspacePanel({
                 ))}
               </Space>
             )}
-            {permissionTags.length > 0 && (
-              <Space size={[8, 6]} wrap>
-                <Typography.Text type="secondary">成绩查看权限：</Typography.Text>
-                {permissionTags.map(pt => (
-                  <Tag key={pt.id} color={pt.color || 'cyan'} style={{ marginInlineEnd: 0 }}>
-                    {pt.name}：{pt.summary}
-                  </Tag>
-                ))}
+            {permissionTags.map(pt => (
+              <Space key={pt.id} size={[8, 6]} wrap>
+                <Typography.Text type="secondary">授权职位</Typography.Text>
+                <AuthorizationTitles titles={pt.titles?.length ? pt.titles : [pt.name]} color={pt.color} />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{pt.summary}</Typography.Text>
               </Space>
-            )}
+            ))}
           </Space>
         </Card>
       )}
@@ -248,6 +260,7 @@ export function TeacherWorkspacePanel({
                     <span>{cls.exam_count} 场历史考试</span>
                   </div>
 
+                  <AuthorizationTitles titles={cls.authorization_titles} />
                   {cls.subjects.length > 0 && (
                     <div className="teacher-class-card-subjects">
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -299,7 +312,7 @@ export function TeacherWorkspacePanel({
             })}
           </div>
         ) : (
-          <Empty description={loading ? '正在加载班级…' : '当前账号暂未绑定任教班级或成绩权限范围，请联系管理员在「人员与班级」中配置'} />
+          <Empty description={loading ? '正在加载班级…' : permissionTags.length ? '当前授权范围内暂无符合选课条件的班级' : '当前账号暂未绑定任教班级或成绩权限范围，请联系管理员在「人员与班级」中配置'} />
         )}
       </Card>
 
@@ -407,9 +420,10 @@ export function TeacherWorkspacePanel({
                     {activeClass.student_count} 名学生 · {activeClass.exam_count} 场历史考试
                   </Typography.Text>
                 </Space>
+                <AuthorizationTitles titles={activeClass.authorization_titles} />
                 {activeClass.subjects.length > 0 && (
                   <Space size={6} wrap>
-                    <Typography.Text type="secondary">任教科目：</Typography.Text>
+                    <Typography.Text type="secondary">{scopedClasses.includes(activeClass) ? '可查科目' : '任教科目'}</Typography.Text>
                     <ClassTags tags={activeClass.subjects} empty={null} />
                   </Space>
                 )}
