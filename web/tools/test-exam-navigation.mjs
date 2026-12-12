@@ -108,6 +108,8 @@ for (const grade of [{gradeId:'高一 / A'},{}]) {
   assert.deepEqual(readLocation(examPath({...normal,scanTab:'correct'})), {page:'exams',...normal})
 }
 assert.deepEqual(readLocation('#/people/grades'), {page:'people',section:'grades'})
+assert.deepEqual(readLocation('#/people/users'), {page:'people',section:'users'})
+assert.deepEqual(readLocation('#/people/teaching'), {page:'people',section:'teaching'})
 assert.deepEqual(readLocation('#/people'), {page:'people'})
 assert.deepEqual(readLocation('#/people/unknown'), {page:'people'})
 assert.deepEqual(readLocation('#/settings/devices'), {page:'settings',section:'devices'})

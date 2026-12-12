@@ -1,0 +1,226 @@
+.teacher-editor {
+  --teacher-gutter: 24px;
+  --teacher-accent: var(--accent, #0866ff);
+  max-width: calc(100vw - 24px);
+}
+
+.teacher-editor .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+.teacher-editor .ant-modal-header {
+  padding: 20px var(--teacher-gutter) 0;
+  margin-bottom: 6px;
+}
+
+.teacher-identity,
+.teacher-identity-info > div,
+.teacher-position-heading,
+.teacher-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.teacher-identity {
+  padding-inline-end: 34px;
+  gap: 12px;
+}
+
+.teacher-avatar {
+  display: grid;
+  flex: 0 0 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 600;
+  font-size: 19px;
+  color: var(--teacher-accent);
+  background: color-mix(in srgb, var(--teacher-accent) 10%, var(--surface));
+}
+
+.teacher-identity-info {
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.teacher-identity-info strong,
+.teacher-identity-info > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.teacher-identity-info strong {
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.teacher-identity-info > span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.teacher-editor .ant-tabs > .ant-tabs-nav {
+  margin: 0;
+  padding-inline: var(--teacher-gutter);
+}
+
+.teacher-editor .ant-tabs-tabpane {
+  height: clamp(170px, 100dvh - 222px, 494px);
+  padding: 18px var(--teacher-gutter) 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 54px 12px;
+}
+
+.teacher-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.teacher-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+}
+
+.teacher-field > label,
+.teacher-field > span:first-child {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.teacher-field label .anticon {
+  margin-left: 6px;
+  color: var(--text-tertiary);
+  cursor: help;
+}
+
+.teacher-field .ant-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.teacher-profile {
+  margin-bottom: 20px;
+}
+
+.teacher-hint,
+.teacher-grant,
+.teacher-editor-actions > div {
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  margin: 0;
+}
+
+.teacher-affiliation {
+  margin-top: 14px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+.teacher-grant,
+.teacher-school-note {
+  margin-top: 8px;
+}
+
+.teacher-grant {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border-strong);
+}
+
+.teacher-positions {
+  margin-top: 18px;
+}
+
+.teacher-position,
+.teacher-password {
+  border-top: 1px solid var(--border-subtle);
+  padding-block: 14px;
+}
+
+.teacher-position-heading {
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.teacher-position-heading label {
+  cursor: pointer;
+}
+
+.teacher-position-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 10px;
+  gap: 12px;
+}
+
+.teacher-account {
+  display: grid;
+  gap: 22px;
+}
+
+.teacher-account .ant-input[readonly] {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+.teacher-password [data-teacher-field] {
+  margin-top: 12px;
+}
+
+.teacher-editor .ant-modal-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding: 14px var(--teacher-gutter);
+  margin: 0;
+}
+
+.teacher-editor-actions > div {
+  flex: 1;
+  text-align: left;
+}
+
+.teacher-editor-actions .ant-btn {
+  min-width: 80px;
+  margin: 0;
+}
+
+.teacher-editor-actions [role="alert"],
+.teacher-account [role="alert"] {
+  color: var(--danger, #dc3535);
+}
+
+@media (max-width: 640px) {
+  .teacher-editor {
+    --teacher-gutter: 14px;
+    margin: 0 auto;
+  }
+
+  .teacher-editor .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: 18px;
+  }
+
+  .teacher-editor .ant-tabs-tabpane {
+    padding-top: 14px;
+  }
+
+  .teacher-fields {
+    gap: 10px;
+  }
+
+  .teacher-position-fields,
+  .teacher-affiliation,
+  .teacher-account .teacher-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .teacher-editor-actions .ant-btn {
+    min-width: 64px;
+  }
+}
