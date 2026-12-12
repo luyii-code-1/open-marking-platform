@@ -194,10 +194,11 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
         cls=classes[class_id];grade=grade_key(cls)
         subject=subject_obj['name'].strip()
         from .class_memberships import class_type, score_rows, class_rows
-        if class_type(cls)=='teaching' and cls.get('subject')!=subject:
+        from .subject_scope import covers_subject, matches_teaching_class
+        if not matches_teaching_class(cls, subject):
             raise HTTPException(403,'班级科目与题卡不一致')
         peers={cid:c for cid,c in classes.items() if grade_key(c)==grade and class_type(c)==class_type(cls)
-               and (class_type(c)!='teaching' or c.get('subject')==subject)}
+               and matches_teaching_class(c, subject)}
         if allowed is None:
             all_classes=True
             ids=set(peers)
@@ -206,7 +207,7 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
             from .visibility import has_grade_wide_subject, resolve_teacher_permissions
             ctx=resolve_teacher_permissions(db,current['id'])
             teaching_peers=[c for cid,c in peers.items() if
-                cid in allowed and subject in c.get('teaching',{}).get(current['id'],{}).get('subjects',[])
+                cid in allowed and covers_subject(c.get('teaching',{}).get(current['id'],{}).get('subjects',[]),subject)
             ]
             ids=allowed.intersection(peers)
             all_classes=bool(grade[1]) and has_grade_wide_subject(db,current['id'],cls.get('grade_id'),subject,ctx=ctx)

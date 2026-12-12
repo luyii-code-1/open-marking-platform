@@ -88,8 +88,9 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
                     page = db.put(conn, 'pages', {'selections': {q1['id']: ['A'] if score == 10 else ['B']}})
                     db.put(conn, 'submissions', {'group_id': grp['id'], 'template_id': tpl['id'], 'student_id': stu['id'], 'candidate_number': stu['candidate_number'], 'pages': [page['id']], 'status': 'ready', 'objective_overrides': {q1['id']: ['A']}})
 
-        # Manager configures teacher profiles (allowed for teacher, forbidden for admin/manager)
+        # Only the system administrator may change teaching assignments and grants.
         assert client.put(f"/api/v1/teaching/teacher/{manager_u['id']}", json={'tags': ['年级段长']}, headers=manager_h).status_code == 403
+        assert client.put(f"/api/v1/teaching/teacher/{subj_leader['id']}", json={'tags': ['学科组长']}, headers=manager_h).status_code == 403
 
         # subj_leader: 一中 + 学科组长 (inherits 高一, 数学, 一中)
         r = client.put(f"/api/v1/teaching/teacher/{subj_leader['id']}", json={
@@ -98,7 +99,7 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
             'school_tags': ['一中'],
             'tags': ['学科组长'],
             'permission_scopes': {'subject_leader': {'grade_ids': [], 'subjects': [], 'school_mode': 'inherit', 'school_tags': []}},
-        }, headers=manager_h)
+        }, headers=admin_h)
         assert r.status_code == 200, r.text
 
         # grade_leader: 一中 + 年级段长 (inherits 高一, 一中 -> all subjects in 一中 高一)
@@ -107,6 +108,7 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
             'grade_ids': [g1['id']],
             'school_tags': ['一中'],
             'tags': ['年级段长'],
+            'permission_scopes': {'grade_leader': {'subject_mode': 'all'}},
         }, headers=admin_h).status_code == 200
 
         # detached_leader: no taught classes, explicit scope across both schools for 高一数学
@@ -148,11 +150,13 @@ def test_builtin_and_custom_permission_tags_with_multi_school_scope(tmp_path, mo
         assert client.get('/api/v1/results', params={'group_id': grp_phys_pub['id']}, headers=subj_h).status_code == 403
         assert client.get('/api/v1/results', params={'group_id': grp_g2_math['id']}, headers=subj_h).status_code == 403
 
-        # 2. Verify subj_leader paper-lesson on unpublished card & school-restricted peer comparison
+        # 2. Lessons require publication even when the teacher may already review results.
         lesson_unpub = client.get('/api/v1/analysis/paper-lesson', params={'group_id': grp_math_unpub['id'], 'class_id': c_a2['id']}, headers=subj_h)
-        assert lesson_unpub.status_code == 200, lesson_unpub.text
+        assert lesson_unpub.status_code == 403
+        lesson_pub = client.get('/api/v1/analysis/paper-lesson', params={'group_id': grp_math_pub['id'], 'class_id': c_a2['id']}, headers=subj_h)
+        assert lesson_pub.status_code == 200, lesson_pub.text
         # Peers should NOT include 二中 (c_b1) because subj_leader is scoped to 一中
-        assert '二中' not in lesson_unpub.text and '2001' not in lesson_unpub.text
+        assert '二中' not in lesson_pub.text and '2001' not in lesson_pub.text
 
         # 3. Verify grade_leader sees all subjects (math + phys) in 一中 高一 (published & unpublished), NOT 二中, NOT 高二
         assert {r['candidate_number'] for r in client.get('/api/v1/results', params={'group_id': grp_math_pub['id']}, headers=grade_h).json()} == {'1001', '1002'}

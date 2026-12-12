@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field
 from .db import connect, get, objects, put
 from .dependencies import admin, user
 from .student_import import read_file
+from .class_memberships import teaching_subjects
+from .subject_scope import covers_subject, subject_labels
 
 router = APIRouter(prefix='/api/v1/teaching')
 HEADERS = ['教师账号', '年级', '班级', '任教学科', '是否班主任']
@@ -33,6 +35,66 @@ class TeacherProfileConfig(BaseModel):
     class_ids: list[str] | None = None
     homeroom_class_ids: list[str] | None = None
     assignments: list[TeacherClassAssignment] | None = None
+    previous_assignments: list[TeacherClassAssignment] | None = None
+
+
+def _assignment_map(items):
+    result = {}
+    for item in items:
+        if item.class_id in result:
+            raise HTTPException(422, '同一班级只能配置一次任教关系')
+        result[item.class_id] = {
+            'subjects': sorted({s.strip() for s in item.subjects if s.strip()}),
+            'homeroom': item.homeroom,
+        }
+    return result
+
+
+def default_class_subjects(cls, profile_subjects):
+    if cls.get('class_type') == 'teaching':
+        return [cls['subject']]
+    if len(profile_subjects) != 1:
+        raise HTTPException(422, f"请为{cls.get('name', '')}单独指定任教科目")
+    return list(profile_subjects)
+
+
+def _teacher_assignments(config, classes, teacher_id, profile_subjects):
+    current = {}
+    for cid, cls in classes.items():
+        roles = cls.get('teaching') or {}
+        if teacher_id in roles or teacher_id in (cls.get('teacher_ids') or []):
+            role = roles.get(teacher_id) or {}
+            current[cid] = {
+                'subjects': sorted({s.strip() for s in role.get('subjects') or [] if s.strip()}),
+                'homeroom': bool(role.get('homeroom')),
+            }
+    if config.previous_assignments is not None and _assignment_map(config.previous_assignments) != current:
+        raise HTTPException(409, '任教关系已更新，请刷新后重新编辑')
+    if config.assignments is not None:
+        if config.class_ids is not None or config.homeroom_class_ids is not None:
+            raise HTTPException(422, '逐班任教设置与班级列表请选用一种方式提交')
+        target = _assignment_map(config.assignments)
+    else:
+        # Older clients only send a class list. Preserve the subjects of existing assignments.
+        taught = (set(config.class_ids) if config.class_ids is not None else
+                  {cid for cid, r in current.items() if r['subjects'] or not r['homeroom']})
+        homerooms = (set(config.homeroom_class_ids) if config.homeroom_class_ids is not None else
+                     {cid for cid, r in current.items() if r['homeroom']})
+        target = {}
+        for cid in taught | homerooms:
+            if cid not in classes:
+                raise HTTPException(422, f'班级不存在：{cid}')
+            subjects = current.get(cid, {}).get('subjects', [])
+            if cid in taught and cid not in current:
+                subjects = default_class_subjects(classes[cid], profile_subjects)
+            target[cid] = {'subjects': subjects if cid in taught else [], 'homeroom': cid in homerooms}
+    for cid, role in target.items():
+        if cid not in classes:
+            raise HTTPException(422, f'班级不存在：{cid}')
+        teaching_subjects(classes[cid], role['subjects'], role['homeroom'])
+        if not role['subjects'] and not role['homeroom'] and role != current.get(cid):
+            raise HTTPException(422, '请选择任教学科或班主任')
+    return target, current
 
 
 def _clean_leader_scope(raw: object, valid_grades: set[str], allow_subjects: bool) -> dict:
@@ -65,9 +127,13 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
     if actor_role == 'manager' and row['role'] != 'teacher':
         raise HTTPException(403, '管理教师只能维护普通教师配置')
     existing_profile = get(db, teacher_id, 'teacher-profiles') or {}
-    clean_subjects = sorted({s.strip() for s in config.subjects if s and s.strip()})
+
+    def profile_values(key):
+        return getattr(config, key) if key in config.model_fields_set else existing_profile.get(key) or []
+
+    clean_subjects = sorted({s.strip() for s in profile_values('subjects') if s and s.strip()})
     valid_grades = {g['id'] for g in objects(db, 'grades')}
-    clean_grade_ids = [gid for gid in dict.fromkeys(config.grade_ids) if gid in valid_grades]
+    clean_grade_ids = [gid for gid in dict.fromkeys(profile_values('grade_ids')) if gid in valid_grades]
     raw_school_tags = existing_profile.get('school_tags') or [] if config.school_tags is None else config.school_tags
     clean_school_tags = sorted({s.strip() for s in raw_school_tags if s and s.strip()})[:20]
 
@@ -88,7 +154,7 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
     school_name_set = {t['name'] for t in existing_tags_by_name.values() if t.get('category') == 'school'}
     for t in clean_school_tags:
         school_name_set.add(t)
-    clean_tags = sorted({t.strip() for t in config.tags if t and t.strip() and t.strip() != '班主任' and t.strip() not in school_name_set})[:20]
+    clean_tags = sorted({t.strip() for t in profile_values('tags') if t and t.strip() and t.strip() != '班主任' and t.strip() not in school_name_set})[:20]
 
     if config.permission_scopes is not None:
         raw_scopes = config.permission_scopes if isinstance(config.permission_scopes, dict) else {}
@@ -114,46 +180,16 @@ def save_teacher_profile(db, teacher_id: str, config: TeacherProfileConfig, acto
     if config.assignments is not None or config.class_ids is not None or config.homeroom_class_ids is not None:
         all_classes = objects(db, 'classes')
         class_by_id = {c['id']: c for c in all_classes}
-        target: dict[str, dict] = {}
-        if config.assignments is not None:
-            for item in config.assignments:
-                if item.class_id not in class_by_id:
-                    raise HTTPException(422, f'班级不存在：{item.class_id}')
-                subs = sorted({s.strip() for s in item.subjects if s and s.strip()})
-                from .class_memberships import teaching_subjects
-                teaching_subjects(class_by_id[item.class_id], subs, item.homeroom)
-                if not subs and not item.homeroom:
-                    continue
-                target[item.class_id] = {'subjects': subs, 'homeroom': bool(item.homeroom)}
-        else:
-            taught_set = set(config.class_ids or [])
-            homeroom_set = set(config.homeroom_class_ids or [])
-            for cid in taught_set | homeroom_set:
-                if cid not in class_by_id:
-                    raise HTTPException(422, f'班级不存在：{cid}')
-                existing_role = (class_by_id[cid].get('teaching') or {}).get(teacher_id) or {}
-                if cid in taught_set:
-                    subs = clean_subjects or sorted({s.strip() for s in existing_role.get('subjects', []) if s and s.strip()})
-                else:
-                    subs = sorted({s.strip() for s in existing_role.get('subjects', []) if s and s.strip()})
-                is_homeroom = cid in homeroom_set
-                from .class_memberships import teaching_subjects
-                if class_by_id[cid].get('class_type') == 'teaching' and cid in taught_set:
-                    subs = [class_by_id[cid]['subject']]
-                teaching_subjects(class_by_id[cid], subs, is_homeroom)
-                if not subs and not is_homeroom:
-                    continue
-                target[cid] = {'subjects': subs, 'homeroom': is_homeroom}
+        target, current = _teacher_assignments(config, class_by_id, teacher_id, clean_subjects)
 
         for cls in all_classes:
             cid = cls['id']
             roles = dict(cls.get('teaching') or {})
             ids = set(cls.get('teacher_ids') or [])
-            old_role = roles.get(teacher_id)
             old_in = teacher_id in ids
             if cid in target:
                 new_role = target[cid]
-                if old_role != new_role or not old_in:
+                if current.get(cid) != new_role or not old_in:
                     roles[teacher_id] = new_role
                     ids.add(teacher_id)
                     cls['teaching'] = roles
@@ -178,7 +214,6 @@ def save(db, relation, actor, remove=False):
         raise HTTPException(422, '班级或教师账号不存在')
     subjects = sorted({s.strip() for s in relation.subjects if s.strip()})
     if not remove:
-        from .class_memberships import teaching_subjects
         teaching_subjects(cls, subjects, relation.homeroom)
     if not remove and not subjects and not relation.homeroom:
         raise HTTPException(422, '请选择任教学科或班主任')
@@ -199,8 +234,18 @@ def save(db, relation, actor, remove=False):
 def mine(current=Depends(user)):
     with connect() as db:
         grades = {g['id']: g['name'] for g in objects(db, 'grades')}
-        return [dict(class_id=c['id'], class_name=c['name'], grade=grades.get(c.get('grade_id'), c.get('grade')), **c.get('teaching', {}).get(current['id'], {}))
-                for c in objects(db, 'classes') if current['id'] in c.get('teacher_ids', [])]
+        profile = get(db, current['id'], 'teacher-profiles') or {}
+        rows = []
+        for cls in objects(db, 'classes'):
+            if current['id'] not in cls.get('teacher_ids', []):
+                continue
+            role = cls.get('teaching', {}).get(current['id'], {})
+            rows.append({
+                **role, 'class_id': cls['id'], 'class_name': cls['name'],
+                'grade': grades.get(cls.get('grade_id'), cls.get('grade')),
+                'subject_labels': subject_labels(role.get('subjects') or [], profile.get('subjects') or []),
+            })
+        return rows
 
 
 @router.put('/relation')
@@ -332,7 +377,11 @@ def _workspace_courses(db, classes, students):
         catalog = catalogs.get(cls.get('grade_id'))
         if class_type(cls) == 'teaching':
             subject = cls['subject']
-            catalog = {subject: (catalog or {}).get(subject)}
+            if catalog and subject in catalog:
+                catalog = {subject: catalog[subject]}
+            else:
+                selected = [ids for name, ids in (catalog or {}).items() if covers_subject((subject,), name)]
+                catalog = {subject: set().union(*selected) if selected and None not in selected else None}
         if catalog is None and members[cid]:
             # Grades without a catalog still use their configured permission subjects.
             continue
@@ -359,7 +408,9 @@ def _workspace_grants(ctx, courses, grades):
             available = courses.get(cid)
             if available is not None and not available:
                 continue
-            subjects = rule.subjects if available is None else rule.subjects.intersection(available)
+            subjects = rule.subjects if available is None else {
+                subject for subject in available if covers_subject(rule.subjects, subject)
+            }
             if not rule.all_subjects and not subjects:
                 continue
             grants.setdefault(cid, []).append((rule, subjects))
@@ -373,9 +424,8 @@ def _workspace_grants(ctx, courses, grades):
     return grants, tags
 
 
-def _position_titles(grade, role, subjects):
-    # Short titles are display-only. Course and permission matching uses the full subject name.
-    names = ['信息' if subject == '信息技术' else subject for subject in sorted(subjects)]
+def _position_titles(grade, role, subjects, directions=()):
+    names = subject_labels(sorted(subjects), directions, title=True)
     return list(dict.fromkeys('-'.join(filter(None, (grade, name, role))) for name in names))
 
 
@@ -439,7 +489,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         allowed_cids = sorted(
             cid for cid in cids
             if ctx.can_view(cid, subj_name, published=is_published)
-            and (cid not in scoped_only_ids or cid not in courses or subj_name in courses[cid])
+            and (cid not in scoped_only_ids or cid not in courses or covers_subject(courses[cid], subj_name))
         )
         if not allowed_cids:
             continue
@@ -536,7 +586,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             role_subjects = subjects
             if rule.all_subjects:
                 role_subjects = [cls['subject'] if is_teaching_class else '全科']
-            positions.extend(_position_titles(grade_label, rule.tag_name, role_subjects))
+            positions.extend(_position_titles(grade_label, rule.tag_name, role_subjects, rule.subjects))
         students_in_scope = class_members[cid]
         if cid in scoped_only_ids:
             if is_teaching_class:
@@ -557,6 +607,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'homeroom': is_homeroom,
             'all_subjects': all_subj,
             'subjects': cls_subjects,
+            'subject_labels': subject_labels(cls_subjects, profile.get('subjects') or []),
             'authorization_titles': list(dict.fromkeys(positions)),
             'student_count': len(students_in_scope),
             'exam_count': len(cls_exams),

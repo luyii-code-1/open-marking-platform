@@ -112,7 +112,7 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                     {cls.homeroom && <Tag color="primary" fill="outline">班主任</Tag>}
                     {cls.all_subjects && !cls.homeroom && <Tag color="warning" fill="outline">全科可查</Tag>}
                     {scoped && cls.schools?.map(s => <Tag key={s} fill="outline">{s}</Tag>)}
-                    {cls.subjects.map(sub => <Tag key={sub} fill="outline">{sub}</Tag>)}
+                    {(cls.subject_labels ?? cls.subjects).map(sub => <Tag key={sub} fill="outline">{sub}</Tag>)}
                     {cls.authorization_titles?.map(position => (
                       <Tag key={position} color="primary" fill="outline">{position}</Tag>
                     ))}
@@ -146,8 +146,8 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
             {selectedClass && (
               <div className="m-app-sheet-sub">
                 {selectedClass.homeroom ? '班主任（可看全科）' : scopedClasses.includes(selectedClass)
-                  ? `可查科目：${selectedClass.all_subjects ? '全科' : selectedClass.subjects.join('、')}`
-                  : `任教：${selectedClass.subjects.join('、') || '—'}`} · {selectedClass.student_count} 人
+                  ? `可查科目：${selectedClass.all_subjects ? '全科' : (selectedClass.subject_labels ?? selectedClass.subjects).join('、')}`
+                  : `任教：${(selectedClass.subject_labels ?? selectedClass.subjects).join('、') || '—'}`} · {selectedClass.student_count} 人
                 {!!selectedClass.authorization_titles?.length && <div>{selectedClass.authorization_titles.join('、')}</div>}
               </div>
             )}

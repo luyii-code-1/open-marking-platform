@@ -5,6 +5,54 @@ from server import db
 from test_exam_status import exam
 
 
+def test_technology_results_share_permissions_within_original_classes(exam):
+    request = exam['request']
+    grade = request('POST', 'grades', {'name': '高三'})['id']
+    primary = exam['classroom']['id']
+    request('PUT', 'classes/' + primary, {'grade_id': grade})
+    other = request('POST', 'classes', {'name': '二班', 'grade_id': grade})['id']
+    walk = request('POST', 'classes', {
+        'name': '技术走班', 'grade_id': grade, 'class_type': 'teaching', 'subject': '技术',
+    })['id']
+    student = request('GET', 'students')[0]['id']
+    request('PUT', 'students/' + student, {'teaching_class_ids': [walk]})
+    names = ('技术', '信息技术', '通用技术')
+    cards = {}
+    for name in names:
+        subject = request('POST', 'subjects', {'name': name, 'project_id': exam['project']['id']})
+        card, _ = exam['card'](subject['id'])
+        request('POST', 'results/publish', {'group_id': card['id']})
+        cards[name] = card['id']
+    credentials = {'username': 'tech', 'password': 'technology-password', 'name': '技术教师'}
+    teacher = request('POST', 'users', credentials)
+    auth = {'Authorization': 'Bearer ' + request('POST', 'auth/login', credentials)['token']}
+    path = 'teaching/teacher/' + teacher['id']
+    from server.visibility import resolve_teacher_permissions
+    for assigned, cid in [('信息技术', primary), ('通用技术', primary), ('技术', walk)]:
+        request('PUT', path, {'subjects': ['通用技术' if cid == walk else assigned],
+                              'assignments': [{'class_id': cid, 'subjects': [assigned]}]})
+        with db.connect() as connection:
+            scope = resolve_teacher_permissions(connection, teacher['id'])
+            for name in names:
+                assert scope.allowed_classes(name) == {cid}
+                assert scope.can_view(cid, name) and not scope.can_view(other, name)
+            assert not scope.allowed_classes('数学')
+            assert not scope.allowed_classes('技术基础')
+        workspace = request('GET', 'teaching/my-workspace', auth=auth)
+        cls, = workspace['classes']
+        assert cls['subject_labels'] == ['技术（' + ('通用技术' if cid == walk else assigned) + '方向）']
+        assert request('GET', 'teaching/mine', auth=auth)[0]['subject_labels'] == cls['subject_labels']
+        assert {c['subject'] for c in cls['exams'][0]['cards']} == set(names)
+        catalog = request('GET', 'analysis/class-catalog', auth=auth)['projects'][0]
+        assert {c['id'] for c in catalog['classes']} == {cid}
+        assert {c['subject'] for c in catalog['cards']} == set(names)
+    query = f"group_id={cards['信息技术']}&class_id={walk}"
+    request('GET', 'analysis/paper-lesson?' + query, auth=auth)
+    request('GET', f"analysis/groups/{cards['通用技术']}/students/{student}/answer-sheet", auth=auth)
+    request('PUT', 'students/' + student, {'teaching_class_ids': []})
+    request('GET', f"analysis/groups/{cards['通用技术']}/students/{student}/answer-sheet", status=403, auth=auth)
+
+
 def test_walking_class_membership_controls_subject_scores_and_rank(exam):
     request = exam['request']
     project = exam['project']['id']

@@ -28,7 +28,7 @@ export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:Use
         {myPermissions.data.school_tags.length>0&&<Space wrap size={6}><Typography.Text type="secondary">所属学校：</Typography.Text>{myPermissions.data.school_tags.map(s=><Tag key={s} color="geekblue">{s}</Tag>)}</Space>}
         {myPermissions.data.permission_tags.length>0&&<Space wrap size={6}><Typography.Text type="secondary">权限标签：</Typography.Text>{myPermissions.data.permission_tags.map(t=><Tag key={t.id} color={t.color||'cyan'}>{t.name}（{t.summary}）</Tag>)}</Space>}
       </Space>}
-      <Table rowKey={r=>r.class_id} dataSource={teaching.data} loading={teaching.loading} columns={[{title:'年级',dataIndex:'grade'},{title:'行政班',dataIndex:'class_name'},{title:'任教学科',render:(_,r)=>r.subjects?.join('、')||(r.homeroom?'—':'待补全')},{title:'班主任',render:(_,r)=>r.homeroom?'是':'—'}]}/></Card>}
+      <Table rowKey={r=>r.class_id} dataSource={teaching.data} loading={teaching.loading} columns={[{title:'年级',dataIndex:'grade'},{title:'班级',dataIndex:'class_name'},{title:'任教学科',render:(_,r)=>(r.subject_labels??r.subjects)?.join('、')||(r.homeroom?'—':'待补全')},{title:'班主任',render:(_,r)=>r.homeroom?'是':'—'}]}/></Card>}
     <Card title="账号安全"><Form layout="vertical" disabled={passwordAction.busy||action.busy} onFinish={values=>act('password',async()=>{await send('/auth/password',values);message.success('密码已修改，请重新登录');onLogout()})}>
       <Form.Item name="password" label="当前密码" rules={[{required:true}]}><Input.Password autoComplete="current-password"/></Form.Item>
       <Form.Item name="new_password" label="新密码" rules={[{required:true,min:10}]}><Input.Password autoComplete="new-password"/></Form.Item>

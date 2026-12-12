@@ -2,6 +2,7 @@
 from fastapi import HTTPException
 from .db import get, objects, put
 from .dependencies import require
+from .subject_scope import matches_teaching_class
 
 
 def class_type(cls):
@@ -68,7 +69,7 @@ def teaching_subjects(cls, subjects, homeroom=False):
 def memberships(student, classes, subject):
     return [classes[cid] for cid in student.get('teaching_class_ids', [])
             if cid in classes and class_type(classes[cid]) == 'teaching'
-            and classes[cid].get('subject') == subject
+            and matches_teaching_class(classes[cid], subject)
             and classes[cid].get('grade_id') == classes.get(student.get('class_id'), {}).get('grade_id')]
 
 

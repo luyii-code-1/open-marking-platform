@@ -13,6 +13,7 @@ import { send, useResource, type Row } from './api'
 import { EntityTable, ErrorNotice } from './EntityTable'
 import { MultipleRecordSelect, RecordSelect } from './RecordSelect'
 import type { FilterField, FilterValues } from './recordFilters'
+import { buildTeacherAssignments, readTeacherAssignments, type TeacherAssignment } from './teacherAssignments'
 
 type LeaderScopeState = {
   grade_ids: string[]
@@ -103,6 +104,8 @@ export function Personnel({
   const [teacherIsGradeLeader, setTeacherIsGradeLeader] = useState(false)
   const [gradeLeaderScope, setGradeLeaderScope] = useState<LeaderScopeState>(DEFAULT_LEADER_SCOPE)
   const [teacherClassIds, setTeacherClassIds] = useState<string[]>([])
+  const [previousAssignments, setPreviousAssignments] = useState<TeacherAssignment[]>([])
+  const [classSubjects, setClassSubjects] = useState<Record<string, string[]>>({})
   const [teacherIsHomeroom, setTeacherIsHomeroom] = useState(false)
   const [teacherHomeroomClassIds, setTeacherHomeroomClassIds] = useState<string[]>([])
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([])
@@ -170,7 +173,7 @@ export function Personnel({
   }
 
   const subjectChoices = [
-    ...new Set([...subjectTags.data.map(t => t.name), ...subjects.data.map(s => s.name), ...SUBJECT_PRESETS].filter(Boolean)),
+    ...new Set([...subjectTags.data.map(t => t.name), ...subjects.data.map(s => s.name), ...SUBJECT_PRESETS, '技术', '信息技术', '通用技术'].filter(Boolean)),
   ].map(value => ({
     label: String(value),
     value: String(value),
@@ -425,10 +428,25 @@ export function Personnel({
   }
 
   async function save() {
-    if (!selected) return
+    if (!selected || busy) return
     setBusy(true)
     try {
-      await send(
+      const editingTeacher = kind === 'users' && ['teacher', 'manager'].includes(role)
+      const assignments = editingTeacher ? buildTeacherAssignments(
+        classes.data, teacherClassIds, teacherIsHomeroom ? teacherHomeroomClassIds : [], classSubjects,
+      ) : []
+      if (editingTeacher) {
+        const missing = assignments.find(a => !a.subjects.length && !a.homeroom &&
+          !previousAssignments.some(old => old.class_id === a.class_id && !old.subjects.length && !old.homeroom))
+        if (missing) throw new Error(`请为${classLabel(missing.class_id)}选择任教科目`)
+        if (teacherIsSubjectLeader && subjectLeaderScope.subject_mode === 'selected' && !subjectLeaderScope.subjects.length) {
+          throw new Error('请为学科组长指定负责学科')
+        }
+        if (teacherIsGradeLeader && gradeLeaderScope.subject_mode === 'selected' && !gradeLeaderScope.subjects.length) {
+          throw new Error('请为年级段长指定负责学科')
+        }
+      }
+      if (kind !== 'users' || name !== selected.name || role !== selected.role) await send(
         `/${kind}/${selected.id}`,
         kind === 'classes'
           ? {
@@ -459,15 +477,7 @@ export function Personnel({
         'PUT',
       )
       if (kind === 'users' && password) await send(`/users/${selected.id}/reset-password`, { password })
-      if (kind === 'users' && (['teacher', 'manager'].includes(role))) {
-        if (teacherIsSubjectLeader && subjectLeaderScope.subject_mode === 'selected' && !subjectLeaderScope.subjects.length) {
-          message.warning('学科组长选择“手动指定学科”时请至少选择一门科目')
-          return
-        }
-        if (teacherIsGradeLeader && gradeLeaderScope.subject_mode === 'selected' && !gradeLeaderScope.subjects.length) {
-          message.warning('年级段长选择“手动指定学科”时请至少选择一门科目')
-          return
-        }
+      if (editingTeacher) {
         const mergedTags = [
           ...teacherCustomTags.filter(t => !BUILTIN_ROLE_NAMES.has(t) && !schoolTagSet.has(t)),
           ...(teacherIsSubjectLeader ? ['学科组长'] : []),
@@ -500,8 +510,8 @@ export function Personnel({
             school_tags: teacherSchoolTags,
             tags: mergedTags,
             permission_scopes: permissionScopes,
-            class_ids: teacherClassIds,
-            homeroom_class_ids: teacherIsHomeroom ? teacherHomeroomClassIds : [],
+            assignments,
+            previous_assignments: previousAssignments,
           },
           'PUT',
         )
@@ -595,6 +605,10 @@ export function Personnel({
   }
 
   function edit(type: string, row: Row) {
+    if (type === 'users' && (!classes.loaded || classes.error)) {
+      message.warning('请等待班级数据加载完成后再编辑教师')
+      return
+    }
     setTeachers(row.teacher_ids || [])
     setRoles(row.teaching || {})
     const rawTags = Array.isArray(row.tags) ? row.tags.map(String) : []
@@ -623,14 +637,16 @@ export function Personnel({
       setStudentElectives([])
     }
     if (type === 'users') {
-      const meta = teacherMetaById.get(row.id)
-      const taughtIds = (meta?.classes || []).map(c => c.id)
-      const hrIds = (meta?.homeroomClasses || []).map(c => c.id)
+      const snapshot = readTeacherAssignments(classes.data, row.id)
+      setPreviousAssignments(snapshot)
+      setClassSubjects(Object.fromEntries(snapshot.filter(a => a.subjects.length).map(a => [a.class_id, a.subjects])))
+      const taughtIds = snapshot.filter(a => a.subjects.length || !a.homeroom).map(a => a.class_id)
+      const hrIds = snapshot.filter(a => a.homeroom).map(a => a.class_id)
       const rowTags = Array.isArray(row.tags) ? row.tags.map(String) : []
       const rowSchools = Array.isArray(row.school_tags) ? row.school_tags.map(String) : []
       const scopes = (row.permission_scopes || {}) as Record<string, Partial<LeaderScopeState>>
-      setTeacherSubjects(meta?.subjects || [])
-      setTeacherGradeIds(meta?.gradeIds || [])
+      setTeacherSubjects(row.subjects || [])
+      setTeacherGradeIds(row.grade_ids || [])
       setTeacherSchoolTags([...new Set([...rowSchools, ...rowTags.filter(t => schoolTagSet.has(t))])])
       setTeacherIsSubjectLeader(rowTags.includes('学科组长'))
       setSubjectLeaderScope(parseLeaderScope(scopes.subject_leader))
@@ -1373,7 +1389,7 @@ export function Personnel({
           )}
           {kind === 'users' && (['teacher', 'manager'].includes(role)) && (
             <>
-              <Form.Item label="任课科目">
+              <Form.Item label="教师档案科目" extra="职位默认继承档案和各班的任教科目。技术、信息技术、通用技术的成绩权限互通。">
                 <MultiTagPicker
                   allowCustom
                   value={teacherSubjects}
@@ -1396,7 +1412,15 @@ export function Personnel({
                   title="任教班级"
                   kind="classes"
                   value={teacherClassIds}
-                  onChange={setTeacherClassIds}
+                  onChange={ids => {
+                    setTeacherClassIds(ids)
+                    if (teacherSubjects.length === 1) {
+                      setClassSubjects(prev => ({
+                        ...Object.fromEntries(ids.filter(id => !teacherClassIds.includes(id)).map(id => [id, teacherSubjects])),
+                        ...prev,
+                      }))
+                    }
+                  }}
                   records={classes.data}
                   fields={classFields}
                   columns={[
@@ -1406,6 +1430,25 @@ export function Personnel({
                   ]}
                 />
               </Form.Item>
+              {!!teacherClassIds.length && (
+                <Form.Item label="各班任教科目">
+                  <div style={{ display: 'grid', gap: 6, alignItems: 'center', gridTemplateColumns: 'minmax(90px, 32%) 1fr' }}>
+                    {teacherClassIds.map(id => {
+                      const cls = classes.data.find(c => c.id === id)
+                      if (!cls) return null
+                      const label = [gradeName(cls.grade_id), cls.name].filter(Boolean).join(' · ')
+                      return [
+                        <span key={id + '-label'}>{label}</span>,
+                        cls.class_type === 'teaching'
+                          ? <span key={id}><Tag>{cls.subject}</Tag><Typography.Text type="secondary">随走班科目</Typography.Text></span>
+                          : <Select key={id} mode="tags" size="small" aria-label={label + '任教科目'}
+                              placeholder="选择任教科目" options={subjectChoices} value={classSubjects[id] || []}
+                              onChange={value => setClassSubjects(prev => ({ ...prev, [id]: value }))} />,
+                      ]
+                    })}
+                  </div>
+                </Form.Item>
+              )}
               <Form.Item label="班主任设置">
                 <Space direction="vertical" size={8} style={{ width: '100%' }}>
                   <Checkbox

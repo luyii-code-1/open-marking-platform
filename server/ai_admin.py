@@ -11,7 +11,7 @@ from .dependencies import is_manager, password_hash, set_request_actor
 from .home_ai import PrivateAssistantRoute
 from .oauth_access import read_access
 from .school import class_name_key, classes_at_school, clean_class_tags, entity_school_tags, school_tag_names
-from .teaching import TeacherClassAssignment, TeacherProfileConfig, save_teacher_profile
+from .teaching import TeacherClassAssignment, TeacherProfileConfig, default_class_subjects, save_teacher_profile
 
 router = APIRouter(prefix='/api/v1/ai', tags=['ai-admin'], route_class=PrivateAssistantRoute)
 _SCOPE = ('school:administration',)
@@ -386,7 +386,14 @@ def batch_configure_teachers(body: BatchConfigureTeachers, request: Request,
                             )
                 for cref, cls in references:
                     prev = by_cid.get(cls['id'])
-                    subs = cref.subjects if cref.subjects is not None else (merged_subjects or (prev.subjects if prev else []))
+                    if cref.subjects is not None:
+                        subs = cref.subjects
+                    elif prev:
+                        subs = prev.subjects
+                    elif cref.homeroom:
+                        subs = []
+                    else:
+                        subs = default_class_subjects(cls, merged_subjects)
                     if body.merge and prev and cref.subjects is not None:
                         subs = sorted({*prev.subjects, *cref.subjects})
                     hr = cref.homeroom if cref.homeroom is not None else (prev.homeroom if prev else False)

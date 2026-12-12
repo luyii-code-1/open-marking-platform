@@ -35,11 +35,12 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     assert data['summary']['scoped_class_count'] == 2
     assert {c['id'] for c in data['scoped_classes']} == {selected_class, walking}
     assert data['summary']['scoped_student_count'] == 1
-    assert set(data['permission_tags'][0]['titles']) == {'高一-信息-学科组长', '高一-技术-学科组长'}
+    assert data['permission_tags'][0]['titles'] == ['高一-信息-学科组长']
     for cls in data['scoped_classes']:
         assert cls['subjects'] == ['技术']
         assert cls['student_count'] == 1
-        assert cls['authorization_titles'] == ['高一-技术-学科组长']
+        assert cls['subject_labels'] == ['技术（信息技术方向）']
+        assert cls['authorization_titles'] == ['高一-信息-学科组长']
         assert cls['exam_count'] == 0
 
     second = school['students'][1]['id']
@@ -63,6 +64,48 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     assert data['summary']['scoped_student_count'] == 4
     assert all(c['authorization_titles'] == ['高一-语文-年级段长'] for c in data['scoped_classes'])
     assert all(c['subjects'] == ['语文'] for c in data['scoped_classes'])
+
+
+def test_legacy_teacher_profile_preserves_class_subjects(school):
+    request, post = school['request'], school['post']
+    uid = post('users', {'username': 'teacher', 'password': 'teacher-password-long', 'name': '教师'})['id']
+    path = 'teaching/teacher/' + uid
+    first, second = school['cls']['id'], school['other_cls']['id']
+    walking = post('classes', {'name': '物理走班', 'grade_id': school['grade']['id'],
+                               'class_type': 'teaching', 'subject': '物理'})['id']
+    request('PUT', path, {'class_ids': [first], 'subjects': ['数学']})
+    profile = {'class_ids': [first, second], 'subjects': ['数学', '语文']}
+    request('PUT', path, profile, 422)
+    with db.connect() as conn:
+        assert db.get(conn, first)['teaching'][uid]['subjects'] == ['数学']
+        assert uid not in db.get(conn, second).get('teacher_ids', [])
+
+    request('PUT', path, {'assignments': [{'class_id': first, 'subjects': ['数学']},
+                                          {'class_id': second, 'subjects': ['语文']}]})
+    request('PUT', path, {**profile, 'class_ids': [first, second, walking]})
+    with db.connect() as conn:
+        for cid, subject in [(first, '数学'), (second, '语文'), (walking, '物理')]:
+            assert db.get(conn, cid)['teaching'][uid]['subjects'] == [subject]
+
+
+def test_teacher_profile_rejects_stale_and_duplicate_assignments(school):
+    request = school['request']
+    uid = school['post']('users', {'username': 'teacher', 'password': 'teacher-password-long', 'name': '教师'})['id']
+    path = 'teaching/teacher/' + uid
+    cid = school['cls']['id']
+    original = {'class_id': cid, 'subjects': ['数学'], 'homeroom': False}
+    current = {**original, 'homeroom': True}
+    request('PUT', path, {'assignments': [original], 'previous_assignments': []})
+    request('PUT', path, {'subjects': ['数学'], 'assignments': [current], 'previous_assignments': [original]})
+    request('PUT', path, {'subjects': ['语文'], 'assignments': [], 'previous_assignments': [original]}, 409)
+    request('PUT', path, {'assignments': [original, current]}, 422)
+    with db.connect() as conn:
+        assert db.get(conn, uid, 'teacher-profiles')['subjects'] == ['数学']
+        assert db.get(conn, cid)['teaching'][uid] == {'subjects': ['数学'], 'homeroom': True}
+    request('PUT', path, {'assignments': [], 'previous_assignments': [current]})
+    with db.connect() as conn:
+        cls = db.get(conn, cid)
+        assert uid not in cls['teaching'] and uid not in cls['teacher_ids']
 
 
 def test_elective_and_class_subject_scope(school):

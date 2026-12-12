@@ -1,6 +1,7 @@
 """Published & permission-scoped results visibility across teaching assignments, built-in role tags, school tags, and custom permission tags."""
 from dataclasses import dataclass
 from .db import get, objects
+from .subject_scope import covers_subject, matches_teaching_class, subject_labels
 
 
 @dataclass(frozen=True)
@@ -29,14 +30,14 @@ class PermissionContext:
     def can_view(self, class_id: str, subject_name: str, *, published: bool = True) -> bool:
         subject = (subject_name or '').strip()
         cls = self.classes_by_id.get(class_id, {})
-        if cls.get('class_type') == 'teaching' and cls.get('subject') != subject:
+        if not matches_teaching_class(cls, subject):
             return False
         for rule in self.rules:
             if not published and not rule.include_unpublished:
                 continue
             if class_id not in rule.class_ids:
                 continue
-            if rule.all_subjects or (subject and subject in rule.subjects):
+            if rule.all_subjects or covers_subject(rule.subjects, subject):
                 return True
         return False
 
@@ -46,10 +47,9 @@ class PermissionContext:
         for rule in self.rules:
             if not published and not rule.include_unpublished:
                 continue
-            if rule.all_subjects or (subject and subject in rule.subjects):
+            if rule.all_subjects or covers_subject(rule.subjects, subject):
                 allowed.update(rule.class_ids)
-        return {cid for cid in allowed if self.classes_by_id.get(cid, {}).get('class_type') != 'teaching'
-                or self.classes_by_id[cid].get('subject') == subject}
+        return {cid for cid in allowed if matches_teaching_class(self.classes_by_id.get(cid, {}), subject)}
 
     def all_subjects_for_class(self, class_id: str, *, published: bool = True) -> bool:
         for rule in self.rules:
@@ -108,7 +108,7 @@ def _resolve_leader_subjects(sc: dict, taught_subjects: set[str]):
     if mode == 'all':
         return True, frozenset(), '全部学科'
     chosen = sorted(set(explicit)) if mode == 'selected' else sorted(taught_subjects)
-    return False, frozenset(chosen), ('、'.join(chosen) if chosen else '未设学科')
+    return False, frozenset(chosen), ('、'.join(subject_labels(chosen)) if chosen else '未设学科')
 
 
 def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
@@ -318,7 +318,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
 def permits(cls, user_id, subject):
     role = cls.get('teaching', {}).get(user_id, {})
     return user_id in cls.get('teacher_ids', []) and (
-        role.get('homeroom') is True or subject in role.get('subjects', []))
+        role.get('homeroom') is True or covers_subject(role.get('subjects', []), subject))
 
 
 def class_scope(db, user_id, subject_id, *, published: bool = True, ctx: PermissionContext | None = None):
@@ -343,16 +343,16 @@ def has_grade_wide_subject(db, user_id, grade_id, subject_name, *, published: bo
     ctx = ctx or resolve_teacher_permissions(db, user_id)
     subject = (subject_name or '').strip()
     for rule in ctx.rules:
-        if not (rule.all_subjects or (subject and subject in rule.subjects)):
+        if not (rule.all_subjects or covers_subject(rule.subjects, subject)):
             continue
         for cid in rule.class_ids:
             cls = ctx.classes_by_id.get(cid)
-            if not cls or cls.get('grade_id') != grade_id:
+            if not cls or cls.get('grade_id') != grade_id or not matches_teaching_class(cls, subject):
                 continue
             if not rule.is_teaching:
                 return True
             role = (cls.get('teaching') or {}).get(user_id) or {}
-            if subject and subject in (role.get('subjects') or []):
+            if covers_subject(role.get('subjects') or [], subject):
                 return True
     return False
 
@@ -395,7 +395,7 @@ def groups_for_classes(db, classes, *, include_unpublished: bool = False):
             if not include_unpublished and not group.get('frozen'):
                 continue
             subject = subjects.get(group.get('subject_id'), '')
-            target = {cid for cid in teaching if class_map[cid].get('subject') == subject}
+            target = {cid for cid in teaching if matches_teaching_class(class_map[cid], subject)}
             if not target:
                 continue
             if group.get('frozen') and group.get('result_snapshot_id'):

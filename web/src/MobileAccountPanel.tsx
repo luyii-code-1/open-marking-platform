@@ -362,7 +362,7 @@ export function MobileAccountPanel({
                       {row.homeroom && <Tag color="primary" fill="outline">班主任</Tag>}
                     </div>
                   }
-                  description={`任教学科：${row.subjects?.join('、') || (row.homeroom ? '班主任全科' : '待补全')}`}
+                  description={`任教学科：${(row.subject_labels ?? row.subjects)?.join('、') || (row.homeroom ? '班主任全科' : '待补全')}`}
                 />
               ))}
             </List>

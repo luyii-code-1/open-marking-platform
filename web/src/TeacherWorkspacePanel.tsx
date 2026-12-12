@@ -33,6 +33,7 @@ export type TeacherClassItem = {
   homeroom: boolean
   all_subjects?: boolean
   subjects: string[]
+  subject_labels?: string[]
   authorization_titles?: string[]
   student_count: number
   exam_count: number
@@ -270,7 +271,7 @@ export function TeacherWorkspacePanel({
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {scopeTab === 'scoped' ? '可查科目：' : '任教科目：'}
                       </Typography.Text>
-                      <ClassTags tags={cls.subjects} empty={null} />
+                      <ClassTags tags={cls.subject_labels ?? cls.subjects} empty={null} />
                     </div>
                   )}
 
@@ -428,7 +429,7 @@ export function TeacherWorkspacePanel({
                 {activeClass.subjects.length > 0 && (
                   <Space size={6} wrap>
                     <Typography.Text type="secondary">{scopedClasses.includes(activeClass) ? '可查科目' : '任教科目'}</Typography.Text>
-                    <ClassTags tags={activeClass.subjects} empty={null} />
+                    <ClassTags tags={activeClass.subject_labels ?? activeClass.subjects} empty={null} />
                   </Space>
                 )}
                 {activeClass.tags.length > 0 && (
