@@ -86,6 +86,8 @@ def register_domain_routes(app):
 
     from .login_footer import router as login_footer_router
     app.include_router(login_footer_router)
+    from .feedback import router as feedback_router
+    app.include_router(feedback_router)
     from .exam_catalog import router as exam_catalog_router
     app.include_router(exam_catalog_router)
     from .exam_status import router as exam_status_router

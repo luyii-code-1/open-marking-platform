@@ -203,7 +203,7 @@ export function readLocation(hash: string): Location {
     if (page==='people' && ['users','grades','classes','teaching','students','tags'].includes(parts[1])) return {page,section:parts[1]}
     if (page==='site-traffic') return {page,section:trafficView(parts[1])}
     if (page==='settings' && parts[1]==='site-traffic') return {page:'site-traffic',section:'overview'}
-    if (page==='settings' && ['login','domain','api','oauth','devices','storage','space','backups','audit','logging'].includes(parts[1])) {
+    if (page==='settings' && ['login','domain','feedback','api','oauth','devices','storage','space','backups','audit','logging'].includes(parts[1])) {
       const id = new URLSearchParams(query).get('object_id')
       return parts[1] === 'audit' && id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
         ? { page, section: 'audit', auditObjectId: id.toLowerCase() } : { page, section: parts[1] }

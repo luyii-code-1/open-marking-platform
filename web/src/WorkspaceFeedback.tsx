@@ -2,12 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Modal, Spin, Typography } from 'antd'
 import { MessageOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { useResource } from './api'
 import './workspace-feedback.css'
 
-// Public iframe URL from Zoho Desk's feedback widget 20794000000370178.
-const formUrl = 'https://desk.zoho.com.cn/support/fbw?formType=AdvancedWebForm&fbwId=edbsnc05ad8a495f91309e7d6f6a6a0b75435cc92cd250219bd62f11c5bf34212b14c&xnQsjsdp=edbsn7bb14da1ea2fa1ad2fcebc2f519a786f&mode=showNewWidget&displayType=iframe'
-
-function FeedbackForm() {
+function FeedbackForm({ formUrl }: { formUrl: string }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [loading, setLoading] = useState(true)
 
@@ -22,7 +20,7 @@ function FeedbackForm() {
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [])
+  }, [formUrl])
 
   return <>
     <div className="workspace-feedback-note">
@@ -39,6 +37,12 @@ function FeedbackForm() {
 }
 
 export function WorkspaceFeedback({ mobile = false }: { mobile?: boolean }) {
+  const { data } = useResource('/workspace-feedback', { url: '' })
+  if (!data.url.startsWith('https://desk.zoho.com.cn/support/fbw?')) return null
+  return <FeedbackLauncher key={data.url} formUrl={data.url} mobile={mobile} />
+}
+
+function FeedbackLauncher({ formUrl, mobile }: { formUrl: string; mobile: boolean }) {
   const [open, setOpen] = useState(false)
   return <div className="workspace-feedback">
     <Button className="workspace-feedback-trigger" type="primary" shape={mobile ? 'circle' : 'round'}
@@ -48,7 +52,7 @@ export function WorkspaceFeedback({ mobile = false }: { mobile?: boolean }) {
     </Button>
     <Modal title="意见反馈" open={open} onCancel={() => setOpen(false)} centered width={612}
       footer={null} destroyOnHidden maskClosable={false} styles={{ content: { padding: 16 } }}>
-      {open && <FeedbackForm />}
+      {open && <FeedbackForm formUrl={formUrl} />}
     </Modal>
   </div>
 }

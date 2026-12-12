@@ -143,6 +143,10 @@ docker compose up -d --build
 
 项目可使用本地、S3 兼容、WebDAV 或 SFTP 存储。数据库适配器负责连接和初始化，新增数据库需实现对应的事务、查询方言、迁移和备份恢复。
 
+工作台的意见反馈默认关闭。系统管理员可在「系统设置 → 意见反馈」粘贴本站 [Zoho Desk 中国站反馈小部件](https://help.zoho.com.cn/portal/zh/kb/desk/for-administrators/multi-channel-support/articles/creating-feedback-widget) 的 iframe 地址或嵌入代码，开启并保存。使用脚本地址时，服务器会向 Zoho 查询对应的 iframe 地址。关闭后可保留地址供下次启用，也可清空后保存。
+
+登录用户点击电脑或手机首页的反馈气泡后才加载第三方表单。填写内容和手动上传的附件直接提交到该站点配置的 Zoho Desk，附件权限及邮件通知在 Zoho 后台管理。请使用可公开嵌入的组件地址，上传截图前遮挡学生信息。
+
 系统管理员可在「系统设置 → 日志设置」设置访问日志保留期，以及通过 TCP 或 TLS 转发业务审计和 HTTP 访问日志。Syslog 默认关闭，接收端、CA 证书、来源与级别在运行中的系统配置。转发包含事件元数据，完整审计内容可在后台查询。转发格式和传输见 [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424.html)、[RFC 5425](https://www.rfc-editor.org/rfc/rfc5425.html) 和 [RFC 6587](https://www.rfc-editor.org/rfc/rfc6587.html)。
 
 ```powershell
