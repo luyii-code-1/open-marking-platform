@@ -25,5 +25,5 @@ def subject_labels(subjects, fallback=(), *, title=False):
         if title:
             technology = '、'.join(s.removesuffix('技术') for s in directions)
         else:
-            technology = '技术（' + '、'.join(directions) + '方向）'
+            technology = '/'.join(['技术', *directions])
     return list(dict.fromkeys(technology if s in TECHNOLOGY_SUBJECTS else s for s in subjects))

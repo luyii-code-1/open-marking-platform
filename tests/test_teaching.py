@@ -39,7 +39,7 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     for cls in data['scoped_classes']:
         assert cls['subjects'] == ['技术']
         assert cls['student_count'] == 1
-        assert cls['subject_labels'] == ['技术（信息技术方向）']
+        assert cls['subject_labels'] == ['技术/信息技术']
         assert cls['authorization_titles'] == ['高一-信息-学科组长']
         assert cls['exam_count'] == 0
 

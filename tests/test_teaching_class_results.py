@@ -42,7 +42,7 @@ def test_technology_results_share_permissions_within_original_classes(exam):
             assert not scope.allowed_classes('技术基础')
         workspace = request('GET', 'teaching/my-workspace', auth=auth)
         cls, = workspace['classes']
-        assert cls['subject_labels'] == ['技术（' + ('通用技术' if cid == walk else assigned) + '方向）']
+        assert cls['subject_labels'] == ['技术/' + ('通用技术' if cid == walk else assigned)]
         assert request('GET', 'teaching/mine', auth=auth)[0]['subject_labels'] == cls['subject_labels']
         assert {c['subject'] for c in cls['exams'][0]['cards']} == set(names)
         catalog = request('GET', 'analysis/class-catalog', auth=auth)['projects'][0]
