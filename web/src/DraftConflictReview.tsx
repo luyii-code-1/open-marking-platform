@@ -5,6 +5,7 @@ import type { DraftConflict, DraftConflictChoice, DraftConflictResolution } from
 
 const fields: Readonly<Record<string, string>> = {
   name: '题卡名称', subtitle: '副标题', paper: '纸张', sides: '面数', font_size: '字号', leading: '行距',
+  subject_name: '学科', description: '制卡说明', html: '文字内容',
   sheet_columns: '分栏', notice_template: '考生须知', column_frame: '分栏线', uniform_subjective: '主观题宽度统一',
   auto_subjective_layout: '主观题自动排版', candidate_length: '考号位数', candidate_enabled: '考号设置',
   questions: '题目', number: '题号', print_label: '打印题号', title: '标题', type: '题型', points: '分值',
@@ -20,7 +21,9 @@ const fields: Readonly<Record<string, string>> = {
 const questionTypes: Readonly<Record<string, string>> = { single: '单选题', multiple: '多选题', subjective: '主观题' }
 
 function conflictLabel({ kind, path, questionNumber }: DraftConflict) {
-  if (kind === 'order') return '题目顺序'
+  if (kind === 'number') return `第 ${questionNumber} 题 · 新增题号重复`
+  if (kind === 'order') return path[0] === 'print_notes' ? '版面文字顺序' : '题目顺序'
+  if (path[0] === 'print_notes') return [fields.print_notes, ...path.slice(2).map(key => fields[key] ?? key)].join(' · ')
   const inQuestion = path[0] === 'questions' && path.length > 1
   const location = inQuestion ? [questionNumber ? `第 ${questionNumber} 题` : '题目'] : []
   return [...location, ...path.slice(inQuestion ? 2 : 0).map(key => fields[key] ?? key)].join(' · ')
@@ -47,12 +50,13 @@ function valueText(value: unknown, field: string): string {
     return questionTypes[value] ?? value
   }
   if (typeof value === 'string') {
-    if (field === 'content_html') return contentPreview(value) || '空'
+    if (field === 'content_html' || field === 'html') return contentPreview(value) || '空'
     return value
   }
   if (typeof value === 'number') return String(value)
   if (Array.isArray(value)) {
     if (!value.length) return '空'
+    if (field === 'questions') return value.map(item => valueText(item, 'question')).join('\n')
     if (value.every(item => typeof item === 'string' || typeof item === 'number')) return value.join('、')
     if (['regions', 'review_frames', 'external_options'].includes(field)) {
       return value.map(item => {
@@ -65,11 +69,17 @@ function valueText(value: unknown, field: string): string {
     }
   }
   if (value && typeof value === 'object' && 'number' in value && typeof value.number === 'number') {
-    const parts = [`第 ${value.number} 题`]
+    const merged = 'parts' in value && Array.isArray(value.parts) ? value.parts : []
+    const parts = [merged.length ? `合并题 ${merged.map(part => part.number).join('、')}` : `第 ${value.number} 题`]
     if ('type' in value) parts.push(valueText(value.type, 'type'))
     if ('points' in value) parts.push(`${valueText(value.points, 'points')} 分`)
     if ('title' in value && typeof value.title === 'string' && value.title) parts.push(value.title)
+    if ('answer' in value && Array.isArray(value.answer) && value.answer.length) parts.push(`答案 ${value.answer.join('、')}`)
+    if ('content_html' in value && typeof value.content_html === 'string' && value.content_html) parts.push(contentPreview(value.content_html))
     return parts.join(' · ')
+  }
+  if (value && typeof value === 'object' && 'html' in value && typeof value.html === 'string') {
+    return contentPreview(value.html) || '空文字框'
   }
   return JSON.stringify(value, null, 2)
 }
@@ -103,7 +113,10 @@ export function DraftConflictReview({ conflicts, disabled, onResolve }: Props) {
       action={<Button disabled={disabled} onClick={() => items.length ? setOpen(true) : apply()}>{items.length ? '查看差异' : '合并最新草稿'}</Button>} />
     <Modal title="核对草稿修改" open={open} width={760} okText="应用选择" cancelText="稍后核对" onCancel={() => setOpen(false)}
       onOk={apply} okButtonProps={{ disabled: disabled || !resolved }}>
-      <Typography.Paragraph>选择每处冲突要保留的内容。其余修改会合并。</Typography.Paragraph>
+      <Typography.Paragraph>
+        选择每处冲突要保留的内容。其余修改会合并。
+        {items.some(item => item.kind === 'number') && '双方新增了相同题号，请选择保留哪一侧的题目。合并题会整组保留。'}
+      </Typography.Paragraph>
       {items.length > 1 && <Space wrap size={0} style={{ marginBottom: 8 }}>
         <Button type="link" disabled={disabled} onClick={() => chooseAll('local')}>全部保留本地</Button>
         <Button type="link" disabled={disabled} onClick={() => chooseAll('server')}>全部采用服务器</Button>
@@ -112,7 +125,7 @@ export function DraftConflictReview({ conflicts, disabled, onResolve }: Props) {
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           {items.map(item => {
             const label = conflictLabel(item)
-            const field = item.path.at(-1) || ''
+            const field = item.kind === 'number' ? 'questions' : item.path.at(-1) || ''
             const localText = valueText(item.local, field), serverText = valueText(item.server, field)
             const useFullValue = localText === serverText
             return <div key={item.key} style={{ padding: '10px 12px', border: '1px solid var(--line, #e7edf5)', borderRadius: 8 }}>

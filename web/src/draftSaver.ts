@@ -8,7 +8,7 @@ export type DraftConflict = {
   local: unknown
   server: unknown
   questionNumber?: string
-  kind?: 'order'
+  kind?: 'order' | 'number'
 }
 type JsonRecord = Record<string, unknown>
 
@@ -16,7 +16,7 @@ const serverFields = new Set(['id', 'group_id', 'status', 'revision', 'draft_ver
 const record = (value: unknown): value is JsonRecord => !!value && typeof value === 'object' && !Array.isArray(value)
 const read = (object: JsonRecord, key: string) => Object.hasOwn(object, key) ? object[key] : undefined
 
-function same(left: unknown, right: unknown): boolean {
+export function same(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (Array.isArray(left) && Array.isArray(right)) {
     return left.length === right.length && left.every((item, index) => same(item, right[index]))
@@ -25,7 +25,7 @@ function same(left: unknown, right: unknown): boolean {
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].every(key => same(read(left, key), read(right, key)))
 }
 
-function questionMap(value: unknown): Map<string, JsonRecord> | undefined {
+function itemMap(value: unknown): Map<string, JsonRecord> | undefined {
   if (!Array.isArray(value) || !value.every(item => record(item) && typeof item.id === 'string')) return
   const items = new Map(value.map((item: JsonRecord) => [item.id as string, item]))
   if (items.size === value.length) return items
@@ -36,7 +36,44 @@ function questionNumber(question: JsonRecord | undefined) {
   return typeof label === 'string' || typeof label === 'number' ? String(label) : undefined
 }
 
-function combineQuestionOrder(first: string[], second: string[]) {
+// A merged question occupies every part number. Keep connected overlaps in one decision
+// so that choosing a merged question cannot leave one of its parts on the other side.
+function conflictingAdditions(before: Map<string, JsonRecord>, mine: Map<string, JsonRecord>, theirs: Map<string, JsonRecord>) {
+  const numbersById = new Map<string, number[]>()
+  const idsByNumber = new Map<number, string[]>()
+  for (const items of [mine, theirs]) {
+    for (const [id, question] of items) {
+      if (before.has(id) || (mine.has(id) && theirs.has(id))) continue
+      const parts = Array.isArray(question.parts) ? question.parts.filter(record) : []
+      const numbers = [question.number, ...parts.map(part => part.number)]
+        .filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0)
+      numbersById.set(id, numbers)
+      for (const n of new Set(numbers)) idsByNumber.set(n, [...(idsByNumber.get(n) ?? []), id])
+    }
+  }
+  const groups = []
+  for (const first of numbersById.keys()) {
+    const ids = new Set([first])
+    const shared = new Set<number>()
+    for (const id of ids) {
+      for (const n of numbersById.get(id)!) {
+        const matches = idsByNumber.get(n)!
+        if (matches.some(other => mine.has(other) !== mine.has(id))) {
+          shared.add(n)
+          matches.forEach(other => ids.add(other))
+        }
+      }
+      numbersById.delete(id)
+    }
+    if (shared.size) {
+      const localIds = [...ids].filter(id => mine.has(id)), serverIds = [...ids].filter(id => theirs.has(id))
+      groups.push({ localIds, serverIds, numbers: [...shared].sort((a, b) => a - b).join('、') })
+    }
+  }
+  return groups
+}
+
+function combineOrder(first: string[], second: string[]) {
   const order = [...first]
   const included = new Set(order)
   let previous: string | undefined
@@ -53,7 +90,7 @@ function combineQuestionOrder(first: string[], second: string[]) {
   return order
 }
 
-function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, choice?: DraftConflictResolution) {
+export function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, choice?: DraftConflictResolution) {
   const conflicts: DraftConflict[] = []
   let unresolved = false
 
@@ -68,9 +105,21 @@ function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, choice?:
   function merge(original: unknown, editing: unknown, latest: unknown, path: string[], number?: string): unknown {
     if (path.length && same(editing, original)) return latest
     if (path.length && (same(latest, original) || same(editing, latest))) return editing
-    if (path.length === 1 && path[0] === 'questions') {
-      const before = questionMap(original), mine = questionMap(editing), theirs = questionMap(latest)
+    if (path.length === 1 && (path[0] === 'questions' || path[0] === 'print_notes')) {
+      const before = itemMap(original ?? []), mine = itemMap(editing), theirs = itemMap(latest)
       if (before && mine && theirs) {
+        if (path[0] === 'questions') {
+          const selected = (items: Map<string, JsonRecord>, ids: string[]) =>
+            ids.length === 1 ? items.get(ids[0]) : ids.map(id => items.get(id))
+          for (const { localIds, serverIds, numbers } of conflictingAdditions(before, mine, theirs)) {
+            const keepMine = preferLocal({
+              path: [...path, '$number', numbers], kind: 'number', questionNumber: numbers,
+              local: selected(mine, localIds), server: selected(theirs, serverIds),
+            })
+            if (keepMine) serverIds.forEach(id => theirs.delete(id))
+            else localIds.forEach(id => mine.delete(id))
+          }
+        }
         const values = new Map<string, unknown>()
         for (const id of new Set([...theirs.keys(), ...mine.keys()])) {
           const result = merge(before.get(id), mine.get(id), theirs.get(id), [...path, id],
@@ -83,11 +132,12 @@ function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, choice?:
         const baseOrder = [...before.keys()].filter(shared)
         const myShared = mineOrder.filter(shared), theirShared = theirOrder.filter(shared)
         const mineReordered = !same(myShared, baseOrder), theirsReordered = !same(theirShared, baseOrder)
-        const orderLabels = (ids: string[]) => ids.map(id => questionNumber(before.get(id)) || id)
+        const orderLabels = (ids: string[]) => ids.map(id => path[0] === 'print_notes'
+          ? String([...before.keys()].indexOf(id) + 1) : questionNumber(before.get(id)) || id)
         const localFirst = mineReordered && (!theirsReordered || (!same(myShared, theirShared) && preferLocal({
           path: [...path, '$order'], kind: 'order', local: orderLabels(myShared), server: orderLabels(theirShared),
         })))
-        const order = localFirst ? combineQuestionOrder(mineOrder, theirOrder) : combineQuestionOrder(theirOrder, mineOrder)
+        const order = localFirst ? combineOrder(mineOrder, theirOrder) : combineOrder(theirOrder, mineOrder)
         return order.map(id => values.get(id))
       }
     }

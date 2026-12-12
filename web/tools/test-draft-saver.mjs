@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/draftSaver.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {DraftSaver}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {DraftSaver,mergeDraft,same}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 let resolve,requests=[]
 const saver=new DraftSaver({id:'a',name:'start'},job=>{requests.push(job);return new Promise(r=>resolve=r)},()=>{})
 saver.edit({...saver.value,name:'first'})
@@ -69,4 +69,43 @@ const normalization=new DraftSaver(fields,async job=>job.value,()=>{})
 normalization.edit({...fields,background_boxes:{'1':{x:2}}})
 assert.equal(normalization.receive({...fields,draft_version:2,config:{enabled:true,old:true},background_boxes:{'2':{x:7}}}),'updated')
 assert.deepEqual(normalization.value.background_boxes,{'1':{x:2},'2':{x:7}})
-console.log('Draft writer: concurrent edits, serialization, retry identity, conflict review and question order passed')
+
+const card={id:'collaborative',subject_name:'技术',description:'',questions:[a]}
+const mine={...card,subject_name:'信息',questions:[a,b,{id:'my3',number:3,points:4},{id:'my4',number:4}]}
+const latest={...card,description:'请核对',questions:[{...a,points:4},{id:'new2',number:2,points:3},c,{id:'new5',number:5}]}
+const conflicts=mergeDraft(card,mine,latest)
+assert.equal(conflicts.unresolved,true)
+assert.deepEqual(conflicts.conflicts.map(item=>[item.kind,item.questionNumber]),[['number','2'],['number','3']])
+const [two,three]=conflicts.conflicts
+assert.equal(mergeDraft(card,mine,latest,{[two.key]:'local'}).unresolved,true)
+const merged=mergeDraft(card,mine,latest,{[two.key]:'local',[three.key]:'server'})
+assert.equal(merged.unresolved,false)
+assert.deepEqual(merged.value.questions.map(q=>q.id).sort(),['a','b','c','my4','new5'])
+assert.equal(merged.value.questions[0].points,4)
+assert.equal(merged.value.subject_name,'信息')
+assert.equal(merged.value.description,'请核对')
+assert.ok(same(mine.questions,[a,b,{number:3,id:'my3',points:4},{id:'my4',number:4}]))
+assert.equal(mergeDraft(card,{...card,questions:[a,b]},{...card,questions:[a,c]}).conflicts.length,0)
+
+const joint={id:'joint',number:2,parts:[{number:2},{number:3}]}
+const withParts={...card,questions:[a,joint]}
+const separate={...card,questions:[a,b,c]}
+const [group]=mergeDraft(card,withParts,separate).conflicts
+assert.equal(group.questionNumber,'2、3')
+assert.deepEqual(group.local,joint)
+assert.deepEqual(group.server,[b,c])
+assert.deepEqual(mergeDraft(card,withParts,separate,{[group.key]:'local'}).value.questions,[a,joint])
+assert.deepEqual(mergeDraft(card,withParts,separate,'server').value.questions,[a,b,c])
+assert.equal(mergeDraft(card,{...card,questions:[a,c]},withParts).conflicts[0].questionNumber,'3')
+
+const first={id:'note1',html:'甲',x:1}, second={id:'note2',html:'乙',x:1}
+const withNotes={...card,print_notes:[first,second]}
+const myNotes={...card,print_notes:[{...first,html:'甲改'},second]}
+const theirNotes={...card,print_notes:[{...first,x:2},{...second,html:'乙改'}]}
+const notes=mergeDraft(withNotes,myNotes,theirNotes)
+assert.equal(notes.unresolved,false)
+assert.deepEqual(notes.value.print_notes,[{...first,x:2,html:'甲改'},{...second,html:'乙改'}])
+assert.deepEqual(mergeDraft(card,{...card,print_notes:[first]},{...card,print_notes:[second]}).value.print_notes,[second,first])
+const notesConflict=mergeDraft(withNotes,myNotes,{...withNotes,print_notes:[{...first,html:'另一个修改'},second]})
+assert.deepEqual(notesConflict.conflicts.map(item=>item.path),[['print_notes','note1','html']])
+console.log('Draft writer: serialization, retry, conflict review, question order, concurrent additions and print notes passed')

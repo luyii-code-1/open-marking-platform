@@ -2,6 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { Alert, App, Descriptions, Empty, Form, Input, Modal, Radio, Select, Space, Tabs, Tag } from 'antd'
 import { Button } from './Button'
 import { request, send, useResource, type Row, type Template } from './api'
+import { TeacherCollaborators } from './TeacherCollaborators'
+import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
+
+const authors = (row: TeacherTemplateRow) => row.author_names?.join('、') || row.owner_name
 
 export type TemplateLibraryActions = {
   openUse: () => void
@@ -17,13 +21,11 @@ export type TemplateLibraryActions = {
 
 export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,hasVersion=true,renderActions}:{value:Template;dirty:boolean;onCreated:(template:Template)=>void|Promise<void>;groupId?:string;disabled?:boolean;hasVersion?:boolean;renderActions?:(actions:TemplateLibraryActions)=>ReactNode}) {
   const library=useResource<Row[]>('/template-library',[]),groups=useResource<Row[]>('/groups',[]),subjects=useResource<Row[]>('/subjects',[]),projects=useResource<Row[]>('/projects',[])
-  const teacherList=useResource<Row[]>('/teacher-templates',[])
-  const users=useResource<Row[]>('/users',[])
+  const teacherList=useResource<TeacherTemplateRow[]>('/teacher-templates',[])
   const [saveOpen,setSaveOpen]=useState(false),[useOpen,setUseOpen]=useState(false),[teacherOpen,setTeacherOpen]=useState(false),[assignOpen,setAssignOpen]=useState(false),[pending,setPending]=useState(''),[selected,setSelected]=useState(''),[target,setTarget]=useState('group'),[saveForm]=Form.useForm(),[useForm]=Form.useForm(),[assignForm]=Form.useForm()
   const [teacherMode,setTeacherMode]=useState<'link'|'list'>('link')
   const [linkText,setLinkText]=useState('')
-  const [linkEntry,setLinkEntry]=useState<Row|null>(null)
-  const [selectedTeacherId,setSelectedTeacherId]=useState('')
+  const [activeTeacherEntry,setActiveTeacherEntry]=useState<TeacherTemplateRow|null>(null)
   const [adoptTarget,setAdoptTarget]=useState('group')
   const [adoptGroupId,setAdoptGroupId]=useState('')
   const [adoptSubjectId,setAdoptSubjectId]=useState('')
@@ -36,48 +38,65 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
   const {message}=App.useApp(),entry=compatibleEntries.find(row=>row.id===selected)
   async function save(values:Record<string,string>){if(busy)return;setPending('save');try{await send(`/templates/${value.id}/save-to-library`,values);await library.reload();setSaveOpen(false);message.success('版式快照已保存到题卡库')}catch(e){message.error((e as Error).message)}finally{setPending('')}}
   async function create(values:Record<string,string>){if(busy)return;setPending('create');try{const created=await send<Template>(`/template-library/${values.entry_id}/instantiate`,{...(groupId?{group_id:groupId}:target==='group'?{group_id:values.group_id}:{subject_id:values.subject_id}),...(values.name?.trim()?{name:values.name.trim()}:{})});setUseOpen(false);await onCreated(created);message.success('已从题卡库建立新草稿')}catch(e){message.error((e as Error).message)}finally{setPending('')}}
-  async function lookupLink(){
-    if(!linkText.trim()||busy)return
-    setPending('lookup')
+  function clearTeacherEntry() {
+    setActiveTeacherEntry(null)
+    setAdoptName('')
+  }
+  async function viewTeacherEntry(selectedId?: string) {
+    if (busy || (!selectedId && !linkText.trim())) return
+    setPending(selectedId ? 'view' : 'lookup')
+    clearTeacherEntry()
     try{
-      const found=await request<Row>(`/teacher-templates/by-link?link=${encodeURIComponent(linkText.trim())}`)
-      setLinkEntry(found)
-      if(!adoptName)setAdoptName(found.name||'')
-    }catch(e){setLinkEntry(null);message.error((e as Error).message)}
+      const found = selectedId
+        ? teacherList.data.find(row => row.id === selectedId)
+        : await request<TeacherTemplateRow>(`/teacher-templates/by-link?link=${encodeURIComponent(linkText.trim())}`)
+      if (!found) throw new Error('题卡列表已更新，请重新选择')
+      const viewed = found.status === 'submitted'
+        ? await send<TeacherTemplateRow>(`/teacher-templates/${found.id}/view`, { expected_version: found.version })
+        : found
+      // Keep the version the administrator actually saw, even if the list refreshes.
+      setActiveTeacherEntry(viewed)
+      setAdoptName(viewed.name || '')
+    }catch(e){void teacherList.reload();message.error((e as Error).message)}
     finally{setPending('')}
   }
-  const activeTeacherEntry=teacherMode==='link'?linkEntry:teacherList.data.find(r=>r.id===selectedTeacherId)
+  const latestEntry = activeTeacherEntry && teacherList.data.find(row => row.id === activeTeacherEntry.id)
+  const newerEntry = !!(latestEntry && activeTeacherEntry && latestEntry.version > activeTeacherEntry.version)
   async function adoptTeacher(){
-    if(!activeTeacherEntry||busy)return
+    if(!activeTeacherEntry?.can_adopt || newerEntry || busy)return
     if(!groupId&&(adoptTarget==='group'?!adoptGroupId:!adoptSubjectId)){message.warning('请选择目标题卡或科目');return}
     setPending('adopt')
     try{
       const res=await send<{template:Template}>(`/teacher-templates/${activeTeacherEntry.id}/adopt`,{
+        expected_version: activeTeacherEntry.version,
         ...(groupId?{group_id:groupId}:adoptTarget==='group'?{group_id:adoptGroupId}:{subject_id:adoptSubjectId}),
         ...(adoptName.trim()?{name:adoptName.trim()}:{}),
       })
       setTeacherOpen(false)
       await onCreated(res.template)
-      message.success('已导入教师独立题卡为草稿，可编辑答案和内容后审查发布')
-    }catch(e){message.error((e as Error).message)}
+      message.success('已导入教师题卡为草稿，可编辑答案和内容后审查发布')
+    }catch(e){void teacherList.reload();message.error((e as Error).message)}
     finally{setPending('')}
   }
   const groupLocked=!!groupId&&!!groups.data.find(g=>g.id===groupId)?.frozen
-  async function assignTask(values:{teacher_id:string;name?:string;description?:string}){
+  async function assignTask(values:{teacher_id:string;collaborative?:boolean;collaborator_ids?:string[];name?:string;description?:string}){
     const targetGroup=groupId||value.group_id
     if(!targetGroup||busy)return
     setPending('assign')
     try{
-      const created=await send<Row>('/teacher-templates/assign',{group_id:targetGroup,teacher_id:values.teacher_id,name:values.name?.trim()||undefined,description:values.description?.trim()||''})
+      const created=await send<TeacherTemplateRow>('/teacher-templates/assign',{
+        group_id: targetGroup, teacher_id: values.teacher_id, collaborator_ids: values.collaborative ? values.collaborator_ids : [],
+        name: values.name?.trim() || undefined, description: values.description?.trim() || '',
+      })
       setAssignOpen(false)
       assignForm.resetFields()
-      message.success(`已向 ${created.owner_name} 创建并下发任务题卡，对方将在教师端通知中收到一键入口`)
+      message.success(`已向 ${authors(created)} 下发制卡任务`)
     }catch(e){message.error((e as Error).message)}
     finally{setPending('')}
   }
   const openUse = () => {setUseOpen(true);void library.reload();void groups.reload();void subjects.reload();void projects.reload()}
-  const openTeacher = () => {setTeacherOpen(true);setLinkText('');setLinkEntry(null);setSelectedTeacherId('');setAdoptName('');void teacherList.reload();void groups.reload();void subjects.reload();void projects.reload()}
-  const openAssign = () => {assignForm.setFieldsValue({name:value.name||'',description:''});setAssignOpen(true);void users.reload()}
+  const openTeacher = () => {setTeacherOpen(true);setLinkText('');clearTeacherEntry();void teacherList.reload();void groups.reload();void subjects.reload();void projects.reload()}
+  const openAssign = () => {assignForm.resetFields();assignForm.setFieldsValue({name:value.name||'',description:''});setAssignOpen(true)}
   const openSave = () => {saveForm.setFieldsValue({name:value.name,description:''});setSaveOpen(true)}
   const canTeacher = !statistics
   const canAssign = !statistics && !!(groupId || value.group_id)
@@ -93,11 +112,9 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
       {hasVersion && <Button disabled={disabled||!canSave} onClick={openSave}>存入题卡库</Button>}
     </>}
     <Modal title="创建任务题卡（分配给教师）" open={assignOpen} onCancel={()=>!busy&&setAssignOpen(false)} onOk={()=>assignForm.submit()} confirmLoading={pending==='assign'} okText="创建并分配">
-      <Alert type="info" showIcon style={{marginBottom:14}} message="创建后将分配到指定教师账号，对方教师端通知中心会显示一键进入制卡入口；制作完成后可保存、复制内部链接或推送给管理员审核。"/>
-      <Form form={assignForm} layout="vertical" onFinish={assignTask}>
-        <Form.Item name="teacher_id" label="分配给教师" rules={[{required:true,message:'请选择接收教师'}]}>
-          <Select showSearch optionFilterProp="label" placeholder="搜索教师姓名或账号" options={users.data.map(u=>({value:u.id,label:`${u.name}（${u.username}）`}))}/>
-        </Form.Item>
+      <Alert type="info" showIcon style={{marginBottom:14}} message="任务会显示在所选教师的制卡中心和通知中。"/>
+      <Form form={assignForm} layout="vertical" onFinish={assignTask} disabled={pending==='assign'}>
+        <TeacherCollaborators assigned />
         <Form.Item name="name" label="任务题卡标题（选填）"><Input maxLength={100} placeholder="留空自动按考试科目命名"/></Form.Item>
         <Form.Item name="description" label="制卡要求说明（选填）"><Input.TextArea rows={3} maxLength={2000} placeholder="可注明题量、分值、纸张大小或截稿时间"/></Form.Item>
       </Form>
@@ -117,31 +134,41 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
         <Alert type="info" message={statistics ? "创建独立草稿，可继续编辑版式和选项，再审查发布。" : "创建独立草稿，选择后可继续设置答案和版式，再审查发布。"}/>
       </Form>}
     </Modal>
-    <Modal title="导入教师独立题卡或内部链接" open={teacherOpen} onCancel={()=>!busy&&setTeacherOpen(false)} onOk={()=>void adoptTeacher()} confirmLoading={pending==='adopt'} okButtonProps={{disabled:!activeTeacherEntry}} okText="导入为题卡草稿" width={620}>
+    <Modal title="导入教师题卡" open={teacherOpen} onCancel={()=>!busy&&setTeacherOpen(false)} onOk={()=>void adoptTeacher()} confirmLoading={pending==='adopt'} okButtonProps={{disabled:!activeTeacherEntry?.can_adopt || newerEntry || busy}} okText="导入为题卡草稿" width={620}>
       <Space direction="vertical" size={12} style={{width:'100%'}}>
-        <Tabs activeKey={teacherMode} onChange={k=>setTeacherMode(k as 'link'|'list')} items={[
+        <Alert type="info" showIcon message="选择待审核题卡或解析其链接后，题卡将进入审核中。"/>
+        <Tabs activeKey={teacherMode} onChange={k=>{if (!busy) { clearTeacherEntry(); setTeacherMode(k as 'link'|'list') }}} items={[
           {
             key:'link',
             label:'粘贴内部链接',
             children:<Space direction="vertical" size={10} style={{width:'100%'}}>
               <Space.Compact style={{width:'100%'}}>
-                <Input placeholder="粘贴教师提供的内部链接（omp-tpl:...）" value={linkText} onChange={e=>setLinkText(e.target.value)} onPressEnter={()=>void lookupLink()}/>
-                <Button type="primary" loading={pending==='lookup'} onClick={()=>void lookupLink()}>解析链接</Button>
+                <Input placeholder="粘贴教师提供的内部链接（omp-tpl:...）" disabled={busy} value={linkText}
+                  onChange={e=>{clearTeacherEntry();setLinkText(e.target.value)}} onPressEnter={()=>void viewTeacherEntry()}/>
+                <Button type="primary" loading={pending==='lookup'} disabled={!linkText.trim() || busy} onClick={()=>void viewTeacherEntry()}>解析链接</Button>
               </Space.Compact>
             </Space>,
           },
           {
             key:'list',
             label:`从教师列表选择（${teacherList.data.length}）`,
-            children:<Select showSearch optionFilterProp="label" style={{width:'100%'}} placeholder="选择教师制作或提交的独立题卡" value={selectedTeacherId||undefined} onChange={v=>{setSelectedTeacherId(v);const found=teacherList.data.find(r=>r.id===v);if(found&&!adoptName)setAdoptName(found.name||'')}} options={teacherList.data.map(r=>({value:r.id,label:`${r.name} · ${r.owner_name}${r.subject_name?'（'+r.subject_name+'）':''} [${r.status==='submitted'?'待审核':r.status==='approved'?'已采用':r.status==='rejected'?'已退回':'草稿'}]`} ))}/>,
+            children:<Select showSearch optionFilterProp="label" style={{width:'100%'}} placeholder="选择教师题卡"
+              value={activeTeacherEntry?.id} loading={teacherList.loading || pending==='view'} disabled={busy}
+              onChange={id=>void viewTeacherEntry(id)} options={teacherList.data.map(row=>({
+                value: row.id, label: `${row.name} · ${authors(row)}${row.subject_name?'（'+row.subject_name+'）':''} [${statusMeta[row.status].label}]`,
+              }))}/>,
           },
         ]}/>
         {activeTeacherEntry&&<Descriptions size="small" column={2} bordered items={[
           {label:'标题',children:activeTeacherEntry.name},
-          {label:'制作教师',children:activeTeacherEntry.owner_name},
-          {label:'学科 / 状态',children:<Space size={4}><span>{activeTeacherEntry.subject_name||'—'}</span><Tag>{activeTeacherEntry.status==='submitted'?'待审核':activeTeacherEntry.status==='approved'?'已采用':activeTeacherEntry.status==='rejected'?'已退回':'草稿'}</Tag></Space>},
+          {label:'制作教师',children:authors(activeTeacherEntry)},
+          {label:'学科 / 状态',children:<Space size={4}><span>{activeTeacherEntry.subject_name||'—'}</span><Tag color={statusMeta[activeTeacherEntry.status].color}>{statusMeta[activeTeacherEntry.status].label}</Tag></Space>},
           {label:'题数 / 总分',children:`${activeTeacherEntry.question_count??activeTeacherEntry.definition?.questions?.length??0} 题 · ${activeTeacherEntry.total_points??0} 分`},
         ]}/>}
+        {newerEntry && activeTeacherEntry ? <Alert type="warning" showIcon message="题卡已更新，请核对最新版本后再导入。"
+          action={<Button size="small" disabled={busy} onClick={()=>void viewTeacherEntry(latestEntry?.superseded_by ?? activeTeacherEntry.id)}>查看新版</Button>} />
+          : activeTeacherEntry && !activeTeacherEntry.can_adopt && <Alert type="warning" showIcon
+            message={activeTeacherEntry.status==='superseded' ? '请从教师列表选择最新推送的题卡。' : '请等待教师完成制卡并推送后再导入。'} />}
         {!groupId&&<>
           <Radio.Group value={adoptTarget} onChange={e=>setAdoptTarget(e.target.value)} options={[{label:'选择题卡',value:'group'},{label:'按科目使用Default',value:'subject'}]}/>
           {adoptTarget==='group'?<Select showSearch optionFilterProp="label" placeholder="所属题卡" value={adoptGroupId||undefined} onChange={setAdoptGroupId} options={groups.data.filter(g=>!g.frozen).map(g=>{const s=subjects.data.find(s=>s.id===g.subject_id);return{value:g.id,label:`${projects.data.find(p=>p.id===s?.project_id)?.name||''} / ${s?.name||''} / ${g.name}${g.template_id?'（已有题卡）':''}`}})}/>:<Select showSearch optionFilterProp="label" placeholder="所属科目" value={adoptSubjectId||undefined} onChange={setAdoptSubjectId} options={subjects.data.map(s=>({value:s.id,label:`${projects.data.find(p=>p.id===s.project_id)?.name||''} / ${s.name}`}))}/>}

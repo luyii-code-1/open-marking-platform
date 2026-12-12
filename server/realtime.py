@@ -85,7 +85,8 @@ def topics(person,scope,previous,kind,body):
     tid=body.get('template_id') if kind!='templates' else body.get('id')
     assigned=tid in merged['templates'];own=body.get('user_id')==uid
     if kind=='account-events' and own:return {'auth'}
-    if kind=='teacher-templates' and body.get('owner_id')==uid:return {'teacher-templates','workspace'}
+    if kind=='teacher-templates' and (body.get('owner_id')==uid or uid in (body.get('collaborator_ids') or [])):
+        return {'teacher-templates','workspace'}
     if kind=='assignments' and (assigned or uid in body.get('user_ids',[])+body.get('arbitrator_ids',[])):
         return ADMIN_ROOTS['assignments']
     if kind in ('submissions','templates') and assigned:return {'templates','review-progress','dashboard','results','analysis','gradebook','comparison','workspace','conversion-bindings'}

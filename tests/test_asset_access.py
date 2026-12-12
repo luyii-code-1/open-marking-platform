@@ -17,7 +17,8 @@ def test_teacher_artwork_ownership_and_private_correction_images(tmp_path,monkey
             login=client.post('/api/v1/auth/login',json=body).json()
             return user['id'],{'Authorization':'Bearer '+login['token']}
         owner,alice=teacher('art-owner')
-        _,bob=teacher('art-other')
+        collaborator,bob=teacher('art-other')
+        _,outsider=teacher('art-outsider')
         png=BytesIO()
         Image.new('RGB',(90,90),'white').save(png,'PNG')
         def upload(headers):
@@ -39,6 +40,13 @@ def test_teacher_artwork_ownership_and_private_correction_images(tmp_path,monkey
             return client.get('/api/v1/assets/'+aid,headers=headers)
         assert get(own,alice).content==get(shared,alice).content
         assert get(shared,bob).status_code==get(own,bob).status_code==404
+        with db.connect() as con:
+            for aid in (own,historic,legacy):
+                card=db.put(con,'teacher-templates',{'owner_id':owner,'collaborator_ids':[collaborator],'definition':definition(aid)})
+                if aid==own:
+                    collaborative_card=card
+        assert get(own,bob).status_code==200
+        assert get(shared,bob).status_code==get(own,outsider).status_code==404
         for aid in (historic,legacy):
             assert get(aid,admin).status_code==200
             assert get(aid,alice).status_code==get(aid,bob).status_code==404
@@ -46,3 +54,6 @@ def test_teacher_artwork_ownership_and_private_correction_images(tmp_path,monkey
             assert client.post('/api/v1/teacher-templates',json={'definition':definition(aid)},headers=bob).status_code==404
         assert client.post('/api/v1/teacher-templates',json={'definition':definition(own)},headers=alice).status_code==201
         assert get(own,alice).headers['cache-control']=='private, no-store'
+        with db.connect() as con:
+            con.execute('UPDATE objects SET deleted=1 WHERE id=?',(collaborative_card['id'],))
+        assert get(own,bob).status_code==404

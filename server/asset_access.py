@@ -3,7 +3,6 @@ import json
 
 from fastapi import HTTPException
 
-from .db import find
 from .dependencies import is_manager, require
 from .template_checks import asset_ids
 
@@ -23,7 +22,10 @@ def _answer_material(db, asset):
 
 
 def _teacher_artwork(db, user_id):
-    definitions=[row.get('definition') or {} for row in find(db,'teacher-templates',owner_id=user_id)]
+    cards=db.execute("""SELECT body FROM objects WHERE kind='teacher-templates' AND deleted=0
+        AND (body::jsonb->>'owner_id'=? OR jsonb_exists(body::jsonb->'collaborator_ids',?))""",
+        (user_id,user_id))
+    definitions=[json.loads(row[0]).get('definition') or {} for row in cards]
     assigned=db.execute("""SELECT DISTINCT t.body FROM objects t JOIN objects a
         ON json_extract(a.body,'$.template_id')=t.id
         WHERE t.kind='templates' AND t.deleted=0 AND a.kind='assignments' AND a.deleted=0

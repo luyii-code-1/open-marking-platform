@@ -77,6 +77,12 @@ assert.equal(
 
 // 5. Post-login deep link restoration & role authorization
 const taskDeepLink = '#/marking/projects/p1/review/t1/q1'
+const cardLink = '#/teacher-templates/card-1'
+for (const role of ['teacher', 'manager', 'admin']) {
+  for (const platform of ['mobile', 'desktop']) {
+    assert.equal(resolvePostLoginHash(cardLink, role, role === 'admin' ? 'admin' : 'marking', platform), cardLink)
+  }
+}
 assert.equal(resolvePostLoginHash(taskDeepLink, 'teacher', 'marking', 'mobile'), taskDeepLink)
 assert.equal(resolvePostLoginHash(taskDeepLink, 'manager', 'marking', 'mobile'), taskDeepLink)
 assert.equal(resolvePostLoginHash(taskDeepLink, 'admin', 'admin', 'mobile'), '#/dashboard', 'Admin is not routed into marking')

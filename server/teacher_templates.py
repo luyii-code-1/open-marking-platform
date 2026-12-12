@@ -1,5 +1,6 @@
 """Teacher-authored independent templates with internal share links and admin review/adoption."""
 from copy import deepcopy
+import json
 import re
 import secrets
 import time
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from . import paper
-from .db import connect, get, objects, put
+from .db import connect, find, get, objects, put
 from .dependencies import admin, require, user
 from .identifiers import prepare_questions
 from .lifecycle import RESULTS_REVIEW_GUIDE
@@ -98,11 +99,103 @@ def _extract_token(raw: str) -> str:
     return text
 
 
-def _serialize(row: dict) -> dict:
+PENDING = ('submitted', 'reviewing')
+EDITABLE = ('draft', 'rejected')
+
+
+def _members(row):
+    return [row['owner_id'], *row.get('collaborator_ids', [])]
+
+
+def _names(row):
+    return [row.get('owner_name', '教师'), *row.get('collaborator_names', [])]
+
+
+def _collaboration(db, body, owner):
+    ids = body.get('collaborator_ids', [])
+    if not isinstance(ids, list) or any(not isinstance(uid, str) or not uid for uid in ids):
+        raise HTTPException(422, '请选择协作教师')
+    if len(set(ids)) != len(ids) or owner['id'] in ids:
+        raise HTTPException(422, '每位制卡教师只能选择一次')
+    if ids and owner['role'] not in ('teacher', 'manager'):
+        raise HTTPException(422, '请通过创建任务题卡指定制卡教师')
+    names = {}
+    if ids:
+        names = dict(db.execute("SELECT id,name FROM users WHERE role IN ('teacher','manager') AND id=ANY(?)", (ids,)))
+        if any(uid not in names for uid in ids):
+            raise HTTPException(422, '请选择有效的协作教师账号')
+    return {'collaborator_ids': ids, 'collaborator_names': [names[uid] for uid in ids], 'confirmed_ids': []}
+
+
+def _check_version(row, body):
+    version = (body or {}).get('expected_version')
+    if type(version) is int and version == row.get('version', 1):
+        return
+    # Keep older editors' optimistic lock for ordinary drafts.
+    if version is None and not row.get('collaborator_ids') and row['status'] in EDITABLE:
+        timestamp = (body or {}).get('expected_updated_at')
+        if timestamp is not None and timestamp == row.get('updated_at'):
+            return
+    raise HTTPException(409, '题卡已更新，请核对最新版本后重试')
+
+
+def _save(db, row, current, **changes):
+    updated = {**row, **changes, 'version': row.get('version', 1) + 1, 'updated_at': time.time()}
+    return put(db, 'teacher-templates', updated, current['id'])
+
+
+def _can_edit(row, current):
+    if row.get('collaborator_ids'):
+        return current['id'] in _members(row) and row['status'] in EDITABLE
+    if current['role'] == 'admin':
+        return row['status'] == 'reviewing' or (row['status'] in EDITABLE and not row.get('source_id'))
+    return current['id'] == row['owner_id'] and row['status'] in (*EDITABLE, 'submitted')
+
+
+def _can_delete(row, current):
+    if current['role'] == 'admin':
+        return True
+    if not row.get('collaborator_ids'):
+        return row['owner_id'] == current['id'] and row['status'] in EDITABLE
+    return (not row.get('assigned_by') and row['status'] == 'draft' and not row.get('submitted_at')
+            and current['id'] == row.get('created_by', row['owner_id']) and not row.get('joined_by'))
+
+
+def _can_revise(row, current):
+    return current['id'] in _members(row) and (
+        row['status'] in ('approved', 'reviewing') or
+        (row['status'] == 'submitted' and bool(row.get('collaborator_ids'))))
+
+
+def _can_adopt(row, current):
+    if current['role'] != 'admin' or row['status'] == 'superseded':
+        return False
+    if row.get('collaborator_ids') or row.get('source_id'):
+        return row['status'] in (*PENDING, 'approved')
+    return True
+
+
+def _participation(row, current):
+    if (row.get('collaborator_ids') and not row.get('joined_by') and current['id'] in _members(row)
+            and current['id'] != row.get('created_by', row['owner_id'])):
+        return {'joined_by': current['id']}
+    return {}
+
+
+def _serialize(row: dict, current: dict) -> dict:
     definition = row.get('definition') or {}
     questions = definition.get('questions') or []
     return {
         **row,
+        'version': row.get('version', 1),
+        'author_names': _names(row),
+        'confirmed_ids': row.get('confirmed_ids', []),
+        'is_author': current['id'] in _members(row),
+        'has_confirmed': current['id'] in row.get('confirmed_ids', []),
+        'can_edit': _can_edit(row, current),
+        'can_delete': _can_delete(row, current),
+        'can_adopt': _can_adopt(row, current),
+        'can_revise': _can_revise(row, current),
         'internal_link': f"omp-tpl:{row['share_token']}",
         'question_count': len(questions),
         'total_points': round(sum(float(q.get('points') or 0) for q in questions), 2),
@@ -112,52 +205,76 @@ def _serialize(row: dict) -> dict:
 def _check_read_access(row: dict, current: dict):
     if current['role']=='admin':
         return
-    if row.get('owner_id') != current['id']:
+    if current['id'] not in _members(row):
         raise HTTPException(403, '无权访问他人的独立题卡')
+
+
+def _visible_cards(db, current, *, notices=False):
+    # Changes trigger frequent refreshes. Notification clients only need card metadata.
+    fields = "(body::jsonb - 'definition')::text" if notices else "body"
+    query = f"SELECT {fields} FROM objects WHERE kind='teacher-templates' AND deleted=0"
+    params = []
+    if current['role'] != 'admin':
+        query += " AND (body::jsonb->>'owner_id'=? OR jsonb_exists(body::jsonb->'collaborator_ids',?))"
+        params = [current['id'], current['id']]
+    return [json.loads(row[0]) for row in db.execute(query, params)]
 
 
 @router.get('/teacher-templates')
 def list_teacher_templates(status: str = '', current=Depends(user)):
     with connect() as db:
-        rows = objects(db, 'teacher-templates')
-        if current['role']!='admin':
-            rows = [r for r in rows if r.get('owner_id') == current['id']]
+        rows = _visible_cards(db, current)
         if status and status != 'all':
             rows = [r for r in rows if r.get('status') == status]
         rows.sort(key=lambda r: r.get('updated_at') or r.get('created_at') or 0, reverse=True)
-        return [_serialize(r) for r in rows]
+        return [_serialize(r, current) for r in rows]
+
+
+@router.get('/teacher-templates/teachers')
+def template_teachers(current=Depends(user)):
+    with connect() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT id,name,username FROM users WHERE role IN ('teacher','manager') AND id<>? ORDER BY name,username",
+            (current['id'],))]
 
 
 @router.get('/teacher-templates/notifications')
 def template_notifications(current=Depends(user)):
     with connect() as db:
-        rows = objects(db, 'teacher-templates')
+        rows = _visible_cards(db, current, notices=True)
     items = []
     is_admin = current['role']=='admin'
     for r in rows:
-        if r.get('owner_id') == current['id'] and r.get('assigned_by') and r.get('status') in ('draft', 'rejected'):
+        authors = '、'.join(_names(r))
+        shared = bool(r.get('collaborator_ids'))
+        if (current['id'] in _members(r) and r.get('status') in EDITABLE
+                and (r.get('assigned_by') or shared or r['status'] == 'rejected')):
             scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name'), r.get('target_grade_name'), r.get('target_group_name')) if v)
-            detail = r.get('review_note') if r.get('status') == 'rejected' else (r.get('description') or f"管理员 {r.get('assigned_by_name', '')} 已下发制卡任务，完成后可保存并推送给管理员。")
+            detail = r.get('review_note') or r.get('description') or ''
+            if shared:
+                progress = f"已确认 {len(r.get('confirmed_ids', []))}/{len(_members(r))} 人"
+                detail = f"{authors} 共同制卡，{progress}。{detail}"
             items.append({
                 'id': r['id'],
                 'kind': 'assigned_template',
                 'status': r['status'],
-                'title': f"制卡任务：{r.get('name', '未命名题卡')}",
+                'title': f"{'协作制卡' if shared else '制卡任务'}：{r.get('name', '未命名题卡')}",
                 'scope': scope,
-                'detail': detail,
+                'detail': detail or '完成制卡后请推送给管理员。',
                 'created_at': r.get('updated_at') or r.get('assigned_at') or r.get('created_at'),
                 'href': f"#/teacher-templates/{r['id']}",
                 'action_label': '一键进入制卡',
             })
-        elif is_admin and r.get('status') == 'submitted':
+        elif is_admin and r.get('status') in PENDING:
             scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name') or r.get('subject_name'), r.get('target_grade_name')) if v)
+            updated = r.get('source_id') or r.get('submission_count', 0) > 1
             items.append({
                 'id': r['id'],
                 'kind': 'submitted_template',
-                'status': 'submitted',
-                'title': f"教师推送题卡：{r.get('name', '未命名题卡')}",
-                'scope': scope or f"制作教师：{r.get('owner_name', '')}",
-                'detail': f"{r.get('owner_name', '教师')} 已推送题卡待审核，可编辑所有内容（含答案）后采用。",
+                'status': r['status'],
+                'title': f"{'题卡更新' if updated else '教师推送题卡'}：{r.get('name', '未命名题卡')}",
+                'scope': scope or f"制作教师：{authors}",
+                'detail': f"{authors} 已{'更新' if updated else '推送'}题卡，请核对后采用。",
                 'created_at': r.get('submitted_at') or r.get('updated_at') or r.get('created_at'),
                 'href': f"#/teacher-templates/{r['id']}",
                 'action_label': '一键进入审核',
@@ -180,7 +297,7 @@ def assign_teacher_template(body: dict, current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         teacher = db.execute('SELECT id, username, name, role FROM users WHERE id=?', (teacher_id,)).fetchone()
-        if not teacher:
+        if not teacher or teacher['role'] not in ('teacher', 'manager'):
             raise HTTPException(404, '教师账号不存在')
         group = require(db, group_id, 'groups')
         if group.get('frozen'):
@@ -206,6 +323,8 @@ def assign_teacher_template(body: dict, current=Depends(admin)):
             'owner_id': teacher['id'],
             'owner_name': teacher['name'],
             'owner_username': teacher['username'],
+            **_collaboration(db, body, teacher),
+            'version': 1,
             'assigned_by': current['id'],
             'assigned_by_name': current['name'],
             'assigned_at': now,
@@ -228,7 +347,7 @@ def assign_teacher_template(body: dict, current=Depends(admin)):
             'adopted_group_id': None,
             'definition': definition,
         }
-        return _serialize(put(db, 'teacher-templates', record, current['id']))
+        return _serialize(put(db, 'teacher-templates', record, current['id']), current)
 
 
 @router.get('/teacher-templates/by-link')
@@ -241,7 +360,7 @@ def lookup_by_link(link: str = Query(..., min_length=1, max_length=500), current
         match = next((r for r in rows if r.get('share_token') == token or r.get('id') == token), None)
         if not match:
             raise HTTPException(404, '未找到对应的教师独立题卡，请核对内部链接是否正确')
-        return _serialize(match)
+        return _serialize(match, current)
 
 
 @router.get('/teacher-templates/{identifier}')
@@ -249,7 +368,22 @@ def get_teacher_template(identifier: str, current=Depends(user)):
     with connect() as db:
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
-        return _serialize(row)
+        return _serialize(row, current)
+
+
+@router.post('/teacher-templates/{identifier}/view')
+def view_teacher_template(identifier: str, body: dict, current=Depends(user)):
+    """Only a deliberate open, never a list refresh, starts review or joins a card."""
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        _check_read_access(row, current)
+        if current['role'] == 'admin' and row['status'] == 'submitted':
+            _check_version(row, body)
+            row = _save(db, row, current, status='reviewing', opened_at=time.time(), opened_by=current['id'])
+        elif joined := _participation(row, current):
+            row = _save(db, row, current, **joined)
+        return _serialize(row, current)
 
 
 @router.post('/teacher-templates', status_code=201)
@@ -273,6 +407,8 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'owner_id': current['id'],
             'owner_name': current['name'],
             'owner_username': current['username'],
+            **_collaboration(db, body, current),
+            'version': 1,
             'name': definition['name'],
             'subject_name': subject_name,
             'description': description,
@@ -286,7 +422,45 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'adopted_group_id': None,
             'definition': definition,
         }
-        return _serialize(put(db, 'teacher-templates', record, current['id']))
+        return _serialize(put(db, 'teacher-templates', record, current['id']), current)
+
+
+def _edited_card(db, row, body, current):
+    updated = dict(row)
+    if 'subject_name' in body:
+        subject_name = str(body.get('subject_name') or '').strip()
+        if len(subject_name) > 40:
+            raise HTTPException(422, '学科名称过长')
+        updated['subject_name'] = subject_name
+    if 'description' in body:
+        description = str(body.get('description') or '').strip()
+        if len(description) > 2000:
+            raise HTTPException(422, '说明不能超过2000字')
+        updated['description'] = description
+
+    raw_def = body.get('definition')
+    if isinstance(raw_def, dict):
+        fallback = str(body.get('name') or row.get('name') or '未命名题卡')
+        clean = _clean_definition(raw_def, fallback)
+        ids = [q.get('id') for q in clean['questions']]
+        if any(not isinstance(i, str) or not i for i in ids) or len(ids) != len(set(ids)):
+            raise HTTPException(422, '请核对重复或缺失的题目标识')
+        numbers = [part.get('number') for q in clean['questions'] for part in (q.get('parts') or [q]) if isinstance(part, dict)]
+        if any(type(n) is not int or n < 1 for n in numbers) or len(numbers) != len(set(numbers)):
+            raise HTTPException(422, '题号须为正整数且互不重复，请调整后再保存')
+        try:
+            authorized_assets(db,asset_ids(clean),current,for_template=True)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HTTPException(422, str(err))
+        updated['definition'] = clean
+        updated['name'] = clean['name']
+    elif 'name' in body:
+        name = str(body.get('name') or '').strip()
+        if not 1 <= len(name) <= 100:
+            raise HTTPException(422, '请填写100字以内的题卡标题')
+        updated['name'] = name
+        updated['definition'] = {**(row.get('definition') or {}), 'name': name}
+    return updated
 
 
 @router.put('/teacher-templates/{identifier}')
@@ -294,65 +468,33 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
-        is_admin = current['role']=='admin'
-        if not is_admin:
-            if row.get('owner_id') != current['id']:
-                raise HTTPException(403, '无权修改他人的独立题卡')
-            if row.get('status') not in ('draft', 'rejected'):
-                raise HTTPException(409, '题卡已提交审核或已采用，如需修改请联系管理员或退回后再改')
+        _check_read_access(row, current)
+        if not _can_edit(row, current):
+            raise HTTPException(409, '当前版本已锁定，请核对最新状态后发起修订或创建副本')
+        _check_version(row, body)
 
-        updated = dict(row)
-        if 'subject_name' in body:
-            subject_name = str(body.get('subject_name') or '').strip()
-            if len(subject_name) > 40:
-                raise HTTPException(422, '学科名称过长')
-            updated['subject_name'] = subject_name
-        if 'expected_updated_at' in body and body.get('expected_updated_at') is not None:
-            try:
-                expected_ts = float(body['expected_updated_at'])
-            except (TypeError, ValueError):
-                raise HTTPException(422, '版本号无效')
-            current_ts = float(row.get('updated_at') or 0)
-            if abs(current_ts - expected_ts) > 1e-3:
-                raise HTTPException(409, '该题卡已被他人更新，请刷新核对后再保存')
-
-        if 'description' in body:
-            description = str(body.get('description') or '').strip()
-            if len(description) > 2000:
-                raise HTTPException(422, '说明不能超过2000字')
-            updated['description'] = description
-
-        raw_def = body.get('definition')
-        if isinstance(raw_def, dict):
-            fallback = str(body.get('name') or row.get('name') or '未命名题卡')
-            clean = _clean_definition(raw_def, fallback)
-            try:
-                authorized_assets(db,asset_ids(clean),current,for_template=True)
-            except (ValueError, KeyError, TypeError) as err:
-                raise HTTPException(422, str(err))
-            updated['definition'] = clean
-            updated['name'] = clean['name']
-        elif 'name' in body:
-            name = str(body.get('name') or '').strip()
-            if not 1 <= len(name) <= 100:
-                raise HTTPException(422, '请填写100字以内的题卡标题')
-            updated['name'] = name
-            updated['definition'] = {**(row.get('definition') or {}), 'name': name}
-
-        if not is_admin and row.get('status') == 'rejected' and body.get('reopen'):
-            updated['status'] = 'draft'
-            updated['review_note'] = ''
-
-        updated['updated_at'] = time.time()
-        return _serialize(put(db, 'teacher-templates', updated, current['id']))
+        updated = _edited_card(db, row, body, current)
+        joined = _participation(row, current)
+        if updated != row:
+            updated['confirmed_ids'] = []
+            if row['status'] == 'submitted':
+                _check_submission(db, updated, current)
+                updated.update(submitted_at=time.time(), submission_count=row.get('submission_count', 1) + 1)
+        if updated != row or joined:
+            row = _save(db, updated, current, **joined)
+        return _serialize(row, current)
 
 
 @router.delete('/teacher-templates/{identifier}')
-def delete_teacher_template(identifier: str, current=Depends(user)):
+def delete_teacher_template(identifier: str, expected_version: int | None = None, current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
+        if not _can_delete(row, current):
+            raise HTTPException(403, '请联系管理员删除这张题卡')
+        if expected_version is not None:
+            _check_version(row, {'expected_version': expected_version})
         db.execute('UPDATE objects SET deleted=1 WHERE id=?', (identifier,))
         db.execute(
             'INSERT INTO audit(id,actor,action,object_id,body) SELECT ?,?,?,?,body FROM objects WHERE id=?',
@@ -361,49 +503,121 @@ def delete_teacher_template(identifier: str, current=Depends(user)):
         return {'status': 'deleted'}
 
 
-@router.post('/teacher-templates/{identifier}/submit')
-def submit_teacher_template(identifier: str, body: dict | None = None, current=Depends(user)):
+def _check_submission(db, row, current):
+    definition = row.get('definition') or {}
+    errors = issues(definition, complete=True, require_answers=False)
+    if errors:
+        raise HTTPException(422, '提交审核前请完善以下内容：' + '；'.join(errors))
+    try:
+        authorized_assets(db, asset_ids(definition), current, for_template=True)
+    except (ValueError, KeyError, TypeError) as err:
+        raise HTTPException(422, str(err))
+
+
+def _author_row(db, identifier, body, current):
+    row = require(db, identifier, 'teacher-templates')
+    if current['id'] not in _members(row):
+        raise HTTPException(403, '仅制卡教师可以执行此操作')
+    _check_version(row, body)
+    return row
+
+
+@router.post('/teacher-templates/{identifier}/confirm')
+def confirm_teacher_template(identifier: str, body: dict, current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        row = require(db, identifier, 'teacher-templates')
-        if row.get('owner_id') != current['id'] and current['role']!='admin':
-            raise HTTPException(403, '无权提交他人的独立题卡')
-        definition = row.get('definition') or {}
-        errors = issues(definition, complete=True, require_answers=False)
-        if errors:
-            raise HTTPException(422, '提交审核前请完善以下内容：' + '；'.join(errors))
-        try:
-            authorized_assets(db,asset_ids(definition),current,for_template=True)
-        except (ValueError, KeyError, TypeError) as err:
-            raise HTTPException(422, str(err))
+        row = _author_row(db, identifier, body, current)
+        if not row.get('collaborator_ids') or row['status'] not in EDITABLE:
+            raise HTTPException(409, '请选择可编辑的协作题卡')
+        confirmed = row.get('confirmed_ids', [])
+        if current['id'] not in confirmed:
+            row = _save(db, row, current, confirmed_ids=[*confirmed, current['id']], **_participation(row, current))
+        return _serialize(row, current)
+
+
+def _active_revision(db, identifier, version=None):
+    revisions = find(db, 'teacher-templates', source_id=identifier)
+    return next((r for r in revisions if r['status'] in EDITABLE
+                 and (version is None or r.get('source_version') == version)), None)
+
+
+@router.post('/teacher-templates/{identifier}/revise')
+def revise_teacher_template(identifier: str, body: dict, current=Depends(user)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = _author_row(db, identifier, body, current)
+        if not _can_revise(row, current):
+            raise HTTPException(409, '请核对当前题卡状态')
+        # One shared working copy even if two authors start a revision together.
+        source_version = row.get('version', 1)
+        existing = _active_revision(db, identifier, None if row.get('collaborator_ids') else source_version)
+        if existing:
+            if body.get('pending'):
+                raise HTTPException(409, '已有修订草稿，请先核对并保留本地修改')
+            if joined := _participation(existing, current):
+                existing = _save(db, existing, current, **joined)
+            return _serialize(existing, current)
+        if isinstance(body.get('pending'), dict):
+            row = _edited_card(db, row, body['pending'], current)
         now = time.time()
-        updated = {
-            **row,
-            'status': 'submitted',
-            'submitted_at': now,
-            'updated_at': now,
-            'review_note': '',
+        shared_revision = row.get('collaborator_ids') and row['status'] in PENDING
+        fields = ('owner_id', 'owner_name', 'owner_username', 'collaborator_ids', 'collaborator_names',
+                  'subject_name', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
+                  'target_group_id', 'target_project_id', 'target_project_name', 'target_subject_name',
+                  'target_grade_name', 'target_group_name')
+        name = row['name'] if shared_revision else row['name'][:95] + '（副本）'
+        draft = {
+            **{key: row[key] for key in fields if key in row},
+            'id': str(uuid4()), 'source_id': identifier, 'source_version': source_version, 'created_by': current['id'],
+            'name': name, 'definition': {**row['definition'], 'name': name},
+            'status': 'draft', 'version': 1, 'confirmed_ids': [], 'review_note': '',
+            'share_token': secrets.token_urlsafe(12), 'submitted_at': None,
+            'created_at': now, 'updated_at': now, 'adopted_template_id': None, 'adopted_group_id': None,
         }
-        return _serialize(put(db, 'teacher-templates', updated, current['id']))
+        return _serialize(put(db, 'teacher-templates', draft, current['id']), current)
+
+
+@router.post('/teacher-templates/{identifier}/submit')
+def submit_teacher_template(identifier: str, body: dict, current=Depends(user)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = _author_row(db, identifier, body, current)
+        if row['status'] not in EDITABLE:
+            raise HTTPException(409, '当前题卡已推送，请核对最新版本')
+        if row.get('collaborator_ids') and set(row.get('confirmed_ids', [])) != set(_members(row)):
+            raise HTTPException(409, '请等全体制卡教师确认完成后再推送')
+        _check_submission(db, row, current)
+        # Preserve the submitted version until the authors explicitly push its replacement.
+        if row.get('source_id') and row.get('collaborator_ids'):
+            prior = get(db, row['source_id'], 'teacher-templates')
+            if prior and prior['status'] in PENDING:
+                _save(db, prior, current, status='superseded', superseded_by=row['id'])
+        saved = _save(db, row, current, status='submitted', submitted_at=time.time(),
+                      submission_count=row.get('submission_count', int(bool(row.get('submitted_at')))) + 1,
+                      review_note='')
+        return _serialize(saved, current)
 
 
 @router.post('/teacher-templates/{identifier}/reject')
 def reject_teacher_template(identifier: str, body: dict, current=Depends(admin)):
-    reason = str((body or {}).get('reason') or '').strip()
+    reason = str(body.get('reason') or '').strip()
     if len(reason) > 500:
         raise HTTPException(422, '退回原因不能超过500字')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
-        updated = {
-            **row,
-            'status': 'rejected',
-            'review_note': reason or '管理员退回修改',
-            'reviewed_at': time.time(),
-            'reviewed_by': current['id'],
-            'updated_at': time.time(),
-        }
-        return _serialize(put(db, 'teacher-templates', updated, current['id']))
+        _check_version(row, body)
+        if row['status'] not in PENDING:
+            raise HTTPException(409, '请选择待审核或审核中的题卡')
+        changes = dict(status='rejected', review_note=reason or '管理员退回修改',
+                       reviewed_at=time.time(), reviewed_by=current['id'], confirmed_ids=[])
+        revision = _active_revision(db, identifier) if row.get('collaborator_ids') else None
+        if revision:
+            _save(db, revision, current, **changes)
+            saved = _save(db, row, current, status='superseded', superseded_by=revision['id'])
+        else:
+            saved = _save(db, row, current, **changes)
+        return _serialize(saved, current)
 
 
 @router.post('/teacher-templates/{identifier}/adopt')
@@ -415,6 +629,9 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         entry = require(db, identifier, 'teacher-templates')
+        _check_version(entry, body)
+        if not _can_adopt(entry, current):
+            raise HTTPException(409, '请采用已推送的有效版本')
         group = require(db, group_id, 'groups') if group_id else default_group(db, subject_id, current['id'])
         if group.get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
@@ -443,19 +660,12 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
         prepare_questions(definition)
         saved_template = put(db, 'templates', definition, current['id'])
 
-        now = time.time()
-        updated_entry = {
-            **entry,
-            'status': 'approved',
-            'adopted_template_id': saved_template['id'],
-            'adopted_group_id': group['id'],
-            'reviewed_at': now,
-            'reviewed_by': current['id'],
-            'review_note': '',
-            'updated_at': now,
-        }
-        saved_entry = put(db, 'teacher-templates', updated_entry, current['id'])
-        return {'template': saved_template, 'teacher_template': _serialize(saved_entry)}
+        saved_entry = entry
+        if entry['status'] != 'approved':
+            saved_entry = _save(db, entry, current, status='approved', adopted_template_id=saved_template['id'],
+                                adopted_group_id=group['id'], reviewed_at=time.time(), reviewed_by=current['id'],
+                                review_note='')
+        return {'template': saved_template, 'teacher_template': _serialize(saved_entry, current)}
 
 
 @router.get('/teacher-templates/{identifier}/pdf')

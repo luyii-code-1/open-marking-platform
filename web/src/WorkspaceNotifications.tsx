@@ -288,7 +288,7 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
                   <div className="notification-card-head">
                     <Space size={6} wrap>
                       <Tag color={item.kind === 'assigned_template' ? 'blue' : 'orange'} style={{ marginInlineEnd: 0 }}>
-                        {item.kind === 'assigned_template' ? (item.status === 'rejected' ? '退回修改' : '制卡任务') : '待审核'}
+                        {item.kind === 'assigned_template' ? (item.status === 'rejected' ? '退回修改' : '制卡任务') : item.status === 'reviewing' ? '审核中' : '待审核'}
                       </Tag>
                       <strong className="notification-card-title">{item.title}</strong>
                     </Space>

@@ -108,3 +108,15 @@ def test_grouped_review_updates_keep_teacher_scope(tmp_path, monkeypatch):
     assert roots[teacher_ids[1]] == {'dashboard', 'review-progress', 'results', 'analysis', 'gradebook', 'comparison', 'workspace', 'conversion-bindings'}
     assert roots[teacher_ids[2]] == set()
 
+
+def test_teacher_template_changes_reach_collaborators_only():
+    scope={key:set() for key in ('templates','groups','subjects','projects','classes')}
+    card={'owner_id':'owner','collaborator_ids':['coauthor']}
+    def topics(uid, role='teacher'):
+        return realtime.topics({'id':uid,'role':role},scope,scope,'teacher-templates',card)
+    assert topics('owner')==topics('coauthor')=={'teacher-templates','workspace'}
+    assert topics('admin','admin')=={'teacher-templates'}
+    assert topics('outsider')==set()
+    card.pop('collaborator_ids')
+    assert topics('coauthor')==set()
+
