@@ -8,6 +8,7 @@ import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
+import { WorkspaceFeedback } from './WorkspaceFeedback'
 import { useResource, type Row } from './api'
 import { examPath, examResultsPath, examStatusMeta } from './examNavigation'
 
@@ -197,6 +198,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         </>
       )}
       {admin && !resource.loading && !Object.keys(resource.data).length && !resource.error && <Empty description="尚无工作数据" />}
+      <WorkspaceFeedback />
     </Space>
   )
 }

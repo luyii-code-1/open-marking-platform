@@ -43,6 +43,7 @@ import { useThemeMode } from './themeMode'
 import { getUiTheme } from './uiTheme'
 import { confirmLeaving, type useNavigation } from './useNavigation'
 import { WorkspaceNotificationButton, WorkspaceNotificationsProvider, useWorkspaceNotifications } from './WorkspaceNotifications'
+import { WorkspaceFeedback } from './WorkspaceFeedback'
 import './mobile-teacher.css'
 import './mobile-adm.css'
 
@@ -576,6 +577,7 @@ function MobileHome({
         )}
       </main>
       </PullToRefresh>
+      {!workspace.offline && <WorkspaceFeedback mobile />}
     </>
   )
 }
