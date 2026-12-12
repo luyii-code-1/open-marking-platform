@@ -28,6 +28,15 @@ type LoadedSheetPage = SheetPageItem & { url: string }
 
 const lettersAll = 'ABCDEFG'
 
+function reprocessIssues(failed: Row[]) {
+  const conflicts = failed.filter(page => page.conflict)
+  const reasons = [...new Set(conflicts.map(page => page.reason))].join('。')
+  return [
+    conflicts.length && `跳过 ${conflicts.length} 页（${reasons}）`,
+    failed.length > conflicts.length && `识别失败 ${failed.length - conflicts.length} 页`,
+  ].filter(Boolean).join(' · ')
+}
+
 async function loadSheetImage(source: SheetPageItem): Promise<LoadedSheetPage> {
   if (source.direct_url) {
     try {
@@ -226,7 +235,7 @@ function StudentObjectiveDrawer({
         })
       }
       if (res.failed_pages?.length) {
-        message.warning(`已重识别 ${res.updated_pages} 页，另有 ${res.failed_pages.length} 页失败`)
+        message.warning(`已重识别 ${res.updated_pages} 页 · ${reprocessIssues(res.failed_pages)}`)
       } else {
         message.success(
           res.cleared_overrides
@@ -719,7 +728,7 @@ export function ObjectiveReview({
         'POST',
       )
       if (res.failed_pages?.length) {
-        message.warning(`已重识别 ${res.updated_pages} 页，${res.failed_pages.length} 页失败`)
+        message.warning(`已重识别 ${res.updated_pages} 页 · ${reprocessIssues(res.failed_pages)}`)
       } else {
         message.success(`已完成单卷重新识别（${res.updated_pages} 页）`)
       }
@@ -1127,8 +1136,8 @@ export function ObjectiveReview({
                         render: (_, j) => {
                           if (j.status === 'failed') return <Typography.Text type="danger">{j.error_detail || '执行失败'}</Typography.Text>
                           if (j.result) {
-                            const failCount = j.result.failed_pages?.length || 0
-                            return `更新 ${j.result.updated_pages}/${j.result.total_pages} 页 · 影响 ${j.result.affected_submissions ?? '—'} 份${failCount ? ` · 失败 ${failCount} 页` : ''}`
+                            const issues = reprocessIssues(j.result.failed_pages || [])
+                            return `更新 ${j.result.updated_pages}/${j.result.total_pages} 页 · 影响 ${j.result.affected_submissions ?? '—'} 份${issues ? ` · ${issues}` : ''}`
                           }
                           return j.progress_total ? `${j.progress_current}/${j.progress_total} 页（${j.phase || ''}）` : (j.phase || '—')
                         },

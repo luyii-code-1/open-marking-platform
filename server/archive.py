@@ -2,7 +2,7 @@ import hashlib
 import json
 import time
 import zipfile
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -17,6 +17,24 @@ def checksum(path):
 def package_path(identifier):
     from .storage import storage_file
     return storage_file('archives', identifier+'.zip')
+
+
+class FileOperationBusy(HTTPException):
+    retryable=True
+
+    def __init__(self,message='本项目已有文件操作正在运行，请稍后重试'):
+        super().__init__(409,message)
+
+
+@contextmanager
+def file_operation(project_id):
+    """Serialize file changes across requests and workers, including time spent outside SQL."""
+    # Reserve negative keys for project file operations, away from the database write lock.
+    key = -1 - (int.from_bytes(hashlib.sha256(project_id.encode()).digest()[:4], 'big') & 0x7fffffff)
+    with connect() as session, session.service_lock(key) as acquired:
+        if not acquired:
+            raise FileOperationBusy()
+        yield
 
 
 def verify(identifier,progress=None):
@@ -186,28 +204,63 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
     finally:temporary.unlink(missing_ok=True)
 
 
-def restore(identifier,actor,progress=None):
+def _restore_target(db, project_id, entry):
+    """Keep retired pages and obsolete representations in the ZIP only."""
+    from .lifecycle import project_for
+    from .scan_files import page_suffixes, hash_field
     from .storage import local_path
+    kind, _, filename = entry['path'].partition('/')
+    identifier, dot, extension = filename.partition('.')
+    suffix = dot + extension
+    if kind not in ('pages', 'assets'):
+        return None
+    record = get(db, identifier, kind)
+    if not record:
+        return None
+    if kind == 'pages':
+        if suffix not in page_suffixes(record) or project_for(db, kind, record) != project_id:
+            return None
+    elif suffix != '.png':
+        return None
+    expected = record.get(hash_field(suffix) if kind == 'pages' else 'sha256')
+    if expected and expected != entry['sha256']:
+        raise HTTPException(409, '归档文件不是当前使用的版本，未恢复：'+entry['path'])
+    path = local_path(entry['path'])
+    if path.exists():
+        if checksum(path) != entry['sha256']:
+            raise HTTPException(409, '现有文件与归档不一致，未覆盖：'+entry['path'])
+        return None
+    return path
+
+
+def restore(identifier,actor,progress=None):
+    with connect() as db:
+        project_id = require(db, identifier, 'archives')['project_id']
+    with file_operation(project_id):
+        return _restore(identifier, actor, progress)
+
+
+def _restore(identifier,actor,progress):
     record,manifest,_=verify(identifier,progress)
     from .lifecycle import project_writable
-    with connect() as db:project_writable(db,record['project_id'])
+    with connect() as db:
+        require(db,record['project_id'],'projects')
+        project_writable(db,record['project_id'])
     restored=0;pending=[]
     for index,entry in enumerate(manifest):
         if progress:progress(index,len(manifest),'核对现有文件')
         if not entry['path'].startswith(('pages/','assets/')):continue
-        from .storage import expected_hash
-        with connect() as db:expected=expected_hash(db,entry['path'])
-        if expected and expected!=entry['sha256']:raise HTTPException(409,'归档文件不是当前使用的版本，未恢复：'+entry['path'])
-        path=local_path(entry['path'])
-        if path.exists():
-            if checksum(path)!=entry['sha256']:raise HTTPException(409,'现有文件与归档不一致，未覆盖：'+entry['path'])
-            continue
-        pending.append(entry)
+        with connect() as db:
+            if _restore_target(db,record['project_id'],entry) is not None:
+                pending.append(entry)
     with zipfile.ZipFile(package_path(record['id'])) as package:
         for index,entry in enumerate(pending):
             if progress:progress(index,len(pending),'恢复文件')
             with connect() as db:
-                db.execute('BEGIN IMMEDIATE');project_writable(db,record['project_id'])
+                db.execute('BEGIN IMMEDIATE')
+                require(db,record['project_id'],'projects')
+                project_writable(db,record['project_id'])
+                if _restore_target(db,record['project_id'],entry) is None:continue
                 extract_file(record['id'],entry['path'],entry,package);restored+=1
     if progress:progress(len(pending),len(pending),'恢复文件')
     with connect() as db:put(db,'storage-operations',{'project_id':record['project_id'],'archive_id':identifier,'action':'restore_files','restored':restored},actor)

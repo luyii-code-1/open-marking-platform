@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,9 +18,19 @@ DEFINITION = {
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
+def websocket_finished():
+    return Event()
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch, websocket_finished):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
-    with TestClient(app) as client:
+    async def observed(scope, receive, send):
+        await app(scope, receive, send)
+        if scope['type'] == 'websocket':
+            websocket_finished.set()
+
+    with TestClient(observed) as client:
         admin, _ = initialize(client)
 
         def teacher(name):
@@ -90,7 +101,7 @@ def test_invitation_visibility_and_deletion_before_joining(workspace):
     change(client, admin, task, 'delete')
 
 
-def test_concurrent_writes_and_collaborator_refresh(workspace, monkeypatch):
+def test_concurrent_writes_and_collaborator_refresh(workspace, monkeypatch, websocket_finished):
     client, _, teacher, _ = workspace
     _, alice = teacher('alice')
     partner, bob = teacher('bob')
@@ -115,6 +126,11 @@ def test_concurrent_writes_and_collaborator_refresh(workspace, monkeypatch):
         winner = next(response.json() for response in results if response.status_code == 200)
         assert latest['description'] == winner['description']
         assert latest['version'] == row['version'] + 1
+        # ExitStack cancels the ASGI task immediately after sending disconnect.
+        # Wait for the endpoint to finish joining its sender and receiver first.
+        socket.close()
+        assert websocket_finished.wait(5), 'WebSocket handler did not shut down'
+        assert not app.state.event_hub.clients
 
 
 def test_shared_card_requires_current_agreement_then_explicit_submission(workspace):

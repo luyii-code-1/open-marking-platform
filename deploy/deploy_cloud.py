@@ -4,7 +4,7 @@ Authentication defaults to the operator's local SSH deployment profile.
 OMP_DEPLOY_ACCESS_DIR or OMP_DEPLOY_HOST can override it.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import ipaddress
 import json
@@ -141,9 +141,167 @@ def connect():
     return open_connection()
 
 
+# Each deployment keeps a dedicated channel on its SSH connection. The remote
+# kernel releases the lock even if the operator process exits without cleanup.
+# Reuse the old mkdir guard's pathname so older clients cannot also switch.
+_LOCK_HOLDER = """
+import fcntl, os, sys
+path = sys.argv[1]
+try:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not os.path.samestat(os.fstat(fd), os.stat(path)):
+        raise BlockingIOError()
+except (BlockingIOError, IsADirectoryError, FileNotFoundError):
+    print("BUSY", flush=True)
+    sys.exit(1)
+try:
+    print("LOCKED", flush=True)
+    sys.stdin.buffer.read(1)
+finally:
+    # A killed lock holder may leave a regular file. flock on that same
+    # inode is then immediately available to the next deployment.
+    if os.path.samestat(os.fstat(fd), os.stat(path)):
+        os.unlink(path)
+    os.close(fd)
+"""
+
+
+@contextmanager
+def deployment_lock(ssh):
+    script = 'exec ' + shlex.join(['python3', '-u', '-c', _LOCK_HOLDER, BASE+'/.deploy.lock'])
+    stdin, stdout, _ = ssh.exec_command(script, timeout=20)
+    channel = stdout.channel
+
+    def ensure_owned():
+        if channel.closed or channel.exit_status_ready():
+            raise RuntimeError('The deployment lock channel was closed')
+
+    try:
+        status = stdout.readline().strip()
+        if status == 'BUSY':
+            raise RuntimeError('Another cloud deployment is already in progress')
+        if status != 'LOCKED':
+            raise RuntimeError('Cannot acquire the cloud deployment lock')
+        ensure_owned()
+        yield ensure_owned
+    finally:
+        with suppress(Exception):
+            stdin.close()
+            stdout.read()
+        channel.close()
+
+
 def prune_scanner_installers(command):
     script = REPO.joinpath('deploy/scanner_distribution.py').read_text(encoding='utf-8')
     return json.loads(command(shlex.join(['docker', 'exec', 'omp-production-api-1', 'python', '-c', script]), timeout=120))
+
+
+PUBLICATION_JOURNAL = BASE + '/deployment.pending.json'
+DEPLOYMENT_RECORD = BASE + '/deployment.json'
+BACKUP_TOOL = '/tmp/omp-deployment-backup.py'
+
+
+def read_record(sftp, path):
+    with sftp.file(path, 'rb') as stream:
+        return json.load(stream)
+
+
+def publish_record(sftp, command, write, path, value):
+    """Stage JSON completely before replacing the visible file."""
+    temporary = path + '.next'
+    write(temporary, json.dumps(value))
+    try:
+        command('mv -Tf ' + shlex.quote(temporary) + ' ' + shlex.quote(path))
+    except Exception:
+        # A failed SSH reply is not proof the atomic rename failed.
+        if read_record(sftp, path) != value:
+            raise
+
+
+def switch_current(command, previous, target):
+    link = BASE + '/current'
+    inspect = 'readlink -f ' + link
+    active = command(inspect)
+    if active == target:
+        return
+    if active != previous:
+        raise RuntimeError('Unexpected active release during publication')
+    try:
+        command('ln -sfn ' + shlex.quote(target) + ' ' + link + '.next && mv -Tf ' + link + '.next ' + link)
+    except Exception:
+        if command(inspect) == target:
+            return
+        raise
+    if command(inspect) != target:
+        raise RuntimeError('Release link did not switch to the expected directory')
+
+
+def verify_running_release(command, metadata, build):
+    images = command("docker inspect --format '{{.Image}} {{.State.Running}}' "
+                     "omp-production-api-1 omp-production-worker-1 omp-production-scheduler-1")
+    if images.splitlines() != [metadata['images']['api'] + ' true'] * 3:
+        raise RuntimeError('The running application services differ from the verified release')
+    if json.loads(command('docker exec omp-production-api-1 cat /app/web/dist/version.json')) != build:
+        raise RuntimeError('The running application build differs from the verified release')
+    # A configuration-only release reuses the same image and frontend build.
+    probe = "import json,os; print(json.dumps([os.getenv('OMP_DOMAIN'), os.getenv('OMP_DOMAIN_ALIASES','')]))"
+    domain, *aliases = metadata['domains']
+    if json.loads(command('docker exec omp-production-api-1 python -c ' + shlex.quote(probe))) != [domain, ','.join(aliases)]:
+        raise RuntimeError('The running site domains differ from the verified release')
+
+
+def finish_publication(sftp, command, write, journal):
+    """Resume only a health-checked release, even if the SSH client restarted.
+
+    Once the durable intent exists we always finish forward. A rollback could
+    publish a reference to a backup already removed by a successful rotation.
+    """
+    metadata, recovery_id = journal['metadata'], journal['recovery_id']
+    release, previous = metadata['release'], metadata['previous_release']
+    if (not re.fullmatch('[0-9a-f]{40}', recovery_id)
+            or not re.fullmatch('[0-9a-f]{40}', metadata['commit'])
+            or not re.fullmatch(re.escape(BASE + '/releases/' + metadata['commit'][:10]) +
+                                r'(?:\.config-[0-9a-f]{12})?', release)
+            or not metadata['backup'].endswith('/pre-deploy-' + recovery_id + '.ompdb')):
+        raise RuntimeError('Invalid deployment journal')
+    record = read_record(sftp, DEPLOYMENT_RECORD)
+    if record != metadata and record != read_record(sftp, release + '/deployment.before.json'):
+        raise RuntimeError('Deployment metadata changed during publication')
+    verify_running_release(command, metadata, journal['build'])
+    command('docker cp ' + shlex.quote(release + '/deploy/database_backup.py') +
+            ' omp-production-api-1:' + BACKUP_TOOL)
+
+    def backup_action(action):
+        response = json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python '
+                                      + BACKUP_TOOL + ' ' + action + ' ' + recovery_id))
+        if response['backup'] != metadata['backup']:
+            raise RuntimeError('Recovery point does not match the verified release')
+        return response
+
+    state = backup_action('status')
+    switch_current(command, previous, release)
+    if record != metadata:
+        publish_record(sftp, command, write, DEPLOYMENT_RECORD, metadata)
+    if read_record(sftp, DEPLOYMENT_RECORD) != metadata:
+        raise RuntimeError('Failed to publish deployment metadata')
+    if not state['current'] or state['pending']:
+        try:
+            state = backup_action('complete')
+        except Exception:
+            state = backup_action('status')
+            if not state['current'] or state['pending']:
+                raise
+    try:
+        command('rm -f ' + shlex.quote(PUBLICATION_JOURNAL))
+    except Exception:
+        try:
+            sftp.stat(PUBLICATION_JOURNAL)
+        except FileNotFoundError:
+            pass
+        else:
+            raise
+    return {'backup': metadata['backup'], 'removed': state['removed']}
 
 
 def verify_separate_assistant_access(http, url):
@@ -288,8 +446,9 @@ def main():
         if any(value is not None for value in (args.domain,args.domain_aliases,args.cdn_domain,args.cdn_origin_host,
                                                args.health_domain,args.connect_address)) or args.clear_existing_archives:
             parser.error('--prune-scanner-installers is a separate maintenance action')
-        with connect() as ssh:
+        with connect() as ssh, deployment_lock(ssh) as ensure_owned:
             def remote_command(cmd, timeout):
+                ensure_owned()
                 _, stdout, stderr = ssh.exec_command(cmd, timeout=timeout)
                 data, errors = stdout.read(), stderr.read()
                 if stdout.channel.recv_exit_status():
@@ -311,6 +470,11 @@ def main():
         raise RuntimeError('Commit the intended source changes before deploying')
     remote=subprocess.check_output(['git','ls-remote','origin','refs/heads/main'],cwd=REPO,text=True).split()[0]
     if remote!=revision:raise RuntimeError('Push or merge the current main revision before deploying')
+    with connect() as ssh, deployment_lock(ssh) as ensure_owned:
+        deploy_release(args, revision, ssh, ensure_owned)
+
+
+def deploy_release(args, revision, ssh, ensure_owned):
     if not args.skip_verify:
         subprocess.run(['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(REPO/'deploy/verify.ps1')],cwd=REPO,check=True)
     local_build=json.loads((REPO/'web/dist/version.json').read_text(encoding='utf-8'))
@@ -318,9 +482,10 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{10,40}',build_commit) or not revision.startswith(build_commit):
         raise RuntimeError('Frontend build does not match HEAD. Run deploy/verify.ps1 after committing, then retry.')
     out=REPO/'dist'/'cloud-release';out.mkdir(parents=True,exist_ok=True)
-    ssh=connect();sftp=ssh.open_sftp();changed=False;proxy_changed=False;published=False;old=None
+    sftp=ssh.open_sftp();changed=False;proxy_changed=False;old=None
 
     def command(value,timeout=180):
+        ensure_owned()
         _,stdout,stderr=ssh.exec_command(value,timeout=timeout)
         content=stdout.read().decode();error=stderr.read().decode();status=stdout.channel.recv_exit_status()
         if status:
@@ -328,6 +493,7 @@ def main():
         return content.strip()
 
     def write(path,value,mode=0o600):
+        ensure_owned()
         with sftp.file(path,'w') as stream:stream.write(value)
         sftp.chmod(path,mode)
 
@@ -348,16 +514,21 @@ def main():
 
     def phase(name,**values):print(json.dumps({'phase':name,**values},ensure_ascii=False),flush=True)
     release=BASE+'/releases/'+revision[:10]
-    shared_config_updated=False
+    build_metadata={}
     caddy_swapped=False
     init_sql_swapped=False
     prev_shared_caddy=None
     prev_shared_init_sql=None
     shared_dir=BASE+'/shared'
     try:
+        resumed = None
+        if exists(PUBLICATION_JOURNAL):
+            resumed = read_record(sftp, PUBLICATION_JOURNAL)
+            rotation = finish_publication(sftp, command, write, resumed)
+            phase('publication_recovered', release=resumed['metadata']['release'], **rotation)
         old=command('readlink -f '+BASE+'/current')
         if not old.startswith(BASE+'/releases/'):raise RuntimeError('Unexpected active release path')
-        with sftp.file(BASE+'/deployment.json') as stream:prior=json.load(stream)
+        prior=read_record(sftp, DEPLOYMENT_RECORD)
         old_revision=prior.get('commit') or prior['source_commit']
         subprocess.run(['git','merge-base','--is-ancestor',old_revision,revision],cwd=REPO,check=True)
         # Preserve any server-local compose override files attached to the running proxy.
@@ -390,6 +561,12 @@ def main():
         recovery_id=hashlib.sha256(f'{revision}:release:{time.time_ns()}'.encode()).hexdigest()[:40]
         if config_only:
             if domains==previous_domains and not cdn_changed:
+                if resumed:
+                    phase('scanner_installer_retention', **prune_scanner_installers(command))
+                    report = {**resumed['report'], 'removed_backups': rotation['removed']}
+                    (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+                    phase('deployed', **report)
+                    return
                 raise RuntimeError('This source commit and configuration are already deployed')
             if args.clear_existing_archives:
                 raise RuntimeError('Archive cleanup requires a code release')
@@ -517,15 +694,15 @@ def main():
         )
         deps_updated=False
         if not config_only:
+            from deploy.cloud_wheels import LOCK, stage_cloud_wheels
             base_image=command("if docker image inspect openmarkingplatform/api:base >/dev/null 2>&1; then echo openmarkingplatform/api:base; else echo "+shlex.quote(image)+"; fi")
             if not re.fullmatch('[a-zA-Z0-9./:_-]+',base_image):raise RuntimeError('Invalid application base image reference')
-            wheels=out/'wheels'
-            wheels.mkdir(exist_ok=True)
-            dependencies=[sys.executable,'-m','pip','download','--disable-pip-version-check','--only-binary=:all:',
-                          '--no-deps','--require-hashes','-r',str(REPO/'deploy/cloud-wheels.txt'),'--dest',str(wheels)]
-            cached=subprocess.run([*dependencies,'--no-index','--find-links',str(wheels)],capture_output=True)
-            if cached.returncode:
-                subprocess.run(dependencies,check=True)
+            inspect_base="docker image inspect --format '{{.Id}}' "+shlex.quote(base_image)
+            base_id=command(inspect_base)
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}',base_id):
+                raise RuntimeError('Cannot identify the cloud base image')
+            lock_digest=hashlib.sha256(LOCK.read_bytes()).hexdigest()
+            build_metadata.update(cloud_base_image_id=base_id,cloud_dependencies_sha256=lock_digest)
             fonts_dir=REPO/'server'/'fonts'
             f_digest=fonts_digest(fonts_dir)
             remote_fonts_dir=ensure_remote_fonts(command,sftp,exists,fonts_dir,f_digest,out)
@@ -541,7 +718,8 @@ def main():
             with tarfile.open(bundle,'w:gz') as archive:
                 archive.add(REPO/'Dockerfile',arcname='Dockerfile')
                 archive.add(REPO/'requirements.txt',arcname='requirements.txt')
-                archive.add(wheels,arcname='wheels')
+                archive.add(LOCK,arcname='deploy/cloud-wheels.txt')
+                archive.add(REPO/'deploy/cloud_wheels.py',arcname='deploy/cloud_wheels.py')
                 archive.add(REPO/'server',arcname='server-code',filter=_server_filter)
                 archive.add(REPO/'scan_core',arcname='scan_core',filter=_server_filter)
                 archive.add(REPO/'web/dist',arcname='web/dist')
@@ -554,9 +732,15 @@ def main():
                 +' && mkdir -p '+shlex.quote(release+'/build/server')
                 +' && cp -al '+shlex.quote(remote_fonts_dir)+' '+shlex.quote(release+'/build/server/fonts')
             )
+            stats=stage_cloud_wheels(command,sftp,release+'/build',BASE+'/cache/wheels',out/'wheels')
+            phase('cloud_wheels_verified',**stats,**build_metadata)
             command(shlex.join(['docker','build','--pull=false','--target','cloud-release','--build-arg',
                                 'CLOUD_BASE='+base_image,'--build-arg','OMP_BUILD_COMMIT='+revision,
                                 '-q','-t',tag,release+'/build']),timeout=600)
+            if command(inspect_base)!=base_id:
+                raise RuntimeError('Cloud base image changed during build')
+            command('docker run --rm --network none --entrypoint cat '+shlex.quote(tag)
+                    +' /app/cloud-installed.txt > '+shlex.quote(release+'/cloud-installed.txt'))
             command('rm -rf '+shlex.quote(release+'/build'))
         # Always take one validated recovery point before a deployment.
         backup_script=(REPO/'deploy/database_backup.py').read_text(encoding='utf-8')
@@ -564,13 +748,6 @@ def main():
         command('docker cp '+shlex.quote(release+'/deploy/database_backup.py')+' omp-production-api-1:/tmp/omp-deployment-backup.py')
         backup=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-deployment-backup.py prepare '+recovery_id))
         phase('backup_verified',backup=backup['backup'])
-        deploy_lock_dir = BASE + '/.deploy.lock'
-        deploy_lock_acquired = False
-        try:
-            command('mkdir ' + shlex.quote(deploy_lock_dir))
-            deploy_lock_acquired = True
-        except Exception as lock_err:
-            raise RuntimeError('Another cloud deployment is already in progress (' + deploy_lock_dir + ')') from lock_err
         if command('readlink -f '+BASE+'/current')!=old:raise RuntimeError('Active release changed during preparation')
         changed=True
         command('install -d -m 0755 '+shlex.quote(shared_dir))
@@ -581,7 +758,6 @@ def main():
         expected_caddy_sha=hashlib.sha256(content).hexdigest()
         caddy_swapped=True
         command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
-        shared_config_updated=True
         init_sql_swapped=True
         command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
         def _proxy_uses_shared_caddy():
@@ -657,16 +833,17 @@ def main():
             command('docker cp '+shlex.quote(release+'/deploy/reset_archives.py')+' omp-production-api-1:/tmp/omp-reset-archives.py')
             archive_result=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-reset-archives.py',timeout=240))
             phase('archives_reset',**archive_result)
-        command('ln -sfn '+shlex.quote(release)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
-        published=True
         image_id=command("docker image inspect --format '{{.Id}}' "+shlex.quote(tag))
-        metadata={**prior,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':domains,'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        metadata={**prior,**build_metadata,'commit':revision,'source_commit':revision,'release':release,'previous_release':old,'image':tag,'images':{**prior.get('images',{}),'api':image_id},'backup':backup['backup'],'domains':list(domains),'cdn_domain':cdn_domain,'cdn_origin_host':cdn_origin_host,'frontend_code_commit':revision,'backend_code_commit':revision,'worker_code_commit':revision}
+        report={'commit':revision,'release':release,'url':url,'domains':list(domains),'checked_domains':list(checked_domains),'backup':backup['backup'],'build':local_build,'checks':'HTTPS health, build identity, access analytics, core routes and assistant OAuth'}
         write(release+'/deployment.before.json',json.dumps(prior))
-        write(BASE+'/deployment.json',json.dumps(metadata))
-        # Rotate only recovery points registered by this release tool.
-        command('docker cp '+shlex.quote(release+'/deploy/database_backup.py')+' omp-production-api-1:/tmp/omp-deployment-backup.py')
-        rotation=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python /tmp/omp-deployment-backup.py complete '+recovery_id))
+        verify_running_release(command,metadata,local_build)
+        journal={'metadata':metadata,'recovery_id':recovery_id,'build':local_build,'report':report}
+        publish_record(sftp,command,write,PUBLICATION_JOURNAL,journal)
+        # From here the archived intent owns the verified release. A retry
+        # reconciles the link, metadata and recovery point before any new work.
         changed=False
+        rotation=finish_publication(sftp,command,write,journal)
         phase('backup_rotation',**rotation)
         installers = prune_scanner_installers(command)
         phase('scanner_installer_retention', **installers)
@@ -699,7 +876,7 @@ def main():
         )
         command(prune_cmd,timeout=180)
         phase('server_cleanup',kept_releases=sorted(keep_releases),kept_images=sorted(keep_images))
-        report={'commit':revision,'release':release,'url':url,'domains':domains,'checked_domains':checked_domains,'backup':backup['backup'],'removed_backups':rotation['removed'],'build':local_build,'checks':'HTTPS health, build identity, access analytics, core routes and assistant OAuth'}
+        report['removed_backups']=rotation['removed']
         (out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
         phase('deployed',**report)
     except Exception:
@@ -726,17 +903,12 @@ def main():
                     else:
                         command(previous_up+'proxy',timeout=240)
                 command(previous_up+'api worker scheduler',timeout=240)
-                if published and command('readlink -f '+BASE+'/current')==release:
-                    command('ln -sfn '+shlex.quote(old)+' '+BASE+'/current.next && mv -Tf '+BASE+'/current.next '+BASE+'/current')
-                    write(BASE+'/deployment.json',json.dumps(prior))
+                switch_current(command,release,old)
             except Exception as rollback_error:
                 print('Cloud rollback needs attention: '+str(rollback_error),file=sys.stderr)
         raise
     finally:
-        if locals().get('deploy_lock_acquired'):
-            try:command('rmdir '+shlex.quote(BASE+'/.deploy.lock'),timeout=15)
-            except Exception:pass
-        sftp.close();ssh.close()
+        sftp.close()
 
 
 if __name__=='__main__':main()

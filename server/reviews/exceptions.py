@@ -8,6 +8,22 @@ from ..db import find, get, put
 from ..dependencies import require, operation_note
 from ..review import (_ensure_group_unlocked, close_exception, question_for, result_for, retire_review_task, review_amount,
                       save_review_score, set_subjective_override, store_review_result, tasks_for_answer, validate_review_amount)
+from .operations import digest
+from .score_management import answer_state
+
+
+def current_source(item, task, submission):
+    return (task['status'] in ('reported', 'skipped', 'completed', 'claimed')
+            and task.get('exception_report_id') in (None, item['id'])
+            and task['submission_id'] == submission['id']
+            and item.get('submission_id') in (None, submission['id'])
+            and task.get('answer_slice_id') == submission.get('answer_slice_ids', {}).get(task['question_id']))
+
+
+def review_state(db, item, submission, question):
+    tasks, _, previous, snapshot = answer_state(db, submission, question)
+    assignments = find(db, 'assignments', template_id=submission['template_id'], question_id=question['id'])
+    return digest([item, snapshot, assignments]), tasks, previous, assignments
 
 
 def target(db, item):
@@ -20,6 +36,8 @@ def target(db, item):
     if (question['type'] != 'subjective' or submission['status'] != 'ready'
         or submission['template_id'] != template['id'] or group.get('template_id') != template['id']):
         raise HTTPException(409, '该作答已变更，请刷新核查记录')
+    if item['status'] == 'open' and not current_source(item, task, submission):
+        raise HTTPException(409, '原阅卷任务或切片已失效，请刷新核查记录')
     return task, submission, template, question, group
 
 
@@ -88,14 +106,14 @@ def apply(db, item, body, current):
     source, submission, template, question, group = target(db, item)
     _ensure_group_unlocked(group)
     sid, qid = submission['id'], question['id']
-    previous = db.execute('SELECT final_cents FROM review_results WHERE submission_id=? AND question_id=?', (sid, qid)).fetchone()
-    previous = previous[0] if previous else None
+    version, tasks, previous, assignments = review_state(db, item, submission, question)
+    if body.get('review_version') != version:
+        raise HTTPException(409, '作答、评分或阅卷分工已更新，请刷新后重新核查')
     reason = payload['reason']
     if action != 'assign':
         amount = payload['amount']
         validate_review_amount(question, amount)
 
-    tasks = tasks_for_answer(db, sid, qid)
     result = {**item, 'review_action': {'request': payload, 'actor': actor, 'previous_final': previous}}
     if action == 'force':
         set_subjective_override(db, submission, question, tasks, actor, amount, previous, reason, exception_id=item['id'])
@@ -103,7 +121,6 @@ def apply(db, item, body, current):
 
     if qid in submission.get('subjective_overrides', {}):
         raise HTTPException(409, '本题已核定采用分')
-    assignments = find(db, 'assignments', template_id=template['id'], question_id=qid)
     if assignments:
         ensure(db, template, question, assignments[-1])
     assignment, round_number, rows = seat(db, source, template, question)

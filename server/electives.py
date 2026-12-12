@@ -22,7 +22,14 @@ def list_electives(current=Depends(admin)):
         return objects(db,'electives')
 
 
-def extract_elective_rows(data, filename, subject=''):
+_LANGUAGE_HEADERS = ('外语', '语种', '外语语种')
+_SUBJECT_HEADERS = frozenset((
+    '语文', '数学', '英语', '日语', '物理', '化学', '生物', '政治', '历史', '地理',
+    '技术', '通用技术', '信息技术', *_LANGUAGE_HEADERS,
+))
+
+
+def extract_elective_rows(data, filename, subject='', *, known_subjects=()):
     subject = (subject or '').strip()
     lower_name = (filename or '').lower()
     if lower_name.endswith('.xlsx') or lower_name.endswith('.csv'):
@@ -36,31 +43,49 @@ def extract_elective_rows(data, filename, subject=''):
                 self.filename = name
 
         tables = read_file(_MemFile(data, filename))
-        target_sheets = (
-            [tables[subject]]
-            if subject and subject in tables
-            else [tables['应考名单']]
-            if '应考名单' in tables
-            else list(tables.values())
-        )
-        extracted = []
-        matched_matrix = False
-        for headers, records in target_sheets:
+        if subject and subject in tables:
+            tables = {subject: tables[subject]}
+        elif '应考名单' in tables:
+            tables = {'应考名单': tables['应考名单']}
+
+        # Decide the format before collecting any rows. A missing subject column
+        # in a matrix must never turn that worksheet into an all-students list.
+        subject_headers = _SUBJECT_HEADERS.union(known_subjects, (subject,))
+        sheets = []
+        matrix = False
+        missing = []
+        for title, (headers, records) in tables.items():
             mapped = [HEADERS.get(str(h).strip()) for h in headers]
-            if mapped.count('candidate_number') != 1:
+            if 'candidate_number' not in mapped:
                 continue
+            if mapped.count('candidate_number') != 1 or mapped.count('name') > 1:
+                raise HTTPException(422, f'工作表「{title}」的考号或姓名列重复，请核对表头')
             c_idx = mapped.index('candidate_number')
             n_idx = mapped.index('name') if 'name' in mapped else None
             subj_idx = headers.index(subject) if subject and subject in headers else None
-            lang_idx = next((headers.index(h) for h in ('外语', '语种', '外语语种') if h in headers), None)
-            if subj_idx is not None or (subject in ('日语', '英语') and lang_idx is not None):
-                matched_matrix = True
+            languages = [i for i, h in enumerate(headers) if h in _LANGUAGE_HEADERS]
+            lang_idx = languages[0] if subject in ('日语', '英语') and languages else None
+            if subject and not subject_headers.isdisjoint(headers):
+                matrix = True
+            if ((subj_idx is not None and headers.count(subject) > 1)
+                    or (subj_idx is None and lang_idx is not None and len(languages) > 1)):
+                raise HTTPException(422, f'工作表「{title}」的选科列重复，请核对表头')
+            if subj_idx is None and lang_idx is None:
+                missing.append(title)
+            sheets.append((records, c_idx, n_idx, subj_idx, lang_idx))
+        if not sheets:
+            raise HTTPException(422, '请在应考名单或选科工作表中填写考号列')
+        if matrix and missing:
+            target = f'「{subject}」列' + ('或外语列' if subject in ('日语', '英语') else '')
+            raise HTTPException(422, f'选科工作表「{"」、「".join(missing)}」缺少{target}，请补齐后导入，或单独上传应考名单')
+        extracted = []
+        for records, c_idx, n_idx, subj_idx, lang_idx in sheets:
             for line, row in records:
                 if subj_idx is not None:
                     marker = (row[subj_idx] if subj_idx < len(row) else '').strip()
                     if marker not in ('选', '1', '是', '√', 'Y', 'y', 'true', 'True', subject):
                         continue
-                elif subject in ('日语', '英语') and lang_idx is not None:
+                elif lang_idx is not None:
                     lang = (row[lang_idx] if lang_idx < len(row) else '').strip()
                     is_jp = lang in ('日', '日语')
                     if (subject == '日语' and not is_jp) or (subject == '英语' and is_jp):
@@ -70,8 +95,7 @@ def extract_elective_rows(data, filename, subject=''):
                     'candidate_number': row[c_idx] if c_idx < len(row) else '',
                     'name': row[n_idx] if n_idx is not None and n_idx < len(row) else '',
                 })
-        if matched_matrix or extracted:
-            return extracted
+        return extracted
     return read_rows(data, filename)
 
 
@@ -81,7 +105,9 @@ def match(grade_id:str,subject:str='',file:UploadFile=File(),current=Depends(adm
     if len(data)>8*1024*1024: raise HTTPException(413,'文件超过8 MB')
     with connect() as db:
         require(db,grade_id,'grades')
-        report=match_rows(db,{'grade_id':grade_id},extract_elective_rows(data,file.filename,subject))
+        subjects = {tag['name'] for tag in objects(db, 'subject-tags') if tag.get('name')}
+        rows = extract_elective_rows(data, file.filename, subject, known_subjects=subjects)
+        report=match_rows(db,{'grade_id':grade_id},rows)
         issues=report['errors']+report['warnings']
         if issues: raise HTTPException(422,'；'.join(f"第{r['row']}行：{r['reason']}" for r in issues[:10]))
         return [s['id'] for s in report['students']]

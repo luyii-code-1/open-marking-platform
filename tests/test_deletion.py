@@ -238,9 +238,9 @@ def test_large_scope_manifest_and_delete_are_not_limited_by_sql_parameter_count(
             assert not db.objects(connection, 'submissions')
 
 
-def queued_delete(f):
+def queued_delete(f, *, skip_archive=False):
     plan=post(f['client'],f"groups/{f['group']['id']}/deletion-preview",None,f['headers'])
-    response=f['client'].post(f"/api/v1/deletion-plans/{plan['id']}/confirm",json={'confirm':True,'reason':'归档后清理'},headers=f['headers'])
+    response=f['client'].post(f"/api/v1/deletion-plans/{plan['id']}/confirm",json={'confirm':True,'reason':'测试删除','skip_archive':skip_archive},headers=f['headers'])
     assert response.status_code==202,response.text
     return response.json()
 
@@ -249,6 +249,90 @@ def retry_delete(f,plan):
     response=f['client'].post(f"/api/v1/jobs/{plan['job_id']}/retry",headers=f['headers'])
     assert response.status_code==200,response.text
     jobs.execute(plan['job_id'])
+
+
+def test_cancel_before_removal_restores_pending_page_and_mirror_once(populated, monkeypatch):
+    from fastapi import HTTPException
+    import numpy as np
+    from server import archive, paper
+    f = populated
+    post(f['client'], 'students', {'name':'补扫学生', 'candidate_number':'124', 'class_id':f['cls']['id']}, f['headers'])
+    with db.connect() as conn:
+        batch = db.put(conn,'scan-batches',{'group_id':f['group']['id'],'template_id':f['template']['id'],'status':'open'})
+        page = db.put(conn,'pages',{'batch_id':batch['id'],'sequence':1,'side':'front','status':'received','sha256':f['digest']})
+        process = jobs.create_job(conn,'process-page',{'page_id':page['id']})
+        mirror = jobs.create_job(conn,'mirror',{'relative':'pages/'+f['page']['id']+'.png','project_id':f['project']['id']})
+        destructive = jobs.create_job(conn,'release-project',{'plan_id':f['release']['id']},f['project']['id'])
+    (f['tmp_path']/'pages'/(page['id']+'.image')).write_bytes(f['content'])
+    plan = queued_delete(f)
+    def fail_archive(*args, **kwargs):
+        raise HTTPException(409, '归档写入失败')
+    monkeypatch.setattr(archive, 'create', fail_archive)
+    jobs.execute(plan['job_id'])
+    for _ in range(2):
+        result = f['client'].post('/api/v1/deletion-plans/'+plan['id']+'/cancel', headers=f['headers'])
+        assert result.status_code == 200, result.text
+        jobs.recover_unqueued_pages()
+    url = '/api/v1/scan-batches/'+batch['id']
+    duplicate = f['client'].post(url+'/pages',headers=f['headers'],files={'file':('page.png',f['content'])},
+                                 data={'capture_id':page['id'],'side':'front','sequence':'1'})
+    assert duplicate.status_code == 200, duplicate.text
+    with db.connect() as conn:
+        assert [j['id'] for j in db.objects(conn,'jobs') if j['kind']=='process-page' and j['status']=='pending'] == [process['id']]
+        assert db.get(conn,mirror['id'])['status'] == 'pending'
+        assert db.get(conn,destructive['id'])['status'] == 'failed'
+    calls = []
+    image = np.zeros((64,64),dtype=np.uint8)
+    monkeypatch.setattr(paper,'decode',lambda *args:(image,None))
+    def recognize(*args):
+        calls.append(True)
+        return image,'124',{}
+    monkeypatch.setattr(paper,'recognize',recognize)
+    monkeypatch.setattr(paper,'absent_mark',lambda *args:False)
+    jobs.execute(process['id'])
+    jobs.execute(process['id'])
+    paired = f['client'].post(url+'/pair',headers=f['headers'])
+    assert paired.status_code == 200 and paired.json()['status']=='paired', paired.text
+    assert len(calls)==1
+
+
+def test_direct_delete_first_unlink_lost_receipt_blocks_cancel_after_restore(populated, monkeypatch, pg_database_url):
+    from server import backups, recovery
+    from server.postgres import Connection
+    f = populated
+    plan = queued_delete(f, skip_archive=True)
+    cancel = '/api/v1/deletion-plans/'+plan['id']+'/cancel'
+    with db.connect() as conn:
+        job = db.get(conn, plan['job_id'])
+        db.put(conn,'jobs',{**job,'attempts':9})
+    execute = Connection.execute
+    def fail_progress(conn, sql, params=None):
+        if sql.startswith('UPDATE deletion_files SET done=1'):
+            raise RuntimeError('lost progress receipt')
+        return execute(conn, sql, params)
+    with monkeypatch.context() as patch:
+        patch.setattr(Connection,'execute',fail_progress)
+        jobs.execute(plan['job_id'])
+    name = f['page']['id']+'.image'
+    assert not (f['tmp_path']/'pages'/name).exists()
+    with db.connect() as conn:
+        assert db.get(conn,plan['job_id'])['status']=='failed'
+        assert not conn.execute('SELECT 1 FROM deletion_files WHERE done=1').fetchone()
+    assert f['client'].post(cancel,headers=f['headers']).status_code == 409
+    snapshot = backups.create(f['owner']['id'])
+    restored = pg_database_url()
+    target = f['tmp_path'].with_name(f['tmp_path'].name+'-restored')
+    recovery.restore(f['tmp_path']/'backups'/snapshot['filename'],target,files_from=f['tmp_path'],database_url=restored)
+    assert not (target/'pages'/name).exists()
+    monkeypatch.setattr(db,'ROOT',target)
+    monkeypatch.setenv('OMP_DATABASE_URL',restored)
+    logged = f['client'].post('/api/v1/auth/login',json={'username':'admin','password':'administrator-password'}).json()
+    f['headers'] = {'Authorization':'Bearer '+logged['token']}
+    assert f['client'].post(cancel,headers=f['headers']).status_code == 409
+    retry_delete(f, plan)
+    with db.connect() as conn:
+        assert db.get(conn,plan['id'])['status']=='completed'
+        assert not conn.execute('SELECT 1 FROM deletion_locks').fetchone()
 
 
 def test_remote_partial_failure_fences_writes_preserves_sibling_and_resumes(populated,monkeypatch):

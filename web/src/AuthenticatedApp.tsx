@@ -48,6 +48,7 @@ export default function AuthenticatedApp(props: Props) {
 }
 
 function Workspace({ user, authToken, offlineAccess, management, page, location, navigate, acceptUser, endSession, onSwitchPlatform }: Props) {
+  const { message } = AntApp.useApp()
   const [collapsed, setCollapsed] = useState(false)
   const [reviewFilter, setReviewFilter] = useState<ProjectFilter>('in_progress')
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode()
@@ -92,7 +93,14 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         ] },
         ...(!management && onSwitchPlatform ? [{ key: 'mobile', icon: <MobileOutlined />, label: '切换手机版', onClick: () => onSwitchPlatform('mobile') }] : []),
         { type: 'divider' as const },
-        { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession(true) } },
+        { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => {
+          if(!confirmLeaving())return
+          const signedToken=authToken
+          try{await settleReviewWrites(user.id)}
+          catch{message.error('本地评分保存失败，请检查存储空间并重新保存后退出');return}
+          await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{})
+          endSession(true)
+        } },
       ] }}><Button type="text" style={{ paddingInline: 6 }}><Space size={6}><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text></Space></Button></Dropdown></Space></Layout.Header>
       <Layout.Content className={page==='marking'?'page-content marking-content':'page-content'}>
         {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : user.role === 'teacher' ? undefined : 'teaching'} />}

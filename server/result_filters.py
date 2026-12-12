@@ -5,6 +5,30 @@ from fastapi import HTTPException
 STATUS_NAMES={'completed':'已完成','pending':'待结分','absent':'缺考','unscanned':'未扫描','duplicate_subject':'同科答卷重复'}
 
 
+def summary_school(row, project_schools=()):
+    """A legacy school list may be the entire joint examination, not membership."""
+    schools = set(row.get('school_tags') or project_schools)
+    return next(iter(schools)) if len(schools) == 1 else None
+
+
+def unique_answer_rows(rows):
+    """Drop copies projected into several classes, keeping distinct submissions."""
+    unique = {}
+    for index, row in enumerate(rows):
+        if row.get('submission_id'):
+            key = ('submission', row['submission_id'])
+        elif row.get('student_id'):
+            key = ('student', row['student_id'])
+        else:
+            key = ('row', index)
+        unique.setdefault(key, row)
+    return list(unique.values())
+
+
+def has_answer(row):
+    return row.get('status') in ('completed', 'pending')
+
+
 def selected(value):
     return frozenset(item.strip() for item in value.split(',') if item.strip())
 
@@ -18,17 +42,15 @@ class ResultFilters:
     group_ids:frozenset[str]=frozenset()
     school_tags:frozenset[str]=frozenset()
 
-    def matches(self,row):
+    def matches(self,row,project_schools=()):
         if self.class_ids and row.get('class_id') not in self.class_ids:
             return False
         if self.student_ids and row.get('student_id') not in self.student_ids:
             return False
         if self.statuses and row.get('status') not in self.statuses:
             return False
-        if self.school_tags:
-            row_schools = set(row.get('school_tags') or []) | set(row.get('class_tags') or [])
-            if not (self.school_tags & row_schools):
-                return False
+        if self.school_tags and summary_school(row, project_schools) not in self.school_tags:
+            return False
         if self.q:
             haystacks = [
                 row.get('name', ''),
@@ -62,19 +84,19 @@ def question_export_scope(db, current, group_id, class_ids):
     return group
 
 
-def filter_rows(rows,filters=None,room_tag_id=None):
+def filter_rows(rows,filters=None,room_tag_id=None,project_schools=()):
     from .room_tags import includes
     filters=filters or ResultFilters()
     from .class_memberships import class_rows
     rows=class_rows(rows,filters.class_ids)
-    return [row for row in rows if filters.matches(row) and includes(row,room_tag_id)]
+    return [row for row in rows if filters.matches(row,project_schools) and includes(row,room_tag_id)]
 
 
-def filter_options(rows):
+def filter_options(rows, project_schools=()):
     classes={};students={};states=set();schools=set()
     for row in rows:
         cid=row.get('class_id')
-        row_schools = list(row.get('school_tags') or [])
+        row_schools = [school] if (school := summary_school(row, project_schools)) else []
         schools.update(row_schools)
         if cid:
             classes[cid]={'id':cid,'name':row.get('class_name',cid),'class_name':row.get('class_name',cid),'grade':row.get('grade'),'grade_name':row.get('grade'),'grade_id':row.get('grade_id'),'tags':row.get('class_tags',[]),'schools':row_schools}

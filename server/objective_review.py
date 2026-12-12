@@ -363,7 +363,7 @@ def reprocess_submission_objective(
     body: dict | None = Body(default=None),
     current=Depends(system_admin),
 ):
-    from .objective_reprocess import check_reprocess_admin, filter_selections, refresh_submission_after_omr, reprocess_page_omr
+    from .objective_reprocess import apply_page_updates, check_reprocess_admin, filter_selections, reprocess_page_omr
 
     body = body or {}
     clear_overrides = bool(body.get('clear_overrides'))
@@ -375,6 +375,7 @@ def reprocess_submission_objective(
 
     with connect() as db:
         db.execute('BEGIN')
+        cursor = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM audit').fetchone()[0] if clear_overrides else None
         submission = require(db, submission_id, 'submissions')
         group = require(db, submission['group_id'], 'groups')
         writable(db, 'groups', group)
@@ -401,7 +402,6 @@ def reprocess_submission_objective(
         if not target_pages:
             raise HTTPException(409, '该答卷暂无可重新识别的页面')
 
-    updated_pages = 0
     failed_pages = []
     computed = []
     for page in target_pages:
@@ -414,7 +414,6 @@ def reprocess_submission_objective(
         except ValueError:
             failed_pages.append({'page_id': page['id'], 'reason': '扫描图无法识读，请检查图像和题卡版式'})
 
-    succeeded_qids = set()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         check_reprocess_admin(db, current['id'])
@@ -422,29 +421,9 @@ def reprocess_submission_objective(
         group = require(db, submission['group_id'], 'groups')
         if group.get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-        current_sub_pages = set(submission.get('pages') or [])
-        for page, filtered in computed:
-            if page['id'] not in current_sub_pages:
-                failed_pages.append({'page_id': page['id'], 'reason': '页面已被补扫替换，已忽略旧页面识读结果'})
-                continue
-            current_page = require(db, page['id'], 'pages')
-            writable(db, 'pages', current_page)
-            if current_page.get('excluded') or current_page.get('normalized_sha256') != page.get('normalized_sha256'):
-                failed_pages.append({'page_id': page['id'], 'reason': '页面已更新，请重新运行'})
-                continue
-            current_page['selections'] = {**current_page.get('selections', {}), **filtered}
-            put(db, 'pages', current_page, current['id'])
-            updated_pages += 1
-            succeeded_qids.update(filtered.keys())
-
-        should_clear = bool(clear_overrides and updated_pages > 0 and succeeded_qids)
-        cleared_overrides = refresh_submission_after_omr(
-            db,
-            submission,
-            template,
-            current['id'],
-            clear_overrides=should_clear,
-            question_ids=sorted(succeeded_qids) if should_clear else question_ids,
+        updated_pages, cleared_overrides = apply_page_updates(
+            db, submission, template, current['id'], computed, failed_pages,
+            clear_overrides=clear_overrides, cursor=cursor,
         )
         refreshed_pages = [get(db, pid, 'pages') for pid in submission.get('pages', [])]
         eff_map = {}

@@ -65,28 +65,70 @@ def check_reprocess_admin(db, actor):
         raise HTTPException(403, '提交人的系统管理员权限已失效')
 
 
-def _flush_page_updates(db_ownership, group_id, actor, pending_updates, failed, allowed_question_ids, succeeded_page_qids):
-    if not pending_updates:
-        return 0
-    updated_count = 0
+def apply_page_updates(db, submission, template, actor, computed, failed, *, clear_overrides, cursor):
+    """Check the original request under the same write lock as the page and score changes."""
+    def changed(identifier):
+        return db.execute(
+            'SELECT 1 FROM audit WHERE object_id=? AND rowid>? LIMIT 1', (identifier, cursor)
+        ).fetchone() is not None
+
+    def conflict(page, reason):
+        failed.append({'page_id': page['id'], 'reason': reason, 'conflict': True})
+
+    if submission and (submission.get('status') == 'absent' or
+                       (clear_overrides and changed(submission['id']))):
+        for page, _ in computed:
+            conflict(page, '答卷已更新，已保留最新更正，请核对后重新识别')
+        return 0, 0
+
+    succeeded_qids = set()
+    updated = 0
+    for page, selections in computed:
+        pid = page['id']
+        if submission and pid not in submission.get('pages', []):
+            conflict(page, '扫描页已被替换，请核对新页后重新识别')
+            continue
+        current = get(db, pid, 'pages')
+        if (not current or current.get('excluded') or current.get('status') != 'recognized'
+                or current.get('normalized_sha256') != page.get('normalized_sha256')
+                or current.get('selections') != page.get('selections')
+                or (clear_overrides and changed(pid))):
+            conflict(page, '扫描页已更新，请核对后重新识别')
+            continue
+        current['selections'] = {**current.get('selections', {}), **selections}
+        put(db, 'pages', current, actor)
+        updated += 1
+        succeeded_qids.update(selections)
+
+    cleared = 0
+    if updated and submission:
+        cleared = refresh_submission_after_omr(
+            db, submission, template, actor, clear_overrides=clear_overrides, question_ids=succeeded_qids,
+        )
+    return updated, cleared
+
+
+def _flush_page_updates(db_ownership, group_id, actor, pending, failed, clear_overrides, cursor):
+    updated = affected = 0
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         guard(db, db_ownership)
         check_reprocess_admin(db, actor)
         if require(db, group_id, 'groups').get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-        for page, selections in pending_updates:
-            current = require(db, page['id'], 'pages')
-            writable(db, 'pages', current)
-            if current.get('excluded') or current.get('normalized_sha256') != page.get('normalized_sha256'):
-                failed.append({'page_id': page['id'], 'reason': '页面已更新，请重新运行'})
-                continue
-            filtered = {k: v for k, v in selections.items() if k in allowed_question_ids}
-            current['selections'] = {**current.get('selections', {}), **filtered}
-            put(db, 'pages', current, actor)
-            updated_count += 1
-            succeeded_page_qids.setdefault(page['id'], set()).update(filtered.keys())
-    return updated_count
+        templates = {}
+        for sid, computed in pending:
+            sub = require(db, sid, 'submissions') if sid else None
+            if sub and sub['template_id'] not in templates:
+                templates[sub['template_id']] = require(db, sub['template_id'], 'templates')
+            count, _ = apply_page_updates(
+                db, sub, templates[sub['template_id']] if sub else None, actor, computed, failed,
+                clear_overrides=clear_overrides, cursor=cursor,
+            )
+            updated += count
+            if sub and count:
+                affected += 1
+    return updated, affected
 
 
 def perform(job, progress):
@@ -98,8 +140,14 @@ def perform(job, progress):
     clear_overrides = bool(payload.get('clear_overrides'))
 
     with connect() as db:
+        db.execute('BEGIN')
         guard(db, ownership)
         check_reprocess_admin(db, job['actor'])
+        # The job creation audit entry is written under the enqueue lock. It
+        # survives retries and also covers corrections made before execution.
+        cursor = db.execute(
+            "SELECT COALESCE(MIN(rowid), 0) FROM audit WHERE object_id=? AND action='create'", (job['id'],)
+        ).fetchone()[0] if clear_overrides else None
         group = require(db, group_id, 'groups')
         writable(db, 'groups', group)
         if group.get('frozen'):
@@ -122,13 +170,14 @@ def perform(job, progress):
                 if p:
                     all_pages.append(p)
         else:
-            all_pages = [p for bid in batches for p in find(db, 'pages', batch_id=bid)]
+            absent_pages = {pid for s in submissions if s.get('status') == 'absent' for pid in s.get('pages', [])}
+            all_pages = [p for bid in batches for p in find(db, 'pages', batch_id=bid) if p['id'] not in absent_pages]
         pages = [p for p in all_pages if not p.get('excluded') and p.get('status') == 'recognized']
 
         templates_cache = {}
         alignments_cache = {}
-        objective_q_ids = set()
-        work_items = []
+        page_owners = {pid: s['id'] for s in submissions for pid in s.get('pages', [])}
+        work_items = {}
         for page in pages:
             batch = batches.get(page.get('batch_id')) or get(db, page.get('batch_id'), 'scan-batches') or {}
             tid = batch.get('template_id') or group.get('template_id')
@@ -142,82 +191,54 @@ def perform(job, progress):
                 q_ids &= set(target_q_ids)
             if not q_ids:
                 continue
-            objective_q_ids.update(q_ids)
             aid = page.get('alignment_request_id')
             if aid and aid not in alignments_cache:
                 alignments_cache[aid] = get(db, aid, 'page-alignments') or {}
-            work_items.append((page, tpl, alignments_cache.get(aid) or {}, q_ids))
+            # Keep both faces together so a write to the first face cannot
+            # invalidate the original revision check on the second face.
+            owner = page_owners.get(page['id'])
+            key = (owner, None if owner else page['id'])
+            work_items.setdefault(key, []).append((page, tpl, alignments_cache.get(aid) or {}, q_ids))
 
-    total = len(work_items)
+    total = sum(map(len, work_items.values()))
     if total == 0:
         return {'updated_pages': 0, 'failed_pages': [], 'total_pages': 0, 'affected_submissions': 0, 'scope': 'selected' if target_sub_ids else 'all'}
 
     updated = 0
     failed = []
     pending_updates = []
-    succeeded_page_qids = {}
+    pending_count = affected_subs = 0
     processed = 0
     max_workers = max(1, min(total, int(os.getenv('OMP_OBJECTIVE_WORKERS', str(min(8, max(4, (os.cpu_count() or 4) * 2)))))))
 
-    def _run_one(item):
-        page, tpl, alignment, q_ids = item
-        selections = reprocess_page_omr(page, tpl, alignment)
-        return page, selections, q_ids
+    def _run_one(items):
+        computed, errors = [], []
+        for page, tpl, alignment, q_ids in items:
+            try:
+                selections = reprocess_page_omr(page, tpl, alignment)
+                computed.append((page, {k: v for k, v in selections.items() if k in q_ids}))
+            except (ValueError, FileNotFoundError):
+                errors.append({'page_id': page['id'], 'reason': '扫描图缺失或无法识读，请核查原卷'})
+        return computed, errors
 
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='omp-omr') as pool:
-        futures = {pool.submit(_run_one, item): item[0] for item in work_items}
+        futures = {pool.submit(_run_one, items): sid for (sid, _), items in work_items.items()}
         for future in as_completed(futures):
-            page = futures[future]
-            processed += 1
-            try:
-                pg, selections, q_ids = future.result()
-                pending_updates.append((pg, {k: v for k, v in selections.items() if k in q_ids}))
-            except (ValueError, FileNotFoundError) as error:
-                failed.append({'page_id': page['id'], 'reason': str(error)})
-            if len(pending_updates) >= 20:
-                updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids, succeeded_page_qids)
-                pending_updates.clear()
-            progress(processed, total, '多线程重新识别客观题填涂')
-
-    if pending_updates:
-        updated += _flush_page_updates(ownership, group_id, job['actor'], pending_updates, failed, objective_q_ids, succeeded_page_qids)
-        pending_updates.clear()
-
-    affected_subs = 0
-    sub_succeeded_qids = {}
-    with connect() as db:
-        guard(db, ownership)
-        for sub in find(db, 'submissions', group_id=group_id):
-            if sub.get('status') == 'absent':
-                continue
-            if target_sub_ids and sub['id'] not in target_sub_ids:
-                continue
-            qids_for_sub = set()
-            has_updated_page = False
-            for pid in sub.get('pages', []):
-                if pid in succeeded_page_qids:
-                    has_updated_page = True
-                    qids_for_sub.update(succeeded_page_qids[pid])
-            if has_updated_page:
-                sub_succeeded_qids[sub['id']] = sorted(qids_for_sub)
-        if sub_succeeded_qids:
-            db.execute('BEGIN IMMEDIATE')
-            guard(db, ownership)
-            check_reprocess_admin(db, job['actor'])
-            if require(db, group_id, 'groups').get('frozen'):
-                raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-            for sid in sorted(sub_succeeded_qids):
-                sub = get(db, sid, 'submissions')
-                if not sub or sub.get('status') == 'absent':
-                    continue
-                tpl = templates_cache.get(sub.get('template_id')) or require(db, sub['template_id'], 'templates')
-                qids = sub_succeeded_qids[sid]
-                refresh_submission_after_omr(
-                    db, sub, tpl, job['actor'],
-                    clear_overrides=bool(clear_overrides and qids),
-                    question_ids=qids if clear_overrides else target_q_ids,
+            computed, errors = future.result()
+            processed += len(computed) + len(errors)
+            failed.extend(errors)
+            if computed:
+                pending_updates.append((futures[future], computed))
+                pending_count += len(computed)
+            if pending_count >= 20 or (pending_count and processed == total):
+                pages_written, subs_written = _flush_page_updates(
+                    ownership, group_id, job['actor'], pending_updates, failed, clear_overrides, cursor,
                 )
-                affected_subs += 1
+                updated += pages_written
+                affected_subs += subs_written
+                pending_updates.clear()
+                pending_count = 0
+            progress(processed, total, '多线程重新识别客观题填涂')
 
     return {
         'updated_pages': updated,

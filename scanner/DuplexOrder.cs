@@ -4,6 +4,19 @@ public sealed record DuplexSlot(string Side, int Sequence, string FirstSide, boo
 
 public static class DuplexOrder
 {
+    // Apply the current driver preference to the next physical sheet only. The
+    // persisted anchor may already have pages whose binding must stay unchanged.
+    internal static void BindCapture(BatchRow batch, string firstSide, bool startsNewSheet)
+    {
+        if (batch.CaptureMode != "duplex") return;
+        Configuration(batch);
+        if (firstSide is not ("front" or "back"))
+            throw new InvalidOperationException("请刷新扫描台并确认自动双面出图顺序。");
+        if (!startsNewSheet && batch.DuplexFirstSide != firstSide)
+            throw new InvalidOperationException("双面出图顺序已改变，请新建批次后继续扫描。");
+        batch.DuplexFirstSide = firstSide;
+    }
+
     private static void Configuration(BatchRow batch)
     {
         if (batch.CaptureMode != "duplex" || batch.Sides != 2 || batch.BackOrder != "same")

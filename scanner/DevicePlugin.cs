@@ -202,6 +202,17 @@ internal static class DevicePlugin
                 File.Delete(path);
             },cancel,gracefulStop:exe is null,outputTimeout:ScanOutputTimeout);
         }
-        finally{directory.Delete(true);}
+        catch (Exception error) when (error is not OutOfMemoryException && directory.EnumerateFileSystemInfos().Any())
+        {
+            // The driver hands off a page only after receive has committed it.
+            // Keep an unacknowledged source if the queue or disk write failed.
+            throw new IOException($"采集未完成，请先核对本地记录和保留的设备原图，再补扫缺页。原图目录 {directory.FullName}。{error.Message}", error);
+        }
+        finally
+        {
+            try { directory.Delete(recursive: false); }
+            catch (IOException) { /* An unacknowledged image may still be in use. */ }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }

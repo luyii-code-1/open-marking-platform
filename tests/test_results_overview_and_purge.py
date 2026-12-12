@@ -63,11 +63,18 @@ def test_purge_jobs_remote_partial_retry(tmp_path,monkeypatch):
         first=client.post(base+'/release-jobs',json={'plan_id':plan['id'],'confirm':True},headers=headers).json()
         jobs.execute(first['id'])
         assert client.get(f"/api/v1/jobs/{first['id']}",headers=headers).json()['result']['status']=='partial'
+        with db.connect() as connection:
+            assert db.get(connection,plan['id'],'release-plans')['progress_version'] == 1
+            progress = db.find(connection,'purge-file-progress',plan_id=plan['id'])
+            assert sorted(row['status'] for row in progress) == ['deleted','deleting']
+            assert {row['relative'] for row in progress} == {item['relative'] for item in plan['files']}
         retry=client.post(base+'/release-jobs',json={'plan_id':plan['id'],'confirm':True},headers=headers)
         assert retry.status_code==202,retry.text
         jobs.execute(retry.json()['id'])
         result=client.get(f"/api/v1/jobs/{retry.json()['id']}",headers=headers).json()
         assert result['result']['status']=='completed' and not remote
+        with db.connect() as connection:
+            assert [row['status'] for row in db.find(connection,'purge-file-progress',plan_id=plan['id'])] == ['deleted','deleted']
 
 
 def test_result_overview_uses_completed_papers_and_preserves_visibility(tmp_path,monkeypatch):

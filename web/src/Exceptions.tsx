@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Alert, App, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
-import { announceChanges, describeStatus, download, send, useResource, type Row } from './api'
+import { ApiError, announceChanges, describeStatus, download, send, useResource, type Row } from './api'
 import { AssetImage } from './components'
 import { ErrorNotice } from './EntityTable'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
@@ -62,6 +62,7 @@ export function Exceptions({
   const [detailId, setDetailId] = useState('')
   const [resolution, setResolution] = useState('')
   const [reviewAction, setReviewAction] = useState<ReviewAction>()
+  const [reviewVersion, setReviewVersion] = useState<string>()
   const [reviewScore, setReviewScore] = useState<number | null>(null)
   const [reviewer, setReviewer] = useState<string>()
   const [reviewReason, setReviewReason] = useState('')
@@ -112,17 +113,19 @@ export function Exceptions({
 
   function selectReviewAction(action?: ReviewAction) {
     setReviewAction(action)
+    setReviewVersion(action ? details.data?.context.review_version : undefined)
     setReviewScore(null)
     setReviewer(undefined)
     setReviewReason('')
   }
 
   async function submitReview(action: ReviewAction) {
-    if (busy || !detailId) return
+    if (busy || !detailId || !canSubmitReview) return
     setBusy(true)
     try {
       await send(`/exceptions/${detailId}/review`, {
         action,
+        review_version: reviewVersion,
         ...(action === 'assign' ? { user_id: reviewer } : { score: reviewScore }),
         reason: reviewReason.trim(),
       })
@@ -132,6 +135,7 @@ export function Exceptions({
       message.success(action === 'assign' ? '已改派作答' : action === 'force' ? '采用分已保存' : '重批已保存')
     } catch (e) {
       message.error((e as Error).message)
+      if (e instanceof ApiError && e.status === 409) await refreshExceptionContext()
     } finally {
       setBusy(false)
     }
@@ -258,8 +262,9 @@ export function Exceptions({
   const missingTargets = Boolean(
     details.data && !effectivePageId && !effectiveSubmissionId && !effectiveBatchId && !effectiveTaskId,
   )
-  const canReview = Boolean(subjective && item.status === 'open' && !isFrozen)
-  const canSubmitReview = Boolean(canReview && (reviewAction === 'force' || !isPurged)
+  const canReview = Boolean(subjective && item.id === detailId && item.status === 'open' && scope.review_version && !isFrozen)
+  const staleReview = Boolean(reviewAction && reviewVersion !== scope?.review_version)
+  const canSubmitReview = Boolean(canReview && !staleReview && (reviewAction === 'force' || !isPurged)
     && (reviewAction === 'assign' ? reviewer && !reviewers.loading && !reviewers.error
       : reviewScore !== null))
 
@@ -618,7 +623,14 @@ export function Exceptions({
                 )}
               </Space>
 
-              {reviewAction && <div className="exception-review-form">
+              {subjective && item.status === 'open' && !scope.review_version && (
+                <Alert type="info" showIcon message="原阅卷任务已失效，可记录核查结论。" />
+              )}
+              {staleReview && (
+                <Alert type="warning" showIcon message="核查内容已更新，请重新核对作答并选择处理方式。"
+                  action={<Button size="small" onClick={() => selectReviewAction()}>重新核对</Button>} />
+              )}
+              {reviewAction && !staleReview && <div className="exception-review-form">
                 <Space wrap size={10}>
                   {reviewAction === 'assign' ? <Select aria-label="阅卷教师" showSearch optionFilterProp="label"
                     style={{ minWidth: 225 }} placeholder="选择阅卷教师" value={reviewer} onChange={setReviewer}

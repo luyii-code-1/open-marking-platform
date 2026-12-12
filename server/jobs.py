@@ -13,6 +13,7 @@ logger=logging.getLogger(__name__)
 celery=Celery('omp',broker=os.getenv('OMP_REDIS_URL','redis://127.0.0.1:6379/0'))
 celery.conf.update(task_ignore_result=True,task_acks_late=True,task_reject_on_worker_lost=True,worker_prefetch_multiplier=1,broker_connection_retry_on_startup=True,broker_connection_timeout=2,broker_transport_options={'visibility_timeout':900,'socket_connect_timeout':2,'socket_timeout':2},beat_schedule={
     'recover-pending': {'task': 'omp.recover', 'schedule': 15.0},
+    'reclaim-scanner-uploads': {'task': 'omp.scanner.cleanup', 'schedule': 15.0},
     'expire-compatible-ai-sessions': {'task': 'omp.compatible_ai.cleanup', 'schedule': 300.0},
 })
 local_workers=ThreadPoolExecutor(max_workers=max(4,int(os.getenv('OMP_LOCAL_WORKERS',str(min(12,max(4,(os.cpu_count() or 4)*2)))))),thread_name_prefix='omp-job')
@@ -217,6 +218,7 @@ def recover_unqueued_pages():
         AND json_extract(project.body,'$.scans_purged') IS NULL
         AND NOT EXISTS (SELECT 1 FROM deletion_locks WHERE project_id=project.id)
         AND NOT EXISTS (SELECT 1 FROM objects job WHERE job.kind='jobs' AND job.deleted=0
+            AND json_extract(job.body,'$.cancelled_by_deletion') IS NULL
             AND json_extract(job.body,'$.kind')='process-page' AND json_extract(job.body,'$.payload.page_id')=page.id)
         LIMIT 100"""
     with connect() as db:
@@ -241,6 +243,21 @@ def recover():
         purge_expired()
     except Exception:
         logger.warning('清理过期扫描设备日志失败，稍后重试', exc_info=True)
+    if os.getenv('OMP_TASK_MODE', 'inline') == 'inline':
+        from .scanner_pipeline import _due_upload_intents
+        with connect() as db:
+            if _due_upload_intents(db, 1):
+                local_workers.submit(cleanup_scanner_uploads)
+
+
+@celery.task(name='omp.scanner.cleanup')
+def cleanup_scanner_uploads():
+    from .scanner_pipeline import _sweep_expired_staging_intents
+    # A slow provider may outlast the scheduling interval. Only this maintenance
+    # task participates in the lock, never the registration or scoring paths.
+    with connect() as db, db.service_lock(1330466821) as acquired:
+        if acquired:
+            _sweep_expired_staging_intents(db, None, limit=200)
 
 
 @celery.task(name='omp.compatible_ai.cleanup')

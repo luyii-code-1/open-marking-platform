@@ -18,7 +18,7 @@ def logging_settings(response: Response, current: Admin):
     with connect() as db:
         config = settings.read(db).model_dump(mode='json')
         state = settings.delivery_state(db)
-    delivery = {key: state.get(key) for key in ('last_attempt_at', 'last_success_at', 'last_error')}
+    delivery = {key: state.get(key) for key in ('last_attempt_at', 'last_success_at', 'last_error', 'expired_unsent')}
     return {**config, 'delivery': delivery}
 
 

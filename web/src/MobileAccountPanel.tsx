@@ -183,9 +183,11 @@ export function MobileAccountPanel({
     if (!ok) return
     setLoggingOut(true)
     try {
-      await settleReviewWrites()
+      await settleReviewWrites(user.id)
       await request('/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + authToken } }).catch(() => {})
       onLogout()
+    } catch {
+      Toast.show({ icon: 'fail', content: '本地评分保存失败，请检查存储空间并重新保存后退出' })
     } finally {
       setLoggingOut(false)
     }

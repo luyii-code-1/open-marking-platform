@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import logging
 import time
 import zipfile
 from string import ascii_uppercase
@@ -22,6 +23,7 @@ from .storage import Storage, for_reference, local_path
 from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_projects
 
 router = APIRouter(prefix='/api/v1/scanner')
+logger = logging.getLogger(__name__)
 LIMIT = 30 * 1024 * 1024
 
 
@@ -406,75 +408,99 @@ def _cleanup_ros_keys(provider, keys):
     return ok
 
 
-def _sweep_expired_staging_intents(db, current_id, limit=20):
+# The signed PUT may still arrive after an upload was superseded. Keep the
+# staging location until its URL has expired, including a small clock margin.
+_UPLOAD_TTL = 300
+_COMMIT_TTL = 3600
+_CLEANUP_RETRY = 300
+
+
+def _due_upload_intents(db, limit):
     now = time.time()
-    cutoff = now - 3600
-    all_intents = list(find(db, 'scanner-upload-intents'))
-    active_final_keys = {
-        item.get('object_key')
-        for item in all_intents
-        if item.get('status') not in ('committed', 'cleaned', 'cleanup_pending') and item.get('object_key')
-    }
-    for item in all_intents:
-        for lease in (item.get('active_commits') or []):
-            if isinstance(lease, dict) and lease.get('final_key') and (lease.get('started_at') or 0) > now - 3600:
-                active_final_keys.add(lease['final_key'])
-    attempted = 0
-    for intent in all_intents:
-        status = intent.get('status')
-        if status in ('committed', 'cleaned'):
-            continue
-        live_leases = [
-            lease for lease in (intent.get('active_commits') or [])
-            if isinstance(lease, dict) and (lease.get('started_at') or 0) > now - 3600
-        ]
-        if live_leases:
-            continue
-        reclaim_at = intent.get('reclaim_after')
-        if status == 'cleanup_pending':
-            if (reclaim_at or 0) > now:
+    return [row[0] for row in db.execute("""
+        SELECT id FROM objects WHERE kind='scanner-upload-intents' AND deleted=0
+          AND COALESCE(CAST(json_extract(body,'$.reclaim_after') AS DOUBLE PRECISION),0)<=?
+          AND (json_extract(body,'$.status')='cleanup_pending'
+            OR (COALESCE(json_extract(body,'$.status'),'registered')='registered'
+                AND COALESCE(json_extract(body,'$.expires_at'),0)<?))
+        ORDER BY rowid LIMIT ?""", (now, now - _COMMIT_TTL, limit))]
+
+
+def _claim_upload_cleanup(db, identifier, current_id):
+    """Called in a short write transaction. Once claimed, no new PUT can reuse these keys."""
+    now = time.time()
+    intent = get(db, identifier, 'scanner-upload-intents')
+    if not intent or (intent.get('reclaim_after') or 0) > now:
+        return None
+    if intent.get('status') != 'cleanup_pending':
+        if intent.get('status', 'registered') != 'registered' or (intent.get('expires_at') or 0) >= now - _COMMIT_TTL:
+            return None
+
+    leases = [lease for lease in (intent.get('active_commits') or []) if isinstance(lease, dict)]
+    # Older writers recorded a key only on the lease if the PUT response was lost.
+    finals = {key for key in (intent.get('pending_final_keys') or []) if key}
+    finals.update(lease['final_key'] for lease in leases if lease.get('final_key'))
+    busy_until = max(((lease.get('started_at') or 0) + _COMMIT_TTL for lease in leases), default=0)
+    if busy_until > now:
+        put(db, 'scanner-upload-intents', {**intent, 'reclaim_after': busy_until}, current_id)
+        return None
+
+    keys = [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])]
+    if finals:
+        # Storage credentials can rotate. Physical location, not credential ID,
+        # identifies the object. Missing locations on legacy rows are conservative.
+        def same_location(row):
+            return not row.get('location') or not intent.get('location') or row['location'] == intent['location']
+
+        stored = {r.get('key') for r in find(db, 'storage-assets', relative=intent['relative'])
+                  if r.get('status') == 'stored' and same_location(r)}
+        finals -= stored
+        for other in find(db, 'scanner-upload-intents', capture_id=intent['capture_id']):
+            if other['id'] == identifier or not same_location(other):
                 continue
-        elif (intent.get('expires_at') or 0) >= cutoff:
-            continue
-        keys = [intent.get('staging_key'), *(intent.get('stale_staging_keys') or [])]
-        final_candidates = [k for k in (intent.get('pending_final_keys') or []) if k]
-        safe_final_keys = []
-        final_check_ok = True
-        if final_candidates:
-            try:
-                stored_keys = {
-                    r.get('key')
-                    for r in find(db, 'storage-assets', relative=intent.get('relative'))
-                    if r.get('status') == 'stored' and r.get('key')
-                }
-            except Exception:
-                final_check_ok = False
-                stored_keys = set()
-            if final_check_ok:
-                for fk in final_candidates:
-                    if fk not in stored_keys and fk not in active_final_keys:
-                        safe_final_keys.append(fk)
-        if not final_check_ok:
-            continue
-        if attempted >= limit:
+            active = {lease.get('final_key') for lease in other.get('active_commits') or []
+                      if isinstance(lease, dict) and (lease.get('started_at') or 0) > now - _COMMIT_TTL}
+            if other.get('status', 'registered') == 'registered' and (other.get('expires_at') or 0) >= now - _COMMIT_TTL:
+                active.add(other.get('object_key'))
+            if finals & active:
+                put(db, 'scanner-upload-intents', {**intent, 'reclaim_after': now + _CLEANUP_RETRY}, current_id)
+                return None
+        keys.extend(sorted(finals))
+
+    claim = put(db, 'scanner-upload-intents', {
+        **intent, 'status': 'cleanup_pending', 'cleanup_token': uuid4().hex,
+        'active_commits': [], 'pending_final_keys': sorted(finals), 'reclaim_after': now + _CLEANUP_RETRY,
+    }, current_id)
+    return claim, [k for k in keys if k]
+
+
+def _sweep_expired_staging_intents(db, current_id, limit=20):
+    """Owns commits on a dedicated maintenance connection. No transaction spans remote I/O."""
+    deadline = time.monotonic() + 12
+    for identifier in _due_upload_intents(db, limit):
+        if time.monotonic() >= deadline:
             break
-        attempted += 1
-        all_keys = [k for k in [*keys, *safe_final_keys] if k]
-        if all_keys:
-            try:
-                provider = for_reference({
-                    'connection_id': intent.get('connection_id'),
-                    'backend': intent.get('backend'),
-                    'location': intent.get('location'),
-                })
-                removed = _cleanup_ros_keys(provider, all_keys)
-            except Exception:
-                removed = False
-            if not removed:
-                put(db, 'scanner-upload-intents', {**intent, 'status': 'cleanup_pending',
-                    'cleanup_error': '暂存对象删除未完成', 'reclaim_after': now + 300}, current_id)
-                continue
-        db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (intent['id'],))
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            claimed = _claim_upload_cleanup(db, identifier, current_id)
+        if not claimed:
+            continue
+        intent, keys = claimed
+        try:
+            removed = not keys or _cleanup_ros_keys(for_reference(intent), keys)
+        except Exception:
+            removed = False
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            latest = get(db, identifier, 'scanner-upload-intents')
+            if (latest and latest.get('cleanup_token') == intent['cleanup_token']
+                    and latest.get('registration_id') == intent.get('registration_id')):
+                if removed:
+                    db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (identifier,))
+                else:
+                    latest.pop('cleanup_token', None)
+                    put(db, 'scanner-upload-intents', {**latest, 'cleanup_error': '暂存对象删除未完成',
+                                                       'reclaim_after': time.time() + _CLEANUP_RETRY}, current_id)
 
 
 def _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current, *,
@@ -571,7 +597,6 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         raise HTTPException(422, '文件摘要无效')
     if upload_format != 'jpeg-sheet-1' or content_type not in ('image/jpeg', 'image/jpg'):
         raise HTTPException(422, '直传仅支持 jpeg-sheet-1 灰度图')
-    stale_to_cleanup = None
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         batch, group, template = batch_context(db, identifier, current)
@@ -597,60 +622,52 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         subject = require(db, group['subject_id'], 'subjects')
         project_id = subject['project_id']
         provider = Storage(project_id=project_id)
-        _sweep_expired_staging_intents(db, current['id'])
-        if provider.supports_direct_upload:
-            relative = f'pages/{capture_id}.jpg'
-            final_key = f'projects/{project_id}/pages/{capture_id}-{sha256}.jpg'
-            staging_key = f'projects/{project_id}/staging/pages/{capture_id}/{uuid4().hex}.jpg'
-            upload_url = provider.presigned_put_url(staging_key, content_type=content_type, expires=300)
-            if upload_url:
-                expires_at = time.time() + 300
-                registration_id = uuid4().hex
-                old_intent = next(iter(find(db, 'scanner-upload-intents', capture_id=capture_id)), {})
-                prior_staging = list(dict.fromkeys(
-                    k for k in [old_intent.get('staging_key'), *(old_intent.get('stale_staging_keys') or [])]
-                    if k and k != staging_key
-                ))[-16:]
-                if prior_staging:
-                    stale_to_cleanup = (provider, prior_staging)
+        if not provider.supports_direct_upload:
+            return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
+        relative = f'pages/{capture_id}.jpg'
+        registration_id = uuid4().hex
+        # Give each registration immutable keys, even on a retry of the same
+        # digest. A delayed DELETE of an old object can never hit its successor.
+        final_key = f'projects/{project_id}/pages/{capture_id}-{registration_id}-{sha256}.jpg'
+        staging_key = f'projects/{project_id}/staging/pages/{capture_id}/{registration_id}.jpg'
+        expires_at = time.time() + _UPLOAD_TTL
+        for old in find(db, 'scanner-upload-intents', capture_id=capture_id):
+            if old.get('status', 'registered') == 'registered':
+                # Preserve the original bucket, pending keys and in-flight leases.
                 put(db, 'scanner-upload-intents', {
-                    **old_intent,
-                    'status': 'registered',
-                    'registration_id': registration_id,
-                    'capture_id': capture_id,
-                    'batch_id': identifier,
-                    'project_id': project_id,
-                    'connection_id': provider.connection_id,
-                    'backend': provider.kind,
-                    'location': provider.location(),
-                    'relative': relative,
-                    'staging_key': staging_key,
-                    'stale_staging_keys': prior_staging,
-                    'pending_final_keys': list(old_intent.get('pending_final_keys') or []),
-                    'object_key': final_key,
-                    'sha256': sha256,
-                    'size': size,
-                    'content_type': content_type,
-                    'expires_at': expires_at,
+                    **old, 'status': 'cleanup_pending', 'reclaim_after': max(expires_at, old.get('expires_at') or 0) + 10,
                 }, current['id'])
-                res = {
-                    'mode': 'ros_presigned',
-                    'capture_id': capture_id,
-                    'registration_id': registration_id,
-                    'relative': relative,
-                    'object_key': staging_key,
-                    'upload_url': upload_url,
-                    'method': 'PUT',
-                    'headers': {'Content-Type': content_type},
-                    'expires_at': expires_at,
-                }
-                if stale_to_cleanup:
-                    try:
-                        _cleanup_ros_keys(*stale_to_cleanup)
-                    except Exception:
-                        pass
-                return res
+        put(db, 'scanner-upload-intents', {
+            'status': 'registered',
+            'registration_id': registration_id,
+            'capture_id': capture_id,
+            'batch_id': identifier,
+            'project_id': project_id,
+            'connection_id': provider.connection_id,
+            'backend': provider.kind,
+            'location': provider.location(),
+            'relative': relative,
+            'staging_key': staging_key,
+            'object_key': final_key,
+            'sha256': sha256,
+            'size': size,
+            'content_type': content_type,
+            'expires_at': expires_at,
+        }, current['id'])
+    upload_url = provider.presigned_put_url(staging_key, content_type=content_type, expires=_UPLOAD_TTL)
+    if not upload_url:
         return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
+    return {
+        'mode': 'ros_presigned',
+        'capture_id': capture_id,
+        'registration_id': registration_id,
+        'relative': relative,
+        'object_key': staging_key,
+        'upload_url': upload_url,
+        'method': 'PUT',
+        'headers': {'Content-Type': content_type},
+        'expires_at': expires_at,
+    }
 
 
 @router.post('/batches/{identifier}/pages/commit')
@@ -678,10 +695,11 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
         if existing:
             _assert_existing_page_matches(existing, identifier, side, sequence, manifest, template, sheet_only=True)
             return existing
-        intent = next((r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier), None)
-        if not intent:
+        registrations = [r for r in find(db, 'scanner-upload-intents', capture_id=capture_id) if r.get('batch_id') == identifier]
+        if not registrations:
             raise HTTPException(404, '未找到该题卡页面的直传注册凭据，请重新注册并上传')
-        if intent.get('status') == 'cleanup_pending':
+        intent = next((r for r in reversed(registrations) if r.get('status', 'registered') == 'registered'), None)
+        if not intent:
             raise HTTPException(409, '直传凭据已失效，请重新注册并上传')
         req_registration_id = body.get('registration_id')
         if req_registration_id and intent.get('registration_id') and str(req_registration_id) != str(intent.get('registration_id')):
@@ -708,34 +726,38 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
     except Exception:
         _cleanup_ros_keys(provider, [source_key, *stale_keys])
         raise
-    final_key = f"projects/{intent['project_id']}/pages/{capture_id}-{digest}.jpg"
+    # Registrations from earlier releases may already contain the legacy key.
+    final_key = intent['object_key'] if intent.get('staging_key') else f"projects/{intent['project_id']}/pages/{capture_id}-{digest}.jpg"
     commit_token = uuid4().hex
-    if intent.get('id'):
-        with connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            cur_intent = get(db, intent['id'], 'scanner-upload-intents')
-            if not cur_intent or cur_intent.get('registration_id') != intent.get('registration_id') or cur_intent.get('status') == 'cleanup_pending':
-                raise HTTPException(409, '该直传凭据已被新的上传注册替换或失效，请重新提交')
-            leases = [l for l in (cur_intent.get('active_commits') or []) if isinstance(l, dict) and (l.get('started_at') or 0) > time.time() - 3600]
-            leases.append({'token': commit_token, 'final_key': final_key, 'started_at': time.time()})
-            put(db, 'scanner-upload-intents', {**cur_intent, 'active_commits': leases[-16:]}, current['id'])
-    if source_key != final_key:
-        provider.put_bytes(final_key, corrected, content_type=intent.get('content_type') or 'image/jpeg')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        latest = get(db, intent['id'], 'scanner-upload-intents')
+        if (not latest or latest.get('registration_id') != intent.get('registration_id')
+                or latest.get('expires_at', 0) < time.time() - 60
+                or latest.get('status', 'registered') != 'registered'):
+            raise HTTPException(409, '该直传凭据已被新的上传注册替换或失效，请重新提交')
+        leases = list(latest.get('active_commits') or [])
+        leases.append({'token': commit_token, 'final_key': final_key, 'started_at': time.time()})
+        # Persist the recovery candidate BEFORE the PUT. Even a process crash or
+        # lost acknowledgement must leave an addressable key on this location.
+        pending = list(dict.fromkeys([*(latest.get('pending_final_keys') or []), final_key]))
+        put(db, 'scanner-upload-intents', {**latest, 'active_commits': leases, 'pending_final_keys': pending}, current['id'])
 
-    deferred_stale_keys = []
     try:
+        if source_key != final_key:
+            provider.put_bytes(final_key, corrected, content_type=intent.get('content_type') or 'image/jpeg')
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             batch, group, template = batch_context(db, identifier, current)
             if side == 'back' and template['sides'] != 2:
                 raise HTTPException(422, '单面题卡不接受背面')
-            latest_intent = get(db, intent['id'], 'scanner-upload-intents') if intent.get('id') else None
-            if intent.get('id') and (
-                not latest_intent
-                or latest_intent.get('registration_id') != intent.get('registration_id')
-                or latest_intent.get('sha256') != digest
-            ):
-                raise HTTPException(409, '该直传凭据已被新的上传注册替换，请重新提交')
+            latest = get(db, intent['id'], 'scanner-upload-intents')
+            if (not latest or latest.get('registration_id') != intent.get('registration_id')
+                    or latest.get('sha256') != digest
+                    or not any(l.get('token') == commit_token and l['started_at'] > time.time() - _COMMIT_TTL
+                               for l in latest.get('active_commits') or [])
+                    or (latest.get('status', 'registered') != 'registered' and not get(db, capture_id, 'pages'))):
+                raise HTTPException(409, '该直传凭据已被新的上传注册替换或失效，请重新提交')
             direct_asset = {
                 'relative': intent['relative'],
                 'key': final_key,
@@ -746,53 +768,35 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
             }
             page = _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
                                sheet_only=True, direct_asset=direct_asset)
-            if latest_intent:
-                remaining_leases = [l for l in (latest_intent.get('active_commits') or []) if isinstance(l, dict) and l.get('token') != commit_token]
-                deferred_stale_keys = list(dict.fromkeys(k for k in (latest_intent.get('stale_staging_keys') or []) if k))
-                pending_finals = [k for k in (latest_intent.get('pending_final_keys') or []) if k and k != final_key]
-                if source_key != final_key or deferred_stale_keys or pending_finals or remaining_leases:
-                    put(db, 'scanner-upload-intents', {
-                        **latest_intent,
-                        'status': 'cleanup_pending',
-                        'staging_key': source_key if source_key != final_key else None,
-                        'stale_staging_keys': deferred_stale_keys,
-                        'pending_final_keys': pending_finals,
-                        'active_commits': remaining_leases,
-                        'reclaim_after': time.time() + 310,
-                    }, current['id'])
-                else:
-                    db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (latest_intent['id'],))
+            # A parallel multipart upload may already own the page. Retain the
+            # candidate until the sweeper checks the actual stored reference.
+            put(db, 'scanner-upload-intents', {
+                **latest, 'status': 'cleanup_pending',
+                'active_commits': [l for l in latest['active_commits'] if l.get('token') != commit_token],
+                'reclaim_after': max(time.time(), latest.get('expires_at') or 0) + 10,
+            }, current['id'])
     except Exception:
-        # Defer canonical final_key reclamation so an in-flight concurrent commit for the same content is never broken.
-        if source_key != final_key:
-            try:
-                _cleanup_ros_keys(provider, [source_key, *stale_keys])
-            except Exception:
-                pass
+        # Keep unacknowledged PUTs recoverable even if this compensation fails.
         try:
             with connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                current_intent = get(db, intent.get('id'), 'scanner-upload-intents') if intent.get('id') else None
-                if current_intent:
-                    remaining_leases = [l for l in (current_intent.get('active_commits') or []) if isinstance(l, dict) and l.get('token') != commit_token]
-                    pending_finals = list(dict.fromkeys([*(current_intent.get('pending_final_keys') or []), final_key]))[-16:]
-                    if current_intent.get('registration_id') == intent.get('registration_id'):
-                        put(db, 'scanner-upload-intents', {
-                            **current_intent,
-                            'status': 'cleanup_pending' if not remaining_leases else current_intent.get('status', 'registered'),
-                            'staging_key': current_intent.get('staging_key') if source_key != final_key or remaining_leases else None,
-                            'pending_final_keys': pending_finals,
-                            'active_commits': remaining_leases,
-                            'reclaim_after': time.time() + 310,
-                        }, current['id'])
-                    else:
-                        put(db, 'scanner-upload-intents', {
-                            **current_intent,
-                            'pending_final_keys': pending_finals,
-                            'active_commits': remaining_leases,
-                        }, current['id'])
+                latest = get(db, intent['id'], 'scanner-upload-intents')
+                if latest and any(l.get('token') == commit_token for l in latest.get('active_commits') or []):
+                    remaining = [l for l in latest['active_commits'] if l.get('token') != commit_token]
+                    if not remaining:
+                        latest.update(status='cleanup_pending', reclaim_after=max(time.time(), latest.get('expires_at') or 0) + 10)
+                    put(db, 'scanner-upload-intents', {**latest, 'active_commits': remaining}, current['id'])
+                elif not latest or latest.get('cleanup_token'):
+                    # A stalled PUT could finish after its one-hour lease was
+                    # swept. Keep a new cleanup record for that late write.
+                    put(db, 'scanner-upload-intents', {
+                        **{k: intent.get(k) for k in ('capture_id', 'batch_id', 'relative', 'project_id',
+                                                       'backend', 'location', 'connection_id')},
+                        'status': 'cleanup_pending', 'pending_final_keys': [final_key],
+                        'reclaim_after': time.time() + _CLEANUP_RETRY,
+                    }, current['id'])
         except Exception:
-            pass
+            logger.warning('直传提交状态暂无法更新，待后台核对回收', exc_info=True)
         raise
 
     if source_key != final_key:

@@ -3,10 +3,14 @@ import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
 
 const bundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/teacherTemplateSync.ts', import.meta.url))],
+  stdin: {
+    contents: "export * from './teacherTemplateSync.ts'; export * from './sheetEditing.ts'",
+    resolveDir: fileURLToPath(new URL('../src/', import.meta.url)),
+  },
   bundle: true, format: 'esm', platform: 'node', write: false,
 })
-const { TeacherDraft, teacherChanges } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
+const { TeacherDraft, teacherChanges, editSheetText, promptForRegion, planQuestionMerge } =
+  await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
 const first = { id: 'a', number: 1, type: 'single', points: 2, answer: [] }
 const second = { id: 'b', number: 2, type: 'single', points: 2, answer: [] }
 const card = { id: 'shared', version: 1, can_edit: true, status: 'draft',
@@ -50,4 +54,70 @@ assert.equal(teacherChanges(left.value).description, '保存请求发出后继�
 left.discard()
 assert.equal(left.dirty, false)
 assert.equal(left.value.description, '说明')
-console.log('Teacher card merge, conflict, in-flight edits and locking passed')
+const area = { page: 1, x: 34, y: 130, width: 44, height: 20 }
+const subjective = number => ({ id: 'q' + number, number, type: 'subjective', points: 5,
+  regions: [{ ...area, y: 100 + 25 * number }] })
+const makeCard = (questions, extra = {}) => ({ ...card,
+  definition: { ...card.definition, paper: 'A4', sides: 2, questions, ...extra } })
+
+for (const count of [2, 3]) {
+  const parts = Array.from({ length: count }, (_, i) => ({ content_html: 'original ' + i }))
+  const regions = parts.map((_, i) => ({ ...area, y: area.y + i * 25, print_part: i + 1 }))
+  const source = makeCard([{ ...subjective(1), print_parts: parts, regions }])
+  for (let index = 0; index < count; index++) {
+    const draft = new TeacherDraft(source)
+    const target = { kind: 'question', id: 'q1', index }
+    draft.edit(editSheetText(draft.value, target, 'edited'))
+    const reopened = new TeacherDraft(structuredClone(save(draft, 2)))
+    const [q] = reopened.value.questions
+    assert.equal(q.content_html, undefined)
+    for (const [i, region] of q.regions.entries()) {
+      assert.equal(promptForRegion(q, i).content_html, i === index ? 'edited' : parts[i].content_html)
+      assert.equal(q.print_parts[region.print_part - 1].content_html, promptForRegion(q, i).content_html)
+    }
+  }
+  for (const invalid of [0, -1, count + 1, undefined, 1.5]) {
+    const sheet = structuredClone(source.definition)
+    sheet.questions[0].regions[0].print_part = invalid
+    assert.equal(editSheetText(sheet, { kind: 'question', id: 'q1', index: 0 }, 'wrong'), undefined)
+  }
+}
+
+const standalone = [1, 2, 3].map(subjective)
+const author = new TeacherDraft(makeCard(standalone))
+const plan = planQuestionMerge(author.value, ['q1', 'q2'])
+const changed = [standalone[0], standalone[1], { ...standalone[2], points: 10 }, subjective(4)]
+author.receive({ ...makeCard(changed), version: 2 })
+author.edit({ questions: plan.apply(author.value) })
+const saved = save(author, 3).definition
+assert.deepEqual(saved.questions.map(q => [q.id, q.points]), [['q1', 10], ['q3', 10], ['q4', 5]])
+const editedPart = editSheetText(saved, { kind: 'question', id: 'q1', index: 1 }, 'second')
+assert.equal(editedPart.questions[0].parts[1].content_html, 'second')
+assert.equal(editedPart.questions[0].parts[0].content_html, undefined)
+for (const questions of [standalone.slice(1), [{ ...standalone[0], points: 8 }, ...standalone.slice(1)]]) {
+  const draft = new TeacherDraft(makeCard(standalone))
+  const pending = planQuestionMerge(draft.value, ['q1', 'q2'])
+  draft.receive({ ...makeCard(questions), version: 2 })
+  assert.equal(pending.apply(draft.value), undefined)
+  assert.equal(draft.dirty, false)
+}
+
+for (const paper of ['A4', 'A3']) {
+  const back = { ...area, page: 2, x: paper === 'A3' ? 270 : 85, width: 63 }
+  const regions = [area, back]
+  const external_sheet = { version: 1, mode: 'blank', pages: { 1: { anchors: [] }, 2: { anchors: [] } } }
+  const source = makeCard([{ ...subjective(1), regions }], { paper, external_sheet, auto_subjective_layout: true })
+  const draft = new TeacherDraft(source)
+  assert.deepEqual(draft.value.questions[0].regions, regions)
+  assert.equal(draft.value.auto_subjective_layout, false)
+  draft.edit({ description: 'description only' })
+  assert.deepEqual(teacherChanges(draft.value).definition.questions[0].regions, regions)
+  const latest = structuredClone(source)
+  latest.definition.questions[0].regions[1].width = 61
+  draft.receive({ ...latest, version: 2 })
+  const reopened = new TeacherDraft(structuredClone(save(draft, 3)))
+  assert.deepEqual(reopened.value.questions, latest.definition.questions)
+  assert.deepEqual(reopened.value.external_sheet, external_sheet)
+  assert.equal(reopened.value.description, 'description only')
+}
+console.log('Teacher card sync, prompt editing, merge confirmation and external sheet geometry passed')

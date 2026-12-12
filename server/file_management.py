@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, get, objects, find, put
 from .dependencies import admin, require
 from .storage import local_path
-from .archive import package_path, checksum
+from .archive import package_path, checksum, file_operation
 
 router=APIRouter(prefix='/api/v1')
 
@@ -76,12 +76,16 @@ def delete_preview(identifier:str,current=Depends(admin)):
 @router.delete('/archives/{identifier}/package')
 def delete_package(identifier:str,body:dict,current=Depends(admin)):
     with connect() as db:
+        project_id=require(db,identifier,'archives')['project_id']
+    with file_operation(project_id), connect() as db:
         db.execute('BEGIN IMMEDIATE')
         archive=require(db,identifier,'archives')
         if body.get('confirm') is not True:raise HTTPException(422,'请先核对归档包删除预览')
         if any(j.get('status') in ('pending','running') and j.get('project_id')==archive['project_id'] for j in objects(db,'jobs')):raise HTTPException(409,'项目文件任务执行中，稍后重试')
         # An active project may still use this package as the sole copy of a scan.
         project=get(db,archive['project_id'],'projects')
+        if project and project.get('storage_operation',{}).get('until',0)>time.time():
+            raise HTTPException(409,'项目正在释放扫描文件，稍后重试')
         if project and not project.get('scans_purged'):
             for entry in find(db,'archive-files',archive_id=identifier):
                 relative=entry.get('relative') or entry.get('path')

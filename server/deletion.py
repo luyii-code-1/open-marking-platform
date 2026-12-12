@@ -207,6 +207,51 @@ def cancel_related(db, identifier, actor, release_plans):
         put(db, 'release-plans', item, actor)
 
 
+def resume_page_jobs(db, plan, actor):
+    """Restart only non-destructive work cancelled by this exact plan."""
+    from .jobs import project_for_page
+    from .scan_files import page_suffixes
+    project = require(db, plan['project_id'], 'projects')
+    if project.get('scans_purged'):
+        return []
+    rows = db.execute("""SELECT body FROM objects WHERE kind='jobs' AND deleted=0
+        AND json_extract(body,'$.kind') IN ('process-page','mirror')
+        AND (json_extract(body,'$.cancelled_by_deletion')=?
+             OR json_extract(body,'$.status') IN ('pending','running')) ORDER BY rowid""", (plan['id'],))
+    active, cancelled = set(), {}
+    for row in rows:
+        job = json.loads(row['body'])
+        key = (job['kind'], job['payload'].get('page_id' if job['kind']=='process-page' else 'relative'))
+        if job['status'] in ('pending', 'running'):
+            active.add(key)
+        elif job.get('cancelled_by_deletion') == plan['id']:
+            cancelled.setdefault(key, job)
+    resumed = []
+    for (kind, ref), job in cancelled.items():
+        if not ref or (kind, ref) in active:
+            continue
+        page_id = ref if kind == 'process-page' else ref.removeprefix('pages/').split('.')[0]
+        page = get(db, page_id, 'pages')
+        if not page or project_for_page(db, page) != project['id']:
+            continue
+        if kind == 'process-page' and page['status'] != 'received':
+            continue
+        if kind == 'mirror' and ref not in {'pages/'+page_id+suffix for suffix in page_suffixes(page)}:
+            continue
+        for field in ('cancelled_by_deletion', 'error', 'error_detail'):
+            job.pop(field, None)
+        job.update(status='pending', attempts=0, lease_until=0, available_at=0, resumed_after_cancellation=plan['id'])
+        put(db, 'jobs', job, actor)
+        resumed.append(job['id'])
+    return resumed
+
+
+def removal_started(plan):
+    # Older workers persisted the phase and prepared list before the first unlink.
+    return bool(plan.get('file_removal_started_at') or (
+        plan.get('files_prepared') and plan.get('file_count') and plan.get('phase') == '清理本地及远端扫描图片'))
+
+
 @router.post('/deletion-plans/{identifier}/confirm',status_code=202)
 def confirm(identifier: str, body: dict, current=Depends(admin)):
     if body.get('confirm') is not True: raise HTTPException(422, '请核对影响范围并确认删除')
@@ -249,12 +294,20 @@ def cancel_failed_plan(identifier: str, current=Depends(admin)):
         if job and job.get('status') in ('pending', 'running'):
             raise HTTPException(409, '删除任务正在执行，无法取消')
         done_row = db.execute('SELECT 1 FROM deletion_files WHERE plan_id=? AND done=1 LIMIT 1', (identifier,)).fetchone()
-        if done_row:
+        if done_row or removal_started(plan):
             raise HTTPException(409, '已开始清理扫描文件，无法取消，请排查后重试原任务')
         db.execute('DELETE FROM deletion_files WHERE plan_id=?', (identifier,))
         db.execute('DELETE FROM deletion_locks WHERE project_id=? AND plan_id=?', (plan['project_id'], identifier))
+        resumed = resume_page_jobs(db, plan, current['id']) if job else []
+        if job:
+            job.update(cancelled_by_deletion=identifier, error='deletion_cancelled', error_detail='删除计划已取消')
+            put(db, 'jobs', job, current['id'])
         plan.update(status='cancelled', cancelled_at=time.time(), phase='已取消')
-        return public(put(db, 'deletion-plans', plan, current['id']))
+        result = public(put(db, 'deletion-plans', plan, current['id']))
+    from .jobs import dispatch
+    for job_id in resumed:
+        dispatch(job_id, background=True)
+    return result
 
 
 def validate_archive(db,plan,data):
@@ -387,7 +440,9 @@ def perform(job,progress):
             if plan['status']=='completed':return public(plan)
             unchanged(db,plan,ownership)
             skip_archive=bool(plan.get('skip_archive'))
-            plan.update(status='running',phase='清理本地及远端扫描图片' if skip_archive else '生成并校验归档');put(db,'deletion-plans',plan,job['actor'])
+            if removal_started(plan):
+                plan.setdefault('file_removal_started_at', time.time())
+            plan.update(status='running',phase='准备扫描文件清单' if skip_archive else '生成并校验归档');put(db,'deletion-plans',plan,job['actor'])
         archive=None
         if skip_archive:
             with connect() as db:
@@ -405,6 +460,10 @@ def perform(job,progress):
             preflight_files(files,manifest)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE');unchanged(db,plan,ownership)
+            # Persist the irreversible decision before any remote or local removal.
+            # done=0 also covers a crash after unlink and before the progress commit.
+            if files:
+                plan.setdefault('file_removal_started_at', time.time())
             plan.update(phase='清理本地及远端扫描图片');put(db,'deletion-plans',plan,plan['actor'])
         for index,item in enumerate(files):
             if progress:progress(index,len(files),'清理本地及远端扫描图片')

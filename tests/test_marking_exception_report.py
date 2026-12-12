@@ -51,7 +51,8 @@ def test_resolve_subjective_exception_uses_the_requested_review_path(tmp_path, m
         admin, teachers = review_setup(client, 4)
         reporter, second, arbiter, delegate = teachers
         manager_account = {'username': 'manager', 'password': 'manager-password', 'name': '核查教师', 'role': 'manager'}
-        manager = client.post('/api/v1/users', headers=admin, json=manager_account).raise_for_status().json()
+        client.post('/api/v1/users', headers=admin, json=manager_account).raise_for_status()
+        admin_id = client.get('/api/v1/auth/me', headers=admin).raise_for_status().json()['id']
         manager_headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/login', json=manager_account).raise_for_status().json()['token']}
         scope = seed(1, 'double')
         with db.connect() as connection:
@@ -96,34 +97,42 @@ def test_resolve_subjective_exception_uses_the_requested_review_path(tmp_path, m
 
         other = claim(second)
         assert other['submission_id'] == sid
-        assert grade(other, second, 10).raise_for_status().json()['final_score'] is None
         base = '/api/v1/exceptions/' + report['id']
+        previous = client.get(base, headers=admin).raise_for_status().json()['context']['review_version']
+        assert grade(other, second, 10).raise_for_status().json()['final_score'] is None
         details = client.get(base, headers=admin).raise_for_status().json()
+        version = details['context']['review_version']
+        assert version != previous
+        request = {'action': action, **({'user_id': delegate[0]} if action == 'assign' else {'score': 6})}
+        for stale in (request, {**request, 'review_version': previous}):
+            assert client.post(base + '/review', headers=admin, json=stale).status_code == 409
+        assert client.post(base + '/review', headers=manager_headers, json={**request, 'review_version': version}).status_code == 403
         assert details['context']['subjective_question'] == {'label': '1', 'points': 20, 'step': .5}
         assert client.post(base + '/review', headers=reporter[1], json={'action': action}).status_code == 403
         with db.connect() as connection:
             db.put(connection, 'groups', {**group, 'frozen': True})
-        assert client.post(base + '/review', headers=admin, json={'action': 'force', 'score': 7, 'reason': '核查'}).status_code == 409
+        assert client.post(base + '/review', headers=admin, json={'action': 'force', 'score': 7, 'reason': '核查', 'review_version': version}).status_code == 409
         with db.connect() as connection:
             db.put(connection, 'groups', group)
 
         if action == 'review':
-            payload = {'action': 'review', 'score': 6}
-            result = client.post(base + '/review', headers=manager_headers, json=payload).raise_for_status().json()
-            assert client.post(base + '/review', headers=manager_headers, json=payload).raise_for_status().json() == result
+            payload = {'action': 'review', 'score': 6, 'review_version': version}
+            result = client.post(base + '/review', headers=admin, json=payload).raise_for_status().json()
+            assert client.post(base + '/review', headers=admin, json=payload).raise_for_status().json() == result
             with db.connect() as connection:
                 task = db.get(connection, result['review_action']['task_id'], 'tasks')
-                assert task['user_id'] == manager['id'] and task['score'] == 6
+                assert task['user_id'] == admin_id and task['score'] == 6
             judge = claim(arbiter)
             assert judge['review_role'] == 'arbitration' and judge['submission_id'] == sid
             assert grade(judge, arbiter, 7).raise_for_status().json()['final_score'] == 7
         elif action == 'assign':
-            eligible = client.get(base + '/reviewers', headers=manager_headers).raise_for_status().json()
+            assert client.get(base + '/reviewers', headers=manager_headers).status_code == 403
+            eligible = client.get(base + '/reviewers', headers=admin).raise_for_status().json()
             assert delegate[0] in {row['id'] for row in eligible}
             for forbidden in (second[0], arbiter[0]):
-                assert client.post(base + '/review', headers=manager_headers, json={'action': 'assign', 'user_id': forbidden}).status_code == 409
-            payload = {'action': 'assign', 'user_id': delegate[0]}
-            result = client.post(base + '/review', headers=manager_headers, json=payload).raise_for_status().json()
+                assert client.post(base + '/review', headers=admin, json={'action': 'assign', 'user_id': forbidden, 'review_version': version}).status_code == 409
+            payload = {'action': 'assign', 'user_id': delegate[0], 'review_version': version}
+            result = client.post(base + '/review', headers=admin, json=payload).raise_for_status().json()
             assert {row['id'] for row in client.get('/api/v1/review-projects', headers=delegate[1]).raise_for_status().json()} == {project['id']}
             progress = client.get('/api/v1/review-task-progress', headers=delegate[1], params={'project_id': project['id']}).raise_for_status().json()[0]
             assert progress['ordinary_pending'] == 1
@@ -135,7 +144,7 @@ def test_resolve_subjective_exception_uses_the_requested_review_path(tmp_path, m
             assert claim(delegate) is None and claim(reporter) is None
             assert client.get('/api/v1/assignments', headers=admin).raise_for_status().json()[0]['user_ids'] == [reporter[0], second[0]]
         else:
-            payload = {'action': 'force', 'score': 7, 'reason': '按实际作答核定'}
+            payload = {'action': 'force', 'score': 7, 'reason': '按实际作答核定', 'review_version': version}
             assert client.post(base + '/review', headers=manager_headers, json=payload).status_code == 403
             result = client.post(base + '/review', headers=admin, json=payload).raise_for_status().json()
             assert client.post(base + '/review', headers=admin, json=payload).raise_for_status().json() == result

@@ -6,8 +6,9 @@ import { requestBlob, type ImageBox, type PrintNote, type Region, type Template 
 import { RichEditor } from './RichEditor'
 import { choiceCenters, compactChoice } from './objectiveLayout'
 import { SHEET_BODY_BOTTOM, forbiddenRegion, forbiddenConflict, subjectiveRegion, noteRegion, intersects, sheetBodyTop } from './sheetRegions'
+import { promptForRegion, type TextTarget } from './sheetEditing'
 
-export type TextTarget={kind:'question'|'note';id:string;index:number}
+export type { TextTarget } from './sheetEditing'
 export type RegionUpdate={id:string;index:number;region:Region}
 type GroupItem={qid:string;index:number;region:Region}
 type Drag = { x:number;y:number;qid:string;index?:number;region?:Region;forbidden?:boolean;note?:boolean;resize?:boolean;marquee?:boolean;shift?:boolean;group?:GroupItem[];qImage?:{region:Region;box:ImageBox};bgImage?:{box:ImageBox} }
@@ -23,10 +24,8 @@ export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=f
   const editQ=editing?.kind==='question'?value.questions.find(q=>q.id===editing.id):undefined
   const editNote=editing?.kind==='note'?value.print_notes?.find(n=>n.id===editing.id):undefined
   const editRegion=editNote??editQ?.regions[editing?.index??0]
-  const printPart=editRegion?.print_part ? editQ?.print_parts?.[editRegion.print_part-1] : undefined
-  const legacyPart=editQ?.parts?.find(p=>p.number===editRegion?.part_number)
-  const prompt=printPart??legacyPart??editQ
-  const promptLabel=printPart?.print_label??editQ?.print_label??`第 ${legacyPart?.number??editQ?.number} 题`
+  const prompt=editQ&&editing?promptForRegion(editQ,editing.index):undefined
+  const promptLabel=prompt?.print_label??editQ?.print_label??`第 ${editRegion?.part_number??editQ?.number} 题`
   const inset=editNote?0:3
   const editorBox=editing&&editRegion?.page===page&&!readOnly?{
     x:editRegion.x+inset,y:editRegion.y+(editNote?0:9),w:editRegion.width-2*inset,

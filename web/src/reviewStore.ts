@@ -4,7 +4,7 @@ import type { Question, Row, User } from './api'
 
 export type ReviewRecord = {
   key:string; owner:string; task:Row; template:{id:string;name:string;group_id:string;revision:number;project_id?:string;project_name?:string;subject_name?:string;exam_status?:string}; question:Question
-  image:Blob; sheet?:ReviewSheet; draft:number|null; draftText?:string; status:'draft'|'queued'|'failed'|'conflict'|'confirmed'; updatedAt:number
+  image:Blob; sheet?:ReviewSheet; draft:number|null; draftText?:string; draftVersion?:string; status:'draft'|'queued'|'failed'|'conflict'|'confirmed'; updatedAt:number
   failures?:number; retryAt?:number
   operation?:{id:string;score:number;revision:number;protocol:1}; error?:string
 }
@@ -13,6 +13,9 @@ export const REVIEW_RETRY_DELAYS=[1000,3000,9000] as const
 let connection:Promise<IDBDatabase>|undefined
 let updateLocked=false
 const writeErrors=new Map<string,unknown>()
+// A stale action is rejected to its caller. Only a failed storage write must
+// keep blocking logout or a page update after a different tab has moved on.
+export class ReviewStateError extends Error {}
 const writes=new Set<Promise<unknown>>(),events=new EventTarget()
 let channel:BroadcastChannel|undefined
 function changed(){events.dispatchEvent(new Event('change'));channel?.postMessage('change')}
@@ -35,7 +38,10 @@ export async function settleReviewWrites(owner?:string){
 }
 function tracked<T>(work:Promise<T>,key:string){
   writes.add(work)
-  void work.then(()=>{writeErrors.delete(key);changed()},error=>{writeErrors.set(key,error);changed()}).finally(()=>writes.delete(work))
+  void work.then(changed,error=>{
+    if(!(error instanceof ReviewStateError))writeErrors.set(key,error)
+    changed()
+  }).finally(()=>writes.delete(work))
   return work
 }
 function open():Promise<IDBDatabase>{
@@ -56,9 +62,23 @@ async function read<T>(store:string,key:IDBValidKey):Promise<T|undefined>{
 async function mutate<T>(key:string,update:(value:ReviewRecord|undefined)=>{value?:ReviewRecord;result:T}):Promise<T>{
   const db=await open()
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction('work','readwrite'),store=tx.objectStore('work'),request=store.get(key);let result:T,error:unknown
-    request.onsuccess=()=>{try{const next=update(request.result);result=next.result;if(next.value)store.put(next.value);else store.delete(key)}catch(e){error=e;tx.abort()}}
-    tx.oncomplete=()=>resolve(result);tx.onerror=tx.onabort=()=>reject(error||tx.error||new Error('本地保存失败'))
+    const tx=db.transaction('work','readwrite'),store=tx.objectStore('work'),request=store.get(key)
+    let result:T,error:unknown,written=false
+    request.onsuccess=()=>{
+      try{
+        const old=request.result,next=update(old)
+        result=next.result
+        if(next.value===old)return
+        if(next.value)store.put(next.value)
+        else store.delete(key)
+        written=true
+      }catch(e){error=e;tx.abort()}
+    }
+    tx.oncomplete=()=>{
+      if(written)writeErrors.delete(key)
+      resolve(result)
+    }
+    tx.onerror=tx.onabort=()=>reject(error||tx.error||new Error('本地保存失败'))
   })
 }
 export async function rememberReviewUser(user:User){
@@ -82,33 +102,37 @@ export async function listReviews(owner:string):Promise<ReviewRecord[]>{
 export function cacheReview(owner:string,task:Row,template:ReviewRecord['template'],question:Question,image:Blob,sheet?:ReviewSheet){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task.id),old=>{
-    if(old&&(old.status!=='confirmed'||task.status==='claimed'&&old.task.status==='completed')){
-      if(old.status==='draft'&&typeof task.expires_at==='number'&&task.expires_at>(old.task.expires_at??0)){
+    const revision=task.score_revision??0,previous=old?.task.score_revision??0
+    const replaceDraft=old?.status==='draft'&&revision>previous&&!hasUnsentReview(old)
+    if(old&&!replaceDraft&&(old.status!=='confirmed'||revision<previous||task.status==='claimed'&&old.task.status==='completed')){
+      if(old.status==='draft'&&revision===previous&&typeof task.expires_at==='number'&&task.expires_at>(old.task.expires_at??0)){
         const refreshed={...old,task:{...old.task,expires_at:task.expires_at},updatedAt:Date.now()}
         return {value:refreshed,result:refreshed}
       }
       return {value:old,result:old}
     }
-    const value:ReviewRecord={key:recordKey(owner,task.id),owner,task,template,question,image,sheet,draft:task.regrading||task.status==='completed'?task.score:null,status:'draft',updatedAt:Date.now()}
+    const value:ReviewRecord={key:recordKey(owner,task.id),owner,task,template,question,image,sheet,draft:task.regrading||task.status==='completed'?task.score:null,draftVersion:crypto.randomUUID(),status:'draft',updatedAt:Date.now()}
     return {value,result:value}
   }),recordKey(owner,task.id))
 }
-export function saveReviewDraft(owner:string,task:string,score:number|null,text?:string){
+export function saveReviewDraft(owner:string,task:string,score:number|null,text?:string,revision?:number){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task),old=>{
-    if(!old)throw new Error('请先缓存当前作答')
-    if(old.status!=='draft')throw new Error('这份评分已进入待传或核对状态')
-    const value={...old,draft:score,draftText:text,updatedAt:Date.now()};return {value,result:value}
+    if(!old)throw new ReviewStateError('请先缓存当前作答')
+    if(old.status!=='draft')throw new ReviewStateError('这份评分已进入待传或核对状态')
+    if(revision!==undefined&&revision!==(old.task.score_revision??0))throw new ReviewStateError('评分版本已更新，请重新打开作答')
+    const value={...old,draft:score,draftText:text,draftVersion:crypto.randomUUID(),updatedAt:Date.now()};return {value,result:value}
   }),recordKey(owner,task))
 }
-export function enqueueReview(owner:string,task:string,score:number){
+export function enqueueReview(owner:string,task:string,score:number,revision?:number){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task),old=>{
-    if(!old)throw new Error('请先缓存当前作答')
-    if(old.operation){if(old.operation.score!==score)throw new Error('请先处理这份待传评分');return {value:old,result:old}}
-    if(old.status!=='draft')throw new Error('请重新领取或打开历史评分')
+    if(!old)throw new ReviewStateError('请先缓存当前作答')
+    if(revision!==undefined&&revision!==(old.task.score_revision??0))throw new ReviewStateError('评分版本已更新，请重新打开作答')
+    if(old.operation){if(old.operation.score!==score)throw new ReviewStateError('请先处理这份待传评分');return {value:old,result:old}}
+    if(old.status!=='draft')throw new ReviewStateError('请重新领取或打开历史评分')
     const issue=scoreInputError(String(score),old.question.points,old.question.step)
-    if(issue)throw new Error(issue)
+    if(issue)throw new ReviewStateError(issue)
     const value:ReviewRecord={...old,draft:score,draftText:undefined,status:'queued',operation:{id:crypto.randomUUID(),score,revision:old.task.score_revision??0,protocol:1},error:undefined,updatedAt:Date.now()}
     return {value,result:value}
   }),recordKey(owner,task))
@@ -146,13 +170,28 @@ export function hasUnsentReview(record:ReviewRecord){
   return !!record.operation || (record.status==='draft' && (record.draftText!==undefined
     ? record.draftText!==String(record.task.score??'') : record.draft!==null && record.draft!==record.task.score))
 }
-export function forgetReview(owner:string,task:string,onlyIfDraft=false){return tracked(mutate(recordKey(owner,task),old=>{
-  if(onlyIfDraft && old && (old.status!=='draft' || old.operation)) return {value:old,result:undefined}
-  return {result:undefined}
-}),recordKey(owner,task))}
-export async function pruneConfirmedReviews(owner:string){
-  const records=await listReviews(owner)
-  for(const record of records.filter(r=>r.status==='confirmed').slice(1)){
-    await tracked(mutate(record.key,old=>({value:old?.status==='confirmed'&&old.updatedAt===record.updatedAt?undefined:old,result:undefined})),record.key)
+export function forgetReview(expected:ReviewRecord){
+  const key=recordKey(expected.owner,expected.task.id)
+  return tracked(mutate<boolean>(key,old=>{
+    const sameConflict=expected.status==='conflict'&&old?.status==='conflict'&&
+      !!expected.operation&&old.operation?.id===expected.operation.id
+    const sameDraft=expected.status==='draft'&&old?.status==='draft'&&!old.operation&&
+      old.draftVersion===expected.draftVersion&&
+      (expected.draftVersion!==undefined||old.updatedAt===expected.updatedAt)
+    if(!sameConflict&&!sameDraft)return {value:old,result:false}
+    return {result:true}
+  }),key)
+}
+export async function pruneConfirmedReviews(owner:string,lastReceipt:string){
+  const records=(await listReviews(owner)).filter(r=>r.status==='confirmed')
+  // Multiple receipts can have the same wall-clock millisecond.
+  const keep=records.find(r=>r.updatedAt===records[0].updatedAt&&r.task.accepted_operation?.id===lastReceipt)??records[0]
+  for(const record of records){
+    if(record===keep)continue
+    await tracked(mutate(record.key,old=>{
+      const same=old?.status==='confirmed'&&old.updatedAt===record.updatedAt&&
+        old.task.accepted_operation?.id===record.task.accepted_operation?.id
+      return {value:same?undefined:old,result:undefined}
+    }),record.key)
   }
 }

@@ -1,5 +1,6 @@
 import io
 import hashlib
+import json
 import time
 from pathlib import Path
 from string import ascii_uppercase
@@ -14,7 +15,7 @@ from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
 from .db import connect,objects,put,find,get
 from .dependencies import admin,user,require,operation_note,grade_admin,system_admin
-from .answer_slices import sync as sync_answer_slices
+from .answer_slices import answer_source, sync as sync_answer_slices
 
 router=APIRouter(prefix='/api/v1')
 
@@ -59,12 +60,26 @@ def invalidate(db,submission,question_ids,actor):
         submission['subjective_overrides'] = {qid: amount for qid, amount in overrides.items() if qid not in question_ids}
     for question_id in question_ids:
         db.execute('DELETE FROM review_results WHERE submission_id=? AND question_id=?',(submission['id'],question_id))
+        db.execute('DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3',(submission['id'],question_id))
         db.execute('DELETE FROM allocation_state WHERE question_id=?',(question_id,))
+    affected_tasks = set()
     for task in find(db,'tasks',submission_id=submission['id']):
-        if task['question_id'] in question_ids and task['status']!='invalidated' and (task['status']!='expired' or task.get('exception_assignment')):
+        if task['question_id'] not in question_ids:
+            continue
+        affected_tasks.add(task['id'])
+        if task['status']!='invalidated' and (task['status']!='expired' or task.get('exception_assignment')):
             db.execute('DELETE FROM regrade_queue WHERE task_id=?',(task['id'],))
             task.update(status='invalidated',invalidated_at=time.time())
             put(db,'tasks',task,actor)
+    if affected_tasks:
+        # Older reports can be linked only by task ID. An open one would also
+        # keep the original teacher from claiming the corrected answer.
+        reports = db.execute("""SELECT body FROM objects WHERE kind='exceptions' AND deleted=0
+            AND json_extract(body,'$.task_id')=ANY(?::text[]) AND json_extract(body,'$.kind')='exception'
+            AND json_extract(body,'$.status')='open'""", (list(affected_tasks),)).fetchall()
+        for row in reports:
+            put(db, 'exceptions', {**json.loads(row[0]), 'status': 'resolved', 'resolved_at': time.time(),
+                                   'resolution': '作答已更正，原阅卷任务已失效'}, actor)
 
 
 @router.get('/submissions')
@@ -224,7 +239,8 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
         template=require(db,submission['template_id'],'templates')
         if index == 0:
             enroll_replacement_student(db, group, submission, template, current['id'])
-        affected={q['id'] for q in template['questions'] if any(int(r['page'])==index+1 for r in q['regions'])}
+        affected = {q['id'] for q in template['questions']
+                    if any(int(r['page']) == index + 1 for r in answer_source(submission, q)[1])}
         invalidate(db,submission,affected,current['id'])
         old_overrides = dict(submission.get('objective_overrides') or {})
         cleared_overrides = {qid: old_overrides.pop(qid) for qid in list(old_overrides) if qid in affected}

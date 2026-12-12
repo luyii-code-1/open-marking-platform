@@ -94,7 +94,10 @@ def inspect(db, template_id, body):
             if after is None:
                 after = adopted_score(question, [{**task, 'score_cents': amounts.get(task['id'], task['score_cents'])} for task in tasks])
         answers.append(Answer(submission, question, before, after, changes))
+        overrides = submission.get('subjective_overrides', {})
         state.append({'submission_id': submission_id, 'question': question, 'final': before,
+                      'manual_final': question_id in overrides, 'override': overrides.get(question_id),
+                      'final_after': after,
                       'scores': [(t['id'], t.get('score_revision', 0), t['score_cents']) for t in tasks],
                       'items': [(c.task['id'], c.amount, c.round_number, c.task.get('answer_slice_id'), position) for c, position in batch]})
     return answers, state

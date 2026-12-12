@@ -56,17 +56,12 @@ public sealed partial class LocalQueue
         page.UploadNormalizedSha256 = normalized;
     }
 
-    public void SaveDesktopBatch(BatchRow batch)=>Execute("""
-        UPDATE batches SET project_id=$project,subject_id=$subject,config_sha256=$hash,template_json=$template,roster_json=$roster,roster_mode=$roster_mode,local_pairs_json=$pairs,room_tags_json=$tags,local_group_id=$local_group,expected_count=$expected WHERE id=$id
-        """,("$id",batch.Id),("$project",batch.ProjectId),("$subject",batch.SubjectId),("$hash",batch.ConfigSha256),("$template",batch.TemplateJson),("$roster",batch.RosterJson),("$roster_mode",batch.RosterMode),("$pairs",batch.LocalPairsJson),("$tags",batch.RoomTagsJson),("$local_group",batch.LocalGroupId),("$expected",batch.ExpectedCount));
+    public void SaveDesktopBatch(BatchRow batch) => WriteBatchTemplate(batch, templateOnly: false);
 
-    public void UpdateBatchRoster(string batchId, string rosterJson, string rosterMode) => Execute(
-        "UPDATE batches SET roster_json=$roster,roster_mode=$mode WHERE id=$id",
-        ("$id", batchId), ("$roster", rosterJson), ("$mode", rosterMode));
+    internal void UpdateBatchRosterMode(string batchId, string rosterMode) => Execute(
+        "UPDATE batches SET roster_mode=$mode WHERE id=$id", ("$id", batchId), ("$mode", rosterMode));
 
-    internal void UpdateBatchStatisticsMode(string batchId) => Execute(
-        "UPDATE batches SET template_json=json_set(template_json,'$.statistics_mode',json('true')) WHERE id=$id",
-        ("$id", batchId));
+    internal void UpdateBatchStatisticsMode(BatchRow batch) => WriteBatchTemplate(batch, templateOnly: true);
 
     public void UpdateLocalGroupMetadata(BatchRow[] sheets,string label,int expectedCount)
     {
@@ -92,7 +87,10 @@ public sealed partial class LocalQueue
     public string PairLocally(BatchRow batch)
     {
         var pages=Pages(batch.Id).Where(p=>p.Status!="excluded").ToList();
-        batch.LocalPairsJson=BuildPairs(batch,pages);SaveDesktopBatch(batch);BatchStatus(batch.Id,"local_paired");return batch.LocalPairsJson;
+        batch.LocalPairsJson=BuildPairs(batch,pages);
+        Execute("UPDATE batches SET local_pairs_json=$pairs,status='local_paired',error='' WHERE id=$id",
+            ("$pairs",batch.LocalPairsJson),("$id",batch.Id));
+        return batch.LocalPairsJson;
     }
 
     private static string BuildPairs(BatchRow batch,List<PageRow> pages)
@@ -121,49 +119,32 @@ public sealed partial class LocalQueue
 
     public bool ClearLocalSheets(BatchRow[] sheets)
     {
-        var root=Path.GetFullPath(Root)+Path.DirectorySeparatorChar;
-        string CheckedPath(string relative)
+        // Ownership of the exact folders changes in the same commit as the rows.
+        // A rollback never needs to put a file back on disk.
+        using var db = Open();
+        using (var tx = db.BeginTransaction())
         {
-            var path=Path.GetFullPath(Path.Combine(Root,relative));
-            if(!path.StartsWith(root,StringComparison.OrdinalIgnoreCase))throw new IOException("清理路径超出本地队列");
-            return path;
-        }
-        var trash=CheckedPath(Path.Combine("trash",Guid.NewGuid().ToString("N")));
-        var paths=sheets.Select(b=>CheckedPath(Path.Combine("pages",Guid.Parse(b.Id).ToString())))
-            .Concat(sheets.SelectMany(b=>Pages(b.Id)).Select(p=>CheckedPath(Path.Combine("processed",Guid.Parse(p.CaptureId).ToString())))).Where(Directory.Exists).ToArray();
-        var moved=new List<(string Original,string Temporary)>();
-        Directory.CreateDirectory(trash);
-        try
-        {
-            foreach(var path in paths)
+            using var cmd = db.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO pending_file_removals(area,folder_id)
+                    SELECT 'pages',id FROM batches WHERE id=$id;
+                INSERT OR IGNORE INTO pending_file_removals(area,folder_id)
+                    SELECT 'processed',capture_id FROM pages WHERE batch_id=$id;
+                DELETE FROM pages WHERE batch_id=$id;
+                DELETE FROM batches WHERE id=$id;
+                """;
+            var id = cmd.Parameters.Add("$id", SqliteType.Text);
+            foreach (var batch in sheets)
             {
-                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("请先处理本地文件夹的链接");
-                var target=Path.Combine(trash,moved.Count.ToString());
-                Directory.Move(path,target);moved.Add((path,target));
-            }
-            using var db=Open();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();
-            cmd.Transaction=tx;
-            foreach(var batch in sheets)
-            {
-                cmd.CommandText="DELETE FROM pages WHERE batch_id=$id; DELETE FROM batches WHERE id=$id";
-                cmd.Parameters.Clear();cmd.Parameters.AddWithValue("$id",batch.Id);cmd.ExecuteNonQuery();
+                CheckQueueFolder("pages", batch.Id);
+                foreach (var page in Pages(batch.Id)) CheckQueueFolder("processed", page.CaptureId);
+                id.Value = batch.Id;
+                cmd.ExecuteNonQuery();
             }
             tx.Commit();
         }
-        catch
-        {
-            foreach(var pair in moved.AsEnumerable().Reverse())Directory.Move(pair.Temporary,pair.Original);
-            throw;
-        }
-        try
-        {
-            Directory.Delete(trash,true);
-            foreach(var pending in Directory.EnumerateDirectories(CheckedPath("trash")))
-                if((File.GetAttributes(pending)&FileAttributes.ReparsePoint)==0)Directory.Delete(pending,true);
-            return true;
-        }
-        catch(IOException){return false;}
-        catch(UnauthorizedAccessException){return false;}
+        return FinishFileRemovals(db);
     }
 
     public void SaveCorrection(BatchRow batch,PageRow page,string recognition,bool keepBlocked=false)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
-import { indexedDB, IDBKeyRange } from 'fake-indexeddb'
+import { indexedDB, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb'
 
 globalThis.indexedDB=indexedDB
 globalThis.IDBKeyRange=IDBKeyRange
@@ -14,7 +14,7 @@ async function sourceUrl(name,replacements={}){
 }
 const interactionUrl=await sourceUrl('reviewInteraction.ts')
 const storeUrl=await sourceUrl('reviewStore.ts',{"'./reviewInteraction'":JSON.stringify(interactionUrl)}),store=await import(storeUrl)
-const {syncReviewRecords}=await import(await sourceUrl('reviewSync.ts',{"'./reviewStore'":JSON.stringify(storeUrl)}))
+const {syncReviewRecords,reviewTransport}=await import(await sourceUrl('reviewSync.ts',{"'./reviewStore'":JSON.stringify(storeUrl)}))
 const owner='teacher-1',question={id:'q1',number:1,type:'subjective',points:10,step:.5},template={id:'t1',name:'题卡',group_id:'g1',revision:1}
 const task=id=>({id,question_id:'q1',status:'claimed',score_revision:0})
 const projectsModule=await sourceUrl('reviewProjects.ts',{"'./mergeQuestions'":JSON.stringify(await sourceUrl('mergeQuestions.ts'))})
@@ -63,7 +63,7 @@ assert.equal((await store.listReviews('other-teacher')).length,0)
 const [first,second]=await Promise.all([store.enqueueReview(owner,'one',4.5),reopened.enqueueReview(owner,'one',4.5)])
 assert.equal(first.operation.id,second.operation.id,'Two tabs must share one queued operation')
 await assert.rejects(store.saveReviewDraft(owner,'one',6))
-await store.enqueueReview(owner,'one',4.5) // recovery clears the failed write for this record
+await store.enqueueReview(owner,'one',4.5)
 let uploadClock=1000
 const sync=()=>syncReviewRecords(owner,transport,()=>uploadClock)
 offline=true;assert.equal((await sync()).state,'offline');assert.equal((await reopened.getReview(owner,'one')).status,'queued')
@@ -108,6 +108,104 @@ store.lockReviewUpdate(true);await assert.rejects(store.cacheReview(owner,task('
 await store.cacheReview(owner,task('three'),template,question,image)
 const saving=store.saveReviewDraft(owner,'three',2.5);await store.settleReviewWrites();await saving
 assert.equal((await store.getReview(owner,'three')).draft,2.5)
+
+// An open confirmation dialog and a delayed skip both refer to their original view.
+const staleConflict=await store.getReview(owner,'two')
+assert.equal(await reopened.forgetReview(staleConflict),true)
+await reopened.cacheReview(owner,task('two'),template,question,image)
+const replacement=await reopened.enqueueReview(owner,'two',8)
+assert.equal(await store.forgetReview(staleConflict),false)
+assert.equal((await store.getReview(owner,'two')).operation.id,replacement.operation.id)
+const beforeReplacement=calls
+assert.equal((await sync()).sent,1)
+assert.equal((await sync()).sent,0)
+assert.equal(calls,beforeReplacement+1)
+assert.equal(receipts.get(replacement.operation.id).score,8)
+const initialDraft=await store.cacheReview(owner,task('skip'),template,question,image)
+const freshDraft=await reopened.saveReviewDraft(owner,'skip',6,'6')
+// A timestamp alone cannot distinguish two edits made in the same millisecond.
+assert.equal(await store.forgetReview({...initialDraft,updatedAt:freshDraft.updatedAt}),false)
+assert.equal((await reopened.getReview(owner,'skip')).draft,6)
+assert.equal(await store.forgetReview(freshDraft),true)
+assert.equal(await reopened.getReview(owner,'skip'),undefined)
+
+// A business conflict in this tab must not block logout after another tab confirms.
+const staleDraft=await store.cacheReview(owner,task('parallel-write'),template,question,image)
+const pendingWrite=await reopened.enqueueReview(owner,'parallel-write',5)
+await assert.rejects(store.saveReviewDraft(owner,'parallel-write',6),store.ReviewStateError)
+assert.equal(await store.forgetReview(staleDraft),false)
+await reopened.confirmReview(owner,'parallel-write',pendingWrite.operation.id,{...task('parallel-write'),status:'completed',score:5,score_revision:1})
+await store.saveReviewDraft(owner,'three',3)
+await store.settleReviewWrites(owner)
+await store.settleReviewWrites()
+
+// A real IndexedDB failure still protects an unsaved score until it can be persisted.
+const originalPut=IDBObjectStore.prototype.put
+try{
+  IDBObjectStore.prototype.put=function(){throw new DOMException('Disk full','QuotaExceededError')}
+  await assert.rejects(store.saveReviewDraft(owner,'three',4),{name:'QuotaExceededError'})
+}finally{IDBObjectStore.prototype.put=originalPut}
+assert.equal((await store.getReview(owner,'three')).draft,3)
+await store.cacheReview(owner,task('three'),template,question,image)
+await assert.rejects(store.settleReviewWrites(owner),{name:'QuotaExceededError'})
+await store.settleReviewWrites('other-teacher')
+await store.saveReviewDraft(owner,'three',4)
+await store.settleReviewWrites(owner)
+
+// A regrade claim refreshes pristine drafts. Edits made against an older score
+// retain their original revision so that the server can ask for reconciliation.
+const completedTask={...task('regrade'),status:'completed',score_revision:1,score:3}
+await store.cacheReview(owner,completedTask,template,question,image)
+const newClaim=await reopened.cacheReview(owner,{...completedTask,regrading:true,score_revision:2},template,question,image)
+assert.equal(newClaim.task.score_revision,2)
+await assert.rejects(store.saveReviewDraft(owner,'regrade',6,'6',1),store.ReviewStateError)
+await assert.rejects(store.enqueueReview(owner,'regrade',6,1),store.ReviewStateError)
+await reopened.saveReviewDraft(owner,'regrade',8,'8',2)
+const edited=await store.cacheReview(owner,{...completedTask,regrading:true,score_revision:3},template,question,image)
+assert.equal(edited.draft,8)
+assert.equal(edited.task.score_revision,2)
+await store.settleReviewWrites(owner)
+
+// The server can commit a score before its HTTP 200 body is interrupted.
+// Force tied receipt timestamps so the last confirmed operation survives pruning.
+const originalNow=Date.now,receiptTime=originalNow()
+Date.now=()=>receiptTime
+for(const [stage,mode] of [['me','truncated'],['me','missing'],['offline-capabilities','truncated'],['offline-capabilities','missing'],['score','truncated'],['score','missing'],['score','missing-task']]){
+  const id='partial-'+stage+'-'+mode
+  await store.cacheReview(owner,task(id),template,question,image)
+  const saved=await store.enqueueReview(owner,id,7)
+  const beforeReceipts=receipts.size
+  let interrupted=true
+  const send=reviewTransport('test',()=>true,async(path,init)=>{
+    const response=await transport(path,init.body?JSON.parse(init.body):undefined)
+    let body=JSON.stringify(response.body)
+    if(interrupted&&path.endsWith('/'+stage)){
+      interrupted=false
+      body=mode==='truncated'?body.slice(0,-1):mode==='missing-task'?JSON.stringify({accepted_operation:response.body.accepted_operation}):'{}'
+    }
+    return new Response(body,{status:response.status,headers:{'Content-Type':'application/json'}})
+  })
+  const attempt=()=>syncReviewRecords(owner,send,()=>uploadClock)
+  const firstAttempt=await attempt()
+  assert.ok(['offline','ready'].includes(firstAttempt.state))
+  assert.equal(firstAttempt.sent,0)
+  const partial=await reopened.getReview(owner,id)
+  assert.equal(partial.status,'queued')
+  assert.equal(partial.operation.id,saved.operation.id)
+  uploadClock=partial.retryAt
+  assert.equal((await attempt()).sent,1)
+  assert.equal(receipts.size,beforeReceipts+1)
+  assert.equal((await store.getReview(owner,id)).status,'confirmed')
+}
+Date.now=originalNow
+await store.cacheReview(owner,task('different-receipt'),template,question,image)
+await store.enqueueReview(owner,'different-receipt',4)
+const wrongReceipt=async(path,body)=>path.endsWith('/score')
+  ? {status:200,body:{...task('different-receipt'),status:'completed',score:4,score_revision:1,accepted_operation:{id:'other',score:4}}}
+  : transport(path,body)
+await syncReviewRecords(owner,wrongReceipt)
+assert.equal((await store.getReview(owner,'different-receipt')).status,'conflict')
+
 // Check the page-side update handshake without browser/UI automation.
 const workerEvents=new EventTarget(),windowEvents=new EventTarget(),replies=[]
 let reloaded=0,dirty=false
@@ -160,4 +258,4 @@ const sheet={pages:[{blob:new Blob(['full-sheet']),width:840,height:1188,key:'pa
 await store.cacheReview(owner,task('full-sheet'),template,question,new Blob([]),sheet)
 const restoredSheet=(await reopened.getReview(owner,'full-sheet')).sheet
 assert.equal(await restoredSheet.pages[0].blob.text(),'full-sheet');assert.deepEqual(restoredSheet.regions,sheet.regions)
-console.log('Offline grading passed: IndexedDB refresh, images/drafts, account isolation, two-tab idempotency, response loss, auth pause, protocol gating, conflict retention and page update handshake')
+console.log('Offline grading passed: drafts, stale removals, two-tab writes, storage failure, regrade versions, incomplete responses, idempotency, account isolation, protocol gating, conflicts and page update handshake')

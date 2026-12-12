@@ -11,7 +11,8 @@ import { TagPicker } from './TagPicker'
 import { ApiError, download, newQuestion, request, send, type Question, type Row, type Template } from './api'
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
-import { mergeQuestions, questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
+import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
+import { editSheetText, planQuestionMerge } from './sheetEditing'
 import { initialSubjectiveRegion } from './sheetRegions'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { useUnsavedChanges } from './useNavigation'
@@ -118,29 +119,15 @@ export function TeacherTemplateWorkbench({
   }
 
   function updateText(target: TextTarget, html: string) {
-    const current = draft.value
-    if (target.kind === 'note') {
-      change({ print_notes: current.print_notes?.map(n => (n.id === target.id ? { ...n, html } : n)) })
-    } else {
-      change({
-        questions: current.questions.map(q => {
-          if (q.id !== target.id) return q
-          if (q.print_parts?.length) {
-            const pIdx = q.regions[target.index]?.print_part
-            if (typeof pIdx === 'number' && q.print_parts[pIdx]) {
-              return { ...q, print_parts: q.print_parts.map((pp, i) => (i === pIdx ? { ...pp, content_html: html } : pp)) }
-            }
-          }
-          if (!q.parts) return { ...q, content_html: html }
-          const number = q.regions[target.index]?.part_number
-          return { ...q, parts: q.parts.map(part => (part.number === number ? { ...part, content_html: html } : part)) }
-        }),
-      })
-    }
+    const update = editSheetText(draft.value, target, html)
+    if (update) return change(update)
+    setEditing(null)
+    message.warning('请核对文字对应的题区或版面位置后重新编辑')
   }
 
   const layoutKey = subjectiveLayoutKey(value)
   async function arrange(source: Template, signal?: AbortSignal) {
+    if (source.external_sheet) return draft.value
     const seq = ++layoutSeq.current
     const key = subjectiveLayoutKey(source)
     setLayoutBusy(true)
@@ -321,12 +308,18 @@ export function TeacherTemplateWorkbench({
       return q && q.type === 'subjective' && !q.parts
     })
     try {
-      const q = mergeQuestions(value.questions, targets)
+      const plan = planQuestionMerge(value, targets)
+      const q = plan.question
       modal.confirm({
         title: `合并第 ${questionLabel(q)} 题？`,
         content: `合并后共 ${q.points} 分，每份答卷只录一个总分。评阅方式、评分步长和双评允许差值沿用第 ${q.number} 题的设置。`,
         onOk: () => {
-          change({ questions: value.questions.flatMap(item => (item.id === q.id ? [q] : targets.includes(item.id) ? [] : [item])) })
+          const questions = plan.apply(draft.value)
+          if (!questions || !draft.row.can_edit || draft.conflicts.length) {
+            message.warning('题卡已更新，请重新核对要合并的题目')
+            return
+          }
+          change({ questions })
           setQuestionId(q.id)
           setMergeIds([])
           setDraw(false)
@@ -683,12 +676,12 @@ export function TeacherTemplateWorkbench({
                       <Switch
                         size="small"
                         aria-label="题区随内容自动调整"
-                        disabled={readOnly || saving}
+                        disabled={readOnly || saving || !!value.external_sheet}
                         checked={!!value.auto_subjective_layout}
                         onChange={auto_subjective_layout => change({ auto_subjective_layout })}
                       />
                       <Text style={{ fontSize: 12 }}>自动排版</Text>
-                      <Button size="small" disabled={readOnly || saving || layoutBusy} loading={layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
+                      <Button size="small" disabled={readOnly || saving || layoutBusy || !!value.external_sheet} loading={layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
                         按内容排版
                       </Button>
                       <Button size="small" type="primary" icon={<PlusOutlined />} disabled={readOnly || saving} onClick={addSubjective}>

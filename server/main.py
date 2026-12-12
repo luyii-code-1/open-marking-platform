@@ -304,9 +304,8 @@ def create_route(kind):
                 from .statistics_projects import set_template_mode
                 set_template_mode(db,group,value)
             if kind=='assignments':
-                template=require(db,value['template_id'],'templates')
-                if template.get('statistics_mode') or template.get('statistics_sheet'):
-                    raise HTTPException(422,'请选择考试题卡分配评阅')
+                from .review import assignment_template
+                template=assignment_template(db,value['template_id'])
                 if not any(q['id']==value.get('question_id') for q in template['questions']): raise HTTPException(422,'题目不存在')
                 ids=value.get('user_ids',[])
                 if not ids or not isinstance(ids,list) or len(set(ids))!=len(ids): raise HTTPException(422,'请选择不重复的阅卷教师')
@@ -597,18 +596,18 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             if body['local_pairs']!=local:raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
         group=require(db,batch['group_id'],'groups')
         from .school import enroll_students_in_group
+        from .subject_submissions import submitted_students
         students = resolve_scanned_students(db, group, numbers)
+        student_ids = {student['id'] for student in students.values()}
+        if len(student_ids) != len(numbers):
+            raise HTTPException(409,'多个考号对应同一名学生，请核查后再配页')
+        if submitted_students(db, group, student_ids, include_current=True):
+            raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
         enroll_students_in_group(db, group, students.values(), current['id'])
-        normal_only = (body or {}).get('normal_only') is True
-        sibling_ids = {item['id'] for item in find(db,'groups',subject_id=group['subject_id'])} if normal_only or template.get('statistics_mode') else set()
         for index,front in enumerate(fronts):
             student=students[front['candidate_number']]
             from .student_history import snapshot
             student=snapshot(db,student)
-            existing=find(db,'submissions',student_id=student['id'])
-            if any(s['group_id']==group['id'] for s in existing):raise HTTPException(409,'已有该学生答卷，请明确执行补扫替换')
-            if any(s['group_id'] in sibling_ids and (s.get('pages') or normal_only and s.get('status')=='absent') for s in existing):
-                raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
             absent=statistics_sheet.uses_absence_mark(template) and front.get('absent_mark')
             submission=put(db,'submissions',{'group_id':batch['group_id'],'template_id':template['id'],'student_id':student['id'],'student_snapshot':student,'room_tags':batch.get('room_tags',[]),'grade_id':batch.get('grade_id'),'candidate_number':front['candidate_number'],'pages':[front['id']]+([backs[index]['id']] if template['sides']==2 else []),'status':'absent' if absent else 'ready','attendance_source':'scan_mark' if absent else 'scan'},current['id'])
             from .answer_slices import sync

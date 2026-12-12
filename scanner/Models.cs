@@ -34,7 +34,7 @@ public sealed class BatchRow
     public bool StatisticsSheet { get { using var document=System.Text.Json.JsonDocument.Parse(TemplateJson);return document.RootElement.TryGetProperty("statistics_sheet",out var value)&&value.ValueKind==System.Text.Json.JsonValueKind.True; } }
     public string RosterMode { get; set; } = "";
     public bool OpenRoster => RosterMode == "open";
-    public string RosterJson { get; set; } = "null";
+    internal BatchRow CopyForNextSheet() => (BatchRow)MemberwiseClone();
     public string LocalPairsJson { get; set; } = "[]";
     public string Status { get; set; } = "open";
     public string Error { get; set; } = "";

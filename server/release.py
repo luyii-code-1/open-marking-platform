@@ -1,18 +1,13 @@
 import time
 import zipfile
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import APIRouter, Depends, HTTPException
 from .db import connect, find, get, objects, put
 from .dependencies import admin,require
-from .archive import checksum,verify
+from .archive import checksum,verify,file_operation,FileOperationBusy as Busy,package_path
 from .storage import local_path,for_reference
 
 router=APIRouter(prefix='/api/v1')
-
-
-class Busy(HTTPException):
-    retryable=True
-    def __init__(self,message):super().__init__(409,message)
 
 
 def summary(plan,current):
@@ -40,6 +35,19 @@ def scope(db,identifier):
     return pages
 
 
+def _check_archive(db, project_id, verified):
+    current = get(db, verified['id'], 'archives')
+    if (not current or current.get('project_id') != project_id or current.get('status') != 'verified'
+            or not current.get('sha256') or current['sha256'] != verified.get('sha256')
+            or not package_path(verified['id']).is_file()):
+        raise HTTPException(409,'归档已变化或不可用，请重新归档')
+
+
+def _check_pages(current, previous):
+    if {p['id']:p for p in current} != {p['id']:p for p in previous}:
+        raise HTTPException(409,'扫描记录已变化，请重新预览')
+
+
 @router.post('/projects/{identifier}/release-preview')
 def preview(identifier:str,body:dict,current=Depends(admin)):
     return prepare(identifier,body,current)
@@ -57,6 +65,7 @@ def prepare(identifier,body,current,progress=None,plan_id=None,ownership=None):
     except (ValueError,FileNotFoundError,zipfile.BadZipFile) as error:raise HTTPException(409,str(error))
     if archive['project_id']!=identifier:raise HTTPException(422,'归档不属于该考试')
     with connect() as db:
+        db.execute('BEGIN')
         pages=scope(db,identifier)
         references={}
         for r in objects(db,'storage-assets'):
@@ -87,6 +96,8 @@ def prepare(identifier,body,current,progress=None,plan_id=None,ownership=None):
         db.execute('BEGIN IMMEDIATE')
         from .jobs import guard
         guard(db,ownership)
+        _check_pages(scope(db,identifier),pages)
+        _check_archive(db,identifier,archive)
         value={'project_id':identifier,'archive_id':archive_id,'mode':mode,'files':files,'actor':current['id'],'expires_at':time.time()+600,'status':'preview'}
         if plan_id:value['id']=plan_id
         plan=put(db,'release-plans',value,current['id'])
@@ -130,7 +141,7 @@ def prepare_purge(identifier,current,progress=None,plan_id=None,ownership=None):
         from .jobs import guard
         guard(db,ownership)
         current_pages=purge_scope(db,identifier,ownership)
-        if sorted(p['id'] for p in current_pages)!=sorted(p['id'] for p in pages):raise HTTPException(409,'扫描记录已变化，请重新预览')
+        _check_pages(current_pages,pages)
         value={'project_id':identifier,'action':'purge','archive_id':None,'mode':'all','files':files,
                'page_ids':sorted(p['id'] for p in pages),'actor':current['id'],'expires_at':time.time()+600,'status':'preview'}
         if plan_id:value['id']=plan_id
@@ -145,10 +156,32 @@ def release(identifier:str,body:dict,current=Depends(admin)):
 
 def execute_release(identifier,body,current,progress=None,ownership=None):
     with connect() as db:plan=require(db,body.get('plan_id'),'release-plans')
-    if plan.get('action')=='purge':
-        from .lifecycle import operation
-        with operation(plan['id'],ownership):return _execute_release(identifier,body,current,progress,ownership)
-    return _execute_release(identifier,body,current,progress,ownership)
+    if plan['project_id']!=identifier or plan['actor']!=current['id']:raise HTTPException(403,'释放清单不属于当前操作')
+    with file_operation(identifier):
+        if plan.get('action')=='purge':
+            from .lifecycle import operation
+            with operation(plan['id'],ownership):return _execute_release(identifier,body,current,progress,ownership)
+        return _execute_release(identifier,body,current,progress,ownership)
+
+
+def _record_purge_progress(plan, entry, status, ownership):
+    """Commit a per-file intent before I/O and its completion after all copies are gone."""
+    from .jobs import guard
+    relative = entry['relative']
+    key = str(uuid5(NAMESPACE_URL, f"omp:purge:{plan['id']}:{relative}"))
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        guard(db,ownership)
+        project = require(db,plan['project_id'],'projects')
+        if project.get('storage_operation',{}).get('token') != plan['operation_token']:
+            raise Busy('文件操作租约已变化')
+        previous = get(db,key,'purge-file-progress')
+        if previous and previous['status'] == 'deleted':
+            return
+        put(db,'purge-file-progress',{
+            'id':key, 'plan_id':plan['id'], 'project_id':plan['project_id'],
+            'relative':relative, 'sha256':entry.get('sha256'), 'status':status,
+        },plan['actor'])
 
 
 def _execute_release(identifier,body,current,progress=None,ownership=None):
@@ -163,7 +196,7 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
         if plan['status']=='running' and plan.get('lease_until',0)>time.time():raise Busy('该释放操作仍在运行')
     purge=plan.get('action')=='purge'
     if not purge:
-        try:verify(plan['archive_id'],progress)
+        try:archive,_,_=verify(plan['archive_id'],progress)
         except (ValueError,FileNotFoundError,zipfile.BadZipFile) as error:raise HTTPException(409,str(error))
     # Validate every local byte before removing the first file.
     for index,entry in enumerate(plan['files']):
@@ -186,6 +219,7 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
                     if (local_path(rel).exists() or rel in stored_rels) and rel not in planned_relatives:
                         raise HTTPException(409,'扫描文件状态已变化（可能已从归档回填），请重新预览直接清理清单')
         else:
+            _check_archive(db,identifier,archive)
             from .scan_files import hash_field
             pages_by_id={p['id']:p for p in pages}
             for entry in plan['files']:
@@ -206,6 +240,8 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
         if plan['status']=='running' and plan.get('lease_until',0)>time.time():raise Busy('该释放操作仍在运行')
         if project.get('storage_operation',{}).get('until',0)>time.time():raise Busy('项目已有文件操作正在运行')
         operation_token=str(uuid4())
+        if purge and not project.get('scans_purged'):
+            plan['progress_version']=1
         plan.update(status='running',lease_until=time.time()+600,operation_token=operation_token);put(db,'release-plans',plan,current['id'])
         project['storage_operation']={'id':plan['id'],'token':operation_token,'until':plan['lease_until']};put(db,'projects',project,current['id'])
         if purge:
@@ -217,6 +253,7 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
             if progress:progress(index,len(plan['files']),'释放扫描文件')
             try:
                 path=local_path(entry['relative'])
+                if purge:_record_purge_progress(plan,entry,'deleting',ownership)
                 for remote_id in entry.get('remote_ids',[entry['remote_id']] if entry['remote_id'] else []):
                     with connect() as db:reference=require(db,remote_id,'storage-assets')
                     if reference['status']=='stored':
@@ -225,7 +262,9 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
                         for_reference(reference).delete(reference['key'])
                         with connect() as db:
                             reference.update(status='purged' if purge else 'archived',archive_id=plan.get('archive_id'));put(db,'storage-assets',reference,current['id'])
-                path.unlink(missing_ok=True);released+=1
+                path.unlink(missing_ok=True)
+                if purge:_record_purge_progress(plan,entry,'deleted',ownership)
+                released+=1
             except Exception as error:failed.append({'relative':entry['relative'],'error':type(error).__name__})
             if time.time()-last_heartbeat>60:
                 with connect() as db:

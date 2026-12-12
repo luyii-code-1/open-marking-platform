@@ -146,6 +146,7 @@ function Scanner() {
   const [batchId, setBatch] = useState('')
   const [scopeKey, setScopeKey] = useState('')
   const [firstSide, setFirstSide] = useState(localStorage.getItem('duplex-order-v2') || 'front')
+  const lastCreatedDuplex = useRef<{ id: string; firstSide: string } | null>(null)
   const [side, setSide] = useState('front')
   const [deviceOpen, setDeviceOpen] = useState(false)
   const [projectStatus, setProjectStatus] = useState('in_progress')
@@ -602,6 +603,7 @@ function Scanner() {
       },
     )
     if (created) {
+      if (group.template.sides === 2) lastCreatedDuplex.current = { id: created.id, firstSide }
       setNewBatchOpen(false)
       setNewBatchName('')
       setNewBatchCount(null)
@@ -667,11 +669,14 @@ function Scanner() {
     let id = batchId
     let runScope = scopeKey || scannerBatchScope(batch || { id })
     const hostResumesBatch = state.capabilities?.resume_acquisition === true
+    // Older hosts only read the output order when creating a batch.
+    const needsFreshOrder = batch?.capture_mode === 'duplex' && !state.capabilities?.duplex_order_at_start &&
+      (lastCreatedDuplex.current?.id !== id || lastCreatedDuplex.current?.firstSide !== firstSide)
     const closedStandalone = batch && !batch.local_group_id && batch.status !== 'open'
     const needsLegacySibling = batch && !hostResumesBatch && (
       batch.status !== 'open' || (batch.total > 0 && (batch.sides === 1 || batch.capture_mode === 'duplex'))
     )
-    if (!batch || closedStandalone || needsLegacySibling) {
+    if (!batch || closedStandalone || needsLegacySibling || needsFreshOrder) {
       const anchorName = activeMergedBatch?.name || batch?.name || `第 ${groupBatchesMerged.length + 1} 批`
       const anchorGroupId = activeMergedBatch?.local_group_id || batch?.local_group_id || ''
       const anchor = activeMergedBatch || batch
@@ -694,11 +699,12 @@ function Scanner() {
       })
       if (!next) return
       id = next.id
+      if (group.template.sides === 2) lastCreatedDuplex.current = { id, firstSide }
       setBatch(id)
       runScope = scannerBatchScope(next)
       if (runScope !== scopeKey) setScopeKey(runScope)
     }
-    const started = await action('start', { batch_id: id, device_id: device, side })
+    const started = await action('start', { batch_id: id, device_id: device, side, first_side: firstSide })
     if (started) {
       const anchorId = started.batch_id || id
       const activeScope = started.scope_key || runScope

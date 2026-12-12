@@ -588,6 +588,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
 
     exams_by_class: dict[str, list[dict]] = {cid: [] for cid in visible_classes_by_id}
     recent_exams: list[dict] = []
+    published_exams: list[dict] = []
     for project in reversed(objects(db, 'projects')):
         if project.get('category') == 'statistics':
             continue
@@ -627,7 +628,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                     'name': visible_classes_by_id[cid].get('name', ''),
                 }),
             )
-            recent_exams.append({
+            exam = {
                 'project_id': project['id'],
                 'project_name': project.get('name') or '',
                 'classes': [
@@ -640,7 +641,10 @@ def build_teacher_workspace(db, user_id: str) -> dict:
                 ],
                 'subjects': involved_subjects,
                 'card_count': len(project_cards),
-            })
+            }
+            recent_exams.append(exam)
+            if any(card['published'] for card in project_cards):
+                published_exams.append(exam)
 
     profile = get(db, user_id, 'teacher-profiles') or {}
     all_subjects: list[str] = []
@@ -718,7 +722,6 @@ def build_teacher_workspace(db, user_id: str) -> dict:
     assigned_groups = len({t['group_id'] for t in objects(db, 'templates') if t['id'] in assigned_templates})
     from .workspace_activity import pending_review_cards
     pending_tasks = sum(row['pending'] for row in pending_review_cards(db,user_id))
-    published_exams = [e for e in recent_exams if any(c.get('published') for c in (e.get('cards') or []))]
 
     return {
         'summary': {

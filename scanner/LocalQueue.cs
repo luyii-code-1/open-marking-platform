@@ -36,6 +36,7 @@ public sealed partial class LocalQueue
         EnsureColumn(db, "pages", "quality_report", "TEXT NOT NULL DEFAULT '{}'");
         foreach (var column in new[] { "project_id", "subject_id", "config_sha256" }) EnsureColumn(db, "batches", column, "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "template_json", "TEXT NOT NULL DEFAULT '{}'");
+        EnsureColumn(db, "batches", "template_key", "TEXT");
         EnsureColumn(db, "batches", "roster_json", "TEXT NOT NULL DEFAULT 'null'");
         EnsureColumn(db, "batches", "roster_mode", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "local_pairs_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -43,12 +44,22 @@ public sealed partial class LocalQueue
         EnsureColumn(db, "batches", "local_group_id", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "statistics_grade_id", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "batches", "expected_count", "INTEGER NOT NULL DEFAULT 0");
+        EnsureBatchIndexes(db);
         EnsureColumn(db, "pages", "admitted", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "pages", "recognition_json", "TEXT NOT NULL DEFAULT '{}'");
         EnsureColumn(db, "pages", "jpeg_quality", "INTEGER");
         EnsureColumn(db, "pages", "upload_sha256", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "pages", "upload_normalized_sha256", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "pages", "created_at", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(db, "pages", "capture_state", "TEXT NOT NULL DEFAULT ''");
+        cmd.CommandText = """
+            CREATE INDEX IF NOT EXISTS unfinished_captures ON pages(capture_state) WHERE capture_state<>'';
+            CREATE TABLE IF NOT EXISTS pending_file_removals(
+                area TEXT NOT NULL, folder_id TEXT NOT NULL, PRIMARY KEY(area,folder_id));
+            """;
+        cmd.ExecuteNonQuery();
+        RecoverCaptures(db);
+        FinishFileRemovals(db);
     }
 
     private static void EnsureColumn(SqliteConnection db, string table, string name, string definition)
@@ -85,40 +96,67 @@ public sealed partial class LocalQueue
 
     public void BindTemplate(BatchRow batch) => Execute("UPDATE batches SET template_id=$template,template_revision=$revision WHERE id=$id", ("$template", batch.TemplateId), ("$revision", batch.TemplateRevision), ("$id", batch.Id));
 
-    public List<BatchRow> Batches()
+    public List<BatchRow> Batches(string? server = null, string? project = null, string? group = null,
+        string? batchId = null, bool summaries = false, bool unfinished = false)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = """
+        var filters = new List<string>();
+        foreach (var (field,value) in new[]{("server_url",server),("project_id",project),("group_id",group),("id",batchId)})
+        {
+            if (value is null) continue;
+            filters.Add($"b.{field}=${field}");
+            cmd.Parameters.AddWithValue($"${field}", value);
+        }
+        if (unfinished) filters.Add("""
+            EXISTS(SELECT 1 FROM pages p WHERE p.batch_id=b.id AND p.status<>'excluded'
+                AND p.admitted=0 AND NOT (b.status='paired' AND p.status='uploaded'))
+            """);
+        var where = filters.Count == 0 ? "" : " WHERE " + string.Join(" AND ", filters);
+        // Historical rows have an inline template. Current rows share one immutable snapshot.
+        var projection = summaries ? "'{}',NULL,'[]'" : "COALESCE(t.body,b.template_json),b.template_key,b.local_pairs_json";
+        var join = summaries ? "" : " LEFT JOIN batch_templates t ON b.template_key=t.digest";
+        cmd.CommandText = $"""
             SELECT id,server_url,group_id,label,room,paper,sides,back_order,status,error,created_at,template_id,
                 template_revision,capture_mode,duplex_first_side,project_id,subject_id,config_sha256,
-                template_json,roster_json,local_pairs_json,room_tags_json,local_group_id,expected_count,
+                {projection},room_tags_json,local_group_id,expected_count,
                 roster_mode,statistics_grade_id
-            FROM batches ORDER BY created_at DESC
+            FROM batches b{join}{where} ORDER BY created_at DESC
             """;
         using var row = cmd.ExecuteReader();
         var list = new List<BatchRow>();
+        var snapshots = new Dictionary<string,string>();
+        string ReadTemplate()
+        {
+            if (row.IsDBNull(19)) return row.GetString(18);
+            var key = row.GetString(19);
+            if (!snapshots.TryGetValue(key, out var template)) snapshots[key] = template = row.GetString(18);
+            return template;
+        }
         while (row.Read()) list.Add(new BatchRow {
             Id = row.GetString(0), ServerUrl = row.GetString(1), GroupId = row.GetString(2), Label = row.GetString(3),
             Room = row.GetString(4), Paper = row.GetString(5), Sides = row.GetInt32(6), BackOrder = row.GetString(7),
             Status = row.GetString(8), Error = row.GetString(9), CreatedAt = row.GetString(10), TemplateId = row.GetString(11),
             TemplateRevision = row.GetInt32(12), CaptureMode = row.GetString(13), DuplexFirstSide = row.GetString(14),
             ProjectId = row.GetString(15), SubjectId = row.GetString(16), ConfigSha256 = row.GetString(17),
-            TemplateJson = row.GetString(18), RosterJson = row.GetString(19), LocalPairsJson = row.GetString(20),
+            TemplateJson = ReadTemplate(), LocalPairsJson = row.GetString(20),
             RoomTagsJson = row.GetString(21), LocalGroupId = row.GetString(22), ExpectedCount = row.GetInt32(23),
             RosterMode = row.GetString(24), StatisticsGradeId = row.GetString(25)
         });
         return list;
     }
 
-    public Dictionary<string,(int Total,int Front,int Back,int Pending,int Blocked,int Uploaded,int Scanned)> Counts()
+    public Dictionary<string,(int Total,int Front,int Back,int Pending,int Blocked,int Uploaded,int Scanned)> Counts(string server, string project)
     {
         using var db=Open();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT batch_id,COUNT(*),SUM(side='front'),SUM(side='back'),SUM(status='pending'),
                 SUM(status='blocked'),SUM(status='uploaded'),SUM(side='front' AND status!='excluded')
-            FROM pages GROUP BY batch_id
+            FROM pages WHERE batch_id IN (SELECT id FROM batches WHERE server_url=$server AND project_id=$project)
+            GROUP BY batch_id
             """;
+        cmd.Parameters.AddWithValue("$server",server);
+        cmd.Parameters.AddWithValue("$project",project);
         using var rows=cmd.ExecuteReader();
         var counts=new Dictionary<string,(int Total,int Front,int Back,int Pending,int Blocked,int Uploaded,int Scanned)>();
         while(rows.Read())counts[rows.GetString(0)]=(rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3),rows.GetInt32(4),rows.GetInt32(5),rows.GetInt32(6),rows.GetInt32(7));
@@ -216,24 +254,57 @@ public sealed partial class LocalQueue
         if (side == "back" && batch.Sides != 2) throw new InvalidOperationException("单面题卡不需要扫描背面。");
         if (side is not ("front" or "back" or "auto")) throw new ArgumentException("扫描面无效。");
         var captureId = Guid.NewGuid().ToString();
-        var folder = System.IO.Path.Combine(Root, "pages", batch.Id);
-        Directory.CreateDirectory(folder);
-        var original = System.IO.Path.Combine(folder, captureId + ".png");
+        var original = CapturePath(batch.Id, captureId);
+        var capturedAt = CaptureTimestamp();
+        DuplexSlot? slot = null;
+        var sideReadFailed = false;
+        string? detected = null;
+        if (automatic)
+        {
+            try { if(!deferInspection)detected = QualityInspector.ReadSide(image, batch); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { sideReadFailed = true; }
+        }
+        // Reserve the exact physical slot before writing bytes. Only the final PNG
+        // name is a completion signal, never a partially written .tmp file.
+        using var db = Open();
+        int sequence;
+        using (var tx = db.BeginTransaction())
+        {
+            if (automatic)
+            {
+                slot = DuplexOrder.Next(batch, Pages(batch.Id), detected);
+                side = slot.Side; batch.DuplexFirstSide = slot.FirstSide;
+            }
+            using var cmd = db.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT COALESCE(MAX(sequence),0)+1 FROM pages WHERE batch_id=$batch AND side=$side";
+            cmd.Parameters.AddWithValue("$batch", batch.Id);
+            cmd.Parameters.AddWithValue("$side", side);
+            sequence = slot?.Sequence ?? Convert.ToInt32(cmd.ExecuteScalar());
+            cmd.CommandText = """
+                INSERT INTO pages(capture_id,batch_id,side,sequence,path,sha256,status,error,capture_state,jpeg_quality,created_at)
+                VALUES($id,$batch,$side,$sequence,$path,'','blocked',$error,$state,$jpeg,$at)
+                """;
+            cmd.Parameters.AddWithValue("$id", captureId);
+            cmd.Parameters.AddWithValue("$sequence", sequence);
+            cmd.Parameters.AddWithValue("$path", original);
+            cmd.Parameters.AddWithValue("$error", InterruptedCapture);
+            cmd.Parameters.AddWithValue("$state", deferInspection && slot?.InvalidState != true ? "deferred" : "inspect");
+            cmd.Parameters.AddWithValue("$jpeg", jpegQuality);
+            cmd.Parameters.AddWithValue("$at", capturedAt);
+            cmd.ExecuteNonQuery();
+            if (automatic)
+            {
+                cmd.CommandText = "UPDATE batches SET duplex_first_side=$first WHERE id=$batch";
+                cmd.Parameters.AddWithValue("$first", batch.DuplexFirstSide);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
         SaveDurably(original, stream => ScannerService.SaveImage(image, stream));
         using var file = File.OpenRead(original);
         var sha = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
-        using var db = Open();
-        using var transaction = db.BeginTransaction();
-        DuplexSlot? slot = null;
-        var sideReadFailed = false;
-        if (automatic)
-        {
-            string? detected = null;
-            try { if(!deferInspection)detected = QualityInspector.ReadSide(image, batch); }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { sideReadFailed = true; }
-            slot = DuplexOrder.Next(batch, Pages(batch.Id), detected);
-            side = slot.Side; batch.DuplexFirstSide = slot.FirstSide;
-        }
         QualityReport report;
         try
         {
@@ -245,34 +316,7 @@ public sealed partial class LocalQueue
         if (!deferInspection && file.Length > 160 * 1024 * 1024) report = report with { Issues = [.. report.Issues, "too_large"] };
         if (sideReadFailed || slot?.InvalidState == true) report = report with { Issues = [.. report.Issues, "inspection_failed"] };
         var quality = deferInspection ? "{}" : System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
-        using var cmd = db.CreateCommand();
-        cmd.Transaction = transaction;
-        cmd.CommandText = "SELECT COALESCE(MAX(sequence),0)+1 FROM pages WHERE batch_id=$batch AND side=$side";
-        cmd.Parameters.AddWithValue("$batch", batch.Id);
-        cmd.Parameters.AddWithValue("$side", side);
-        var sequence = slot?.Sequence ?? Convert.ToInt32(cmd.ExecuteScalar());
-        var capturedAt = CaptureTimestamp();
-        cmd.CommandText = "INSERT INTO pages(capture_id,batch_id,side,sequence,path,sha256,status,error,quality_report,jpeg_quality,created_at) VALUES($id,$batch,$side,$sequence,$path,$sha,$status,$error,$quality,$jpeg,$at)";
-        cmd.Parameters.AddWithValue("$id", captureId);
-        cmd.Parameters.AddWithValue("$sequence", sequence);
-        cmd.Parameters.AddWithValue("$path", original);
-        cmd.Parameters.AddWithValue("$sha", sha);
-        cmd.Parameters.AddWithValue("$status", report.Passed ? "pending" : "blocked");
-        cmd.Parameters.AddWithValue("$error", report.Passed ? "" : report.Summary);
-        cmd.Parameters.AddWithValue("$quality", quality);
-        cmd.Parameters.AddWithValue("$jpeg", jpegQuality);
-        cmd.Parameters.AddWithValue("$at", capturedAt);
-        cmd.ExecuteNonQuery();
-        if (automatic)
-        {
-            cmd.CommandText = "UPDATE batches SET duplex_first_side=$first WHERE id=$batch";
-            cmd.Parameters.AddWithValue("$first", batch.DuplexFirstSide); cmd.ExecuteNonQuery();
-        }
-        if (!report.Passed)
-        {
-            cmd.CommandText = "UPDATE batches SET status='frozen',error=$error WHERE id=$batch"; cmd.ExecuteNonQuery();
-        }
-        transaction.Commit();
+        FinalizeCapture(db, batch.Id, captureId, sha, quality, report.Passed ? "" : report.Summary);
         if (!report.Passed) { batch.Status = "frozen"; batch.Error = report.Summary; }
         return new PageRow { CaptureId = captureId, BatchId = batch.Id, Side = side, Sequence = sequence, Path = original, Sha256 = sha, QualityJson = quality, JpegQuality = jpegQuality, Status = report.Passed ? "pending" : "blocked", Error = report.Passed ? "" : report.Summary, CreatedAt = capturedAt };
     }

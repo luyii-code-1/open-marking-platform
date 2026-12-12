@@ -242,9 +242,13 @@ def materialize(relative):
     relative=safe_key(relative);target=local_path(relative)
     if relative.startswith('pages/'):
         from .lifecycle import writable
+        from .scan_files import page_suffixes
+        page_id, _, extension = relative.split('/')[-1].partition('.')
         with connect() as db:
-            page=get(db,relative.split('/')[-1].split('.')[0],'pages')
-            if page:writable(db,'pages',page)
+            page=get(db,page_id,'pages')
+            if not page or '.'+extension not in page_suffixes(page):
+                raise FileNotFoundError(relative)
+            writable(db,'pages',page)
     if target.exists():return target
     with connect() as db:
         expected=expected_hash(db,relative)
@@ -254,11 +258,12 @@ def materialize(relative):
     for reference in references:
         try:provider=for_reference(reference);available=True
         except Exception:continue
-        try:
-            provider.download(reference['key'],target,expected)
-            ensure_scan_available(relative,target)
-            return target
-        except Exception as error:last_error=error
+        try:provider.download(reference['key'],target,expected)
+        except Exception as error:
+            last_error=error
+            continue
+        ensure_scan_available(relative,target)
+        return target
     from .archive import extract_file
     for record in archived:
         if expected and record['sha256']!=expected:continue
@@ -276,10 +281,17 @@ def ensure_scan_available(relative,target):
     """Recheck after an in-flight retrieval so a cleared scan is not recreated."""
     if not relative.startswith('pages/'):return
     from .lifecycle import project_for
-    from fastapi import HTTPException
+    from .deletion import removal_started
     with connect() as db:
+        db.execute('BEGIN')
         page=get(db,relative.split('/')[-1].split('.')[0],'pages')
         project=get(db,project_for(db,'pages',page),'projects') if page else None
+        deleting=db.execute("""SELECT l.plan_id FROM deletion_locks l
+            JOIN deletion_files f ON f.plan_id=l.plan_id
+            WHERE l.project_id=? AND f.relative=?""", (project['id'],relative)).fetchone() if project else None
+        if not page or (deleting and removal_started(get(db,deleting[0],'deletion-plans') or {})):
+            target.unlink(missing_ok=True)
+            raise HTTPException(410,'该扫描页已移除，无法回取')
     if project and project.get('scans_purged'):
         target.unlink(missing_ok=True)
         raise HTTPException(410,'该考试的扫描文件已清理，保留成绩查询与导出')

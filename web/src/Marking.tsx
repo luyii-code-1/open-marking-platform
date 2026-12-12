@@ -10,7 +10,7 @@ import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Moda
 import { Table } from './DataTable'
 import { focusScoreInput, previousReview, scoreInputError, scorePresets } from './reviewInteraction'
 import { useReviewWorkspace } from './ReviewWorkspace'
-import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
+import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useUnsavedChanges } from './useNavigation'
 import { ApiError, request, send, useResource, watchChanges, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
@@ -39,6 +39,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const reopened=!published&&Boolean(((group as Row|undefined)?.reopened_at&&(group as Row|undefined)?.published_at)||(progress.data as Row|undefined)?.reopened)
   function leave(){onExit?.(subject?.project_id||record?.template.project_id||initialProjectId)}
   const [saveState,setSaveState]=useState(''),saveVersion=useRef(0),restored=useRef(false),submitted=useRef<string|null>(null)
+  const displayedDraft=useRef<ReviewRecord|null>(null)
   const ahead=useRef<{from:string;work:Promise<ReviewRecord|null>}|null>(null)
   const locked=busy||workspace.updateLocked||!!workspace.storageError
   const editable=record?.status==='draft'&&!locked&&!published&&!reported
@@ -62,18 +63,20 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   useEffect(()=>{if(!editable||overlayOpen)return;const frame=requestAnimationFrame(()=>focusScoreInput(scoreRef.current));return()=>cancelAnimationFrame(frame)},[task?.id,editable,overlayOpen])
   useUnsavedChanges(!reported&&(saveState==='正在保存本地草稿'||saveState==='本地保存失败'||(record?.status==='draft'&&scoreText!==String(record.task.score??''))))
   function showRecord(row:ReviewRecord){
+    displayedDraft.current=row.status==='draft'?row:null
     ++saveVersion.current;submitted.current=null;started.current=Date.now();setTemplateId(row.template.id);setQuestionId(row.question.id);setTask(row.task)
     setReportedRecord(null)
     const text=row.draftText??String(row.draft??'')
     setScoreText(text);setScoreError(text?scoreInputError(text,row.question.points,row.question.step):'')
     setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0});setZoom(1)
   }
-  function clearTask(){++saveVersion.current;setTask(null);setReportedRecord(null);setScoreText('');setScoreError('');setSkipWarn(false);setSaveState('')}
+  function clearTask(){++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setScoreError('');setSkipWarn(false);setSaveState('')}
   function showReported(id:string){
     if(task?.id!==id||!record)return
     ++saveVersion.current
     setReportedRecord(record);setTask({...task,status:'reported'});setScoreText('-1');setScoreError('');setSkipWarn(false);setSaveState('')
-    void forgetReview(workspace.user.id,id,true).catch(e=>setError((e as Error).message))
+    const draft=displayedDraft.current
+    if(draft?.task.id===id)void forgetReview(draft).catch(e=>setError((e as Error).message))
     void progress.reload()
   }
   useEffect(()=>{if(initialTemplateId||!workspace.ready||restored.current)return;restored.current=true;const drafts=workspace.records.filter(r=>r.status==='draft'&&(!groupId||r.template.group_id===groupId));const row=drafts.find(hasUnsentReview)||drafts.at(-1);if(row)showRecord(row)},[workspace.ready,workspace.records,groupId])
@@ -152,7 +155,11 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     setScoreText(text);setSkipWarn(false);setSaveState('正在保存本地草稿')
     setScoreError(raw&&question?scoreInputError(text,question.points,question.step):'')
     const version=++saveVersion.current
-    void saveReviewDraft(workspace.user.id,task.id,score,text).then(()=>{if(version===saveVersion.current)setSaveState('本地草稿已保存')}).catch(e=>{if(version===saveVersion.current){setSaveState('本地保存失败');setError((e as Error).message)}})
+    void saveReviewDraft(workspace.user.id,task.id,score,text,task.score_revision??0).then(saved=>{
+      if(version===saveVersion.current){displayedDraft.current=saved;setSaveState('本地草稿已保存')}
+    }).catch(e=>{
+      if(version===saveVersion.current){setSaveState(e instanceof ReviewStateError?'':'本地保存失败');setError((e as Error).message)}
+    })
   }
   async function submit() {
     if(!task||!editable||submitted.current===task.id)return
@@ -161,7 +168,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(issue||value===null){setScoreError(issue);refocusScore();return}
     await action.run('score',async()=>{setError('')
     try{
-      await enqueueReview(workspace.user.id,task.id,value)
+      await enqueueReview(workspace.user.id,task.id,value,task.score_revision??0)
       submitted.current=task.id
       setSaveState('');setOsd({text:`评分：${value}分`});setCount(n=>n+1)
       const elapsed=(Date.now()-started.current)/1000;setSeconds(n=>n+elapsed)
@@ -178,7 +185,13 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(!task||locked||workspace.offline||record?.status!=='draft')return
     if(value===null&&!skipWarn){setSkipWarn(true);refocusScore();return}
     if(value!==null&&!window.confirm('当前分数尚未提交，确认跳过这份作答？'))return
-    await action.run('skip',async()=>{try{await settleReviewWrites(workspace.user.id);if(task.status==='claimed'||task.regrading)await send(`/tasks/${task.id}/skip`);await forgetReview(workspace.user.id,task.id,true);await advance(task.id,true)}catch(e){setError((e as Error).message)}})
+    await action.run('skip',async()=>{try{
+      await settleReviewWrites(workspace.user.id)
+      const draft=displayedDraft.current
+      if(task.status==='claimed'||task.regrading)await send(`/tasks/${task.id}/skip`)
+      if(draft?.task.id===task.id)await forgetReview(draft)
+      await advance(task.id,true)
+    }catch(e){setError((e as Error).message)}})
   }
   function openRegrade(taskId: string) {
     setRegradeReason('')

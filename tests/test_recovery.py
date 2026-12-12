@@ -179,6 +179,62 @@ def test_restore_honors_completed_purge_and_checks_other_pages(tmp_path, monkeyp
     assert not (target / 'pages' / (page['id'] + '.image')).exists()
 
 
+def test_partial_purge_restore_validates_remaining_files_and_resumes(tmp_path, monkeypatch, pg_database_url):
+    source = tmp_path / 'source'
+    target = tmp_path / 'restored'
+    monkeypatch.setenv('OMP_TASK_MODE','celery')
+    monkeypatch.setattr(jobs.run,'apply_async',lambda **kwargs:None)
+    monkeypatch.setattr(db, 'ROOT', source)
+    with TestClient(app) as client:
+        account, headers, project, _, page, _ = seed(client, source)
+        url = '/api/v1/projects/' + project['id']
+        plan = client.post(url + '/release-preview', json={'action':'purge'}, headers=headers).json()
+        payload = {'plan_id':plan['id'], 'confirm':True}
+        image = source / 'pages' / (page['id'] + '.image')
+        normalized = image.with_suffix('.png')
+        unlink = Path.unlink
+        def fail_second(path, *args, **kwargs):
+            if path == normalized:
+                raise OSError('simulated interruption')
+            return unlink(path, *args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'unlink', fail_second)
+            result = client.post(url + '/release', json=payload, headers=headers)
+        assert result.json()['status'] == 'partial' and not image.exists() and normalized.is_file()
+        with db.connect() as conn:
+            other = db.put(conn, 'projects', {'name':'对照考试'})
+            subject = db.put(conn, 'subjects', {'name':'数学','project_id':other['id']})
+            group = db.put(conn, 'groups', {'name':'对照组','subject_id':subject['id']})
+            template = db.put(conn, 'templates', {'name':'对照题卡','group_id':group['id'],'paper':'A4',
+                                                  'sides':1,'revision':1,'status':'published','questions':[]})
+            db.put(conn,'groups',{**group,'template_id':template['id']})
+            batch = db.put(conn, 'scan-batches', {'group_id':group['id'],'template_id':template['id'],'status':'open'})
+            other_page = db.put(conn, 'pages', {'batch_id':batch['id'], 'status':'received','side':'front','sequence':1,
+                                               'sha256':hashlib.sha256(normalized.read_bytes()).hexdigest()})
+        backup = client.post('/api/v1/system/backup', headers=headers).json()
+    path = source / 'backups' / backup['filename']
+    restored = pg_database_url()
+    with pytest.raises(ValueError, match=other_page['id']):
+        recovery.restore(path, target, source, database_url=restored)
+    (source / 'pages' / (other_page['id']+'.image')).write_bytes(normalized.read_bytes())
+    report = recovery.restore(path, target, source, database_url=restored)
+    assert report['files']['skipped_cleanup_files'] == 1
+    assert not (target / 'pages' / image.name).exists()
+    remaining = target / 'pages' / normalized.name
+    assert remaining.read_bytes() == normalized.read_bytes()
+    monkeypatch.setattr(db, 'ROOT', target)
+    monkeypatch.setenv('OMP_DATABASE_URL', restored)
+    with TestClient(app) as client:
+        token = client.post('/api/v1/auth/login', json=account).json()['token']
+        headers = {'Authorization':'Bearer '+token}
+        with db.connect() as conn:
+            assert db.get(conn,plan['id'])['status'] == 'partial'
+        done = client.post(url + '/release', json=payload, headers=headers)
+        assert done.json()['status'] == 'completed' and not remaining.exists()
+        with db.connect() as conn:
+            assert conn.execute('SELECT final_cents FROM review_results').fetchone()[0] == 800
+
+
 def test_manage_registered_and_external_backup_files(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:

@@ -132,8 +132,17 @@ def ensure(db, template, question, assignment):
             heapq.heappush(ranked, (count + 1, position, teacher))
             for entry in skipped:
                 heapq.heappush(ranked, entry)
-        for round_number, teacher in enumerate(chosen, 1):
-            allocations.append((sid, round_number, teacher))
+        # A retained second reviewer may have claimed before the first. Rebuilding
+        # quotas must preserve their seat and fill only the remaining rounds.
+        seats = {}
+        unseated = chosen.copy()
+        for task in pinned:
+            number = task.get('review_round')
+            if number in range(1, slots + 1) and number not in seats:
+                seats[number] = task['user_id']
+                unseated.remove(task['user_id'])
+        for number in range(1, slots + 1):
+            allocations.append((sid, number, seats[number] if number in seats else unseated.pop(0)))
         papers=active.get(sid, [])
         arbitration=next((task for task in papers if task.get('review_round')==3),None)
         if not arbitration and slots==2 and len(papers)>slots:arbitration=papers[2]

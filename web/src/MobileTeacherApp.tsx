@@ -211,7 +211,7 @@ export default function MobileTeacherApp(props: Props) {
                                       confirmText: '移除',
                                       cancelText: '取消',
                                     })
-                                    if (ok) await forget(r.owner, r.task.id)
+                                    if (ok) await forget(r)
                                   }}
                                 >
                                   移除

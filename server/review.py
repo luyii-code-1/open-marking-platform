@@ -46,7 +46,7 @@ def authorize_task(db,task,current):
 
 
 def public_task(task,db=None,submission=None,group=None,review_role=None):
-    value={k:v for k,v in task.items() if k not in ('student_id','candidate_number')}
+    value={k:v for k,v in task.items() if k not in ('student_id','candidate_number','regrade_position')}
     if db is not None:
         if review_role is None:
             allocated=db.execute('SELECT round FROM review_allocations WHERE submission_id=? AND question_id=? AND user_id=?',(task['submission_id'],task['question_id'],task['user_id'])).fetchone()
@@ -262,19 +262,24 @@ class AssignmentPlan(BaseModel):
     assignments: list[PlannedAssignment] = Field(min_length=1)
 
 
+def assignment_template(db, template_id):
+    template = require(db, template_id, 'templates')
+    group = require(db, template['group_id'], 'groups')
+    _ensure_group_unlocked(group)
+    if group.get('template_id') != template['id']:
+        raise HTTPException(409, '题卡版本已变更，请刷新后重新分配')
+    if template.get('statistics_mode') or template.get('statistics_sheet'):
+        raise HTTPException(422, '请选择考试题卡分配评阅')
+    return template
+
+
 @router.post('/assignments/auto')
 def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
     from .allocation import validate
 
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        template = require(db, plan.template_id, 'templates')
-        group = require(db, template['group_id'], 'groups')
-        _ensure_group_unlocked(group)
-        if group.get('template_id') != template['id']:
-            raise HTTPException(409, '题卡版本已变更，请刷新后重新分配')
-        if template.get('statistics_mode') or template.get('statistics_sheet'):
-            raise HTTPException(422, '请选择考试题卡分配评阅')
+        template = assignment_template(db, plan.template_id)
 
         questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
         question_ids = {item.question_id for item in plan.assignments}
@@ -462,7 +467,7 @@ def claim_in_transaction(db, prepared, current, body):
                 AND json_extract(t.body,'$.submission_id')=+a.submission_id AND json_extract(t.body,'$.question_id')=a.question_id
                 AND json_extract(t.body,'$.status')='completed' AND json_extract(t.body,'$.user_id')=a.user_id) LIMIT 1""",
             (current['id'], qid, tid)).fetchone() is not None
-    queued=db.execute('SELECT task_id FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=? ORDER BY position,task_id',(current['id'],template['id'],question['id'])).fetchall()
+    queued=db.execute('SELECT task_id,position FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=? ORDER BY position,task_id',(current['id'],template['id'],question['id'])).fetchall()
     # Each pending ID still belongs to its teacher. Both regrades and ordinary
     # claims must pass over these papers until their local score arrives.
     for row in ([] if arbitration_pending else queued):
@@ -470,6 +475,12 @@ def claim_in_transaction(db, prepared, current, body):
         task=require(db,row[0],'tasks')
         if task['status']=='completed':
             if open_exception_report(db,task['id']):continue
+            # A new queue entry (or a skip) invalidates the old claim immediately.
+            # Only the first claim issues a fresh revision to existing v1 clients.
+            if task.get('regrade_position') != row['position']:
+                task = put(db, 'tasks', {**task, 'regrade_position': row['position'],
+                                         'score_revision': task.get('score_revision', 0) + 1},
+                           current['id'], audit_action='review.regrade-claim')
             return public_task({**task,'regrading':True},db)
         db.execute('DELETE FROM regrade_queue WHERE task_id=?',(row[0],))
     existing=find(db,'tasks',user_id=current['id'],template_id=template['id'],question_id=question['id'],status='claimed')
@@ -478,7 +489,11 @@ def claim_in_transaction(db, prepared, current, body):
             if task['expires_at']>time.time():
                 if task['id'] in held:continue
                 allocated=db.execute('SELECT round FROM review_allocations WHERE submission_id=? AND question_id=? AND user_id=?',(task['submission_id'],question['id'],current['id'])).fetchone()
-                if arbitration_pending and (not allocated or allocated['round']!=3):continue
+                if not allocated or task.get('review_round') not in (None, allocated['round']):
+                    retire_review_task(db, task, current['id'])
+                    continue
+                if arbitration_pending and allocated['round']!=3:continue
+                task['review_round']=allocated['round']
                 task['expires_at']=time.time()+900
                 return public_task(put(db,'tasks',task,current['id']),db)
             task['status']='expired';put(db,'tasks',task,current['id'])
@@ -488,7 +503,7 @@ def claim_in_transaction(db, prepared, current, body):
             SELECT submission_id, question_id, template_id, user_id, round
             FROM review_allocations WHERE user_id=? AND question_id=? AND template_id=?
         )
-        SELECT s.body FROM assigned a
+        SELECT s.body, a.round FROM assigned a
         CROSS JOIN LATERAL (
             SELECT body,kind,deleted FROM objects WHERE id=a.submission_id OFFSET 0
         ) s
@@ -536,7 +551,7 @@ def claim_in_transaction(db, prepared, current, body):
                        and t['status'] in ('assigned','skipped','expired','claimed')),None)
         task=assigned or {'id':str(uuid4()),'template_id':template['id'],'question_id':question['id'],'submission_id':submission['id'],'student_id':submission['student_id'],'student_name':'匿名作答','user_id':current['id'],'created_at':time.time(),'score':None,'final_score':None,'regions':question['regions']}
         if assigned and task['status']!='assigned':task['score_revision']=task.get('score_revision',0)+1
-        task.update(status='claimed',expires_at=time.time()+900)
+        task.update(status='claimed',expires_at=time.time()+900,review_round=row['round'])
         task['answer_slice_id']=submission.get('answer_slice_ids',{}).get(question['id'])
         task['image_url']=f"/api/v1/tasks/{task['id']}/image"
         return public_task(put(db,'tasks',task,current['id']),db,submission=submission)
@@ -562,12 +577,14 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if not 1<=len(key)<=200: raise HTTPException(422,'需要提交幂等编号')
     row=db.execute("""
         SELECT t.body, s.body AS submission, k.task_id AS prior_task, k.score AS prior_score,
+               q.position AS regrade_position,
                r.final_cents, (SELECT round FROM review_allocations a
                 WHERE a.submission_id=json_extract(t.body,'$.submission_id') AND a.question_id=json_extract(t.body,'$.question_id')
                   AND a.user_id=json_extract(t.body,'$.user_id') LIMIT 1) AS review_round
         FROM objects t LEFT JOIN objects s ON s.id=json_extract(t.body,'$.submission_id')
             AND s.kind='submissions' AND s.deleted=0
         LEFT JOIN scores k ON k.user_id=? AND k.idempotency_key=?
+        LEFT JOIN regrade_queue q ON q.task_id=t.id
         LEFT JOIN review_results r ON r.submission_id=s.id AND r.question_id=json_extract(t.body,'$.question_id')
         WHERE t.id=? AND t.kind='tasks' AND t.deleted=0
         """,(current['id'],key,identifier)).fetchone()
@@ -577,7 +594,8 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if current['role'] != 'admin' and task['user_id'] != current['id']:
         raise HTTPException(403, '无权评阅该任务')
     submission=json.loads(row['submission']) if row['submission'] is not None else None
-    review_role='arbitration' if row['review_round']==3 else 'ordinary'
+    round_number = task.get('review_round') or row['review_round']
+    review_role='arbitration' if round_number==3 else 'ordinary'
     if task['status']=='invalidated':
         if submission and task['question_id'] in submission.get('subjective_overrides', {}):
             raise HTTPException(409,'本题已核定采用分')
@@ -594,8 +612,15 @@ def score_in_transaction(db, prepared, current, identifier, body):
     question, group = config
     _ensure_group_unlocked(group)
     if task['status'] not in ('claimed','completed') or (task['status']=='claimed' and task['expires_at']<time.time()): raise HTTPException(409,'任务已失效，请重新领取')
-    if 'offline_protocol' in body:
-        if type(body['offline_protocol']) is not int or body['offline_protocol']!=1:raise HTTPException(422,'离线评分协议不受支持')
+    if task['status'] == 'claimed' and (question.get('review_mode') == 'double' or round_number is not None):
+        if row['review_round'] is None or row['review_round'] != round_number:
+            raise HTTPException(409, '该评次分配已变更，请重新领取')
+    if 'offline_protocol' in body and (type(body['offline_protocol']) is not int or body['offline_protocol']!=1):
+        raise HTTPException(422,'离线评分协议不受支持')
+    if row['regrade_position'] is not None:
+        if task.get('regrade_position') != row['regrade_position'] or 'base_score_revision' not in body:
+            raise HTTPException(409, '重阅安排已更新，请重新领取后提交，本地评分已保留')
+    if 'offline_protocol' in body or 'base_score_revision' in body:
         revision=body.get('base_score_revision')
         if type(revision) is not int or revision<0:raise HTTPException(422,'缺少有效的评分版本')
         if revision!=task.get('score_revision',0):raise HTTPException(409,'评分已在其他窗口更新，本地记录已保留，请核对后再评阅')
@@ -609,9 +634,9 @@ def score_in_transaction(db, prepared, current, identifier, body):
             raise HTTPException(403, '您已移出本题阅卷池')
     if task.get('exception_report_id') and open_exception_report(db,identifier):raise HTTPException(409,'该作答正在核查')
     validate_review_amount(question, amount)
-    final=result_for(db,submission,question,scored_task={**task,'score_cents':amount,'review_round':row['review_round'] or task.get('review_round')})
+    final=result_for(db,submission,question,scored_task={**task,'score_cents':amount,'review_round':round_number})
     task=save_review_score(db, task, submission, question, current['id'], key, amount, final,
-                           previous_final=row['final_cents'], round_number=row['review_round'])
+                           previous_final=row['final_cents'], round_number=round_number)
     return {**public_task(task,db,submission=submission,group=group,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
 
 
@@ -658,20 +683,27 @@ def save_review_score(db, task, submission, question, actor, key, amount, final,
     task = {**task, 'status': 'completed', 'score_cents': amount, 'score': amount / 100,
             'score_revision': task.get('score_revision', 0) + 1,
             'final_score': final / 100 if final is not None else None}
+    task.pop('regrade_position', None)
     if round_number is not None:
         task['review_round'] = round_number
     store_review_result(db,submission['id'],question['id'],final)
     put(db, 'tasks', task, actor, audit_action=f'review.{action}', audit_details={'review_event': details})
     if final is not None and question.get('review_mode') == 'double':
-        # If updated ordinary scores now agree within threshold, clear any unstarted arbitration allocation.
-        db.execute("""DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3
+        # Withdraw the in-flight arbitration and its seat together. Completed
+        # arbitration scores remain historical records when ordinary scores change.
+        withdrawn = db.execute("""DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3
             AND NOT EXISTS (
                 SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
                 AND json_extract(t.body,'$.submission_id')=review_allocations.submission_id
                 AND json_extract(t.body,'$.question_id')=review_allocations.question_id
                 AND json_extract(t.body,'$.user_id')=review_allocations.user_id
                 AND json_extract(t.body,'$.status')='completed'
-            )""", (submission['id'], question['id']))
+            ) RETURNING user_id""", (submission['id'], question['id'])).fetchone()
+        if withdrawn:
+            for pending in tasks_for_answer(db, submission['id'], question['id']):
+                if (pending['user_id'] == withdrawn['user_id'] and pending.get('review_round') in (None, 3)
+                        and pending['status'] not in ('completed', 'invalidated')):
+                    retire_review_task(db, pending, actor, audit_action='review.withdraw-arbitration')
     db.execute('INSERT INTO scores VALUES(?,?,?,?,?)', (str(uuid4()), task['id'], actor, amount, key))
     db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
     return task
@@ -893,6 +925,7 @@ def exceptions(group_id:str|None=None,status:str|None=None,room_tag_id:str|None=
 @router.get('/exceptions/{identifier}')
 def exception_details(identifier:str,current=Depends(admin)):
     with connect() as db:
+        db.execute('BEGIN')
         item=require(db,identifier,'exceptions')
         submission=get(db,item.get('submission_id'),'submissions')
         task=get(db,item.get('task_id'),'tasks')
@@ -931,6 +964,11 @@ def exception_details(identifier:str,current=Depends(admin)):
             'student_name': (student or {}).get('name'),
             'subjective_question': {'label':question_label(question),'points':question['points'],'step':question.get('step',.5)} if subjective else None,
         }
+        if subjective and submission:
+            from .reviews.exceptions import current_source, review_state
+            context['answer_slice_id'] = task.get('answer_slice_id')
+            if item['status'] == 'open' and current_source(item, task, submission):
+                context['review_version'] = review_state(db, item, submission, question)[0]
         questions = (template or {}).get('questions', [])
         page_views = []
         for entry in pages:
@@ -949,9 +987,13 @@ def exception_details(identifier:str,current=Depends(admin)):
 def exception_answer_image(identifier:str,current=Depends(admin)):
     from .reviews.exceptions import target
     with connect() as db:
+        db.execute('BEGIN')
         item=require(db,identifier,'exceptions')
-        _,submission,template,question,_=target(db,item)
-        answer=get(db,submission.get('answer_slice_ids',{}).get(question['id']),'answer-slices')
+        task,submission,template,question,_=target(db,item)
+        slice_id = task.get('answer_slice_id')
+        if not slice_id and submission.get('answer_slice_ids', {}).get(question['id']):
+            raise HTTPException(409, '原阅卷切片已失效，请核对历史记录')
+        answer = require(db, slice_id, 'answer-slices') if slice_id else None
     return render_answer_image(submission,template,question,answer)
 
 
@@ -1091,16 +1133,21 @@ def card_result_rows(db,group,convert_scores=True):
         for student in members:
             if student['id'] not in seen:
                 output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
-    # Mark same-card duplicate actual submissions before conversion or publication.
+    # Decide the official sample across the subject before conversion or any
+    # class projection. Frozen snapshots returned above are never recalculated.
     from collections import Counter as _Counter
+    from .subject_submissions import submitted_students
     actual_counts = _Counter(r['student_id'] for r in output if r.get('submission_id') or r.get('status') != 'unscanned')
     dup_sids = {sid for sid, cnt in actual_counts.items() if cnt > 1}
+    dup_sids.update(submitted_students(db, group, actual_counts))
     if dup_sids:
         for r in output:
             if r['student_id'] in dup_sids and (r.get('submission_id') or r.get('status') != 'unscanned'):
                 r['status'] = 'duplicate_subject'
                 r['total'] = None
                 r['scored_total'] = None
+                r['scores'] = dict.fromkeys(r['scores'])
+                r['scored_questions'] = 0
                 r['partial'] = False
                 r['converted_score'] = None
     if group.get('conversion_id') and convert_scores:

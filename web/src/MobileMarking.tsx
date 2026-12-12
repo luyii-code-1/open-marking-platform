@@ -39,7 +39,7 @@ import {
 import { ReviewImage } from './ReviewImage'
 import { loadReviewSheet } from './reviewImages'
 import { previousReview, scoreInputError, scorePresets } from './reviewInteraction'
-import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
+import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
 import './mobile-score-layout.css'
@@ -102,6 +102,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const readingRef = useRef<HTMLDivElement>(null)
   const started = useRef(Date.now())
   const saveVersion = useRef(0)
+  const displayedDraft = useRef<ReviewRecord | null>(null)
   const submitted = useRef<ReviewRecord['operation']>(undefined)
   const gradingSeconds = useRef(0)
   const ahead = useRef<{ from: string; work: Promise<ReviewRecord | null> } | null>(null)
@@ -243,6 +244,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   function showRecord(row: ReviewRecord) {
     ++saveVersion.current
+    displayedDraft.current = row.status === 'draft' ? row : null
     submitted.current = row.operation
     gradingSeconds.current = 0
     started.current = Date.now()
@@ -266,6 +268,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   function clearTask() {
     ++saveVersion.current
+    displayedDraft.current = null
     submitted.current = undefined
     setTask(null)
     setReportedRecord(null)
@@ -397,11 +400,15 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setSaveState('正在保存本地草稿')
     setScoreError(raw && question ? scoreInputError(text, question.points, question.step) : '')
     const version = ++saveVersion.current
-    void saveReviewDraft(workspace.user.id, task.id, score, text)
-      .then(() => { if (version === saveVersion.current) setSaveState('草稿已保存') })
+    void saveReviewDraft(workspace.user.id, task.id, score, text, task.score_revision ?? 0)
+      .then(saved => {
+        if (version !== saveVersion.current) return
+        displayedDraft.current = saved
+        setSaveState('草稿已保存')
+      })
       .catch(e => {
         if (version === saveVersion.current) {
-          setSaveState('本地保存失败')
+          setSaveState(e instanceof ReviewStateError ? '' : '本地保存失败')
           setError((e as Error).message)
         }
       })
@@ -418,7 +425,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       setError('')
       setFeedback('')
       try {
-        const queued = await enqueueReview(workspace.user.id, task.id, value)
+        const queued = await enqueueReview(workspace.user.id, task.id, value, task.score_revision ?? 0)
         submitted.current = queued.operation
         gradingSeconds.current = (Date.now() - started.current) / 1000
         setSaveState('')
@@ -456,7 +463,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setSkipWarn(false)
     setSaveState('')
     setFeedback('等待核查')
-    void forgetReview(workspace.user.id, id, true).catch(e => setError((e as Error).message))
+    const draft = displayedDraft.current
+    if (draft?.task.id === id) void forgetReview(draft).catch(e => setError((e as Error).message))
     void progress.reload()
   }
 
@@ -474,8 +482,9 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     await action.run('skip', async () => {
       try {
         await settleReviewWrites(workspace.user.id)
+        const draft = displayedDraft.current
         if (task.status === 'claimed' || task.regrading) await send(`/tasks/${task.id}/skip`)
-        await forgetReview(workspace.user.id, task.id, true)
+        if (draft?.task.id === task.id) await forgetReview(draft)
         await advance(task.id, true)
       } catch (e) {
         setError((e as Error).message)
@@ -569,7 +578,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     if (!regradeStart || published || workspace.offline || locked) return
     await action.run('regrade', async () => {
       try {
-        await settleReviewWrites()
+        await settleReviewWrites(workspace.user.id)
         const result = await send<{ queued: number }>(`/tasks/${regradeStart.id}/regrade-from`, { reason })
         setRegradeStart(null)
         setHistoryOpen(false)
@@ -677,7 +686,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   async function leave() {
     try {
-      await settleReviewWrites()
+      await settleReviewWrites(workspace.user.id)
       onBack(subject?.project_id || record?.template.project_id || initialProjectId)
     } catch (e) {
       setError((e as Error).message)

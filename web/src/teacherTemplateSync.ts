@@ -7,12 +7,15 @@ type Document = Template & { subject_name: string; description: string }
 
 function documentFor(row: TeacherTemplateRow): Document {
   const def = row.definition
-  const sheet = uniformSubjectiveWidths({
-    ...def, id: row.id, group_id: '', revision: 0,
-    layout_version: 3, uniform_subjective: true, auto_subjective_layout: def.auto_subjective_layout ?? false,
-    column_frame: def.column_frame ?? true, notice_layout: 2, notice_template: def.notice_template || 'standard-v1',
-    print_style: 'standard-v2', forbidden_regions: def.forbidden_regions || [],
-  })
+  const source = { ...def, id: row.id, group_id: '', revision: 0 }
+  const sheet = def.external_sheet
+    ? { ...source, uniform_subjective: false, auto_subjective_layout: false }
+    : uniformSubjectiveWidths({
+        ...source,
+        layout_version: 3, uniform_subjective: true, auto_subjective_layout: def.auto_subjective_layout ?? false,
+        column_frame: def.column_frame ?? true, notice_layout: 2, notice_template: def.notice_template || 'standard-v1',
+        print_style: 'standard-v2', forbidden_regions: def.forbidden_regions || [],
+      })
   return { ...sheet, subject_name: row.subject_name || '', description: row.description || '' }
 }
 

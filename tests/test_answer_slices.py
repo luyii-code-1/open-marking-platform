@@ -8,6 +8,81 @@ from server import db
 from server.main import app
 
 
+def test_replacing_back_uses_effective_regions_and_invalidates_old_reports(tmp_path, monkeypatch):
+    from server.review import result_for
+    from test_allocation import setup, seed
+
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        admin, teachers = setup(client, 1)
+        uid = teachers[0][0]
+        scope = seed(1)
+        tid, qid = scope['template_id'], scope['question_id']
+        with db.connect() as conn:
+            template = db.get(conn, tid, 'templates')
+            first = template['questions'][0]
+            back_region = {**first['regions'][0], 'page': 2}
+            asset_q = {**first, 'id': str(uuid4()), 'number': 2, 'regions': [back_region]}
+            front_q = {**first, 'id': str(uuid4()), 'number': 3}
+            db.put(conn, 'templates', {**template, 'paper': 'A4', 'sides': 2, 'questions': [first, asset_q, front_q]})
+            asset = db.put(conn, 'assets', {'purpose': 'answer_image'})
+            batch = db.put(conn, 'scan-batches', {'group_id': template['group_id'], 'template_id': tid, 'status': 'front'})
+            pages = [db.put(conn, 'pages', {'batch_id': batch['id'], 'status': 'recognized', 'side': side,
+                                             'sequence': i + 1})['id'] for i, side in enumerate(('front', 'back', 'back'))]
+            submission = db.objects(conn, 'submissions')[0]
+            sid = submission['id']
+            db.put(conn, 'submissions', {**submission, 'pages': pages[:2]})
+        base = '/api/v1/submissions/' + sid
+        client.put(base + '/regions/' + qid, json={'regions': [back_region]}, headers=admin).raise_for_status()
+        updated = client.put(base + '/regions/' + asset_q['id'], json={'asset_id': asset['id']},
+                             headers=admin).raise_for_status().json()
+        old = updated['answer_slice_ids']
+        with db.connect() as conn:
+            tasks = {}
+            for q in (first, asset_q, front_q):
+                key = q['id']
+                tasks[key] = db.put(conn, 'tasks', {'template_id': tid, 'submission_id': sid, 'question_id': key,
+                        'user_id': uid, 'created_at': 1, 'status': 'completed', 'score_cents': 800,
+                        'answer_slice_id': old[key]})
+                conn.execute('INSERT INTO review_results VALUES(?,?,?)', (sid, key, 800))
+            db.put(conn, 'submissions', {**updated, 'subjective_overrides': {qid: 800, asset_q['id']: 800}})
+            conn.execute('INSERT INTO regrade_queue VALUES(?,?,?,?,?)', (tasks[qid]['id'], uid, tid, qid, 1))
+            conn.execute('INSERT INTO review_allocations VALUES(?,?,?,?,?)', (tid, qid, sid, 3, uid))
+            report = db.put(conn, 'exceptions', {'kind': 'exception', 'task_id': tasks[qid]['id'], 'status': 'open'})
+        path = '/api/v1/exceptions/' + report['id']
+        original = client.get(path, headers=admin).raise_for_status().json()['context']
+        assert original['answer_slice_id'] == old[qid]
+        stale = {'action': 'force', 'score': 7, 'review_version': original['review_version']}
+        replaced = client.post(base + '/replace-page', json={'page': 2, 'page_id': pages[2]},
+                               headers=admin).raise_for_status().json()
+        new = replaced['answer_slice_ids']
+        assert new[qid] != old[qid]
+        assert new == {**old, qid: new[qid]}
+        assert replaced['subjective_overrides'] == {asset_q['id']: 800}
+        with db.connect() as conn:
+            assert db.get(conn, tasks[qid]['id'])['status'] == 'invalidated'
+            assert db.get(conn, report['id'])['status'] == 'resolved'
+            assert not conn.execute('SELECT 1 FROM regrade_queue').fetchone()
+            assert not conn.execute('SELECT 1 FROM review_allocations WHERE round=3').fetchone()
+            assert dict(conn.execute('SELECT question_id,final_cents FROM review_results')) == {asset_q['id']: 800, front_q['id']: 800}
+            assert result_for(conn, replaced, first) is None
+            for q in (asset_q, front_q):
+                assert db.get(conn, tasks[q['id']]['id'])['status'] == 'completed'
+            fresh_task = db.put(conn, 'tasks', {**tasks[qid], 'id': str(uuid4()), 'answer_slice_id': new[qid],
+                                              'score_cents': 900, 'created_at': 2})
+            conn.execute('INSERT INTO review_results VALUES(?,?,?)', (sid, qid, 900))
+            conn.execute('INSERT INTO regrade_queue VALUES(?,?,?,?,?)', (fresh_task['id'], uid, tid, qid, 2))
+        assert client.post(path + '/review', headers=admin, json=stale).status_code == 409
+        with db.connect() as conn:
+            # Also protect historical open reports created before automatic retirement.
+            db.put(conn, 'exceptions', report)
+        assert 'review_version' not in client.get(path, headers=admin).raise_for_status().json()['context']
+        assert client.post(path + '/review', headers=admin, json=stale).status_code == 409
+        with db.connect() as conn:
+            assert result_for(conn, db.get(conn, sid), first) == 900
+            assert conn.execute('SELECT task_id FROM regrade_queue').fetchone()[0] == fresh_task['id']
+
+
 def test_scanned_answer_ids_and_historical_images_survive_replacement_and_color_override(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path)
     with TestClient(app) as client:

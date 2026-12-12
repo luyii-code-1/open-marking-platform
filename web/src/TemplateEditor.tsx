@@ -27,7 +27,8 @@ import { templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAi
 import { buildPaperAiSessionPrompt } from './externalTemplateAiPrompt'
 import { loadSiteOrigin } from './siteOrigin'
 
-import { mergeQuestions, splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
+import { splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
+import { editSheetText, planQuestionMerge } from './sheetEditing'
 import { columnBounds, initialSubjectiveRegion, sheetBodyTop, uniformSubjectiveWidths } from './sheetRegions'
 import {subjectiveLayoutKey} from './subjectiveLayout'
 
@@ -85,17 +86,10 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
     else {setQuestionId(target.id);setPane('subjective')}
   }
   function updateText(target:TextTarget,html:string){
-    const current=saverRef.current!.value
-    if(target.kind==='note'){
-      change({print_notes:current.print_notes?.map(n=>n.id===target.id?{...n,html}:n)})
-    }else change({questions:current.questions.map(q=>{
-      if(q.id!==target.id)return q
-      const printPart=q.regions[target.index]?.print_part
-      if(q.print_parts&&printPart)return {...q,print_parts:q.print_parts.map((part,i)=>i+1===printPart?{...part,content_html:html}:part)}
-      if(!q.parts)return {...q,content_html:html}
-      const number=q.regions[target.index]?.part_number
-      return {...q,parts:q.parts.map(part=>part.number===number?{...part,content_html:html}:part)}
-    })})
+    const update=editSheetText(saverRef.current!.value,target,html)
+    if(update)return change(update)
+    setEditing(null)
+    message.warning('请核对文字对应的题区或版面位置后重新编辑')
   }
   const [noteId,setNoteId]=useState('')
   const notes=value.print_notes||[], note=notes.find(n=>n.id===noteId&&n.page===page)
@@ -543,9 +537,12 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   function combine(){
     const targets=mergeIds.filter(id=>{const q=value.questions.find(item=>item.id===id);return q&&q.type==='subjective'&&!q.parts&&!q.print_parts})
     try{
-      const q=mergeQuestions(value.questions,targets)
+      const plan=planQuestionMerge(value,targets)
+      const q=plan.question
       modal.confirm({title:'合并第 '+questionLabel(q)+' 题？',content:'合并后共 '+q.points+' 分，每份答卷只录一个总分。评阅方式、评分步长和双评允许差值沿用第 '+q.number+' 题的设置。',onOk:()=>{
-        change({questions:value.questions.flatMap(row=>row.id===q.id?[q]:targets.includes(row.id)?[]:[row])})
+        const questions=plan.apply(saver.value)
+        if(!questions){message.warning('题卡已更新，请重新核对要合并的题目');return}
+        change({questions})
         setQuestionId(q.id);setMergeIds([]);setDraw(false);setPage(q.regions[0].page)
       }})
     }catch(e){message.warning((e as Error).message)}

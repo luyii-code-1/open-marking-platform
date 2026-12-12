@@ -1,0 +1,212 @@
+"""Direct upload lifecycle, using a private database schema and an in-memory object store."""
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from threading import Event
+import time
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from PIL import Image
+
+from server import db, jobs, scanner_pipeline as pipeline
+from server.review import save_review_score
+
+
+class Store:
+    kind = 'ros'
+    supports_direct_upload = True
+    connection_id = 'fake'
+
+    def __init__(self):
+        self.blobs = {}
+
+    def location(self):
+        return 'fake-bucket'
+
+    def presigned_put_url(self, key, **kwargs):
+        return 'memory://' + key
+
+    def read_bytes(self, key):
+        return self.blobs[key]
+
+    def put_bytes(self, key, data, **kwargs):
+        self.blobs[key] = data
+
+    def delete_object(self, key):
+        self.blobs.pop(key, None)
+
+
+@pytest.fixture
+def scan(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    db.initialize()
+    store = Store()
+    monkeypatch.setattr(pipeline, 'Storage', lambda project_id: store)
+
+    def locate(ref):
+        assert (ref['backend'], ref['location'], ref['connection_id']) == ('ros', 'fake-bucket', 'fake')
+        return store
+
+    monkeypatch.setattr(pipeline, 'for_reference', locate)
+    now = SimpleNamespace(value=time.time())
+    monkeypatch.setattr(pipeline, 'time', SimpleNamespace(time=lambda: now.value, monotonic=time.monotonic))
+    actor = {'id': str(uuid4()), 'role': 'scanner'}
+    with db.connect() as cx:
+        project = db.put(cx, 'projects', {'name': 'test'})
+        subject = db.put(cx, 'subjects', {'project_id': project['id']})
+        group = db.put(cx, 'groups', {'subject_id': subject['id']})
+        template = db.put(cx, 'templates', {'group_id': group['id'], 'name': 'sample', 'paper': 'A4',
+                                           'sides': 2, 'revision': 1, 'questions': []})
+        db.put(cx, 'groups', {**group, 'template_id': template['id']})
+        batch = db.put(cx, 'scan-batches', {'group_id': group['id'], 'template_id': template['id'],
+                                            'scanner_device_id': actor['id'], 'template_revision': 1, 'status': 'front'})
+    picture = BytesIO()
+    Image.new('L', (840, 1188), 255).save(picture, format='JPEG')
+    data = picture.getvalue()
+    digest = pipeline.checksum(data)
+    manifest = {'upload_format': 'jpeg-sheet-1', 'normalized_sha256': digest, 'source_sha256': digest,
+                'engine_version': pipeline.ENGINE_VERSION, 'config_sha256': pipeline.config_hash(template),
+                'template_id': template['id'], 'template_revision': 1, 'absent_mark': False, 'selections': {},
+                'candidate_number': None}
+    capture = str(uuid4())
+    body = {'capture_id': capture, 'sequence': 1, 'side': 'back', 'size': len(data), 'sha256': digest,
+            'manifest': manifest}
+
+    def register():
+        ticket = pipeline.register_page_upload(batch['id'], body, actor)
+        store.blobs[ticket['object_key']] = data
+        return ticket
+
+    def commit(ticket):
+        return pipeline.commit_page_upload(batch['id'], {**body, 'registration_id': ticket['registration_id']}, actor)
+
+    def records(kind='scanner-upload-intents'):
+        with db.connect() as cx:
+            return db.objects(cx, kind)
+
+    return SimpleNamespace(store=store, now=now, register=register, commit=commit, records=records,
+                           capture=capture, data=data)
+
+
+@pytest.mark.parametrize('written', [False, True])
+def test_put_failure_tracks_unacknowledged_object(scan, monkeypatch, written):
+    ticket = scan.register()
+
+    def interrupted(key, data, **kwargs):
+        if written:
+            scan.store.blobs[key] = data
+        raise TimeoutError('lost response')
+
+    monkeypatch.setattr(scan.store, 'put_bytes', interrupted)
+    with pytest.raises(TimeoutError):
+        scan.commit(ticket)
+    intent, = scan.records()
+    assert intent['status'] == 'cleanup_pending' and intent['pending_final_keys'] == [intent['object_key']]
+    assert (intent['object_key'] in scan.store.blobs) == written
+    assert not scan.records('pages') and not scan.records('storage-assets')
+    scan.now.value += 4200
+    jobs.cleanup_scanner_uploads()
+    assert not scan.records() and not scan.store.blobs
+
+
+def test_legacy_lost_put_recovered_from_expired_lease(scan):
+    scan.register()
+    intent, = scan.records()
+    key = intent['object_key']
+    scan.store.blobs[key] = scan.data
+    with db.connect() as cx:
+        db.put(cx, 'scanner-upload-intents', {**intent, 'active_commits': [
+            {'token': 'interrupted', 'final_key': key, 'started_at': scan.now.value}]})
+    scan.now.value += 4200
+    jobs.cleanup_scanner_uploads()
+    assert not scan.records() and not scan.store.blobs
+
+
+def test_slow_cleanup_does_not_lock_writes_or_delete_re_registered_page(scan, monkeypatch):
+    old = scan.register()
+    before, = scan.records()
+    scan.store.blobs[before['object_key']] = scan.data
+    with db.connect() as cx:
+        db.put(cx, 'scanner-upload-intents', {**before, 'pending_final_keys': [before['object_key']]})
+    scan.now.value += 4200
+    deleting, resume = Event(), Event()
+    delete = scan.store.delete_object
+
+    def slow_delete(key):
+        if key == before['object_key']:
+            deleting.set()
+            assert resume.wait(10)
+        delete(key)
+
+    def grade_other_project():
+        with db.connect() as cx:
+            p = db.put(cx, 'projects', {'name': 'independent'})
+            subject = db.put(cx, 'subjects', {'project_id': p['id']})
+            group = db.put(cx, 'groups', {'subject_id': subject['id']})
+            question = {'id': str(uuid4()), 'type': 'subjective', 'points': 10, 'review_mode': 'single'}
+            template = db.put(cx, 'templates', {'group_id': group['id'], 'questions': [question]})
+            sub = db.put(cx, 'submissions', {'group_id': group['id'], 'template_id': template['id'], 'status': 'ready'})
+            task = db.put(cx, 'tasks', {'template_id': template['id'], 'question_id': question['id'],
+                                        'submission_id': sub['id'], 'user_id': str(uuid4()), 'status': 'claimed'})
+            save_review_score(cx, task, sub, question, task['user_id'], str(uuid4()), 700, 700,
+                              previous_final=None, round_number=1)
+        with db.connect() as cx:
+            return db.get(cx, task['id'], 'tasks')['final_score']
+
+    monkeypatch.setattr(scan.store, 'delete_object', slow_delete)
+    with ThreadPoolExecutor(2) as executor:
+        worker = executor.submit(jobs.cleanup_scanner_uploads)
+        try:
+            assert deleting.wait(5)
+            assert executor.submit(grade_other_project).result(timeout=3) == 7
+            ticket = scan.register()
+            assert ticket['object_key'] != old['object_key']
+            with pytest.raises(HTTPException) as stale:
+                scan.commit(old)
+            assert stale.value.status_code == 409
+            assert scan.commit(ticket)['id'] == scan.capture
+        finally:
+            resume.set()
+        worker.result(timeout=5)
+    asset, = scan.records('storage-assets')
+    assert asset['key'] != before['object_key']
+    assert scan.store.blobs == {asset['key']: scan.data}
+    scan.now.value += 4200
+    jobs.cleanup_scanner_uploads()
+    assert not scan.records() and scan.store.blobs == {asset['key']: scan.data}
+
+
+def test_superseded_in_flight_put_is_deferred_then_reclaimed(scan, monkeypatch):
+    old = scan.register()
+    started, resume = Event(), Event()
+    put = scan.store.put_bytes
+
+    def slow_put(key, data, **kwargs):
+        put(key, data)
+        if not started.is_set():
+            started.set()
+            assert resume.wait(10)
+
+    monkeypatch.setattr(scan.store, 'put_bytes', slow_put)
+    with ThreadPoolExecutor(1) as executor:
+        first = executor.submit(scan.commit, old)
+        try:
+            assert started.wait(5)
+            prior, = scan.records()
+            assert prior['pending_final_keys'] == [prior['object_key']]
+            new = scan.register()
+            scan.now.value += 325
+            jobs.cleanup_scanner_uploads()
+            assert prior['object_key'] in scan.store.blobs
+        finally:
+            resume.set()
+        with pytest.raises(HTTPException) as stale:
+            first.result(timeout=5)
+        assert stale.value.status_code == 409
+    assert scan.commit(new)['id'] == scan.capture
+    scan.now.value += 4200
+    jobs.cleanup_scanner_uploads()
+    asset, = scan.records('storage-assets')
+    assert scan.store.blobs == {asset['key']: scan.data} and not scan.records()

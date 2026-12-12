@@ -6,7 +6,7 @@ import ssl
 import threading
 import time
 
-from ..db import connect
+from ..db import add_audit, connect
 from . import log_settings as settings
 
 
@@ -172,8 +172,40 @@ class Forwarder:
         return delay
 
     def purge(self, db, days):
+        # Re-read both policy and cursor under the write lock. A send or a settings
+        # change can finish between tick() reading its configuration and this purge.
+        db.execute('BEGIN IMMEDIATE')
+        config = settings.read(db)
+        if not days or config.request_retention_days != days:
+            db.rollback()
+            return
+        state = settings.delivery_state(db)
+        forwarding = config.syslog.enabled and 'requests' in config.syslog.sources
+        if forwarding and (state.get('revision') != config.revision or 'requests' not in state.get('cursors', {})):
+            db.rollback()
+            return
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='milliseconds')
         deleted = db.execute("""DELETE FROM request_log WHERE seq IN (
-            SELECT seq FROM request_log WHERE created<? ORDER BY created,seq LIMIT 1000)""", (cutoff,)).rowcount
+            SELECT seq FROM request_log WHERE created<? ORDER BY created,seq LIMIT 1000)
+            RETURNING seq, created, status""", (cutoff,)).fetchall()
+        gap = None
+        if forwarding:
+            cursor = state['cursors']['requests']
+            limit = settings.SEVERITIES[config.syslog.minimum_level]
+            missed = [row['created'] for row in deleted
+                      if row['seq'] > cursor and severity('requests', row) <= limit]
+            if missed:
+                gap = {'count': len(missed), 'first': min(missed), 'last': max(missed), 'at': now()}
+                add_audit(db, None, 'logging.requests_expired_unsent', settings.SETTINGS_ID, gap)
+                previous = state.get('expired_unsent', {})
+                state['expired_unsent'] = {
+                    'count': previous.get('count', 0) + gap['count'],
+                    'first': min(previous.get('first', gap['first']), gap['first']),
+                    'last': max(previous.get('last', gap['last']), gap['last']),
+                    'at': gap['at'],
+                }
+                save_state(db, state)
         db.commit()
-        self.next_purge = time.monotonic() + (3 if deleted == 1000 else 3600)
+        if gap:
+            log.warning('访问日志到期时仍有 %d 条未转发，时间范围 %s 至 %s', gap['count'], gap['first'], gap['last'])
+        self.next_purge = time.monotonic() + (3 if len(deleted) == 1000 else 3600)

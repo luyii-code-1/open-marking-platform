@@ -1,13 +1,13 @@
 """Scoped result tables. Preview and download share columns, rows and a content digest."""
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .analysis import project_result_groups
+from .analysis import _mark_other_card_duplicates, project_result_groups
 from .review import objective_selections, results_for
-from .result_filters import selected, STATUS_NAMES
+from .result_filters import selected, STATUS_NAMES, summary_school, unique_answer_rows, has_answer
 from .class_memberships import class_rows
 from .scoring import objective_score
 from .export_tables import ExportTable, FileFormat, table_response
@@ -19,6 +19,19 @@ def published_rows(db, group, current):
     return results_for(db, group['id'], current)
 
 
+def _rank_students(rows):
+    """Within one expected set of subjects a pupil can have several class rows."""
+    scores = {row['student_id']: row['total'] for row in rows}
+    counts = Counter(scores.values())
+    ranks = {}
+    rank = 1
+    for score in sorted(counts, reverse=True):
+        ranks[score] = rank
+        rank += counts[score]
+    for row in rows:
+        row['rank'] = ranks[row['total']]
+
+
 def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices):
     from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']: c for c in objects(db, 'classes')}
@@ -27,10 +40,12 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
     max_options = 4
     term = q.strip().casefold()
 
+    project_schools = project.get('school_tags') or []
+    group_ids = {g['id'] for g in groups}
     for g in scope:
         rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
         for row in class_rows(rows,expand=True):
-            row_schools = list(row.get('school_tags') or [])
+            row_schools = [school] if (school := summary_school(row, project_schools)) else []
             for sc in row_schools:
                 choices.setdefault('schools', []).append({'id': sc, 'name': sc})
             if row.get('class_id'):
@@ -46,24 +61,26 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
                 })
             choices['students'].append({'id': row['student_id'], 'name': row['name'] + ' · ' + str(row.get('candidate_number', ''))})
 
-    for g in groups:
+        if g['id'] not in group_ids:
+            continue
         template = get(db, g.get('template_id'), 'templates')
         if not template:
             continue
         subject = subjects[g['subject_id']]
-        rows = published_rows(db, g, current) if g.get('frozen') else results_for(db, g['id'], current)
+        if g.get('frozen'):
+            rows = _mark_other_card_duplicates(db, g, current, rows)
         filtered_students = [
-            r for r in {row.get('submission_id') or row['student_id']: row for row in class_rows(rows,filters['classes'])}.values()
+            r for r in unique_answer_rows(class_rows(rows,filters['classes']))
             if (not filters['classes'] or r.get('class_id') in filters['classes'])
             and (not filters['students'] or r.get('student_id') in filters['students'])
             and (not filters['statuses'] or r.get('status') in filters['statuses'])
-            and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
+            and (not filters['schools'] or summary_school(r, project_schools) in filters['schools'])
             and (not term or any(term in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), r.get('scanned_candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))
         ]
         subs_by_id = {s['id']: s for s in find(db, 'submissions', group_id=g['id'])}
         active_subs = []
         for r in filtered_students:
-            if r.get('status') in ('unscanned', 'absent', 'duplicate_subject'):
+            if not has_answer(r):
                 continue
             sub = subs_by_id.get(r.get('submission_id')) if r.get('submission_id') else None
             if sub and sub.get('status') != 'absent':
@@ -179,27 +196,34 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']:c for c in db_objects(db,'classes')}
     school_names = school_tag_names(db)
+    project_schools = project.get('school_tags') or []
+    selected_teaching = any(class_objects.get(cid, {}).get('class_type') == 'teaching' for cid in filters['classes'])
     for g in groups:
         is_pub = bool(g.get('frozen'))
         rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
+        # A restricted view may omit the other half of a historical conflict.
+        if is_pub and (group_id or grade_id or filters['groups'] or filters['grades']):
+            rows = _mark_other_card_duplicates(db, g, current, rows)
         subject = subjects[g['subject_id']]
         subject_columns[subject['id']] = subject['name']
-        for row in class_rows(rows, expand=True):
+        expanded = class_rows(rows, expand=True)
+        for row in expanded:
             if row.get('class_type') == 'teaching' and row['class_id']:
+                school = summary_school(row, project_schools)
                 choices['classes'].append({'id': row['class_id'], 'name': f"{row['grade'] or ''} · {row['class_name']}",
                                            'class_name': row['class_name'], 'grade_name': row['grade'] or '',
-                                           'tags': row['class_tags'], 'schools': row.get('school_tags', [])})
-        selected_teaching = any(class_objects.get(cid, {}).get('class_type') == 'teaching' for cid in filters['classes'])
-        projected = class_rows(rows, filters['classes']) if selected_teaching else rows
+                                           'tags': row['class_tags'], 'schools': [school] if school else []})
+        # Resolve scope ranks before filtering the displayed classes. The expanded
+        # memberships have already been restricted to the reader's permissions.
+        projected = expanded if selected_teaching else rows
         for row in projected:
-            row_schools = list(row.get('school_tags') or [])
-            if not row_schools and len(project.get('school_tags') or []) == 1:
-                row_schools = list(project['school_tags'])
-            for sc in row_schools:
-                choices['schools'].append({'id': sc, 'name': sc})
+            row_schools = list(row.get('school_tags') or project_schools)
+            school = summary_school(row, project_schools)
+            if school:
+                choices['schools'].append({'id': school, 'name': school})
             if row.get('class_id'):
                 c_obj = class_objects.get(row['class_id'], {})
-                cls_schools = row_schools or entity_school_tags(c_obj.get('tags', []), school_names)
+                cls_schools = [school] if school else entity_school_tags(c_obj.get('tags', []), school_names)
                 choices['classes'].append({
                     'id':row['class_id'],
                     'name':str(row.get('grade') or '')+' · '+row['class_name'],
@@ -237,6 +261,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     else:columns += [{'key':key, 'label':label} for key,label in question_columns.items()]
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
+    ranking_scopes = defaultdict(list)
     for student in students.values():
         scores = student.pop('_scores'); student.pop('_records'); student.pop('_priority', None); item_keys_by_subj = student.pop('_item_keys', {})
         duplicate = []
@@ -282,19 +307,18 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         if student['status'] == 'pending' and student['total'] is not None:
             student['note'] += ('；' if student['note'] else '')+'按目前已评分题目累计'
         student['rank'] = None
+        if student['status'] in ('completed', 'pending') and student['total'] is not None:
+            ranking_scopes[frozenset(scores)].append(student)
         output.append(student)
-    counts = Counter(r['total'] for r in output if r['total'] is not None and r['status'] in ('completed','pending'))
-    ranks = {}; rank = 1
-    for score in sorted(counts, reverse=True):ranks[score] = rank; rank += counts[score]
-    for row in output:
-        if row['status'] in ('completed','pending') and row['total'] is not None:row['rank'] = ranks.get(row['total'])
+    for cohort in ranking_scopes.values():
+        _rank_students(cohort)
     # Rank against the full selected paper scope, before student/class search.
     output = [r for r in output if (not filters['classes'] or r['class_id'] in filters['classes'])
               and (not grade_id or not r.get('grade_id') or r.get('grade_id') == grade_id)
               and (not filters['grades'] or not r.get('grade_id') or r.get('grade_id') in filters['grades'])
               and (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
-              and (not filters['schools'] or (filters['schools'] & (set(r.get('school_tags') or []) | set(r.get('class_tags') or []))))
+              and (not filters['schools'] or summary_school(r, project_schools) in filters['schools'])
               and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
     output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,str(r.get('candidate_number') or ''),r['student_id']))
     partial_rows = sum(1 for r in output if r['status'] == 'pending' and r.get('total') is not None)

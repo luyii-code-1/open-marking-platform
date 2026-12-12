@@ -10,13 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .result_filters import ResultFilters, question_export_scope, result_filter_query
+from .result_filters import (STATUS_NAMES, ResultFilters, has_answer, question_export_scope,
+                             result_filter_query, unique_answer_rows)
 from .merged_questions import label as question_label
 from .export_tables import worksheet_name, XLSX_TYPE
 
 router = APIRouter(prefix='/api/v1/analysis')
 REPORT_NAMES = {'items':'小题分', 'averages':'小题平均分对比', 'questions':'试题分析', 'ranks':'名次段分析', 'bands':'分数段分析'}
-STATUSES = {'completed':'已完成','pending':'待结分','absent':'缺考','unscanned':'未扫描'}
 
 
 @router.get('/class-catalog')
@@ -129,7 +129,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
     page_cache={};students=[]
     for row in data['students']:
         sub=subs.get(row.get('submission_id')) if row.get('submission_id') else None;answers={}
-        if sub and row['status'] not in ('absent','unscanned','duplicate_subject'):
+        if sub and has_answer(row):
             for q in questions:
                 if q['type']=='subjective':continue
                 if q['id'] in sub.get('objective_overrides',{}):selected=sub['objective_overrides'][q['id']]
@@ -145,7 +145,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
 
 
 def score(row, q):
-    return row['scores'].get(question_label(q)) if row['status'] not in ('absent','unscanned') else None
+    return row['scores'].get(question_label(q)) if has_answer(row) else None
 
 
 def subtotal(row, questions):
@@ -158,11 +158,11 @@ def qtitle(q):
     return f"{name}{'题' if q['type']=='subjective' else ''}（{q['points']:g}分{'，合计' if q.get('parts') else ''}）"
 
 
-def cohorts(students):
+def class_cohorts(students):
     classes={}
     for row in students:classes.setdefault(row['class_id'],[]).append(row)
     groups=[(str(rows[0].get('grade') or '')+' '+rows[0]['class_name'], rows) for rows in sorted(classes.values(),key=lambda rows:(str(rows[0].get('grade') or ''),[int(t) if t.isdigit() else t for t in re.split(r'(\d+)',rows[0]['class_name'])]))]
-    return groups+[('当前范围合计',students)]
+    return groups
 
 
 def tables(data):
@@ -179,17 +179,19 @@ def tables(data):
     item_rows=[]
     for row in sorted(students,key=lambda r:(str(r.get('grade') or ''),r['class_name'],r['candidate_number'])):
         value={k:row.get(k) for k in ('candidate_number','name','grade','class_name')}
-        value.update(state=STATUSES[row['status']],total=row['total'] if row['status']!='absent' else None,objective=subtotal(row,objective),subjective=subtotal(row,subjective),converted=row.get('converted_score') if row['status']!='absent' else None)
+        value.update(state=STATUS_NAMES[row['status']],total=row['total'] if has_answer(row) else None,objective=subtotal(row,objective),subjective=subtotal(row,subjective),converted=row.get('converted_score') if has_answer(row) else None)
         for q in qs:
             value[q['id']]=score(row,q)
-            if q['type']!='subjective':value[q['id']+'-answer']=(''.join(row['answers'][q['id']]) or '留空') if q['id'] in row['answers'] else None
+            if q['type']!='subjective':value[q['id']+'-answer']=(''.join(row['answers'][q['id']]) or '留空') if has_answer(row) and q['id'] in row['answers'] else None
         item_rows.append(value)
     result={'items':ReportTable(REPORT_NAMES['items'],item_columns,item_rows,5)}
-    average_columns=[leaf('class','班级',22),leaf('records','应考人数'),leaf('completed','已结分'),leaf('absent','缺考'),leaf('unscanned','未扫描'),leaf('pending','待结分')]
+    average_columns=[leaf('class','班级',22),leaf('records','应考人数'),leaf('completed','已结分'),leaf('absent','缺考'),leaf('unscanned','未扫描'),leaf('pending','待结分'),leaf('duplicate_subject',STATUS_NAMES['duplicate_subject'],16)]
     average_columns += [group(qtitle(q),[leaf(q['id'],'均分'),leaf(q['id']+'-rate','得分率（%）',15)]) for q in qs]
     averages=[]
-    for name,rows in cohorts(students):
-        value={'class':name,'records':len(rows),**{s:sum(r['status']==s for r in rows) for s in STATUSES}}
+    unique_students=unique_answer_rows(students)
+    cs=class_cohorts(students)+[('当前范围合计',unique_students)]
+    for name,rows in cs:
+        value={'class':name,'records':len(rows),**{s:sum(r['status']==s for r in rows) for s in STATUS_NAMES}}
         for q in qs:
             values=[v for row in rows if (v:=score(row,q)) is not None];average=mean(values)
             value[q['id']]=average;value[q['id']+'-rate']=percent(sum(values),len(values)*q['points'])
@@ -199,9 +201,10 @@ def tables(data):
     question_columns=[leaf('question','题号',24),leaf('answer','标准答案',14),leaf('points','满分'),leaf('analyzed','评分人数'),leaf('respondents','作答人数'),leaf('maximum','最大值'),leaf('minimum','最小值'),leaf('average','平均分'),leaf('deviation','标准差'),leaf('rate','得分率（%）',15),leaf('full_rate','满分率（%）',15),leaf('zero_rate','零分率（%）',15),leaf('difficulty','难度')]
     question_columns += [group(option,[leaf(option+'-count','人数'),leaf(option+'-rate','选率（%）',14)]) for option in [*options,'多选','留空']]
     analyzed=[]
+    sample=[row for row in unique_students if has_answer(row)]
     for q in qs:
-        values=[v for row in students if (v:=score(row,q)) is not None]
-        answers=[row['answers'][q['id']] for row in students if q['id'] in row['answers']]
+        values=[v for row in sample if (v:=score(row,q)) is not None]
+        answers=[row['answers'][q['id']] for row in sample if q['id'] in row['answers']]
         average=mean(values)
         value={'question':qtitle(q),'answer':''.join(q.get('answer',[])) or ('待录入' if q['type']!='subjective' else None),'points':q['points'],'analyzed':len(values),'respondents':len(answers) if q['type']!='subjective' else None,'maximum':max(values,default=None),'minimum':min(values,default=None),'average':average,'deviation':rounded(pstdev(values)) if values else None,'rate':percent(sum(values),len(values)*q['points']),'full_rate':percent(sum(v==q['points'] for v in values),len(values)),'zero_rate':percent(values.count(0),len(values)),'difficulty':rounded(sum(values)/(len(values)*q['points'])) if values and q['points'] else None}
         if q['type']!='subjective':
@@ -210,7 +213,7 @@ def tables(data):
                 value[option+'-count']=count;value[option+'-rate']=percent(count,len(answers))
         analyzed.append(value)
     result['questions']=ReportTable(REPORT_NAMES['questions'],question_columns,analyzed)
-    cs=cohorts(students);key='converted_score' if data['metric']=='converted' else 'total'
+    key='converted_score' if data['metric']=='converted' else 'total'
     eligible=lambda rows:[r for r in rows if r['status']=='completed' and r.get(key) is not None]
     ranks=[]
     for limit in data['rank_limits']:

@@ -18,7 +18,9 @@ def class_totals(data,include_absent=False):
                 cnt=2 if score.get('status')=='duplicate_subject' else (1 if (score.get('submission_id') or score.get('status')!='unscanned') else 0)
             subject_actual[sid]+=cnt
             subject_entries.setdefault(sid,[]).append((gid,score,cnt))
-        duplicate=[sid for sid,count in subject_actual.items() if count>1]
+        # A single displayed card may already have a conflict in a sibling card.
+        duplicate=[sid for sid,count in subject_actual.items()
+                   if count>1 or any(score['status']=='duplicate_subject' for _,score,_ in subject_entries[sid])]
         effective_entries=[]
         for sid,entries in subject_entries.items():
             if sid in duplicate:continue

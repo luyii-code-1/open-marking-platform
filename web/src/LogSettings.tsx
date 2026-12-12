@@ -9,7 +9,8 @@ type Syslog = {
 }
 type Settings = {
   revision: number; request_retention_days: number; syslog: Syslog
-  delivery?: { last_error: string | null; last_success_at: string | null }
+  delivery?: { last_error: string | null; last_success_at: string | null
+    expired_unsent?: { count: number; first: string; last: string; at: string } | null }
 }
 
 const facilities = ['kern','user','mail','daemon','auth','syslog','lpr','news','uucp','clock','authpriv',
@@ -22,6 +23,7 @@ export default function LogSettings() {
   const [pending, setPending] = useState<'save' | 'test' | null>(null)
   const transport = Form.useWatch(['syslog', 'transport'], form)
   const enabled = Form.useWatch(['syslog', 'enabled'], form)
+  const gap = settings.data?.delivery?.expired_unsent
   useEffect(() => { if (settings.data) form.setFieldsValue(settings.data) }, [form, settings.data])
 
   async function save(values: Settings) {
@@ -79,6 +81,8 @@ export default function LogSettings() {
         <Input.TextArea rows={3} maxLength={32768} placeholder="留空使用系统信任库" />
       </Form.Item>
       {settings.data.delivery?.last_error && <Alert type="warning" showIcon message={settings.data.delivery.last_error} />}
+      {gap && <Alert type="warning" showIcon message={`累计 ${gap.count} 条访问日志到期时未能转发`}
+        description={`涉及 ${new Date(gap.first).toLocaleString()} 至 ${new Date(gap.last).toLocaleString()} 的记录。可在操作审计中核对各批次。`} />}
       {settings.data.delivery?.last_success_at && <Typography.Paragraph type="secondary">
         最近发送于 {new Date(settings.data.delivery.last_success_at).toLocaleString()}
       </Typography.Paragraph>}

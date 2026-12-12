@@ -15,10 +15,10 @@ from .exam_status import project_views
 from .export_tables import ExportTable, FileFormat, table_response, ranking_response
 from .review import results_for
 from .room_tags import includes
-from .result_filters import ResultFilters,result_filter_query,filter_rows,filter_options
+from .result_filters import (STATUS_NAMES, ResultFilters, result_filter_query, filter_rows,
+                             filter_options, summary_school, unique_answer_rows, has_answer)
 
 router=APIRouter(prefix='/api/v1')
-STATUS_NAMES={'completed':'已完成','pending':'待结分','absent':'缺考','unscanned':'未扫描','duplicate_subject':'同科答卷重复'}
 
 
 def rounded(value):
@@ -36,28 +36,31 @@ def _actual_answer(row):
     return bool(row.get('submission_id')) or row.get('status') != 'unscanned'
 
 
-def _summary_school(row, project_schools):
-    # Legacy rows can carry the project's entire list of schools as a fallback.
-    schools = set(row.get('school_tags') or project_schools)
-    return next(iter(schools)) if len(schools) == 1 else None
+def _project_schools(db, group):
+    subject = get(db, group.get('subject_id'), 'subjects') or {}
+    project = get(db, subject.get('project_id'), 'projects') or {}
+    return project.get('school_tags') or []
 
 
 def _mark_other_card_duplicates(db, group, current, rows):
     """A single-card drill-down must exclude the same anomalies as the project."""
-    siblings = [g for g in find(db, 'groups', subject_id=group['subject_id'])
-                if g['id'] != group['id'] and g.get('template_id')]
-    if not siblings or not rows:
+    if not rows:
         return rows
-    if current['role'] not in ('admin', 'manager'):
+    siblings = [g for g in find(db, 'groups', subject_id=group['subject_id'])
+                if g['id'] != group['id'] and g.get('template_id')] if group.get('subject_id') else []
+    if siblings and current['role'] not in ('admin', 'manager'):
         from .visibility import result_groups
         visible = result_groups(db, current['id'])
         siblings = [g for g in siblings if g['id'] in visible]
     elsewhere = {r['student_id'] for g in siblings
                  for r in results_for(db, g['id'], current, convert_scores=False) if _actual_answer(r)}
+    # Older published snapshots may contain raw marks for same-card duplicates.
+    counts = Counter(r['student_id'] for r in rows if _actual_answer(r))
     return [
         {**r, 'status': 'duplicate_subject', 'total': None, 'converted_score': None,
-         'scored_total': None, 'partial': False}
-        if r['student_id'] in elsewhere and _actual_answer(r) else r for r in rows
+         'scored_total': None, 'scored_questions': 0, 'partial': False, 'scores': dict.fromkeys(r.get('scores') or {})}
+        if _actual_answer(r) and (r['student_id'] in elsewhere or counts[r['student_id']] > 1
+                                  or r['status'] == 'duplicate_subject') else r for r in rows
     ]
 
 
@@ -71,9 +74,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
     project_schools=list(project.get('school_tags') or [])
-    rows=filter_rows(scope_rows,filters,room_tag_id)
-    if filters and filters.school_tags:
-        rows = [r for r in rows if _summary_school(r, project_schools) in filters.school_tags]
+    rows=filter_rows(scope_rows,filters,room_tag_id,project_schools)
     if filters and filters.group_ids and group_id not in filters.group_ids:rows=[]
     maximum=sum(q['points'] for q in template['questions'])
     from .conversion_bindings import resolve as resolve_conversion
@@ -100,7 +101,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     for cid in sorted({r['class_id'] for r in rows}):
         cohort=[r for r in rows if r['class_id']==cid]
         by_class.append({'id':cid,'name':cohort[0]['class_name'],'grade':cohort[0]['grade'],**summarize(cohort)})
-    unique_rows=list({r.get('submission_id') or r['student_id']:r for r in rows}.values())
+    unique_rows=unique_answer_rows(rows)
     questions=[]
     for q in template['questions']:
         values=[r['scores'][question_label(q)] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
@@ -134,7 +135,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     summary=summarize(unique_rows)
     school_buckets={}
     for row in unique_rows:
-        if sc := _summary_school(row, project_schools):
+        if sc := summary_school(row, project_schools):
             school_buckets.setdefault(sc,[]).append(row)
     schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
     is_pub=bool(group.get('frozen'))
@@ -169,7 +170,7 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
             db.execute('BEGIN')
             return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
 
-    return cached_json('analysis-group-v2', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('analysis-group-v3', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 def project_result_groups(db,identifier,current):
@@ -224,9 +225,7 @@ def project_rows(db,identifier,current,group_ids=None,class_ids=None):
                     student[k]=primary[k]
                 student['_priority']=priority
             for row in srows:
-                row_schools=list(row.get('school_tags') or [])
-                if not row_schools and len(project.get('school_tags') or [])==1:
-                    row_schools=list(project['school_tags'])
+                row_schools=list(row.get('school_tags') or project.get('school_tags') or [])
                 student['school_tags']=list(dict.fromkeys([*(student.get('school_tags') or []),*row_schools]))
                 student['class_tags']=list(dict.fromkeys([*(student.get('class_tags') or []),*(row.get('class_tags') or [])]))
             if len(actual)>1 or any(r.get('status')=='duplicate_subject' for r in actual):
@@ -281,16 +280,20 @@ def result_filter_options(group_id:str|None=None,project_id:str|None=None,curren
     if bool(group_id)==bool(project_id):raise HTTPException(422,'请选择一个题卡或考试范围')
     with connect() as db:
         db.execute('BEGIN')
+        project_schools=()
         if group_id:
             rows=results_for(db,group_id,current)
             group=require(db,group_id,'groups');subject=get(db,group.get('subject_id'),'subjects') or {}
+            project_schools=(get(db,subject.get('project_id'),'projects') or {}).get('school_tags') or []
+            if group.get('frozen'):
+                rows=_mark_other_card_duplicates(db,group,current,rows)
             groups=[{'id':group['id'],'subject':subject.get('name',''),'name':group['name']}]
         else:
             from .class_ranking import class_totals
             data=class_totals(project_rows(db,project_id,current));rows=data['students']
             groups=[{**column,'name':' · '.join(v for v in (column['subject'],column['grade'],column['group']) if v)} for column in data['columns']]
         from .class_memberships import class_rows
-        return {**filter_options(class_rows(rows,expand=True)),'groups':groups}
+        return {**filter_options(class_rows(rows,expand=True),project_schools),'groups':groups}
 
 
 def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school_tag=None):
@@ -342,10 +345,10 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
         rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if ((subject['id'],r['student_id']) in dup_by_subject and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
         if school_tag:
-            rows=[r for r in rows if school_tag in (r.get('school_tags') or project.get('school_tags') or [])]
+            rows=[r for r in rows if summary_school(r, base['project_schools']) == target_school]
         school_buckets={}
         for row in rows:
-            for school in (row.get('school_tags') or project.get('school_tags') or []):
+            if school := summary_school(row, base['project_schools']):
                 school_buckets.setdefault(school,[]).append(row)
         for kind,cohort_key,label,subset,extra in [
             ('card',group['id'],group['name'],rows,{'grade':grades.get(group.get('grade_id'),{}).get('name',''),'grade_id':group.get('grade_id')}),
@@ -519,7 +522,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                     'full_score': sum(q['points'] for q in template.get('questions', [])),
                 }
                 if school_tag:
-                    rows = [r for r in rows if school_tag == _summary_school(r, project_schools)]
+                    rows = [r for r in rows if school_tag == summary_school(r, project_schools)]
                 for row in class_rows(rows, expand=True):
                     if row.get('class_id'):
                         class_options[row['class_id']] = {
@@ -542,7 +545,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                     student_ids.add(row['student_id'])
                     if _actual_answer(row) and actual[(meta['subject_id'], row['student_id'])] > 1:
                         row['status'] = 'duplicate_subject'
-                    if school := _summary_school(row, project_schools):
+                    if school := summary_school(row, project_schools):
                         schools.setdefault(school, []).append(row)
                 stats = _overview_card(rows, meta['full_score'], include_absent)
                 subjects_summary.append({
@@ -575,15 +578,15 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                 },
             }
 
-    return cached_json('project-overview-v2', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('project-overview-v3', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 @router.get('/analysis/overview/export')
-def export_overview(scope_ids:str='',project_id:str|None=None,group_id:str|None=None,format:FileFormat='csv',current=Depends(user)):
+def export_overview(scope_ids:str='',project_id:str|None=None,group_id:str|None=None,format:FileFormat='csv',current=Depends(user),school_tag:str|None=None):
     requested=set(scope_ids.split(',')) if scope_ids else None
     with connect() as db:
         db.execute('BEGIN')
-        rows=overview_rows(db,current,project_id,group_id)
+        rows=overview_rows(db,current,project_id,group_id,school_tag=school_tag)
     if requested is not None:
         if requested-set(row['id'] for row in rows):raise HTTPException(403,'对比范围不存在或不可访问')
         rows=[row for row in rows if row['id'] in requested]
@@ -624,7 +627,9 @@ def export_results(group_id: str, room_tag_id: str | None = None, current=Depend
         db.execute('BEGIN')
         group = question_export_scope(db,current,group_id,filters.class_ids)
         from .gradebook import published_rows
-        students = filter_rows(published_rows(db, group, current) if group.get('frozen') else results_for(db, group_id, current),filters,room_tag_id)
+        rows = published_rows(db, group, current) if group.get('frozen') else results_for(db, group_id, current)
+        rows = _mark_other_card_duplicates(db, group, current, rows)
+        students = filter_rows(rows,filters,room_tag_id,_project_schools(db, group))
         table = question_score_table(db, group, students, '小题分')
     return table_response(table, 'results', format)
 
@@ -689,7 +694,9 @@ def answer_details(group_id:str,question_id:str,room_tag_id:str|None=None,includ
     from .room_tags import includes
     with connect() as db:
         db.execute('BEGIN')
-        rows=filter_rows(results_for(db,group_id,current,convert_scores=False),filters,room_tag_id)
+        group=require(db,group_id,'groups')
+        scope=_mark_other_card_duplicates(db,group,current,results_for(db,group_id,current,convert_scores=False))
+        rows=unique_answer_rows(filter_rows(scope,filters,room_tag_id,_project_schools(db, group)))
         q=detail_question(db,group_id,question_id)
         subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
         label=question_label(q)
@@ -702,7 +709,7 @@ def answer_details(group_id:str,question_id:str,room_tag_id:str|None=None,includ
             sub=subs.get(r.get('submission_id'))
             item={k:r[k] for k in ('student_id','candidate_number','name','class_name','status')}
             item['score']=r['scores'].get(label)
-            if sub and r['status']!='absent':
+            if sub and has_answer(r):
                 tid=sub['template_id']
                 if tid not in versions:
                     versions[tid]={question_label(v):v for v in require(db,tid,'templates')['questions']}

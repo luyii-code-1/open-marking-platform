@@ -1,7 +1,7 @@
 import io
 from uuid import uuid4
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook,load_workbook
 from server import db
 from server.main import app
 from server.conversion import convert,import_table
@@ -33,16 +33,25 @@ def test_gradebook_publications_duplicates_preview_and_scope(tmp_path,monkeypatc
             submission={'template_id':template['id'],'group_id':group['id'],'student_id':student['id'],'candidate_number':'001','pages':[page['id']],'status':'ready'}
             db.put(connection,'submissions',submission)
         query={'project_id':project['id']}
-        assert client.get('/api/v1/gradebook',params=query,headers=headers).json()['total']==0
+        live=client.get('/api/v1/gradebook',params=query,headers=headers).json()
+        assert live['total']==1 and live['unpublished_count']==1
+        assert live['in_progress'] and not live['all_published']
         draft=client.get('/api/v1/gradebook',params={**query,'group_id':group['id']},headers=headers).json()
         assert draft['rows'][0]['total']==10 and draft['rows'][0]['rank']==1
+        assert live['rows']==draft['rows']
         assert client.get('/api/v1/gradebook',params={'project_id':other['id'],'group_id':group['id']},headers=headers).status_code==404
         with db.connect() as connection:
             group['frozen']=True;db.put(connection,'groups',group)
         preview=client.get('/api/v1/gradebook',params=query,headers=headers).json()
         assert preview['total']==1 and preview['rows'][0][subject['id']]==10
+        assert preview['all_published'] and not preview['in_progress'] and preview['unpublished_count']==0
         assert client.get('/api/v1/gradebook',params={**query,'format':'xlsx'},headers=headers).status_code==409
-        assert client.get('/api/v1/gradebook',params={**query,'format':'xlsx','preview_version':preview['version']},headers=headers).status_code==200
+        export=client.get('/api/v1/gradebook',params={**query,'format':'xlsx','preview_version':preview['version']},headers=headers)
+        assert export.status_code==200
+        sheet=load_workbook(io.BytesIO(export.content)).active
+        headers_row, student_row = sheet.values
+        record=dict(zip(headers_row,student_row))
+        assert (record['准考证号'],record['总分'],record['范围排名'])==('001',10,1)
         changed={**query,'columns':'name,total','format':'csv','preview_version':preview['version']}
         assert client.get('/api/v1/gradebook',params=changed,headers=headers).status_code==409
         with db.connect() as connection:db.put(connection,'submissions',{k:v for k,v in submission.items() if k!='id'})

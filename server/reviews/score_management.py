@@ -33,6 +33,31 @@ class Decision:
                 'invalidated_tasks': len(self.retired)}
 
 
+def answer_state(db, submission, question):
+    """Bind score management and exception decisions to the same answer state."""
+    submission_id, question_id = submission['id'], question['id']
+    override = submission.get('subjective_overrides', {}).get(question_id)
+    slice_id = submission.get('answer_slice_ids', {}).get(question_id)
+    tasks = tasks_for_answer(db, submission_id, question_id)
+    allocations = [(row[0], row[1]) for row in db.execute(
+        'SELECT user_id, round FROM review_allocations WHERE submission_id=? AND question_id=? ORDER BY round',
+        (submission_id, question_id),
+    )]
+    stored = db.execute('SELECT final_cents FROM review_results WHERE submission_id=? AND question_id=?',
+                        (submission_id, question_id)).fetchone()
+    before = override if override is not None else (stored[0] if stored else None)
+    regrades = [tuple(row) for row in db.execute(
+        'SELECT task_id, position FROM regrade_queue WHERE task_id=ANY(?::text[]) ORDER BY task_id',
+        ([task['id'] for task in tasks],),
+    )]
+    snapshot = [submission_id, question, slice_id, submission.get('pages'),
+                submission.get('region_overrides', {}).get(question_id), before, override, allocations, regrades,
+                [(t['id'], t['status'], t.get('score_revision'), t.get('score_cents'), t.get('review_round'),
+                  t.get('answer_slice_id'), t.get('exception_assignment'), t.get('user_id'),
+                  t.get('exception_report_id')) for t in tasks]]
+    return tasks, dict(allocations), before, snapshot
+
+
 def inspect(db, template_id, body):
     template = require(db, template_id, 'templates')
     writable(db, 'templates', template)
@@ -73,26 +98,12 @@ def inspect(db, template_id, body):
         if force and (str(items[0].answer_slice_id) if items[0].answer_slice_id else None) != slice_id:
             raise HTTPException(409, '作答切片已有更新，请刷新后重新核定')
 
-        tasks = tasks_for_answer(db, submission_id, question_id)
-        allocations = [(row[0], row[1]) for row in db.execute(
-            'SELECT user_id, round FROM review_allocations WHERE submission_id=? AND question_id=? ORDER BY round',
-            (submission_id, question_id),
-        )]
-        stored = db.execute('SELECT final_cents FROM review_results WHERE submission_id=? AND question_id=?',
-                            (submission_id, question_id)).fetchone()
-        before = override if override is not None else (stored[0] if stored else None)
-        regrades = [tuple(row) for row in db.execute(
-            'SELECT task_id, position FROM regrade_queue WHERE task_id=ANY(?::text[]) ORDER BY task_id',
-            ([task['id'] for task in tasks],),
-        )]
+        tasks, allocations, before, state = answer_state(db, submission, question)
         selected = {str(item.task_id) for item in items}
-        decision = calculate(submission, question, str(items[0].task_id), tasks, dict(allocations),
+        decision = calculate(submission, question, str(items[0].task_id), tasks, allocations,
                              before, body.action, selected, items[0].score)
         decisions.append(decision)
-        snapshot.append([submission_id, question, slice_id, submission.get('pages'),
-                         submission.get('region_overrides', {}).get(question_id), before, override, allocations, regrades,
-                         [(t['id'], t['status'], t.get('score_revision'), t.get('score_cents'), t.get('review_round'),
-                           t.get('answer_slice_id'), t.get('exception_assignment')) for t in tasks]])
+        snapshot.append(state)
     return decisions, snapshot
 
 

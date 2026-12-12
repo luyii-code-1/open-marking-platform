@@ -335,6 +335,70 @@ internal static class ScannerBridgeSelfTest
             && queue.Pages(incomplete.Id).Count == 1, "Resume changed the uploaded sheet or filled a historical missing face.");
     }
 
+    private static async Task CheckDuplexOrderAndBatchStorage(string settingsRoot)
+    {
+        const string server = "https://order.example/api/v1/";
+        var queue = new LocalQueue(Path.Combine(settingsRoot,"duplex-order"));
+        var anchor = new BatchRow {
+            Id = Guid.NewGuid().ToString(), LocalGroupId = Guid.NewGuid().ToString(),
+            ServerUrl = server, GroupId = "group", ProjectId = "project", TemplateId = "template",
+            TemplateRevision = 1, Sides = 2, CaptureMode = "duplex", DuplexFirstSide = "front",
+            TemplateJson = """{"layout_version":3,"statistics_sheet":true,"candidate_length":0}"""
+        };
+        queue.AddBatch(anchor);
+        queue.SaveDesktopBatch(anchor);
+        using var front = new System.Drawing.Bitmap(48,64);
+        using var back = new System.Drawing.Bitmap(48,64);
+        front.SetPixel(5,5,System.Drawing.Color.Black);
+        back.SetPixel(5,5,System.Drawing.Color.White);
+        using var controller = new DesktopController(queue,selfTest:true);
+        try
+        {
+            foreach (var first in new[]{"back","front"})
+            {
+                var current = queue.FindBatch(anchor.Id,server)!;
+                DuplexOrder.BindCapture(current,first,startsNewSheet:true);
+                var error = await controller.Capture(current, async receive => {
+                    await receive(first=="front" ? front : back);
+                    await receive(first=="front" ? back : front);
+                },"auto",resumeInScope:true);
+                Check(error is null,"A changed output order could not start a new physical sheet.");
+            }
+        }
+        finally { await controller.Close(); }
+
+        queue = new LocalQueue(queue.Root);
+        var batches = queue.Batches(server,anchor.ProjectId);
+        var original = batches.Single(b=>b.Id==anchor.Id);
+        var resumed = batches.Single(b=>b.Id!=anchor.Id);
+        Check(original.DuplexFirstSide=="back" && resumed.DuplexFirstSide=="front",
+            "Resume rewrote a historical sheet or ignored the new output order.");
+        var originalPages = queue.Pages(original.Id).ToDictionary(p=>p.Side);
+        Check(originalPages.Count==2 && originalPages["front"].Sha256!=originalPages["back"].Sha256
+            && queue.Pages(resumed.Id).Count==2 && queue.Pages(resumed.Id).All(p=>p.Sha256==originalPages[p.Side].Sha256),
+            "Front and back were swapped between capture sessions.");
+        foreach (var invalid in new[] { "", "front" })
+        {
+            bool refused = false;
+            try { DuplexOrder.BindCapture(original,invalid,startsNewSheet:false); }
+            catch(InvalidOperationException) { refused = true; }
+            Check(refused,"An invalid order was allowed to change an existing physical unit.");
+        }
+        Check(ReferenceEquals(original.TemplateJson,resumed.TemplateJson) && resumed.TemplateJson==anchor.TemplateJson,
+            "The shared template snapshot was lost or loaded more than once.");
+        Check(queue.FindBatch(anchor.Id,server+"other")==null && queue.FindBatch(anchor.Id,server,project:"other")==null
+            && queue.Batches(server,group:"other").Count==0 && queue.Batches(server,summaries:true).All(b=>b.TemplateJson=="{}"),
+            "Batch lookup crossed scopes or fetched template bodies for summaries.");
+        resumed.LocalPairsJson = """[{"candidate_number":"001"},{"candidate_number":"002"}]""";
+        queue.SaveDesktopBatch(resumed);
+        queue.BatchStatus(resumed.Id,"local_paired");
+        Check(queue.HasPairedCandidate(original,"001") && queue.HasPairedCandidate(original,"002")
+            && !queue.HasPairedCandidate(resumed,"001") && !queue.HasPairedCandidate(original,"003"),
+            "Indexed candidate lookup lost a legacy number or matched its own batch.");
+        queue.BatchStatus(resumed.Id,"frozen");
+        Check(!queue.HasPairedCandidate(original,"001"),"A frozen batch counted as paired.");
+    }
+
     private static async Task CheckStatisticsUnitPool(string settingsRoot)
     {
         const string server = "https://statistics.example/api/v1/";
@@ -455,10 +519,12 @@ internal static class ScannerBridgeSelfTest
         System.IO.Directory.CreateDirectory(settingsRoot);
         try
         {
+            QueueRecoverySelfTest.Run(settingsRoot);
             await CheckDeviceCancellation(settingsRoot, ignoreStop: false);
             await CheckDeviceCancellation(settingsRoot, ignoreStop: true);
             await CheckDeviceOutputTimeout(settingsRoot);
             await CheckCaptureResume(settingsRoot);
+            await CheckDuplexOrderAndBatchStorage(settingsRoot);
             await CheckReviewQueue(settingsRoot);
             await CheckStatisticsReceipts(settingsRoot);
             await CheckStatisticsUnitPool(settingsRoot);
@@ -473,7 +539,7 @@ internal static class ScannerBridgeSelfTest
             local.AddBatch(oldStatisticsBatch);
             local.SaveDesktopBatch(oldStatisticsBatch);
             Check(DesktopController.RefreshBatchStatisticsMode(oldStatisticsBatch, statisticsGroup), "An old numbered statistics batch did not gain the recognition mode.");
-            local.UpdateBatchStatisticsMode(oldStatisticsBatch.Id);
+            local.UpdateBatchStatisticsMode(oldStatisticsBatch);
             var upgraded = JsonSerializer.Deserialize<JsonElement>(new LocalQueue(settingsRoot).Batches().Single(b=>b.Id==oldStatisticsBatch.Id).TemplateJson);
             Check(upgraded.GetProperty("statistics_mode").GetBoolean() && upgraded.GetProperty("candidate_length").GetInt32()==3 && upgraded.GetProperty("layout_version").GetInt32()==3,
                 "Statistics metadata update altered the original batch template geometry.");

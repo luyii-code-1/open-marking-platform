@@ -1,7 +1,6 @@
 """Deployment database snapshots. Run inside the Linux API container via stdin."""
 import argparse
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -76,6 +75,7 @@ def export(path):
 
 
 def deployment_backup(root, action, release):
+    import fcntl
     release_id(release)
     backups = root / 'backups'
     directory = backups / '.deployments'
@@ -120,11 +120,14 @@ def deployment_backup(root, action, release):
             finally:
                 staged.unlink(missing_ok=True)
             return {'backup': str(snapshot), 'result': 'rebuilt' if info else 'created'}
-        if action != 'complete':
+        if action not in ('complete', 'status'):
             raise ValueError('不支持的备份操作')
         if info is None:
             raise ValueError('该版本尚无已验证的部署备份')
         live_identity = verify(snapshot, info['sha256'])
+        if action == 'status':
+            return {'backup': str(snapshot), 'current': current == release,
+                    'pending': bool(state.get('retire')), 'removed': info.get('removed', [])}
 
         # The deployment journal owns only the snapshots it created.
         obsolete = {}
@@ -142,17 +145,24 @@ def deployment_backup(root, action, release):
                 if identity(path.stat(follow_symlinks=False)) != old_identity:
                     raise ValueError(f'备份文件已变化：{path.name}')
                 removed.append(path)
+            # Register the verified replacement *before* the first external
+            # deletion. A retry after process death can finish the retire list
+            # without ever pointing current at an already removed backup.
+            if current != release:
+                info['removed'] = [path.name for path in removed]
+                state.update(current=release, retire=[key for key in records if key != release])
+                write_json(state_path, state)
             for path in removed:
                 path.unlink()
             sync_directory(backups)
             state.update(current=release, records={release: info}, retire=[])
             write_json(state_path, state)
-        return {'backup': str(snapshot), 'removed': [path.name for path in removed]}
+        return {'backup': str(snapshot), 'removed': info.get('removed', [path.name for path in removed])}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('prepare', 'complete'))
+    parser.add_argument('action', choices=('prepare', 'complete', 'status'))
     parser.add_argument('release')
     args = parser.parse_args()
     try:

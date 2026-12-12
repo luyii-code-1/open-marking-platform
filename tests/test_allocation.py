@@ -137,12 +137,14 @@ def test_hot_progress_reads_and_equal_size_roster_change(tmp_path, monkeypatch):
             db.put(conn, 'submissions', {**first, 'status': 'absent'})
         client.post('/api/v1/assignments', json={**scope, 'user_ids': [teachers[0][0]]}, headers=admin).raise_for_status()
         verbs = []
-        original = db.Connection.execute
+        # db.Connection is a typing protocol. Trace the adapter used by this test.
+        connection_type = type(conn)
+        original = connection_type.execute
         def trace(conn, sql, *args, **kwargs):
             if sql.startswith('BEGIN'):
                 verbs.append(sql)
             return original(conn, sql, *args, **kwargs)
-        monkeypatch.setattr(db.Connection, 'execute', trace)
+        monkeypatch.setattr(connection_type, 'execute', trace)
         for path, params, headers in (
             ('/review-progress', scope, teachers[0][1]),
             ('/review-task-progress', {}, teachers[0][1]),
@@ -221,8 +223,11 @@ def test_weighted_quotas_skip_and_reallocation(tmp_path,monkeypatch):
         assert regrade_progress()==(1,6,16.7,2,3,10)
         last=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[1][1]).json()
         assert last['id']==completed[2]['id']
-        for task, expected in ((last,(2,6,33.3,1,3,10.67)), (revisited,(3,6,50,0,3,11.33))):
-            assert client.post('/api/v1/tasks/'+task['id']+'/score',json={'score':12,'idempotency_key':str(uuid.uuid4())},headers=teachers[1][1]).status_code==200
+        for previous, expected in ((last,(2,6,33.3,1,3,10.67)), (revisited,(3,6,50,0,3,11.33))):
+            task=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[1][1]).raise_for_status().json()
+            assert task['id']==previous['id']
+            payload={'score':12,'idempotency_key':str(uuid.uuid4()),'offline_protocol':1,'base_score_revision':task['score_revision']}
+            assert client.post('/api/v1/tasks/'+task['id']+'/score',json=payload,headers=teachers[1][1]).status_code==200
             assert regrade_progress()==expected
         with db.connect() as connection:
             assert connection.execute('SELECT COUNT(*) FROM scores WHERE user_id=?',(teachers[1][0],)).fetchone()[0]==5
@@ -247,6 +252,8 @@ def test_fixed_arbiter_has_access_and_cannot_mark_first(tmp_path,monkeypatch):
         admin,teachers=setup(client,4)
         scope=seed(1,'double')
         assignment={**scope,'user_ids':[teachers[0][0],teachers[1][0]],'arbitration_mode':'fixed','arbitrator_ids':[teachers[2][0]]}
+        invalid={**assignment,'arbitrator_ids':[teachers[0][0]]}
+        assert client.post('/api/v1/assignments',json=invalid,headers=admin).status_code==422
         response=client.post('/api/v1/assignments',json=assignment,headers=admin)
         assert response.status_code==200,response.text
         assert client.get('/api/v1/templates',headers=teachers[2][1]).json()[0]['id']==scope['template_id']
@@ -272,13 +279,15 @@ def test_fixed_arbiter_has_access_and_cannot_mark_first(tmp_path,monkeypatch):
         assert progress['my_regrade_pending']==1 and progress['my_average']==10 and progress['question_progress']==100
         blocked=client.post('/api/v1/results/publish',json={'group_id':group_id},headers=admin)
         assert blocked.status_code==409 and '重阅' in blocked.text
-        assert client.post('/api/v1/tasks/'+first['id']+'/score',json={'score':11,'idempotency_key':str(uuid.uuid4())},headers=teachers[0][1]).status_code==200
+        regrade=client.post('/api/v1/tasks/claim',json=scope,headers=teachers[0][1]).raise_for_status().json()
+        assert regrade['id']==first['id'] and regrade['regrading']
+        payload={'score':11,'idempotency_key':str(uuid.uuid4()),'offline_protocol':1,'base_score_revision':regrade['score_revision']}
+        assert client.post('/api/v1/tasks/'+first['id']+'/score',json=payload,headers=teachers[0][1]).status_code==200
         progress=client.get('/api/v1/review-progress',params=scope,headers=teachers[0][1]).raise_for_status().json()
         assert progress['my_completed']==1 and progress['my_progress']==100 and progress['my_regrade_pending']==0
         assert client.post('/api/v1/results/publish',json={'group_id':group_id},headers=admin).status_code==200
         assert client.post('/api/v1/tasks/'+first['id']+'/regrade-from',json={'reason':'再次检查'},headers=teachers[0][1]).status_code==409
-        invalid={**assignment,'arbitrator_ids':[teachers[0][0]]}
-        assert client.post('/api/v1/assignments',json=invalid,headers=admin).status_code==422
+        assert client.post('/api/v1/assignments',json=assignment,headers=admin).status_code==409
 
 def test_weighted_arbitration_pool(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path)

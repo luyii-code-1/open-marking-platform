@@ -18,6 +18,43 @@ from server.observability.log_settings import SyslogConfig
 from tests.test_scanner_auth import initialize
 
 
+def test_expiry_accounts_for_only_unsent_eligible_requests(tmp_path, monkeypatch):
+    from server.observability import log_settings
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    db.initialize()
+    config = log_settings.LogSettings(revision=1, request_retention_days=1,
+        syslog={'host': '127.0.0.1', 'enabled': True, 'sources': ['requests'], 'minimum_level': 'error'})
+    forwarder = syslog.Forwarder(tmp_path)
+    with db.connect() as conn:
+        def insert(key, code, date):
+            conn.execute("""INSERT INTO request_log(id,method,route,status,duration_ms,created)
+                VALUES(?, 'GET', '/example', ?, 10, ?)""", (key, code, date))
+        insert('prior', 503, '2020-01-01T00:00:00+00:00')
+        db.put(conn, log_settings.SETTINGS_KIND, {'id': log_settings.SETTINGS_ID, **config.model_dump(mode='json')})
+        syslog.settings_changed(conn, log_settings.LogSettings(), config)
+        insert('filtered', 200, '2020-01-02T00:00:00+00:00')
+        insert('expired', 500, '2020-01-03T00:00:00+00:00')
+        insert('live', 501, syslog.now())
+    def offline(*args):
+        raise OSError('offline')
+    monkeypatch.setattr(syslog, 'send', offline)
+    forwarder.tick()
+    delivered = []
+    monkeypatch.setattr(syslog, 'send', lambda _, batch: delivered.extend(batch))
+    forwarder.next_purge = 0
+    forwarder.tick()
+    assert len(delivered) == 1 and b'live' in delivered[0]
+    with db.connect() as conn:
+        state = log_settings.delivery_state(conn)
+        gap = state['expired_unsent']
+        assert gap['count'] == 1
+        assert gap['first'] == gap['last'] == '2020-01-03T00:00:00+00:00'
+        assert not state['last_error']
+        rows = conn.execute("SELECT body FROM audit WHERE action='logging.requests_expired_unsent'").fetchall()
+        assert [json.loads(row[0]) for row in rows] == [gap]
+        assert conn.execute('SELECT count(*) FROM request_log').fetchone()[0] == 1
+
+
 def receive_messages(listener):
     conn, _ = listener.accept()
     with conn:

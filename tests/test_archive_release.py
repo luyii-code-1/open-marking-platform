@@ -4,7 +4,9 @@ import json
 import time
 import zipfile
 from uuid import uuid4
+import pytest
 from PIL import Image
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import db,storage,jobs
 from server.main import app
@@ -205,3 +207,118 @@ def test_archive_commit_is_fenced_after_worker_ownership_changes(tmp_path,monkey
             assert db.objects(connection,'archives')==[]
             assert db.get(connection,queued['id'],'jobs')['run_token']=='new-worker'
         assert not (tmp_path/'archives'/(queued['payload']['new_archive_id']+'.zip')).exists()
+
+
+def test_sync_release_serializes_package_delete_through_unlink(tmp_path, monkeypatch):
+    from server import archive, file_management, release
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    with TestClient(app) as client:
+        _, project, page, task, _, _, content = seed(client, tmp_path)
+        current = {'id':task['user_id']}
+        saved = archive.create(project['id'], current['id'])
+        plan = release.prepare(project['id'], {'archive_id':saved['id']}, current)
+        deletion = {'confirm':True, 'sha256':saved['sha256']}
+        verify = release.verify
+        attempts = []
+
+        def interleave(*args):
+            result = verify(*args)
+            with pytest.raises(HTTPException) as caught:
+                file_management.delete_package(saved['id'], deletion, current)
+            attempts.append(caught.value.status_code)
+            return result
+
+        monkeypatch.setattr(release, 'verify', interleave)
+        body = {'plan_id':plan['id'], 'confirm':True}
+        assert release.execute_release(project['id'], body, current)['status'] == 'completed'
+        assert attempts == [409]
+        with pytest.raises(HTTPException) as caught:
+            file_management.delete_package(saved['id'], deletion, current)
+        assert caught.value.status_code == 409
+        for suffix in ('.image','.png'):
+            relative = 'pages/' + page['id'] + suffix
+            assert not storage.local_path(relative).exists()
+            assert storage.materialize(relative).read_bytes() == content
+        assert file_management.delete_package(saved['id'], deletion, current)['deleted']
+        assert release.execute_release(project['id'], body, current)['status'] == 'completed'
+        assert all((tmp_path/'pages'/(page['id']+suffix)).is_file() for suffix in ('.image','.png'))
+
+
+def test_late_release_preview_cannot_change_in_progress_deletion(tmp_path, monkeypatch):
+    from server import archive, deletion, operations, release
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setattr(jobs, 'dispatch', lambda *a, **kw: None)
+    with TestClient(app) as client:
+        _, project, _, task, template, *_ = seed(client, tmp_path)
+        current = {'id':task['user_id'], 'role':'admin'}
+        saved = archive.create(project['id'], current['id'])
+        plan = deletion.preview('groups', template['group_id'], current)
+        checksum, progress = release.checksum, jobs.Execution.progress
+        interrupted = []
+
+        def stop_after_one(execution, done, total, phase):
+            if phase == '清理本地及远端扫描图片' and done == 1:
+                raise HTTPException(409,'模拟首项移除后中断')
+            return progress(execution, done, total, phase)
+
+        def delete_while_hashing(path):
+            digest = checksum(path)
+            if path.suffix == '.png':
+                queued = deletion.confirm(plan['id'], {'confirm':True, 'skip_archive':True, 'reason':'移除测试组'}, current)
+                jobs.execute(queued['job_id'])
+                with db.connect() as con:
+                    assert db.get(con,queued['job_id'],'jobs')['status'] == 'failed'
+                    assert con.execute('SELECT COUNT(*) FROM deletion_files WHERE plan_id=? AND done=1',(plan['id'],)).fetchone()[0] == 1
+                interrupted.append(queued['job_id'])
+            return digest
+
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs.Execution, 'progress', stop_after_one)
+            patch.setattr(release, 'checksum', delete_while_hashing)
+            with pytest.raises(HTTPException) as caught:
+                release.prepare(project['id'], {'archive_id':saved['id']}, current)
+        assert caught.value.status_code == 409 and len(interrupted) == 1
+        operations.retry_job(interrupted[0], current)
+        jobs.execute(interrupted[0])
+        with db.connect() as con:
+            assert not db.objects(con,'release-plans')
+            assert db.get(con,plan['id'],'deletion-plans')['status'] == 'completed'
+
+
+def test_restore_archive_only_repopulates_live_group_files(tmp_path, monkeypatch):
+    from server import archive, deletion
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setattr(jobs, 'dispatch', lambda *a, **kw: None)
+    with TestClient(app) as client:
+        _, project, live, task, template, _, content = seed(client, tmp_path)
+        current = {'id':task['user_id']}
+        with db.connect() as con:
+            group = db.get(con,template['group_id'],'groups')
+            target = db.put(con,'groups',{'name':'移除组','subject_id':group['subject_id'],'frozen':True})
+            batch = db.put(con,'scan-batches',{'group_id':target['id'],'status':'paired'})
+            removed = db.put(con,'pages',{**live, 'id':str(uuid4()), 'batch_id':batch['id']})
+        paths = lambda page: [tmp_path/'pages'/(page['id']+suffix) for suffix in ('.image','.png')]
+        for path in paths(removed):
+            path.write_bytes(content)
+        saved = archive.create(project['id'], current['id'])
+        plan = deletion.preview('groups',target['id'], current)
+        queued = deletion.confirm(plan['id'],{'confirm':True,'reason':'移除测试组'}, current)
+        jobs.execute(queued['job_id'])
+        with db.connect() as con:
+            assert db.get(con,plan['id'],'deletion-plans')['status'] == 'completed'
+        assert not any(path.exists() for path in paths(removed))
+        for path in paths(live):
+            path.unlink()
+        assert archive.restore(saved['id'], current['id'])['restored_files'] == 2
+        assert all(path.read_bytes() == content for path in paths(live))
+        assert not any(path.exists() for path in paths(removed))
+        assert archive.restore(saved['id'], current['id'])['restored_files'] == 0
+        relative = 'pages/' + removed['id'] + '.image'
+        with pytest.raises(FileNotFoundError):
+            storage.materialize(relative)
+        # An already-started download can publish its temporary file after retirement.
+        target = storage.local_path(relative)
+        target.write_bytes(content)
+        with pytest.raises(HTTPException) as caught:
+            storage.ensure_scan_available(relative,target)
+        assert caught.value.status_code == 410 and not target.exists()

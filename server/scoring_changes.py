@@ -9,7 +9,7 @@ from .dependencies import grade_admin, require, operation_note, system_admin
 
 
 from .lifecycle import RESULTS_REVIEW_GUIDE
-from .review import result_for
+from .review import objective_selections, result_for
 from .template_checks import issues
 
 router=APIRouter(prefix='/api/v1')
@@ -22,6 +22,10 @@ def scoring_template(identifier:str,current=Depends(grade_admin)):
         return require(db, group.get('template_id'), 'templates')
 
 
+def _key(question):
+    return {'answer': question.get('answer') or [], 'rule': question.get('rule') or {'mode': 'exact'}}
+
+
 def preview(db,identifier,body):
     template=require(db,identifier,'templates');group=require(db,template['group_id'],'groups')
     if template.get('status')!='published' or group.get('template_id')!=identifier:raise HTTPException(409,'请选择该题卡的正式版式')
@@ -30,22 +34,41 @@ def preview(db,identifier,body):
     updated=deepcopy(template);by_id={q['id']:q for q in updated['questions']};seen=set()
     for change in changes:
         if not isinstance(change,dict) or set(change)-{'id','answer','rule'}:raise HTTPException(422,'仅可修改客观题答案和评分规则')
-        q=by_id.get(change.get('id'))
+        q=by_id.get(change['id']) if isinstance(change.get('id'),str) else None
         if not q or q['type']=='subjective' or q['id'] in seen:raise HTTPException(422,'题目无效或重复')
         seen.add(q['id']);q.update(change)
+    # Legacy clients opened the initial answer key before versioned edits were introduced.
+    expected = body.get('expected_scoring_revision', 1)
+    if type(expected) is not int or expected != template.get('scoring_revision', 1):
+        raise HTTPException(409, '答案或评分规则已更新，请刷新题卡后重新调整')
     errors=issues(updated,complete=True)
     if errors:raise HTTPException(422,'；'.join(errors))
-    changed=[q['id'] for q,old in zip(updated['questions'],template['questions']) if q!=old]
+    pairs = [(old, by_id[old['id']]) for old in template['questions']
+             if old['id'] in seen and _key(old) != _key(by_id[old['id']])]
+    changed = [old['id'] for old, _ in pairs]
     if not changed:raise HTTPException(422,'答案和评分规则没有变化')
+    question_changes = [{'id': old['id'], 'number': old['number'], 'before': _key(old), 'after': _key(new)}
+                        for old, new in pairs]
     rows=[]
     for submission in find(db,'submissions',group_id=group['id']):
         if submission['template_id']!=identifier:continue
-        prior=[result_for(db,submission,q) for q in template['questions'] if q['id'] in changed]
-        before=sum(prior)/100 if None not in prior else None
-        after=sum(result_for(db,submission,q) for q in updated['questions'] if q['id'] in changed)
-        rows.append({'id':submission['id'],'candidate_number':submission['candidate_number'],'before':before,'after':after/100})
+        overrides = submission.get('objective_overrides', {})
+        read_pages = submission['status'] != 'absent' and any(qid not in overrides for qid in changed)
+        selections = objective_selections(db, submission) if read_pages else {}
+        prior = [result_for(db, submission, old, selections=selections) for old, _ in pairs]
+        revised = [result_for(db, submission, new, selections=selections) for _, new in pairs]
+        differences = [{'number': old['number'], 'before': a / 100 if a is not None else None, 'after': b / 100}
+                       for (old, _), a, b in zip(pairs, prior, revised) if a != b]
+        rows.append({'id': submission['id'], 'candidate_number': submission['candidate_number'],
+                     'before': sum(prior) / 100 if None not in prior else None, 'after': sum(revised) / 100,
+                     'score_changes': differences})
     digest=hashlib.sha256(json.dumps({'template':template,'changes':changes,'rows':rows,'frozen':group.get('frozen',False),'result_snapshot_id':group.get('result_snapshot_id'),'published_at':group.get('published_at')},sort_keys=True).encode()).hexdigest()
-    return template,updated,group,{'preview_sha':digest,'questions':changed,'affected_submissions':len(rows),'changed_scores':sum(r['before']!=r['after'] for r in rows),'rows':rows,'published':bool(group.get('frozen'))}
+    return template, updated, group, {
+        'preview_sha': digest, 'questions': changed, 'question_changes': question_changes,
+        'affected_submissions': len(rows), 'changed_scores': sum(bool(r['score_changes']) for r in rows),
+        'changed_totals': sum(r['before'] != r['after'] for r in rows),
+        'rows': rows, 'published': bool(group.get('frozen')),
+    }
 
 
 @router.put('/templates/{identifier}/answer-key')
