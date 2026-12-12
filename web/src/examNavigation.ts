@@ -80,8 +80,8 @@ const apiDocsPaths = ['/docs', '/redoc', '/openapi.json', '/api/card/docs', '/ap
 export type ApiDocsPath = typeof apiDocsPaths[number]
 export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string }
 
-export function apiDocsLoginPath(target: ApiDocsPath, portal?: 'admin' | 'marking') {
-  return `#/login${portal ? '/' + portal : ''}?${new URLSearchParams({ apiDocs: target })}`
+export function apiDocsLoginPath(target: ApiDocsPath) {
+  return `#/login?${new URLSearchParams({ apiDocs: target })}`
 }
 
 export function normalizeAssistantUserCode(value: string): string | undefined {
@@ -185,11 +185,10 @@ export function readLocation(hash: string): Location {
       return context ? { page, lessonScope, [contextKey]: context } : { page, lessonScope }
     }
     if (page === 'login') {
-      const section = ['admin', 'marking'].includes(parts[1]) ? parts[1] : undefined
       const targets = new URLSearchParams(query).getAll('apiDocs')
-      const validLoginRoute = parts.length === 1 || (parts.length === 2 && section)
+      const validLoginRoute = parts.length === 1 || (parts.length === 2 && ['admin', 'marking'].includes(parts[1]))
       const apiDocs = validLoginRoute && targets.length === 1 ? apiDocsPaths.find(path => path === targets[0]) : undefined
-      return apiDocs ? { page, section, apiDocs } : { page, section }
+      return apiDocs ? { page, apiDocs } : { page }
     }
     if (page === 'scanner' && parts.length === 4 && parts[1] === 'devices' && parts[3] === 'logs') {
       return { page, scannerLogDeviceId: parts[2] }

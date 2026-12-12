@@ -92,9 +92,13 @@ def test_single_device_login_for_teacher_and_manager_only(browser):
     assert client.get('/api/v1/auth/session',headers=t2_headers).status_code==200
 
     # Manager second login kicks first session offline, including on scan_user endpoints.
-    m1=client.post('/api/v1/auth/login',json={'username':'m1','password':manager_account['password'],'portal':'admin'});assert m1.status_code==200
+    manager_login={'username':'m1','password':manager_account['password']}
+    m1=client.post('/api/v1/auth/login',json=manager_login);assert m1.status_code==200
     m1_headers={'Authorization':'Bearer '+m1.json()['token']}
-    m2=client.post('/api/v1/auth/login',json={'username':'m1','password':manager_account['password'],'portal':'marking'});assert m2.status_code==200
+    for portal in ('admin','system_admin'):
+        assert client.post('/api/v1/auth/login',json={**manager_login,'portal':portal}).status_code==403
+    assert client.get('/api/v1/auth/session',headers=m1_headers).status_code==200
+    m2=client.post('/api/v1/auth/login',json={**manager_login,'portal':'marking'});assert m2.status_code==200
     m2_headers={'Authorization':'Bearer '+m2.json()['token']}
     kicked_m=client.get('/api/v1/projects',headers=m1_headers)
     assert kicked_m.status_code==401

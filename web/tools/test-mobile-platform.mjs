@@ -19,6 +19,7 @@ const {
   isMobileWideLayout,
   buildPlatformUrl,
   resolvePostLoginHash,
+  canOpenWorkspacePage,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 // 1. Explicit ?platform=mobile / desktop query parsing & precedence
@@ -80,67 +81,71 @@ const taskDeepLink = '#/marking/projects/p1/review/t1/q1'
 const cardLink = '#/teacher-templates/card-1'
 for (const role of ['teacher', 'manager', 'admin']) {
   for (const platform of ['mobile', 'desktop']) {
-    assert.equal(resolvePostLoginHash(cardLink, role, role === 'admin' ? 'admin' : 'marking', platform), cardLink)
+    const home = role !== 'admin' && platform === 'mobile' ? '#/marking' : '#/dashboard'
+    for (const entry of ['', '#/', '#/login', '#/login/admin', '#/login/marking', '#/login?portal=admin']) {
+      assert.equal(resolvePostLoginHash(entry, role, platform), home)
+    }
+    for (const page of ['people', 'settings', 'exams', 'site-traffic', 'scanner']) {
+      assert.equal(canOpenWorkspacePage(page, role), role === 'admin')
+      assert.equal(resolvePostLoginHash('#/' + page, role, platform), role === 'admin' ? '#/' + page : home)
+    }
+    const legacyDocs = '#/login/admin?apiDocs=%2Fapi%2Fcard%2Fdocs'
+    assert.equal(resolvePostLoginHash(legacyDocs, role, platform), '#/login?apiDocs=%2Fapi%2Fcard%2Fdocs')
+    assert.equal(resolvePostLoginHash(cardLink, role, platform), cardLink)
   }
 }
-assert.equal(resolvePostLoginHash(taskDeepLink, 'teacher', 'marking', 'mobile'), taskDeepLink)
-assert.equal(resolvePostLoginHash(taskDeepLink, 'manager', 'marking', 'mobile'), taskDeepLink)
-assert.equal(resolvePostLoginHash(taskDeepLink, 'admin', 'admin', 'mobile'), '#/dashboard', 'Admin is not routed into marking')
-assert.equal(resolvePostLoginHash('', 'teacher', 'marking', 'mobile'), '#/marking', 'Mobile teacher default entry is marking')
-assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'mobile'), '#/marking')
-assert.equal(resolvePostLoginHash('#/login/marking', 'teacher', 'marking', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash(taskDeepLink, 'teacher', 'mobile'), taskDeepLink)
+assert.equal(resolvePostLoginHash(taskDeepLink, 'manager', 'mobile'), taskDeepLink)
+assert.equal(resolvePostLoginHash(taskDeepLink, 'admin', 'mobile'), '#/dashboard', 'Admin is not routed into marking')
+assert.equal(resolvePostLoginHash('', 'teacher', 'mobile'), '#/marking', 'Mobile teacher default entry is marking')
 const docsLink = '#/login?apiDocs=%2Fdocs'
-assert.equal(resolvePostLoginHash(docsLink, 'teacher', 'marking', 'mobile'), docsLink)
-assert.equal(resolvePostLoginHash(docsLink, 'admin', 'admin', 'desktop'), docsLink)
-assert.equal(resolvePostLoginHash('#/login?apiDocs=https%3A%2F%2Fexternal.test', 'teacher', 'marking', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash(docsLink, 'teacher', 'mobile'), docsLink)
+assert.equal(resolvePostLoginHash(docsLink, 'admin', 'desktop'), docsLink)
+assert.equal(resolvePostLoginHash('#/login?apiDocs=https%3A%2F%2Fexternal.test', 'teacher', 'desktop'), '#/dashboard')
 const assistantLink = '#/assistant-oauth?code=BCDF-GHJK'
-for (const [role, portal, platform] of [['teacher', 'marking', 'mobile'], ['manager', 'marking', 'desktop'], ['manager', 'admin', 'desktop'], ['admin', 'admin', 'desktop']]) {
-  assert.equal(resolvePostLoginHash(assistantLink, role, portal, platform), assistantLink)
-  assert.equal(resolvePostLoginHash('#/assistant-oauth?code=bcdfghjk&redirect=https%3A%2F%2Fexternal.test', role, portal, platform), assistantLink)
+for (const [role, platform] of [['teacher', 'mobile'], ['manager', 'desktop'], ['admin', 'desktop']]) {
+  assert.equal(resolvePostLoginHash(assistantLink, role, platform), assistantLink)
+  assert.equal(resolvePostLoginHash('#/assistant-oauth?code=bcdfghjk&redirect=https%3A%2F%2Fexternal.test', role, platform), assistantLink)
 }
-assert.equal(resolvePostLoginHash('#/assistant-oauth?code=invalid', 'teacher', 'marking', 'mobile'), '#/assistant-oauth')
-assert.equal(resolvePostLoginHash('#/assistant-oauth/other?code=BCDF-GHJK', 'teacher', 'marking', 'mobile'), '#/marking')
-assert.equal(resolvePostLoginHash('#/exams/p1', 'teacher', 'marking', 'mobile'), '#/marking', 'Teacher cannot enter management exam route')
+assert.equal(resolvePostLoginHash('#/assistant-oauth?code=invalid', 'teacher', 'mobile'), '#/assistant-oauth')
+assert.equal(resolvePostLoginHash('#/assistant-oauth/other?code=BCDF-GHJK', 'teacher', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash('#/exams/p1', 'teacher', 'mobile'), '#/marking', 'Teacher cannot enter management exam route')
 const templateVersionLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/template/v1'
-assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'admin', 'desktop'), templateVersionLink)
-assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'admin', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'marking', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash(templateVersionLink, 'teacher', 'marking', 'mobile'), '#/marking')
-assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'teacher', 'marking', 'mobile'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'admin', 'admin', 'desktop'), '#/site-traffic/traffic')
-assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'marking', 'mobile'), '#/lesson')
-assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'admin', 'admin', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'admin', 'desktop'), '#/lesson?project=p1')
-assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'marking', 'desktop'), '#/lesson?project=p1')
+assert.equal(resolvePostLoginHash(templateVersionLink, 'admin', 'desktop'), templateVersionLink)
+assert.equal(resolvePostLoginHash(templateVersionLink, 'manager', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash(templateVersionLink, 'teacher', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'teacher', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash('#/site-traffic/traffic', 'admin', 'desktop'), '#/site-traffic/traffic')
+assert.equal(resolvePostLoginHash('#/lesson', 'teacher', 'mobile'), '#/lesson')
+assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'admin', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/lesson?project=p1', 'manager', 'desktop'), '#/lesson?project=p1')
 const scoreAdminLink = '#/exams/p1/subjects/s1/grades/g1/cards/c1/results'
-assert.equal(resolvePostLoginHash(scoreAdminLink, 'admin', 'admin', 'desktop'), scoreAdminLink)
+assert.equal(resolvePostLoginHash(scoreAdminLink, 'admin', 'desktop'), scoreAdminLink)
 for (const role of ['teacher', 'manager']) {
   for (const platform of ['mobile', 'desktop']) {
-    assert.equal(resolvePostLoginHash(scoreAdminLink, role, 'marking', platform), platform === 'mobile' ? '#/marking' : '#/dashboard')
+    assert.equal(resolvePostLoginHash(scoreAdminLink, role, platform), platform === 'mobile' ? '#/marking' : '#/dashboard')
     for (const link of ['#/results?project=p1&cls=k1&card=c1', '#/lesson?project=p1&cls=k1&card=c1']) {
-      assert.equal(resolvePostLoginHash(link, role, 'marking', platform), link)
+      assert.equal(resolvePostLoginHash(link, role, platform), link)
     }
   }
 }
-assert.equal(resolvePostLoginHash('#/subject-catalog', 'admin', 'admin', 'desktop'), '#/people/tags')
-assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'admin', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'marking', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/subject-catalog', 'teacher', 'marking', 'mobile'), '#/marking')
-assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'admin', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'admin', 'desktop'), '#/people/tags')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/subject-catalog', 'teacher', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
 for (const section of ['api', 'oauth', 'domain', 'feedback']) {
   const path = '#/settings/' + section
   assert.deepEqual(readLocation(path), { page: 'settings', section })
-  assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'desktop'), path)
-  assert.equal(resolvePostLoginHash(path, 'admin', 'admin', 'mobile'), path)
-  assert.equal(resolvePostLoginHash(path, 'manager', 'admin', 'desktop'), '#/dashboard')
-  assert.equal(resolvePostLoginHash(path, 'teacher', 'marking', 'mobile'), '#/marking')
+  assert.equal(resolvePostLoginHash(path, 'admin', 'desktop'), path)
+  assert.equal(resolvePostLoginHash(path, 'admin', 'mobile'), path)
+  assert.equal(resolvePostLoginHash(path, 'manager', 'desktop'), '#/dashboard')
+  assert.equal(resolvePostLoginHash(path, 'teacher', 'mobile'), '#/marking')
 }
 const scannerLogs = '#/scanner/devices/device-1/logs'
-assert.equal(resolvePostLoginHash(scannerLogs, 'admin', 'admin', 'desktop'), scannerLogs)
-assert.equal(resolvePostLoginHash(scannerLogs, 'manager', 'admin', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash(scannerLogs, 'manager', 'marking', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash(scannerLogs, 'teacher', 'marking', 'desktop'), '#/dashboard')
-assert.equal(resolvePostLoginHash('#/conversions', 'manager', 'admin', 'mobile'), '#/dashboard')
-assert.equal(resolvePostLoginHash('https://example.com', 'teacher', 'marking', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash(scannerLogs, 'admin', 'desktop'), scannerLogs)
+assert.equal(resolvePostLoginHash(scannerLogs, 'manager', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash(scannerLogs, 'teacher', 'desktop'), '#/dashboard')
+assert.equal(resolvePostLoginHash('#/conversions', 'manager', 'mobile'), '#/marking')
+assert.equal(resolvePostLoginHash('https://example.com', 'teacher', 'mobile'), '#/marking')
 
 console.log('Mobile platform & routing passed: query override, UA/CSS/landscape/tablet/narrow-desktop detection, and post-login deep-link restoration')

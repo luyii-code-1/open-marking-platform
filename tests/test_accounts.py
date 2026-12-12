@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import cbor2
+import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes
 from fastapi.testclient import TestClient
@@ -52,6 +53,7 @@ def test_login_portal_permissions_do_not_issue_admin_session_to_teacher(tmp_path
         assert client.post('/api/v1/users',json=teacher,headers=headers).status_code==200
         with db.connect() as connection:before=connection.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
         assert client.post('/api/v1/auth/login',json={**teacher,'portal':'admin'}).status_code==403
+        assert client.post('/api/v1/auth/login',json={**teacher,'portal':'system_admin'}).status_code==403
         assert client.post('/api/v1/auth/login',json={**teacher,'portal':'invalid'}).status_code==422
         assert client.post('/api/v1/auth/passkeys/login/options',headers={'Host':'localhost'},
                            json={'username':'teacher','portal':'admin'}).status_code==403
@@ -59,7 +61,7 @@ def test_login_portal_permissions_do_not_issue_admin_session_to_teacher(tmp_path
         response=client.post('/api/v1/auth/login',json={**teacher,'portal':'marking'})
         assert response.status_code==200 and response.json()['user']['role']=='teacher'
         assert client.get('/api/v1/users',headers={'Authorization':'Bearer '+response.json()['token']}).status_code==403
-        for portal in ('admin','marking'):
+        for portal in ('admin','marking','system_admin'):
             assert client.post('/api/v1/auth/login',json={'username':'admin','password':'administrator-password','portal':portal}).status_code==200
 
 
@@ -79,21 +81,40 @@ def test_recovery_reset_code_cannot_be_used_twice_concurrently(tmp_path,monkeypa
             assert client.post('/api/v1/auth/login',json={'username':'admin','password':password}).status_code==(200 if status==200 else 401)
 
 
-def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypatch):
+@pytest.mark.parametrize('role', ['admin', 'manager', 'teacher'])
+def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypatch,role):
     monkeypatch.setattr(db,'ROOT',tmp_path);monkeypatch.setenv('OMP_DOMAIN','localhost');monkeypatch.setenv('OMP_RP_ID','localhost');monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS','https://localhost')
     def encoded(value):return base64.urlsafe_b64encode(value).rstrip(b'=').decode()
     key=ec.generate_private_key(ec.SECP256R1());public=key.public_key().public_numbers();credential_id=os.urandom(32)
     cose=cbor2.dumps({1:2,3:-7,-1:1,-2:public.x.to_bytes(32,'big'),-3:public.y.to_bytes(32,'big')})
     rp_hash=hashlib.sha256(b'localhost').digest()
     with TestClient(app,base_url='https://localhost') as client:
-        headers=login_admin(client)
-        options=client.post('/api/v1/auth/passkeys/register/options',json={'password':'administrator-password'},headers=headers).json()
+        credentials = {'username': role, 'password': os.urandom(16).hex()}
+        account = {**credentials, 'name': role}
+        if role == 'admin':
+            client.post('/api/v1/auth/bootstrap', json=account).raise_for_status()
+        else:
+            client.post('/api/v1/users', json={**account, 'role': role}, headers=login_admin(client)).raise_for_status()
+
+        def check_login(response):
+            session = response.raise_for_status().json()
+            assert session['user']['role'] == role
+            headers = {'Authorization': 'Bearer ' + session['token']}
+            assert client.get('/api/v1/auth/me', headers=headers).raise_for_status().json()['role'] == role
+            assert client.get('/api/v1/users', headers=headers).status_code == (200 if role == 'admin' else 403)
+            return headers
+
+        headers = check_login(client.post('/api/v1/auth/login', json=credentials))
+        options=client.post('/api/v1/auth/passkeys/register/options',json={'password':credentials['password']},headers=headers).raise_for_status().json()
         client_data=json.dumps({'type':'webauthn.create','challenge':options['options']['challenge'],'origin':'https://localhost'}).encode()
         auth_data=rp_hash+b'\x45'+bytes(4)+bytes(16)+len(credential_id).to_bytes(2,'big')+credential_id+cose
         credential={'id':encoded(credential_id),'rawId':encoded(credential_id),'type':'public-key','response':{'clientDataJSON':encoded(client_data),'attestationObject':encoded(cbor2.dumps({'fmt':'none','attStmt':{},'authData':auth_data}))}}
         registered=client.post('/api/v1/auth/passkeys/register/verify',json={'challenge_id':options['challenge_id'],'credential':credential,'name':'测试密钥'},headers=headers)
         assert registered.status_code==200,registered.text
-        options=client.post('/api/v1/auth/passkeys/login/options',json={'username':'admin','portal':'admin'}).json()
+        login_options = '/api/v1/auth/passkeys/login/options'
+        legacy = client.post(login_options, json={'username': role, 'portal': 'admin'})
+        assert legacy.status_code == (200 if role == 'admin' else 403)
+        options = client.post(login_options, json={'username': role}).raise_for_status().json()
         auth_data=rp_hash+b'\x05'+(1).to_bytes(4,'big')
         def assertion(origin):
             data=json.dumps({'type':'webauthn.get','challenge':options['options']['challenge'],'origin':origin}).encode()
@@ -102,9 +123,7 @@ def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypat
         path='/api/v1/auth/passkeys/login/verify'
         assert client.post(path,json={'challenge_id':options['challenge_id'],'credential':assertion('https://other.example')}).status_code==401
         payload={'challenge_id':options['challenge_id'],'credential':assertion('https://localhost')}
-        response=client.post(path,json=payload)
-        assert response.status_code==200,response.text
-        assert client.get('/api/v1/auth/me',headers={'Authorization':'Bearer '+response.json()['token']}).status_code==200
+        check_login(client.post(path,json=payload))
         assert client.post(path,json=payload).status_code==401
 
 

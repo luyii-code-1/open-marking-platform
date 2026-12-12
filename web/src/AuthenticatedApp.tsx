@@ -12,7 +12,6 @@ import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { SessionActivity } from './SessionActivity'
 import { settleReviewWrites } from './reviewStore'
-import type { Portal } from './Login'
 import type { ProjectFilter } from './reviewProjects'
 import { getUiTheme } from './uiTheme'
 import { THEME_MODE_LABELS, useThemeMode, type ThemeMode } from './themeMode'
@@ -39,7 +38,7 @@ const TeacherTemplates = loadPage(() => import('./TeacherTemplates').then(module
 
 type Props = ReturnType<typeof useNavigation> & {
   user: User; authToken: string; offlineAccess: boolean; management: boolean; page: string
-  setPortal: (portal: Portal) => void; acceptUser: (user: User) => void; endSession: () => void
+  acceptUser: (user: User) => void; endSession: (manual?: boolean) => void
   onSwitchPlatform?: (platform: Platform) => void
 }
 
@@ -93,7 +92,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         ] },
         ...(!management && onSwitchPlatform ? [{ key: 'mobile', icon: <MobileOutlined />, label: '切换手机版', onClick: () => onSwitchPlatform('mobile') }] : []),
         { type: 'divider' as const },
-        { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession() } },
+        { key: 'logout', danger: true, icon: <LogoutOutlined />, label: '退出登录', onClick: async () => { if(!confirmLeaving())return; const signedToken=authToken;await settleReviewWrites();await request('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+signedToken}}).catch(()=>{});endSession(true) } },
       ] }}><Button type="text" style={{ paddingInline: 6 }}><Space size={6}><Avatar size="small">{user.name.slice(0, 1)}</Avatar><Text className="account-name" ellipsis title={`${user.name}（${user.username}）`}>{user.name}</Text></Space></Button></Dropdown></Space></Layout.Header>
       <Layout.Content className={page==='marking'?'page-content marking-content':'page-content'}>
         {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : user.role === 'teacher' ? undefined : 'teaching'} />}
@@ -119,7 +118,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'people' && <Personnel systemAdmin={user.role==='admin'} tab={location.section||'users'} onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} auditObjectId={location.auditObjectId} onTab={key=>navigate('#/settings/'+key)} />}
         {page === 'scanner' && management && <ScannerDesk key={user.role} systemAdmin={user.role==='admin'} logDeviceId={location.scannerLogDeviceId} onLogClose={()=>navigate(scannerPath(),true)}/>}
-        {page === 'account' && <Account user={user} onProfile={acceptUser} onLogout={endSession}/>}
+        {page === 'account' && <Account user={user} onProfile={acceptUser} onLogout={() => endSession(true)}/>}
       </Layout.Content>
     </Layout>
   </Layout>}</ReviewWorkspace></>

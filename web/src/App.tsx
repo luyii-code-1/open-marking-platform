@@ -1,25 +1,38 @@
 import { useEffect, useState } from 'react'
 import { ApiError, clearSession, clearSessionNotice, currentSession, currentSessionNotice, currentToken, request, updateSession, watchSession, watchSessionNotice, type AuthSession, type User } from './api'
 import { useNavigation } from './useNavigation'
-import { apiDocsLoginPath, assistantOAuthPath, trafficView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
+import { assistantOAuthPath, trafficView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
-import { Login, type Portal } from './Login'
+import { Login } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
 import { loadPage, PageLoading } from './loadPage'
-import { resolvePostLoginHash, usePlatform } from './mobilePlatform'
+import { canOpenWorkspacePage, resolvePostLoginHash, usePlatform, workspaceHome } from './mobilePlatform'
 
 const AuthenticatedApp = loadPage(() => import('./AuthenticatedApp'))
 const MobileTeacherApp = loadPage(() => import('./MobileTeacherApp'))
 const ApiDocsAccess = loadPage(() => import('./ApiDocsAccess'))
 const AssistantAuthorization = loadPage(() => import('./AssistantAuthorization'))
 export function App() {
-  const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken()), [portal,setPortal] = useState<Portal>(()=>sessionStorage.getItem('omp-portal')==='marking'?'marking':'admin')
+  const [user, setUser] = useState<User | null>(null), [checking, setChecking] = useState(() => !!currentToken())
   const [offlineAccess,setOfflineAccess]=useState(false),[authToken,setAuthToken]=useState(currentToken),[verifiedToken,setVerifiedToken]=useState('')
   const [sessionNotice,setSessionNoticeState]=useState(currentSessionNotice)
   const { location, navigate } = useNavigation()
   const { platform, setPlatform } = usePlatform()
-  function endSession(){if(!clearSession(authToken)&&currentToken())return;sessionStorage.removeItem('omp-review-user');setExamContextOwner('');setUser(null);setOfflineAccess(false)}
+  function endSession(manual = false) {
+    if (!clearSession(authToken) && currentToken()) return
+    sessionStorage.removeItem('omp-review-user')
+    setExamContextOwner('')
+    setUser(null)
+    setOfflineAccess(false)
+    if (manual) navigate('#/login', true)
+  }
   function acceptUser(person:User,expected=authToken){if(currentToken()!==expected)return;setExamContextOwner(person.id);setUser(person);setVerifiedToken(expected);setOfflineAccess(false);void rememberReviewUser(person).catch(()=>{})}
+  function handleLogin(person: User) {
+    const hash = window.location.hash
+    if (readLocation(hash).apiDocs) setChecking(true)
+    else acceptUser(person, currentToken())
+    navigate(resolvePostLoginHash(hash, person.role, platform), true)
+  }
   useEffect(()=>watchSession(value=>setAuthToken(value?.token||'')),[])
   useEffect(()=>watchSessionNotice(setSessionNoticeState),[])
   useEffect(()=>{
@@ -57,31 +70,18 @@ export function App() {
     })()
     return()=>{active=false}
   },[authToken])
-  useEffect(()=>{
-    if(!user||offlineAccess)return
-    const hashPage = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0]
-    if(user.role==='admin'){
-      if(portal!=='admin'){setPortal('admin');sessionStorage.setItem('omp-portal','admin')}
-      if(location.page==='marking'||location.page==='lesson')navigate('#/dashboard',true)
-      else if(hashPage==='subject-catalog')navigate('#/people/tags',true)
-    }else if(portal!=='marking'){
-      setPortal('marking');sessionStorage.setItem('omp-portal','marking')
-    }
-    if(location.page==='login' && !location.apiDocs){
-      const next:Portal=user.role==='admin'?'admin':'marking'
-      setPortal(next);sessionStorage.setItem('omp-portal',next)
-      navigate(platform==='mobile'&&next==='marking'?'#/marking':'#/dashboard',true)
-    }
-  },[user,offlineAccess,location.page,location.section,location.apiDocs,portal,platform])
+  useEffect(() => {
+    if (!user || offlineAccess || verifiedToken !== authToken) return
+    const hash = window.location.hash
+    const target = resolvePostLoginHash(hash, user.role, platform)
+    if (hash !== target) navigate(target, true)
+  }, [user, offlineAccess, verifiedToken, authToken, location, platform])
   const trafficPage = location.page === 'site-traffic'
   const assistantAuthorization = location.page === 'assistant-oauth'
-  const isTeacherLink = location.page === 'marking' || (platform === 'mobile' && ['lesson', 'results'].includes(location.page))
-  const designLink = location.page === 'exams' && !!location.groupId && location.section === 'template'
-  const loginPortal = trafficPage || designLink ? 'admin' : isTeacherLink ? 'marking' : location.page === 'login' && (location.section === 'admin' || location.section === 'marking') ? location.section : undefined
   const management = user?.role==='admin'&&!offlineAccess
-  const page = management&&(location.page==='marking'||location.page==='lesson')?'dashboard':offlineAccess?'marking':management || ['dashboard','marking','lesson','teacher-templates','results','account'].includes(location.page) ? location.page : 'dashboard'
+  const page = offlineAccess ? 'marking' : user && canOpenWorkspacePage(location.page, user.role) ? location.page : 'dashboard'
   const waiting = checking || !!user && verifiedToken !== authToken
-  const displayed = assistantAuthorization ? null : !user ? (loginPortal ? 'login/' + loginPortal : 'login')
+  const displayed = assistantAuthorization ? null : !user ? 'login'
     : trafficPage ? (user.role === 'admin' && !offlineAccess ? 'site-traffic/' + trafficView(location.section) : null)
     : page === 'login' || location.apiDocs ? null : page
   usePageViews(waiting ? null : displayed, trafficPage ? trafficView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
@@ -92,28 +92,19 @@ export function App() {
     </section>
   </main>
   if (waiting) return <div className="screen-center"><PageLoading/></div>
-  if (!user) return <Login portal={loginPortal} mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization} sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onPortal={value=>{
-    if (location.page === 'login') navigate(location.apiDocs ? apiDocsLoginPath(location.apiDocs, value) : value ? '#/login/' + value : '#/')
-  }} onLogin={(person)=>{
-    clearSessionNotice()
-    const next:Portal=person.role==='admin'?'admin':'marking'
-    setPortal(next);sessionStorage.setItem('omp-portal',next)
-    const hash = window.location.hash
-    if (readLocation(hash).apiDocs) setChecking(true)
-    else acceptUser(person,currentToken())
-    navigate(resolvePostLoginHash(hash, person.role, next, platform), true)
-  }} />
+  if (!user) return <Login mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization}
+    sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onLogin={handleLogin} />
   if (assistantAuthorization) return <AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
     user={user} code={location.assistantUserCode} mobile={platform === 'mobile'} offline={offlineAccess}
-    home={platform === 'mobile' && !management ? markingPath() : '#/dashboard'}
+    home={workspaceHome(user.role, platform)}
     onCode={code => navigate(assistantOAuthPath(code), true)} />
   if (location.apiDocs) return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />
   if (platform === 'mobile' && !management) {
     return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
-      page={page} location={location} navigate={navigate} setPortal={setPortal}
+      page={page} location={location} navigate={navigate}
       acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />
   }
   return <AuthenticatedApp key={user.id + ':' + authToken} user={user} authToken={authToken} offlineAccess={offlineAccess}
-    management={management} page={page} location={location} navigate={navigate} setPortal={setPortal}
+    management={management} page={page} location={location} navigate={navigate}
     acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />
 }

@@ -28,7 +28,6 @@ import { lessonPath, markingPath } from './examNavigation'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { loadPage } from './loadPage'
-import type { Portal } from './Login'
 import { questionLabel } from './mergeQuestions'
 import { MobileAccountPanel } from './MobileAccountPanel'
 import { MobileMarking } from './MobileMarking'
@@ -56,9 +55,8 @@ type Props = ReturnType<typeof useNavigation> & {
   authToken: string
   offlineAccess: boolean
   page: string
-  setPortal: (portal: Portal) => void
   acceptUser: (user: User) => void
-  endSession: () => void
+  endSession: (manual?: boolean) => void
   onSwitchPlatform: (platform: Platform) => void
 }
 
@@ -284,7 +282,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
             onSwitchPlatform('desktop')
             navigate('#/results')
           }}
-          onLogout={endSession}
+          onLogout={() => endSession(true)}
         />
       ) : page === 'lesson' && !offline ? (
         <MobilePaperLesson

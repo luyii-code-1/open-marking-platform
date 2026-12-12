@@ -5,9 +5,14 @@ import { Brand } from './Brand'
 import { LoginFooter } from './LoginFooter'
 import { THEME_MODE_LABELS, useThemeMode } from './themeMode'
 
-export type Portal = 'marking' | 'admin'
 type Mode = 'password' | 'passkey' | 'forgot' | 'bootstrap'
-type Props = { portal?: Portal; mobile?: boolean; assistantAuthorization?: boolean; sessionNotice?: string; onDismissSessionNotice?: () => void; onPortal: (portal?: Portal) => void; onLogin: (user: User, portal: Portal) => void }
+type Props = {
+  mobile?: boolean
+  assistantAuthorization?: boolean
+  sessionNotice?: string
+  onDismissSessionNotice?: () => void
+  onLogin: (user: User) => void
+}
 type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; name: string }
 
 function Field({ label, name, type = 'text', ...props }: FieldProps) {
@@ -24,30 +29,15 @@ function Field({ label, name, type = 'text', ...props }: FieldProps) {
   </div>
 }
 
-export function Login({ portal, mobile = false, assistantAuthorization, sessionNotice, onDismissSessionNotice, onPortal, onLogin }: Props) {
-  const [role, setRole] = useState<Portal>(() => portal || (sessionStorage.getItem('omp-login-role') === 'admin' ? 'admin' : 'marking'))
+export function Login({ mobile = false, assistantAuthorization, sessionNotice, onDismissSessionNotice, onLogin }: Props) {
   const [mode, setMode] = useState<Mode>('password'), [loading, setLoading] = useState(false)
   const [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [username, setUsername] = useState(''), [password, setPassword] = useState('')
   const [resetUsername, setResetUsername] = useState(''), [canCreate, setCanCreate] = useState(false)
 
-  useEffect(() => {
-    if (portal) setRole(portal)
-  }, [portal])
-
   function selectMode(next: Mode) { setMode(next); setError(''); setNotice('') }
-  function switchRole(next: Portal) {
-    if (loading || next === role) return
-    setRole(next)
-    try { sessionStorage.setItem('omp-login-role', next) } catch {}
-    setError(''); setNotice('')
-    if (next !== 'admin' && mode === 'bootstrap') setMode('password')
-    if (portal && portal !== next) onPortal(next)
-  }
 
   useEffect(() => {
-    setCanCreate(false)
-    if (role !== 'admin') return
     const controller = new AbortController()
     const refresh = async () => {
       try {
@@ -61,7 +51,7 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
     void refresh()
     window.addEventListener('focus',refresh)
     return () => { controller.abort(); window.removeEventListener('focus',refresh) }
-  }, [role])
+  }, [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -89,10 +79,10 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
         })
         setCanCreate(false); setMode('password'); setUsername(account)
       }
-      const targetPortal: Portal = mode === 'bootstrap' ? 'admin' : role
-      const result = mode === 'passkey' ? await loginPasskey(account, targetPortal)
-        : await send<AuthSession & {token:string}>('/auth/login', { username: account, password: value('password'), portal: targetPortal })
-      setToken(result.token, result); onLogin(result.user, targetPortal)
+      const result = mode === 'passkey' ? await loginPasskey(account)
+        : await send<AuthSession & {token:string}>('/auth/login', { username: account, password: value('password') })
+      setToken(result.token, result)
+      onLogin(result.user)
     } catch (e) {
       if (mode === 'bootstrap' && e instanceof ApiError && e.status === 409) { setCanCreate(false); setMode('password') }
       setError((e as Error).message)
@@ -101,22 +91,12 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
 
   const { mode: themeMode, cycle: cycleTheme } = useThemeMode()
   const recovery = mode === 'forgot', bootstrap = mode === 'bootstrap'
-  const title = recovery ? '重置密码' : bootstrap ? '创建管理员' : role === 'admin' ? '管理员登录' : '教师端登录'
+  const title = recovery ? '重置密码' : bootstrap ? '创建管理员' : '登录开放阅卷平台'
   return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}><div className="login-theme-bar"><button type="button" className="login-theme-btn" onClick={cycleTheme}>{THEME_MODE_LABELS[themeMode]}</button></div><main className="login-content"><section className="login-card">
     {(recovery || bootstrap) && <button type="button" className="login-back" disabled={loading} onClick={() => selectMode('password')}>
       <span className="login-glyph glyph-back" aria-hidden="true"/>返回登录</button>}
     <Brand login/><h3>{title}</h3>
     {assistantAuthorization && !recovery && !bootstrap && <p>登录后确认本次外部 AI 授权。</p>}
-    {!recovery && !bootstrap && (
-      <div className="login-role-switch" role="tablist" aria-label="选择登录角色">
-        <button type="button" role="tab" aria-selected={role === 'marking'} className={`login-role-btn${role === 'marking' ? ' is-active' : ''}`} disabled={loading} onClick={() => switchRole('marking')}>
-          <span aria-hidden="true" className="login-glyph glyph-marking"/>教师
-        </button>
-        <button type="button" role="tab" aria-selected={role === 'admin'} className={`login-role-btn${role === 'admin' ? ' is-active' : ''}`} disabled={loading} onClick={() => switchRole('admin')}>
-          <span aria-hidden="true" className="login-glyph glyph-settings"/>管理员
-        </button>
-      </div>
-    )}
     {sessionNotice && <div className="login-error" role="alert" style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:8}}>
       <span><strong>下线提示：</strong>{sessionNotice}</span>
       {onDismissSessionNotice && <button type="button" onClick={onDismissSessionNotice} aria-label="关闭下线提示" style={{border:'none',background:'transparent',color:'inherit',cursor:'pointer',padding:'0 4px',fontSize:16,lineHeight:1}}>×</button>}
@@ -139,12 +119,12 @@ export function Login({ portal, mobile = false, assistantAuthorization, sessionN
         {mode === 'password' && <Field name="password" type="password" label="密码" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/>}
       </>}
       <button className="login-button primary" type="submit" disabled={loading} aria-busy={loading}>
-        {loading ? '正在提交…' : recovery ? '重置密码' : bootstrap ? '创建并登录' : mode === 'passkey' ? '使用通行密钥登录' : role === 'admin' ? '以管理员身份登录' : '以教师身份登录'}</button>
+        {loading ? '正在提交…' : recovery ? '重置密码' : bootstrap ? '创建并登录' : mode === 'passkey' ? '使用通行密钥登录' : '登录'}</button>
     </form>
     {recovery && <p className="forgot-help">没有可用恢复码时，请联系管理员重置密码。</p>}
     {!recovery && !bootstrap && <>
       <div className="login-links"><button type="button" disabled={loading} onClick={() => { setResetUsername(username); selectMode('forgot') }}>忘记密码</button>
-        {role === 'admin' && canCreate && <button disabled={loading} type="button" onClick={() => selectMode('bootstrap')}>首次部署创建管理员</button>}</div>
+        {canCreate && <button disabled={loading} type="button" onClick={() => selectMode('bootstrap')}>首次部署创建管理员</button>}</div>
       <div className="login-divider">其他登录方式</div>
       <button type="button" className="login-button" disabled={loading} onClick={() => selectMode(mode === 'password' ? 'passkey' : 'password')}>
         {mode === 'password' && <span className="login-glyph glyph-key" aria-hidden="true"/>}{mode === 'password' ? '使用通行密钥' : '使用密码登录'}</button>

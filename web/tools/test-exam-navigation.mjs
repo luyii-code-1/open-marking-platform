@@ -139,12 +139,15 @@ assert.deepEqual(scopedRecord(input, { project_id: 'p1' }), { name: '数学', pr
 assert.equal(input.project_id, 'p2')
 assert.deepEqual(scopedRecord({ name: '一中', subject_id: 's2' }, { subject_id: 's1' }), { name: '一中', subject_id: 's1' })
 const options = groupOptions(projects, subjects, groups)
-assert.deepEqual(readLocation('#/login/admin'), {page:'login',section:'admin'})
-assert.deepEqual(readLocation('#/login/marking'), {page:'login',section:'marking'})
-assert.deepEqual(readLocation('#/login/unknown'), {page:'login',section:undefined})
-for (const apiDocs of ['/docs', '/redoc', '/openapi.json']) {
-  assert.deepEqual(readLocation(apiDocsLoginPath(apiDocs)), { page: 'login', section: undefined, apiDocs })
-  assert.deepEqual(readLocation(apiDocsLoginPath(apiDocs, 'admin')), { page: 'login', section: 'admin', apiDocs })
+for (const entry of ['#/login', '#/login/admin', '#/login/marking', '#/login/unknown']) {
+  assert.deepEqual(readLocation(entry), { page: 'login' })
+}
+for (const apiDocs of ['/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json']) {
+  const target = apiDocsLoginPath(apiDocs)
+  assert.deepEqual(readLocation(target), { page: 'login', apiDocs })
+  for (const entry of ['#/login/admin', '#/login/marking']) {
+    assert.deepEqual(readLocation(target.replace('#/login', entry)), { page: 'login', apiDocs })
+  }
 }
 for (const invalid of ['https://example.com/docs', '//external.test/docs', '/docs/', '/docs#x', '/docs?next=x', '/docs/../redoc', '/\\external.test', '%2Fdocs']) {
   assert.equal(readLocation('#/login?apiDocs=' + encodeURIComponent(invalid)).apiDocs, undefined)

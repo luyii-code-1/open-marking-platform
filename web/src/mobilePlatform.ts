@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { assistantOAuthPath, readLocation } from './examNavigation'
-import type { Portal } from './Login'
+import { apiDocsLoginPath, assistantOAuthPath, readLocation } from './examNavigation'
 import type { User } from './api'
 
 export type Platform = 'mobile' | 'desktop'
@@ -136,18 +135,25 @@ export function usePlatform() {
 
 const TEACHER_PAGES = new Set(['dashboard', 'marking', 'lesson', 'teacher-templates', 'results', 'account'])
 
+export function canOpenWorkspacePage(page: string, role: User['role']) {
+  return role === 'admin' ? page !== 'marking' && page !== 'lesson' : TEACHER_PAGES.has(page)
+}
+
+export function workspaceHome(role: User['role'], platform: Platform) {
+  return platform === 'mobile' && role !== 'admin' ? '#/marking' : '#/dashboard'
+}
+
 export function resolvePostLoginHash(
   currentHash: string,
   role: User['role'],
-  portal: Portal,
   platform: Platform,
 ): string {
   const trimmed = (currentHash || '').trim()
   const loc = readLocation(trimmed)
-  if (loc.apiDocs && trimmed.startsWith('#/')) return trimmed
+  if (loc.apiDocs && trimmed.startsWith('#/')) return apiDocsLoginPath(loc.apiDocs)
   if (loc.page === 'assistant-oauth' && trimmed.startsWith('#/')) return assistantOAuthPath(loc.assistantUserCode)
   const isDefaultEntry = !trimmed || trimmed === '#' || trimmed === '#/' || loc.page === 'login'
-  const fallback = platform === 'mobile' && role !== 'admin' && portal === 'marking' ? '#/marking' : '#/dashboard'
+  const fallback = workspaceHome(role, platform)
   if (isDefaultEntry || !trimmed.startsWith('#/')) return fallback
   if (loc.page === 'dashboard' && trimmed !== '#/dashboard') return fallback
 
@@ -155,19 +161,7 @@ export function resolvePostLoginHash(
   if (rawPage === 'subject-catalog') {
     return role === 'admin' ? '#/people/tags' : fallback
   }
-  if (loc.page === 'site-traffic') {
-    return role === 'admin' ? trimmed : '#/dashboard'
-  }
-  if (loc.page === 'marking') {
-    return role === 'admin' ? '#/dashboard' : trimmed
-  }
-  if (loc.page === 'lesson' && (role === 'admin')) {
-    return '#/dashboard'
-  }
-  if (role === 'admin') {
-    return trimmed
-  }
-  return TEACHER_PAGES.has(loc.page) ? trimmed : fallback
+  return canOpenWorkspacePage(loc.page, role) ? trimmed : fallback
 }
 
 export function rememberMobileTask(userId: string, task: Omit<RememberedMobileTask, 'updatedAt'>) {

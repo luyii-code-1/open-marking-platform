@@ -113,7 +113,7 @@ def login(body: Login,request:Request=None):
             raise HTTPException(401,'账号或密码错误')
         if body.portal not in (None,'admin','marking','system_admin'):raise HTTPException(422,'登录入口无效')
         if body.portal=='system_admin' and row['role']!='admin':raise HTTPException(403,'扫描台覆盖识读结果需要系统管理员权限')
-        if body.portal=='admin' and row['role']!='admin':raise HTTPException(403,'此账号没有管理后台权限，请切换为教师角色登录')
+        if body.portal=='admin' and row['role']!='admin':raise HTTPException(403,'仅系统管理员可访问管理后台')
         from .accounts import session
         db.execute('BEGIN IMMEDIATE')
         latest=db.execute('SELECT * FROM users WHERE id=?',(row['id'],)).fetchone()
