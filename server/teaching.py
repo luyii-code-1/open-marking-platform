@@ -306,7 +306,7 @@ def _natural_class_key(cls_row: dict):
 
 
 def _workspace_courses(db, classes, students):
-    """Return current class members and the subjects with at least one enrolment."""
+    """Index current students by class and enrolled subject for the workspace."""
     from .class_memberships import class_type
 
     members = {cid: set() for cid in classes}
@@ -330,16 +330,17 @@ def _workspace_courses(db, classes, students):
     courses = {}
     for cid, cls in classes.items():
         catalog = catalogs.get(cls.get('grade_id'))
-        if not members[cid]:
-            courses[cid] = set()
-        elif class_type(cls) == 'teaching':
-            courses[cid] = {cls['subject']}
-        elif catalog is not None:
-            courses[cid] = {
-                subject for subject, selected in catalog.items()
-                if selected is None or not members[cid].isdisjoint(selected)
-            }
-        # A grade without a catalog still uses its configured permission subjects.
+        if class_type(cls) == 'teaching':
+            subject = cls['subject']
+            catalog = {subject: (catalog or {}).get(subject)}
+        if catalog is None and members[cid]:
+            # Grades without a catalog still use their configured permission subjects.
+            continue
+        courses[cid] = {}
+        for subject, selected in (catalog or {}).items():
+            enrolled = members[cid] if selected is None else members[cid] & selected
+            if enrolled:
+                courses[cid][subject] = enrolled
     return members, courses
 
 
@@ -358,7 +359,7 @@ def _workspace_grants(ctx, courses, grades):
             available = courses.get(cid)
             if available is not None and not available:
                 continue
-            subjects = rule.subjects if available is None else rule.subjects & available
+            subjects = rule.subjects if available is None else rule.subjects.intersection(available)
             if not rule.all_subjects and not subjects:
                 continue
             grants.setdefault(cid, []).append((rule, subjects))
@@ -516,6 +517,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         if text and text not in all_subjects:
             all_subjects.append(text)
 
+    scoped_students: set[str] = set()
+
     def _build_class_item(cls: dict) -> dict:
         cid = cls['id']
         role_info = (cls.get('teaching') or {}).get(user_id) or {}
@@ -534,11 +537,16 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             if rule.all_subjects:
                 role_subjects = [cls['subject'] if is_teaching_class else '全科']
             positions.extend(_position_titles(grade_label, rule.tag_name, role_subjects))
+        students_in_scope = class_members[cid]
         if cid in scoped_only_ids:
             if is_teaching_class:
                 cls_subjects = [cls['subject']]
             elif not all_subj:
                 cls_subjects = sorted({s for _, subjects in class_grants for s in subjects})
+            if cid in courses:
+                subjects_in_scope = courses[cid].keys() if all_subj else cls_subjects
+                students_in_scope = set().union(*(courses[cid][subject] for subject in subjects_in_scope))
+            scoped_students.update(students_in_scope)
         return {
             'id': cid,
             'name': cls.get('name') or '',
@@ -550,7 +558,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             'all_subjects': all_subj,
             'subjects': cls_subjects,
             'authorization_titles': list(dict.fromkeys(positions)),
-            'student_count': len(class_members[cid]),
+            'student_count': len(students_in_scope),
             'exam_count': len(cls_exams),
             'latest_exam': cls_exams[0] if cls_exams else None,
             'exams': cls_exams,
@@ -585,6 +593,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
         'summary': {
             'class_count': len(class_items),
             'scoped_class_count': len(scoped_class_items),
+            'scoped_student_count': len(scoped_students),
             'homeroom_count': homeroom_count,
             'student_count': sum(item['student_count'] for item in class_items),
             'exam_count': len(recent_exams),

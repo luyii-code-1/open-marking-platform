@@ -94,7 +94,9 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
           </List>
         )}
         {classSections.filter(section => section.rows.length).map(({ title, rows, scoped }) => (
-          <List mode="card" key={title} header={`${title}（${rows.length}）`}>
+          <List mode="card" key={title} header={scoped && summary.scoped_student_count != null
+            ? `${title}（${rows.length} 班 · ${summary.scoped_student_count} 人）`
+            : `${title}（${rows.length}）`}>
             {rows.map(cls => (
               <List.Item
                 key={cls.id}
@@ -116,11 +118,9 @@ export function MobileTeacherWorkspace({ data, loading, onNavigate }: Props) {
                     ))}
                   </div>
                 }
-                description={
-                  cls.latest_exam
-                    ? `${cls.student_count} 名学生 · 最近：${cls.latest_exam.project_name}`
-                    : `${cls.student_count} 名学生 · 暂无考试记录`
-                }
+                description={<>
+                  {scoped ? `覆盖 ${cls.student_count} 人` : `${cls.student_count} 名学生`} · {cls.latest_exam ? `最近：${cls.latest_exam.project_name}` : '暂无考试记录'}
+                </>}
               />
             ))}
           </List>

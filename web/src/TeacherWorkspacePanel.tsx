@@ -63,6 +63,7 @@ export type TeacherWorkspaceData = {
   summary: {
     class_count: number
     scoped_class_count?: number
+    scoped_student_count?: number
     homeroom_count: number
     student_count: number
     exam_count: number
@@ -115,6 +116,7 @@ export function TeacherWorkspacePanel({
   const [scopeTab, setScopeTab] = useState<'taught' | 'scoped'>('taught')
 
   const scopedClasses = data.scoped_classes || []
+  const scopedCount = data.summary.scoped_student_count
   const permissionTags = data.permission_tags || []
   const schoolTags = data.school_tags || []
 
@@ -193,7 +195,9 @@ export function TeacherWorkspacePanel({
                 onChange={v => setScopeTab(v as 'taught' | 'scoped')}
                 options={[
                   { value: 'taught', label: `本人任教（${data.classes.length}）` },
-                  { value: 'scoped', label: `权限范围（${scopedClasses.length}）` },
+                  { value: 'scoped', label: scopedCount == null
+                    ? `权限范围（${scopedClasses.length}）`
+                    : `权限范围（${scopedClasses.length} 班 · ${scopedCount} 人）` },
                 ]}
               />
             )}
@@ -255,7 +259,7 @@ export function TeacherWorkspacePanel({
                   </div>
 
                   <div className="teacher-class-card-meta">
-                    <span>{cls.student_count} 名学生</span>
+                    <span>{scopeTab === 'scoped' ? `覆盖 ${cls.student_count} 人` : `${cls.student_count} 名学生`}</span>
                     <span>·</span>
                     <span>{cls.exam_count} 场历史考试</span>
                   </div>
@@ -417,7 +421,7 @@ export function TeacherWorkspacePanel({
                     </Tag>
                   )}
                   <Typography.Text type="secondary">
-                    {activeClass.student_count} 名学生 · {activeClass.exam_count} 场历史考试
+                    {scopedClasses.includes(activeClass) ? `覆盖 ${activeClass.student_count} 人` : `${activeClass.student_count} 名学生`} · {activeClass.exam_count} 场历史考试
                   </Typography.Text>
                 </Space>
                 <AuthorizationTitles titles={activeClass.authorization_titles} />

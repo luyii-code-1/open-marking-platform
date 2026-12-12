@@ -34,21 +34,33 @@ def test_workspace_matches_authorized_positions_to_class_enrolment(school):
     assert [c['id'] for c in data['classes']] == [school['other_cls']['id']]
     assert data['summary']['scoped_class_count'] == 2
     assert {c['id'] for c in data['scoped_classes']} == {selected_class, walking}
+    assert data['summary']['scoped_student_count'] == 1
     assert set(data['permission_tags'][0]['titles']) == {'高一-信息-学科组长', '高一-技术-学科组长'}
     for cls in data['scoped_classes']:
         assert cls['subjects'] == ['技术']
+        assert cls['student_count'] == 1
         assert cls['authorization_titles'] == ['高一-技术-学科组长']
         assert cls['exam_count'] == 0
 
-    request('PUT', 'classes/' + walking, {'previous_student_ids': [student], 'student_ids': []})
+    second = school['students'][1]['id']
+    request('PUT', 'electives', {'grade_id': grade, 'subject': '信息技术', 'student_ids': [student, second]})
+    data = workspace()
+    assert {c['id']: c['student_count'] for c in data['scoped_classes']} == {selected_class: 2, walking: 1}
+    assert data['summary']['scoped_student_count'] == 2
     request('PUT', 'electives', {'grade_id': grade, 'subject': '技术', 'student_ids': []})
-    assert workspace()['scoped_classes'] == []
+    assert [c['id'] for c in workspace()['scoped_classes']] == [selected_class]
+    request('PUT', 'electives', {'grade_id': grade, 'subject': '信息技术', 'student_ids': []})
+    data = workspace()
+    assert data['scoped_classes'] == []
+    assert data['summary']['scoped_student_count'] == 0
     request('PUT', 'electives', {'grade_id': grade, 'subject': '语文', 'kind': 'required', 'student_ids': []})
     profile['tags'].append('年级段长')
     profile['permission_scopes']['grade_leader'] = {'grade_ids': [grade], 'subjects': ['语文']}
     request('PUT', 'teaching/teacher/' + teacher['id'], profile)
     data = workspace()
     assert {c['id'] for c in data['scoped_classes']} == {selected_class, other}
+    assert {c['id']: c['student_count'] for c in data['scoped_classes']} == {selected_class: 3, other: 1}
+    assert data['summary']['scoped_student_count'] == 4
     assert all(c['authorization_titles'] == ['高一-语文-年级段长'] for c in data['scoped_classes'])
     assert all(c['subjects'] == ['语文'] for c in data['scoped_classes'])
 
