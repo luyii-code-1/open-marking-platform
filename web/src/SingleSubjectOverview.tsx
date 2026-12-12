@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Alert, Card, Checkbox, Col, Empty, Row as AntRow, Space, Statistic, Tag, Typography } from 'antd'
+import { Card, Checkbox, Col, Empty, Row as AntRow, Space, Statistic, Tag, Typography, type TableColumnsType } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
@@ -9,21 +9,87 @@ import { useResource, type Row } from './api'
 const fmt = (value: unknown, suffix = '') =>
   value === null || value === undefined || value === '' ? '—' : `${value}${suffix}`
 
+export function cardMetrics(rows: Row[]): TableColumnsType<Row> {
+  const columns: TableColumnsType<Row> = [
+    { title: '统计样本（份）', dataIndex: 'analyzed', align: 'right', render: (value, r) => (
+      <span><strong>{value}</strong>{r.partial_count > 0 && <Typography.Text type="secondary">（含批阅中 {r.partial_count}）</Typography.Text>}</span>
+    ) },
+    { title: '已结分 / 批阅中', align: 'right', render: (_, r) => r.completed + ' / ' + r.pending },
+    { title: '未扫描 / 缺考', align: 'right', render: (_, r) => r.unscanned + ' / ' + r.absent },
+  ]
+  if (rows.some(r => r.duplicate > 0)) columns.push({ title: '异常卷', dataIndex: 'duplicate', align: 'right' })
+  if (rows.some(r => r.analyzed > 0)) columns.push(
+    { title: '平均分', dataIndex: 'average', align: 'right', render: v => <strong>{fmt(v)}</strong> },
+    { title: '中位数', dataIndex: 'median', align: 'right', render: v => fmt(v) },
+    { title: '最高分', dataIndex: 'maximum', align: 'right', render: v => fmt(v) },
+    { title: '最低分', dataIndex: 'minimum', align: 'right', render: v => fmt(v) },
+    { title: '标准差', dataIndex: 'standard_deviation', align: 'right', render: v => fmt(v) },
+    { title: '得分率', dataIndex: 'score_rate', align: 'right', render: v => fmt(v, '%') },
+    { title: '及格率', dataIndex: 'pass_rate', align: 'right', render: v => fmt(v, '%') },
+    { title: '优秀率', dataIndex: 'excellent_rate', align: 'right', render: v => fmt(v, '%') },
+  )
+  return columns
+}
+
+function SingleSubjectSummary({ summary, fullScore, includeAbsent }: {
+  summary: Row
+  fullScore: number
+  includeAbsent: boolean
+}) {
+  if (!summary.records) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前范围暂无答卷记录" />
+  return (
+    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <Space wrap size={[16, 4]}>
+        <strong>共 {summary.records} 份记录</strong>
+        <span>已结分 {summary.completed} 份</span>
+        <span>批阅中 {summary.pending} 份{summary.pending > 0 && `（其中 ${summary.partial_count} 份已计入统计）`}</span>
+        <span>缺考 {summary.absent} 份{includeAbsent && summary.absent > 0 && '（计 0 分）'}</span>
+        <span>未扫描 {summary.unscanned} 份</span>
+        <span>异常卷 {summary.duplicate} 份{summary.duplicate > 0 && '（已排除）'}</span>
+      </Space>
+      {summary.analyzed > 0 ? (
+        <AntRow gutter={[16, 12]}>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="统计样本（份）" value={summary.analyzed} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}>
+            <Statistic title="单科平均分" value={fmt(summary.average)} suffix={fullScore ? `/ ${fullScore}` : undefined} />
+          </Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="单科中位数" value={fmt(summary.median)} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="最高 / 最低" value={`${fmt(summary.maximum)} / ${fmt(summary.minimum)}`} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="标准差" value={fmt(summary.standard_deviation)} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="平均得分率" value={fmt(summary.score_rate, '%')} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="及格率" value={fmt(summary.pass_rate, '%')} /></Col>
+          <Col xs={12} sm={8} md={6} lg={3}><Statistic title="优秀率" value={fmt(summary.excellent_rate, '%')} /></Col>
+        </AntRow>
+      ) : (
+        <Typography.Text type="secondary">当前范围暂无可计入统计的成绩。</Typography.Text>
+      )}
+      {summary.partial_count > 0 && (
+        <Typography.Text type="secondary">批阅中的答卷按已评题目的累计得分计入统计，分数会随批阅进度更新。</Typography.Text>
+      )}
+    </Space>
+  )
+}
+
 export function SingleSubjectOverview({
   groupId,
   classIds,
   schoolTags,
   title,
   onBack,
+  includeAbsent: controlledAbsent,
+  onIncludeAbsentChange,
 }: {
   groupId: string
   classIds?: string[]
   schoolTags?: string[]
   title?: string
   onBack?: () => void
+  includeAbsent?: boolean
+  onIncludeAbsentChange?: (value: boolean) => void
 }) {
-  const [includeAbsent, setIncludeAbsent] = useState(false)
-
+  const [localAbsent, setLocalAbsent] = useState(false)
+  const includeAbsent = controlledAbsent ?? localAbsent
+  const setIncludeAbsent = onIncludeAbsentChange ?? setLocalAbsent
   const query = useMemo(() => {
     const params = new URLSearchParams({ group_id: groupId })
     if (includeAbsent) params.set('include_absent', 'true')
@@ -33,150 +99,73 @@ export function SingleSubjectOverview({
   }, [groupId, includeAbsent, classIds, schoolTags])
 
   const res = useResource<Row | null>(query, null)
-  const data = res.data
-  const summary: Row = data?.summary || ({} as Row)
-  const classes: Row[] = Array.isArray(data?.classes) ? data.classes : []
-  const schools: Row[] = Array.isArray(data?.schools) ? data.schools : []
+  const data = res.error ? null : res.data
+  const classes: Row[] = data?.classes || []
+  const schools: Row[] = data?.schools || []
   const displayTitle = title || [data?.subject_name, data?.group_name].filter(Boolean).join(' · ') || '单科成绩总览'
+  const schoolNames: string[] = schoolTags?.length ? schoolTags : data?.school_tags || []
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <ErrorNotice error={res.error} retry={res.reload} />
-      {data && (!data.published || data.in_progress) && (
-        <Alert
-          type="warning"
-          showIcon
-          message={!data.published ? '该科目成绩尚未发布' : '部分答卷仍在评阅中'}
-          description="以下单科平均分、中位数与分班/分校统计均按目前已评分题目实时累计计算。"
-        />
-      )}
-
-      {!data && !res.loading && !res.error ? (
-        <Card>
-          <Empty description="暂无单科成绩数据" />
+      <Card
+        size="small"
+        loading={!res.loaded && !data}
+        title={
+          <Space wrap>
+            {onBack && (
+              <Button size="small" icon={<ArrowLeftOutlined />} onClick={onBack}>
+                返回项目总览
+              </Button>
+            )}
+            <span>{displayTitle}</span>
+            {schoolNames.map(tag => <Tag key={tag} color="blue">{tag}</Tag>)}
+            {data && <Tag color={data.published ? 'green' : 'orange'}>{data.published ? '已发布' : '未发布'}</Tag>}
+          </Space>
+        }
+        extra={
+          <Space wrap>
+            <Checkbox checked={includeAbsent} onChange={e => setIncludeAbsent(e.target.checked)}>
+              缺考按 0 分计入统计
+            </Checkbox>
+            <Button size="small" loading={res.loading} onClick={() => void res.reload()}>
+              刷新
+            </Button>
+          </Space>
+        }
+      >
+        <ErrorNotice error={res.error} retry={res.reload} />
+        {data && <SingleSubjectSummary summary={data.summary} fullScore={data.full_score} includeAbsent={data.include_absent} />}
+      </Card>
+      {classes.length > 0 && (
+        <Card size="small" title="各班单科成绩指标">
+          <Table<Row>
+            rowKey="id"
+            loading={res.loading}
+            dataSource={classes}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: '班级', dataIndex: 'name', fixed: 'left' },
+              { title: '年级', dataIndex: 'grade', render: v => v || '—' },
+              ...cardMetrics(classes),
+            ]}
+          />
         </Card>
-      ) : (
-        <>
-          <Card
-            size="small"
-            loading={res.loading && !data}
-            title={
-              <Space wrap>
-                {onBack && (
-                  <Button size="small" icon={<ArrowLeftOutlined />} onClick={onBack}>
-                    返回全科总览
-                  </Button>
-                )}
-                <span>{displayTitle}</span>
-                {Array.isArray(data?.school_tags) &&
-                  data.school_tags.map((tag: string) => (
-                    <Tag key={tag} color="blue">
-                      {tag}
-                    </Tag>
-                  ))}
-                {data && (
-                  <Tag color={data.published ? 'green' : 'orange'}>
-                    {data.published ? '已发布' : '未发布'}
-                  </Tag>
-                )}
-                {data?.in_progress && summary.pending > 0 && (
-                  <Tag color="processing">批阅中 {summary.pending}</Tag>
-                )}
-              </Space>
-            }
-            extra={
-              <Space wrap>
-                <Checkbox checked={includeAbsent} onChange={e => setIncludeAbsent(e.target.checked)}>
-                  缺考按 0 分计入
-                </Checkbox>
-                <Button size="small" loading={res.loading} onClick={() => void res.reload()}>
-                  刷新
-                </Button>
-              </Space>
-            }
-          >
-            <AntRow gutter={[16, 12]}>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="应考 / 已算分" value={`${fmt(summary.records)} / ${fmt(summary.analyzed)}`} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="单科平均分" value={fmt(summary.average)} suffix={data?.full_score ? `/ ${data.full_score}` : undefined} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="单科中位数" value={fmt(summary.median)} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="最高 / 最低" value={`${fmt(summary.maximum)} / ${fmt(summary.minimum)}`} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="标准差" value={fmt(summary.standard_deviation)} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="平均得分率" value={fmt(summary.score_rate, '%')} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="及格率" value={fmt(summary.pass_rate, '%')} />
-              </Col>
-              <Col xs={12} sm={8} md={6} lg={3}>
-                <Statistic title="优秀率" value={fmt(summary.excellent_rate, '%')} />
-              </Col>
-            </AntRow>
-          </Card>
-
-          {classes.length > 0 && (
-            <Card size="small" title="各班单科成绩指标">
-              <Table<Row>
-                rowKey="id"
-                loading={res.loading}
-                dataSource={classes}
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-                columns={[
-                  { title: '班级', dataIndex: 'name', fixed: 'left' },
-                  { title: '年级', dataIndex: 'grade', render: v => v || '—' },
-                  { title: '算分人数', dataIndex: 'analyzed', align: 'right' },
-                  { title: '已结 / 批阅中 / 缺考', render: (_, r) => `${r.completed} / ${r.pending} / ${r.absent}`, align: 'right' },
-                  { title: '平均分', dataIndex: 'average', align: 'right', render: v => <strong>{fmt(v)}</strong> },
-                  { title: '中位数', dataIndex: 'median', align: 'right', render: v => fmt(v) },
-                  { title: '最高分', dataIndex: 'maximum', align: 'right', render: v => fmt(v) },
-                  { title: '最低分', dataIndex: 'minimum', align: 'right', render: v => fmt(v) },
-                  { title: '标准差', dataIndex: 'standard_deviation', align: 'right', render: v => fmt(v) },
-                  { title: '得分率', dataIndex: 'score_rate', align: 'right', render: v => fmt(v, '%') },
-                  { title: '及格率', dataIndex: 'pass_rate', align: 'right', render: v => fmt(v, '%') },
-                  { title: '优秀率', dataIndex: 'excellent_rate', align: 'right', render: v => fmt(v, '%') },
-                ]}
-              />
-            </Card>
-          )}
-
-          {schools.length > 1 && (
-            <Card size="small" title="各校单科成绩对比">
-              <Table<Row>
-                rowKey="school"
-                loading={res.loading}
-                dataSource={schools}
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-                columns={[
-                  { title: '学校', dataIndex: 'school', render: v => <Tag color="blue">{v}</Tag> },
-                  { title: '算分人数', dataIndex: 'analyzed', align: 'right' },
-                  { title: '平均分', dataIndex: 'average', align: 'right', render: v => <strong>{fmt(v)}</strong> },
-                  { title: '中位数', dataIndex: 'median', align: 'right', render: v => fmt(v) },
-                  { title: '最高分', dataIndex: 'maximum', align: 'right', render: v => fmt(v) },
-                  { title: '最低分', dataIndex: 'minimum', align: 'right', render: v => fmt(v) },
-                  { title: '标准差', dataIndex: 'standard_deviation', align: 'right', render: v => fmt(v) },
-                  { title: '得分率', dataIndex: 'score_rate', align: 'right', render: v => fmt(v, '%') },
-                  { title: '及格率', dataIndex: 'pass_rate', align: 'right', render: v => fmt(v, '%') },
-                  { title: '优秀率', dataIndex: 'excellent_rate', align: 'right', render: v => fmt(v, '%') },
-                ]}
-              />
-            </Card>
-          )}
-
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            提示：未发布或批阅中科目按目前已评分客观题与主观题得分实时计算均值、中位数与三率。
-          </Typography.Text>
-        </>
+      )}
+      {schools.length > 1 && (
+        <Card size="small" title="各校单科成绩对比">
+          <Table<Row>
+            rowKey="school"
+            loading={res.loading}
+            dataSource={schools}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: '学校', dataIndex: 'school', fixed: 'left', render: v => <Tag color="blue">{v}</Tag> },
+              ...cardMetrics(schools),
+            ]}
+          />
+        </Card>
       )}
     </Space>
   )

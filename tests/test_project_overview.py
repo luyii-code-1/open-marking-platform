@@ -1,0 +1,143 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+
+from server import analysis, gradebook
+
+
+@pytest.fixture(autouse=True)
+def database_environment(monkeypatch):
+    # Exercise the route's aggregation with already authorized rows, without a database or cache.
+    monkeypatch.setattr(analysis, 'connect', lambda: nullcontext(SimpleNamespace(execute=lambda sql: None)))
+    monkeypatch.setattr(analysis, 'cached_json', lambda name, key, domains, ttl, compute, **kwargs: compute())
+
+
+def paper(student, school, score=None, status='completed'):
+    return {
+        'student_id': student, 'class_id': school + '一班', 'school_tags': [school],
+        'submission_id': None if status == 'unscanned' else 'paper-' + student, 'status': status,
+        'total': score if status == 'completed' else None,
+        'scored_total': score if status == 'pending' else None,
+    }
+
+
+@pytest.fixture
+def overview(monkeypatch):
+    project = {'id': 'exam', 'name': '联考', 'school_tags': ['甲校', '乙校']}
+    subjects = {key: {'id': key, 'name': name} for key, name in [('math', '数学'), ('physics', '物理')]}
+    grades = [{'id': 'g1', 'name': '高一'}, {'id': 'g2', 'name': '高二'}]
+    full_scores = {'math': 150, 'physics': 100}
+    cards = [
+        {'id': 'm', 'name': '数学卷', 'grade_id': 'g1', 'subject_id': 'math', 'template_id': 'math'},
+        {'id': 'p', 'name': '物理卷', 'grade_id': 'g1', 'subject_id': 'physics', 'template_id': 'physics'},
+        {'id': 'm2', 'name': '数学乙卷', 'grade_id': 'g2', 'subject_id': 'math', 'template_id': 'math', 'frozen': True},
+    ]
+    rows = {
+        'm': [paper('a', '甲校', 120), paper('b', '乙校', 0, 'pending'), paper('c', '甲校', status='absent'),
+              paper('d', '乙校', status='unscanned'), paper('e', '乙校', status='pending')],
+        'p': [paper('a', '甲校', 30, 'pending'), paper('f', '乙校', 65)],
+        'm2': [],
+    }
+    monkeypatch.setattr(analysis, 'project_result_groups', lambda db, pid, user: (project, subjects, cards))
+    monkeypatch.setattr(analysis, 'objects', lambda db, kind: grades)
+    monkeypatch.setattr(analysis, 'require', lambda db, key, kind: {'questions': [{'points': full_scores[key]}]})
+    monkeypatch.setattr(analysis, 'results_for', lambda db, gid, user: rows[gid])
+    monkeypatch.setattr(gradebook, 'published_rows', lambda db, group, user: rows[group['id']])
+
+    def load(**filters):
+        return analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'}, **filters)
+
+    return load, rows
+
+
+def test_project_counts_pupils_and_papers_but_keeps_marks_per_card_and_school(overview):
+    load, _ = overview
+    data = load()
+    assert data['total_summary'] == {
+        'records': 6, 'papers': 7, 'completed': 2, 'pending': 3, 'unscanned': 1, 'absent': 1,
+        'duplicate': 0, 'analyzed': 4, 'partial_count': 2,
+    }
+    cards = {c['group_id']: c for c in data['subjects']}
+    # The pending zero is scored. A pending paper with no mark is outside the sample.
+    assert (cards['m']['records'], cards['m']['analyzed'], cards['m']['partial_count']) == (5, 2, 1)
+    assert (cards['m']['full_score'], cards['m']['average'], cards['m']['score_rate']) == (150, 60, 40)
+    assert (cards['p']['full_score'], cards['p']['average'], cards['p']['score_rate']) == (100, 47.5, 47.5)
+    assert cards['m2']['analyzed'] == 0 and cards['m2']['average'] is None
+    by_school = {(r['group_id'], r['school']): (r['records'], r['analyzed'], r['partial_count'],
+                                                r['average'], r['score_rate']) for r in data['schools']}
+    assert by_school == {
+        ('m', '甲校'): (2, 1, 0, 120, 80), ('m', '乙校'): (3, 1, 1, 0, 0),
+        ('p', '甲校'): (1, 1, 1, 30, 30), ('p', '乙校'): (1, 1, 0, 65, 65),
+    }
+
+
+def test_overview_filters_and_absence_policy_apply_to_both_tables(overview):
+    load, _ = overview
+    data = load(grade_id='g1', school_tag='甲校', include_absent=True)
+    total = data['total_summary']
+    assert (total['records'], total['papers'], total['analyzed'], total['absent']) == (2, 3, 3, 1)
+    assert {row['school'] for row in data['schools']} == {'甲校'}
+    for table in ('subjects', 'schools'):
+        assert {r['group_id']: (r['analyzed'], r['average']) for r in data[table]} == {'m': (2, 60), 'p': (1, 30)}
+    empty = load(class_id='无匹配班级')
+    assert empty['total_summary']['records'] == empty['total_summary']['papers'] == 0
+    assert not empty['schools']
+    assert all(r['average'] is None and r['score_rate'] is None for r in empty['subjects'])
+
+
+def test_duplicate_subject_is_excluded_before_filtering_without_losing_other_subjects(overview):
+    load, rows = overview
+    rows['m2'] = [dict(paper('a', '甲校', 90), submission_id='second-a'), paper('b', '乙校', status='unscanned')]
+    data = load()
+    assert data['total_summary']['duplicate'] == 2
+    for table in ('subjects', 'schools'):
+        for row in data[table]:
+            if row.get('school', '甲校') == '甲校' and row['subject_id'] == 'math':
+                assert row['duplicate'] == 1
+    cards = {r['group_id']: r for r in data['subjects']}
+    assert cards['m']['analyzed'] == 1 and cards['m']['average'] == 0
+    assert cards['m2']['analyzed'] == 0 and cards['m2']['average'] is None
+    assert cards['p']['analyzed'] == 2 and cards['p']['average'] == 47.5
+    filtered = load(grade_id='g1', class_id='甲校一班')
+    assert filtered['total_summary']['duplicate'] == 1
+    for table in ('subjects', 'schools'):
+        assert {r['group_id']: r['average'] for r in filtered[table]} == {'m': None, 'p': 30}
+
+
+def test_project_with_subjects_but_no_card_has_no_publication_or_scoring_progress(overview, monkeypatch):
+    load, _ = overview
+    project, subjects, _ = analysis.project_result_groups(None, 'exam', None)
+    monkeypatch.setattr(analysis, 'project_result_groups', lambda *_: (project, subjects, []))
+    data = load()
+    assert (data['subject_count'], data['card_count']) == (2, 0)
+    assert not data['in_progress'] and not data['all_published'] and not data['unpublished_count']
+    assert not data['subjects'] and not data['schools']
+    assert not any(data['total_summary'].values())
+
+
+def test_joint_exam_without_unique_school_stays_in_card_only(overview):
+    load, rows = overview
+    for schools in ([], ['甲校', '乙校']):
+        rows['m'].append(dict(paper('extra' + str(len(schools)), '联考', 130), school_tags=schools))
+    data = load()
+    assert data['total_summary']['analyzed'] == 6
+    assert sum(r['analyzed'] for r in data['schools']) == 4
+    assert load(school_tag='甲校')['total_summary']['analyzed'] == 2
+    assert load(school_tag='乙校')['total_summary']['analyzed'] == 2
+
+
+def test_single_card_checks_only_visible_siblings(overview, monkeypatch):
+    from server import visibility
+    _, rows = overview
+    monkeypatch.setattr(analysis, 'find', lambda *args, **kw: [{'id': 'other', 'template_id': 'math'}])
+    monkeypatch.setattr(analysis, 'results_for', lambda *args, **kw: [paper('a', '甲校', 85)])
+    visible = set()
+    monkeypatch.setattr(visibility, 'result_groups', lambda *_: visible)
+    group = {'id': 'm', 'subject_id': 'math'}
+    user = {'id': 't', 'role': 'teacher'}
+    assert analysis._mark_other_card_duplicates(None, group, user, rows['m'])[0]['total'] == 120
+    visible.add('other')
+    marked = analysis._mark_other_card_duplicates(None, group, user, rows['m'])
+    assert marked[0]['status'] == 'duplicate_subject' and marked[0]['total'] is None
+    assert rows['m'][0]['total'] == 120
