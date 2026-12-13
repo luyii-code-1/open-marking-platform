@@ -13,8 +13,8 @@ export type Timeline = TimeWindow & {
   visits_since: number | null; http_first_record: number | null; series: TimeBucket[]; totals: TrafficTotals
 }
 export const metricLabels: Record<Metric, string> = {
-  pv: '页面浏览量（PV）', uv: '独立浏览器（UV）', active_accounts: '活跃账号', requests: 'HTTP 请求',
-  server_errors: '服务端错误（5xx）', bytes_out: '响应流量', avg_ms: '平均耗时',
+  pv: '页面浏览量（PV）', uv: '独立浏览器（UV）', active_accounts: '有请求的账号', requests: '访问总数',
+  server_errors: '服务端错误（5xx）', bytes_out: '响应流量', avg_ms: 'HTTP 平均耗时',
 }
 export const intervalLabels: Record<Interval, string> = { auto: '自动', minute: '分钟', hour: '小时', day: '天' }
 export const presetLabels: Record<Preset, string> = { today: '今天', yesterday: '昨天', '7d': '近 7 天', '30d': '近 30 天', custom: '自定义' }

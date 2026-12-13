@@ -2,6 +2,8 @@
 from math import ceil
 import time
 
+from .access_store import traffic_buckets
+
 
 STEPS = {'minute': 60, 'hour': 3600, 'day': 86400}
 MAX_BUCKETS = 400
@@ -78,18 +80,18 @@ def timeline(store, start, end, interval='auto'):
         expression = f'CAST((ts+{SHANGHAI_OFFSET})/? AS INTEGER)*?-{SHANGHAI_OFFSET}'
         args = (step, step, start, end)
         duration_sum = 0.0
-        for row in db.execute(f'''SELECT {expression}, sum(requests), sum(blocked), sum(observed),
-                                  sum(errors), sum(bytes_out), sum(duration) FROM minute
-                                  WHERE ts>=? AND ts<? GROUP BY 1''', args):
-            bucket = buckets[row[0]]
-            for key, value in zip(_HTTP_COUNTS, row[1:6]):
-                bucket[key] = value
-                totals[key] += value
-            duration_sum += row[6]
-            if bucket['requests']:
-                bucket['avg_ms'] = round(row[6] / bucket['requests'], 2)
-        if totals['requests']:
-            totals['avg_ms'] = round(duration_sum / totals['requests'], 2)
+        samples = 0
+        for row in traffic_buckets(db, start, end, step, SHANGHAI_OFFSET):
+            bucket = buckets[row['bucket']]
+            for key in _HTTP_COUNTS:
+                bucket[key] = row[key]
+                totals[key] += row[key]
+            duration_sum += row['http_duration']
+            samples += row['http_samples']
+            if row['http_samples']:
+                bucket['avg_ms'] = round(row['http_duration'] / row['http_samples'], 2)
+        if samples:
+            totals['avg_ms'] = round(duration_sum / samples, 2)
         for ts, count in db.execute(f'SELECT {expression},sum(pv) FROM web_page WHERE ts>=? AND ts<? GROUP BY 1', args):
             buckets[ts]['pv'] = count
             totals['pv'] += count

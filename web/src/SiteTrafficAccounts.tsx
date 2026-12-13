@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Card, Input, Segmented, Select, Space, Spin, Tag, Typography } from 'antd'
+import { Card, Input, Segmented, Spin, Tag, Typography } from 'antd'
+import { AccountActivity, type Person } from './AccountActivity'
 import { SearchOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Table } from './DataTable'
@@ -12,7 +13,6 @@ import {
   formatRate,
   trafficApi,
   numberFormat,
-  periods,
   roleColors,
   roleLabels,
   type AccountStat,
@@ -39,11 +39,11 @@ function RankBar({ value, max, suffix }: { value: number; max: number; suffix?: 
 export function SiteTrafficAccounts({
   hours,
   setHours,
-  inspectActor,
+  inspectAccount,
 }: {
   hours: number
   setHours: (hours: number) => void
-  inspectActor: (actor: string) => void
+  inspectAccount: (person: Person) => void
 }) {
   const activity = useResource<Analytics | null>(trafficApi + '/analytics?hours=' + hours, null, { live: false })
   const [filter, setFilter] = useState<AccountFilter>('all')
@@ -89,20 +89,16 @@ export function SiteTrafficAccounts({
 
   return (
     <div className="site-traffic-stack">
+      <AccountActivity hours={hours} setHours={setHours} inspect={inspectAccount} />
       <Card
-        title="账号与身份概览"
-        extra={
-          <Space wrap>
-            <Select aria-label="统计时段" value={hours} onChange={setHours} options={periods} style={{ minWidth: 120 }} />
-            <Button loading={activity.loading} onClick={activity.reload}>刷新</Button>
-          </Space>
-        }
+        title="账号请求概览"
+        extra={<Button loading={activity.loading} onClick={activity.reload}>刷新</Button>}
       >
         <ErrorNotice error={activity.error} retry={activity.reload} />
         {data ? (
           <dl className="guard-kpi-grid guard-kpi-primary">
             <div className="guard-kpi-tile is-primary">
-              <dt>活跃用户账号</dt>
+              <dt>有请求的用户账号</dt>
               <dd>{numberFormat.format(userKind?.entities ?? data.active_accounts)}</dd>
               <span className="guard-kpi-hint">
                 发起 {numberFormat.format(userKind?.requests ?? 0)} 次请求（占比 {formatRate(userKind?.requests ?? 0, totalRequests)}）
@@ -202,8 +198,8 @@ export function SiteTrafficAccounts({
           </div>
 
           <Card
-            title={`活跃账号与设备排行（${filteredAccounts.length} / ${accountSummary?.total_accounts ?? accounts.length}${accountSummary?.truncated ? `，明细展示前 ${accountSummary.shown_accounts} 名` : ''}）`}
-            extra={<Typography.Text type="secondary">点击账号可直接下钻查看该账号的原始请求日志</Typography.Text>}
+            title={`账号与设备请求量（${filteredAccounts.length} / ${accountSummary?.total_accounts ?? accounts.length}${accountSummary?.truncated ? `，明细展示前 ${accountSummary.shown_accounts} 名` : ''}）`}
+            extra={<Typography.Text type="secondary">点击账号查看浏览历史，点击扫描设备查看请求日志</Typography.Text>}
           >
             <div className="site-traffic-stack">
               <div className="site-traffic-nav">
@@ -246,7 +242,7 @@ export function SiteTrafficAccounts({
                         ? `${row.name}（${row.username}）`
                         : row.name || row.actor_label || row.actor
                       return (
-                        <Button type="link" size="small" className="guard-ip-link" onClick={() => inspectActor(row.actor)}>
+                        <Button type="link" size="small" className="guard-ip-link" onClick={() => inspectAccount(row)}>
                           {display}
                         </Button>
                       )
@@ -288,7 +284,7 @@ export function SiteTrafficAccounts({
                     ),
                   },
                   {
-                    title: '平均耗时',
+                    title: 'HTTP 平均耗时',
                     dataIndex: 'avg_ms',
                     align: 'right',
                     width: 96,
@@ -304,7 +300,7 @@ export function SiteTrafficAccounts({
                     render: (v: number) => <span className="guard-mono">{bytes(v)}</span>,
                   },
                   {
-                    title: '最近活跃',
+                    title: '最近请求',
                     dataIndex: 'last_seen',
                     width: 158,
                     sorter: (a: AccountStat, b: AccountStat) => a.last_seen - b.last_seen,

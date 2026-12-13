@@ -1,0 +1,32 @@
+.activity-status {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.activity-page-name {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.account-history h3 {
+  font-size: 14px;
+  margin: 20px 0 6px;
+}
+
+.account-history > :first-child h3 {
+  margin-top: 0;
+}
+
+.account-history-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.account-history-row time {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}

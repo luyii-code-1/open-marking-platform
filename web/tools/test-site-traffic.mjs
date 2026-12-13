@@ -4,7 +4,9 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/siteTrafficData.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { selectedSources, checkedLogRows, removeSelectedIp, formatRate, formatExpiry, summarizePerformance } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { selectedSources, checkedLogRows, removeSelectedIp, formatRate, formatExpiry, summarizePerformance, connectionTime } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+assert.equal(connectionTime(2736657.01), '45 分 37 秒')
+assert.equal(connectionTime(3600000), '1 小时 0 分 0 秒')
 const first = [{ id: 9, ip: '192.0.2.4' }, { id: 8, ip: '2001:db8::2' }, { id: 7, ip: '' }]
 const second = [{ id: 5, ip: '192.0.2.4' }, { id: 4, ip: '192.0.2.5' }]
 const pageOne = checkedLogRows([], first, [9, 8, 7])

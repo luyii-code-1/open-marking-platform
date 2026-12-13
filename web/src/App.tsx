@@ -3,6 +3,7 @@ import { ApiError, clearSession, clearSessionNotice, currentSession, currentSess
 import { useNavigation } from './useNavigation'
 import { assistantOAuthPath, trafficView, markingPath, readLocation, setExamContextOwner } from './examNavigation'
 import { usePageViews } from './usePageViews'
+import { useAccountActivity } from './useAccountActivity'
 import { Login } from './Login'
 import { cachedReviewUser, rememberReviewUser } from './reviewStore'
 import { loadPage, PageLoading } from './loadPage'
@@ -85,7 +86,11 @@ export function App() {
     : trafficPage ? (user.role === 'admin' && !offlineAccess ? 'site-traffic/' + trafficView(location.section) : null)
     : page === 'login' || location.apiDocs ? null : page
   usePageViews(waiting ? null : displayed, trafficPage ? trafficView(location.section) : assistantAuthorization ? 'assistant-oauth' : window.location.hash)
-  if (assistantAuthorization && window.self !== window.top) return <main className="screen-center login-content">
+  const verified = user && !waiting && !offlineAccess && verifiedToken === authToken
+  const embeddedAuthorization = assistantAuthorization && window.self !== window.top
+  useAccountActivity(verified && !embeddedAuthorization ? authToken : '', user?.role || '', location,
+    management && !assistantAuthorization && !location.apiDocs ? 'desktop' : platform)
+  if (embeddedAuthorization) return <main className="screen-center login-content">
     <section className="login-card">
       <h3>AI 助手授权</h3>
       <a className="login-button primary" href={assistantOAuthPath(location.assistantUserCode)} target="_blank" rel="noopener noreferrer">在新标签页打开授权</a>

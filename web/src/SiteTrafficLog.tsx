@@ -7,6 +7,7 @@ import { useResource } from './api'
 import {
   actorKindOptions,
   bytes,
+  connectionTime,
   countryName,
   dateTime,
   trafficApi,
@@ -307,7 +308,8 @@ function LogRecords({ hours, setHours, initialIp, initialActor = '', initialStat
               title: '耗时',
               dataIndex: 'duration_ms',
               align: 'right',
-              render: (ms: number) => <span className="guard-mono">{numberFormat.format(ms)} ms</span>,
+              render: (ms: number, row: AccessEvent) => <span className="guard-mono">{row.method === 'WS' && row.status === 101
+                ? '连接 ' + connectionTime(ms) : numberFormat.format(ms) + ' ms'}</span>,
             },
             {
               title: '响应大小',

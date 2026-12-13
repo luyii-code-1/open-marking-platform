@@ -266,11 +266,12 @@ class AccessLogMiddleware:
             if not route and method in ('GET', 'HEAD') and scope['path'] in access.static_paths:
                 route = '<static>'
             user_agent = Headers(scope=scope).get('user-agent', '')
-            access.offer({
-                'ts': time.time(), 'ip': ip, 'country': access._country(ip), 'asn': access.geo.asn(ip),
-                'method': method[:16], 'route': (route or '<unmatched>')[:256], 'status': status,
-                'duration_ms': round((time.monotonic() - started) * 1000, 2), 'bytes_out': byte_count,
-                'request_id': request_id, 'user_agent': ''.join(ch for ch in user_agent[:400] if ch.isprintable()),
-                'actor': state.get('actor') or '', 'actor_label': state.get('actor_label') or '',
-                'actor_kind': state.get('actor_kind') or '', 'decision': 'pass', 'reason': '',
-            })
+            if not state.get('activity_heartbeat'):
+                access.offer({
+                    'ts': time.time(), 'ip': ip, 'country': access._country(ip), 'asn': access.geo.asn(ip),
+                    'method': method[:16], 'route': (route or '<unmatched>')[:256], 'status': status,
+                    'duration_ms': round((time.monotonic() - started) * 1000, 2), 'bytes_out': byte_count,
+                    'request_id': request_id, 'user_agent': ''.join(ch for ch in user_agent[:400] if ch.isprintable()),
+                    'actor': state.get('actor') or '', 'actor_label': state.get('actor_label') or '',
+                    'actor_kind': state.get('actor_kind') or '', 'decision': 'pass', 'reason': '',
+                })

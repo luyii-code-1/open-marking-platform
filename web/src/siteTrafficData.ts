@@ -49,6 +49,7 @@ export type AccountSummary = {
 }
 
 export type Analytics = {
+  websocket?: { connections: number; avg_ms: number; max_ms: number }
   pv: number; uv: number; active_accounts: number; since: number | null
   series: { ts: number; pv: number }[]; pages: { page: string; pv: number }[]
   routes: { route: string; method: string; requests: number; errors: number; avg_ms: number; p95_ms: number; max_ms: number }[]
@@ -136,6 +137,14 @@ export function formatExpiry(expires: number, nowSeconds = Math.floor(Date.now()
   const days = Math.ceil(diff / 86400)
   return { label: `剩余 ${days} 天 · ${dateTime(expires, true)}`, expired: false }
 }
+export function connectionTime(ms: number) {
+  if (ms < 1000) return numberFormat.format(ms) + ' ms'
+  const seconds = Math.round(ms / 1000)
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  return (hours ? hours + ' 小时 ' : '') + (hours || minutes ? minutes + ' 分 ' : '') + seconds % 60 + ' 秒'
+}
+
 export function summarizePerformance(routes: Analytics['routes']) {
   let totalRequests = 0
   let totalErrors = 0

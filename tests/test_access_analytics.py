@@ -30,7 +30,7 @@ def test_application_logs_requests_and_leaves_authentication_to_business_routes(
         assert (events[-1]['status'], events[-1]['decision']) == (401, 'pass')
         assert client.get(path + 'settings').status_code == 404
         assert {route for route in app.openapi()['paths'] if route.startswith(path)} == {
-            path + suffix for suffix in ('overview', 'events', 'analytics', 'timeline')
+            path + suffix for suffix in ('overview', 'events', 'analytics', 'timeline', 'activity', 'activity/{actor}')
         }
     finally:
         client.close()

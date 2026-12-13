@@ -100,6 +100,8 @@ def register_domain_routes(app):
     app.include_router(http_access_router)
     from .observability.analytics import router as http_analytics_router
     app.include_router(http_analytics_router)
+    from .observability.activity import router as account_activity_router
+    app.include_router(account_activity_router)
 
     from .gradebook import router as gradebook_router
     app.include_router(gradebook_router)

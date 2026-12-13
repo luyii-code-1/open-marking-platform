@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Card, Segmented, Select, Space, Spin, Tag, Typography } from 'antd'
 import { ApartmentOutlined, ArrowLeftOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, ReadOutlined, TeamOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -7,10 +7,12 @@ import { ErrorNotice } from './EntityTable'
 import { useResource } from './api'
 import type { TrafficView } from './examNavigation'
 import { SiteTrafficAccounts } from './SiteTrafficAccounts'
+import { AccountHistory, type Person } from './AccountActivity'
 import { SiteTrafficLog } from './SiteTrafficLog'
 import {
   bytes,
   clientLabels,
+  connectionTime,
   countryName,
   dateTime,
   formatRate,
@@ -174,9 +176,11 @@ function TrafficOverview({
   hours,
   setHours,
   inspectLog,
+  inspectAccount,
   openAccounts,
 }: TimeProps & {
   inspectLog: (seed: LogSeed) => void
+  inspectAccount: (person: AccountStat) => void
   openAccounts: () => void
 }) {
   const resource = useResource<Overview | null>(trafficApi + '/overview?hours=' + hours, null, { live: false })
@@ -217,7 +221,7 @@ function TrafficOverview({
               items={[
                 { label: '页面浏览量（PV）', value: visits.pv, hint: '页面访问总次数', tone: 'primary' },
                 { label: '独立浏览器（UV）', value: visits.uv, hint: '按浏览器标识去重', tone: 'neutral' },
-                { label: '活跃账号', value: visits.active_accounts, hint: '按已认证用户去重', tone: 'success' },
+                { label: '有请求的账号', value: visits.active_accounts, hint: '按时段内已认证用户去重', tone: 'success' },
               ]}
             />
             {visits.since && <Typography.Text type="secondary" className="guard-footnote">统计起于 {dateTime(visits.since)}。</Typography.Text>}
@@ -246,15 +250,15 @@ function TrafficOverview({
         </div>
       )}
 
-      <Card title="HTTP 流量">
+      <Card title="访问流量">
         <ErrorNotice error={resource.error} retry={resource.reload} />
         {data ? (
           <KpiGrid
             items={[
-              { label: 'HTTP 请求', value: data.requests, tone: 'primary' },
+              { label: '访问总数', value: data.requests, tone: 'primary' },
               { label: '来源 IP', value: data.unique_ips, tone: 'neutral' },
               { label: '服务端错误（5xx）', value: data.server_errors, hint: '占比 ' + formatRate(data.server_errors, data.requests), tone: data.server_errors > 0 ? 'danger' : 'neutral' },
-              { label: '平均耗时', value: numberFormat.format(data.avg_ms) + ' ms', tone: data.avg_ms >= 200 ? 'warn' : 'neutral' },
+              { label: 'HTTP 平均耗时', value: numberFormat.format(data.avg_ms) + ' ms', tone: data.avg_ms >= 200 ? 'warn' : 'neutral' },
               { label: '响应流量', value: bytes(data.bytes_out), tone: 'neutral' },
             ]}
           />
@@ -314,7 +318,7 @@ function TrafficOverview({
           {visits && (topAccounts.length > 0 || clients.length > 0) && (
             <div className="site-traffic-rankings">
               <Card
-                title="最活跃账号与设备（Top 10）"
+                title="账号与设备请求量（Top 10）"
                 extra={<Button type="link" size="small" onClick={openAccounts}>查看全部账号</Button>}
               >
                 <Table<AccountStat>
@@ -332,7 +336,7 @@ function TrafficOverview({
                           ? `${row.name}（${row.username}）`
                           : row.name || row.actor_label || row.actor
                         return (
-                          <Button type="link" size="small" className="guard-ip-link" onClick={() => inspectLog({ actor: row.actor })}>
+                          <Button type="link" size="small" className="guard-ip-link" onClick={() => inspectAccount(row)}>
                             {display}
                           </Button>
                         )
@@ -441,7 +445,7 @@ function Performance({ hours, setHours, inspectRoute }: TimeProps & { inspectRou
   return (
     <div className="site-traffic-stack">
       <Card
-        title="业务接口耗时"
+        title="HTTP 业务接口耗时"
         extra={
           <Space wrap>
             <Period hours={hours} onChange={setHours} />
@@ -509,6 +513,13 @@ function Performance({ hours, setHours, inspectRoute }: TimeProps & { inspectRou
           />
         </div>
       </Card>
+      {activity.data?.websocket && <Card title="WebSocket 连接时长" extra={<Typography.Text type="secondary">按连接结束时间统计</Typography.Text>}>
+        <Space size="large" wrap>
+          <span>已结束连接　<strong>{numberFormat.format(activity.data.websocket.connections)}</strong></span>
+          <span>平均时长　<strong>{activity.data.websocket.connections ? connectionTime(activity.data.websocket.avg_ms) : '—'}</strong></span>
+          <span>最长连接　<strong>{activity.data.websocket.connections ? connectionTime(activity.data.websocket.max_ms) : '—'}</strong></span>
+        </Space>
+      </Card>}
       {errorRoutes.length > 0 && (
         <Card title={`异常热点接口（4xx + 5xx，Top ${errorRoutes.length}）`} extra={<Typography.Text type="secondary">点击路由查看对应错误日志</Typography.Text>}>
           <Table<ErrorRouteStat>
@@ -565,9 +576,17 @@ function Performance({ hours, setHours, inspectRoute }: TimeProps & { inspectRou
 export default function SiteTraffic({ view, onView, onExit, account }: { view: TrafficView; onView: (view: TrafficView) => void; onExit: () => void; account: string }) {
   const [hours, setHours] = useState(24)
   const [logSeed, setLogSeed] = useState<LogSeed>({})
+  const [person, setPerson] = useState<Person | null>(null)
+  useEffect(() => setPerson(null), [view])
   const openEvents = (seed: LogSeed) => {
+    setPerson(null)
     setLogSeed(seed)
     onView('events')
+  }
+  function inspectAccount(row: Person & { actor_kind?: string }) {
+    if ((row.actor_kind && row.actor_kind !== 'user') || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.actor)) {
+      openEvents({ actor: row.actor })
+    } else setPerson(row)
   }
   return (
     <div className="guard-workspace">
@@ -611,6 +630,7 @@ export default function SiteTraffic({ view, onView, onExit, account }: { view: T
               hours={hours}
               setHours={setHours}
               inspectLog={openEvents}
+              inspectAccount={inspectAccount}
               openAccounts={() => onView('accounts')}
             />
           )}
@@ -619,7 +639,7 @@ export default function SiteTraffic({ view, onView, onExit, account }: { view: T
             <SiteTrafficAccounts
               hours={hours}
               setHours={setHours}
-              inspectActor={actor => openEvents({ actor })}
+              inspectAccount={inspectAccount}
             />
           )}
           {view === 'events' && (
@@ -636,6 +656,9 @@ export default function SiteTraffic({ view, onView, onExit, account }: { view: T
           {view === 'performance' && <Performance hours={hours} setHours={setHours} inspectRoute={route => openEvents({ route, statusGroup: '4' })} />}
         </section>
       </main>
+      {person && (view === 'accounts' || view === 'overview') && <AccountHistory key={person.actor}
+        person={person} initialHours={hours} close={() => setPerson(null)}
+        showLog={period => { setHours(period); openEvents({ actor: person.actor }) }} />}
     </div>
   )
 }

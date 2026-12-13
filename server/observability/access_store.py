@@ -10,6 +10,8 @@ import sqlite3
 import threading
 import time
 
+from . import activity_store
+
 DEFAULT_RETENTION_DAYS = 60
 BUCKET_SECONDS = {1: 60, 24: 1800, 168: 10800, 720: 43200}
 LATENCY_BOUNDS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000)
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS event (
     duration_ms REAL NOT NULL, bytes_out INTEGER NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS event_time ON event(ts);
+CREATE INDEX IF NOT EXISTS event_ws_time ON event(ts,duration_ms,status) WHERE method='WS';
 CREATE INDEX IF NOT EXISTS event_ip ON event(ip,id);
 CREATE INDEX IF NOT EXISTS event_decision ON event(decision,id);
 CREATE TABLE IF NOT EXISTS minute (
@@ -95,6 +98,24 @@ class RevisionConflict(Exception):
     pass
 
 
+def traffic_buckets(db, start, end, step, offset=0):
+    # Minute totals include WebSocket lifetimes in both old and new logs. Keep
+    # all access counts, but remove those lifetimes and samples from latency.
+    return db.execute("""
+        WITH sockets AS (
+            SELECT CAST(ts AS INTEGER)/60*60 AS ts, count(*) AS sessions, sum(duration_ms) AS elapsed
+            FROM event WHERE method='WS' AND ts>=:start AND ts<:end GROUP BY 1
+        )
+        SELECT (ts+:offset)/:step*:step-:offset AS bucket,
+               sum(requests) AS requests, sum(blocked) AS blocked, sum(observed) AS observed,
+               sum(errors) AS server_errors, sum(bytes_out) AS bytes_out,
+               sum(duration-coalesce(elapsed,0)) AS http_duration,
+               sum(requests-coalesce(sessions,0)) AS http_samples
+        FROM minute LEFT JOIN sockets USING(ts)
+        WHERE ts>=:start AND ts<:end GROUP BY 1
+    """, {'start': start, 'end': end, 'step': step, 'offset': offset})
+
+
 class AccessStore:
     def __init__(self, root):
         self.path = Path(root) / 'http-guard' / 'traffic.sqlite3'
@@ -109,7 +130,7 @@ class AccessStore:
                     self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     with closing(sqlite3.connect(self.path, timeout=4)) as setup, setup:
                         setup.execute('PRAGMA journal_mode=WAL')
-                        setup.executescript(SCHEMA)
+                        setup.executescript(SCHEMA + activity_store.SCHEMA)
                         # API processes can start concurrently against a database from an earlier release.
                         setup.execute('BEGIN IMMEDIATE')
                         columns = {row[1] for row in setup.execute('PRAGMA table_info(event)')}
@@ -149,7 +170,8 @@ class AccessStore:
         if not events:
             return
         views = [event for event in events if event.get('kind') == 'page_view']
-        events = [event for event in events if event.get('kind') != 'page_view']
+        activity = [event for event in events if event.get('kind') == 'activity']
+        events = [event for event in events if event.get('kind') not in ('page_view', 'activity')]
         minutes = defaultdict(lambda: [0, 0, 0, 0, 0.0, 0])
         sources = defaultdict(lambda: [0, 0])
         accounts = {}
@@ -174,7 +196,8 @@ class AccessStore:
             if event['actor_kind'] == 'user' and event['actor']:
                 accounts[event['actor']] = max(accounts.get(event['actor'], 0), event['ts'])
             route = event['route']
-            if route.startswith(('/api/v1/', '/api/card/v1/')) and route not in MONITORING_ROUTES and not route.startswith('/api/v1/system/access'):
+            if (event['method'] != 'WS' and route.startswith(('/api/v1/', '/api/card/v1/'))
+                    and route not in MONITORING_ROUTES and not route.startswith('/api/v1/system/access')):
                 duration = event['duration_ms']
                 key = (ts - ts % 60, route, event['method'], bisect_left(LATENCY_BOUNDS, duration))
                 counts = routes[key]
@@ -183,6 +206,8 @@ class AccessStore:
                 counts[2] += duration
                 counts[3] = max(counts[3], duration)
         with self.connection() as db:
+            if activity:
+                activity_store.append_activity(db, activity)
             fields = ('ts', 'ip', 'country', 'method', 'route', 'status', 'duration_ms', 'bytes_out',
                       'decision', 'reason', 'asn', 'ip_key', *EVENT_TEXT)
             db.executemany(f"INSERT INTO event({','.join(fields)}) VALUES ({','.join(':'+key for key in fields)})", events)
@@ -217,6 +242,7 @@ class AccessStore:
         # Release the write lock between batches so a retention change can run alongside ingestion.
         tables = (('event', 'id', 1), ('minute', 'ts', 60), ('source_hour', '(ts,ip,country)', 3600),
                   ('web_seen', 'id', 1), ('web_visitor', 'id', 1), ('web_account', 'id', 1),
+                  ('web_presence', '(actor,session,tab)', 1), ('web_visit', 'id', 1),
                   ('web_visitor_minute', '(ts,visitor)', 60),
                   ('web_page', '(ts,page)', 60), ('web_route', '(ts,route,method,bin)', 60))
         for table, keys, width in tables:
@@ -248,7 +274,7 @@ class AccessStore:
             pages = db.execute('SELECT page,sum(pv) pv FROM web_page WHERE ts>=? GROUP BY page ORDER BY pv DESC,page',
                                (start,)).fetchall()
             bins = db.execute("""SELECT route,method,bin,sum(requests) n,sum(errors) errors,
-                sum(duration) duration,max(peak) peak FROM web_route WHERE ts>=?
+                sum(duration) duration,max(peak) peak FROM web_route WHERE ts>=? AND method<>'WS'
                 GROUP BY route,method,bin ORDER BY route,method,bin""", (start,))
             routes = {}
             for row in bins:
@@ -267,7 +293,7 @@ class AccessStore:
                        sum(CASE WHEN status>=400 AND status<500 THEN 1 ELSE 0 END) AS errors_4xx,
                        sum(CASE WHEN status>=500 THEN 1 ELSE 0 END) AS errors_5xx,
                        count(DISTINCT CASE WHEN ip<>'' THEN ip END) AS unique_ips,
-                       avg(duration_ms) AS avg_ms,
+                       avg(CASE WHEN method<>'WS' THEN duration_ms END) AS avg_ms,
                        sum(bytes_out) AS bytes_out,
                        max(ts) AS last_seen
                 FROM event
@@ -299,6 +325,12 @@ class AccessStore:
                 GROUP BY method ORDER BY requests DESC, method
             """, (start,)).fetchall()
 
+            websocket = db.execute("""
+                SELECT count(*) AS connections, coalesce(round(avg(duration_ms),2),0) AS avg_ms,
+                       coalesce(max(duration_ms),0) AS max_ms
+                FROM event WHERE method='WS' AND status=101 AND ts>=?
+            """, (start,)).fetchone()
+
             ua_rows = db.execute("""
                 SELECT actor_kind, user_agent, count(*) AS requests
                 FROM event WHERE ts>=?
@@ -311,7 +343,7 @@ class AccessStore:
                        sum(CASE WHEN status>=500 THEN 1 ELSE 0 END) AS errors_5xx,
                        count(*) AS total
                 FROM event
-                WHERE ts>=? AND status>=400
+                WHERE ts>=? AND status>=400 AND method<>'WS'
                 GROUP BY method, route
                 ORDER BY total DESC, errors_5xx DESC, route
                 LIMIT 15
@@ -378,6 +410,7 @@ class AccessStore:
                 'status_groups': status_groups,
                 'statuses': [{'status': row['status'], 'requests': row['requests']} for row in status_rows[:15]],
                 'methods': [{'method': row['method'], 'requests': row['requests']} for row in method_rows],
+                'websocket': dict(websocket),
                 'clients': clients,
                 'error_routes': [dict(row) for row in error_route_rows]}
 
@@ -443,11 +476,7 @@ class AccessStore:
             hours = min(hours or retention, retention)
             start = now - now % 60 - hours * 3600 + 60
             width = BUCKET_SECONDS.get(hours) or max(3600, ((hours + 59) // 60) * 3600)
-            rows = db.execute("""
-                SELECT ts / ? * ? AS bucket, sum(requests) AS requests, sum(blocked) AS blocked,
-                       sum(observed) AS observed, sum(errors) AS errors, sum(duration) AS duration,
-                       sum(bytes_out) AS bytes_out FROM minute WHERE ts>=? GROUP BY bucket
-            """, (width, width, start)).fetchall()
+            rows = traffic_buckets(db, start, now - now % 60 + 60, width).fetchall()
             # Only the leading partial hour needs to touch request details. All other hours
             # (including the current one) already have per-source counts in the same transaction.
             next_hour = ((start + 3599) // 3600) * 3600
@@ -475,10 +504,11 @@ class AccessStore:
             row = values.get(ts)
             series.append({'ts': ts, **{k: row[k] if row else 0 for k in ('requests', 'blocked', 'observed')}})
         requests = sum(row['requests'] for row in rows)
+        samples = sum(row['http_samples'] for row in rows)
         return {
             'requests': requests, 'unique_ips': unique_ips, 'blocked': sum(row['blocked'] for row in rows),
-            'observed': sum(row['observed'] for row in rows), 'server_errors': sum(row['errors'] for row in rows),
-            'avg_ms': round(sum(row['duration'] for row in rows) / requests, 2) if requests else 0,
+            'observed': sum(row['observed'] for row in rows), 'server_errors': sum(row['server_errors'] for row in rows),
+            'avg_ms': round(sum(row['http_duration'] for row in rows) / samples, 2) if samples else 0,
             'bytes_out': sum(row['bytes_out'] for row in rows), 'series': series,
             'top_ips': [dict(row) for row in top], 'countries': [dict(row) for row in countries],
         }

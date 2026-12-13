@@ -91,7 +91,7 @@ class RequestLogMiddleware:
         async def record(status):
             nonlocal logged
             logged=True
-            if journal is None:return
+            if journal is None or getattr(request.state, 'activity_heartbeat', False):return
             peer=request.scope.get('state', {}).get('access_client_ip') or (request.client.host if request.client else None)
             if peer in ('127.0.0.1','::1') and not request.headers.get('x-forwarded-for'):
                 return
