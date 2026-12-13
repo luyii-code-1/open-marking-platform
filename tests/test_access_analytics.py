@@ -14,6 +14,7 @@ from server.observability.access_store import AccessStore
 
 
 def test_application_logs_requests_and_leaves_authentication_to_business_routes(tmp_path, monkeypatch):
+    from deploy.deploy_cloud import verify_access_routes
     from server.observability.access import AccessLog
     from server.main import app
 
@@ -29,9 +30,7 @@ def test_application_logs_requests_and_leaves_authentication_to_business_routes(
         assert (events[-1]['ip'], events[-1]['request_id']) == ('203.0.113.18', response.headers['X-Request-ID'])
         assert (events[-1]['status'], events[-1]['decision']) == (401, 'pass')
         assert client.get(path + 'settings').status_code == 404
-        assert {route for route in app.openapi()['paths'] if route.startswith(path)} == {
-            path + suffix for suffix in ('overview', 'events', 'analytics', 'timeline', 'activity', 'activity/{actor}')
-        }
+        verify_access_routes({route: sorted(methods) for route, methods in app.openapi()['paths'].items()})
     finally:
         client.close()
         access.close()

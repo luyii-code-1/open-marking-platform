@@ -116,6 +116,17 @@ def https_connect_address(address,domains):
         socket.getaddrinfo=original
 
 
+def verify_access_routes(routes):
+    prefix = '/api/v1/system/access'
+    expected = {prefix + '/' + suffix: ['get'] for suffix in
+                ('overview', 'events', 'analytics', 'timeline', 'activity', 'activity/{actor}')}
+    actual = {path: methods for path, methods in routes.items() if path.startswith(prefix)}
+    if actual != expected:
+        raise RuntimeError('Unexpected access statistics paths or methods: ' + repr(actual))
+    if routes.get('/api/v1/telemetry/activity') != ['post']:
+        raise RuntimeError('Missing authenticated activity reporting endpoint')
+
+
 def verify_domain(http,domain,build):
     url='https://'+domain
     deadline=time.monotonic()+45
@@ -797,14 +808,14 @@ def deploy_release(args, revision, ssh, ensure_owned):
         with https_connect_address(args.connect_address,checked_domains), httpx.Client(timeout=12,trust_env=False) as http:
             for domain in checked_domains:
                 verify_domain(http,domain,local_build)
-                for protected in ('/api/v1/system/logging', '/api/card/v1/templates/versions'):
+                for protected in ('/api/v1/system/logging', '/api/card/v1/templates/versions',
+                                  '/api/v1/system/access/activity',
+                                  '/api/v1/system/access/activity/00000000-0000-4000-8000-000000000000'):
                     if http.get('https://'+domain+protected).status_code != 401:
                         raise RuntimeError('Anonymous request was not rejected on '+domain+protected)
-            route_inventory='from server.main import app; import json; print(json.dumps(sorted(app.openapi()["paths"])))'
-            routes=set(json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory))))
-            log_routes={p for p in routes if p.startswith('/api/v1/system/access')}
-            if log_routes!={'/api/v1/system/access/'+suffix for suffix in ('overview','events','analytics','timeline')}:
-                raise RuntimeError('The application must expose only its four read-only access statistics routes')
+            route_inventory='from server.main import app; import json; print(json.dumps({p:sorted(m) for p,m in app.openapi()["paths"].items()}))'
+            routes=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory)))
+            verify_access_routes(routes)
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
                           '/api/v1/system/site-domains','/api/v1/system/site-origin','/api/v1/system/logging',
                           '/api/v1/templates/{template_id}/review-records','/api/card/v1/templates/versions',
