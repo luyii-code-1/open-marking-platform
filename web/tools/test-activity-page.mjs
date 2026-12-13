@@ -53,4 +53,7 @@ assert.deepEqual(visit('#/results?cls=private&student=' + question, 'teacher'), 
 assert.deepEqual(visit(examPath({ ...card, section: 'scans', scanTab: 'correct', correction: { submissionId: question } })),
   { view: 'exams/correct', refs: { project, subject, grade, group } })
 assert.deepEqual(activityPage({ page: 'settings', section: 'private' }, 'admin', 'desktop'), { view: 'settings/login', refs: {} })
+for (const role of ['admin', 'manager', 'teacher']) {
+  assert.deepEqual(visit('#/about', role, 'desktop'), { view: 'about', refs: {} })
+}
 console.log('Activity page labels passed: desktop, mobile, exam context, role-specific routes and private parameter exclusion')

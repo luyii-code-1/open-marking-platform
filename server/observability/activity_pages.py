@@ -6,6 +6,7 @@ from ..merged_questions import label as question_label
 PAGES = {
     'dashboard': '工作概览',
     'account': '个人账号',
+    'about': '关于',
     'assistant-oauth': '外部 AI 授权',
     'api-docs': 'API 文档',
     'marking': '阅卷中心',

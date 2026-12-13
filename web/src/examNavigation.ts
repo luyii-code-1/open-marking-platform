@@ -127,7 +127,7 @@ export function objectiveReviewPath(groupId?: string, submissionId?: string) {
   if (submissionId) params.set('submission', submissionId)
   return `#/exceptions?${params}`
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'about', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
 export const trafficViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
 export type TrafficView = typeof trafficViews[number]
 export function trafficView(section?: string): TrafficView {

@@ -2,7 +2,7 @@ import { WorkspaceNotificationButton, WorkspaceNotificationsProvider } from './W
 import { useState } from 'react'
 import { Alert, App as AntApp, Avatar, ConfigProvider, Dropdown, Layout, Menu, Space, Typography } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { ScanOutlined, ApartmentOutlined, AuditOutlined, BarChartOutlined, BookOutlined, FileSearchOutlined, LogoutOutlined, MobileOutlined, ReadOutlined, SettingOutlined, TeamOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
+import { ScanOutlined, ApartmentOutlined, AuditOutlined, BarChartOutlined, BookOutlined, FileSearchOutlined, InfoCircleOutlined, LogoutOutlined, MobileOutlined, ReadOutlined, SettingOutlined, TeamOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
@@ -35,6 +35,7 @@ const Settings = loadPage(() => import('./Management').then(module => ({ default
 const ScannerDesk = loadPage(() => import('./ScannerDesk').then(module => ({ default: module.ScannerDesk })))
 const Account = loadPage(() => import('./Account').then(module => ({ default: module.Account })))
 const TeacherTemplates = loadPage(() => import('./TeacherTemplates').then(module => ({ default: module.TeacherTemplates })))
+const About = loadPage(() => import('./About').then(module => ({ default: module.About })))
 
 type Props = ReturnType<typeof useNavigation> & {
   user: User; authToken: string; offlineAccess: boolean; management: boolean; page: string
@@ -74,6 +75,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       ...(user.role==='admin'?[{ key: 'site-traffic', icon: <AuditOutlined />, label: '站点访问统计' },{ key: 'settings', icon: <SettingOutlined />, label: '系统设置' }]:[]),
     ] }] : []),
     { key: 'account', icon: <SettingOutlined />, label: '个人账号' },
+    { key: 'about', icon: <InfoCircleOutlined />, label: '关于' },
   ]
   const title = items.flatMap(i => 'children' in i ? i.children || [] : [i]).find(i => i.key === page)?.label || '工作概览'
   return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/><ReviewWorkspace key={`${user.id}:${authToken}`} user={user} offline={offlineAccess} onVerified={acceptUser} onLoginRequired={endSession}>{page === 'marking' && location.templateId && location.questionId ? <main className="review-fullscreen"><Marking key={`${location.templateId}:${location.questionId}`} admin={false} initialProjectId={location.projectId} initialTemplateId={location.templateId} initialQuestionId={location.questionId} onExit={id => navigate(markingPath(id||location.projectId))} /></main> : page==='exams'&&location.groupId&&location.section==='template' ? <main className="template-fullscreen"><Exams location={location} navigate={navigate}/></main> : <Layout className="app-shell">
@@ -127,6 +129,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} auditObjectId={location.auditObjectId} onTab={key=>navigate('#/settings/'+key)} />}
         {page === 'scanner' && management && <ScannerDesk key={user.role} systemAdmin={user.role==='admin'} logDeviceId={location.scannerLogDeviceId} onLogClose={()=>navigate(scannerPath(),true)}/>}
         {page === 'account' && <Account user={user} section={location.section} onProfile={acceptUser} onLogout={() => endSession(true)}/>}
+        {page === 'about' && <About />}
       </Layout.Content>
     </Layout>
   </Layout>}</ReviewWorkspace></>

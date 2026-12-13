@@ -17,10 +17,8 @@
 .glyph-eye{--icon:url('@fluentui/svg-icons/icons/eye_20_regular.svg')}
 .glyph-eye-off{--icon:url('@fluentui/svg-icons/icons/eye_off_20_regular.svg')}
 .login-card{background:#fff;border:1px solid #dfe5ef;width:min(100%,416px);border-radius:14px;padding:30px clamp(22px,5vw,36px) 28px;box-shadow:0 12px 32px rgba(15,23,42,.06),0 1px 3px rgba(15,23,42,.04)}
-.login-brand{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 14px}
-.login-brand img{display:block;border-radius:8px;flex-shrink:0}
-.login-brand-name{font-size:14.5px;font-weight:600;color:#344054;letter-spacing:.01em;overflow-wrap:anywhere;text-align:center}
-.login-card h3{font-size:22px;line-height:1.35;font-weight:700;text-align:center;margin:0 0 6px;color:#101828;letter-spacing:-.01em}
+.login-card h3{font-size:22px;line-height:1.35;font-weight:700;text-align:center;margin:0 0 22px;color:#101828;letter-spacing:-.01em}
+.login-card h3.has-subtitle{margin-bottom:6px}
 .login-card p{margin:0 0 16px;color:#475467}
 .login-card .login-subtitle{text-align:center;font-size:13.5px;line-height:1.55;color:#667085;margin:0 0 22px}
 .login-card .forgot-help{margin:16px 0 0;font-size:13px;color:#667085}
@@ -56,7 +54,7 @@
 :root[data-theme='dark'] .login-screen{background:radial-gradient(ellipse 85% 55% at 50% 0%,#162236 0%,#0b0f16 65%)}
 :root[data-theme='dark'] .login-card{background:#141a24;border-color:#253042;color:#e6edf3;box-shadow:0 16px 36px rgba(0,0,0,.4)}
 :root[data-theme='dark'] .login-card h3{color:#f0f6fc}
-:root[data-theme='dark'] .login-brand-name,:root[data-theme='dark'] .login-field label{color:#cbd5e1}
+:root[data-theme='dark'] .login-field label{color:#cbd5e1}
 :root[data-theme='dark'] .login-card p,:root[data-theme='dark'] .login-card .login-subtitle,:root[data-theme='dark'] .login-card .forgot-help,:root[data-theme='dark'] .login-footer-content,:root[data-theme='dark'] .login-back,:root[data-theme='dark'] .route-loading{color:#9fb0c3}
 :root[data-theme='dark'] .login-button,:root[data-theme='dark'] .login-input,:root[data-theme='dark'] .login-theme-btn{background:#1b2330;border-color:#2a3444;color:#e6edf3}
 :root[data-theme='dark'] .login-button:not(.primary):enabled:hover{background:#222c3c;border-color:#3b82f6;color:#93c5fd}

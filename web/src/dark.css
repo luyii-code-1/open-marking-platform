@@ -115,6 +115,19 @@
 :root[data-theme='dark'] .dash-shortcut-grid.is-two-col .dash-shortcut-card {
   background: var(--surface-muted);
 }
+:root[data-theme='dark'] .about-link-card {
+  background: var(--surface);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+:root[data-theme='dark'] .about-link-card:hover {
+  border-color: #3b82f6;
+  background: var(--surface-hover);
+}
+:root[data-theme='dark'] .about-link-icon {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
 
 :root[data-theme='dark'] .workflow-item:hover,
 :root[data-theme='dark'] .dash-kpi-card.is-clickable:hover,

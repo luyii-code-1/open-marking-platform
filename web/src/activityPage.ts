@@ -28,6 +28,7 @@ export function activityPage(location: Location, role: string, platform: 'deskto
   switch (page) {
     case 'assistant-oauth': return show('assistant-oauth')
     case 'account': return show('account')
+    case 'about': return show('about')
     case 'marking':
       ref('project', projectId)
       if (templateId && questionId) {

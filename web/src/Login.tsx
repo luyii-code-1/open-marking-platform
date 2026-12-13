@@ -1,8 +1,7 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent, type InputHTMLAttributes } from 'react'
+import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from 'react'
 import { ApiError, request, send, setToken, type User, type AuthSession } from './api'
 import { loginPasskey, supportsPasskeys } from './passkeys'
 import { LoginFooter } from './LoginFooter'
-import { getSiteTitle, subscribeSiteTitle } from './siteTitle'
 import { THEME_MODE_LABELS, useThemeMode } from './themeMode'
 
 type Mode = 'password' | 'passkey' | 'forgot' | 'bootstrap'
@@ -90,7 +89,6 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
   }
 
   const { mode: themeMode, cycle: cycleTheme } = useThemeMode()
-  const siteTitle = useSyncExternalStore(subscribeSiteTitle, getSiteTitle)
   const recovery = mode === 'forgot', bootstrap = mode === 'bootstrap'
   const passkey = mode === 'passkey'
   const showPasskey = mode === 'password' && supportsPasskeys()
@@ -103,16 +101,12 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
         ? '登录后确认本次外部 AI 授权。'
         : passkey
           ? '输入账号后使用设备生物识别或安全密钥验证登录。'
-          : '请使用教务或阅卷账号登录'
+          : ''
   return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}><div className="login-theme-bar"><button type="button" className="login-theme-btn" onClick={cycleTheme}>{THEME_MODE_LABELS[themeMode]}</button></div><main className="login-content"><section className="login-card">
     {(recovery || bootstrap || passkey) && <button type="button" className="login-back" disabled={loading} onClick={() => selectMode('password')}>
       <span className="login-glyph glyph-back" aria-hidden="true"/>返回密码登录</button>}
-    {!recovery && !bootstrap && !passkey && <div className="login-brand">
-      <img src="/branding/omp-logo-square.svg" alt="" width={34} height={34}/>
-      <span className="login-brand-name">{siteTitle || '开放阅卷平台'}</span>
-    </div>}
-    <h3>{title}</h3>
-    <p className="login-subtitle">{subtitle}</p>
+    <h3 className={subtitle ? 'has-subtitle' : undefined}>{title}</h3>
+    {subtitle && <p className="login-subtitle">{subtitle}</p>}
     {sessionNotice && <div className="login-error" role="alert" style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:8}}>
       <span><strong>下线提示：</strong>{sessionNotice}</span>
       {onDismissSessionNotice && <button type="button" onClick={onDismissSessionNotice} aria-label="关闭下线提示" style={{border:'none',background:'transparent',color:'inherit',cursor:'pointer',padding:'0 4px',fontSize:16,lineHeight:1}}>×</button>}

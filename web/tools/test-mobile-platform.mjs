@@ -147,5 +147,8 @@ assert.equal(resolvePostLoginHash(scannerLogs, 'manager', 'desktop'), '#/dashboa
 assert.equal(resolvePostLoginHash(scannerLogs, 'teacher', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/conversions', 'manager', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('https://example.com', 'teacher', 'mobile'), '#/marking')
+for (const role of ['admin', 'manager', 'teacher']) {
+  assert.equal(resolvePostLoginHash('#/about', role, 'desktop'), '#/about')
+}
 
 console.log('Mobile platform & routing passed: query override, UA/CSS/landscape/tablet/narrow-desktop detection, and post-login deep-link restoration')
