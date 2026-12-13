@@ -29,7 +29,7 @@ export async function refreshSiteTitle() {
   const sequence = ++revision
   try {
     const response = await fetch('/api/v1/public/site-title', {
-      cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000),
+      cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000),
     })
     if (!response.ok) return
     const result: SiteTitle = await response.json()

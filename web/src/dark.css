@@ -109,6 +109,12 @@
 :root[data-theme='dark'] .dash-kpi-hint {
   color: #60a5fa;
 }
+:root[data-theme='dark'] .dash-kpi-hint.is-muted {
+  color: var(--text-tertiary);
+}
+:root[data-theme='dark'] .dash-shortcut-grid.is-two-col .dash-shortcut-card {
+  background: var(--surface-muted);
+}
 
 :root[data-theme='dark'] .workflow-item:hover,
 :root[data-theme='dark'] .dash-kpi-card.is-clickable:hover,

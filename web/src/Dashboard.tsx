@@ -46,14 +46,76 @@ const EMPTY_TEACHER_WORKSPACE: TeacherWorkspaceData = {
 }
 
 const eventKinds: Record<string, string> = {
+  'account-events': '账号会话',
+  'teacher-templates': '教师制卡',
+  'teacher-profiles': '教师档案',
   tasks: '评阅任务',
   scores: '评分',
   groups: '题卡',
   projects: '考试项目',
   subjects: '科目',
+  'subject-tags': '学科标签',
   'score-conversions': '赋分方案',
   pages: '扫描页',
   jobs: '后台任务',
+  students: '学生名单',
+  classes: '班级',
+  grades: '年级',
+  templates: '题卡模板',
+  'template-library': '公共题卡库',
+  submissions: '答卷',
+  'answer-slices': '切题图片',
+  'scan-batches': '扫描批次',
+  'scanner-devices': '扫描设备',
+  'scanner-pairings': '设备配对',
+  'scanner-pair-attempts': '设备配对',
+  'scanner-sessions': '扫描会话',
+  'scanner-challenges': '设备验证',
+  'scanner-upload-intents': '扫描上传',
+  'scanner-downloads': '扫描端下载',
+  exceptions: '异常卷',
+  'regrade-events': '复核改分',
+  'result-snapshots': '成绩快照',
+  'publication-events': '成绩发布',
+  archives: '项目归档',
+  'archive-files': '归档文件',
+  'deletion-plans': '清理计划',
+  electives: '选科名单',
+  rosters: '考场名单',
+  assignments: '阅卷分配',
+  tags: '权限标签',
+  'tag-meta': '标签分组',
+  'room-tags': '考场标签',
+  'site-settings': '站点设置',
+  'site-title': '网站标题',
+  'system-settings': '系统设置',
+  'system-log-settings': '日志设置',
+  'storage-connections': '存储连接',
+  'database-backups': '数据备份',
+  'backup-policy': '备份策略',
+  'backup-deletions': '备份清理',
+  'workspace-feedback': '意见反馈',
+  passkey: '通行密钥',
+  'statistics-responses': '统计填报',
+  'release-plans': '发布计划',
+  'review-batches': '批量评阅',
+  'scan-cleanups': '原卷清理',
+  'download-tickets': '下载凭据',
+  'auth-challenge': '登录验证',
+  assets: '题卡素材',
+}
+
+function eventActionMeta(action?: string): { label: string; dot: string } {
+  if (action === 'create') return { label: '新增', dot: 'action-create' }
+  if (action === 'delete' || action === 'review.reset-answer' || action === 'review.batch.reset_answer') {
+    return { label: action === 'delete' ? '删除' : '重置', dot: 'action-delete' }
+  }
+  if (action === 'review.score') return { label: '评分', dot: 'action-update' }
+  if (action === 'review.force-final' || action === 'review.batch.force') return { label: '核定', dot: 'action-update' }
+  if (action === 'review.regrade-request') return { label: '复核', dot: 'action-update' }
+  if (action === 'review.assign-exception' || action === 'review.exception-score') return { label: '异常', dot: 'action-update' }
+  if (action === 'logging.configure') return { label: '配置', dot: 'action-update' }
+  return { label: '更新', dot: 'action-update' }
 }
 
 type MetricCard = {
@@ -65,6 +127,7 @@ type MetricCard = {
   tone?: 'blue' | 'amber' | 'red' | 'green' | 'slate'
   onClick?: () => void
   hint?: string
+  mutedHint?: boolean
 }
 
 type ShortcutItem = {
@@ -155,6 +218,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           icon: <FileTextOutlined />,
           tone: 'slate',
           onClick: () => onNavigate('exams'),
+          hint: '进入题卡管理',
         },
         {
           key: 'students',
@@ -174,7 +238,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           icon: <AuditOutlined />,
           tone: pendingTasks > 0 ? 'amber' : 'slate',
           onClick: pendingMarkingPath ? () => onNavigate(pendingMarkingPath) : () => onNavigate('exams'),
-          hint: pendingTasks > 0 ? '前往阅卷分配' : undefined,
+          hint: pendingTasks > 0 ? '前往阅卷分配' : '暂无待评任务',
+          mutedHint: pendingTasks === 0,
         },
         {
           key: 'exceptions',
@@ -184,7 +249,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           icon: <ExclamationCircleOutlined />,
           tone: pendingExceptions > 0 ? 'red' : 'slate',
           onClick: () => onNavigate('exceptions'),
-          hint: pendingExceptions > 0 ? '前往核查' : undefined,
+          hint: pendingExceptions > 0 ? '前往核查' : '异常中心',
+          mutedHint: pendingExceptions === 0,
         },
       ]
     : [
@@ -195,6 +261,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           loading: teacherWorkspace.loading,
           icon: <TeamOutlined />,
           tone: 'blue',
+          hint: '当前学期覆盖',
+          mutedHint: true,
         },
         {
           key: 'student_count',
@@ -203,6 +271,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           loading: teacherWorkspace.loading,
           icon: <FolderOpenOutlined />,
           tone: 'slate',
+          hint: '任教与授权名单',
+          mutedHint: true,
         },
         {
           key: 'exam_count',
@@ -222,6 +292,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           icon: <FileTextOutlined />,
           tone: 'slate',
           onClick: () => onNavigate('marking'),
+          hint: '前往阅卷中心',
         },
         {
           key: 'pending_tasks',
@@ -231,7 +302,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
           icon: <AuditOutlined />,
           tone: teacherPending > 0 ? 'amber' : 'slate',
           onClick: () => onNavigate('marking'),
-          hint: teacherPending > 0 ? '前往评阅' : undefined,
+          hint: teacherPending > 0 ? '前往评阅' : '暂无待评任务',
+          mutedHint: teacherPending === 0,
         },
       ]
 
@@ -325,9 +397,9 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
             </div>
             <div className="dash-kpi-value">{item.loading ? <Spin size="small" /> : item.value}</div>
             {item.hint && (
-              <div className="dash-kpi-hint">
+              <div className={`dash-kpi-hint${item.mutedHint ? ' is-muted' : ''}`}>
                 <span>{item.hint}</span>
-                <RightOutlined style={{ fontSize: 10 }} />
+                {clickable && <RightOutlined style={{ fontSize: 10 }} />}
               </div>
             )}
           </TagEl>
@@ -337,7 +409,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   )
 
   const quickActionsStrip = (
-    <div className="dash-shortcut-grid">
+    <div className={`dash-shortcut-grid${admin ? ' is-two-col' : ''}`}>
       {shortcuts.map(item => (
         <button type="button" className={`dash-shortcut-card tone-${item.tone}`} key={item.key} onClick={() => onNavigate(item.key)}>
           <span className="dash-shortcut-icon">{item.icon}</span>
@@ -349,6 +421,12 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         </button>
       ))}
     </div>
+  )
+
+  const quickActionsCard = (
+    <Card size="small" className="dash-panel-card" title="常用入口">
+      {quickActionsStrip}
+    </Card>
   )
 
   const progressCard = (
@@ -474,21 +552,24 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
         ) : events.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={activityError ? '无法加载操作记录' : '暂无可见操作'} />
         ) : (
-          events.slice(0, 8).map((event: any, idx: number) => (
-            <div key={event.id || idx} className="dash-activity-item">
-              <span className={`dash-activity-dot action-${event.action || 'update'}`} />
-              <div className="dash-activity-content">
-                <div className="dash-activity-top">
-                  <span className="dash-activity-actor">{event.actor_name || '系统'}</span>
-                  <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 5 }}>
-                    {event.action === 'create' ? '新增' : event.action === 'delete' ? '删除' : '更新'}
-                  </Tag>
-                  <span className="dash-activity-time">{ago(event.created)}</span>
+          events.slice(0, 6).map((event: any, idx: number) => {
+            const actionMeta = eventActionMeta(event.action)
+            return (
+              <div key={event.id || idx} className="dash-activity-item">
+                <span className={`dash-activity-dot ${actionMeta.dot}`} />
+                <div className="dash-activity-content">
+                  <div className="dash-activity-top">
+                    <span className="dash-activity-actor">{event.actor_name || '系统'}</span>
+                    <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 5 }}>
+                      {actionMeta.label}
+                    </Tag>
+                    <span className="dash-activity-kind">{event.detail || eventKinds[event.kind] || event.kind || '记录'}</span>
+                    <span className="dash-activity-time">{ago(event.created)}</span>
+                  </div>
                 </div>
-                <div className="dash-activity-detail">{event.detail || eventKinds[event.kind] || event.kind || '记录'}</div>
               </div>
-            </div>
-          ))
+            )
+          })
         )}
       </div>
     </Card>
@@ -499,7 +580,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
       <ErrorNotice error={resource.error || (!admin ? teacherWorkspace.error : '')} retry={reloadDashboard} />
       {headerStrip}
       {statGrid}
-      {quickActionsStrip}
+      {!admin && quickActionsStrip}
 
       {!admin && (
         <TeacherWorkspacePanel
@@ -514,7 +595,10 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
 
       {admin && (
         <div className="dash-main-grid">
-          <div className="dash-main-primary">{progressCard}</div>
+          <div className="dash-main-primary">
+            {progressCard}
+            {quickActionsCard}
+          </div>
           {(recentActivityCard || aiPortal) && (
             <div className="dash-main-side">
               {aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
