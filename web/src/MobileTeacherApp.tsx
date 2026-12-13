@@ -112,22 +112,25 @@ export default function MobileTeacherApp(props: Props) {
           <WorkspaceNotificationsProvider
             isAdmin={false}
             offline={offlineAccess}
-            renderDrawer={({ open, setOpen, slow, templateNotices, activityLoading, reloadActivity }) => (
+            userId={user.id}
+            renderDrawer={({ open, setOpen, slow, templateNotices, count, dismissOne, dismissSlow, dismissAll, activityLoading, reloadActivity }) => (
               <Popup
                 visible={open}
                 onMaskClick={() => setOpen(false)}
                 position="bottom"
                 bodyStyle={{ borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '76dvh', display: 'flex', flexDirection: 'column' }}
               >
-                <div className="m-adm-popup-head">
-                  <strong>重要通知{templateNotices.length + (slow ? 1 : 0) > 0 ? `（${templateNotices.length + (slow ? 1 : 0)}）` : ''}</strong>
+                <div className="m-adm-popup-head" style={{ flexWrap: 'wrap' }}>
+                  <strong>重要通知{count > 0 ? `（${count}）` : ''}</strong>
                   <Space style={{ '--gap': '8px' }}>
+                    {count > 0 && <Button size="mini" fill="none" onClick={dismissAll}>清空全部</Button>}
                     <Button size="mini" fill="outline" loading={activityLoading} onClick={() => void reloadActivity()}>刷新</Button>
                     <Button size="mini" fill="none" onClick={() => setOpen(false)}>关闭</Button>
                   </Space>
                 </div>
                 <div className="m-adm-popup-body">
-                  {slow && <NoticeBar color="alert" wrap content="服务器响应较慢：正在自动降低状态查询频率，请稍候。" />}
+                  {slow && <NoticeBar color="alert" wrap content="服务器响应较慢，正在自动降低状态查询频率。"
+                    extra={<Button size="mini" fill="none" aria-label="清理慢响应通知" onClick={dismissSlow}>清理</Button>} />}
                   {templateNotices.length > 0 ? (
                     <List>
                       {templateNotices.map(item => (
@@ -143,22 +146,25 @@ export default function MobileTeacherApp(props: Props) {
                           }
                           description={[item.scope, item.detail].filter(Boolean).join(' · ')}
                           extra={
-                            <Button
-                              size="mini"
-                              color="primary"
-                              onClick={() => {
-                                setOpen(false)
-                                window.location.hash = item.href
-                              }}
-                            >
-                              {item.action_label || '前往处理'}
-                            </Button>
+                            <Space direction="vertical" align="center" style={{ '--gap': '4px' }}>
+                              <Button
+                                size="mini"
+                                color="primary"
+                                onClick={() => {
+                                  setOpen(false)
+                                  window.location.hash = item.href
+                                }}
+                              >
+                                {item.action_label || '前往处理'}
+                              </Button>
+                              <Button size="mini" fill="none" aria-label={`清理${item.title}通知`} onClick={() => dismissOne(item)}>清理</Button>
+                            </Space>
                           }
                         />
                       ))}
                     </List>
                   ) : (
-                    <Empty description={slow ? '当前仅服务慢响应提醒' : '服务连接正常，暂无待处理通知'} />
+                    !slow && !activityLoading && <Empty description="暂无通知" />
                   )}
                 </div>
               </Popup>

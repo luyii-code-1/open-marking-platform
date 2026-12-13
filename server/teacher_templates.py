@@ -238,6 +238,13 @@ def template_teachers(current=Depends(user)):
             (current['id'],))]
 
 
+def _notice_key(row, kind):
+    # Editing, opening and confirming drafts bump the row version without a new submission.
+    # Older cards and revisions rejected before their first submission may lack a count.
+    revision = row.get('submission_count') or row.get('reviewed_at') or row.get('submitted_at') or 0
+    return f"template:{row['id']}:{kind}:{row['status']}:{revision}"
+
+
 @router.get('/teacher-templates/notifications')
 def template_notifications(current=Depends(user)):
     with connect() as db:
@@ -257,6 +264,7 @@ def template_notifications(current=Depends(user)):
             items.append({
                 'id': r['id'],
                 'kind': 'assigned_template',
+                'notice_key': _notice_key(r, 'assigned_template'),
                 'status': r['status'],
                 'title': f"{'协作制卡' if shared else '制卡任务'}：{r.get('name', '未命名题卡')}",
                 'scope': scope,
@@ -271,6 +279,7 @@ def template_notifications(current=Depends(user)):
             items.append({
                 'id': r['id'],
                 'kind': 'submitted_template',
+                'notice_key': _notice_key(r, 'submitted_template'),
                 'status': r['status'],
                 'title': f"{'题卡更新' if updated else '教师推送题卡'}：{r.get('name', '未命名题卡')}",
                 'scope': scope or f"制作教师：{authors}",

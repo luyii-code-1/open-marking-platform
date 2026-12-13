@@ -6,6 +6,7 @@ import { ErrorNotice } from './ErrorNotice'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
 import { request, send, watchChanges, type Row } from './api'
 import { serviceIsSlow, setServiceSlow } from './networkPolicy'
+import { dismissalStorageKey, noticeKey, readDismissals, saveDismissals, visibleNotices } from './workspaceNoticeState'
 
 type WorkspaceActivity = { exams: Row[]; events: Row[]; jobs: Row[] }
 type NotificationsContextValue = {
@@ -21,27 +22,6 @@ type NotificationsContextValue = {
   open: boolean
   setOpen: (open: boolean) => void
   reloadActivity: () => Promise<void>
-}
-
-const DISMISSED_KEY = 'omp-dismissed-notifications'
-
-function readDismissed(): string[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]')
-    return Array.isArray(raw) ? raw.filter((v: unknown): v is string => typeof v === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function saveDismissed(keys: string[]) {
-  try {
-    localStorage.setItem(DISMISSED_KEY, JSON.stringify(keys.slice(-200)))
-  } catch {}
-}
-
-function notificationKey(job: Row) {
-  return `${job.id}:${job.status}:${job.attempts ?? 0}`
 }
 
 function jobTargetHref(job: Row) {
@@ -89,29 +69,44 @@ export type NotificationsDrawerProps = {
   templateNotices: Row[]
   activityLoading: boolean
   reloadActivity: () => Promise<void>
+  count: number
+  dismissOne: (item: Row) => void
+  dismissSlow: () => void
+  dismissAll: () => void
 }
 
-export function WorkspaceNotificationsProvider({ isAdmin, offline = false, renderDrawer, children }: { isAdmin: boolean; offline?: boolean; renderDrawer?: (props: NotificationsDrawerProps) => ReactNode; children: ReactNode }) {
+export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = false, renderDrawer, children }: { userId: string; isAdmin: boolean; offline?: boolean; renderDrawer?: (props: NotificationsDrawerProps) => ReactNode; children: ReactNode }) {
+  const storageKey = dismissalStorageKey(userId)
   const [open, setOpen] = useState(false)
-  const [slow, setSlow] = useState(false)
+  const [incident, setIncident] = useState('')
   const [jobs, setJobs] = useState<Row[]>([])
-  const [templateNotices, setTemplateNotices] = useState<Row[]>([])
+  const [templates, setTemplates] = useState<Row[]>([])
   const [exams, setExams] = useState<Row[]>([])
   const [events, setEvents] = useState<Row[]>([])
-  const [dismissed, setDismissed] = useState<string[]>(readDismissed)
+  const [dismissed, setDismissed] = useState(() => readDismissals(storageKey))
   const [retryingId, setRetryingId] = useState('')
   const [activityLoaded, setActivityLoaded] = useState(false)
   const [activityLoading, setActivityLoading] = useState(false)
   const [activityError, setActivityError] = useState('')
   const { notification, message } = App.useApp()
   const mounted = useRef(true)
-  const lastNotice = useRef(0)
+  const templateRequest = useRef(0)
+  const activityRequest = useRef(0)
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === storageKey || event.key === null) setDismissed(readDismissals(storageKey))
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [storageKey])
 
   const loadTemplateNotices = useCallback(async () => {
     if (offline) return
+    const sequence = ++templateRequest.current
     try {
       const items = await request<Row[]>('/teacher-templates/notifications')
-      if (mounted.current && Array.isArray(items)) setTemplateNotices(items)
+      if (mounted.current && sequence === templateRequest.current && Array.isArray(items)) setTemplates(items)
     } catch {
       /* Ignore offline or transient errors. */
     }
@@ -119,21 +114,30 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
 
   const loadActivity = useCallback(async () => {
     if (offline) return
-    void loadTemplateNotices()
-    if (!isAdmin) return
+    const sequence = ++activityRequest.current
     setActivityLoading(true)
     setActivityError('')
+    const notices = loadTemplateNotices()
+    const service = request<{ state: string; incident_id: string }>('/system/service-status').then(status => {
+      if (!mounted.current || sequence !== activityRequest.current) return
+      const isSlow = status.state === 'slow'
+      setIncident(isSlow ? `slow:${status.incident_id || 'current'}` : '')
+      // Clearing an alert must leave network backoff in effect.
+      setServiceSlow(isSlow)
+    }).catch(() => { /* Retain the last known service state on a transient failure. */ })
     try {
+      if (!isAdmin) return
       const value = await request<WorkspaceActivity>('/workspace/activity')
-      if (!mounted.current) return
+      if (!mounted.current || sequence !== activityRequest.current) return
       setJobs(value.jobs || [])
       setExams(value.exams || [])
       setEvents(value.events || [])
       setActivityLoaded(true)
     } catch (e) {
-      if (mounted.current) setActivityError(e instanceof Error ? e.message : '工作区状态加载失败')
+      if (mounted.current && sequence === activityRequest.current) setActivityError(e instanceof Error ? e.message : '工作区状态加载失败')
     } finally {
-      if (mounted.current) setActivityLoading(false)
+      await Promise.all([notices, service])
+      if (mounted.current && sequence === activityRequest.current) setActivityLoading(false)
     }
   }, [isAdmin, offline, loadTemplateNotices])
 
@@ -152,38 +156,16 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
       setActivityError('')
     }
     if (offline) {
-      setSlow(false)
-      setTemplateNotices([])
+      setIncident('')
+      setTemplates([])
       return () => {
         mounted.current = false
-        notification.destroy('service-slow')
       }
     }
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     async function tick() {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        try {
-          const status = await request<{ state: string }>('/system/service-status')
-          if (stopped) return
-          const isSlow = status.state === 'slow'
-          setSlow(isSlow)
-          setServiceSlow(isSlow)
-          if (isSlow && Date.now() - lastNotice.current > 300000) {
-            lastNotice.current = Date.now()
-            notification.warning({
-              key: 'service-slow',
-              message: '服务器响应较慢',
-              description: '请求会自动降低频率并重试，请保留当前页面。',
-              duration: 8,
-            })
-          }
-          await loadTemplateNotices()
-          if (isAdmin) await loadActivity()
-        } catch {
-          /* Connectivity state is handled by the review workspace. */
-        }
-      }
+      if (document.visibilityState === 'visible' && navigator.onLine) await loadActivity()
       if (!stopped) {
         timer = setTimeout(tick, document.visibilityState === 'visible' ? (serviceIsSlow() ? 60000 : 30000) : 90000)
       }
@@ -192,38 +174,40 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
     return () => {
       mounted.current = false
       stopped = true
+      templateRequest.current++
+      activityRequest.current++
       clearTimeout(timer)
-      notification.destroy('service-slow')
+      setServiceSlow(false)
     }
-  }, [isAdmin, offline, loadActivity, loadTemplateNotices, notification])
+  }, [isAdmin, offline, loadActivity])
 
-  const dismissedSet = useMemo(() => new Set(dismissed), [dismissed])
-  const visibleJobs = useMemo(
-    () =>
-      jobs
-        .filter(job => !dismissedSet.has(notificationKey(job)))
-        .sort((a, b) => (b.created_at || 0) - (a.created_at || 0)),
-    [jobs, dismissedSet],
+  const { visibleJobs, templateNotices, slowKey, keys } = useMemo(
+    () => visibleNotices(jobs, templates, incident, dismissed),
+    [jobs, templates, incident, dismissed],
   )
+  const slow = !!slowKey
   const examNames = useMemo(() => new Map(exams.map(e => [e.id, e.name])), [exams])
 
-  const dismissOne = (job: Row) => {
-    const key = notificationKey(job)
-    setDismissed(current => {
-      if (current.includes(key)) return current
-      const next = [...current, key]
-      saveDismissed(next)
-      return next
+  useEffect(() => {
+    if (!slowKey) return
+    notification.warning({
+      key: 'service-slow',
+      message: '服务器响应较慢',
+      description: '请求会自动降低频率并重试，请保留当前页面。',
+      duration: 8,
     })
-  }
+    return () => notification.destroy('service-slow')
+  }, [slowKey, notification])
 
-  const dismissAll = () => {
-    setDismissed(current => {
-      const next = [...new Set([...current, ...visibleJobs.map(notificationKey)])]
-      saveDismissed(next)
-      return next
-    })
+  const dismiss = (additions: string[]) => {
+    const active = [...jobs.map(noticeKey), ...templates.map(noticeKey), incident]
+    const next = saveDismissals(storageKey, dismissed, additions, active)
+    setDismissed(next.keys)
+    if (!next.saved) message.warning('浏览器无法保存清理记录，本次清理仅在当前页面生效。')
   }
+  const dismissOne = (item: Row) => dismiss([noticeKey(item)])
+  const dismissSlow = () => dismiss([slowKey])
+  const dismissAll = () => dismiss(keys)
 
   const retryJob = async (job: Row) => {
     if (retryingId) return
@@ -239,7 +223,7 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
     }
   }
 
-  const count = visibleJobs.length + templateNotices.length + (slow ? 1 : 0)
+  const count = keys.length
   return (
     <NotificationsContext.Provider
       value={{
@@ -258,7 +242,7 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
       }}
     >
       {children}
-      {renderDrawer ? renderDrawer({ open, setOpen, slow, templateNotices, activityLoading, reloadActivity: loadActivity }) : (
+      {renderDrawer ? renderDrawer({ open, setOpen, slow, templateNotices, count, dismissOne, dismissSlow, dismissAll, activityLoading, reloadActivity: loadActivity }) : (
       <Drawer
         title={`重要通知${count > 0 ? `（${count}）` : ''}`}
         open={open}
@@ -266,7 +250,7 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
         width={460}
         extra={
           <Space size={4}>
-            {visibleJobs.length > 0 && (
+            {count > 0 && (
               <Button size="small" type="text" onClick={dismissAll}>
                 清空全部
               </Button>
@@ -278,7 +262,8 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
         }
       >
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          {slow && <Alert type="warning" showIcon message="服务器响应较慢" description="正在自动降低状态查询频率，请稍候。" />}
+          {slow && <Alert type="warning" showIcon message="服务器响应较慢" description="正在自动降低状态查询频率，请稍候。"
+            action={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="清理慢响应通知" title="清理通知" onClick={dismissSlow} />} />}
           {isAdmin && <ErrorNotice error={activityError} retry={loadActivity} />}
 
           {templateNotices.length > 0 && (
@@ -292,7 +277,11 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
                       </Tag>
                       <strong className="notification-card-title">{item.title}</strong>
                     </Space>
-                    {item.created_at && <span className="notification-card-time">{formatJobTime(item.created_at)}</span>}
+                    <Space size={4}>
+                      {item.created_at && <span className="notification-card-time">{formatJobTime(item.created_at)}</span>}
+                      <Button type="text" size="small" className="notification-card-close" icon={<CloseOutlined />}
+                        aria-label={`清理${item.title}通知`} title="清理通知" onClick={() => dismissOne(item)} />
+                    </Space>
                   </div>
                   {item.scope && <div className="notification-card-scope">{item.scope}</div>}
                   {item.detail && (
@@ -342,7 +331,8 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
                           size="small"
                           className="notification-card-close"
                           icon={<CloseOutlined />}
-                          aria-label={`删除${jobKindLabel(job.kind)}通知`}
+                          aria-label={`清理${jobKindLabel(job.kind)}通知`}
+                          title="清理通知"
                           onClick={() => dismissOne(job)}
                         />
                       </Space>
@@ -379,11 +369,8 @@ export function WorkspaceNotificationsProvider({ isAdmin, offline = false, rende
               })}
             </div>
           ) : (
-            !activityLoading && templateNotices.length === 0 && (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={isAdmin ? '暂无待处理通知' : slow ? '当前仅服务慢响应提醒' : '服务连接正常，暂无待处理通知'}
-              />
+            !activityLoading && count === 0 && !activityError && (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知" />
             )
           )}
         </Space>

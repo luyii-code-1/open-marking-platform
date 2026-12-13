@@ -44,7 +44,7 @@ type Props = ReturnType<typeof useNavigation> & {
 
 export default function AuthenticatedApp(props: Props) {
   const { resolved } = useThemeMode()
-  return <ConfigProvider locale={zhCN} button={{ autoInsertSpace: false }} theme={getUiTheme(resolved)}><AntApp><WorkspaceNotificationsProvider isAdmin={props.user.role === 'admin'}><Workspace {...props}/></WorkspaceNotificationsProvider></AntApp></ConfigProvider>
+  return <ConfigProvider locale={zhCN} button={{ autoInsertSpace: false }} theme={getUiTheme(resolved)}><AntApp><WorkspaceNotificationsProvider userId={props.user.id} isAdmin={props.user.role === 'admin'} offline={props.offlineAccess}><Workspace {...props}/></WorkspaceNotificationsProvider></AntApp></ConfigProvider>
 }
 
 function Workspace({ user, authToken, offlineAccess, management, page, location, navigate, acceptUser, endSession, onSwitchPlatform }: Props) {

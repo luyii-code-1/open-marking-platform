@@ -21,7 +21,7 @@ def exam(tmp_path, monkeypatch):
         classroom = request('POST', 'classes', {'name': '一班'})
         student = request('POST', 'students', {'name': '学生', 'class_id': classroom['id'], 'candidate_number': '123'})
 
-        def card(subject_id=subject['id']):
+        def card(subject_id=subject['id'], candidate=student):
             group = request('POST', 'groups', {'name': '题卡', 'subject_id': subject_id})
             template = request('POST', 'templates', {'name': '正式题卡', 'group_id': group['id'], 'paper': 'A4', 'sides': 1,
                 'candidate_length': 3, 'questions': [{'number': 1, 'type': 'single', 'options': 4, 'points': 2,
@@ -29,7 +29,7 @@ def exam(tmp_path, monkeypatch):
             template = request('POST', 'templates/' + template['id'] + '/publish')
             with db.connect() as connection:
                 db.put(connection, 'submissions', {'group_id': group['id'], 'template_id': template['id'],
-                    'student_id': student['id'], 'candidate_number': '123', 'pages': [], 'status': 'absent'}, actor)
+                    'student_id': candidate['id'], 'candidate_number': candidate['candidate_number'], 'pages': [], 'status': 'absent'}, actor)
             return group, template
 
         def project_view(auth=None, query=''):
@@ -49,7 +49,9 @@ def test_all_subjects_and_cards_publish_reopen_and_legacy_records(exam):
     r('POST','results/publish',{'group_id':group['id']})
     assert f['view']()['exam_status']=='in_progress'
     second,_=f['card'](empty['id'])
-    third,_=f['card'](empty['id'])
+    # The two cards in one subject must have distinct students to be publishable.
+    another = r('POST', 'students', {'name': '学生乙', 'class_id': f['classroom']['id'], 'candidate_number': '124'})
+    third,_=f['card'](empty['id'], another)
     r('POST','results/publish',{'group_id':second['id']})
     assert f['view']()['exam_status']=='in_progress'
     r('POST','results/publish',{'group_id':third['id']})

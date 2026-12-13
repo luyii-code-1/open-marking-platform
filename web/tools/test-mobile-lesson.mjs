@@ -10,6 +10,7 @@ import ts from 'typescript'
 // Inline drawer children during SSR so their controls can be inspected without DOM portals.
 const require = createRequire(import.meta.url)
 let offline = false
+let notificationDrawer
 const user = { id: 'teacher', name: '教师', role: 'teacher' }
 const requests = []
 const catalog = { projects: [{
@@ -81,10 +82,19 @@ const antdMobileStub = {
 }
 const modules = new Map(Object.entries({
   './api': { useResource, watchChanges: () => () => {} },
+  './Brand': { useSiteTitle: () => '开放阅卷平台' },
   './SessionActivity': { SessionActivity: () => null },
   './RealtimeStatus': { RealtimeStatus: () => null },
   './ReviewWorkspace': { ReviewWorkspace: ({children}) => children, useReviewWorkspace: () => ({ user, offline, records: [], pendingCount: 0, openQueueModal: () => {} }) },
-  './WorkspaceNotifications': { WorkspaceNotificationsProvider: ({children}) => children, WorkspaceNotificationButton: () => null, useWorkspaceNotifications: () => ({ templateNotices: [], slow: false, setOpen: () => {} }) },
+  './WorkspaceNotifications': {
+    WorkspaceNotificationsProvider: ({children, userId, renderDrawer}) => {
+      assert.equal(userId, user.id)
+      notificationDrawer = renderDrawer
+      return children
+    },
+    WorkspaceNotificationButton: () => null,
+    useWorkspaceNotifications: () => ({ templateNotices: [], slow: false, setOpen: () => {} }),
+  },
   './MobileMarking': {},
   './ResultExport': { ResultExport: () => h('button', { type: 'button' }, '导出') },
   './MobileResultExport': { MobileResultExport: () => h('button', { type: 'button' }, '导出') },
@@ -119,6 +129,16 @@ const deepLink = '#/lesson?project=exam&cls=own&card=published'
 const location = readLocation(deepLink)
 const props = { user, authToken: 'fixture', location, page: location.page }
 const page = await render(MobileTeacherApp, props)
+const notices = await render(notificationDrawer, {
+  open: true, slow: true, count: 2,
+  templateNotices: [{ id: 'card', title: '制卡任务', kind: 'assigned_template' }],
+})
+assert.match(notices, /重要通知（2）/)
+assert.match(notices, /清空全部/)
+assert.equal(notices.match(/>清理<\/button>/g)?.length, 2)
+const empty = await render(notificationDrawer, { open: true, slow: false, count: 0, templateNotices: [] })
+assert.match(empty, /暂无通知/)
+assert.doesNotMatch(empty, /清空全部|服务连接正常/)
 assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog', lessonUrl])
 assert.match(page, /随堂练习（未发布）/)
 requests.length = 0

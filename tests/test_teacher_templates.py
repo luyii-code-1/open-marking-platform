@@ -141,12 +141,14 @@ def test_shared_card_requires_current_agreement_then_explicit_submission(workspa
     row = client.post(CARDS, headers=alice, json={
         'definition': DEFINITION, 'collaborator_ids': [partner, third],
     }).raise_for_status().json()
+    draft_key = notices(client, bob)[row['id']]['notice_key']
     change(client, admin, row, 'adopt', group_id=group, error=409)
     first = change(client, alice, row, 'confirm')
     second = change(client, bob, first, 'confirm')
     change(client, bob, second, 'submit', error=409)
     updated = change(client, claire, second, description='复核分值')
     assert updated['confirmed_ids'] == []
+    assert notices(client, bob)[row['id']]['notice_key'] == draft_key
     change(client, alice, second, name='过期草稿', error=409)
     change(client, bob, second, 'confirm', error=409)
     change(client, alice, updated, 'delete', error=403)
@@ -190,14 +192,18 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     _, alice = teacher('alice')
     row = client.post(CARDS, headers=alice, json={'definition': DEFINITION}).raise_for_status().json()
     sent = change(client, alice, row, 'submit')
+    first_key = notices(client, admin)[sent['id']]['notice_key']
     url = f"{CARDS}/{sent['id']}"
     assert client.get(url, headers=admin).json()['status'] == 'submitted'
+    assert notices(client, admin)[sent['id']]['notice_key'] == first_key
     updated = change(client, alice, sent, name='新标题')
     assert updated['id'] == sent['id'] and updated['status'] == 'submitted'
-    assert '更新' in notices(client, admin)[sent['id']]['title']
+    updated_notice = notices(client, admin)[sent['id']]
+    assert '更新' in updated_notice['title'] and updated_notice['notice_key'] != first_key
     change(client, admin, sent, 'view', error=409)
     reviewed = change(client, admin, updated, 'view')
     assert reviewed['status'] == 'reviewing' and reviewed['name'] == '新标题'
+    assert notices(client, admin)[sent['id']]['notice_key'] != updated_notice['notice_key']
     change(client, alice, reviewed, name='锁定后修改', error=409)
     pending = {'definition': {**reviewed['definition'], 'name': '本地标题'}, 'description': '本地说明'}
     copy = change(client, alice, reviewed, 'revise', pending=pending)
@@ -206,8 +212,11 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     assert client.get(url, headers=admin).json()['name'] == '新标题'
     change(client, alice, reviewed, 'revise', pending={'description': '另一次修改'}, error=409)
     returned = change(client, admin, reviewed, 'reject', reason='核对答案')
+    returned_key = notices(client, alice)[returned['id']]['notice_key']
     corrected = change(client, alice, returned, name='定稿')
+    assert notices(client, alice)[returned['id']]['notice_key'] == returned_key
     submitted = change(client, alice, corrected, 'submit')
+    assert notices(client, admin)[submitted['id']]['notice_key'] not in (first_key, updated_notice['notice_key'])
     adopted = change(client, admin, submitted, 'adopt', group_id=group)
     approved = adopted['teacher_template']
     assert approved['status'] == 'approved'

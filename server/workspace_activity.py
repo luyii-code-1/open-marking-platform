@@ -1,16 +1,29 @@
 """Small summaries for workspace activity and service-wide latency notifications."""
-import time
+import hashlib
 import json
+import os
+import time
 from datetime import datetime, timedelta, timezone
+from threading import Lock
+from uuid import uuid4
 from fastapi import APIRouter, Depends
-from .db import connect, objects
+from redis.exceptions import RedisError, WatchError
+from .db import connect, database_url, objects
 from .dependencies import user, admin
 from .exam_status import project_views
+from .progress_cache import redis_client
 
 router=APIRouter(prefix='/api/v1')
 
 
 _activity_cache = {}
+
+
+def _job_notice_key(job):
+    # A retry can reset attempts to zero. Keep run and cancellation IDs out of browser storage.
+    run = [job.get(field) for field in ('run_token', 'resumed_after_cancellation', 'cancelled_by_deletion')]
+    revision = hashlib.sha256(json.dumps(run).encode()).hexdigest()[:16]
+    return f"job:{job['id']}:{job['status']}:{job.get('attempts', 0)}:{revision}"
 
 
 def pending_review_cards(db, user_id=None):
@@ -113,27 +126,72 @@ def activity(current=Depends(admin)):
                     AND p.kind='projects' AND p.deleted=0))
             ORDER BY j.rowid DESC LIMIT 50""").fetchall()
         jobs=[json.loads(r['body']) for r in reversed(job_rows)]
+        for job in jobs:
+            job['notice_key'] = _job_notice_key(job)
         payload={'exams':exams,'events':events,'jobs':jobs}
         _activity_cache[role]=(now,payload)
         return payload
 
 
 _cached=(0,None)
+_status_lock = Lock()
+_status_ttl = 10
+
+
+def _with_incident(result, previous):
+    incident = ''
+    if result['state'] == 'slow':
+        incident = (previous or {}).get('incident_id') or uuid4().hex
+    return {**result, 'incident_id': incident}
+
+
+def _shared_status(result, previous):
+    # A single snapshot across API workers prevents alternating incident IDs on refresh.
+    url = os.getenv('OMP_REDIS_CACHE_URL') or os.getenv('OMP_REDIS_URL')
+    if url:
+        key = 'omp:service-status:v1:' + hashlib.sha256(database_url().encode()).hexdigest()[:16]
+
+        # Bound retries under the process lock, including connection loss after WATCH.
+        for _ in range(2):
+            try:
+                with redis_client(url).pipeline() as pipe:
+                    pipe.watch(key)
+                    raw = pipe.get(key)
+                    shared = json.loads(raw) if raw else None
+                    if shared and result['checked_at'] - shared['checked_at'] < _status_ttl:
+                        return shared
+                    snapshot = _with_incident(result, shared or previous)
+                    pipe.multi()
+                    pipe.set(key, json.dumps(snapshot), ex=3600)
+                    pipe.execute()
+                    return snapshot
+            except WatchError:
+                continue
+            except (RedisError, OSError, ValueError):
+                break
+    return _with_incident(result, previous)
 
 
 @router.get('/system/service-status')
 def service_status(current=Depends(user)):
     global _cached
-    now=time.monotonic()
-    if _cached[1] is not None and now-_cached[0]<10:return _cached[1]
+    with _status_lock:
+        last, previous = _cached
+        if previous and time.monotonic() - last < _status_ttl:
+            return previous
+        result = _shared_status(_sample_status(), previous)
+        age = max(0, time.time() - result['checked_at'])
+        _cached = (time.monotonic() - age, result)
+        return result
+
+
+def _sample_status():
     cutoff=(datetime.now(timezone.utc)-timedelta(seconds=90)).isoformat(timespec='milliseconds')
     with connect() as db:
-        recent=db.execute('SELECT duration_ms,status,created,route FROM request_log ORDER BY seq DESC LIMIT 2000').fetchall()
+        recent=db.execute("SELECT duration_ms,status,created,route FROM request_log WHERE method<>'WS' ORDER BY seq DESC LIMIT 2000").fetchall()
     samples=[r for r in recent if r['created']>=cutoff and r['route'] not in ('/api/v1/system/service-status','/api/v1/system/build')]
     durations=sorted(r['duration_ms'] for r in samples)
     p95=durations[min(len(durations)-1,int(len(durations)*.95))] if durations else 0
     errors=sum(r['status']>=500 for r in samples)
     slow=len(samples)>=10 and (p95>=1500 or errors/max(1,len(samples))>=.2)
-    result={'state':'slow' if slow else 'normal','p95_ms':round(p95),'samples':len(samples),'checked_at':time.time()}
-    _cached=(now,result)
-    return result
+    return {'state':'slow' if slow else 'normal','p95_ms':round(p95),'samples':len(samples),'checked_at':time.time()}
