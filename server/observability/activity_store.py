@@ -113,3 +113,15 @@ def history(store, actor, since, before, limit):
             ORDER BY ts DESC,id DESC LIMIT ?
         """, [*args, limit])
         return [_visit(row) for row in rows]
+
+
+def visit_counts(store, since):
+    with store.connection() as db:
+        return {row['actor']: row['visits'] for row in db.execute("""
+            SELECT actor, COUNT(*) AS visits FROM web_visit WHERE ts>=? GROUP BY actor
+        """, (since,))}
+
+
+def history_count(store, actor, since):
+    with store.connection() as db:
+        return db.execute('SELECT COUNT(*) FROM web_visit WHERE actor=? AND ts>=?', (actor, since)).fetchone()[0]

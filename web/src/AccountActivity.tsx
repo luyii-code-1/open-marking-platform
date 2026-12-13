@@ -12,9 +12,9 @@ const colors = { active: 'green', idle: 'gold', background: 'blue', offline: 'de
 type Status = keyof typeof labels
 type Visit = { id: number; title: string; ts: number; platform: 'desktop' | 'mobile'; pwa: boolean }
 export type Person = { actor: string; username?: string; name?: string; role?: string }
-type Presence = Visit & Person & { status: Status; last_seen: number; last_action: number | null }
-type ListResult = { items: Presence[]; counts: Record<Status, number>; total: number }
-type HistoryResult = { items: Visit[]; next_before: number | null }
+type Presence = Visit & Person & { status: Status; last_seen: number; last_action: number | null; visits: number }
+type ListResult = { items: Presence[]; counts: Record<Status, number>; total: number; total_visits: number }
+type HistoryResult = { items: Visit[]; next_before: number | null; total_visits: number }
 const path = trafficApi + '/activity'
 const pageSize = 15
 
@@ -79,8 +79,11 @@ export function AccountActivity({ hours, setHours, inspect }: {
           value={keyword} maxLength={100} onChange={event => setKeyword(event.target.value)} style={{ width: 220 }} />
       </div>
       <ErrorNotice error={resource.error} retry={resource.reload} />
+      {data && <Typography.Text type="secondary">
+        页面访问总数 <strong>{data.total_visits?.toLocaleString() ?? '—'}</strong> 次 · {data.total.toLocaleString()} 个匹配账号
+      </Typography.Text>}
       <Table<Presence> rowKey="actor" loading={resource.loading && !data} dataSource={data?.items ?? []}
-        scroll={{ x: 970 }} locale={{ emptyText: '所选范围暂无用户活动' }}
+        scroll={{ x: 1070 }} locale={{ emptyText: '所选范围暂无用户活动' }}
         pagination={{ current: page, pageSize, total: data?.total ?? 0, onChange: setPage, hideOnSinglePage: true, showSizeChanger: false }}
         columns={[
           { title: '姓名 / 账号', key: 'name', width: 210, render: (_, row) =>
@@ -88,6 +91,8 @@ export function AccountActivity({ hours, setHours, inspect }: {
           { title: '角色', dataIndex: 'role', width: 96, render: role => roleLabels[role] || role },
           { title: '当前状态', dataIndex: 'status', width: 96, render: (value: Status) =>
             <Tag color={colors[value]}>{labels[value]}</Tag> },
+          { title: <Tooltip title="所选时段的已登录页面浏览次数">访问次数</Tooltip>, dataIndex: 'visits',
+            align: 'right', width: 100, render: (value: number) => value?.toLocaleString() ?? '—' },
           { title: '最近浏览页面', dataIndex: 'title', render: title => <span className="activity-page-name">{title}</span> },
           { title: '终端', key: 'terminal', width: 110, render: (_, row) => device(row) },
           { title: '最近操作', dataIndex: 'last_action', width: 148, render: (ts: number | null, row) =>
@@ -125,6 +130,7 @@ export function AccountHistory({ person, initialHours, close, showLog }: {
         </Space>
       </div>
       <ErrorNotice error={resource.error} retry={resource.reload} />
+      {data && <Typography.Text type="secondary">所选时段共 {data.total_visits?.toLocaleString() ?? '—'} 次页面访问</Typography.Text>}
       {!data && !resource.error && <Spin />}
       {data && !entries.length && <Empty description="所选时段暂无页面浏览记录" />}
       <div className="account-history" key={url}>

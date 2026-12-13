@@ -86,27 +86,34 @@ def account_activity(guard: Service, hours: int = Depends(window),
         sessions = {(row['user_id'], _session_key(row['token'])) for row in db.execute(
             'SELECT user_id,token FROM sessions WHERE expires>?', (time.time(),))}
         people = {row['id']: dict(row) for row in db.execute('SELECT id,name,username,role FROM users')}
-    rows = storage_call(activity_store.latest, guard.store, _since(guard, hours), sessions)
+    since = _since(guard, hours)
+    rows = storage_call(activity_store.latest, guard.store, since, sessions)
+    visits = storage_call(activity_store.visit_counts, guard.store, since)
     query = q.strip().casefold()
     candidates = []
     for row in rows:
         person = people.get(row['actor'])
         if not person or query and query not in (person['name'] + ' ' + person['username']).casefold():
             continue
-        candidates.append({**row, **{key: person[key] for key in ('username', 'name', 'role')}})
+        candidates.append({**row, **{key: person[key] for key in ('username', 'name', 'role')},
+                           'visits': visits.get(row['actor'], 0)})
     counts = Counter(row['status'] for row in candidates)
     if status != 'all':
         candidates = [row for row in candidates if row['status'] == status]
     candidates.sort(key=lambda row: (STATES.index(row['status']), -(row['last_action'] or row['ts']), row['actor']))
     page = candidates[offset:offset + limit]
-    fields = ('actor', 'name', 'username', 'role', 'status', 'last_action', 'last_seen')
+    fields = ('actor', 'name', 'username', 'role', 'status', 'last_action', 'last_seen', 'visits')
     items = [{**visit, **{key: row[key] for key in fields}} for row, visit in zip(page, _visits(page))]
-    return {'items': items, 'total': len(candidates), 'counts': {key: counts[key] for key in STATES}}
+    return {'items': items, 'total': len(candidates), 'total_visits': sum(row['visits'] for row in candidates),
+            'counts': {key: counts[key] for key in STATES}}
 
 
 @router.get('/system/access/activity/{actor}', dependencies=[Depends(system_admin)])
 def account_history(actor: UUID, guard: Service, hours: int = Depends(window),
                     before: int | None = Query(None, ge=1, le=2**63 - 1),
                     limit: int = Query(50, ge=1, le=100)):
-    rows = storage_call(activity_store.history, guard.store, str(actor), _since(guard, hours), before, limit + 1)
-    return {'items': _visits(rows[:limit]), 'next_before': rows[limit - 1]['id'] if len(rows) > limit else None}
+    since = _since(guard, hours)
+    rows = storage_call(activity_store.history, guard.store, str(actor), since, before, limit + 1)
+    count = storage_call(activity_store.history_count, guard.store, str(actor), since)
+    return {'items': _visits(rows[:limit]), 'total_visits': count,
+            'next_before': rows[limit - 1]['id'] if len(rows) > limit else None}

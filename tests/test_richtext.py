@@ -98,6 +98,13 @@ def test_font_family_size_colors_and_character_styles():
     assert layout(html,300,1000)>18
 
 
+def test_browser_serialized_print_colors():
+    html = '<p><span style="color: rgb(18, 52, 86); background-color: rgba(221, 238, 255, 1)">文字</span></p>'
+    fragment = flowables(html, 300)[0].frags[0]
+    assert fragment.textColor.hexval() == '0x123456'
+    assert fragment.backColor.hexval() == '0xddeeff'
+
+
 def test_paragraph_spacing_indents_and_measurement_height():
     html='<p data-line-leading="30" style="text-align:right;margin-left:24pt;margin-right:12pt;text-indent:-12pt;margin-top:6pt;margin-bottom:9pt">段落设置</p>'
     flows=flowables(html,300)
@@ -145,6 +152,8 @@ def test_enclosed_text_is_indivisible_vector_and_keeps_source_text():
     '<span style="font-size:37pt">文字</span>',
     '<span style="color:red">文字</span>',
     '<span style="background-color:url(secret)">文字</span>',
+    '<span style="color:rgb(256, 0, 0)">文字</span>',
+    '<span style="color:rgba(0, 0, 0, .5)">文字</span>',
     '<p style="margin-left:145pt">文字</p>',
     '<p style="text-indent:-73pt">文字</p>',
     '<p style="text-indent:-12pt">文字</p>',

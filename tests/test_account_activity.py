@@ -1,3 +1,4 @@
+import time
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -22,12 +23,14 @@ def test_authenticated_page_history_and_logout(tmp_path, monkeypatch):
         origin = {'Origin': 'http://testserver'}
         assert client.get(LIST).status_code == 401
         assert client.post(REPORT, json=visit(), headers=origin).status_code == 401
+        accounts = {}
         for role in ('manager', 'teacher'):
             person = {'username': role, 'role': role, 'password': 'account-password', 'name': role}
             client.post('/api/v1/users', headers=admin, json=person).raise_for_status()
             auth = client.post('/api/v1/auth/login', json=person).raise_for_status().json()
             actor = auth['user']['id']
             headers = {**origin, 'Authorization': 'Bearer ' + auth['token']}
+            accounts[role] = headers
             history = LIST + '/' + actor
             assert client.get(LIST, headers=headers).status_code == 403
             assert client.get(history, headers=headers).status_code == 403
@@ -51,6 +54,7 @@ def test_authenticated_page_history_and_logout(tmp_path, monkeypatch):
         row, = result.json()['items']
         assert row['actor'] == actor and row['title'] == '在线阅卷' and row['pwa']
         assert row['status'] == 'active' and result.json()['total'] == 1
+        assert row['visits'] == 2 and result.json()['total_visits'] == 2
         assert not {'session', 'tab', 'visit', 'refs'} & row.keys()
         assert client.get(LIST, headers=admin, params={'q': 'manager'}).json()['total'] == 0
         page = client.get(history, headers=admin, params={'limit': 1}).raise_for_status().json()
@@ -59,7 +63,14 @@ def test_authenticated_page_history_and_logout(tmp_path, monkeypatch):
         assert item['title'] == '在线阅卷' and item['platform'] == 'mobile'
         older = client.get(history, headers=admin, params={'before': page['next_before']}).json()
         assert [v['title'] for v in older['items']] == ['工作概览'] and older['next_before'] is None
+        assert page['total_visits'] == older['total_visits'] == 2
+        assert client.post(REPORT, json=visit(), headers=accounts['manager']).status_code == 204
+        access.store.append([{**received[-1], 'ts': time.time() - 2 * 3600}])
+        hours = {'hours': 1, 'limit': 1, 'offset': 1}
+        assert client.get(LIST, params=hours, headers=admin).json()['total_visits'] == 2
+        assert client.get(LIST, params={'hours': 24, 'status': 'offline'}, headers=admin).json()['total_visits'] == 1
+        assert client.get(LIST, params={'hours': 24}, headers=admin).json()['total_visits'] == 3
         client.post('/api/v1/auth/logout', headers=headers).raise_for_status()
-        row, = client.get(LIST, headers=admin).json()['items']
+        row, = client.get(LIST, params={'hours': 1}, headers=admin).json()['items']
         assert row['status'] == 'offline'
         assert client.post(REPORT, json=first, headers=headers).status_code == 401

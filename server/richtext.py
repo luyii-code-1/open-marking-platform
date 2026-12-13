@@ -48,8 +48,21 @@ def points(value,minimum,maximum,label):
 
 
 def hex_color(value):
-    if not re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?',str(value)):raise TemplateValidationError('文字颜色须使用十六进制色值')
-    return '#'+''.join(ch*2 for ch in value[1:]) if len(value)==4 else value
+    value = str(value).strip().lower()
+    if re.fullmatch(r'#[0-9a-f]{3}', value):
+        return '#' + ''.join(ch * 2 for ch in value[1:])
+    if re.fullmatch(r'#[0-9a-f]{6}', value):
+        return value
+
+    # CSSOM serializes the editor's opaque hex colors as rgb().
+    rgb = re.fullmatch(r'rgb\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*\)', value)
+    if not rgb:
+        rgb = re.fullmatch(r'rgba\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*1(?:\.0+)?\s*\)', value)
+    if rgb:
+        channels = tuple(map(int, rgb.groups()))
+        if max(channels) <= 255:
+            return '#' + ''.join(f'{channel:02x}' for channel in channels)
+    raise TemplateValidationError('文字和底色须使用不透明的 RGB 或十六进制色值')
 
 
 INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-weight','font-style','text-decoration','vertical-align'}
