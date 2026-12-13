@@ -126,7 +126,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'people' && <Personnel systemAdmin={user.role==='admin'} tab={location.section||'users'} onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'settings' && user.role==='admin' && <Settings tab={location.section||'login'} auditObjectId={location.auditObjectId} onTab={key=>navigate('#/settings/'+key)} />}
         {page === 'scanner' && management && <ScannerDesk key={user.role} systemAdmin={user.role==='admin'} logDeviceId={location.scannerLogDeviceId} onLogClose={()=>navigate(scannerPath(),true)}/>}
-        {page === 'account' && <Account user={user} onProfile={acceptUser} onLogout={() => endSession(true)}/>}
+        {page === 'account' && <Account user={user} section={location.section} onProfile={acceptUser} onLogout={() => endSession(true)}/>}
       </Layout.Content>
     </Layout>
   </Layout>}</ReviewWorkspace></>

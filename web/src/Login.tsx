@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from 'react'
 import { ApiError, request, send, setToken, type User, type AuthSession } from './api'
-import { loginPasskey } from './passkeys'
+import { loginPasskey, supportsPasskeys } from './passkeys'
 import { LoginFooter } from './LoginFooter'
 import { THEME_MODE_LABELS, useThemeMode } from './themeMode'
 
@@ -90,7 +90,9 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
 
   const { mode: themeMode, cycle: cycleTheme } = useThemeMode()
   const recovery = mode === 'forgot', bootstrap = mode === 'bootstrap'
-  const title = recovery ? '重置密码' : bootstrap ? '创建管理员' : '登录'
+  const passkey = mode === 'passkey'
+  const showPasskey = mode === 'password' && supportsPasskeys()
+  const title = recovery ? '重置密码' : bootstrap ? '创建管理员' : passkey ? '通行密钥登录' : '登录'
   return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}><div className="login-theme-bar"><button type="button" className="login-theme-btn" onClick={cycleTheme}>{THEME_MODE_LABELS[themeMode]}</button></div><main className="login-content"><section className="login-card">
     {(recovery || bootstrap) && <button type="button" className="login-back" disabled={loading} onClick={() => selectMode('password')}>
       <span className="login-glyph glyph-back" aria-hidden="true"/>返回登录</button>}
@@ -103,6 +105,12 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
     {error && <div className="login-error" role="alert">{error}</div>}
     {notice && <div className="login-notice" role="status">{notice}</div>}
     {recovery && <p>使用已保存的恢复码设置新密码。恢复码仅可使用一次，重置后原登录会话失效。</p>}
+    {showPasskey && <>
+      <button type="button" className="login-button primary" disabled={loading} onClick={() => selectMode('passkey')}>
+        <span className="login-glyph glyph-key" aria-hidden="true"/>使用通行密钥登录
+      </button>
+      <div className="login-divider">使用密码登录</div>
+    </>}
     <form onSubmit={submit} key={recovery ? 'reset' : bootstrap ? 'create' : 'login'}>
       {recovery ? <>
         <Field name="username" label="账号" autoComplete="username" value={resetUsername} onChange={e => setResetUsername(e.target.value)}/>
@@ -117,16 +125,14 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
         <Field name="username" label="账号" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)}/>
         {mode === 'password' && <Field name="password" type="password" label="密码" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/>}
       </>}
-      <button className="login-button primary" type="submit" disabled={loading} aria-busy={loading}>
-        {loading ? '正在提交…' : recovery ? '重置密码' : bootstrap ? '创建并登录' : mode === 'passkey' ? '使用通行密钥登录' : '登录'}</button>
+      <button className={showPasskey ? 'login-button' : 'login-button primary'} type="submit" disabled={loading} aria-busy={loading}>
+        {loading ? '正在提交…' : recovery ? '重置密码' : bootstrap ? '创建并登录' : passkey ? '使用通行密钥登录' : '登录'}</button>
     </form>
     {recovery && <p className="forgot-help">没有可用恢复码时，请联系管理员重置密码。</p>}
     {!recovery && !bootstrap && <>
       <div className="login-links"><button type="button" disabled={loading} onClick={() => { setResetUsername(username); selectMode('forgot') }}>忘记密码</button>
-        {canCreate && <button disabled={loading} type="button" onClick={() => selectMode('bootstrap')}>首次部署创建管理员</button>}</div>
-      <div className="login-divider">其他登录方式</div>
-      <button type="button" className="login-button" disabled={loading} onClick={() => selectMode(mode === 'password' ? 'passkey' : 'password')}>
-        {mode === 'password' && <span className="login-glyph glyph-key" aria-hidden="true"/>}{mode === 'password' ? '使用通行密钥' : '使用密码登录'}</button>
+        {passkey && <button type="button" disabled={loading} onClick={() => selectMode('password')}>使用密码登录</button>}
+        {canCreate && !passkey && <button disabled={loading} type="button" onClick={() => selectMode('bootstrap')}>首次部署创建管理员</button>}</div>
     </>}
   </section></main><LoginFooter/></div>
 }

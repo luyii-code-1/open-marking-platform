@@ -148,7 +148,8 @@ def _can_edit(row, current):
     if row.get('collaborator_ids'):
         return current['id'] in _members(row) and row['status'] in EDITABLE
     if current['role'] == 'admin':
-        return row['status'] == 'reviewing' or (row['status'] in EDITABLE and not row.get('source_id'))
+        own_draft = row['owner_id'] == current['id'] and row['status'] in EDITABLE and not row.get('source_id')
+        return row['status'] == 'reviewing' or own_draft
     return current['id'] == row['owner_id'] and row['status'] in (*EDITABLE, 'submitted')
 
 
@@ -168,11 +169,11 @@ def _can_revise(row, current):
 
 
 def _can_adopt(row, current):
-    if current['role'] != 'admin' or row['status'] == 'superseded':
+    if current['role'] != 'admin':
         return False
-    if row.get('collaborator_ids') or row.get('source_id'):
-        return row['status'] in (*PENDING, 'approved')
-    return True
+    return row['status'] in ('reviewing', 'approved') or (
+        row['owner_id'] == current['id'] and row['status'] in EDITABLE
+        and not row.get('collaborator_ids') and not row.get('source_id'))
 
 
 def _participation(row, current):
@@ -389,6 +390,8 @@ def view_teacher_template(identifier: str, body: dict, current=Depends(user)):
         _check_read_access(row, current)
         if current['role'] == 'admin' and row['status'] == 'submitted':
             _check_version(row, body)
+            if body.get('confirm_lock') is not True:
+                raise HTTPException(409, '请确认锁定题卡后再开始审核')
             row = _save(db, row, current, status='reviewing', opened_at=time.time(), opened_by=current['id'])
         elif joined := _participation(row, current):
             row = _save(db, row, current, **joined)
@@ -616,8 +619,8 @@ def reject_teacher_template(identifier: str, body: dict, current=Depends(admin))
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
         _check_version(row, body)
-        if row['status'] not in PENDING:
-            raise HTTPException(409, '请选择待审核或审核中的题卡')
+        if row['status'] != 'reviewing':
+            raise HTTPException(409, '请先查看并锁定题卡，再退回修改')
         changes = dict(status='rejected', review_note=reason or '管理员退回修改',
                        reviewed_at=time.time(), reviewed_by=current['id'], confirmed_ids=[])
         revision = _active_revision(db, identifier) if row.get('collaborator_ids') else None
@@ -640,7 +643,7 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
         entry = require(db, identifier, 'teacher-templates')
         _check_version(entry, body)
         if not _can_adopt(entry, current):
-            raise HTTPException(409, '请采用已推送的有效版本')
+            raise HTTPException(409, '请在教师推送后查看并锁定题卡，再采用该版本')
         group = require(db, group_id, 'groups') if group_id else default_group(db, subject_id, current['id'])
         if group.get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')

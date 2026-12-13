@@ -27,6 +27,7 @@ export function TeacherTemplateWorkbench({
   onUpdated,
   onCopyLink,
   onOpen,
+  onReview,
   onAdopt,
   onReject,
 }: {
@@ -37,6 +38,7 @@ export function TeacherTemplateWorkbench({
   onUpdated: (next: TeacherTemplateRow) => void
   onCopyLink: () => void
   onOpen: (next: TeacherTemplateRow) => void
+  onReview: () => void
   onAdopt: (next: TeacherTemplateRow) => void
   onReject: (next: TeacherTemplateRow) => void
 }) {
@@ -177,7 +179,7 @@ export function TeacherTemplateWorkbench({
     }
   }, [layoutKey, readOnly, saving, dirty])
 
-  async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'adopt' | 'view') {
+  async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'adopt') {
     if (writing.current || draft.conflicts.length || draft.row.version !== row.version) return
     const quiet = action === 'sync'
     writing.current = true
@@ -223,7 +225,7 @@ export function TeacherTemplateWorkbench({
         draft.receive(latest)
         onUpdated(latest)
         render()
-        if (action !== 'view') message.success(action === 'confirm' ? '已确认当前版本' : '已推送给管理员审核')
+        message.success(action === 'confirm' ? '已确认当前版本' : '已推送，等待管理员查看')
       }
     } catch (error) {
       if (!mounted.current) return
@@ -531,6 +533,7 @@ export function TeacherTemplateWorkbench({
           <Space wrap>
             <Button icon={<ArrowLeftOutlined />} disabled={saving} onClick={onBack}>返回列表</Button>
             <Tag color={meta.color}>{meta.label}</Tag>
+            {management && row.status === 'draft' && readOnly && <Tag>只读预览</Tag>}
             {management && !collaborative && <Tag icon={<BookOutlined />}>制作教师：{row.owner_name}</Tag>}
           </Space>
           <Space wrap>
@@ -565,7 +568,7 @@ export function TeacherTemplateWorkbench({
                 {isRevision ? '发起修订' : '创建副本修改'}
               </Button>
             )}
-            {management && pending && (
+            {management && row.status === 'reviewing' && (
               <Button disabled={busy || dirty} onClick={() => onReject(row)}>退回修改</Button>
             )}
             {management && row.can_adopt && (
@@ -612,10 +615,10 @@ export function TeacherTemplateWorkbench({
         <Alert type="warning" showIcon message={`管理员退回意见：${row.review_note}`} />
       )}
       {row.status === 'superseded' && <Alert type="info" showIcon message="这份题卡已有新版本，请在制卡列表中查看新版。" />}
-      {management && row.status === 'submitted' && <Alert type="info" showIcon message="教师已推送新版本，请开始审核。"
-        action={<Button disabled={busy || dirty} onClick={() => void perform('view')}>开始审核</Button>} />}
+      {management && row.status === 'submitted' && <Alert type="info" showIcon message="教师已推送题卡，等待管理员查看。"
+        action={<Button disabled={busy || dirty} onClick={onReview}>开始审核</Button>} />}
       {!management && row.status === 'submitted' && !collaborative && (
-        <Alert type="info" showIcon message="管理员查看前，保存会直接更新待审题卡。进入审核后，修改需创建副本。" />
+        <Alert type="info" showIcon message="管理员确认查看前，保存会同步更新待查看的题卡。进入审核后，请创建副本继续修改。" />
       )}
       {!management && row.can_revise && <Alert type={dirty ? 'warning' : 'info'} showIcon
         message={isRevision ? '已推送，当前版本已锁定。发起修订后可继续共同编辑。'

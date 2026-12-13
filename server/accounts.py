@@ -11,9 +11,21 @@ from pydantic import BaseModel,Field
 router=APIRouter(prefix='/api/v1')
 
 
-def session(db,person,method):
-    value=issue(db,person)
-    put(db,'account-events',{'user_id':person['id'],'action':'login','method':method},person['id'])
+def session(db, person, method, request=None):
+    # Both login methods hold the write lock through the lookup and event insert.
+    user_id = person['id']
+    first_login = db.execute("""
+        SELECT 1 FROM objects WHERE kind='account-events' AND deleted=0
+        AND json_extract(body,'$.user_id')=? AND json_extract(body,'$.action')='login'
+        LIMIT 1
+    """, (user_id,)).fetchone() is None
+    enable_passkey = False
+    if method == 'password' and request is not None:
+        from .passkeys import should_recommend_passkey
+        enable_passkey = should_recommend_passkey(db, user_id, request)
+    value = issue(db, person)
+    put(db, 'account-events', {'user_id': user_id, 'action': 'login', 'method': method}, user_id)
+    value['login_advice'] = {'change_password': first_login, 'enable_passkey': enable_passkey}
     return value
 
 

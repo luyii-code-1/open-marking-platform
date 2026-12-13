@@ -87,6 +87,7 @@ const modules = new Map(Object.entries({
   './RealtimeStatus': { RealtimeStatus: () => null },
   './ReviewWorkspace': { ReviewWorkspace: ({children}) => children, useReviewWorkspace: () => ({ user, offline, records: [], pendingCount: 0, openQueueModal: () => {} }) },
   './WorkspaceNotifications': {
+    noticeLabel: () => '制卡任务',
     WorkspaceNotificationsProvider: ({children, userId, renderDrawer}) => {
       assert.equal(userId, user.id)
       notificationDrawer = renderDrawer

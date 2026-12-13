@@ -42,7 +42,7 @@ import { SessionActivity } from './SessionActivity'
 import { useThemeMode } from './themeMode'
 import { getUiTheme } from './uiTheme'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { WorkspaceNotificationButton, WorkspaceNotificationsProvider, useWorkspaceNotifications } from './WorkspaceNotifications'
+import { noticeLabel, WorkspaceNotificationButton, WorkspaceNotificationsProvider, useWorkspaceNotifications } from './WorkspaceNotifications'
 import { WorkspaceFeedback } from './WorkspaceFeedback'
 import './mobile-teacher.css'
 import './mobile-adm.css'
@@ -138,8 +138,8 @@ export default function MobileTeacherApp(props: Props) {
                           key={`tpl-${item.id}`}
                           title={
                             <div className="m-adm-tag-row">
-                              <Tag color={item.kind === 'assigned_template' ? 'primary' : 'warning'}>
-                                {item.kind === 'assigned_template' ? (item.status === 'rejected' ? '退回修改' : '制卡任务') : '待审核'}
+                              <Tag color={item.kind === 'submitted_template' ? 'warning' : 'primary'}>
+                                {noticeLabel(item)}
                               </Tag>
                               <strong>{item.title}</strong>
                             </div>
@@ -282,6 +282,8 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
         <MobileAccount
           user={user}
           authToken={authToken}
+          section={location.section}
+          onCloseSecurity={() => navigate('#/account', true)}
           onProfile={acceptUser}
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
           onViewResults={() => {
@@ -707,6 +709,8 @@ function MobileProjectQuestions({
 function MobileAccount({
   user,
   authToken,
+  section,
+  onCloseSecurity,
   onProfile,
   onSwitchDesktop,
   onViewResults,
@@ -714,6 +718,8 @@ function MobileAccount({
 }: {
   user: User
   authToken: string
+  section?: string
+  onCloseSecurity: () => void
   onProfile: (user: User) => void
   onSwitchDesktop: () => void
   onViewResults: () => void
@@ -729,6 +735,8 @@ function MobileAccount({
         <MobileAccountPanel
           user={user}
           authToken={authToken}
+          section={section}
+          onCloseSecurity={onCloseSecurity}
           onProfile={onProfile}
           onSwitchDesktop={onSwitchDesktop}
           onViewResults={onViewResults}

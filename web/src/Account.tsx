@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { App, Card, Form, Input, Modal, Segmented, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
@@ -7,13 +7,21 @@ import { send, useResource, type Row, type User } from './api'
 import { registerPasskey } from './passkeys'
 import { useAction } from './useAction'
 import { useThemeMode, type ThemeMode } from './themeMode'
+import { useWorkspaceNotifications } from './WorkspaceNotifications'
 
-export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:User)=>void;onLogout:()=>void}) {
+export function Account({user,section,onProfile,onLogout}:{user:User;section?:string;onProfile:(user:User)=>void;onLogout:()=>void}) {
   const [password,setPassword]=useState(''),[codes,setCodes]=useState<string[]>([])
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode()
   const teaching=useResource<Row[]>(user.role==='teacher'?'/teaching/mine':null,[])
   const myPermissions=useResource<{school_tags:string[];permission_tags:Row[]}>(user.role==='teacher'?'/teaching/my-permissions':null,{school_tags:[],permission_tags:[]})
   const passkeys=useResource<Row[]>('/auth/passkeys',[]),profileAction=useAction(),passwordAction=useAction(),action=useAction(),{message}=App.useApp()
+  const { dismissPasskeyAdvice } = useWorkspaceNotifications()
+  const passwordCard = useRef<HTMLDivElement>(null)
+  const passkeysCard = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const target = section === 'password' ? passwordCard.current : section === 'passkeys' ? passkeysCard.current : null
+    target?.scrollIntoView({ block: 'start' })
+  }, [section])
   async function act(key:string,callback:()=>Promise<void>) {
     const owner=key==='profile'?profileAction:key==='password'?passwordAction:action
     await owner.run(key,async()=>{try{await callback()}catch(e){message.error((e as Error).message)}})
@@ -30,17 +38,17 @@ export function Account({user,onProfile,onLogout}:{user:User;onProfile:(user:Use
         {myPermissions.data.permission_tags.length>0&&<Space wrap size={6}><Typography.Text type="secondary">权限标签：</Typography.Text>{myPermissions.data.permission_tags.map(t=><Tag key={t.id} color={t.color||'cyan'}>{t.name}（{t.summary}）</Tag>)}</Space>}
       </Space>}
       <Table rowKey={r=>r.class_id} dataSource={teaching.data} loading={teaching.loading} columns={[{title:'年级',dataIndex:'grade'},{title:'班级',dataIndex:'class_name'},{title:'任教学科',render:(_,r)=>(r.subject_labels??r.subjects)?.join('、')||(r.homeroom?'—':'待补全')},{title:'班主任',render:(_,r)=>r.homeroom?'是':'—'}]}/></Card>}
-    <Card title="账号安全"><Form layout="vertical" disabled={passwordAction.busy||action.busy} onFinish={values=>act('password',async()=>{await send('/auth/password',values);message.success('密码已修改，请重新登录');onLogout()})}>
+    <Card ref={passwordCard} title="账号安全"><Form layout="vertical" disabled={passwordAction.busy||action.busy} onFinish={values=>act('password',async()=>{await send('/auth/password',values);message.success('密码已修改，请重新登录');onLogout()})}>
       <Form.Item name="password" label="当前密码" rules={[{required:true}]}><Input.Password autoComplete="current-password"/></Form.Item>
       <Form.Item name="new_password" label="新密码" rules={[{required:true,min:10}]}><Input.Password autoComplete="new-password"/></Form.Item>
       <Button htmlType="submit" loading={passwordAction.pending==='password'}>修改密码并退出旧会话</Button>
     </Form></Card>
-    <Card title="通行密钥与恢复码" extra={<Button onClick={passkeys.reload} loading={passkeys.loading}>刷新</Button>}>
+    <Card ref={passkeysCard} title="通行密钥与恢复码" extra={<Button onClick={passkeys.reload} loading={passkeys.loading}>刷新</Button>}>
       <ErrorNotice error={passkeys.error} retry={passkeys.reload}/>
       <Typography.Paragraph>使用设备上的通行密钥登录。恢复码用于“忘记密码”中的密码重置，每个恢复码仅可使用一次。</Typography.Paragraph>
       <Input.Password aria-label="验证当前密码" placeholder="先输入当前密码以管理密钥和恢复码" disabled={action.busy||passwordAction.busy} value={password} onChange={e=>setPassword(e.target.value)} style={{maxWidth:400,marginBottom:12}}/>
       <Space wrap style={{marginBottom:12}}>
-        <Button disabled={!password.trim()||action.busy||passwordAction.busy} loading={action.pending==='passkey'} onClick={()=>act('passkey',async()=>{await registerPasskey(password,'我的通行密钥');await passkeys.reload();message.success('通行密钥已添加')})}>添加通行密钥</Button>
+        <Button disabled={!password.trim()||action.busy||passwordAction.busy} loading={action.pending==='passkey'} onClick={()=>act('passkey',async()=>{await registerPasskey(password,'我的通行密钥');dismissPasskeyAdvice();await passkeys.reload();message.success('通行密钥已添加')})}>添加通行密钥</Button>
         <Button disabled={!password.trim()||action.busy||passwordAction.busy} loading={action.pending==='recovery'} onClick={()=>Modal.confirm({title:'重新生成恢复码？',content:'此前的恢复码将全部失效。',onOk:()=>act('recovery',async()=>{const response=await send<{codes:string[]}>('/auth/recovery-codes',{password});setCodes(response.codes)})})}>生成恢复码</Button>
       </Space>
       <Table rowKey="id" dataSource={passkeys.data} loading={passkeys.loading} columns={[

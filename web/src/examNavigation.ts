@@ -200,6 +200,7 @@ export function readLocation(hash: string): Location {
         ? { ...project, templateId: parts[4], questionId: parts[5] } : project
     }
     if (page==='people' && ['users','grades','classes','teaching','students','tags'].includes(parts[1])) return {page,section:parts[1]}
+    if (page === 'account' && parts.length === 2 && ['password', 'passkeys'].includes(parts[1])) return { page, section: parts[1] }
     if (page==='site-traffic') return {page,section:trafficView(parts[1])}
     if (page==='settings' && parts[1]==='site-traffic') return {page:'site-traffic',section:'overview'}
     if (page==='settings' && ['login','title','domain','feedback','api','oauth','devices','storage','space','backups','audit','logging'].includes(parts[1])) {

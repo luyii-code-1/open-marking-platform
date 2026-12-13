@@ -4,9 +4,10 @@ import { BellOutlined, CloseOutlined, ReloadOutlined, RightOutlined } from '@ant
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
-import { request, send, watchChanges, type Row } from './api'
+import { currentSession, request, send, watchChanges, type Row } from './api'
 import { serviceIsSlow, setServiceSlow } from './networkPolicy'
 import { dismissalStorageKey, noticeKey, readDismissals, saveDismissals, visibleNotices } from './workspaceNoticeState'
+import { supportsPasskeys } from './passkeys'
 
 type WorkspaceActivity = { exams: Row[]; events: Row[]; jobs: Row[] }
 type NotificationsContextValue = {
@@ -22,6 +23,27 @@ type NotificationsContextValue = {
   open: boolean
   setOpen: (open: boolean) => void
   reloadActivity: () => Promise<void>
+  dismissPasskeyAdvice: () => void
+}
+
+export function noticeLabel(item: Row) {
+  if (item.kind === 'login_advice') return '账号安全'
+  if (item.kind === 'assigned_template') return item.status === 'rejected' ? '退回修改' : '制卡任务'
+  return item.status === 'reviewing' ? '审核中' : '待查看'
+}
+
+function accountNotices(userId: string): Row[] {
+  const session = currentSession()
+  const login = session?.loginAdvice
+  if (session?.user_id !== userId || !login) return []
+  const items: Row[] = []
+  const add = (id: string, title: string, detail: string, action_label: string) => items.push({
+    id: `account-${id}`, kind: 'login_advice', notice_key: `account:${id}:${login.issuedAt}`,
+    title, detail, href: `#/account/${id}`, action_label,
+  })
+  if (login.advice.change_password) add('password', '首次登录建议修改密码', '建议设置一个仅你知道的密码。', '修改密码')
+  if (login.advice.enable_passkey && supportsPasskeys()) add('passkeys', '建议启用通行密钥', '下次可使用设备验证登录。', '管理通行密钥')
+  return items
 }
 
 function jobTargetHref(job: Row) {
@@ -54,6 +76,7 @@ const fallbackContext: NotificationsContextValue = {
   open: false,
   setOpen: () => {},
   reloadActivity: async () => {},
+  dismissPasskeyAdvice: () => {},
 }
 
 const NotificationsContext = createContext<NotificationsContextValue | null>(null)
@@ -84,6 +107,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const [exams, setExams] = useState<Row[]>([])
   const [events, setEvents] = useState<Row[]>([])
   const [dismissed, setDismissed] = useState(() => readDismissals(storageKey))
+  const [advice] = useState(() => accountNotices(userId))
   const [retryingId, setRetryingId] = useState('')
   const [activityLoaded, setActivityLoaded] = useState(false)
   const [activityLoading, setActivityLoading] = useState(false)
@@ -92,6 +116,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const mounted = useRef(true)
   const templateRequest = useRef(0)
   const activityRequest = useRef(0)
+  const announcedAdvice = useRef('')
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -182,8 +207,8 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   }, [isAdmin, offline, loadActivity])
 
   const { visibleJobs, templateNotices, slowKey, keys } = useMemo(
-    () => visibleNotices(jobs, templates, incident, dismissed),
-    [jobs, templates, incident, dismissed],
+    () => visibleNotices(jobs, offline ? templates : [...advice, ...templates], incident, dismissed),
+    [jobs, templates, advice, incident, dismissed, offline],
   )
   const slow = !!slowKey
   const examNames = useMemo(() => new Map(exams.map(e => [e.id, e.name])), [exams])
@@ -199,8 +224,33 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     return () => notification.destroy('service-slow')
   }, [slowKey, notification])
 
+  useEffect(() => {
+    const items = templateNotices.filter(item => item.kind === 'login_advice')
+    if (!items.length) {
+      notification.destroy('login-advice')
+      return
+    }
+    const timer = window.setTimeout(() => {
+      const seenKey = `omp-login-advice:${userId}`
+      const marker = noticeKey(advice[0])
+      try { if (sessionStorage.getItem(seenKey) === marker) return } catch {}
+      if (announcedAdvice.current === marker) return
+      announcedAdvice.current = marker
+      try { sessionStorage.setItem(seenKey, marker) } catch {}
+      notification.info({
+        key: 'login-advice',
+        message: items.length === 1 ? items[0].title : '账号安全建议',
+        description: items.length > 1 ? items.map(item => item.title).join('，') + '。' : items[0].detail,
+        actions: <Button type="link" size="small" onClick={() => { setOpen(true); notification.destroy('login-advice') }}>查看建议</Button>,
+      })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [advice, notification, templateNotices, userId])
+
+  useEffect(() => () => notification.destroy('login-advice'), [notification])
+
   const dismiss = (additions: string[]) => {
-    const active = [...jobs.map(noticeKey), ...templates.map(noticeKey), incident]
+    const active = [...jobs.map(noticeKey), ...templates.map(noticeKey), ...advice.map(noticeKey), incident]
     const next = saveDismissals(storageKey, dismissed, additions, active)
     setDismissed(next.keys)
     if (!next.saved) message.warning('浏览器无法保存清理记录，本次清理仅在当前页面生效。')
@@ -208,6 +258,10 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const dismissOne = (item: Row) => dismiss([noticeKey(item)])
   const dismissSlow = () => dismiss([slowKey])
   const dismissAll = () => dismiss(keys)
+  const dismissPasskeyAdvice = () => {
+    const item = advice.find(row => row.id === 'account-passkeys')
+    if (item) dismissOne(item)
+  }
 
   const retryJob = async (job: Row) => {
     if (retryingId) return
@@ -239,6 +293,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
         open,
         setOpen,
         reloadActivity: loadActivity,
+        dismissPasskeyAdvice,
       }}
     >
       {children}
@@ -272,8 +327,8 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
                 <article key={`tpl-${item.id}`} className="notification-card is-running">
                   <div className="notification-card-head">
                     <Space size={6} wrap>
-                      <Tag color={item.kind === 'assigned_template' ? 'blue' : 'orange'} style={{ marginInlineEnd: 0 }}>
-                        {item.kind === 'assigned_template' ? (item.status === 'rejected' ? '退回修改' : '制卡任务') : item.status === 'reviewing' ? '审核中' : '待审核'}
+                      <Tag color={item.kind === 'submitted_template' ? 'orange' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                        {noticeLabel(item)}
                       </Tag>
                       <strong className="notification-card-title">{item.title}</strong>
                     </Space>

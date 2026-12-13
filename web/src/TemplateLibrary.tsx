@@ -3,7 +3,7 @@ import { Alert, App, Descriptions, Empty, Form, Input, Modal, Radio, Select, Spa
 import { Button } from './Button'
 import { request, send, useResource, type Row, type Template } from './api'
 import { TeacherCollaborators } from './TeacherCollaborators'
-import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
+import { statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow } from './teacherTemplate'
 
 const authors = (row: TeacherTemplateRow) => row.author_names?.join('、') || row.owner_name
 
@@ -35,33 +35,50 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
   const compatibleEntries=library.data.filter(row => statistics
     ? !row.definition.questions.some((q: Row) => q.type==='subjective')
     : !row.definition.statistics_mode)
-  const {message}=App.useApp(),entry=compatibleEntries.find(row=>row.id===selected)
+  const {message,modal}=App.useApp(),entry=compatibleEntries.find(row=>row.id===selected)
   async function save(values:Record<string,string>){if(busy)return;setPending('save');try{await send(`/templates/${value.id}/save-to-library`,values);await library.reload();setSaveOpen(false);message.success('版式快照已保存到题卡库')}catch(e){message.error((e as Error).message)}finally{setPending('')}}
   async function create(values:Record<string,string>){if(busy)return;setPending('create');try{const created=await send<Template>(`/template-library/${values.entry_id}/instantiate`,{...(groupId?{group_id:groupId}:target==='group'?{group_id:values.group_id}:{subject_id:values.subject_id}),...(values.name?.trim()?{name:values.name.trim()}:{})});setUseOpen(false);await onCreated(created);message.success('已从题卡库建立新草稿')}catch(e){message.error((e as Error).message)}finally{setPending('')}}
   function clearTeacherEntry() {
     setActiveTeacherEntry(null)
     setAdoptName('')
   }
-  async function viewTeacherEntry(selectedId?: string) {
+  async function selectTeacherEntry(selectedId?: string) {
     if (busy || (!selectedId && !linkText.trim())) return
-    setPending(selectedId ? 'view' : 'lookup')
+    setPending(selectedId ? 'select' : 'lookup')
     clearTeacherEntry()
     try{
       const found = selectedId
         ? teacherList.data.find(row => row.id === selectedId)
         : await request<TeacherTemplateRow>(`/teacher-templates/by-link?link=${encodeURIComponent(linkText.trim())}`)
       if (!found) throw new Error('题卡列表已更新，请重新选择')
-      const viewed = found.status === 'submitted'
-        ? await send<TeacherTemplateRow>(`/teacher-templates/${found.id}/view`, { expected_version: found.version })
-        : found
       // Keep the version the administrator actually saw, even if the list refreshes.
-      setActiveTeacherEntry(viewed)
-      setAdoptName(viewed.name || '')
+      setActiveTeacherEntry(found)
+      setAdoptName(found.name || '')
     }catch(e){void teacherList.reload();message.error((e as Error).message)}
     finally{setPending('')}
   }
   const latestEntry = activeTeacherEntry && teacherList.data.find(row => row.id === activeTeacherEntry.id)
   const newerEntry = !!(latestEntry && activeTeacherEntry && latestEntry.version > activeTeacherEntry.version)
+  function reviewTeacherEntry(row: TeacherTemplateRow) {
+    modal.confirm({
+      ...teacherTemplateReviewPrompt,
+      okText: '锁定题卡',
+      onOk: async () => {
+        setPending('review')
+        try {
+          const reviewed = await send<TeacherTemplateRow>(`/teacher-templates/${row.id}/view`, {
+            expected_version: row.version, confirm_lock: true,
+          })
+          setActiveTeacherEntry(reviewed)
+        } catch (error) {
+          void teacherList.reload()
+          message.error((error as Error).message)
+        } finally {
+          setPending('')
+        }
+      },
+    })
+  }
   async function adoptTeacher(){
     if(!activeTeacherEntry?.can_adopt || newerEntry || busy)return
     if(!groupId&&(adoptTarget==='group'?!adoptGroupId:!adoptSubjectId)){message.warning('请选择目标题卡或科目');return}
@@ -136,7 +153,6 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
     </Modal>
     <Modal title="导入教师题卡" open={teacherOpen} onCancel={()=>!busy&&setTeacherOpen(false)} onOk={()=>void adoptTeacher()} confirmLoading={pending==='adopt'} okButtonProps={{disabled:!activeTeacherEntry?.can_adopt || newerEntry || busy}} okText="导入为题卡草稿" width={620}>
       <Space direction="vertical" size={12} style={{width:'100%'}}>
-        <Alert type="info" showIcon message="选择待审核题卡或解析其链接后，题卡将进入审核中。"/>
         <Tabs activeKey={teacherMode} onChange={k=>{if (!busy) { clearTeacherEntry(); setTeacherMode(k as 'link'|'list') }}} items={[
           {
             key:'link',
@@ -144,8 +160,8 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
             children:<Space direction="vertical" size={10} style={{width:'100%'}}>
               <Space.Compact style={{width:'100%'}}>
                 <Input placeholder="粘贴教师提供的内部链接（omp-tpl:...）" disabled={busy} value={linkText}
-                  onChange={e=>{clearTeacherEntry();setLinkText(e.target.value)}} onPressEnter={()=>void viewTeacherEntry()}/>
-                <Button type="primary" loading={pending==='lookup'} disabled={!linkText.trim() || busy} onClick={()=>void viewTeacherEntry()}>解析链接</Button>
+                  onChange={e=>{clearTeacherEntry();setLinkText(e.target.value)}} onPressEnter={()=>void selectTeacherEntry()}/>
+                <Button type="primary" loading={pending==='lookup'} disabled={!linkText.trim() || busy} onClick={()=>void selectTeacherEntry()}>解析链接</Button>
               </Space.Compact>
             </Space>,
           },
@@ -153,8 +169,8 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
             key:'list',
             label:`从教师列表选择（${teacherList.data.length}）`,
             children:<Select showSearch optionFilterProp="label" style={{width:'100%'}} placeholder="选择教师题卡"
-              value={activeTeacherEntry?.id} loading={teacherList.loading || pending==='view'} disabled={busy}
-              onChange={id=>void viewTeacherEntry(id)} options={teacherList.data.map(row=>({
+              value={activeTeacherEntry?.id} loading={teacherList.loading || pending==='select'} disabled={busy}
+              onChange={id=>void selectTeacherEntry(id)} options={teacherList.data.map(row=>({
                 value: row.id, label: `${row.name} · ${authors(row)}${row.subject_name?'（'+row.subject_name+'）':''} [${statusMeta[row.status].label}]`,
               }))}/>,
           },
@@ -166,7 +182,9 @@ export function TemplateLibrary({value,dirty,onCreated,groupId,disabled=false,ha
           {label:'题数 / 总分',children:`${activeTeacherEntry.question_count??activeTeacherEntry.definition?.questions?.length??0} 题 · ${activeTeacherEntry.total_points??0} 分`},
         ]}/>}
         {newerEntry && activeTeacherEntry ? <Alert type="warning" showIcon message="题卡已更新，请核对最新版本后再导入。"
-          action={<Button size="small" disabled={busy} onClick={()=>void viewTeacherEntry(latestEntry?.superseded_by ?? activeTeacherEntry.id)}>查看新版</Button>} />
+          action={<Button size="small" disabled={busy} onClick={()=>void selectTeacherEntry(latestEntry?.superseded_by ?? activeTeacherEntry.id)}>查看新版</Button>} />
+          : activeTeacherEntry?.status==='submitted' ? <Alert type="info" showIcon message="请先锁定审核版本，再导入考试。"
+            action={<Button size="small" disabled={busy} onClick={()=>reviewTeacherEntry(activeTeacherEntry)}>开始审核</Button>} />
           : activeTeacherEntry && !activeTeacherEntry.can_adopt && <Alert type="warning" showIcon
             message={activeTeacherEntry.status==='superseded' ? '请从教师列表选择最新推送的题卡。' : '请等待教师完成制卡并推送后再导入。'} />}
         {!groupId&&<>

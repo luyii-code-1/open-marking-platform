@@ -119,7 +119,7 @@ def login(body: Login,request:Request=None):
         latest=db.execute('SELECT * FROM users WHERE id=?',(row['id'],)).fetchone()
         if not latest or not hmac.compare_digest(latest['password'],stored) or latest['role']!=row['role']:
             raise HTTPException(401,'账号凭据或权限已变更，请重新登录')
-        value=session(db,dict(latest),'password')
+        value=session(db,dict(latest),'password',request)
         credit_password_success(db, reservations)
         set_request_actor(request, dict(latest))
         return value

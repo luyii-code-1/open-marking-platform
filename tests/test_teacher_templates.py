@@ -180,7 +180,8 @@ def test_shared_card_requires_current_agreement_then_explicit_submission(workspa
 
     # An administrator may adopt the pending version while its revision is in progress.
     next_draft = change(client, alice, replacement, 'revise')
-    approved = change(client, admin, replacement, 'adopt', group_id=group)['teacher_template']
+    locked = change(client, admin, replacement, 'view', confirm_lock=True)
+    approved = change(client, admin, locked, 'adopt', group_id=group)['teacher_template']
     independent = push(change(client, bob, next_draft, name='技术第二次修订'))
     previous = client.get(f"{CARDS}/{approved['id']}", headers=alice).json()
     assert previous['status'] == 'approved' and previous['name'] == '技术修订'
@@ -191,17 +192,31 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     client, admin, teacher, group = workspace
     _, alice = teacher('alice')
     row = client.post(CARDS, headers=alice, json={'definition': DEFINITION}).raise_for_status().json()
-    sent = change(client, alice, row, 'submit')
+    saved_draft = change(client, alice, row, description='普通题卡保存')
+    admin_listing = client.get(CARDS, headers=admin).raise_for_status().json()
+    assert [(card['version'], card['description']) for card in admin_listing] == [
+        (saved_draft['version'], '普通题卡保存'),
+    ]
+    assert saved_draft['id'] not in notices(client, admin)
+    assert not admin_listing[0]['can_edit'] and not admin_listing[0]['can_adopt']
+    change(client, admin, saved_draft, name='管理员预览时编辑', error=409)
+    change(client, admin, saved_draft, 'adopt', group_id=group, error=409)
+    sent = change(client, alice, saved_draft, 'submit')
     first_key = notices(client, admin)[sent['id']]['notice_key']
     url = f"{CARDS}/{sent['id']}"
     assert client.get(url, headers=admin).json()['status'] == 'submitted'
+    by_link = client.get(CARDS + '/by-link', headers=admin, params={'link': sent['internal_link']}).raise_for_status().json()
+    assert by_link['status'] == 'submitted' and by_link['version'] == sent['version']
+    change(client, admin, sent, 'view', error=409)
+    change(client, admin, sent, 'adopt', group_id=group, error=409)
+    change(client, admin, sent, 'reject', error=409)
     assert notices(client, admin)[sent['id']]['notice_key'] == first_key
     updated = change(client, alice, sent, name='新标题')
     assert updated['id'] == sent['id'] and updated['status'] == 'submitted'
     updated_notice = notices(client, admin)[sent['id']]
     assert '更新' in updated_notice['title'] and updated_notice['notice_key'] != first_key
-    change(client, admin, sent, 'view', error=409)
-    reviewed = change(client, admin, updated, 'view')
+    change(client, admin, sent, 'view', confirm_lock=True, error=409)
+    reviewed = change(client, admin, updated, 'view', confirm_lock=True)
     assert reviewed['status'] == 'reviewing' and reviewed['name'] == '新标题'
     assert notices(client, admin)[sent['id']]['notice_key'] != updated_notice['notice_key']
     change(client, alice, reviewed, name='锁定后修改', error=409)
@@ -217,7 +232,8 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     assert notices(client, alice)[returned['id']]['notice_key'] == returned_key
     submitted = change(client, alice, corrected, 'submit')
     assert notices(client, admin)[submitted['id']]['notice_key'] not in (first_key, updated_notice['notice_key'])
-    adopted = change(client, admin, submitted, 'adopt', group_id=group)
+    locked = change(client, admin, submitted, 'view', confirm_lock=True)
+    adopted = change(client, admin, locked, 'adopt', group_id=group)
     approved = adopted['teacher_template']
     assert approved['status'] == 'approved'
     change(client, alice, approved, name='锁定后修改', error=409)

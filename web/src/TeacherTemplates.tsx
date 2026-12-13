@@ -1,4 +1,4 @@
-import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
+import { statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow } from './teacherTemplate'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
 import { useEffect, useRef, useState } from 'react'
@@ -17,13 +17,6 @@ const isShared = (row: TeacherTemplateRow) => !!row.collaborator_ids?.length
 const authors = (row: TeacherTemplateRow) => row.author_names.join('、')
 type CardForm = { name?: string; description?: string; collaborative?: boolean; collaborator_ids?: string[] }
 const collaborators = (values: CardForm) => values.collaborative ? values.collaborator_ids : []
-
-function viewCard(row: TeacherTemplateRow, management: boolean, signal?: AbortSignal) {
-  if (management ? row.status !== 'submitted' : !isShared(row)) return Promise.resolve(row)
-  return request<TeacherTemplateRow>(`/teacher-templates/${row.id}/view`, {
-    method: 'POST', body: JSON.stringify({ expected_version: row.version }), signal,
-  })
-}
 
 export function TeacherTemplates({
   management,
@@ -63,7 +56,8 @@ export function TeacherTemplates({
   const [rejectReason, setRejectReason] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [submittingId, setSubmittingId] = useState('')
-  const [openingAdopt, setOpeningAdopt] = useState('')
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [locking, setLocking] = useState(false)
   const reviewRequest = useRef<AbortController | null>(null)
   const { message, modal } = App.useApp()
 
@@ -73,11 +67,13 @@ export function TeacherTemplates({
     void list.reload()
   }
 
-  // Opening the route is deliberate. Live list refreshes only update the editor's version.
+  // Only confirmed review starts a lock. Live list refreshes update the editor's version.
   useEffect(() => {
     setEditingRow(null)
     setAdoptTarget(null)
     setRejectTarget(null)
+    setReviewOpen(false)
+    setLocking(false)
     setOpenError('')
     const controller = new AbortController()
     reviewRequest.current = controller
@@ -86,9 +82,16 @@ export function TeacherTemplates({
       void request<TeacherTemplateRow>(`/teacher-templates/${encodeURIComponent(initialTemplateId)}`, { signal })
         .then(row => {
           if (row?.id !== initialTemplateId) throw new Error('未找到指定题卡')
-          return signal.aborted ? row : viewCard(row, management, signal)
+          if (signal.aborted || management || !isShared(row)) return row
+          return request<TeacherTemplateRow>(`/teacher-templates/${row.id}/view`, {
+            method: 'POST', body: JSON.stringify({ expected_version: row.version }), signal,
+          })
         })
-        .then(row => { if (!signal.aborted) setEditingRow(row) })
+        .then(row => {
+          if (signal.aborted) return
+          setEditingRow(row)
+          if (management && row.status === 'submitted') setReviewOpen(true)
+        })
         .catch(error => { if (!signal.aborted) setOpenError(error.message) })
     }
     return () => controller.abort()
@@ -101,6 +104,29 @@ export function TeacherTemplates({
     const live = list.data.find(item => item.id === initialTemplateId)
     if (live && editingRow && live.version > editingRow.version) updateEditor(live)
   }, [initialTemplateId, list.data, editingRow])
+
+  async function confirmReview() {
+    if (!editingRow || editingRow.status !== 'submitted' || locking) return
+    const signal = reviewRequest.current?.signal
+    setLocking(true)
+    try {
+      const reviewed = await request<TeacherTemplateRow>(`/teacher-templates/${editingRow.id}/view`, {
+        method: 'POST',
+        body: JSON.stringify({ expected_version: editingRow.version, confirm_lock: true }),
+        signal,
+      })
+      if (signal?.aborted) return
+      updateEditor(reviewed)
+      setReviewOpen(false)
+      void list.reload()
+    } catch (error) {
+      if (signal?.aborted) return
+      message.error((error as Error).message)
+      void list.reload()
+    } finally {
+      if (!signal?.aborted) setLocking(false)
+    }
+  }
 
   const copyLink = async (row: TeacherTemplateRow) => {
     const tokenLink = row.internal_link || `omp-tpl:${row.share_token}`
@@ -167,8 +193,7 @@ export function TeacherTemplates({
     setLinkBusy(true)
     try {
       const found = await request<TeacherTemplateRow>(`/teacher-templates/by-link?link=${encodeURIComponent(linkText.trim())}`, { signal })
-      const viewed = await viewCard(found, management, signal)
-      if (!signal?.aborted) setLinkMatch(viewed)
+      if (!signal?.aborted) setLinkMatch(found)
     } catch (e) {
       if (signal?.aborted) return
       setLinkMatch(null)
@@ -178,25 +203,7 @@ export function TeacherTemplates({
     }
   }
 
-  async function openAdopt(row: TeacherTemplateRow) {
-    if (!row.can_adopt || openingAdopt) return
-    if (row.status === 'submitted') {
-      const signal = reviewRequest.current?.signal
-      setOpeningAdopt(row.id)
-      try {
-        row = await viewCard(row, management, signal)
-        if (signal?.aborted) return
-        updateEditor(row)
-        void list.reload()
-      } catch (error) {
-        if (signal?.aborted) return
-        message.error((error as Error).message)
-        void list.reload()
-        return
-      } finally {
-        setOpeningAdopt('')
-      }
-    }
+  function openAdopt(row: TeacherTemplateRow) {
     if (!row.can_adopt) return
     setAdoptTarget(row)
     setAdoptMode('group')
@@ -418,9 +425,24 @@ export function TeacherTemplates({
           onUpdated={updateEditor}
           onOpen={openCard}
           onCopyLink={() => void copyLink(editingRow)}
+          onReview={() => setReviewOpen(true)}
           onAdopt={openAdopt}
           onReject={openReject}
         />
+        <Modal
+          title={teacherTemplateReviewPrompt.title}
+          open={reviewOpen && editingRow.status === 'submitted'}
+          onCancel={() => !locking && backToList()}
+          onOk={() => void confirmReview()}
+          okText={teacherTemplateReviewPrompt.okText}
+          cancelText={teacherTemplateReviewPrompt.cancelText}
+          confirmLoading={locking}
+          cancelButtonProps={{ disabled: locking }}
+          closable={!locking}
+          maskClosable={!locking}
+        >
+          {teacherTemplateReviewPrompt.content}
+        </Modal>
         {adoptModal}
         {rejectModal}
       </>
@@ -442,7 +464,7 @@ export function TeacherTemplates({
               onChange={v => setStatusFilter(String(v))}
               options={[
                 { label: `全部（${visible.length}）`, value: 'all' },
-                { label: `待审核（${submittedCount}）`, value: 'submitted' },
+                { label: `待查看（${submittedCount}）`, value: 'submitted' },
                 { label: '审核中', value: 'reviewing' },
                 { label: '草稿', value: 'draft' },
                 { label: '已采用', value: 'approved' },
@@ -571,7 +593,7 @@ export function TeacherTemplates({
               className: 'row-actions',
               render: (_, row) => {
                 const canTeacherSubmit = !management && row.can_edit && !isShared(row) && (row.status === 'draft' || row.status === 'rejected')
-                const reviewing = row.status === 'submitted' || row.status === 'reviewing'
+                const reviewing = row.status === 'reviewing'
                 return (
                   <ListActionGroup>
                     <ListActionButton onClick={() => openCard(row)}>
@@ -583,7 +605,7 @@ export function TeacherTemplates({
                       </ListActionButton>
                     )}
                     {management && row.can_adopt && (
-                      <ListActionButton loading={openingAdopt === row.id} disabled={!!openingAdopt} onClick={() => void openAdopt(row)}>
+                      <ListActionButton onClick={() => openAdopt(row)}>
                         采用到考试
                       </ListActionButton>
                     )}
@@ -691,7 +713,7 @@ export function TeacherTemplates({
       >
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <Typography.Text type="secondary">
-            粘贴内部链接或题卡编号。查找待审核的题卡后，题卡会进入审核中。
+            粘贴内部链接或题卡编号。待查看的题卡可在确认锁定后开始审核。
           </Typography.Text>
           <Space.Compact style={{ width: '100%' }}>
             <Input

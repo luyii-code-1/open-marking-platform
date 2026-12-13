@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Dialog, Empty, Input, List, NoticeBar, Popup, Selector, Space, Tag, Toast } from 'antd-mobile'
 import {
   BellOutlined,
@@ -23,6 +23,8 @@ import { useWorkspaceNotifications } from './WorkspaceNotifications'
 type Props = {
   user: User
   authToken: string
+  section?: string
+  onCloseSecurity: () => void
   onProfile: (user: User) => void
   onSwitchDesktop: () => void
   onViewResults: () => void
@@ -34,6 +36,8 @@ type ActiveSheet = null | 'profile' | 'teaching' | 'password' | 'passkeys' | 're
 export function MobileAccountPanel({
   user,
   authToken,
+  section,
+  onCloseSecurity,
   onProfile,
   onSwitchDesktop,
   onViewResults,
@@ -61,6 +65,21 @@ export function MobileAccountPanel({
   // Passkey & recovery password
   const [verifyPassword, setVerifyPassword] = useState('')
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([])
+
+  useEffect(() => {
+    if (!workspace.offline && (section === 'password' || section === 'passkeys')) {
+      setOldPassword('')
+      setNewPassword('')
+      setVerifyPassword('')
+      setSheet(section)
+    } else {
+      setSheet(current => current === 'password' || current === 'passkeys' ? null : current)
+    }
+  }, [section, workspace.offline])
+  const closeSecurity = () => {
+    setSheet(null)
+    if (section) onCloseSecurity()
+  }
 
   const noticeCount = notifications.templateNotices.length + (notifications.slow ? 1 : 0)
 
@@ -111,6 +130,7 @@ export function MobileAccountPanel({
     setBusy(true)
     try {
       await registerPasskey(verifyPassword, '我的通行密钥')
+      notifications.dismissPasskeyAdvice()
       await passkeys.reload()
       Toast.show({ icon: 'success', content: '通行密钥已添加' })
     } catch (e) {
@@ -375,14 +395,14 @@ export function MobileAccountPanel({
       {/* Change Password Sheet */}
       <Popup
         visible={sheet === 'password'}
-        onMaskClick={() => !busy && setSheet(null)}
+        onMaskClick={() => !busy && closeSecurity()}
         position="bottom"
         bodyStyle={{ borderTopLeftRadius: 18, borderTopRightRadius: 18 }}
       >
         <div className="m-app-sheet-handle" aria-hidden="true" />
         <div className="m-adm-popup-head">
           <strong>修改登录密码</strong>
-          <Button size="mini" fill="none" disabled={busy} onClick={() => setSheet(null)}>关闭</Button>
+          <Button size="mini" fill="none" disabled={busy} onClick={closeSecurity}>关闭</Button>
         </div>
         <div className="m-adm-popup-body">
           <div className="m-app-field">
@@ -402,14 +422,14 @@ export function MobileAccountPanel({
       {/* Passkeys & Recovery Sheet */}
       <Popup
         visible={sheet === 'passkeys'}
-        onMaskClick={() => !busy && setSheet(null)}
+        onMaskClick={() => !busy && closeSecurity()}
         position="bottom"
         bodyStyle={{ borderTopLeftRadius: 18, borderTopRightRadius: 18, maxHeight: '82dvh', display: 'flex', flexDirection: 'column' }}
       >
         <div className="m-app-sheet-handle" aria-hidden="true" />
         <div className="m-adm-popup-head">
           <strong>通行密钥与恢复码</strong>
-          <Button size="mini" fill="none" disabled={busy} onClick={() => setSheet(null)}>关闭</Button>
+          <Button size="mini" fill="none" disabled={busy} onClick={closeSecurity}>关闭</Button>
         </div>
         <div className="m-adm-popup-body">
           {passkeys.error && <NoticeBar color="error" wrap content={passkeys.error} />}

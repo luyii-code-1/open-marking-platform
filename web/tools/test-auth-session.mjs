@@ -12,19 +12,40 @@ const persistent=storage(),old=storage();old.setItem('omp-token','legacy');old.s
 const a=new SharedSession(persistent,old,()=>5000),b=new SharedSession(persistent,storage(),()=>5000)
 assert.equal(a.token(),'legacy');assert.equal(old.getItem('omp-token'),null)
 const changes=[];b.subscribe(value=>changes.push(value?.token||''))
-a.login('shared',{expires_at:112,server_time:100,user:{id:'user-a'}});b.refresh()
+a.login('shared',{expires_at:112,server_time:100,user:{id:'user-a'},login_advice:{change_password:true,enable_passkey:true}});b.refresh()
 assert.equal(b.token(),'shared');assert.equal(a.snapshot().deadline,17000)
-assert.equal(new SharedSession(persistent,storage()).token(),'shared','Reload uses the same persistent login')
+const restored=new SharedSession(persistent,storage())
+assert.equal(restored.token(),'shared','Reload uses the same persistent login')
+assert.equal(restored.snapshot().loginAdvice.advice.change_password,true)
 b.update('shared',{expires_at:200,server_time:110});a.refresh()
+assert.equal(a.snapshot().loginAdvice.issuedAt,100,'Renewal keeps the login advice tied to the original login')
 a.update('shared',{expires_at:150,server_time:110})
 assert.equal(a.snapshot().expires_at,200,'A stale reply cannot shorten a renewed lease')
 b.login('next',{expires_at:300,server_time:110,user:{id:'user-b'}})
 assert.equal(a.clear('shared'),false,'An old 401 or logout cannot clear a new login')
 assert.equal(a.update('shared',{expires_at:500,server_time:120}),false)
 assert.equal(a.token(),'next');assert.equal(a.snapshot().user_id,'user-b')
+assert.equal(a.snapshot().loginAdvice,undefined,'Switching accounts does not copy advice from the old login')
 b.clear('next');a.refresh();assert.equal(a.token(),'');assert.equal(persistent.getItem(sessionKey),null)
 const stale=storage();stale.setItem('omp-token','legacy')
 assert.equal(new SharedSession(persistent,stale).token(),'','Migration cannot resurrect a logged-out legacy tab')
+
+const passkeyModule={exports:{}}
+const passkeyWindow={
+  isSecureContext:true,
+  PublicKeyCredential:class {},
+}
+const passkeyNavigator={credentials:{get(){},create(){}}}
+vm.runInNewContext(await compile('passkeys.ts'),{
+  module:passkeyModule,exports:passkeyModule.exports,require:()=>({}),
+  window:passkeyWindow,navigator:passkeyNavigator,
+})
+assert.equal(passkeyModule.exports.supportsPasskeys(),true)
+passkeyWindow.isSecureContext=false
+assert.equal(passkeyModule.exports.supportsPasskeys(),false)
+passkeyWindow.isSecureContext=true
+delete passkeyNavigator.credentials.create
+assert.equal(passkeyModule.exports.supportsPasskeys(),false)
 
 let now=0,serial=0;const jobs=new Map(),calls=[]
 const schedule=(fn,ms)=>{const id=++serial;jobs.set(id,{at:now+ms,fn});return id},cancel=id=>jobs.delete(id)

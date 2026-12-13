@@ -100,6 +100,14 @@ def _credentials(db, user_id, rp):
             if not item.get('revoked') and item.get('rp_id', legacy_rp) == rp]
 
 
+def should_recommend_passkey(db, user_id, request):
+    try:
+        rp, _ = _request_domain(request)
+    except HTTPException:
+        return False
+    return not _credentials(db, user_id, rp)
+
+
 def challenge(db,person,kind,options,rp,origin,portal=None):
     item=put(db,'auth-challenge',{'user_id':person['id'],'ceremony':kind,'challenge':bytes_to_base64url(options.challenge),'expires':time.time()+300,'used':False,'portal':portal,'rp_id':rp,'origin':origin})
     return {'challenge_id':item['id'],'options':json.loads(options_to_json(options))}

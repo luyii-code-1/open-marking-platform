@@ -36,9 +36,16 @@ export type TeacherTemplateRow = Row & {
 
 export const statusMeta: Record<string, { label: string; color: string }> = {
   draft: { label: '草稿', color: 'default' },
-  submitted: { label: '待审核', color: 'processing' },
+  submitted: { label: '待查看', color: 'processing' },
   reviewing: { label: '审核中', color: 'gold' },
   superseded: { label: '已更新', color: 'default' },
   approved: { label: '已采用', color: 'green' },
   rejected: { label: '已退回', color: 'error' },
+}
+
+export const teacherTemplateReviewPrompt = {
+  title: '暂时锁定题卡，防止审核后再修改',
+  content: '开始审核后，教师如需继续修改，可创建副本。',
+  okText: '锁定并查看',
+  cancelText: '取消',
 }

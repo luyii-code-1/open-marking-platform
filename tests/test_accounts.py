@@ -65,6 +65,35 @@ def test_login_portal_permissions_do_not_issue_admin_session_to_teacher(tmp_path
             assert client.post('/api/v1/auth/login',json={'username':'admin','password':'administrator-password','portal':portal}).status_code==200
 
 
+def test_first_login_advice_is_optional_once_per_account(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setenv('OMP_DOMAIN', 'exam.example')
+    monkeypatch.setenv('OMP_RP_ID', 'exam.example')
+    monkeypatch.setenv('OMP_WEBAUTHN_ORIGINS', 'https://exam.example')
+    account = {'username': 'admin', 'name': '管理员', 'password': 'administrator-password'}
+    with TestClient(app, base_url='https://exam.example') as client:
+        client.post('/api/v1/auth/bootstrap', json=account).raise_for_status()
+        failed = client.post('/api/v1/auth/login', json={**account, 'password': 'incorrect'})
+        assert failed.status_code == 401 and 'login_advice' not in failed.json()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sessions = list(pool.map(
+                lambda _: client.post('/api/v1/auth/login', json=account).raise_for_status().json(),
+                range(2),
+            ))
+        assert sorted(session['login_advice']['change_password'] for session in sessions) == [False, True]
+        assert all(session['login_advice']['enable_passkey'] for session in sessions)
+        headers = {'Authorization': 'Bearer ' + sessions[0]['token']}
+        assert client.get('/api/v1/auth/me', headers=headers).status_code == 200
+        assert 'login_advice' not in client.get('/api/v1/auth/session', headers=headers).raise_for_status().json()
+
+        teacher = {'username': 'teacher', 'name': '教师', 'password': 'teacher-password-123'}
+        client.post('/api/v1/users', json=teacher, headers=headers).raise_for_status()
+        unsupported = client.post('https://unlisted.example/api/v1/auth/login', json=teacher).raise_for_status().json()
+        assert unsupported['login_advice'] == {'change_password': True, 'enable_passkey': False}
+
+
 def test_recovery_reset_code_cannot_be_used_twice_concurrently(tmp_path,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     monkeypatch.setattr(db,'ROOT',tmp_path)
@@ -104,13 +133,18 @@ def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypat
             assert client.get('/api/v1/users', headers=headers).status_code == (200 if role == 'admin' else 403)
             return headers
 
-        headers = check_login(client.post('/api/v1/auth/login', json=credentials))
+        password_login = client.post('/api/v1/auth/login', json=credentials)
+        headers = check_login(password_login)
+        assert password_login.json()['login_advice'] == {'change_password': True, 'enable_passkey': True}
         options=client.post('/api/v1/auth/passkeys/register/options',json={'password':credentials['password']},headers=headers).raise_for_status().json()
         client_data=json.dumps({'type':'webauthn.create','challenge':options['options']['challenge'],'origin':'https://localhost'}).encode()
         auth_data=rp_hash+b'\x45'+bytes(4)+bytes(16)+len(credential_id).to_bytes(2,'big')+credential_id+cose
         credential={'id':encoded(credential_id),'rawId':encoded(credential_id),'type':'public-key','response':{'clientDataJSON':encoded(client_data),'attestationObject':encoded(cbor2.dumps({'fmt':'none','attStmt':{},'authData':auth_data}))}}
         registered=client.post('/api/v1/auth/passkeys/register/verify',json={'challenge_id':options['challenge_id'],'credential':credential,'name':'测试密钥'},headers=headers)
         assert registered.status_code==200,registered.text
+        password_login = client.post('/api/v1/auth/login', json=credentials)
+        check_login(password_login)
+        assert password_login.json()['login_advice'] == {'change_password': False, 'enable_passkey': False}
         login_options = '/api/v1/auth/passkeys/login/options'
         legacy = client.post(login_options, json={'username': role, 'portal': 'admin'})
         assert legacy.status_code == (200 if role == 'admin' else 403)
@@ -123,7 +157,9 @@ def test_real_webauthn_signature_origin_and_replay_validation(tmp_path,monkeypat
         path='/api/v1/auth/passkeys/login/verify'
         assert client.post(path,json={'challenge_id':options['challenge_id'],'credential':assertion('https://other.example')}).status_code==401
         payload={'challenge_id':options['challenge_id'],'credential':assertion('https://localhost')}
-        check_login(client.post(path,json=payload))
+        passkey_login = client.post(path, json=payload)
+        check_login(passkey_login)
+        assert passkey_login.json()['login_advice'] == {'change_password': False, 'enable_passkey': False}
         assert client.post(path,json=payload).status_code==401
 
 

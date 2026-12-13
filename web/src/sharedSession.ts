@@ -1,5 +1,7 @@
-export type SessionLease={expires_at:number;server_time:number;user?:{id:string}}
-export type StoredSession={token:string;expires_at?:number;deadline?:number;user_id?:string}
+export type LoginAdvice = { change_password: boolean; enable_passkey: boolean }
+type SessionAdvice = { issuedAt: number; advice: LoginAdvice }
+export type SessionLease={expires_at:number;server_time:number;user?:{id:string};login_advice?:LoginAdvice}
+export type StoredSession={token:string;expires_at?:number;deadline?:number;user_id?:string;loginAdvice?:SessionAdvice}
 type StorageLike=Pick<Storage,'getItem'|'setItem'|'removeItem'>
 export const sessionKey='omp-session'
 export const sessionNoticeKey='omp-session-notice'
@@ -24,7 +26,23 @@ export class SharedSession {
     legacy.removeItem('omp-token')
   }
   private read():StoredSession|null{
-    try{const v=JSON.parse(this.storage.getItem(sessionKey)||'null');return v&&typeof v.token==='string'&&v.token?{token:v.token,...typeof v.expires_at==='number'&&Number.isFinite(v.expires_at)?{expires_at:v.expires_at}:{},...typeof v.deadline==='number'&&Number.isFinite(v.deadline)?{deadline:v.deadline}:{},...typeof v.user_id==='string'?{user_id:v.user_id}:{}}:null}catch{return null}
+    try {
+      const value = JSON.parse(this.storage.getItem(sessionKey) || 'null')
+      if (!value || typeof value.token !== 'string' || !value.token) return null
+      const advice = value.loginAdvice
+      return {
+        token: value.token,
+        ...Number.isFinite(value.expires_at) ? { expires_at: value.expires_at } : {},
+        ...Number.isFinite(value.deadline) ? { deadline: value.deadline } : {},
+        ...typeof value.user_id === 'string' ? { user_id: value.user_id } : {},
+        ...Number.isFinite(advice?.issuedAt) ? {
+          loginAdvice: { issuedAt: advice.issuedAt, advice: {
+            change_password: advice.advice?.change_password === true,
+            enable_passkey: advice.advice?.enable_passkey === true,
+          } },
+        } : {},
+      }
+    } catch { return null }
   }
   private emit(){for(const listener of this.listeners)listener(this.value)}
   private write(value:StoredSession|null){
@@ -37,7 +55,15 @@ export class SharedSession {
   subscribe(listener:(value:StoredSession|null)=>void){this.listeners.add(listener);return()=>{this.listeners.delete(listener)}}
   refresh(){const next=this.read();if(JSON.stringify(next)!==JSON.stringify(this.value)){this.value=next;this.emit()}}
   login(token:string,lease?:SessionLease){
-    this.write({token,...lease?{expires_at:lease.expires_at,deadline:this.now()+Math.max(0,lease.expires_at-lease.server_time)*1000,user_id:lease.user?.id}:{}})
+    this.write({
+      token,
+      ...lease ? {
+        expires_at: lease.expires_at,
+        deadline: this.now() + Math.max(0, lease.expires_at - lease.server_time) * 1000,
+        user_id: lease.user?.id,
+        ...lease.login_advice ? { loginAdvice: { issuedAt: lease.server_time, advice: lease.login_advice } } : {},
+      } : {},
+    })
   }
   update(expected:string,lease:SessionLease){
     this.refresh()
