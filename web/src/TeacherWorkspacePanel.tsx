@@ -174,27 +174,25 @@ export function TeacherWorkspacePanel({
   return (
     <>
       {(schoolTags.length > 0 || permissionTags.length > 0) && (
-        <Card size="small" style={{ marginBottom: 12 }}>
-          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-            {schoolTags.length > 0 && (
-              <Space size={[6, 6]} wrap>
-                <Typography.Text type="secondary">所属学校：</Typography.Text>
-                {schoolTags.map(s => (
-                  <Tag key={s} color="geekblue" style={{ marginInlineEnd: 0 }}>
-                    {s}
-                  </Tag>
-                ))}
-              </Space>
-            )}
-            {permissionTags.map(pt => (
-              <Space key={pt.id} size={[8, 6]} wrap>
-                <Typography.Text type="secondary">授权职位</Typography.Text>
-                <AuthorizationTitles titles={pt.titles?.length ? pt.titles : [pt.name]} color={pt.color} />
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{pt.summary}</Typography.Text>
-              </Space>
-            ))}
-          </Space>
-        </Card>
+        <div className="teacher-scope-strip">
+          {schoolTags.length > 0 && (
+            <div className="teacher-scope-group">
+              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>所属学校：</Typography.Text>
+              {schoolTags.map(s => (
+                <Tag key={s} color="geekblue" style={{ marginInlineEnd: 0 }}>
+                  {s}
+                </Tag>
+              ))}
+            </div>
+          )}
+          {permissionTags.map(pt => (
+            <div key={pt.id} className="teacher-scope-group">
+              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>授权职位：</Typography.Text>
+              <AuthorizationTitles titles={pt.titles?.length ? pt.titles : [pt.name]} color={pt.color} />
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{pt.summary}</Typography.Text>
+            </div>
+          ))}
+        </div>
       )}
       <Card
         title={

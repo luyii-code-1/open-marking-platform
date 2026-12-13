@@ -59,6 +59,9 @@
 }
 
 :root[data-theme='dark'] .workflow-item,
+:root[data-theme='dark'] .dash-kpi-card,
+:root[data-theme='dark'] .dash-shortcut-card,
+:root[data-theme='dark'] .teacher-scope-strip,
 :root[data-theme='dark'] .teacher-class-card,
 :root[data-theme='dark'] .workspace-entry,
 :root[data-theme='dark'] .recent-exam-card,
@@ -77,7 +80,39 @@
   color: var(--text-primary);
 }
 
+:root[data-theme='dark'] .dash-kpi-card.tone-red {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+:root[data-theme='dark'] .dash-kpi-card.tone-amber {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+:root[data-theme='dark'] .dash-kpi-icon,
+:root[data-theme='dark'] .dash-shortcut-icon,
+:root[data-theme='dark'] .home-ai-icon {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+:root[data-theme='dark'] .dash-kpi-card.tone-red .dash-kpi-icon {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+:root[data-theme='dark'] .dash-kpi-card.tone-amber .dash-kpi-icon {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .dash-kpi-card.tone-green .dash-kpi-icon {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+:root[data-theme='dark'] .dash-kpi-hint {
+  color: #60a5fa;
+}
+
 :root[data-theme='dark'] .workflow-item:hover,
+:root[data-theme='dark'] .dash-kpi-card.is-clickable:hover,
+:root[data-theme='dark'] .dash-shortcut-card:hover,
 :root[data-theme='dark'] .teacher-class-card:hover,
 :root[data-theme='dark'] .teacher-class-card:focus-visible,
 :root[data-theme='dark'] .workspace-entry:hover,

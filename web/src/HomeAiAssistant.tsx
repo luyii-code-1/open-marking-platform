@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { App, Card, Input, List, Modal, Space, Tag, Typography } from 'antd'
-import { CopyOutlined } from '@ant-design/icons'
+import { Badge, Card, Input, List, Modal, Space, Tag, Typography, App } from 'antd'
+import { CopyOutlined, DownOutlined, RobotOutlined, UpOutlined } from '@ant-design/icons'
 import { announceChanges, currentToken, send, request, useResource } from './api'
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
@@ -11,7 +11,7 @@ import { loadSiteOrigin } from './siteOrigin'
 const maxTaskLength = 4000
 const newAuthorizationWatchMs = 15 * 60_000
 
-export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
+export function HomeAiAssistant({ portal, defaultExpanded = false }: { portal: HomeAiPortal; defaultExpanded?: boolean }) {
   const { message } = App.useApp()
   const current = useResource<HomeAiSession | null>(`/assistant-sessions/current?portal=${portal}`, null, { live: false })
   const [task, setTask] = useState('')
@@ -20,6 +20,7 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
   const [error, setError] = useState('')
   const [deciding, setDeciding] = useState('')
   const [watchUntil, setWatchUntil] = useState(0)
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const mounted = useRef(false)
 
   useEffect(() => {
@@ -48,6 +49,14 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
       window.removeEventListener('focus', refresh)
     }
   }, [reload, sessionId, watchUntil])
+
+  const proposals = [...(current.data?.proposals || [])].sort((left, right) => {
+    const priority = Number(right.status === 'pending_approval') - Number(left.status === 'pending_approval')
+    return priority || right.created_at - left.created_at
+  })
+  const pendingCount = proposals.filter(p => p.status === 'pending_approval').length
+  const hasActiveSession = !!current.data || pendingCount > 0 || !!error || !!current.error
+  const isOpen = expanded || hasActiveSession
 
   async function copyPrompt() {
     if (!task.trim() || busy || deciding) return
@@ -90,11 +99,6 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
     }
   }
 
-  const proposals = [...(current.data?.proposals || [])].sort((left, right) => {
-    const priority = Number(right.status === 'pending_approval') - Number(left.status === 'pending_approval')
-    return priority || right.created_at - left.created_at
-  })
-
   async function revoke() {
     if (!current.data || busy || deciding) return
     setBusy(true)
@@ -111,35 +115,98 @@ export function HomeAiAssistant({ portal }: { portal: HomeAiPortal }) {
     }
   }
 
-  return <Card size="small" title="AI 操作助手">
-    <Space direction="vertical" size="small" style={{ width: '100%' }}>
-      <Typography.Text id="home-ai-help" type="secondary">将提示词粘贴到支持 HTTP 请求的 AI 工具；工具会自动打开浏览器授权页（或提供授权链接），确认后涉及修改的操作会在这里等你确认。</Typography.Text>
-      <Input.TextArea aria-label="AI 操作需求" aria-describedby="home-ai-help" maxLength={maxTaskLength}
-        placeholder={portal === 'management' ? '例如：查看本次期中考试的扫描进度' : '例如：查一下我还有哪些题目待评阅'}
-        autoSize={{ minRows: 2, maxRows: 6 }} value={task} disabled={busy} onChange={event => setTask(event.target.value)} />
-      <ErrorNotice error={error || current.error} retry={current.error ? current.reload : undefined} />
-      <Space wrap size={[10, 6]}>
-        <Button type="primary" icon={<CopyOutlined />} loading={busy} disabled={!task.trim() || !!deciding} onClick={() => void copyPrompt()}>复制提示词</Button>
-        {current.data && <>
-          <Typography.Text type="secondary">授权有效至 {new Date(current.data.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Typography.Text>
-          <Button size="small" type="link" disabled={busy || !!deciding} onClick={() => void revoke()}>撤销授权</Button>
-        </>}
-      </Space>
-      {!!proposals.length && <List size="small" dataSource={proposals} renderItem={proposal => <List.Item actions={proposal.status === 'pending_approval' ? [
-        <Button key="approve" type="primary" size="small" loading={deciding === proposal.id} disabled={busy || !!deciding} onClick={() => void decide(proposal, 'approve')}>确认执行</Button>,
-        <Button key="reject" type="text" size="small" disabled={busy || !!deciding} onClick={() => void decide(proposal, 'reject')}>拒绝</Button>,
-      ] : undefined}>
-        <Space wrap>
-          <Tag color={proposal.status === 'approved' ? 'green' : proposal.status === 'pending_approval' ? 'orange' : 'default'}>
-            {proposal.status === 'approved' ? '已完成' : proposal.status === 'pending_approval' ? '待确认' : '已拒绝'}
-          </Tag>
-          {proposal.url?.startsWith('#/') ? <a href={proposal.url}>{proposal.summary}</a> : <span>{proposal.summary}</span>}
-        </Space>
-      </List.Item>} />}
+  const headerTitle = (
+    <Space size={8}>
+      <span className="home-ai-icon"><RobotOutlined /></span>
+      <span>AI 操作助手</span>
+      {pendingCount > 0 && <Badge count={pendingCount} size="small" />}
+      {current.data && pendingCount === 0 && <Tag color="processing" style={{ marginInlineEnd: 0 }}>已授权</Tag>}
     </Space>
-    <Modal title="复制 AI 提示词" open={!!manualPrompt} width={620} footer={null} onCancel={() => setManualPrompt('')}>
-      <Typography.Paragraph>请选择全部文字并复制到 AI 工具。</Typography.Paragraph>
-      <Input.TextArea aria-label="AI 提示词" readOnly rows={12} value={manualPrompt} onFocus={event => event.target.select()} />
-    </Modal>
-  </Card>
+  )
+
+  return (
+    <Card
+      size="small"
+      className={`home-ai-card${isOpen ? ' is-open' : ' is-collapsed'}`}
+      title={headerTitle}
+      extra={
+        !hasActiveSession ? (
+          <Button size="small" type="text" icon={isOpen ? <UpOutlined /> : <DownOutlined />} onClick={() => setExpanded(v => !v)}>
+            {isOpen ? '收起' : '展开使用'}
+          </Button>
+        ) : undefined
+      }
+    >
+      {!isOpen ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+          通过一次性授权提示词，让外部 AI 工具协助查询考试进度、待评任务或发起配置操作。
+        </Typography.Text>
+      ) : (
+        <Space direction="vertical" size="small" style={{ width: '100%' }}>
+          <Typography.Text id="home-ai-help" type="secondary" style={{ fontSize: 12.5 }}>
+            将提示词粘贴到支持 HTTP 请求的 AI 工具；授权确认后，涉及修改的操作会在这里等你确认。
+          </Typography.Text>
+          <Input.TextArea
+            aria-label="AI 操作需求"
+            aria-describedby="home-ai-help"
+            maxLength={maxTaskLength}
+            placeholder={portal === 'management' ? '例如：查看本次期中考试的扫描进度' : '例如：查一下我还有哪些题目待评阅'}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+            value={task}
+            disabled={busy}
+            onChange={event => setTask(event.target.value)}
+          />
+          <ErrorNotice error={error || current.error} retry={current.error ? current.reload : undefined} />
+          <Space wrap size={[10, 6]}>
+            <Button type="primary" size="small" icon={<CopyOutlined />} loading={busy} disabled={!task.trim() || !!deciding} onClick={() => void copyPrompt()}>
+              复制提示词
+            </Button>
+            {current.data && (
+              <>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  授权有效至 {new Date(current.data.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </Typography.Text>
+                <Button size="small" type="link" disabled={busy || !!deciding} onClick={() => void revoke()}>
+                  撤销授权
+                </Button>
+              </>
+            )}
+          </Space>
+          {!!proposals.length && (
+            <List
+              size="small"
+              dataSource={proposals}
+              renderItem={proposal => (
+                <List.Item
+                  actions={
+                    proposal.status === 'pending_approval'
+                      ? [
+                          <Button key="approve" type="primary" size="small" loading={deciding === proposal.id} disabled={busy || !!deciding} onClick={() => void decide(proposal, 'approve')}>
+                            确认执行
+                          </Button>,
+                          <Button key="reject" type="text" size="small" disabled={busy || !!deciding} onClick={() => void decide(proposal, 'reject')}>
+                            拒绝
+                          </Button>,
+                        ]
+                      : undefined
+                  }
+                >
+                  <Space wrap>
+                    <Tag color={proposal.status === 'approved' ? 'green' : proposal.status === 'pending_approval' ? 'orange' : 'default'}>
+                      {proposal.status === 'approved' ? '已完成' : proposal.status === 'pending_approval' ? '待确认' : '已拒绝'}
+                    </Tag>
+                    {proposal.url?.startsWith('#/') ? <a href={proposal.url}>{proposal.summary}</a> : <span>{proposal.summary}</span>}
+                  </Space>
+                </List.Item>
+              )}
+            />
+          )}
+        </Space>
+      )}
+      <Modal title="复制 AI 提示词" open={!!manualPrompt} width={620} footer={null} onCancel={() => setManualPrompt('')}>
+        <Typography.Paragraph>请选择全部文字并复制到 AI 工具。</Typography.Paragraph>
+        <Input.TextArea aria-label="AI 提示词" readOnly rows={12} value={manualPrompt} onFocus={event => event.target.select()} />
+      </Modal>
+    </Card>
+  )
 }
