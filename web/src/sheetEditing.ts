@@ -35,6 +35,25 @@ export function editSheetText(sheet: Template, target: TextTarget, html: string)
   return { questions: sheet.questions.map(item => item === q ? { ...q, ...update } : item) }
 }
 
+export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { lines?: number; points?: number }): Partial<Template> | undefined {
+  if (target.kind !== 'question') return
+  const q = sheet.questions.find(item => item.id === target.id)
+  if (!q || q.type !== 'subjective') return
+  const patch: Partial<Question> = {}
+  if (typeof meta.lines === 'number' && Number.isInteger(meta.lines) && meta.lines >= 1 && meta.lines <= 100 && !q.parts && !q.print_parts) {
+    patch.style = 'line'
+    patch.lines = meta.lines
+    if (q.regions.some(r => typeof r.lines === 'number')) {
+      patch.regions = q.regions.map(({ lines: _drop, ...r }) => r)
+    }
+  }
+  if (typeof meta.points === 'number' && Number.isFinite(meta.points) && meta.points > 0 && !q.parts) {
+    patch.points = Math.round(meta.points * 100) / 100
+  }
+  if (!Object.keys(patch).length) return
+  return { questions: sheet.questions.map(item => item === q ? { ...q, ...patch } : item) }
+}
+
 export function planQuestionMerge(sheet: Template, ids: string[]) {
   const selected = new Set(ids)
   const targets = (value: Template) => value.questions.filter(item => selected.has(item.id))

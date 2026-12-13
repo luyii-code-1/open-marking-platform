@@ -1,322 +1,1763 @@
-import { BoldOutlined, ItalicOutlined, UnderlineOutlined, TableOutlined,UndoOutlined,RedoOutlined,StrikethroughOutlined,AlignLeftOutlined,AlignCenterOutlined,AlignRightOutlined,OrderedListOutlined,UnorderedListOutlined } from '@ant-design/icons'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  AlignCenterOutlined,
+  AlignLeftOutlined,
+  AlignRightOutlined,
+  BoldOutlined,
+  ClearOutlined,
+  ItalicOutlined,
+  OrderedListOutlined,
+  RedoOutlined,
+  StrikethroughOutlined,
+  TableOutlined,
+  ThunderboltOutlined,
+  UnderlineOutlined,
+  UndoOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { App,Input,InputNumber,Popover,Select,Space,Tabs,Typography } from 'antd'
+import { App, Badge, Divider, Input, InputNumber, Popover, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
-import {paperFonts,paperFont,hexColor,pointLength,enclosedText,enclosedTextError,paragraphIndent,EditorHistory} from './richTextFormat'
+import {
+  EditorHistory,
+  enclosedText,
+  enclosedTextError,
+  fontSizePresets,
+  hexColor,
+  highlightColorPresets,
+  lineHeightPoints,
+  paperFont,
+  paperFonts,
+  paragraphIndent,
+  pointLength,
+  stripZeroWidth,
+  textColorPresets,
+} from './richTextFormat'
+import {
+  analyzeRichContent,
+  applyAutoFormat,
+  applyAutoIndent,
+  applySmartRecognition,
+  detectParagraphPrefix,
+  estimatePrefixWidthPt,
+  parseContinuationPrefix,
+} from './richTextSmart'
 import './richEditorTools.css'
-import {paperSymbolGroups} from './paperSymbols'
+import { paperSymbolGroups } from './paperSymbols'
 
-function answerLine(doc:Document,mm:number|'end') {
-  const length=mm==='end'?'end':Math.max(1,Math.min(400,Math.round(mm*10)/10))
-  const node=doc.createElement('span')
-  node.dataset.answerLine=String(length)
-  node.contentEditable='false'
-  if(length!=='end')node.style.width=length+'mm'
-  node.setAttribute('aria-label',length==='end'?'答题线铺到行末':length+'毫米答题线')
-  node.textContent='\u00a0'
+function answerLine(doc: Document, mm: number | 'end') {
+  const length = mm === 'end' ? 'end' : Math.max(1, Math.min(400, Math.round(mm * 10) / 10))
+  const node = doc.createElement('span')
+  node.dataset.answerLine = String(length)
+  node.contentEditable = 'false'
+  if (length !== 'end') node.style.width = length + 'mm'
+  node.setAttribute('aria-label', length === 'end' ? '答题线铺到行末' : length + '毫米答题线')
+  node.textContent = '\u00a0'
   return node
 }
 
-function enclosedNode(doc:Document,value:string){
-  const text=enclosedText(value),node=doc.createElement('span')
-  if(enclosedTextError(text)){node.textContent=text;return node}
-  node.dataset.enclosedText=text;node.contentEditable='false';node.textContent=text
-  return node
-}
-
-export function cleanHtml(value:string){
-  const doc=new DOMParser().parseFromString(value,'text/html')
-  const allowed=new Set(['P','DIV','BR','B','STRONG','I','EM','U','SUP','SUB','UL','OL','LI','TABLE','TBODY','THEAD','TR','TD','TH','SPAN'])
-  for(const original of Array.from(doc.body.querySelectorAll('*')).reverse()){
-    let element=original as HTMLElement
-    if(['SCRIPT','STYLE','IFRAME','OBJECT','IMG','SVG','MATH','LINK','META'].includes(element.tagName)){element.remove();continue}
-    const strike=['S','STRIKE','DEL'].includes(element.tagName),font=element.tagName==='FONT',heading=/^H[1-6]$/.test(element.tagName)
-    const legacyFace=font?element.getAttribute('face')||'':'',legacyColor=font?element.getAttribute('color')||'':'',legacySize=font?Number(element.getAttribute('size')):0
-    const headingSize=heading?[24,20,18,16,14,12][Number(element.tagName[1])-1]:0
-    if(font||strike||heading){
-      const replacement=doc.createElement(heading?'p':'span')
-      replacement.setAttribute('style',element.getAttribute('style')||'');replacement.append(...Array.from(element.childNodes));element.replaceWith(replacement);element=replacement
-    }
-    if(!allowed.has(element.tagName)){element.replaceWith(...Array.from(element.childNodes));continue}
-    const raw=element.getAttribute('data-answer-line')
-    if(element.tagName==='SPAN'&&raw==='end'){element.replaceWith(answerLine(doc,'end'));continue}
-    const length=Number(raw)
-    if(element.tagName==='SPAN'&&Number.isFinite(length)&&length>0){element.replaceWith(answerLine(doc,length));continue}
-    const enclosed=element.getAttribute('data-enclosed-text')
-    const style=element.style,block=['P','DIV','LI','TD','TH'].includes(element.tagName)
-    const decoration=style.textDecoration+' '+style.textDecorationLine
-    const retained:[string,string][]=[
-      ['font-family',paperFont(style.fontFamily||legacyFace)],
-      ['font-size',pointLength(style.fontSize||(legacySize?[8,10,12,14,18,24,36][Math.max(0,Math.min(6,legacySize-1))]+'pt':headingSize?headingSize+'pt':''),6,36)],
-      ['color',hexColor(style.color||legacyColor)],['background-color',hexColor(style.backgroundColor)],
-      ['font-weight',heading||/^(bold|[6-9]00)$/.test(style.fontWeight)?'bold':''],
-      ['font-style',style.fontStyle==='italic'?'italic':''],
-      ['text-decoration',[/underline/.test(decoration)?'underline':'',strike||/line-through/.test(decoration)?'line-through':''].filter(Boolean).join(' ')],
-      ['vertical-align',['super','sub'].includes(style.verticalAlign)?style.verticalAlign:''],
-    ]
-    if(block)retained.push(
-      ['text-align',['left','center','right','justify'].includes(style.textAlign)?style.textAlign:''],
-      ['margin-left',pointLength(style.marginLeft,0,144)],['margin-right',pointLength(style.marginRight,0,144)],
-      ['text-indent',pointLength(style.textIndent,-72,144)],['margin-top',pointLength(style.marginTop,0,72)],['margin-bottom',pointLength(style.marginBottom,0,72)],
-    )
-    if(element.tagName==='UL'&&['disc','circle','square'].includes(style.listStyleType))retained.push(['list-style-type',style.listStyleType])
-    const leading=Number(element.getAttribute('data-line-leading')),lineHeight=pointLength(style.lineHeight,6,72)
-    const orderedStart=element.tagName==='OL'?Number(element.getAttribute('start')):0,orderedType=element.getAttribute('type')||''
-    for(const attr of Array.from(element.attributes))element.removeAttribute(attr.name)
-    if(block&&(leading>=6&&leading<=72||lineHeight)){
-      const points=leading>=6&&leading<=72?leading:parseFloat(lineHeight)
-      element.setAttribute('data-line-leading',String(points));element.style.lineHeight=points+'pt'
-    }
-    if(element.tagName==='OL'){
-      if(Number.isInteger(orderedStart)&&orderedStart>=1&&orderedStart<=9999)element.setAttribute('start',String(orderedStart))
-      if(['1','a','A','i','I'].includes(orderedType))element.setAttribute('type',orderedType)
-    }
-    if(enclosed!==null&&element.tagName==='SPAN'){
-      const replacement=enclosedNode(doc,enclosed);element.replaceWith(replacement);element=replacement
-    }
-    for(const [key,css] of retained)if(css)element.style.setProperty(key,css)
+function enclosedNode(doc: Document, value: string) {
+  const text = enclosedText(value),
+    node = doc.createElement('span')
+  if (enclosedTextError(text)) {
+    node.textContent = text
+    return node
   }
-  const walker=doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT),texts:Text[]=[]
-  while(walker.nextNode())texts.push(walker.currentNode as Text)
-  for(const text of texts){
-    if(text.parentElement?.closest('[data-answer-line],[data-enclosed-text]'))continue
-    const underlined=!!text.parentElement?.closest('u,[style*="underline"]')
-    const blank=underlined?/(_(?:[ \t\u00a0]*_)+|[ \t\u00a0]{2,})/g:/(_(?:[ \t\u00a0]*_)+)/g
-    const parts=text.data.split(blank)
-    if(parts.length===1)continue
-    const fragment=doc.createDocumentFragment()
-    parts.forEach((part,i)=>fragment.append(i%2?answerLine(doc,part.length*(part.includes('_')?1.42:.71)):part))
-    text.replaceWith(fragment)
+  node.dataset.enclosedText = text
+  node.contentEditable = 'false'
+  node.textContent = text
+  return node
+}
+
+export function cleanHtml(value: string, options: { baseFontSize?: number; convertTextBlanks?: boolean } = {}) {
+  const baseFontSize = options.baseFontSize ?? 13
+  const convertTextBlanks = options.convertTextBlanks ?? true
+  const doc = new DOMParser().parseFromString(stripZeroWidth(value || ''), 'text/html')
+  const allowed = new Set([
+    'P', 'DIV', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'SUP', 'SUB',
+    'UL', 'OL', 'LI', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH', 'SPAN',
+  ])
+  for (const original of Array.from(doc.body.querySelectorAll('*')).reverse()) {
+    let element = original as HTMLElement
+    if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'IMG', 'SVG', 'MATH', 'LINK', 'META'].includes(element.tagName)) {
+      element.remove()
+      continue
+    }
+    if (element.tagName === 'O:P') {
+      element.replaceWith(...Array.from(element.childNodes))
+      continue
+    }
+    const strike = ['S', 'STRIKE', 'DEL'].includes(element.tagName)
+    const font = element.tagName === 'FONT'
+    const heading = /^H[1-6]$/.test(element.tagName)
+    const legacyFace = font ? element.getAttribute('face') || '' : ''
+    const legacyColor = font ? element.getAttribute('color') || '' : ''
+    const legacySize = font ? Number(element.getAttribute('size')) : 0
+    const headingSize = heading ? [24, 20, 18, 16, 14, 12][Number(element.tagName[1]) - 1] : 0
+    if (font || strike || heading) {
+      const replacement = doc.createElement(heading ? 'p' : 'span')
+      replacement.setAttribute('style', element.getAttribute('style') || '')
+      replacement.append(...Array.from(element.childNodes))
+      element.replaceWith(replacement)
+      element = replacement
+    }
+    if (!allowed.has(element.tagName)) {
+      element.replaceWith(...Array.from(element.childNodes))
+      continue
+    }
+    // Unwrap invalid nested <p> inside <p> pasted from Word or split blocks
+    if (element.tagName === 'P' && element.querySelector('p,div,table,ul,ol')) {
+      const container = doc.createElement('div')
+      container.setAttribute('style', element.getAttribute('style') || '')
+      container.append(...Array.from(element.childNodes))
+      element.replaceWith(container)
+      element = container
+    }
+    const raw = element.getAttribute('data-answer-line')
+    if (element.tagName === 'SPAN' && raw === 'end') {
+      element.replaceWith(answerLine(doc, 'end'))
+      continue
+    }
+    const length = Number(raw)
+    if (element.tagName === 'SPAN' && Number.isFinite(length) && length > 0) {
+      element.replaceWith(answerLine(doc, length))
+      continue
+    }
+    const enclosed = element.getAttribute('data-enclosed-text')
+    const style = element.style
+    const block = ['P', 'DIV', 'LI', 'TD', 'TH'].includes(element.tagName)
+    const decoration = style.textDecoration + ' ' + style.textDecorationLine
+    const resolvedFontSize = pointLength(
+      style.fontSize || (legacySize ? [8, 10, 12, 14, 18, 24, 36][Math.max(0, Math.min(6, legacySize - 1))] + 'pt' : headingSize ? headingSize + 'pt' : ''),
+      6,
+      36,
+    )
+    const elementSize = resolvedFontSize ? parseFloat(resolvedFontSize) : baseFontSize
+    const retained: [string, string][] = [
+      ['font-family', paperFont(style.fontFamily || legacyFace)],
+      ['font-size', resolvedFontSize],
+      ['color', hexColor(style.color || legacyColor)],
+      ['background-color', hexColor(style.backgroundColor)],
+      ['font-weight', heading || /^(bold|[6-9]00)$/.test(style.fontWeight) ? 'bold' : ''],
+      ['font-style', style.fontStyle === 'italic' ? 'italic' : ''],
+      ['text-decoration', [/underline/.test(decoration) ? 'underline' : '', strike || /line-through/.test(decoration) ? 'line-through' : ''].filter(Boolean).join(' ')],
+      ['vertical-align', ['super', 'sub'].includes(style.verticalAlign) ? style.verticalAlign : ''],
+    ]
+    if (block) {
+      retained.push(
+        ['text-align', ['left', 'center', 'right', 'justify'].includes(style.textAlign) ? style.textAlign : ''],
+        ['margin-left', pointLength(style.marginLeft, 0, 144)],
+        ['margin-right', pointLength(style.marginRight, 0, 144)],
+        ['text-indent', pointLength(style.textIndent, -72, 144)],
+        ['margin-top', pointLength(style.marginTop, 0, 72)],
+        ['margin-bottom', pointLength(style.marginBottom, 0, 72)],
+      )
+    }
+    if (element.tagName === 'UL' && ['disc', 'circle', 'square'].includes(style.listStyleType)) {
+      retained.push(['list-style-type', style.listStyleType])
+    }
+    const leadingAttr = element.getAttribute('data-line-leading') || ''
+    const lineHeight = leadingAttr
+      ? lineHeightPoints(leadingAttr, elementSize, 6, 72)
+      : lineHeightPoints(style.lineHeight, elementSize, 6, 72)
+    const orderedStart = element.tagName === 'OL' ? Number(element.getAttribute('start')) : 0
+    const orderedType = element.getAttribute('type') || ''
+    for (const attr of Array.from(element.attributes)) element.removeAttribute(attr.name)
+    if (block && lineHeight) {
+      const points = parseFloat(lineHeight)
+      element.setAttribute('data-line-leading', String(points))
+      element.style.lineHeight = points + 'pt'
+    }
+    if (element.tagName === 'OL') {
+      if (Number.isInteger(orderedStart) && orderedStart >= 1 && orderedStart <= 9999) element.setAttribute('start', String(orderedStart))
+      if (['1', 'a', 'A', 'i', 'I'].includes(orderedType)) element.setAttribute('type', orderedType)
+    }
+    if (enclosed !== null && element.tagName === 'SPAN') {
+      const replacement = enclosedNode(doc, enclosed)
+      element.replaceWith(replacement)
+      element = replacement
+    }
+    for (const [key, css] of retained) if (css) element.style.setProperty(key, css)
+    // Remove meaningless empty attribute-less spans
+    if (element.tagName === 'SPAN' && !element.attributes.length) {
+      element.replaceWith(...Array.from(element.childNodes))
+    }
+  }
+  if (convertTextBlanks) {
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT),
+      texts: Text[] = []
+    while (walker.nextNode()) texts.push(walker.currentNode as Text)
+    for (const text of texts) {
+      if (text.parentElement?.closest('[data-answer-line],[data-enclosed-text]')) continue
+      const underlined = !!text.parentElement?.closest('u,[style*="underline"]')
+      const blank = underlined ? /(_(?:[ \t\u00a0]*_)+|[ \t\u00a0]{2,})/g : /(_(?:[ \t\u00a0]*_)+)/g
+      const parts = text.data.split(blank)
+      if (parts.length === 1) continue
+      const fragment = doc.createDocumentFragment()
+      parts.forEach((part, i) => fragment.append(i % 2 ? answerLine(doc, part.length * (part.includes('_') ? 1.42 : 0.71)) : part))
+      text.replaceWith(fragment)
+    }
   }
   return doc.body.innerHTML
 }
 
-type Props={value:string;onChange:(value:string)=>void;readOnly?:boolean;toolbarHost?:HTMLElement|null;autoFocus?:boolean;textStyle?:React.CSSProperties}
+export type RichEditorProps = {
+  value: string
+  onChange: (value: string) => void
+  readOnly?: boolean
+  toolbarHost?: HTMLElement | null
+  autoFocus?: boolean
+  textStyle?: React.CSSProperties
+  availableWidthMm?: number
+  availableHeightMm?: number
+  onRequestClose?: () => void
+  onApplyMeta?: (meta: { lines?: number; points?: number }) => void
+  extraToolbar?: React.ReactNode
+}
 
-function fitLines(root:HTMLElement){
-  for(const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]')){
-    const block=line.parentElement?.closest<HTMLElement>('p,div,li,td,th')??root
-    // Give the probe one layout unit so consecutive fills wrap onto distinct rows.
-    line.style.width='0.015625px'
-    const rect=block.getBoundingClientRect(),css=getComputedStyle(block)
-    // The paper editor lives in a scaled SVG. Convert viewport pixels back to layout pixels.
-    const rightInset=parseFloat(css.paddingRight)+parseFloat(css.borderRightWidth)
-    const leftInset=parseFloat(css.paddingLeft)+parseFloat(css.borderLeftWidth)
-    const boxWidth=parseFloat(css.width)+(css.boxSizing==='border-box'?0:leftInset+rightInset)
-    const scale=rect.width/boxWidth
-    if(!Number.isFinite(scale)||scale<=0)continue
-    const right=(rect.right-line.getBoundingClientRect().left)/scale
-    line.style.width=Math.max(0,Math.floor((right-rightInset)*64)/64)+'px'
+function fitLines(root: HTMLElement) {
+  for (const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]')) {
+    const block = line.parentElement?.closest<HTMLElement>('p,div,li,td,th') ?? root
+    line.style.width = '0.015625px'
+    const rect = block.getBoundingClientRect(),
+      css = getComputedStyle(block)
+    const rightInset = parseFloat(css.paddingRight) + parseFloat(css.borderRightWidth)
+    const leftInset = parseFloat(css.paddingLeft) + parseFloat(css.borderLeftWidth)
+    const boxWidth = parseFloat(css.width) + (css.boxSizing === 'border-box' ? 0 : leftInset + rightInset)
+    const scale = rect.width / boxWidth
+    if (!Number.isFinite(scale) || scale <= 0) continue
+    const right = (rect.right - line.getBoundingClientRect().left) / scale
+    line.style.width = Math.max(0, Math.floor((right - rightInset) * 64) / 64) + 'px'
   }
 }
 
-type Bookmark={start:number[];startOffset:number;end:number[];endOffset:number}
-type Snapshot={html:string;selection:Bookmark|null}
-function nodePath(root:Node,node:Node){const path:number[]=[];while(node!==root&&node.parentNode){const parent=node.parentNode;path.unshift(Array.prototype.indexOf.call(parent.childNodes,node));node=parent}return path}
-function followPath(root:Node,path:number[]){let node=root;for(const index of path){const child=node.childNodes[index];if(!child)break;node=child}return node}
-function bookmark(root:HTMLElement,range:Range|null):Bookmark|null{return range&&root.contains(range.commonAncestorContainer)?{start:nodePath(root,range.startContainer),startOffset:range.startOffset,end:nodePath(root,range.endContainer),endOffset:range.endOffset}:null}
-function restore(root:HTMLElement,mark:Bookmark|null){
-  const range=document.createRange(),limit=(node:Node)=>node.nodeType===Node.TEXT_NODE?(node.textContent||'').length:node.childNodes.length
-  if(mark){const start=followPath(root,mark.start),end=followPath(root,mark.end);range.setStart(start,Math.min(mark.startOffset,limit(start)));range.setEnd(end,Math.min(mark.endOffset,limit(end)))}
-  else{range.selectNodeContents(root);range.collapse(false)}
-  const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);return range
+type Bookmark = { start: number[]; startOffset: number; end: number[]; endOffset: number }
+type Snapshot = { html: string; selection: Bookmark | null }
+function nodePath(root: Node, node: Node) {
+  const path: number[] = []
+  while (node !== root && node.parentNode) {
+    const parent = node.parentNode
+    path.unshift(Array.prototype.indexOf.call(parent.childNodes, node))
+    node = parent
+  }
+  return path
+}
+function followPath(root: Node, path: number[]) {
+  let node = root
+  for (const index of path) {
+    const child = node.childNodes[index]
+    if (!child) break
+    node = child
+  }
+  return node
+}
+function bookmark(root: HTMLElement, range: Range | null): Bookmark | null {
+  return range && root.contains(range.commonAncestorContainer)
+    ? { start: nodePath(root, range.startContainer), startOffset: range.startOffset, end: nodePath(root, range.endContainer), endOffset: range.endOffset }
+    : null
+}
+function restore(root: HTMLElement, mark: Bookmark | null) {
+  const range = document.createRange()
+  const limit = (node: Node) => (node.nodeType === Node.TEXT_NODE ? (node.textContent || '').length : node.childNodes.length)
+  if (mark) {
+    const start = followPath(root, mark.start)
+    const end = followPath(root, mark.end)
+    range.setStart(start, Math.min(mark.startOffset, limit(start)))
+    range.setEnd(end, Math.min(mark.endOffset, limit(end)))
+  } else {
+    range.selectNodeContents(root)
+    range.collapse(false)
+  }
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  return range
 }
 
-export function RichEditor({value,onChange,readOnly=false,toolbarHost,autoFocus=false,textStyle}:Props){
-  const {message}=App.useApp()
-  const editor=useRef<HTMLDivElement>(null),lastRange=useRef<Range|null>(null),lastValue=useRef<string|null>(null),lastHtml=useRef(''),composing=useRef(false)
-  const history=useRef(new EditorHistory<Snapshot>())
-  const [length,setLength]=useState(30),[lineCount,setLineCount]=useState(1),[lineNumber,setLineNumber]=useState('none'),[numberStart,setNumberStart]=useState(1)
-  const [font,setFont]=useState(''),[fontSize,setFontSize]=useState(parseFloat(String(textStyle?.fontSize??13))),[textColor,setTextColor]=useState('#000000'),[highlight,setHighlight]=useState('#FFFF00')
-  const [formats,setFormats]=useState<Record<string,boolean>>({}),[paragraphOpen,setParagraphOpen]=useState(false),[enclosureOpen,setEnclosureOpen]=useState(false),[circleText,setCircleText]=useState('')
-  const [tableRows,setTableRows]=useState(2),[tableColumns,setTableColumns]=useState(2)
-  const [paragraph,setParagraph]=useState({left:0,right:0,first:0,before:0,after:3,leading:parseFloat(String(textStyle?.lineHeight??20)),align:'left'})
-  useLayoutEffect(()=>{
-    const root=editor.current;if(!root||lastValue.current===value)return
-    const html=cleanHtml(value);root.innerHTML=html;lastHtml.current=html;lastValue.current=value;lastRange.current=null
-    history.current.reset({html,selection:null});fitLines(root)
-  },[value])
-  useLayoutEffect(()=>{
-    const root=editor.current;if(!root)return
-    const observer=new ResizeObserver(()=>fitLines(root));observer.observe(root)
-    return()=>observer.disconnect()
-  },[textStyle?.fontSize,textStyle?.lineHeight])
-  useEffect(()=>{
-    let cancelled=false
-    const refit=()=>{if(!cancelled&&editor.current)fitLines(editor.current)}
-    void document.fonts.ready.then(refit).catch(()=>{})
-    document.fonts.addEventListener('loadingdone',refit)
-    return()=>{cancelled=true;document.fonts.removeEventListener('loadingdone',refit)}
-  },[])
-  function remember(){
-    const root=editor.current,selection=window.getSelection()
-    if(!root||!selection?.rangeCount)return
-    const range=selection.getRangeAt(0);if(!root.contains(range.commonAncestorContainer))return
-    lastRange.current=range.cloneRange()
-    let anchor=range.startContainer
-    if(anchor.nodeType===Node.ELEMENT_NODE&&anchor.childNodes[range.startOffset])anchor=anchor.childNodes[range.startOffset]
-    const element=(anchor.nodeType===Node.ELEMENT_NODE?anchor:anchor.parentElement) as HTMLElement|null
-    if(element){const css=getComputedStyle(element);setFont(paperFont(css.fontFamily));setFontSize(Math.round(parseFloat(css.fontSize)*.75*100)/100);setTextColor(hexColor(css.color)||'#000000')}
-    setFormats(Object.fromEntries(['bold','italic','underline','strikeThrough','superscript','subscript','insertOrderedList','insertUnorderedList'].map(command=>[command,document.queryCommandState(command)])))
-  }
-  useEffect(()=>{document.addEventListener('selectionchange',remember);return()=>document.removeEventListener('selectionchange',remember)},[])
-  useEffect(()=>{if(autoFocus)editor.current?.focus({preventScroll:true})},[autoFocus])
-  function changed(group='command'){
-    const root=editor.current;if(!root)return
-    for(const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]'))line.style.removeProperty('width')
-    remember();const html=cleanHtml(root.innerHTML),selection=bookmark(root,lastRange.current)
-    if(html!==lastHtml.current){history.current.record({html,selection},group);lastHtml.current=html;lastValue.current=html;onChange(html)}
+type OpenPopover = null | 'paragraph' | 'line' | 'symbol' | 'enclosure' | 'table' | 'color' | 'highlight' | 'smart'
+
+export function RichEditor({
+  value,
+  onChange,
+  readOnly = false,
+  toolbarHost,
+  autoFocus = false,
+  textStyle,
+  availableWidthMm = 180,
+  onRequestClose,
+  onApplyMeta,
+  extraToolbar,
+}: RichEditorProps) {
+  const { message } = App.useApp()
+  const baseFontSize = parseFloat(String(textStyle?.fontSize ?? 13)) || 13
+  const baseLeading = parseFloat(String(textStyle?.lineHeight ?? 20)) || 20
+  const editor = useRef<HTMLDivElement>(null)
+  const sizeInputRef = useRef<HTMLInputElement>(null)
+  const lastRange = useRef<Range | null>(null)
+  const lastValue = useRef<string | null>(null)
+  const lastHtml = useRef('')
+  const composing = useRef(false)
+  const editingEnclosureRef = useRef<HTMLElement | null>(null)
+  const history = useRef(new EditorHistory<Snapshot>())
+
+  const [length, setLength] = useState(30)
+  const [lineCount, setLineCount] = useState(1)
+  const [lineNumber, setLineNumber] = useState('none')
+  const [numberStart, setNumberStart] = useState(1)
+  const [font, setFont] = useState('')
+  const [fontSize, setFontSize] = useState(baseFontSize)
+  const [textColor, setTextColor] = useState('#000000')
+  const [highlight, setHighlight] = useState('#FFFF00')
+  const [activeHighlight, setActiveHighlight] = useState('')
+  const [currentLeading, setCurrentLeading] = useState('')
+  const [formats, setFormats] = useState<Record<string, boolean>>({})
+  const [openPopover, setOpenPopover] = useState<OpenPopover>(null)
+  const [circleText, setCircleText] = useState('')
+  const [editingEnclosure, setEditingEnclosure] = useState(false)
+  const [tableRows, setTableRows] = useState(2)
+  const [tableColumns, setTableColumns] = useState(2)
+  const [autoContinue, setAutoContinue] = useState(true)
+  const [autoCleanPaste, setAutoCleanPaste] = useState(true)
+  const [contentSnapshot, setContentSnapshot] = useState(value)
+  const [paragraph, setParagraph] = useState({ left: 0, right: 0, first: 0, before: 0, after: 3, leading: baseLeading, align: 'left' })
+
+  const analysis = useMemo(
+    () => analyzeRichContent(contentSnapshot, { fontSize: baseFontSize }),
+    [contentSnapshot, baseFontSize],
+  )
+  const smartHintsCount =
+    analysis.blanks +
+    analysis.inlineSubQuestions +
+    analysis.tabOrPipeTables +
+    analysis.formulas +
+    analysis.manualSpaceIndents
+
+  useLayoutEffect(() => {
+    const root = editor.current
+    if (!root || lastValue.current === value) return
+    const html = cleanHtml(value, { baseFontSize })
+    root.innerHTML = html
+    lastHtml.current = html
+    lastValue.current = value
+    lastRange.current = null
+    setContentSnapshot(html)
+    history.current.reset({ html, selection: null })
     fitLines(root)
-  }
-  function rangeForEdit(){
-    const root=editor.current;if(!root||readOnly)return
-    remember();root.focus({preventScroll:true})
-    if(lastRange.current&&root.contains(lastRange.current.commonAncestorContainer))return lastRange.current
-    const range=document.createRange();range.selectNodeContents(root);range.collapse(false);return range
-  }
-  function select(range:Range,commit=true){const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);lastRange.current=range.cloneRange();if(commit)changed()}
-  function undo(redo=false){
-    const root=editor.current;if(!root||readOnly)return
-    const snapshot=redo?history.current.redo():history.current.undo();if(!snapshot)return
-    root.innerHTML=snapshot.html;root.focus({preventScroll:true});lastRange.current=restore(root,snapshot.selection)
-    lastHtml.current=snapshot.html;lastValue.current=snapshot.html;fitLines(root);remember();onChange(snapshot.html)
-  }
-  function command(name:string){const range=rangeForEdit();if(!range)return;select(range,false);document.execCommand('styleWithCSS',false,'true');document.execCommand(name);remember();changed()}
-  function insert(html:string){
-    const range=rangeForEdit();if(!range)return
-    range.deleteContents();const fragment=range.createContextualFragment(cleanHtml(html)),last=fragment.lastChild;range.insertNode(fragment)
-    if(last)range.setStartAfter(last);range.collapse(true);select(range)
-  }
-  function insertText(text:string){const node=document.createElement('span');node.textContent=text;insert(node.innerHTML)}
-  function inlineStyle(property:string,css:string){
-    const root=editor.current,range=rangeForEdit();if(!root||!range)return
-    if(range.collapsed){const span=document.createElement('span');span.style.setProperty(property,css);span.textContent='\u200b';range.insertNode(span);range.setStart(span.firstChild!,1);range.collapse(true);select(range);return}
-    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes:Text[]=[]
-    while(walker.nextNode()){const node=walker.currentNode as Text;if(range.intersectsNode(node)&&!node.parentElement?.closest('[contenteditable="false"]'))nodes.push(node)}
-    const wrappers:HTMLElement[]=[]
-    for(const node of nodes.reverse()){
-      const start=node===range.startContainer?range.startOffset:0,end=node===range.endContainer?range.endOffset:node.length
-      if(end<=start)continue
-      const part=node.splitText(start);part.splitText(end-start)
-      const span=document.createElement('span');span.style.setProperty(property,css);part.replaceWith(span);span.append(part);wrappers.unshift(span)
+  }, [value, baseFontSize])
+
+  useLayoutEffect(() => {
+    const root = editor.current
+    if (!root) return
+    const observer = new ResizeObserver(() => fitLines(root))
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [textStyle?.fontSize, textStyle?.lineHeight])
+
+  useEffect(() => {
+    let cancelled = false
+    const refit = () => {
+      if (!cancelled && editor.current) fitLines(editor.current)
     }
-    for(const token of root.querySelectorAll<HTMLElement>('[data-enclosed-text]'))if(range.intersectsNode(token))token.style.setProperty(property,css)
-    if(wrappers.length){range.setStartBefore(wrappers[0]);range.setEndAfter(wrappers[wrappers.length-1])}
-    select(range)
-  }
-  function blocksForEdit(range:Range){
-    const root=editor.current!;let blocks=[...root.querySelectorAll<HTMLElement>('p,div,li,td,th')].filter(block=>range.intersectsNode(block)&&!block.querySelector('p,div,li'))
-    if(range.collapsed){const block=(range.startContainer.nodeType===Node.ELEMENT_NODE?range.startContainer as Element:range.startContainer.parentElement)?.closest<HTMLElement>('p,div,li,td,th');blocks=block&&block!==root&&root.contains(block)?[block]:[]}
-    if(!blocks.length){select(range,false);document.execCommand('formatBlock',false,'p');remember();const block=lastRange.current?.startContainer.parentElement?.closest<HTMLElement>('p,div,li,td,th');if(block&&block!==root)blocks=[block]}
-    return blocks
-  }
-  function blockStyle(property:string,css:string){const range=rangeForEdit();if(!range)return;for(const block of blocksForEdit(range))block.style.setProperty(property,css);remember();changed()}
-  function indent(offset:number){const range=rangeForEdit();if(!range)return;for(const block of blocksForEdit(range)){const current=parseFloat(pointLength(block.style.marginLeft,0,144))||0;block.style.marginLeft=Math.max(0,Math.min(144,current+offset))+'pt'}remember();changed()}
-  function clearFormat(){const range=rangeForEdit();if(!range)return;select(range,false);document.execCommand('removeFormat');for(const block of blocksForEdit(range)){block.removeAttribute('style');block.removeAttribute('data-line-leading')}remember();changed()}
-  function openParagraph(open:boolean){
-    setParagraphOpen(open);if(!open)return
-    const range=lastRange.current,root=editor.current;if(!range||!root)return
-    const block=(range.startContainer.nodeType===Node.ELEMENT_NODE?range.startContainer as Element:range.startContainer.parentElement)?.closest<HTMLElement>('p,div,li,td,th');if(!block)return
-    const css=getComputedStyle(block),points=(text:string)=>Math.round((parseFloat(text)||0)*.75*100)/100
-    setParagraph({left:points(css.marginLeft),right:points(css.marginRight),first:points(css.textIndent),before:points(css.marginTop),after:points(css.marginBottom),leading:points(css.lineHeight)||parseFloat(String(textStyle?.lineHeight??20)),align:['left','center','right','justify'].includes(css.textAlign)?css.textAlign:'left'})
-  }
-  function applyParagraph(){
-    const range=rangeForEdit();if(!range)return
-    const settings={...paragraph,left:paragraphIndent(paragraph.left,paragraph.first)}
-    for(const block of blocksForEdit(range)){
-      block.style.textAlign=settings.align
-      for(const [key,property] of [['left','margin-left'],['right','margin-right'],['first','text-indent'],['before','margin-top'],['after','margin-bottom']] as const)block.style.setProperty(property,settings[key]+'pt')
-      block.dataset.lineLeading=String(settings.leading);block.style.lineHeight=settings.leading+'pt'
+    void document.fonts.ready.then(refit).catch(() => {})
+    document.fonts.addEventListener('loadingdone', refit)
+    return () => {
+      cancelled = true
+      document.fonts.removeEventListener('loadingdone', refit)
     }
-    setParagraph(settings);setParagraphOpen(false);remember();changed()
-  }
-  function setLineHeight(points:string){
-    const range=rangeForEdit(),root=editor.current,sel=window.getSelection()
-    if(!range||!root||!sel)return
-    range.collapse(true)
-    sel.removeAllRanges();sel.addRange(range)
-    const anchor=range.startContainer
-    const block=(anchor.nodeType===1?anchor as Element:anchor.parentElement)?.closest<HTMLElement>('p,div,li,td,th')
-    if(!block||!root.contains(block))return
-    // Use the displayed line boundaries, including soft wraps inside Word paragraphs.
-    sel.modify('move','backward','lineboundary')
-    sel.modify('extend','forward','lineboundary')
-    const lineRange=sel.getRangeAt(0).cloneRange()
-    if(!block.contains(lineRange.commonAncestorContainer))return
-    const before=document.createRange(),after=document.createRange()
-    before.selectNodeContents(block);before.setEnd(lineRange.startContainer,lineRange.startOffset)
-    after.selectNodeContents(block);after.setStart(lineRange.endContainer,lineRange.endOffset)
-    const prefix=before.cloneContents(),suffix=after.cloneContents()
-    const line=document.createElement('div')
-    line.append(lineRange.cloneContents())
-    if(!line.hasChildNodes())line.append(document.createElement('br'))
-    if(points){line.dataset.lineLeading=points;line.style.lineHeight=points+'pt'}
-    const fragment=document.createDocumentFragment()
-    function appendSide(content:DocumentFragment,first:boolean){
-      const edge=first?content.lastChild:content.firstChild
-      if(edge instanceof HTMLBRElement)edge.remove()
-      if(!content.textContent&&!content.querySelector('br,table,[data-answer-line]'))return
-      if(block===root||['TD','TH','LI'].includes(block!.tagName)){
-        const wrapper=document.createElement('div')
-        if(content.querySelector('div,p,table'))fragment.append(content)
-        else {wrapper.append(content);fragment.append(wrapper)}
-      }else{
-        const wrapper=block!.cloneNode(false) as HTMLElement
-        wrapper.append(content);fragment.append(wrapper)
+  }, [])
+
+  function remember() {
+    const root = editor.current
+    const selection = window.getSelection()
+    if (!root || !selection?.rangeCount) return
+    const range = selection.getRangeAt(0)
+    if (!root.contains(range.commonAncestorContainer)) return
+    lastRange.current = range.cloneRange()
+    let anchor: Node = range.startContainer
+    if (anchor.nodeType === Node.ELEMENT_NODE && anchor.childNodes[range.startOffset]) {
+      anchor = anchor.childNodes[range.startOffset]
+    }
+    const element = (anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement) as HTMLElement | null
+    if (element) {
+      const css = getComputedStyle(element)
+      // Walk up inside editor to find explicit font-family override rather than reading inherited default
+      let explicitFont = ''
+      let explicitBg = ''
+      let cur: HTMLElement | null = element
+      while (cur && cur !== root) {
+        if (!explicitFont && cur.style.fontFamily) explicitFont = paperFont(cur.style.fontFamily)
+        if (!explicitBg && cur.style.backgroundColor) explicitBg = hexColor(cur.style.backgroundColor)
+        cur = cur.parentElement
+      }
+      setFont(explicitFont)
+      setActiveHighlight(explicitBg)
+      if (explicitBg) setHighlight(explicitBg)
+      if (document.activeElement !== sizeInputRef.current) {
+        setFontSize(Math.round(parseFloat(css.fontSize) * 0.75 * 100) / 100)
+      }
+      setTextColor(hexColor(css.color) || '#000000')
+      const block = element.closest<HTMLElement>('p,div,li,td,th')
+      if (block && block !== root && root.contains(block)) {
+        const leading = block.dataset.lineLeading || (block.style.lineHeight ? String(parseFloat(pointLength(block.style.lineHeight, 6, 72) || '0') || '') : '')
+        setCurrentLeading(leading)
+      } else {
+        setCurrentLeading('')
       }
     }
-    appendSide(prefix,true);fragment.append(line);appendSide(suffix,false)
-    if(block===root||['TD','TH','LI'].includes(block.tagName))block.replaceChildren(fragment)
-    else block.replaceWith(fragment)
-    range.selectNodeContents(line);range.collapse(false);select(range)
+    setFormats(
+      Object.fromEntries(
+        ['bold', 'italic', 'underline', 'strikeThrough', 'superscript', 'subscript', 'insertOrderedList', 'insertUnorderedList'].map(cmd => [
+          cmd,
+          document.queryCommandState(cmd),
+        ]),
+      ),
+    )
   }
-  function pastePlain(text:string){const wrapper=document.createElement('div');for(const line of text.split(/\r?\n/)){const paragraph=document.createElement('p');paragraph.textContent=line;if(!line)paragraph.append(document.createElement('br'));wrapper.append(paragraph)}insert(wrapper.innerHTML)}
-  function editTable(action:string){
-    const range=rangeForEdit(),root=editor.current;if(!range||!root)return
-    const cell=(range.startContainer.nodeType===Node.ELEMENT_NODE?range.startContainer as Element:range.startContainer.parentElement)?.closest<HTMLTableCellElement>('td,th'),table=cell?.closest<HTMLTableElement>('table')
-    if(!cell||!table||!root.contains(table))return
-    const row=cell.parentElement as HTMLTableRowElement,column=cell.cellIndex,rowIndex=row.rowIndex
-    let target:HTMLElement|undefined
-    if(action==='table'||action==='row-delete'&&table.rows.length===1||action==='column-delete'&&row.cells.length===1){const after=document.createElement('p');after.append(document.createElement('br'));table.replaceWith(after);target=after}
-    else if(action==='row-before'||action==='row-after'){const added=table.insertRow(rowIndex+(action==='row-after'?1:0));for(let index=0;index<row.cells.length;index++)added.insertCell().append(document.createElement('br'));target=added.cells[Math.min(column,added.cells.length-1)]}
-    else if(action==='row-delete'){table.deleteRow(rowIndex);target=table.rows[Math.min(rowIndex,table.rows.length-1)]?.cells[column]}
-    else if(action==='column-before'||action==='column-after'){const index=column+(action==='column-after'?1:0);for(const item of Array.from(table.rows))item.insertCell(Math.min(index,item.cells.length)).append(document.createElement('br'));target=table.rows[rowIndex]?.cells[index]}
-    else if(action==='column-delete'){for(const item of Array.from(table.rows))if(item.cells[column])item.deleteCell(column);target=table.rows[rowIndex]?.cells[Math.max(0,column-1)]}
-    if(target){range.selectNodeContents(target);range.collapse(true);select(range)}else changed()
+
+  useEffect(() => {
+    document.addEventListener('selectionchange', remember)
+    return () => document.removeEventListener('selectionchange', remember)
+  }, [])
+
+  useEffect(() => {
+    if (autoFocus) editor.current?.focus({ preventScroll: true })
+  }, [autoFocus])
+
+  function stripTypingAnchors(root: HTMLElement) {
+    for (const span of Array.from(root.querySelectorAll<HTMLElement>('[data-caret-anchor]'))) {
+      const clean = stripZeroWidth(span.textContent || '')
+      if (clean) {
+        span.removeAttribute('data-caret-anchor')
+        // Update text node only if it actually contained zero-width characters
+        for (const child of Array.from(span.childNodes)) {
+          if (child.nodeType === Node.TEXT_NODE && /[\u200b\ufeff]/.test(child.textContent || '')) {
+            child.textContent = stripZeroWidth(child.textContent || '')
+          }
+        }
+      }
+    }
   }
-  function insertTable(){const table=document.createElement('table'),rows=Math.max(1,Math.min(30,Math.trunc(tableRows||2))),columns=Math.max(1,Math.min(12,Math.trunc(tableColumns||2)));for(let row=0;row<rows;row++){const line=table.insertRow();for(let column=0;column<columns;column++)line.insertCell().append(document.createElement('br'))}insert(table.outerHTML+'<p><br></p>')}
-  function insertLines(){const fragment=document.createElement('div'),count=Math.max(1,Math.min(100,Math.trunc(lineCount||1)));for(let index=0;index<count;index++){const line=document.createElement('div');if(lineNumber!=='none'){const number=numberStart+index;line.append(lineNumber==='circle'&&number>=1&&number<=20?String.fromCodePoint(0x2460+number-1):lineNumber==='dot'?number+'. ':`（${number}）`)}line.append(answerLine(document,length));fragment.append(line)}insert(fragment.innerHTML)}
-  function insertEnclosure(){const error=enclosedTextError(circleText);if(error){message.warning(error);return}insert(enclosedNode(document,circleText).outerHTML);setEnclosureOpen(false)}
-  const preserve=(event:React.MouseEvent)=>event.preventDefault()
-  const tool=(label:string,action:()=>void,icon?:React.ReactNode,pressed?:boolean)=><Button size="small" icon={icon} aria-label={label} title={label} aria-pressed={pressed} disabled={readOnly} onMouseDown={preserve} onClick={action}>{!icon&&label}</Button>
-  const symbolGroups=paperSymbolGroups
-  const paragraphPanel=<div className="rich-tool-panel"><div className="rich-tool-panel-grid">{([{key:'left',label:'左缩进',min:0,max:144},{key:'right',label:'右缩进',min:0,max:144},{key:'first',label:'首行缩进',min:-72,max:144},{key:'before',label:'段前间距',min:0,max:72},{key:'after',label:'段后间距',min:0,max:72},{key:'leading',label:'段落行距',min:6,max:72}] as const).map(field=><label key={field.key}>{field.label}（磅）<InputNumber min={field.min} max={field.max} value={paragraph[field.key]} onChange={value=>{if(value!==null)setParagraph(current=>({...current,[field.key]:value}))}}/></label>)}<label>对齐<Select value={paragraph.align} options={[{value:'left',label:'左对齐'},{value:'center',label:'居中'},{value:'right',label:'右对齐'},{value:'justify',label:'两端对齐'}]} onChange={align=>setParagraph(current=>({...current,align}))}/></label></div><Button type="primary" size="small" style={{marginTop:12}} onMouseDown={preserve} onClick={applyParagraph}>应用段落设置</Button></div>
-  const linePanel=<Space direction="vertical" className="rich-tool-panel"><Space wrap><label>长度（毫米）<InputNumber min={1} max={400} value={length} onChange={value=>{if(value!==null)setLength(value)}}/></label><label>行数<InputNumber min={1} max={100} precision={0} value={lineCount} onChange={value=>{if(value!==null)setLineCount(value)}}/></label></Space><Space wrap><Select aria-label="答题线编号样式" value={lineNumber} options={[{value:'none',label:'无编号'},{value:'paren',label:'（1）'},{value:'circle',label:'①'},{value:'dot',label:'1.'}]} onChange={setLineNumber}/><label>起始序号<InputNumber min={1} max={9999} precision={0} value={numberStart} onChange={value=>{if(value!==null)setNumberStart(value)}}/></label></Space><Space>{tool('插入横线',insertLines)}{tool('当前行铺满',()=>insert(answerLine(document,'end').outerHTML))}</Space></Space>
-  const tablePanel=<Space direction="vertical" className="rich-tool-panel"><Space><label>行<InputNumber min={1} max={30} precision={0} value={tableRows} onChange={value=>{if(value!==null)setTableRows(value)}}/></label><label>列<InputNumber min={1} max={12} precision={0} value={tableColumns} onChange={value=>{if(value!==null)setTableColumns(value)}}/></label>{tool('插入表格',insertTable)}</Space><Typography.Text type="secondary">将光标放入单元格后，可增删行列。</Typography.Text><Space wrap>{[['row-before','上方插行'],['row-after','下方插行'],['column-before','左侧插列'],['column-after','右侧插列'],['row-delete','删除行'],['column-delete','删除列'],['table','删除表格']].map(([action,label])=><Button key={action} size="small" disabled={readOnly} onMouseDown={preserve} onClick={()=>editTable(action)}>{label}</Button>)}</Space></Space>
-  const enclosurePanel=<Space direction="vertical" className="rich-tool-panel"><label>带圈文字（1–8 字）<Input value={circleText} status={circleText&&enclosedTextError(circleText)?'error':undefined} aria-label="带圈文字内容" onChange={event=>setCircleText(event.target.value)} onPressEnter={insertEnclosure}/></label>{circleText&&enclosedTextError(circleText)&&<Typography.Text type="danger">{enclosedTextError(circleText)}</Typography.Text>}<Button type="primary" size="small" disabled={!!enclosedTextError(circleText)} onMouseDown={preserve} onClick={insertEnclosure}>插入带圈文字</Button></Space>
-  const toolbar=<Space size={4} wrap className="rich-tools" onPointerDownCapture={()=>remember()}>
-    <span className="rich-tools-group">{tool('撤销',()=>undo(),<UndoOutlined/>)}{tool('重做',()=>undo(true),<RedoOutlined/>)}</span>
-    <span className="rich-tools-group"><select aria-label="字体" value={font} disabled={readOnly} onChange={event=>{setFont(event.target.value);inlineStyle('font-family',event.target.value||'OMP Sans')}}><option value="">跟随整卡</option>{paperFonts.map(family=><option key={family.value} value={family.value}>{family.label}</option>)}</select><label>字号<input type="number" min={6} max={36} aria-label="字号（磅）" value={fontSize} disabled={readOnly} onChange={event=>setFontSize(Number(event.target.value))} onBlur={()=>{if(fontSize>=6&&fontSize<=36)inlineStyle('font-size',fontSize+'pt')}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur()}}}/></label></span>
-    <span className="rich-tools-group">{tool('粗体',()=>command('bold'),<BoldOutlined/>,formats.bold)}{tool('斜体',()=>command('italic'),<ItalicOutlined/>,formats.italic)}{tool('下划线',()=>command('underline'),<UnderlineOutlined/>,formats.underline)}{tool('删除线',()=>command('strikeThrough'),<StrikethroughOutlined/>,formats.strikeThrough)}{tool('上标',()=>command('superscript'),undefined,formats.superscript)}{tool('下标',()=>command('subscript'),undefined,formats.subscript)}</span>
-    <span className="rich-tools-group"><label>文字<input type="color" aria-label="文字颜色" value={textColor} disabled={readOnly} onChange={event=>{setTextColor(event.target.value);inlineStyle('color',event.target.value)}}/></label><label>底色<input type="color" aria-label="文字底色" value={highlight} disabled={readOnly} onChange={event=>{setHighlight(event.target.value);inlineStyle('background-color',event.target.value)}}/></label>{tool('清除格式',clearFormat)}</span>
-    <span className="rich-tools-group">{tool('左对齐',()=>blockStyle('text-align','left'),<AlignLeftOutlined/>)}{tool('居中',()=>blockStyle('text-align','center'),<AlignCenterOutlined/>)}{tool('右对齐',()=>blockStyle('text-align','right'),<AlignRightOutlined/>)}{tool('两端对齐',()=>blockStyle('text-align','justify'))}{tool('减少缩进',()=>indent(-18))}{tool('增加缩进',()=>indent(18))}{tool('编号列表',()=>command('insertOrderedList'),<OrderedListOutlined/>,formats.insertOrderedList)}{tool('项目符号',()=>command('insertUnorderedList'),<UnorderedListOutlined/>,formats.insertUnorderedList)}</span>
-    <label>当前行距<select aria-label="当前行距" value="" disabled={readOnly} onChange={event=>setLineHeight(event.target.value==='inherit'?'':event.target.value)}><option value="" disabled>设置</option><option value="inherit">跟随整卡</option>{[...new Set([fontSize,13,16,18,20,22,24,28,32,36,42,48,60,72])].filter(points=>points>=fontSize).sort((a,b)=>a-b).map(points=><option key={points} value={points}>{points} 磅</option>)}</select></label>
-    <Popover trigger="click" title="段落" open={paragraphOpen} onOpenChange={openParagraph} content={paragraphPanel}>{tool('段落设置',()=>{})}</Popover>
-    <Popover trigger="click" title="答题横线" content={linePanel}>{tool('横线',()=>{})}</Popover>
-    <Popover trigger="click" title="序号与特殊符号" content={<div className="rich-tool-panel"><Tabs size="small" items={symbolGroups.map(group=>({key:group.key,label:group.label,children:<div className="rich-symbol-grid">{group.symbols.map(symbol=><Button size="small" key={symbol} onMouseDown={preserve} disabled={readOnly} onClick={()=>insertText(symbol)}>{symbol}</Button>)}</div>}))}/></div>}>{tool('序号 / 符号',()=>{})}</Popover>
-    <Popover trigger="click" title="带圈文字" open={enclosureOpen} onOpenChange={open=>{setEnclosureOpen(open);if(open)setCircleText(window.getSelection()?.toString()||'')}} content={enclosurePanel}>{tool('带圈文字',()=>{})}</Popover>
-    <Popover trigger="click" title="表格" content={tablePanel}>{tool('表格',()=>{},<TableOutlined/>)}</Popover>
-  </Space>
-  return <>{toolbarHost?createPortal(toolbar,toolbarHost):toolbarHost===undefined?toolbar:null}<div ref={editor} className="rich-editor" style={textStyle} contentEditable={!readOnly} suppressContentEditableWarning role="textbox" aria-label="可粘贴 Word 内容的文字编辑框" data-placeholder="输入文字，或从 Word 粘贴" aria-multiline="true"
-    onBlur={remember} onPointerUp={()=>{history.current.breakGroup();remember()}} onKeyUp={remember}
-    onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false;remember();changed('typing')}}
-    onInput={()=>{if(!readOnly&&!composing.current){remember();changed('typing')}}}
-    onBeforeInput={event=>{const type=(event.nativeEvent as InputEvent).inputType;if(type==='historyUndo'||type==='historyRedo'){event.preventDefault();undo(type==='historyRedo')}}}
-    onKeyDown={event=>{
-      if(readOnly||event.nativeEvent.isComposing)return
-      if((event.ctrlKey||event.metaKey)&&!event.altKey){const key=event.key.toLowerCase();if(key==='z'||key==='y'){event.preventDefault();undo(key==='y'||event.shiftKey)}else if(['b','i','u'].includes(key)){event.preventDefault();command(({b:'bold',i:'italic',u:'underline'} as Record<string,string>)[key])}}
-    }}
-    onDoubleClick={event=>{const token=(event.target as Element).closest<HTMLElement>('[data-enclosed-text]');if(token&&editor.current?.contains(token)&&!readOnly){const range=document.createRange();range.selectNode(token);select(range,false);setCircleText(token.dataset.enclosedText||token.textContent||'');setEnclosureOpen(true)}}}
-    onPaste={event=>{event.preventDefault();if(readOnly)return;const html=event.clipboardData.getData('text/html');if(html)insert(html);else pastePlain(event.clipboardData.getData('text/plain'))}}/></>
+
+  function changed(group = 'command', normalizeDom = false) {
+    const root = editor.current
+    if (!root) return
+    stripTypingAnchors(root)
+    for (const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]')) line.style.removeProperty('width')
+    remember()
+    const html = cleanHtml(root.innerHTML, { baseFontSize, convertTextBlanks: group !== 'typing' })
+    if (normalizeDom && root.innerHTML !== html) {
+      root.innerHTML = html
+      lastRange.current = restore(root, null)
+    }
+    const selMark = bookmark(root, lastRange.current)
+    if (html !== lastHtml.current) {
+      history.current.record({ html, selection: selMark }, group)
+      lastHtml.current = html
+      lastValue.current = html
+      setContentSnapshot(html)
+      onChange(html)
+    }
+    fitLines(root)
+  }
+
+  function replaceEntireContent(nextHtml: string, statusMessage?: string) {
+    const root = editor.current
+    if (!root || readOnly) return
+    const cleaned = cleanHtml(nextHtml, { baseFontSize })
+    root.innerHTML = cleaned
+    root.focus({ preventScroll: true })
+    const range = document.createRange()
+    range.selectNodeContents(root)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    lastRange.current = range.cloneRange()
+    const selMark = bookmark(root, lastRange.current)
+    if (cleaned !== lastHtml.current) {
+      history.current.record({ html: cleaned, selection: selMark }, 'smart')
+      lastHtml.current = cleaned
+      lastValue.current = cleaned
+      setContentSnapshot(cleaned)
+      onChange(cleaned)
+    }
+    fitLines(root)
+    remember()
+    if (statusMessage) message.success(statusMessage)
+  }
+
+  function rangeForEdit() {
+    const root = editor.current
+    if (!root || readOnly) return
+    remember()
+    root.focus({ preventScroll: true })
+    if (lastRange.current && root.contains(lastRange.current.commonAncestorContainer)) return lastRange.current
+    const range = document.createRange()
+    range.selectNodeContents(root)
+    range.collapse(false)
+    return range
+  }
+
+  function select(range: Range, commit = true) {
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    lastRange.current = range.cloneRange()
+    if (commit) changed()
+  }
+
+  function undo(redo = false) {
+    const root = editor.current
+    if (!root || readOnly) return
+    const snapshot = redo ? history.current.redo() : history.current.undo()
+    if (!snapshot) return
+    root.innerHTML = snapshot.html
+    root.focus({ preventScroll: true })
+    lastRange.current = restore(root, snapshot.selection)
+    lastHtml.current = snapshot.html
+    lastValue.current = snapshot.html
+    setContentSnapshot(snapshot.html)
+    fitLines(root)
+    remember()
+    onChange(snapshot.html)
+  }
+
+  function command(name: string) {
+    const range = rangeForEdit()
+    if (!range) return
+    select(range, false)
+    const useCss = !['superscript', 'subscript', 'insertOrderedList', 'insertUnorderedList'].includes(name)
+    document.execCommand('styleWithCSS', false, useCss ? 'true' : 'false')
+    document.execCommand(name)
+    remember()
+    changed()
+  }
+
+  function insert(html: string, focusInsideSelector?: string) {
+    const range = rangeForEdit()
+    const root = editor.current
+    if (!range || !root) return
+    const cleaned = cleanHtml(html, { baseFontSize })
+    range.deleteContents()
+    const fragment = range.createContextualFragment(cleaned)
+    const hasBlocks = !!fragment.querySelector('p,div,table,ul,ol')
+    const hostBlock = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div')
+    if (hasBlocks && hostBlock && hostBlock !== root && root.contains(hostBlock) && !hostBlock.closest('td,th,li')) {
+      // Split host block so block fragments never nest inside <p>
+      const afterRange = document.createRange()
+      afterRange.selectNodeContents(hostBlock)
+      afterRange.setStart(range.startContainer, range.startOffset)
+      const trailing = afterRange.extractContents()
+      const firstInserted = fragment.firstElementChild
+      const lastInserted = fragment.lastElementChild
+      const targetCell = focusInsideSelector ? fragment.querySelector<HTMLElement>(focusInsideSelector) : null
+      hostBlock.after(fragment)
+      const trailingText = stripZeroWidth(trailing.textContent || '')
+      if (trailingText.trim() || trailing.querySelector('[data-answer-line],[data-enclosed-text],table')) {
+        const afterEl = hostBlock.cloneNode(false) as HTMLElement
+        afterEl.append(trailing)
+        ;(lastInserted || hostBlock).after(afterEl)
+      }
+      if (!stripZeroWidth(hostBlock.textContent || '').trim() && !hostBlock.querySelector('[data-answer-line],[data-enclosed-text],table')) {
+        hostBlock.remove()
+      }
+      if (targetCell) {
+        range.selectNodeContents(targetCell)
+        range.collapse(true)
+      } else if (lastInserted) {
+        range.selectNodeContents(lastInserted)
+        range.collapse(false)
+      } else if (firstInserted) {
+        range.setStartAfter(firstInserted)
+        range.collapse(true)
+      }
+      select(range)
+      return
+    }
+    const targetCell = focusInsideSelector ? fragment.querySelector<HTMLElement>(focusInsideSelector) : null
+    const last = fragment.lastChild
+    range.insertNode(fragment)
+    if (targetCell) {
+      range.selectNodeContents(targetCell)
+      range.collapse(true)
+    } else if (last) {
+      if (last instanceof HTMLElement && ['P', 'DIV'].includes(last.tagName)) {
+        range.selectNodeContents(last)
+        range.collapse(false)
+      } else {
+        range.setStartAfter(last)
+        range.collapse(true)
+      }
+    }
+    select(range)
+  }
+
+  function insertText(text: string) {
+    const node = document.createElement('span')
+    node.textContent = text
+    insert(node.innerHTML)
+  }
+
+  function inlineStyle(property: string, css: string) {
+    const root = editor.current,
+      range = rangeForEdit()
+    if (!root || !range) return
+    if (range.collapsed) {
+      const existingAnchor = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('[data-caret-anchor]')
+      if (existingAnchor && root.contains(existingAnchor)) {
+        if (css) existingAnchor.style.setProperty(property, css)
+        else existingAnchor.style.removeProperty(property)
+        remember()
+        return
+      }
+      if (!css) return
+      const span = document.createElement('span')
+      span.dataset.caretAnchor = '1'
+      span.style.setProperty(property, css)
+      span.textContent = '\u200b'
+      range.insertNode(span)
+      range.setStart(span.firstChild!, 1)
+      range.collapse(true)
+      select(range, false)
+      remember()
+      return
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT),
+      nodes: Text[] = []
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text
+      if (range.intersectsNode(node) && !node.parentElement?.closest('[contenteditable="false"]')) nodes.push(node)
+    }
+    const wrappers: HTMLElement[] = []
+    for (const node of nodes.reverse()) {
+      const start = node === range.startContainer ? range.startOffset : 0
+      const end = node === range.endContainer ? range.endOffset : node.length
+      if (end <= start) continue
+      const part = node.splitText(start)
+      part.splitText(end - start)
+      const parentSpan = part.parentElement?.tagName === 'SPAN' && part.parentElement.childNodes.length === 1 && !part.parentElement.dataset.enclosedText && !part.parentElement.dataset.answerLine
+        ? part.parentElement
+        : null
+      if (parentSpan) {
+        if (css) parentSpan.style.setProperty(property, css)
+        else parentSpan.style.removeProperty(property)
+        wrappers.unshift(parentSpan)
+      } else if (css) {
+        const span = document.createElement('span')
+        span.style.setProperty(property, css)
+        part.replaceWith(span)
+        span.append(part)
+        wrappers.unshift(span)
+      }
+    }
+    for (const token of root.querySelectorAll<HTMLElement>('[data-enclosed-text]')) {
+      if (range.intersectsNode(token)) {
+        if (css) token.style.setProperty(property, css)
+        else token.style.removeProperty(property)
+      }
+    }
+    if (wrappers.length) {
+      range.setStartBefore(wrappers[0])
+      range.setEndAfter(wrappers[wrappers.length - 1])
+    }
+    select(range)
+  }
+
+  function blocksForEdit(range: Range) {
+    const root = editor.current!
+    // Wrap loose direct child text/inline nodes into <p> so paragraph formatting always applies cleanly
+    const looseRuns: Node[][] = []
+    let currentRun: Node[] = []
+    for (const child of Array.from(root.childNodes)) {
+      const isBlock = child.nodeType === Node.ELEMENT_NODE && ['P', 'DIV', 'UL', 'OL', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes((child as Element).tagName)
+      if (isBlock) {
+        if (currentRun.length) {
+          looseRuns.push(currentRun)
+          currentRun = []
+        }
+      } else {
+        currentRun.push(child)
+      }
+    }
+    if (currentRun.length) looseRuns.push(currentRun)
+    for (const run of looseRuns) {
+      if (run.some(n => range.intersectsNode(n))) {
+        const p = document.createElement('p')
+        run[0].parentNode?.insertBefore(p, run[0])
+        for (const n of run) p.appendChild(n)
+        if (!p.hasChildNodes()) p.append(document.createElement('br'))
+      }
+    }
+
+    let blocks = [...root.querySelectorAll<HTMLElement>('p,div,li,td,th')].filter(block => range.intersectsNode(block) && !block.querySelector('p,div,li'))
+    if (range.collapsed) {
+      const block = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div,li,td,th')
+      blocks = block && block !== root && root.contains(block) ? [block] : []
+    }
+    if (!blocks.length) {
+      const p = document.createElement('p')
+      p.append(document.createElement('br'))
+      root.append(p)
+      range.selectNodeContents(p)
+      range.collapse(true)
+      blocks = [p]
+    }
+    return blocks
+  }
+
+  function blockStyle(property: string, css: string) {
+    const range = rangeForEdit()
+    if (!range) return
+    for (const block of blocksForEdit(range)) block.style.setProperty(property, css)
+    remember()
+    changed()
+  }
+
+  function indent(offset: number) {
+    const range = rangeForEdit()
+    if (!range) return
+    for (const block of blocksForEdit(range)) {
+      const current = parseFloat(pointLength(block.style.marginLeft, 0, 144)) || 0
+      const next = Math.max(0, Math.min(144, current + offset))
+      block.style.marginLeft = next + 'pt'
+      const first = parseFloat(pointLength(block.style.textIndent, -72, 144)) || 0
+      if (next + first < 0) block.style.textIndent = -next + 'pt'
+    }
+    remember()
+    changed()
+  }
+
+  function smartFirstLineOrHang() {
+    const range = rangeForEdit()
+    if (!range) return
+    for (const block of blocksForEdit(range)) {
+      const text = stripZeroWidth(block.textContent || '')
+      const startsEnclosed = !!block.querySelector(':scope > [data-enclosed-text]')
+      const detected = detectParagraphPrefix(text, startsEnclosed)
+      const blockSize = parseFloat(pointLength(block.style.fontSize || '', 6, 36)) || baseFontSize
+      if (detected) {
+        const hang = estimatePrefixWidthPt(detected.prefix, blockSize)
+        const currentLeft = parseFloat(pointLength(block.style.marginLeft, 0, 144)) || 0
+        if (Math.abs(currentLeft - hang) < 1 && parseFloat(block.style.textIndent || '0') < 0) {
+          block.style.marginLeft = '0pt'
+          block.style.textIndent = '0pt'
+        } else {
+          block.style.marginLeft = `${hang}pt`
+          block.style.textIndent = `-${hang}pt`
+        }
+      } else {
+        const twoChars = Math.round(blockSize * 2 * 10) / 10
+        const currentFirst = parseFloat(pointLength(block.style.textIndent, -72, 144)) || 0
+        block.style.marginLeft = '0pt'
+        block.style.textIndent = currentFirst > 0 ? '0pt' : `${twoChars}pt`
+      }
+    }
+    remember()
+    changed()
+  }
+
+  function clearFormat() {
+    const range = rangeForEdit()
+    const root = editor.current
+    if (!range || !root) return
+    select(range, false)
+    document.execCommand('removeFormat')
+    // Strip remaining inline spans inside selection (font-family, font-size, color, background-color)
+    for (const span of Array.from(root.querySelectorAll<HTMLElement>('span')).reverse()) {
+      if (!span.dataset.answerLine && !span.dataset.enclosedText && range.intersectsNode(span)) {
+        span.removeAttribute('style')
+      }
+    }
+    for (const block of blocksForEdit(range)) {
+      block.removeAttribute('style')
+      block.removeAttribute('data-line-leading')
+    }
+    remember()
+    changed()
+  }
+
+  function openParagraph(open: boolean) {
+    setOpenPopover(open ? 'paragraph' : null)
+    if (!open) return
+    const range = lastRange.current,
+      root = editor.current
+    if (!range || !root) return
+    const block = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div,li,td,th')
+    if (!block) return
+    const css = getComputedStyle(block),
+      points = (text: string) => Math.round((parseFloat(text) || 0) * 0.75 * 100) / 100
+    setParagraph({
+      left: points(css.marginLeft),
+      right: points(css.marginRight),
+      first: points(css.textIndent),
+      before: points(css.marginTop),
+      after: points(css.marginBottom),
+      leading: points(css.lineHeight) || baseLeading,
+      align: ['left', 'center', 'right', 'justify'].includes(css.textAlign) ? css.textAlign : 'left',
+    })
+  }
+
+  function applyParagraph() {
+    const range = rangeForEdit()
+    if (!range) return
+    const settings = { ...paragraph, left: paragraphIndent(paragraph.left, paragraph.first) }
+    for (const block of blocksForEdit(range)) {
+      block.style.textAlign = settings.align
+      for (const [key, property] of [
+        ['left', 'margin-left'],
+        ['right', 'margin-right'],
+        ['first', 'text-indent'],
+        ['before', 'margin-top'],
+        ['after', 'margin-bottom'],
+      ] as const) {
+        block.style.setProperty(property, settings[key] + 'pt')
+      }
+      block.dataset.lineLeading = String(settings.leading)
+      block.style.lineHeight = settings.leading + 'pt'
+    }
+    setParagraph(settings)
+    setOpenPopover(null)
+    remember()
+    changed()
+  }
+
+  function setLineHeight(points: string) {
+    const range = rangeForEdit()
+    if (!range) return
+    for (const block of blocksForEdit(range)) {
+      if (points) {
+        block.dataset.lineLeading = points
+        block.style.lineHeight = points + 'pt'
+      } else {
+        delete block.dataset.lineLeading
+        block.style.removeProperty('line-height')
+      }
+    }
+    setCurrentLeading(points)
+    remember()
+    changed()
+  }
+
+  function pastePlain(text: string) {
+    const wrapper = document.createElement('div')
+    for (const line of text.split(/\r?\n/)) {
+      const paragraph = document.createElement('p')
+      paragraph.textContent = line
+      if (!line) paragraph.append(document.createElement('br'))
+      wrapper.append(paragraph)
+    }
+    const rawHtml = wrapper.innerHTML
+    insert(autoCleanPaste ? applyAutoFormat(rawHtml, { fontSize: baseFontSize, availableWidthMm, autoIndent: false }) : rawHtml)
+  }
+
+  function editTable(action: string) {
+    const range = rangeForEdit(),
+      root = editor.current
+    if (!range || !root) return
+    const cell = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLTableCellElement>('td,th'),
+      table = cell?.closest<HTMLTableElement>('table')
+    if (!cell || !table || !root.contains(table)) {
+      message.info('请先将光标放入表格的任意单元格中')
+      return
+    }
+    const row = cell.parentElement as HTMLTableRowElement,
+      column = cell.cellIndex,
+      rowIndex = row.rowIndex
+    let target: HTMLElement | undefined
+    if (action === 'table' || (action === 'row-delete' && table.rows.length === 1) || (action === 'column-delete' && row.cells.length === 1)) {
+      const after = document.createElement('p')
+      after.append(document.createElement('br'))
+      table.replaceWith(after)
+      target = after
+    } else if (action === 'row-before' || action === 'row-after') {
+      const added = table.insertRow(rowIndex + (action === 'row-after' ? 1 : 0))
+      for (let index = 0; index < row.cells.length; index++) added.insertCell().append(document.createElement('br'))
+      target = added.cells[Math.min(column, added.cells.length - 1)]
+    } else if (action === 'row-delete') {
+      table.deleteRow(rowIndex)
+      target = table.rows[Math.min(rowIndex, table.rows.length - 1)]?.cells[column]
+    } else if (action === 'column-before' || action === 'column-after') {
+      const index = column + (action === 'column-after' ? 1 : 0)
+      for (const item of Array.from(table.rows)) item.insertCell(Math.min(index, item.cells.length)).append(document.createElement('br'))
+      target = table.rows[rowIndex]?.cells[index]
+    } else if (action === 'column-delete') {
+      for (const item of Array.from(table.rows)) if (item.cells[column]) item.deleteCell(column)
+      target = table.rows[rowIndex]?.cells[Math.max(0, column - 1)]
+    }
+    if (target) {
+      range.selectNodeContents(target)
+      range.collapse(true)
+      select(range)
+    } else {
+      changed()
+    }
+  }
+
+  function insertTable() {
+    const table = document.createElement('table'),
+      rows = Math.max(1, Math.min(30, Math.trunc(tableRows || 2))),
+      columns = Math.max(1, Math.min(12, Math.trunc(tableColumns || 2)))
+    for (let row = 0; row < rows; row++) {
+      const line = table.insertRow()
+      for (let column = 0; column < columns; column++) line.insertCell().append(document.createElement('br'))
+    }
+    insert(table.outerHTML + '<p><br></p>', 'td')
+    setOpenPopover(null)
+  }
+
+  function insertLines() {
+    const fragment = document.createElement('div'),
+      count = Math.max(1, Math.min(100, Math.trunc(lineCount || 1)))
+    for (let index = 0; index < count; index++) {
+      const line = document.createElement('p')
+      if (lineNumber !== 'none') {
+        const number = numberStart + index
+        line.append(lineNumber === 'circle' && number >= 1 && number <= 20 ? String.fromCodePoint(0x2460 + number - 1) : lineNumber === 'dot' ? number + '. ' : `（${number}）`)
+      }
+      line.append(answerLine(document, length))
+      fragment.append(line)
+    }
+    insert(fragment.innerHTML)
+    setOpenPopover(null)
+  }
+
+  function openEnclosurePopover(open: boolean) {
+    setOpenPopover(open ? 'enclosure' : null)
+    if (!open) {
+      editingEnclosureRef.current = null
+      setEditingEnclosure(false)
+      return
+    }
+    const root = editor.current
+    const sel = window.getSelection()
+    const range = sel?.rangeCount && root?.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : lastRange.current
+    const anchorEl = range
+      ? (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('[data-enclosed-text]')
+      : null
+    if (anchorEl && root?.contains(anchorEl)) {
+      editingEnclosureRef.current = anchorEl
+      setEditingEnclosure(true)
+      setCircleText(anchorEl.dataset.enclosedText || anchorEl.textContent || '')
+    } else {
+      editingEnclosureRef.current = null
+      setEditingEnclosure(false)
+      setCircleText(stripZeroWidth(range?.toString() || ''))
+    }
+  }
+
+  function insertEnclosure() {
+    const error = enclosedTextError(circleText)
+    if (error) {
+      message.warning(error)
+      return
+    }
+    const root = editor.current
+    const target = editingEnclosureRef.current
+    if (target && root?.contains(target)) {
+      const replacement = enclosedNode(document, circleText)
+      // Preserve inline styles such as color/font-size on the circled span
+      if (target.getAttribute('style')) replacement.setAttribute('style', target.getAttribute('style')!)
+      target.replaceWith(replacement)
+      const range = document.createRange()
+      range.setStartAfter(replacement)
+      range.collapse(true)
+      editingEnclosureRef.current = null
+      setEditingEnclosure(false)
+      setOpenPopover(null)
+      select(range)
+      return
+    }
+    insert(enclosedNode(document, circleText).outerHTML)
+    setOpenPopover(null)
+  }
+
+  function unwrapEnclosure() {
+    const root = editor.current
+    const target = editingEnclosureRef.current
+    if (!target || !root?.contains(target)) return
+    const textNode = document.createTextNode(target.dataset.enclosedText || target.textContent || '')
+    target.replaceWith(textNode)
+    const range = document.createRange()
+    range.setStartAfter(textNode)
+    range.collapse(true)
+    editingEnclosureRef.current = null
+    setEditingEnclosure(false)
+    setOpenPopover(null)
+    select(range)
+  }
+
+  function commitFontSize(nextSize: number) {
+    if (!Number.isFinite(nextSize) || nextSize < 6 || nextSize > 36) return
+    setFontSize(nextSize)
+    inlineStyle('font-size', nextSize + 'pt')
+  }
+
+  function handleTabKey(event: React.KeyboardEvent) {
+    const root = editor.current
+    const sel = window.getSelection()
+    if (!root || !sel?.rangeCount) return false
+    const range = sel.getRangeAt(0)
+    if (!root.contains(range.commonAncestorContainer)) return false
+    const cell = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLTableCellElement>('td,th')
+    const table = cell?.closest<HTMLTableElement>('table')
+    if (cell && table && root.contains(table)) {
+      event.preventDefault()
+      const allCells = Array.from(table.querySelectorAll<HTMLTableCellElement>('td,th'))
+      const idx = allCells.indexOf(cell)
+      const nextIdx = event.shiftKey ? idx - 1 : idx + 1
+      let targetCell: HTMLElement | undefined = allCells[nextIdx]
+      if (!targetCell && !event.shiftKey) {
+        const added = table.insertRow()
+        for (let i = 0; i < (table.rows[0]?.cells.length || 1); i++) added.insertCell().append(document.createElement('br'))
+        targetCell = added.cells[0]
+        changed()
+      }
+      if (targetCell) {
+        const nextRange = document.createRange()
+        nextRange.selectNodeContents(targetCell)
+        nextRange.collapse(false)
+        select(nextRange, false)
+      }
+      return true
+    }
+    event.preventDefault()
+    if (event.shiftKey) indent(-18)
+    else smartFirstLineOrHang()
+    return true
+  }
+
+  function handleSmartEnter(event: React.KeyboardEvent) {
+    if (!autoContinue) return false
+    const root = editor.current
+    const sel = window.getSelection()
+    if (!root || !sel?.rangeCount) return false
+    const range = sel.getRangeAt(0)
+    if (!range.collapsed || !root.contains(range.commonAncestorContainer)) return false
+    const block = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div')
+    if (!block || block === root || !root.contains(block) || block.closest('li,td,th,table,ul,ol')) return false
+    const plain = stripZeroWidth(block.textContent || '')
+    const parsed = parseContinuationPrefix(plain)
+    if (!parsed) return false
+
+    if (parsed.isEmptyItem) {
+      event.preventDefault()
+      block.innerHTML = '<br>'
+      block.style.removeProperty('margin-left')
+      block.style.removeProperty('text-indent')
+      const r = document.createRange()
+      r.selectNodeContents(block)
+      r.collapse(true)
+      select(r)
+      return true
+    }
+
+    // Only auto-continue when caret is at the end of the paragraph
+    const after = document.createRange()
+    after.selectNodeContents(block)
+    after.setStart(range.startContainer, range.startOffset)
+    if (stripZeroWidth(after.toString()).trim() !== '') return false
+
+    event.preventDefault()
+    const nextBlock = document.createElement('p')
+    if (block.getAttribute('style')) nextBlock.setAttribute('style', block.getAttribute('style')!)
+    if (block.dataset.lineLeading) nextBlock.dataset.lineLeading = block.dataset.lineLeading
+    const blockSize = parseFloat(pointLength(nextBlock.style.fontSize || '', 6, 36)) || baseFontSize
+    const hang = estimatePrefixWidthPt(parsed.nextPrefix.trim(), blockSize)
+    nextBlock.style.marginLeft = `${hang}pt`
+    nextBlock.style.textIndent = `-${hang}pt`
+    const textNode = document.createTextNode(parsed.nextPrefix)
+    nextBlock.append(textNode)
+    block.after(nextBlock)
+    const r = document.createRange()
+    r.setStart(textNode, textNode.length)
+    r.collapse(true)
+    select(r)
+    return true
+  }
+
+  function runAutoIndent() {
+    const next = applyAutoIndent(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm })
+    replaceEntireContent(next, '已自动设置首行与悬挂缩进')
+  }
+
+  function runAutoFormat() {
+    const next = applyAutoFormat(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm })
+    replaceEntireContent(next, '已完成一键自动排版')
+  }
+
+  const preserve = (event: React.MouseEvent) => event.preventDefault()
+  const tool = (label: string, action: () => void, icon?: React.ReactNode, pressed?: boolean, extraProps?: Record<string, unknown>) => (
+    <Button
+      size="small"
+      icon={icon}
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      disabled={readOnly}
+      onMouseDown={preserve}
+      onClick={action}
+      {...extraProps}
+    >
+      {!icon && label}
+    </Button>
+  )
+
+  const symbolGroups = paperSymbolGroups
+
+  const paragraphPanel = (
+    <div className="rich-tool-panel">
+      <Space wrap size={6} style={{ marginBottom: 10 }}>
+        <Button size="small" onMouseDown={preserve} onClick={() => {
+          setParagraph(c => ({ ...c, left: 0, first: Math.round(baseFontSize * 2 * 10) / 10 }))
+        }}>首行缩进 2 字</Button>
+        <Button size="small" onMouseDown={preserve} onClick={() => {
+          const hang = Math.round(baseFontSize * 2.1 * 10) / 10
+          setParagraph(c => ({ ...c, left: hang, first: -hang }))
+        }}>小问悬挂缩进</Button>
+        <Button size="small" onMouseDown={preserve} onClick={() => {
+          setParagraph(c => ({ ...c, left: 0, right: 0, first: 0, before: 0, after: 3 }))
+        }}>恢复标准段距</Button>
+      </Space>
+      <div className="rich-tool-panel-grid">
+        {(
+          [
+            { key: 'left', label: '左缩进', min: 0, max: 144 },
+            { key: 'right', label: '右缩进', min: 0, max: 144 },
+            { key: 'first', label: '首行缩进', min: -72, max: 144 },
+            { key: 'before', label: '段前间距', min: 0, max: 72 },
+            { key: 'after', label: '段后间距', min: 0, max: 72 },
+            { key: 'leading', label: '段落行距', min: 6, max: 72 },
+          ] as const
+        ).map(field => (
+          <label key={field.key}>
+            {field.label}（磅）
+            <InputNumber
+              size="small"
+              min={field.min}
+              max={field.max}
+              value={paragraph[field.key]}
+              onChange={value => {
+                if (value !== null) setParagraph(current => ({ ...current, [field.key]: value }))
+              }}
+            />
+          </label>
+        ))}
+        <label>
+          对齐
+          <Select
+            size="small"
+            value={paragraph.align}
+            options={[
+              { value: 'left', label: '左对齐' },
+              { value: 'center', label: '居中' },
+              { value: 'right', label: '右对齐' },
+              { value: 'justify', label: '两端对齐' },
+            ]}
+            onChange={align => setParagraph(current => ({ ...current, align }))}
+          />
+        </label>
+      </div>
+      <Button type="primary" size="small" style={{ marginTop: 12 }} onMouseDown={preserve} onClick={applyParagraph}>
+        应用段落设置
+      </Button>
+    </div>
+  )
+
+  const linePanel = (
+    <Space direction="vertical" className="rich-tool-panel">
+      <Space wrap>
+        <label>
+          长度（毫米）
+          <InputNumber size="small" min={1} max={400} value={length} onChange={value => { if (value !== null) setLength(value) }} />
+        </label>
+        <label>
+          行数
+          <InputNumber size="small" min={1} max={100} precision={0} value={lineCount} onChange={value => { if (value !== null) setLineCount(value) }} />
+        </label>
+      </Space>
+      <Space wrap>
+        <Select
+          size="small"
+          aria-label="答题线编号样式"
+          value={lineNumber}
+          options={[
+            { value: 'none', label: '无编号' },
+            { value: 'paren', label: '（1）' },
+            { value: 'circle', label: '①' },
+            { value: 'dot', label: '1.' },
+          ]}
+          onChange={setLineNumber}
+        />
+        <label>
+          起始序号
+          <InputNumber size="small" min={1} max={9999} precision={0} value={numberStart} onChange={value => { if (value !== null) setNumberStart(value) }} />
+        </label>
+      </Space>
+      <Space>
+        <Button size="small" type="primary" onMouseDown={preserve} onClick={insertLines}>插入横线</Button>
+        <Button size="small" onMouseDown={preserve} onClick={() => { insert(answerLine(document, 'end').outerHTML); setOpenPopover(null) }}>当前行铺满</Button>
+      </Space>
+    </Space>
+  )
+
+  const tablePanel = (
+    <Space direction="vertical" className="rich-tool-panel">
+      <Space>
+        <label>
+          行
+          <InputNumber size="small" min={1} max={30} precision={0} value={tableRows} onChange={value => { if (value !== null) setTableRows(value) }} />
+        </label>
+        <label>
+          列
+          <InputNumber size="small" min={1} max={12} precision={0} value={tableColumns} onChange={value => { if (value !== null) setTableColumns(value) }} />
+        </label>
+        <Button size="small" type="primary" onMouseDown={preserve} onClick={insertTable}>插入表格</Button>
+      </Space>
+      <Typography.Text type="secondary">在表格内按 Tab 可跳至下一格（末格自动增行）。</Typography.Text>
+      <Space wrap>
+        {[
+          ['row-before', '上方插行'],
+          ['row-after', '下方插行'],
+          ['column-before', '左侧插列'],
+          ['column-after', '右侧插列'],
+          ['row-delete', '删除行'],
+          ['column-delete', '删除列'],
+          ['table', '删除表格'],
+        ].map(([action, label]) => (
+          <Button key={action} size="small" danger={action === 'table'} disabled={readOnly} onMouseDown={preserve} onClick={() => editTable(action)}>
+            {label}
+          </Button>
+        ))}
+      </Space>
+    </Space>
+  )
+
+  const enclosurePanel = (
+    <Space direction="vertical" className="rich-tool-panel">
+      <label>
+        带圈文字（1–8 字）
+        <Input
+          size="small"
+          value={circleText}
+          status={circleText && enclosedTextError(circleText) ? 'error' : undefined}
+          aria-label="带圈文字内容"
+          placeholder="例如：1、例1、注、甲"
+          onChange={event => setCircleText(event.target.value)}
+          onPressEnter={insertEnclosure}
+        />
+      </label>
+      {circleText && enclosedTextError(circleText) && <Typography.Text type="danger">{enclosedTextError(circleText)}</Typography.Text>}
+      <Space wrap size={4}>
+        <Button type="primary" size="small" disabled={!!enclosedTextError(circleText)} onMouseDown={preserve} onClick={insertEnclosure}>
+          {editingEnclosure ? '更新带圈文字' : '插入带圈文字'}
+        </Button>
+        {editingEnclosure && (
+          <Button size="small" onMouseDown={preserve} onClick={unwrapEnclosure}>
+            还原普通文字
+          </Button>
+        )}
+      </Space>
+      <Divider style={{ margin: '4px 0' }} />
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>快捷插入带圈数字</Typography.Text>
+      <div className="rich-symbol-grid" style={{ gridTemplateColumns: 'repeat(5, minmax(28px, 1fr))' }}>
+        {Array.from({ length: 10 }, (_, idx) => String(idx + 1)).map(num => (
+          <Button
+            key={num}
+            size="small"
+            onMouseDown={preserve}
+            onClick={() => {
+              insert(enclosedNode(document, num).outerHTML)
+              setOpenPopover(null)
+            }}
+          >
+            <span style={{ display: 'inline-block', border: '1px solid currentColor', borderRadius: 999, padding: '0 4px', lineHeight: 1.2 }}>{num}</span>
+          </Button>
+        ))}
+      </div>
+    </Space>
+  )
+
+  const colorPanel = (
+    <Space direction="vertical" size={8} className="rich-tool-panel">
+      <Space wrap size={6}>
+        {textColorPresets.map(color => (
+          <button
+            key={color}
+            type="button"
+            className={`rich-swatch${textColor === color ? ' is-active' : ''}`}
+            style={{ background: color }}
+            aria-label={`文字颜色 ${color}`}
+            onMouseDown={preserve}
+            onClick={() => {
+              setTextColor(color)
+              inlineStyle('color', color)
+              setOpenPopover(null)
+            }}
+          />
+        ))}
+      </Space>
+      <Space>
+        <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          自定义
+          <input
+            type="color"
+            aria-label="文字颜色"
+            value={textColor}
+            disabled={readOnly}
+            onChange={event => {
+              setTextColor(event.target.value)
+              inlineStyle('color', event.target.value)
+            }}
+          />
+        </label>
+        <Button size="small" onMouseDown={preserve} onClick={() => { inlineStyle('color', ''); setTextColor('#000000'); setOpenPopover(null) }}>
+          恢复默认色
+        </Button>
+      </Space>
+    </Space>
+  )
+
+  const highlightPanel = (
+    <Space direction="vertical" size={8} className="rich-tool-panel">
+      <Space wrap size={6}>
+        {highlightColorPresets.map(color => (
+          <button
+            key={color}
+            type="button"
+            className={`rich-swatch${activeHighlight === color ? ' is-active' : ''}`}
+            style={{ background: color }}
+            aria-label={`文字底色 ${color}`}
+            onMouseDown={preserve}
+            onClick={() => {
+              setHighlight(color)
+              setActiveHighlight(color)
+              inlineStyle('background-color', color)
+              setOpenPopover(null)
+            }}
+          />
+        ))}
+      </Space>
+      <Space>
+        <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          自定义
+          <input
+            type="color"
+            aria-label="文字底色"
+            value={highlight}
+            disabled={readOnly}
+            onChange={event => {
+              setHighlight(event.target.value)
+              setActiveHighlight(event.target.value)
+              inlineStyle('background-color', event.target.value)
+            }}
+          />
+        </label>
+        <Button size="small" onMouseDown={preserve} onClick={() => { inlineStyle('background-color', ''); setActiveHighlight(''); setOpenPopover(null) }}>
+          清除底色
+        </Button>
+      </Space>
+    </Space>
+  )
+
+  const smartPanel = (
+    <Space direction="vertical" size={10} className="rich-tool-panel" style={{ minWidth: 280 }}>
+      <Space direction="vertical" size={4} style={{ width: '100%' }}>
+        <Typography.Text strong style={{ fontSize: 13 }}>当前文本智能检测</Typography.Text>
+        <Space wrap size={4}>
+          {analysis.blanks > 0 && <Tag color="blue">填空占位 {analysis.blanks} 处</Tag>}
+          {analysis.inlineSubQuestions > 0 && <Tag color="cyan">同行小问 {analysis.inlineSubQuestions} 处</Tag>}
+          {analysis.tabOrPipeTables > 0 && <Tag color="purple">表格数据 {analysis.tabOrPipeTables} 组</Tag>}
+          {analysis.formulas > 0 && <Tag color="geekblue">公式/单位 {analysis.formulas} 处</Tag>}
+          {analysis.manualSpaceIndents > 0 && <Tag color="orange">手敲空格缩进 {analysis.manualSpaceIndents} 段</Tag>}
+          {smartHintsCount === 0 && <Typography.Text type="secondary" style={{ fontSize: 12 }}>未检测到待转换占位，可直接执行一键排版或缩进。</Typography.Text>}
+        </Space>
+      </Space>
+      <Space wrap size={6}>
+        <Button
+          size="small"
+          type="primary"
+          icon={<ThunderboltOutlined />}
+          onMouseDown={preserve}
+          onClick={() => {
+            const next = applySmartRecognition(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm, autoIndent: true })
+            replaceEntireContent(next, '已智能识别并应用缩进')
+            setOpenPopover(null)
+          }}
+        >
+          一键智能识别
+        </Button>
+        <Button
+          size="small"
+          onMouseDown={preserve}
+          onClick={() => {
+            const next = applySmartRecognition(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm, recognizeBlanks: true, splitSubQuestions: false, recognizeTables: false, recognizeFormulas: false })
+            replaceEntireContent(next, '已识别填空横线')
+          }}
+        >
+          仅转填空横线
+        </Button>
+        <Button
+          size="small"
+          onMouseDown={preserve}
+          onClick={() => {
+            const next = applySmartRecognition(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm, recognizeBlanks: false, splitSubQuestions: true, recognizeTables: false, recognizeFormulas: false, autoIndent: true })
+            replaceEntireContent(next, '已拆分并缩进同行小问')
+          }}
+        >
+          拆分同行小问
+        </Button>
+        <Button
+          size="small"
+          onMouseDown={preserve}
+          onClick={() => {
+            const next = applySmartRecognition(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm, recognizeBlanks: false, splitSubQuestions: false, recognizeTables: true, recognizeFormulas: false })
+            replaceEntireContent(next, '已转换表格')
+          }}
+        >
+          转等宽表格
+        </Button>
+        <Button
+          size="small"
+          onMouseDown={preserve}
+          onClick={() => {
+            const next = applySmartRecognition(editor.current?.innerHTML || '', { fontSize: baseFontSize, availableWidthMm, recognizeBlanks: false, splitSubQuestions: false, recognizeTables: false, recognizeFormulas: true })
+            replaceEntireContent(next, '已转换上下标与化学式')
+          }}
+        >
+          转换上下标
+        </Button>
+      </Space>
+      {onApplyMeta && (analysis.suggestedLines !== null || analysis.suggestedPoints !== null) && (
+        <>
+          <Divider style={{ margin: '2px 0' }} />
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            <Typography.Text strong style={{ fontSize: 12 }}>识别到题目参数提示</Typography.Text>
+            <Space wrap size={6}>
+              {analysis.suggestedLines !== null && (
+                <Button size="small" onMouseDown={preserve} onClick={() => { onApplyMeta({ lines: analysis.suggestedLines! }); message.success(`已设置横线为 ${analysis.suggestedLines} 行`) }}>
+                  设为 {analysis.suggestedLines} 行横线
+                </Button>
+              )}
+              {analysis.suggestedPoints !== null && (
+                <Button size="small" onMouseDown={preserve} onClick={() => { onApplyMeta({ points: analysis.suggestedPoints! }); message.success(`已设置本题分值为 ${analysis.suggestedPoints} 分`) }}>
+                  同步分值 {analysis.suggestedPoints} 分
+                </Button>
+              )}
+            </Space>
+          </Space>
+        </>
+      )}
+      <Divider style={{ margin: '2px 0' }} />
+      <Space direction="vertical" size={6} style={{ width: '100%' }}>
+        <label style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+          <span>回车自动续编小问号</span>
+          <Switch size="small" checked={autoContinue} onChange={setAutoContinue} />
+        </label>
+        <label style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+          <span>粘贴时自动清理 Word 杂项</span>
+          <Switch size="small" checked={autoCleanPaste} onChange={setAutoCleanPaste} />
+        </label>
+      </Space>
+    </Space>
+  )
+
+  const defaultFontLabel = paperFonts.find(f => f.value === paperFont(String(textStyle?.fontFamily || 'OMP Sans')))?.label || '黑体'
+
+  const toolbar = (
+    <Space size={4} wrap className="rich-tools" onPointerDownCapture={() => remember()}>
+      <span className="rich-tools-group">
+        {tool('撤销 (Ctrl+Z)', () => undo(), <UndoOutlined />)}
+        {tool('重做 (Ctrl+Y)', () => undo(true), <RedoOutlined />)}
+      </span>
+      <span className="rich-tools-group">
+        <select
+          aria-label="字体"
+          value={font}
+          disabled={readOnly}
+          onChange={event => {
+            setFont(event.target.value)
+            inlineStyle('font-family', event.target.value)
+          }}
+        >
+          <option value="">跟随整卡（{defaultFontLabel}）</option>
+          {paperFonts.map(family => (
+            <option key={family.value} value={family.value}>
+              {family.label}
+            </option>
+          ))}
+        </select>
+        <label>
+          字号
+          <input
+            ref={sizeInputRef}
+            type="number"
+            min={6}
+            max={36}
+            step={0.5}
+            aria-label="字号（磅）"
+            value={fontSize}
+            disabled={readOnly}
+            onChange={event => {
+              const val = Number(event.target.value)
+              setFontSize(val)
+              if (Number.isFinite(val) && val >= 6 && val <= 36 && Math.abs(val - Math.round(val)) < 1e-6) {
+                // Apply immediately on stepper clicks for preset-like integer changes when input is valid
+              }
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitFontSize(fontSize)
+                editor.current?.focus({ preventScroll: true })
+              }
+            }}
+          />
+          <select
+            aria-label="常用字号"
+            style={{ width: 58 }}
+            value={fontSizePresets.includes(fontSize) ? String(fontSize) : ''}
+            disabled={readOnly}
+            onChange={event => {
+              const v = Number(event.target.value)
+              if (v) commitFontSize(v)
+            }}
+          >
+            <option value="" disabled>
+              磅
+            </option>
+            {fontSizePresets.map(pt => (
+              <option key={pt} value={pt}>
+                {pt}pt
+              </option>
+            ))}
+          </select>
+        </label>
+      </span>
+      <span className="rich-tools-group">
+        {tool('粗体 (Ctrl+B)', () => command('bold'), <BoldOutlined />, formats.bold)}
+        {tool('斜体 (Ctrl+I)', () => command('italic'), <ItalicOutlined />, formats.italic)}
+        {tool('下划线 (Ctrl+U)', () => command('underline'), <UnderlineOutlined />, formats.underline)}
+        {tool('删除线', () => command('strikeThrough'), <StrikethroughOutlined />, formats.strikeThrough)}
+        {tool('上标', () => command('superscript'), undefined, formats.superscript)}
+        {tool('下标', () => command('subscript'), undefined, formats.subscript)}
+      </span>
+      <span className="rich-tools-group">
+        <Popover trigger="click" title="文字颜色" open={openPopover === 'color'} onOpenChange={open => setOpenPopover(open ? 'color' : null)} content={colorPanel}>
+          <Button size="small" disabled={readOnly} onMouseDown={preserve} aria-label="文字颜色" title="文字颜色">
+            <span className="rich-color-btn">A<span className="rich-color-bar" style={{ background: textColor }} /></span>
+          </Button>
+        </Popover>
+        <Popover trigger="click" title="文字底色" open={openPopover === 'highlight'} onOpenChange={open => setOpenPopover(open ? 'highlight' : null)} content={highlightPanel}>
+          <Button size="small" disabled={readOnly} onMouseDown={preserve} aria-label="文字底色" title="文字底色">
+            <span className="rich-color-btn">底<span className="rich-color-bar" style={{ background: activeHighlight || highlight }} /></span>
+          </Button>
+        </Popover>
+        {tool('清除格式', clearFormat, <ClearOutlined />)}
+      </span>
+      <span className="rich-tools-group">
+        {tool('左对齐', () => blockStyle('text-align', 'left'), <AlignLeftOutlined />)}
+        {tool('居中', () => blockStyle('text-align', 'center'), <AlignCenterOutlined />)}
+        {tool('右对齐', () => blockStyle('text-align', 'right'), <AlignRightOutlined />)}
+        {tool('两端对齐', () => blockStyle('text-align', 'justify'))}
+        {tool('首行/悬挂缩进 (Tab)', smartFirstLineOrHang)}
+        {tool('减少缩进 (Shift+Tab)', () => indent(-18))}
+        {tool('增加缩进', () => indent(18))}
+        {tool('编号列表', () => command('insertOrderedList'), <OrderedListOutlined />, formats.insertOrderedList)}
+        {tool('项目符号', () => command('insertUnorderedList'), <UnorderedListOutlined />, formats.insertUnorderedList)}
+      </span>
+      <span className="rich-tools-group">
+        <label>
+          行距
+          <select
+            aria-label="当前行距"
+            value={currentLeading}
+            disabled={readOnly}
+            onChange={event => setLineHeight(event.target.value)}
+          >
+            <option value="">跟随整卡（{baseLeading} 磅）</option>
+            {[...new Set([Math.ceil(fontSize || baseFontSize), 13, 16, 18, 20, 22, 24, 28, 32, 36, 42, 48, 60, 72, ...(currentLeading ? [Number(currentLeading)] : [])])]
+              .filter(points => Number.isFinite(points) && points >= 6 && points <= 72)
+              .sort((a, b) => a - b)
+              .map(points => (
+                <option key={points} value={String(points)}>
+                  {points} 磅
+                </option>
+              ))}
+          </select>
+        </label>
+        <Popover trigger="click" title="段落设置" open={openPopover === 'paragraph'} onOpenChange={openParagraph} content={paragraphPanel}>
+          {tool('段落设置', () => {})}
+        </Popover>
+      </span>
+      <span className="rich-tools-group">
+        <Popover trigger="click" title="答题横线" open={openPopover === 'line'} onOpenChange={open => setOpenPopover(open ? 'line' : null)} content={linePanel}>
+          {tool('横线', () => {})}
+        </Popover>
+        <Popover
+          trigger="click"
+          title="序号与特殊符号"
+          open={openPopover === 'symbol'}
+          onOpenChange={open => setOpenPopover(open ? 'symbol' : null)}
+          content={
+            <div className="rich-tool-panel">
+              <Tabs
+                size="small"
+                items={symbolGroups.map(group => ({
+                  key: group.key,
+                  label: group.label,
+                  children: (
+                    <div className="rich-symbol-grid">
+                      {group.symbols.map(symbol => (
+                        <Button size="small" key={symbol} onMouseDown={preserve} disabled={readOnly} onClick={() => insertText(symbol)}>
+                          {symbol}
+                        </Button>
+                      ))}
+                    </div>
+                  ),
+                }))}
+              />
+            </div>
+          }
+        >
+          {tool('序号 / 符号', () => {})}
+        </Popover>
+        <Popover trigger="click" title="带圈文字" open={openPopover === 'enclosure'} onOpenChange={openEnclosurePopover} content={enclosurePanel}>
+          {tool('带圈文字', () => {}, undefined, editingEnclosure)}
+        </Popover>
+        <Popover trigger="click" title="表格" open={openPopover === 'table'} onOpenChange={open => setOpenPopover(open ? 'table' : null)} content={tablePanel}>
+          {tool('表格', () => {}, <TableOutlined />)}
+        </Popover>
+      </span>
+      <span className="rich-tools-group rich-tools-smart">
+        <Tooltip title="正文首行缩进 2 字，题号/小问自动悬挂对齐并清理段首多余空格">
+          <Button size="small" disabled={readOnly} onMouseDown={preserve} onClick={runAutoIndent}>
+            自动缩进
+          </Button>
+        </Tooltip>
+        <Tooltip title="一键清理杂项、识别空白/小问/表格/公式并自动缩进排版 (Ctrl+Shift+F)">
+          <Button size="small" type="primary" ghost icon={<ThunderboltOutlined />} disabled={readOnly} onMouseDown={preserve} onClick={runAutoFormat}>
+            自动排版
+          </Button>
+        </Tooltip>
+        <Popover trigger="click" title="智能识别与辅助" open={openPopover === 'smart'} onOpenChange={open => setOpenPopover(open ? 'smart' : null)} content={smartPanel}>
+          <Badge count={smartHintsCount} size="small" offset={[-2, 2]}>
+            <Button size="small" disabled={readOnly} onMouseDown={preserve}>
+              智能识别
+            </Button>
+          </Badge>
+        </Popover>
+      </span>
+      {extraToolbar}
+    </Space>
+  )
+
+  return (
+    <>
+      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbarHost === undefined ? toolbar : null}
+      <div
+        ref={editor}
+        className="rich-editor"
+        style={textStyle}
+        contentEditable={!readOnly}
+        suppressContentEditableWarning
+        role="textbox"
+        aria-label="可粘贴 Word 内容的文字编辑框"
+        data-placeholder="输入文字，或从 Word / 试卷直接粘贴（支持智能识别填空、小问与自动排版）"
+        aria-multiline="true"
+        onBlur={() => {
+          remember()
+          if (!readOnly && editor.current) {
+            const root = editor.current
+            const hasRawUnderscore = /_(?:[ \t\u00a0]*_)+/.test(root.textContent || '')
+            if (hasRawUnderscore) changed('blur', true)
+          }
+        }}
+        onPointerUp={() => {
+          history.current.breakGroup()
+          remember()
+        }}
+        onKeyUp={remember}
+        onCompositionStart={() => {
+          composing.current = true
+        }}
+        onCompositionEnd={() => {
+          composing.current = false
+          remember()
+          changed('typing')
+        }}
+        onInput={() => {
+          if (!readOnly && !composing.current) {
+            remember()
+            changed('typing')
+          }
+        }}
+        onBeforeInput={event => {
+          const type = (event.nativeEvent as InputEvent).inputType
+          if (type === 'historyUndo' || type === 'historyRedo') {
+            event.preventDefault()
+            undo(type === 'historyRedo')
+          }
+        }}
+        onKeyDown={event => {
+          if (readOnly || event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') {
+            if (openPopover) {
+              event.preventDefault()
+              event.stopPropagation()
+              setOpenPopover(null)
+              return
+            }
+            if (onRequestClose) {
+              event.preventDefault()
+              event.stopPropagation()
+              onRequestClose()
+              return
+            }
+          }
+          if (event.key === 'Tab') {
+            if (handleTabKey(event)) return
+          }
+          if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            if (handleSmartEnter(event)) return
+          }
+          if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+            const key = event.key.toLowerCase()
+            if (key === 'z' || key === 'y') {
+              event.preventDefault()
+              undo(key === 'y' || event.shiftKey)
+            } else if (key === 'f' && event.shiftKey) {
+              event.preventDefault()
+              runAutoFormat()
+            } else if (['b', 'i', 'u'].includes(key)) {
+              event.preventDefault()
+              command(({ b: 'bold', i: 'italic', u: 'underline' } as Record<string, string>)[key])
+            }
+          }
+        }}
+        onDoubleClick={event => {
+          const token = (event.target as Element).closest<HTMLElement>('[data-enclosed-text]')
+          if (token && editor.current?.contains(token) && !readOnly) {
+            const range = document.createRange()
+            range.selectNode(token)
+            select(range, false)
+            editingEnclosureRef.current = token
+            setEditingEnclosure(true)
+            setCircleText(token.dataset.enclosedText || token.textContent || '')
+            setOpenPopover('enclosure')
+          }
+        }}
+        onPaste={event => {
+          event.preventDefault()
+          if (readOnly) return
+          const html = event.clipboardData.getData('text/html')
+          if (html) {
+            const prepared = autoCleanPaste ? applyAutoFormat(html, { fontSize: baseFontSize, availableWidthMm, autoIndent: false }) : html
+            insert(prepared)
+          } else {
+            pastePlain(event.clipboardData.getData('text/plain'))
+          }
+        }}
+      />
+    </>
+  )
 }

@@ -28,7 +28,7 @@ import { buildPaperAiSessionPrompt } from './externalTemplateAiPrompt'
 import { loadSiteOrigin } from './siteOrigin'
 
 import { splitQuestions, questionNumbers, questionLabel } from './mergeQuestions'
-import { editSheetText, planQuestionMerge } from './sheetEditing'
+import { applyQuestionMeta, editSheetText, planQuestionMerge } from './sheetEditing'
 import { columnBounds, initialSubjectiveRegion, sheetBodyTop, uniformSubjectiveWidths } from './sheetRegions'
 import {subjectiveLayoutKey} from './subjectiveLayout'
 
@@ -90,6 +90,10 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
     if(update)return change(update)
     setEditing(null)
     message.warning('请核对文字对应的题区或版面位置后重新编辑')
+  }
+  function updateTextMeta(target:TextTarget,meta:{lines?:number;points?:number}){
+    const update=applyQuestionMeta(saverRef.current!.value,target,meta)
+    if(update)change(update)
   }
   const [noteId,setNoteId]=useState('')
   const notes=value.print_notes||[], note=notes.find(n=>n.id===noteId&&n.page===page)
@@ -718,7 +722,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
         </div>}
       ]} /></Card>
       <Card className="template-preview" title={pane==='notes'?'文字排版网格':'题卡画布'} extra={<Space wrap><Radio.Group value={page} onChange={event => {setEditing(null);setPage(event.target.value)}} options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))} />{!editDisabled && pane!=='notes' && <Radio.Group value={forbiddenMode?'forbidden':answerMode?'answer':draw?'draw':'move'} onChange={event=>{setEditing(null);setForbiddenMode(event.target.value==='forbidden');setAnswerMode(event.target.value==='answer');setDraw(event.target.value==='draw')}} options={[{label:'移动位置',value:'move'},...(!statistics&&pane==='objective'?[{label:'设答案',value:'answer'}]:[]),...(pane==='subjective'?[{label:'框选题区',value:'draw'}]:[]),...(pane==='setup'?[{label:'禁答区',value:'forbidden'}]:[])]} />}</Space>}>
-        <Paper editing={editing} onEdit={editText} onTextChange={updateText} noteMode={pane==='notes'} bgMode={pane==='setup'&&!forbiddenMode} selectedNote={noteId} onNoteSelect={setNoteId} onNoteRegion={(region,id)=>{
+        <Paper editing={editing} onEdit={editText} onTextChange={updateText} onApplyMeta={updateTextMeta} noteMode={pane==='notes'} bgMode={pane==='setup'&&!forbiddenMode} selectedNote={noteId} onNoteSelect={setNoteId} onNoteRegion={(region,id)=>{
           if(id){change({print_notes:notes.map(n=>n.id===id?{...n,...region}:n)});return}
           const added={...region,id:crypto.randomUUID(),html:''}
           change({print_notes:[...notes,added]});editText({kind:'note',id:added.id,index:0})

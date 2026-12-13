@@ -2,8 +2,8 @@ import { statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow } from
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Card, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Tag, Typography } from 'antd'
-import { PaperClipOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Tag, Tooltip, Typography } from 'antd'
+import { CopyOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
@@ -38,6 +38,7 @@ export function TeacherTemplates({
   const groups = useResource<Row[]>(management ? '/groups' : null, [])
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [subjectFilter, setSubjectFilter] = useState<string>('all')
   const [editingRow, setEditingRow] = useState<TeacherTemplateRow | null>(null)
   const [openError, setOpenError] = useState('')
   const [openAttempt, setOpenAttempt] = useState(0)
@@ -450,29 +451,52 @@ export function TeacherTemplates({
   }
 
   const visible = list.data.filter(row => row.status !== 'superseded')
-  const rows = visible.filter(r => statusFilter === 'all' || r.status === statusFilter)
-  const submittedCount = visible.filter(r => r.status === 'submitted').length
+  const subjectsInList = [...new Set(visible.map(r => r.subject_name).filter((s): s is string => !!s))]
+  const rows = visible.filter(
+    r => (statusFilter === 'all' || r.status === statusFilter) && (subjectFilter === 'all' || r.subject_name === subjectFilter),
+  )
+  const countByStatus = (status: string) => visible.filter(r => r.status === status).length
+  const statusLabel = (label: string, status: string) => {
+    const count = countByStatus(status)
+    return count > 0 ? `${label} (${count})` : label
+  }
+  const formatCompactTime = (ts?: number) => {
+    if (!ts) return '—'
+    const d = new Date(ts * 1000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
 
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
       <ErrorNotice error={list.error} retry={list.reload} />
-      <Card size="small">
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space wrap>
+      <Card size="small" className="tpl-toolbar-card">
+        <div className="tpl-toolbar">
+          <Space wrap size={8}>
             <Segmented
               value={statusFilter}
               onChange={v => setStatusFilter(String(v))}
               options={[
-                { label: `全部（${visible.length}）`, value: 'all' },
-                { label: `待查看（${submittedCount}）`, value: 'submitted' },
-                { label: '审核中', value: 'reviewing' },
-                { label: '草稿', value: 'draft' },
-                { label: '已采用', value: 'approved' },
-                { label: '已退回', value: 'rejected' },
+                { label: `全部 (${visible.length})`, value: 'all' },
+                { label: statusLabel('待查看', 'submitted'), value: 'submitted' },
+                { label: statusLabel('审核中', 'reviewing'), value: 'reviewing' },
+                { label: statusLabel('草稿', 'draft'), value: 'draft' },
+                { label: statusLabel('已采用', 'approved'), value: 'approved' },
+                { label: statusLabel('已退回', 'rejected'), value: 'rejected' },
               ]}
             />
+            {subjectsInList.length > 1 && (
+              <Select
+                size="middle"
+                aria-label="按学科筛选"
+                value={subjectFilter}
+                onChange={setSubjectFilter}
+                style={{ minWidth: 112 }}
+                options={[{ label: '全部学科', value: 'all' }, ...subjectsInList.map(s => ({ label: s, value: s }))]}
+              />
+            )}
           </Space>
-          <Space wrap>
+          <Space wrap size={8}>
             <Button icon={<ReloadOutlined />} loading={list.loading} onClick={() => void list.reload()}>
               刷新
             </Button>
@@ -500,7 +524,7 @@ export function TeacherTemplates({
               新建题卡
             </Button>
           </Space>
-        </Space>
+        </div>
       </Card>
 
       <Card>
@@ -524,35 +548,45 @@ export function TeacherTemplates({
               title: '题卡标题',
               dataIndex: 'name',
               render: (v: string, row) => (
-                <Space direction="vertical" size={2}>
-                  <Button type="link" className="table-name-link" onClick={() => openCard(row)}>
-                    {v}
-                  </Button>
-                  {(isShared(row) || row.source_id) && <Space wrap size={4}>
-                    {isShared(row) && <Tag color="blue">协作</Tag>}
-                    {row.source_id && <Tag>修订版</Tag>}
-                    {!management && isShared(row) && <Text type="secondary">{authors(row)}</Text>}
-                  </Space>}
-                  {row.description && <Text type="secondary" style={{ fontSize: 12 }}>{row.description}</Text>}
-                </Space>
+                <div className="tpl-cell-stack">
+                  <div className="tpl-title-row">
+                    <Button type="link" className="table-name-link" onClick={() => openCard(row)}>
+                      {v}
+                    </Button>
+                    {isShared(row) && <Tag color="blue" style={{ marginInlineEnd: 0 }}>协作</Tag>}
+                    {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
+                  </div>
+                  {!management && isShared(row) && (
+                    <Text type="secondary" style={{ fontSize: 12 }}>协作成员：{authors(row)}</Text>
+                  )}
+                  {row.description && (
+                    <Tooltip title={row.description}>
+                      <Text type="secondary" className="tpl-desc-text">{row.description}</Text>
+                    </Tooltip>
+                  )}
+                </div>
               ),
             },
             {
               title: '学科',
               dataIndex: 'subject_name',
-              render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '—'),
+              render: (v: string) => (v ? <span className="tpl-subject-pill">{v}</span> : <Text type="secondary">—</Text>),
             },
             ...(management
               ? [
                   {
                     title: '制作教师',
                     dataIndex: 'owner_name',
-                    render: (v: string, row: TeacherTemplateRow) => (
-                      <Space size={4}>
-                        <span>{authors(row) || v || '—'}</span>
-                        {!isShared(row) && row.owner_username && <Text type="secondary">({row.owner_username})</Text>}
-                      </Space>
-                    ),
+                    render: (v: string, row: TeacherTemplateRow) => {
+                      const display = authors(row) || v || '—'
+                      const showUsername = !isShared(row) && row.owner_username && row.owner_username !== display
+                      return (
+                        <Space size={4}>
+                          <span>{display}</span>
+                          {showUsername && <Text type="secondary">({row.owner_username})</Text>}
+                        </Space>
+                      )
+                    },
                   },
                 ]
               : []),
@@ -562,31 +596,54 @@ export function TeacherTemplates({
               render: (v: string, row) => {
                 const meta = statusMeta[v] || { label: v, color: 'default' }
                 return (
-                  <Space direction="vertical" size={2}>
-                    <Tag color={meta.color}>{meta.label}</Tag>
+                  <div className="tpl-cell-stack">
+                    <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
                     {isShared(row) && (v === 'draft' || v === 'rejected') && (
-                      <Text type="secondary">已确认 {row.confirmed_ids.length}/{row.author_names.length} 人</Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>已确认 {row.confirmed_ids.length}/{row.author_names.length} 人</Text>
                     )}
                     {v === 'rejected' && row.review_note && (
-                      <Text type="danger" style={{ fontSize: 12 }}>{row.review_note}</Text>
+                      <Tooltip title={row.review_note}>
+                        <Text type="danger" className="tpl-desc-text" style={{ maxWidth: 180 }}>{row.review_note}</Text>
+                      </Tooltip>
                     )}
-                  </Space>
+                  </div>
                 )
               },
             },
             {
               title: '题数 / 总分',
-              render: (_, row) => `${row.question_count ?? row.definition?.questions?.length ?? 0} 题 · ${row.total_points ?? 0} 分`,
+              render: (_, row) => {
+                const count = row.question_count ?? row.definition?.questions?.length ?? 0
+                const points = row.total_points ?? 0
+                const text = `${count} 题 · ${points} 分`
+                return count === 0 ? <Text type="secondary" className="tpl-metric">{text}</Text> : <span className="tpl-metric">{text}</span>
+              },
             },
             {
               title: '内部链接',
               dataIndex: 'internal_link',
-              render: (link: string) => <Text code copyable={{ text: link }}>{link}</Text>,
+              render: (link: string, row) => {
+                const display = link ? (link.length > 16 ? `${link.slice(0, 14)}…` : link) : '—'
+                return link ? (
+                  <Tooltip title={`点击复制：${link}`}>
+                    <button type="button" className="tpl-link-chip" onClick={() => void copyLink(row)}>
+                      <span>{display}</span>
+                      <CopyOutlined style={{ fontSize: 11 }} />
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <Text type="secondary">—</Text>
+                )
+              },
             },
             {
               title: '更新时间',
               dataIndex: 'updated_at',
-              render: (v: number) => (v ? new Date(v * 1000).toLocaleString() : '—'),
+              render: (v: number) => (
+                <Tooltip title={v ? new Date(v * 1000).toLocaleString() : ''}>
+                  <Text type="secondary" className="tpl-time">{formatCompactTime(v)}</Text>
+                </Tooltip>
+              ),
             },
             {
               title: '操作',
@@ -596,7 +653,7 @@ export function TeacherTemplates({
                 const reviewing = row.status === 'reviewing'
                 return (
                   <ListActionGroup>
-                    <ListActionButton onClick={() => openCard(row)}>
+                    <ListActionButton type={management && reviewing ? 'primary' : 'default'} onClick={() => openCard(row)}>
                       {management && reviewing ? '审核' : row.can_edit ? '编辑' : '查看'}
                     </ListActionButton>
                     {canTeacherSubmit && (

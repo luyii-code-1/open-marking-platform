@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Open Marking Platform",
-  "short_name": "阅卷平台",
-  "description": "制卡、扫描、协同阅卷与成绩分析",
+  "name": "OMP",
+  "short_name": "OMP",
+  "description": "OMP",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

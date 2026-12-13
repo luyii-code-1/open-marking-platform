@@ -1,6 +1,6 @@
-import { ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Space, Tag, Typography } from 'antd'
+import { Alert, App, Modal, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { requestBlob, type ImageBox, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
@@ -18,9 +18,12 @@ function defaultQuestionImageBox(r:Region,imageHeight?:number):ImageBox{
   return {x:3,y:Math.max(9,r.height-3-h),width:w,height:h}
 }
 const roundBox=(b:ImageBox):ImageBox=>({x:Math.round(b.x*100)/100,y:Math.round(b.y*100)/100,width:Math.round(b.width*100)/100,height:Math.round(b.height*100)/100})
-export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=false,readOnly=false,noteMode=false,bgMode=false,selectedNote,editing,onEdit,onTextChange,onNoteSelect,onNoteRegion,onSelect,onRegion,onBatchRegions,onAnswer,onForbidden,onQuestionImageBox,onBackgroundBox}:{value:Template;page:number;selected?:string;draw:boolean;answerMode?:boolean;forbiddenMode?:boolean;readOnly?:boolean;noteMode?:boolean;bgMode?:boolean;selectedNote?:string;editing?:TextTarget|null;onEdit?:(target:TextTarget|null)=>void;onTextChange?:(target:TextTarget,html:string)=>void;onNoteSelect?:(id:string)=>void;onNoteRegion?:(region:Region,id?:string)=>void;onSelect:(id:string,page?:number)=>void;onRegion:(id:string,region:Region,index?:number)=>void;onBatchRegions?:(updates:RegionUpdate[])=>void;onAnswer?:(id:string,letter:string)=>void;onForbidden?:(regions:Region[])=>void;onQuestionImageBox?:(id:string,box:ImageBox)=>void;onBackgroundBox?:(page:number,box:ImageBox)=>void}) {
+export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=false,readOnly=false,noteMode=false,bgMode=false,selectedNote,editing,onEdit,onTextChange,onApplyMeta,onNoteSelect,onNoteRegion,onSelect,onRegion,onBatchRegions,onAnswer,onForbidden,onQuestionImageBox,onBackgroundBox}:{value:Template;page:number;selected?:string;draw:boolean;answerMode?:boolean;forbiddenMode?:boolean;readOnly?:boolean;noteMode?:boolean;bgMode?:boolean;selectedNote?:string;editing?:TextTarget|null;onEdit?:(target:TextTarget|null)=>void;onTextChange?:(target:TextTarget,html:string)=>void;onApplyMeta?:(target:TextTarget,meta:{lines?:number;points?:number})=>void;onNoteSelect?:(id:string)=>void;onNoteRegion?:(region:Region,id?:string)=>void;onSelect:(id:string,page?:number)=>void;onRegion:(id:string,region:Region,index?:number)=>void;onBatchRegions?:(updates:RegionUpdate[])=>void;onAnswer?:(id:string,letter:string)=>void;onForbidden?:(regions:Region[])=>void;onQuestionImageBox?:(id:string,box:ImageBox)=>void;onBackgroundBox?:(page:number,box:ImageBox)=>void}) {
   const width=value.paper==='A3'?420:210,height=297,svg=useRef<SVGSVGElement>(null),start=useRef<Drag|null>(null)
   const [toolsHost,setToolsHost]=useState<HTMLDivElement|null>(null)
+  const [expandedToolsHost,setExpandedToolsHost]=useState<HTMLDivElement|null>(null)
+  const [expandedEditor,setExpandedEditor]=useState(false)
+  useEffect(()=>{if(!editing)setExpandedEditor(false)},[editing])
   const editQ=editing?.kind==='question'?value.questions.find(q=>q.id===editing.id):undefined
   const editNote=editing?.kind==='note'?value.print_notes?.find(n=>n.id===editing.id):undefined
   const editRegion=editNote??editQ?.regions[editing?.index??0]
@@ -32,7 +35,7 @@ export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=f
     h:Math.max(3,editRegion.height-(editNote?0:12)-(prompt?.image_asset_id?Math.min(editRegion.height-12,prompt.image_height??25):0)),
   }:null
   function editAt(e:React.MouseEvent){
-    if(readOnly||forbiddenMode||editorBox||!onEdit)return
+    if(readOnly||forbiddenMode||!onEdit)return
     const box=svg.current!.getBoundingClientRect()
     const x=(e.clientX-box.left)*width/box.width,y=(e.clientY-box.top)*height/box.height
     const hit=(r:Region)=>r.page===page&&x>=r.x&&x<=r.x+r.width&&y>=r.y&&y<=r.y+r.height
@@ -224,12 +227,29 @@ export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=f
     start.current={...point(e),qid:note.id,note:true,region:note,resize}
     e.currentTarget.setPointerCapture(e.pointerId)
   }
+  const editorTextStyle={fontFamily:'OMP Sans',fontSize:(value.font_size??9)+'pt',lineHeight:(value.leading??13)+'pt'}
+  const activeHtml=editNote?.html??prompt?.content_html??''
+  const editorMetaHandler=editing&&onApplyMeta&&editing.kind==='question'?((meta:{lines?:number;points?:number})=>onApplyMeta(editing,meta)):undefined
   return <Space direction="vertical" style={{width:'100%'}}>
     <Space size={8} wrap><Button size="small" icon={<ZoomOutOutlined />} disabled={scale<=10} onClick={()=>setZoom(Math.max(10,scale-10))}>缩小</Button><Button size="small" type={zoom===null?'primary':'default'} onClick={()=>setZoom(null)}>适合屏幕</Button><Button size="small" title="恢复 100%" onClick={()=>setZoom(100)}>{scale}%</Button><Button size="small" icon={<ZoomInOutlined />} disabled={scale>=300} onClick={()=>setZoom(Math.min(300,scale+10))}>放大</Button>{multiIds.length>1&&<><Tag color="blue" style={{marginInlineEnd:0}}>已框选 {multiIds.length} 题（拖动任意选中题可整体移动）</Tag><Button size="small" type="text" onClick={()=>setMultiIds([])}>取消多选</Button></>}</Space>
-    {editorBox&&<div className="paper-edit-tools"><strong>{editNote?'版面文字':`${promptLabel}题干`}</strong><div ref={setToolsHost}/><Button size="small" type="primary" onClick={()=>onEdit?.(null)}>完成</Button></div>}
+    {editorBox&&<div className="paper-edit-bar">
+      <div className="paper-edit-bar-head">
+        <div className="paper-edit-bar-title">
+          <strong>{editNote?'版面文字':`${promptLabel}题干`}</strong>
+          <span className="paper-edit-meta">宽 {Math.round(editorBox.w*10)/10} mm · 可用高 {Math.round(editorBox.h*10)/10} mm</span>
+        </div>
+        <Space size={6}>
+          <Button size="small" icon={expandedEditor?<CompressOutlined/>:<ExpandOutlined/>} onClick={()=>setExpandedEditor(v=>!v)}>
+            {expandedEditor?'回到画布':'放大编辑'}
+          </Button>
+          <Button size="small" type="primary" onClick={()=>{setExpandedEditor(false);onEdit?.(null)}}>完成</Button>
+        </Space>
+      </div>
+      {!expandedEditor&&<div ref={setToolsHost}/>}
+    </div>}
     {forbiddenMode&&<Space wrap><Typography.Text type="secondary">拖动空白处添加禁答区；拖动区域移动，拖动右下角调整大小。</Typography.Text><Button size="small" danger disabled={readOnly||selectedForbidden===null} onClick={()=>{onForbidden?.((value.forbidden_regions||[]).filter((_,i)=>i!==selectedForbidden));setSelectedForbidden(null)}}>删除选中禁答区</Button></Space>}
     {error?<Alert type="warning" showIcon message="打印预览尚未更新" description={error} action={<Button size="small" onClick={()=>setRetry(v=>v+1)}>重试</Button>}/>:<Typography.Text type="secondary" role="status">{pending?'正在更新打印预览…':'预览已更新'}{pending&&visible?'，下方暂显示上次生成的打印稿。':''}{value.status!=='published'&&value.status!=='superseded'?' · 草稿预览，发布后可导出打印稿。':''}</Typography.Text>}
-    <div ref={scroll} className="paper-scroll"><svg ref={svg} tabIndex={answerMode?0:undefined} onDoubleClick={editAt} onKeyDown={e=>{if(!editorBox)answerKey(e)}} style={{width:`${scale}%`,minWidth:0,marginInline:'auto'}} className={`paper-svg ${draw||forbiddenMode||noteMode?'drawing':''}`} viewBox={`0 0 ${width} ${height}`} aria-label={answerMode?'点击选项或使用数字键设置标准答案':'题卡打印预览与答题区域编辑'} onPointerDown={e=>{if(editorBox){onEdit?.(null);return}if(answerMode){e.currentTarget.focus();return}if(readOnly)return;if(!noteMode&&!forbiddenMode&&!draw){start.current={...point(e),qid:'',marquee:true,shift:e.shiftKey};setDraft(null);setGroupOffset(null);e.currentTarget.setPointerCapture(e.pointerId);return}if(!noteMode&&!forbiddenMode&&(!draw||!selected))return;start.current={...point(e),qid:selected||'',forbidden:forbiddenMode,note:noteMode};setDraft(null);e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{const s=start.current;if(!s)return;const p=point(e);if(s.marquee){setDraft({page,x:Math.min(s.x,p.x),y:Math.min(s.y,p.y),width:Math.abs(p.x-s.x),height:Math.abs(p.y-s.y)});return}if(s.group){setGroupOffset(clampGroupDelta(s.group,p.x-s.x,p.y-s.y));return}setDraft(regionAt(p,s))}} onPointerUp={finish} onPointerCancel={()=>{start.current=null;setDraft(null);setGroupOffset(null)}}>
+    <div ref={scroll} className="paper-scroll"><svg ref={svg} tabIndex={answerMode?0:undefined} onDoubleClick={editAt} onKeyDown={e=>{if(!editorBox)answerKey(e)}} style={{width:`${scale}%`,minWidth:0,marginInline:'auto'}} className={`paper-svg ${draw||forbiddenMode||noteMode?'drawing':''}`} viewBox={`0 0 ${width} ${height}`} aria-label={answerMode?'点击选项或使用数字键设置标准答案':'题卡打印预览与答题区域编辑'} onPointerDown={e=>{if(editorBox){return}if(answerMode){e.currentTarget.focus();return}if(readOnly)return;if(!noteMode&&!forbiddenMode&&!draw){start.current={...point(e),qid:'',marquee:true,shift:e.shiftKey};setDraft(null);setGroupOffset(null);e.currentTarget.setPointerCapture(e.pointerId);return}if(!noteMode&&!forbiddenMode&&(!draw||!selected))return;start.current={...point(e),qid:selected||'',forbidden:forbiddenMode,note:noteMode};setDraft(null);e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{const s=start.current;if(!s)return;const p=point(e);if(s.marquee){setDraft({page,x:Math.min(s.x,p.x),y:Math.min(s.y,p.y),width:Math.abs(p.x-s.x),height:Math.abs(p.y-s.y)});return}if(s.group){setGroupOffset(clampGroupDelta(s.group,p.x-s.x,p.y-s.y));return}setDraft(regionAt(p,s))}} onPointerUp={finish} onPointerCancel={()=>{start.current=null;setDraft(null);setGroupOffset(null)}}>
       <rect width={width} height={height} fill="white"/>
       {visible&&<image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio="none" pointerEvents="none"/>}
       {bgMode&&!readOnly&&!forbiddenMode&&!noteMode&&!editorBox&&value.background_assets?.[String(page)]&&(()=>{
@@ -263,14 +283,46 @@ export function Paper({value,page,selected,draw,answerMode=false,forbiddenMode=f
         <rect x={r.x} y={r.y} width={r.width} height={r.height} fill="#0866ff10" stroke={selectedForbidden===index?'#0866ff':'#888'} strokeWidth={.4} style={{cursor:readOnly?'default':'move'}} onPointerDown={e=>{e.stopPropagation();setSelectedForbidden(index);if(readOnly)return;start.current={...point(e),qid:'',forbidden:true,index,region:r};svg.current!.setPointerCapture(e.pointerId)}}><title>禁答区 {index+1}</title></rect>
         {selectedForbidden===index&&!readOnly&&<rect x={r.x+r.width-2} y={r.y+r.height-2} width={4} height={4} fill="#0866ff" style={{cursor:'nwse-resize'}} onPointerDown={e=>{e.stopPropagation();start.current={...point(e),qid:'',forbidden:true,index,region:r,resize:true};svg.current!.setPointerCapture(e.pointerId)}}><title>调整禁答区大小</title></rect>}
       </g>)}
-      {editorBox&&editing&&<foreignObject key={editing.kind+editing.id+editing.index} x={editorBox.x} y={editorBox.y} width={editorBox.w} height={editorBox.h}
-        onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'&&!e.nativeEvent.isComposing)onEdit?.(null)}}>
+      {editorBox&&editing&&!expandedEditor&&<foreignObject key={editing.kind+editing.id+editing.index} x={editorBox.x} y={editorBox.y} width={editorBox.w} height={editorBox.h}
+        onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>{e.stopPropagation()}}>
         <div className="paper-text-editor" style={{width:editorBox.w*96/25.4,height:editorBox.h*96/25.4,transform:'scale('+25.4/96+')'}}>
-          <RichEditor textStyle={{fontFamily:"OMP Sans",fontSize:(value.font_size??9)+"pt",lineHeight:(value.leading??13)+"pt"}} autoFocus toolbarHost={toolsHost} value={editNote?.html??prompt?.content_html??''} onChange={html=>onTextChange?.(editing,html)}/>
+          <RichEditor textStyle={editorTextStyle} availableWidthMm={editorBox.w} availableHeightMm={editorBox.h} autoFocus toolbarHost={toolsHost} value={activeHtml} onChange={html=>onTextChange?.(editing,html)} onApplyMeta={editorMetaHandler} onRequestClose={()=>onEdit?.(null)}/>
         </div>
       </foreignObject>}
       {groupOffset&&start.current?.group&&start.current.group.map(item=><rect key={`ghost-${item.qid}-${item.index}`} x={item.region.x+groupOffset.dx} y={item.region.y+groupOffset.dy} width={item.region.width} height={item.region.height} stroke="#0866ff" fill="#0866ff24" strokeDasharray="2 1" strokeWidth={.6} pointerEvents="none"/>)}
       {draft&&<rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#0866ff" fill="#0866ff20" strokeDasharray="2 1" strokeWidth={.6} pointerEvents="none"/>}
     </svg></div>
+    {editorBox&&editing&&expandedEditor&&<Modal
+      open
+      title={editNote?'放大编辑版面文字':`放大编辑 · ${promptLabel}题干`}
+      width={Math.min(960,Math.max(680,Math.round(editorBox.w*96/25.4+120)))}
+      onCancel={()=>setExpandedEditor(false)}
+      footer={<Space><Button onClick={()=>setExpandedEditor(false)}>回到画布继续</Button><Button type="primary" onClick={()=>{setExpandedEditor(false);onEdit?.(null)}}>完成编辑</Button></Space>}
+      destroyOnClose
+    >
+      <div className="paper-expanded-wrap">
+        <div className="paper-expanded-toolbar" ref={setExpandedToolsHost}/>
+        <div className="paper-expanded-stage">
+          <div className="paper-expanded-sheet" style={{width:Math.round(editorBox.w*96/25.4+28),maxWidth:'100%'}}>
+            <div className="paper-expanded-ruler">
+              <span>打印宽度参考：{Math.round(editorBox.w*10)/10} mm（1:1 真实字号与换行比例）</span>
+              <span>可用高度：{Math.round(editorBox.h*10)/10} mm{value.auto_subjective_layout&&editing.kind==='question'?'（已开启自动顺排）':''}</span>
+            </div>
+            <RichEditor
+              key={`expanded-${editing.kind}-${editing.id}-${editing.index}`}
+              textStyle={editorTextStyle}
+              availableWidthMm={editorBox.w}
+              availableHeightMm={editorBox.h}
+              autoFocus
+              toolbarHost={expandedToolsHost}
+              value={activeHtml}
+              onChange={html=>onTextChange?.(editing,html)}
+              onApplyMeta={editorMetaHandler}
+              onRequestClose={()=>setExpandedEditor(false)}
+            />
+          </div>
+        </div>
+      </div>
+    </Modal>}
   </Space>
 }

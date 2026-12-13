@@ -1,8 +1,12 @@
 export const paperFonts=[{value:'OMP Sans',label:'黑体'},{value:'OMP Serif',label:'宋体'}]
+export const fontSizePresets=[9,10,10.5,11,12,13,14,16,18,20,24]
+export const textColorPresets=['#000000','#1F2937','#CF2020','#0866FF','#008000','#D46B08','#722ED1']
+export const highlightColorPresets=['#FFFF00','#FFE58F','#BAE0FF','#D9F7BE','#FFD6E7','#F0F0F0']
+
 export function paperFont(value:string){
   const name=value.replace(/["']/g,'').split(',')[0].trim().toLowerCase()
-  if(/serif|times|simsun|songti|fangsong|宋|仿宋|楷/.test(name)&&!/sans/.test(name))return 'OMP Serif'
-  if(/sans|arial|helvetica|calibri|courier|mono|yahei|simhei|heiti|dengxian|黑|雅黑|等线/.test(name))return 'OMP Sans'
+  if(/serif|times|simsun|nsimsun|songti|stsong|fangsong|kaiti|source han serif|noto serif|宋|仿宋|楷/.test(name)&&!/sans/.test(name))return 'OMP Serif'
+  if(/sans|arial|helvetica|calibri|courier|mono|yahei|simhei|heiti|dengxian|pingfang|hiragino|source han sans|noto sans|黑|雅黑|等线|苹方/.test(name))return 'OMP Sans'
   return ''
 }
 export function hexColor(value:string){
@@ -21,6 +25,24 @@ export function pointLength(value:string,min:number,max:number){
   const points=Number(match[1])*(factors[match[2]?.toLowerCase()||'pt'])
   return Number.isFinite(points)&&points>=min&&points<=max?String(Math.round(points*100)/100)+'pt':''
 }
+export function lineHeightPoints(value:string,baseFontSize=13,min=6,max=72){
+  const trimmed=value.trim()
+  if(!trimmed)return ''
+  const percent=/^(\d+(?:\.\d+)?)%$/.exec(trimmed)
+  if(percent){
+    const points=baseFontSize*(Number(percent[1])/100)
+    return Number.isFinite(points)&&points>=min&&points<=max?String(Math.round(points*100)/100)+'pt':''
+  }
+  const unitless=/^(\d+(?:\.\d+)?)$/.exec(trimmed)
+  if(unitless){
+    const num=Number(unitless[1])
+    // Numbers <= 5 from Word/CSS are line-height multipliers (e.g. 1.5), larger values are pt.
+    const points=num<=5?baseFontSize*num:num
+    return Number.isFinite(points)&&points>=min&&points<=max?String(Math.round(points*100)/100)+'pt':''
+  }
+  return pointLength(trimmed,min,max)
+}
+export function stripZeroWidth(value:string){return value.replace(/[\u200b\ufeff]/g,'')}
 export function enclosedText(value:string){return value.replace(/[\u0000-\u001f\u007f]/g,'').trim()}
 export function enclosedTextError(value:string){const count=[...enclosedText(value)].length;return count<1?'请输入带圈文字':count>8?'带圈文字最多 8 个字':''}
 export function paragraphIndent(left:number,first:number){return Math.max(0,Math.min(144,Math.max(left,-first)))}

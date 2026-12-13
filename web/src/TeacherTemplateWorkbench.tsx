@@ -12,7 +12,7 @@ import { ApiError, download, newQuestion, request, send, type Question, type Row
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
-import { editSheetText, planQuestionMerge } from './sheetEditing'
+import { applyQuestionMeta, editSheetText, planQuestionMerge } from './sheetEditing'
 import { initialSubjectiveRegion } from './sheetRegions'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { useUnsavedChanges } from './useNavigation'
@@ -125,6 +125,11 @@ export function TeacherTemplateWorkbench({
     if (update) return change(update)
     setEditing(null)
     message.warning('请核对文字对应的题区或版面位置后重新编辑')
+  }
+
+  function updateTextMeta(target: TextTarget, meta: { lines?: number; points?: number }) {
+    const update = applyQuestionMeta(draft.value, target, meta)
+    if (update) change(update)
   }
 
   const layoutKey = subjectiveLayoutKey(value)
@@ -892,6 +897,7 @@ export function TeacherTemplateWorkbench({
             editing={editing}
             onEdit={editText}
             onTextChange={updateText}
+            onApplyMeta={updateTextMeta}
             noteMode={pane === 'notes'}
             bgMode={pane === 'setup' && !forbiddenMode}
             selectedNote={noteId}
