@@ -1,3 +1,6 @@
+import { initSiteTitle } from './siteTitle'
+
+initSiteTitle()
 // The HTML shell stays visible until the application and its styles are ready.
 void import('./main').catch(() => {
   const status = document.getElementById('start-status')

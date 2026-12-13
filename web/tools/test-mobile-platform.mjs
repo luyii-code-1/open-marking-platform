@@ -133,7 +133,7 @@ assert.equal(resolvePostLoginHash('#/subject-catalog', 'admin', 'desktop'), '#/p
 assert.equal(resolvePostLoginHash('#/subject-catalog', 'manager', 'desktop'), '#/dashboard')
 assert.equal(resolvePostLoginHash('#/subject-catalog', 'teacher', 'mobile'), '#/marking')
 assert.equal(resolvePostLoginHash('#/settings/backups', 'manager', 'desktop'), '#/dashboard', 'Manager cannot enter system settings')
-for (const section of ['api', 'oauth', 'domain', 'feedback']) {
+for (const section of ['api', 'oauth', 'domain', 'feedback', 'title']) {
   const path = '#/settings/' + section
   assert.deepEqual(readLocation(path), { page: 'settings', section })
   assert.equal(resolvePostLoginHash(path, 'admin', 'desktop'), path)

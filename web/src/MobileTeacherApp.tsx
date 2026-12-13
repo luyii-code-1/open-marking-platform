@@ -24,6 +24,7 @@ import {
 import admZhCN from 'antd-mobile/es/locales/zh-CN'
 import { AuditOutlined, BarChartOutlined, DesktopOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { useResource, watchChanges, type User } from './api'
+import { useSiteTitle } from './Brand'
 import { lessonPath, markingPath } from './examNavigation'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
@@ -363,6 +364,7 @@ function MobileHome({
   onSwitchDesktop: () => void
 }) {
   const workspace = useReviewWorkspace()
+  const siteTitle = useSiteTitle()
   const [search, setSearch] = useState('')
   const catalog = useMobileReviewList<ReviewProject>(workspace.offline ? null : '/review-projects', catalogChanges, 60000)
   const teacherWorkspace = useResource<TeacherWorkspaceData>(
@@ -478,7 +480,7 @@ function MobileHome({
             </div>
           }
         >
-          我的阅卷
+          {siteTitle || '我的阅卷'}
         </NavBar>
       </div>
 

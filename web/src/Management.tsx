@@ -11,6 +11,7 @@ const LogSettings = loadPage(() => import('./LogSettings'))
 const StorageConnections = loadPage(() => import('./StorageConnections').then(module => ({ default: module.StorageConnections })))
 const SystemStorage = loadPage(() => import('./SystemStorage').then(module => ({ default: module.SystemStorage })))
 const LoginPageSettings = loadPage(() => import('./LoginPageSettings').then(module => ({ default: module.LoginPageSettings })))
+const SiteTitleSettings = loadPage(() => import('./SiteTitleSettings'))
 const DatabaseBackups = loadPage(() => import('./DatabaseBackups').then(module => ({ default: module.DatabaseBackups })))
 const ApiOAuthSettings = loadPage(() => import('./ApiOAuthSettings'))
 const DomainSettings = loadPage(() => import('./DomainSettings'))
@@ -36,6 +37,7 @@ export function Scans({groupId,tab,onTab}:{groupId?:string;tab?:string;onTab?:(k
 export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: (key: string) => void; auditObjectId?: string } = {}) {
   const items = [
     { key: 'login', label: '登录页面', children: <LoginPageSettings /> },
+    { key: 'title', label: '网站标题', children: tab === 'title' ? <SiteTitleSettings /> : null },
     { key: 'domain', label: '网站域名', children: <DomainSettings /> },
     { key: 'feedback', label: '意见反馈', children: tab === 'feedback' ? <FeedbackSettings /> : null },
     { key: 'api', label: 'API 接入', children: tab === 'api' ? <ApiOAuthSettings view="api" /> : null },

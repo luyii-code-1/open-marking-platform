@@ -14,10 +14,10 @@
 :focus-visible{outline:2px solid #0866ff;outline-offset:2px}
 .brand{height:72px;padding:0 12px;display:flex;align-items:center;gap:8px;flex-shrink:0;overflow:hidden;white-space:nowrap}
 .brand img{display:block;flex-shrink:0;object-fit:contain}
-.brand-logo{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+.brand-logo{display:flex;flex-direction:column;align-items:center;gap:3px;flex-shrink:0}
 .brand-commit{font-family:ui-monospace,Consolas,monospace;font-size:10px;line-height:14px;color:#667085;font-variant-numeric:tabular-nums}
 .brand-collapsed .brand-commit{font-size:8px;letter-spacing:-.2px}
-.brand-name{font-size:12px;font-weight:600;color:#374151}
+.brand-name{font-size:12px;font-weight:600;color:#374151;min-width:0;white-space:normal;overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .brand-collapsed{justify-content:center;padding:0 8px}
 .brand-login{height:auto;padding:0;justify-content:center;margin:0 auto 24px}
 .pwa-updating-mask{position:fixed;inset:0;z-index:10000;background:rgba(245,247,250,.92);backdrop-filter:blur(4px);display:grid;place-items:center;padding:16px}
