@@ -335,6 +335,11 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           </Button>
           <Breadcrumb items={[...crumbs, { title: '制版工作台' }]} />
           <Space style={{ marginInlineStart: 'auto' }}>
+            {!statistics && (
+              <Button size="small" onClick={() => go({ ...base, section: 'answers' })}>
+                答案设置
+              </Button>
+            )}
             {group.frozen && !statistics && !project?.scans_purged && (
               <a href={examPath({ ...base, section: 'results' })} target="_blank" rel="noopener noreferrer">
                 在新标签页打开成绩复核
@@ -350,6 +355,8 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           versionId={location.versionId}
           onVersionChange={changeVersion}
           returnToListRef={returnToTemplateList}
+          onOpenAnswers={!statistics ? () => go({ ...base, section: 'answers' }) : undefined}
+          onOpenScans={() => go({ ...base, section: 'scans' })}
         />
       </div>
     )

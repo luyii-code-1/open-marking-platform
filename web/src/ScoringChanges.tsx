@@ -49,12 +49,12 @@ function scoringPatch(base:ReturnType<typeof scoringBase>,json:string){
   return {expected_scoring_revision:base.revision,questions}
 }
 
-type Props={template:ScoringTemplate;onSaved:()=>Promise<void>}
+type Props={template:ScoringTemplate;onSaved:()=>Promise<void>;hideFillButton?:boolean}
 export function ScoringChanges(props:Props){
   return <ScoringDialog key={props.template.id} {...props}/>
 }
 
-function ScoringDialog({template,onSaved}:Props){
+function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
   const [questionId,setQuestionId]=useState('')
   const [base,setBase]=useState<ReturnType<typeof scoringBase>>()
   const [json,setJson]=useState(''),[reason,setReason]=useState(''),[report,setReport]=useState<ScoringPreview>(),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),{message}=App.useApp()
@@ -96,7 +96,7 @@ function ScoringDialog({template,onSaved}:Props){
       }
     }catch(e){message.error((e as Error).message);setReport(undefined)}finally{setBusy(false)}
   }
-  return <>{missing.length>0&&<Button type="primary" onClick={()=>{setKeyQuestions(missing.map(question=>({...question,answer:[]})));setFilling(true)}}>补录客观题答案（{missing.length}）</Button>}
+  return <>{!hideFillButton&&missing.length>0&&<Button type="primary" onClick={()=>{setKeyQuestions(missing.map(question=>({...question,answer:[]})));setFilling(true)}}>补录客观题答案（{missing.length}）</Button>}
     <Modal title="补录客观题答案" open={filling} onCancel={()=>!busy&&setFilling(false)} onOk={saveKey} okText="保存并计分" confirmLoading={busy} okButtonProps={{disabled:!answersComplete(keyQuestions)}} width={620}>
       <Typography.Paragraph>逐题选择待补录的标准答案，填写完整后保存并计分。</Typography.Paragraph>
       <AnswerEntry active={filling} questions={keyQuestions} onChange={setKeyQuestions} readOnly={busy}/>

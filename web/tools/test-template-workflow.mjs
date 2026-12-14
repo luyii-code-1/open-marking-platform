@@ -85,11 +85,11 @@ const activeDraftBanner = workbenchBanner({ value: draftCompat, saved, officialI
 assert.equal(activeDraftBanner, null)
 
 const frozenPublishedBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: true })
-assert.match(frozenPublishedBanner?.message || '', /调整答案与评分/)
+assert.match(frozenPublishedBanner?.message || '', /答案设置/)
 assert.equal(frozenPublishedBanner?.switchOfficial, undefined)
 
 const frozenDraftBanner = workbenchBanner({ value: draftCompat, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: true })
-assert.match(frozenDraftBanner?.message || '', /切回当前发布版/)
+assert.match(frozenDraftBanner?.message || '', /答案设置/)
 assert.equal(frozenDraftBanner?.switchOfficial?.id, 'tpl-pub')
 
 const baseKey = compatibleGeometryKey(draftCompat)

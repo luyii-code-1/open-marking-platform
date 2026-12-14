@@ -86,8 +86,8 @@ export function workbenchBanner(params: {
     return {
       type: 'warning',
       message: status.kind === 'published'
-        ? '本题卡成绩已发布，版式已锁定（只读）；仍可通过「调整答案与评分」预览并确认调整客观题答案及评分，随后重新发布成绩。'
-        : '本题卡成绩已发布，版式已锁定（只读）。如需调整客观题答案与评分，可切回当前发布版；如需修改版式，请先在工作台发起成绩复核。',
+        ? '本题卡成绩已发布，版式已锁定（只读）；如需调整客观题答案及评分，请前往「答案设置」页面操作。'
+        : '本题卡成绩已发布，版式已锁定（只读）。如需调整客观题答案与评分，请前往「答案设置」页面；如需修改版式，请先在工作台发起成绩复核。',
       canCopyDraft: false,
       switchOfficial: status.kind === 'published' ? undefined : officialTemplate,
     }
@@ -95,7 +95,7 @@ export function workbenchBanner(params: {
   if (status.kind === 'published' && templateLocked) {
     return {
       type: 'info',
-      message: '当前发布版已接收扫描数据并锁定版式（不可替换）；仍可导出空白打印稿、补录客观题答案或调整评分。',
+      message: '当前发布版已接收扫描数据并锁定版式（不可替换）；仍可导出空白打印稿，或前往「答案设置」录入客观题答案与调整评分。',
       canCopyDraft: false,
     }
   }
@@ -103,8 +103,8 @@ export function workbenchBanner(params: {
     return {
       type: 'info',
       message: latestDraft
-        ? '当前正在查看发布版（只读）。可直接导出、补录答案或调整评分；如需修改版式，可切换到未发布草稿或复制为新草稿。'
-        : '当前正在查看发布版（只读）。可直接导出、补录答案或调整评分；如需修改版式，请先「复制为新草稿」。',
+        ? '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，可切换到未发布草稿或复制为新草稿。'
+        : '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，请先「复制为新草稿」。',
       canCopyDraft: true,
       switchDraft: latestDraft,
     }
@@ -123,7 +123,7 @@ export function workbenchBanner(params: {
   if (templateLocked) {
     return {
       type: 'warning',
-      message: '本题卡组已有扫描数据，当前发布版已锁定，此草稿无法发布替换；如需补录答案或调整评分，请切回当前发布版。',
+      message: '本题卡组已有扫描数据，当前发布版已锁定，此草稿无法发布替换；如需设置客观题答案或调整评分，请前往「答案设置」。',
       canCopyDraft: false,
       switchOfficial: officialTemplate,
     }

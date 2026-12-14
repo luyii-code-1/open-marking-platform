@@ -1,7 +1,6 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
 import { App, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd'
-import { AnswerEntry } from './AnswerEntry'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
@@ -15,7 +14,6 @@ import {
   deleteQuestionsAndSyncGroups,
   formatQuestionRanges,
   moveQuestionsToGroup,
-  parseAnswer,
   syncObjectiveGroups,
 } from './objectiveLayout'
 import { columnBounds } from './sheetRegions'
@@ -57,7 +55,6 @@ export function ObjectiveEditor({
 
   const [newGroupOpen, setNewGroupOpen] = useState(false)
   const [addToGroupOpen, setAddToGroupOpen] = useState(false)
-  const [answerOpen, setAnswerOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchPoints, setBatchPoints] = useState<number | null>(2)
   const [moveTargetId, setMoveTargetId] = useState<string>('')
@@ -131,15 +128,6 @@ export function ObjectiveEditor({
     }
   }
 
-  function changeAnswer(q: Question, text: string) {
-    try {
-      const answer = parseAnswer(q, text)
-      onChangeTemplate({ questions: value.questions.map(item => (item.id === q.id ? { ...item, answer } : item)) })
-    } catch (e) {
-      message.warning((e as Error).message)
-    }
-  }
-
   function applyBatchPoints() {
     if (!selectedIds.length || batchPoints == null || batchPoints <= 0) return
     const idSet = new Set(selectedIds)
@@ -192,11 +180,6 @@ export function ObjectiveEditor({
         >
           新建选择题组
         </Button>
-        {!statistics && (
-          <Button size="small" disabled={!allObjective.length || readOnly} onClick={() => setAnswerOpen(true)}>
-            集中录入答案
-          </Button>
-        )}
       </div>
 
       {groups.length === 0 ? (
@@ -532,26 +515,6 @@ export function ObjectiveEditor({
                         />
                       ),
                     },
-                    {
-                      title: '答案',
-                      width: 68,
-                      render: (_: unknown, q: Question) => (
-                        <Input
-                          size="small"
-                          aria-label={`第${q.number}题答案`}
-                          disabled={readOnly}
-                          value={q.answer.join('')}
-                          placeholder={q.type === 'single' ? 'A' : 'AC'}
-                          maxLength={7}
-                          onClick={e => e.stopPropagation()}
-                          onFocus={event => {
-                            event.target.select()
-                            onSelect(q.id, q.regions[0]?.page)
-                          }}
-                          onChange={event => changeAnswer(q, event.target.value)}
-                        />
-                      ),
-                    },
                   ]
                 : []),
               {
@@ -714,32 +677,6 @@ export function ObjectiveEditor({
           )}
         </Form>
       </Modal>
-
-      {!statistics && (
-        <Modal
-          title="集中录入客观题答案"
-          open={answerOpen}
-          onCancel={() => setAnswerOpen(false)}
-          footer={
-            <Button type="primary" onClick={() => setAnswerOpen(false)}>
-              完成
-            </Button>
-          }
-          width={620}
-        >
-          <AnswerEntry
-            active={answerOpen}
-            questions={allObjective}
-            readOnly={readOnly}
-            onChange={next => {
-              const answers = new Map(next.map(question => [question.id, question.answer]))
-              onChangeTemplate({
-                questions: value.questions.map(question => (answers.has(question.id) ? { ...question, answer: answers.get(question.id)! } : question)),
-              })
-            }}
-          />
-        </Modal>
-      )}
     </div>
   )
 }

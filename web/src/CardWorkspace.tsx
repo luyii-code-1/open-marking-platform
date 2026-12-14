@@ -17,6 +17,7 @@ const ReviewAllocation = loadPage(() => import('./ReviewAllocation').then(module
 const Exceptions = loadPage(() => import('./Exceptions').then(module => ({ default: module.Exceptions })))
 const StatisticsResults = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsResults })))
 const Results = loadPage(() => import('./Results').then(module => ({ default: module.Results })))
+const AnswerSettingsPage = loadPage(() => import('./AnswerSettingsPage').then(module => ({ default: module.AnswerSettingsPage })))
 
 type StageStatus = 'done' | 'active' | 'warning' | 'pending'
 
@@ -261,8 +262,16 @@ function CardOverviewDashboard({
                 <span>待处理 {w.objective.pending}</span>
                 <span>异常 {w.objective.exceptions}</span>
                 <span>未扫描 {w.objective.unscanned}</span>
+                {!!w.missing_answers?.length && (
+                  <span>{w.answers_deferred ? `已暂不设置（${w.missing_answers.length} 题）` : `待设答案 ${w.missing_answers.length} 题`}</span>
+                )}
               </div>
               <div className="card-telemetry-actions">
+                {!!w.missing_answers?.length && (
+                  <ListActionButton type="primary" onClick={() => onSection('answers')}>
+                    设置答案
+                  </ListActionButton>
+                )}
                 <ListActionButton onClick={() => onSection('exceptions', 'objective')}>详细记录与重批</ListActionButton>
                 <Popconfirm
                   title="重新识别当前题卡的客观题？"
@@ -381,6 +390,26 @@ function CardOverviewDashboard({
             <ListActionButton onClick={() => onSection('template')}>打开制版</ListActionButton>
           </div>
 
+          {!statistics && (
+            <div className="card-config-item">
+              <div>
+                <div className="card-config-label">客观题答案</div>
+                <div className="card-config-value">
+                  {!template && !drafts.length
+                    ? '等待创建版式'
+                    : w.has_objective === false
+                      ? '本题卡无客观题'
+                      : w.missing_answers?.length
+                        ? w.answers_deferred
+                          ? `已暂不设置（${w.missing_answers.length} 题）· 设答案后自动批阅`
+                          : `待设置 ${w.missing_answers.length} 题 · 设答案后自动批阅`
+                        : '已设全 · 自动批阅已启用'}
+                </div>
+              </div>
+              <ListActionButton onClick={() => onSection('answers')}>答案设置</ListActionButton>
+            </div>
+          )}
+
           {!anonymous && (
             <div className="card-config-item">
               <div>
@@ -460,7 +489,7 @@ export function CardWorkspace({
   const visibleSections = sections.filter(
     ([key]) =>
       key !== 'template'
-      && (!statistics || !['marking', 'conversions'].includes(key))
+      && (!statistics || !['answers', 'marking', 'conversions'].includes(key))
       && (!anonymous || !['roster', 'sheets'].includes(key)),
   )
 
@@ -542,6 +571,8 @@ export function CardWorkspace({
               </Card>
             ) : key === 'template' ? (
               renderTemplateEditor(group.id)
+            ) : key === 'answers' ? (
+              <AnswerSettingsPage group={group} systemAdmin={systemAdmin} onNavigate={onSection} />
             ) : key === 'roster' ? (
               <Roster groupId={group.id} statistics={statistics} />
             ) : key === 'scans' ? (

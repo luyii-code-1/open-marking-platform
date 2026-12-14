@@ -8,7 +8,7 @@ const settings = ['login', 'title', 'domain', 'feedback', 'messages', 'api', 'oa
 const traffic = ['overview', 'traffic', 'accounts', 'events', 'performance']
 const people = ['users', 'grades', 'classes', 'students', 'tags']
 const projectSections = ['subjects', 'summary', 'sheets', 'storage', 'archives', 'conversions']
-const groupSections = ['overview', 'template', 'roster', 'scans', 'sheets', 'marking', 'exceptions', 'results', 'conversions']
+const groupSections = ['overview', 'template', 'answers', 'roster', 'scans', 'sheets', 'marking', 'exceptions', 'results', 'conversions']
 
 function tab(section: string | undefined, allowed: string[]) {
   return section && allowed.includes(section) ? section : allowed[0]

@@ -73,31 +73,69 @@ def preview(db,identifier,body):
 
 @router.put('/templates/{identifier}/answer-key')
 def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
-    answers=body.get('answers')
-    if not isinstance(answers,dict) or not answers:raise HTTPException(422,'请填写客观题答案')
+    defer = bool(body.get('defer'))
+    answers = body.get('answers')
+    if not defer and (not isinstance(answers,dict) or not answers):
+        raise HTTPException(422,'请填写客观题答案或选择暂不设置')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         template=require(db,identifier,'templates')
         group=require(db,template['group_id'],'groups')
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
-        if template['status'] not in ('published','superseded'):raise HTTPException(409,'请在题卡设计中编辑草稿的客观题答案。')
+        is_draft = template['status'] == 'draft'
+        if template['status'] not in ('draft','published','superseded'):
+            raise HTTPException(409,'当前题卡状态不支持设置答案')
         questions={q['id']:q for q in template['questions'] if q['type']!='subjective'}
         added={}
-        for qid,answer in answers.items():
-            if qid not in questions or not isinstance(answer,list) or not answer:raise HTTPException(422,'题目或标准答案无效')
-            question=questions[qid]
-            if question.get('answer'):
-                if question['answer']!=answer:raise HTTPException(409,'该题已有答案。请刷新题卡并补齐其余答案，再在正式版式中点击「调整答案与评分」。')
-            else:
-                question['answer']=answer
-                added[qid]=answer
-        if added:
-            errors=issues(template,complete=True,require_answers=False)
+        updated_existing={}
+        if isinstance(answers,dict) and answers:
+            for qid,answer in answers.items():
+                if qid not in questions or not isinstance(answer,list):
+                    raise HTTPException(422,'题目或标准答案无效')
+                if not is_draft and not answer:
+                    raise HTTPException(422,'题目或标准答案无效')
+                question=questions[qid]
+                if question.get('answer'):
+                    if question['answer']!=answer:
+                        if is_draft:
+                            question['answer']=answer
+                            updated_existing[qid]=answer
+                        else:
+                            raise HTTPException(409,'该题已有答案。请刷新后补齐其余答案，或使用「调整答案与评分」进行复核修改。')
+                elif answer:
+                    question['answer']=answer
+                    added[qid]=answer
+        missing = [q['number'] for q in template['questions'] if q['type']!='subjective' and not q.get('answer')]
+        prev_deferred = bool(template.get('answers_deferred'))
+        next_deferred = bool(defer and missing) if defer else (False if (added or updated_existing or not missing) else prev_deferred)
+        changed = bool(added or updated_existing or next_deferred != prev_deferred)
+        graded_submissions = 0
+        if changed:
+            errors=issues(template,complete=not is_draft,require_answers=False)
             if errors:raise HTTPException(422,'；'.join(errors))
-            template['scoring_revision']=template.get('scoring_revision',1)+1
+            if next_deferred:
+                template['answers_deferred'] = True
+            else:
+                template.pop('answers_deferred', None)
+            if is_draft:
+                template['draft_version'] = template.get('draft_version', 0) + 1
+            else:
+                template['scoring_revision']=template.get('scoring_revision',1)+1
             put(db,'templates',template,current['id'])
-            put(db,'regrade-events',{'template_id':identifier,'reason':'补录客观题答案','answers':added,'at':time.time()},current['id'])
-        return {'scoring_revision':template.get('scoring_revision',1)}
+            if added and not is_draft:
+                put(db,'regrade-events',{'template_id':identifier,'reason':'设置客观题答案','answers':added,'at':time.time()},current['id'])
+                from .anomalies import check_submission
+                for submission in find(db,'submissions',group_id=group['id']):
+                    if submission.get('template_id') == identifier:
+                        check_submission(db,submission,current['id'])
+                        graded_submissions += 1
+        return {
+            'scoring_revision': template.get('scoring_revision',1),
+            'draft_version': template.get('draft_version',0),
+            'answers_deferred': bool(template.get('answers_deferred')),
+            'missing_answers': missing,
+            'graded_submissions': graded_submissions,
+        }
 
 
 @router.post('/templates/{identifier}/scoring-preview')
@@ -118,6 +156,7 @@ def apply_scoring(identifier:str,body:dict,current=Depends(system_admin)):
         group.update(frozen=False,reopen_reason=note,reopened_at=time.time())
         group.pop('scan_close',None)
         put(db,'groups',group,current['id'])
+        updated.pop('answers_deferred', None)
         updated['scoring_revision']=original.get('scoring_revision',1)+1
         put(db,'templates',updated,current['id'])
         put(db,'regrade-events',{'template_id':identifier,'reason':note,'before':original['questions'],'after':updated['questions'],'impact':report,'at':time.time()},current['id'])

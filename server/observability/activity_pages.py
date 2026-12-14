@@ -28,6 +28,7 @@ PAGES = {
     'exams/storage': '项目存储设置',
     'exams/overview': '题卡工作台',
     'exams/template': '制版工作台',
+    'exams/answers': '答案设置',
     'exams/roster': '应考名单',
     'exams/scans': '扫描与补扫 · 扫描记录',
     'exams/correct': '扫描与补扫 · 纠正与补扫',

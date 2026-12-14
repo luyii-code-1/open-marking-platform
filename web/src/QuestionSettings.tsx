@@ -1,15 +1,15 @@
 import { useState } from 'react'
-import { Alert, App, Collapse, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, Upload } from 'antd'
+import { App, Collapse, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, Upload } from 'antd'
 import { Button } from './Button'
 import { DeleteOutlined } from '@ant-design/icons'
 import { request, type Question, type Row, type Template } from './api'
 import { ReviewFrameEditor } from './ReviewFrameEditor'
 import { TagPicker } from './TagPicker'
 import { questionLabel } from './mergeQuestions'
-import { answerLetters, parseAnswer } from './objectiveLayout'
+import { answerLetters } from './objectiveLayout'
 
 export function QuestionSettings({ template, question: q, open, readOnly, onClose, onChange, onDelete, onDraw, onSplit, onText }: { template: Template; question?: Question; open: boolean; readOnly: boolean; onClose: () => void; onChange: (patch: Partial<Question>) => void; onDelete: () => void; onDraw: () => void; onSplit:()=>void;onText:()=>void }) {
-  const [ruleOpen, setRuleOpen] = useState(false), [ruleText, setRuleText] = useState(''), [trial,setTrial]=useState(''), [trialResult,setTrialResult]=useState(''), [trialBusy,setTrialBusy]=useState(false), { message } = App.useApp()
+  const [ruleOpen, setRuleOpen] = useState(false), [ruleText, setRuleText] = useState(''), { message } = App.useApp()
   const [frameOpen,setFrameOpen] = useState(false)
   if (!q) return null
   if (template.statistics_mode) return (
@@ -41,12 +41,10 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       )}
       {q.type !== 'subjective' ? <>
         <Form.Item label="选项数"><TagPicker compact disabled={readOnly} value={q.options} options={[3, 4, 5, 6, 7].map(n => ({ label: `${n} 项`, value: n }))} onChange={options => options && onChange({ options, answer: q.answer.filter(a => answerLetters.indexOf(a) < options) })} /></Form.Item>
-        <Form.Item label="标准答案"><Input value={q.answer.join('')} onFocus={event => event.target.select()} onChange={event => { try { onChange({ answer: parseAnswer(q, event.target.value) }) } catch (e) { message.warning((e as Error).message) } }} /></Form.Item>
         <Form.Item label="给分方式"><Select value={mode} options={[{ label: '全部正确得满分', value: 'exact' }, { label: '漏选部分给分，错选不得分', value: 'partial' }, { label: '按正确与错误选项计分', value: 'per_option' }]} onChange={value => onChange({rule:value==='partial'?{mode:value,partial_points:0}:value==='per_option'?{mode:value,correct_points:1,wrong_penalty:0,wrong_action:'deduct'}:{mode:value}})} /></Form.Item>
         {mode === 'partial' && <Form.Item label="漏选所得分"><InputNumber min={0} max={q.points} precision={2} value={field('partial_points')} onChange={value => patchRule({ partial_points: value ?? 0 })} /></Form.Item>}
         {mode === 'per_option' && <><Form.Item label="每个正确选项得分"><InputNumber min={0.01} precision={2} value={field('correct_points', 1)} onChange={value => patchRule({ correct_points: value ?? 1 })} /></Form.Item><Form.Item label="错选处理"><Select value={String(rule.wrong_action||'deduct')} onChange={wrong_action=>patchRule({wrong_action})} options={[{label:'按错误选项扣分（可设为0）',value:'deduct'},{label:'出现错选，整题归零',value:'zero'}]}/></Form.Item>{rule.wrong_action!=='zero'&&<Form.Item label="每个错误选项扣分"><InputNumber min={0} precision={2} value={field('wrong_penalty', 1)} onChange={value => patchRule({ wrong_penalty: value ?? 0 })} /></Form.Item>}</>}
         <Button type="link" className="table-name-link" onClick={() => { setRuleText(JSON.stringify(rule, null, 2)); setRuleOpen(true) }}>高级给分规则</Button>
-        <Collapse items={[{key:q.id,label:'判分试算',children:<Space direction="vertical" size={12} style={{width:'100%'}}><Typography.Text type="secondary">试算第{q.number}题，得分限制在0至满分。修改规则或答案后请重新试算。</Typography.Text><Input aria-label="试算作答" placeholder="填写作答选项，如 AC；留空表示未作答" value={trial} onChange={e=>{setTrial(e.target.value);setTrialResult('')}}/><Button loading={trialBusy} onClick={async()=>{setTrialBusy(true);try{const selected=parseAnswer(q,trial);const result=await request<{score:number;maximum:number}>('/templates/objective-preview',{method:'POST',body:JSON.stringify({question:q,selected})});setTrialResult(`第${q.number}题：${selected.join('')||'未作答'}；得分 ${result.score} / ${result.maximum} 分`)}catch(e){setTrialResult('');message.error((e as Error).message)}finally{setTrialBusy(false)}}}>按当前规则试算</Button>{trialResult&&<Alert type="info" message={trialResult}/>}</Space>}]} />
       </> : <>
         <Form.Item label="阅卷画面"><TagPicker compact disabled={readOnly} value={q.review_layout ?? 'stack'} options={[{label:'上下拼接',value:'stack'},{label:'保留原卷排版',value:'paper'}]}
           onChange={review_layout => review_layout && onChange({review_layout})}/></Form.Item>
@@ -94,6 +92,6 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       </div>
     )}
     <Popconfirm title={`删除第 ${q.number} 题及其答题区域？`} onConfirm={onDelete}><Button className="question-delete" disabled={readOnly} danger icon={<DeleteOutlined />}>删除本题</Button></Popconfirm>
-    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule });setTrialResult('');setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode：exact、partial、per_option。逐项计分可配置correct_points、wrong_penalty及wrong_action（deduct或zero）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
+    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule });setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode：exact、partial、per_option。逐项计分可配置correct_points、wrong_penalty及wrong_action（deduct或zero）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
   </Drawer>
 }

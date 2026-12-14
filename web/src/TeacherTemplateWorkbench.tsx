@@ -65,7 +65,6 @@ export function TeacherTemplateWorkbench({
   const [questionId, setQuestionId] = useState('')
   const [selectedGroupId, setSelectedGroupId] = useState('')
   const [draw, setDraw] = useState(false)
-  const [answerMode, setAnswerMode] = useState(false)
   const [forbiddenMode, setForbiddenMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [subBatchPoints, setSubBatchPoints] = useState<number | null>(10)
@@ -113,7 +112,6 @@ export function TeacherTemplateWorkbench({
     setSettingsOpen(false)
     setDraw(false)
     setForbiddenMode(false)
-    setAnswerMode(false)
     if (target.kind === 'note') {
       setNoteId(target.id)
       setPane('notes')
@@ -285,7 +283,6 @@ export function TeacherTemplateWorkbench({
     if (q) {
       setPane(q.type === 'subjective' ? 'subjective' : 'objective')
       if (q.choice_group) setSelectedGroupId(q.choice_group)
-      setAnswerMode(false)
       setDraw(false)
       if (targetPage) setPage(targetPage)
       else if (q.regions[0]) setPage(q.regions[0].page)
@@ -293,17 +290,6 @@ export function TeacherTemplateWorkbench({
       setPage(targetPage)
     }
     if (edit) setSettingsOpen(true)
-  }
-
-  function answerOnCard(id: string, letter: string) {
-    const q = value.questions.find(item => item.id === id)
-    if (!q || readOnly) return
-    const answer = q.type === 'single' ? [letter] : q.answer.includes(letter) ? q.answer.filter(a => a !== letter) : [...q.answer, letter].sort()
-    change({ questions: value.questions.map(item => (item.id === id ? { ...item, answer } : item)) })
-    const rows = value.questions.filter(item => item.type !== 'subjective').sort((a, b) => a.number - b.number)
-    const index = rows.findIndex(item => item.id === id)
-    if (q.type === 'single' && rows.length) select(rows[Math.min(index + 1, rows.length - 1)].id)
-    else setQuestionId(id)
   }
 
   function patchQuestion(patch: Partial<Question>) {
@@ -355,7 +341,6 @@ export function TeacherTemplateWorkbench({
     setEditing(null)
     setQuestionId(q.id)
     setDraw(false)
-    setAnswerMode(false)
     setForbiddenMode(false)
   }
 
@@ -658,7 +643,6 @@ export function TeacherTemplateWorkbench({
               setEditing(null)
               setPane(key)
               setForbiddenMode(false)
-              setAnswerMode(false)
               setDraw(false)
               if (key === 'subjective' && question?.type !== 'subjective') setQuestionId(subjective[0]?.id || '')
             }}
@@ -666,7 +650,7 @@ export function TeacherTemplateWorkbench({
               { key: 'setup', label: '底版与链接', children: setup },
               {
                 key: 'objective',
-                label: '选择题与答案',
+                label: '选择题',
                 children: (
                   <ObjectiveEditor
                     value={value}
@@ -928,19 +912,17 @@ export function TeacherTemplateWorkbench({
                 }}
                 options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))}
               />
-              {!readOnly && pane !== 'notes' && (
+              {!readOnly && pane !== 'notes' && pane !== 'objective' && (
                 <Radio.Group
                   size="small"
-                  value={forbiddenMode ? 'forbidden' : answerMode ? 'answer' : draw ? 'draw' : 'move'}
+                  value={forbiddenMode ? 'forbidden' : draw ? 'draw' : 'move'}
                   onChange={event => {
                     setEditing(null)
                     setForbiddenMode(event.target.value === 'forbidden')
-                    setAnswerMode(event.target.value === 'answer')
                     setDraw(event.target.value === 'draw')
                   }}
                   options={[
                     { label: '移动位置', value: 'move' },
-                    ...(pane === 'objective' ? [{ label: '设答案', value: 'answer' }] : []),
                     ...(pane === 'subjective' ? [{ label: '框选题区', value: 'draw' }] : []),
                     ...(pane === 'setup' ? [{ label: '禁答区', value: 'forbidden' }] : []),
                   ]}
@@ -999,7 +981,6 @@ export function TeacherTemplateWorkbench({
               setEditing(null)
               setSelectedGroupId(gid)
               setPane('objective')
-              setAnswerMode(false)
               setForbiddenMode(false)
               setDraw(false)
               if (targetPage) setPage(targetPage)
@@ -1008,19 +989,16 @@ export function TeacherTemplateWorkbench({
               const moved = moveObjectiveGroup(draft.value, gid, target)
               change({ objective_groups: moved.objective_groups, questions: moved.questions })
             }}
-            draw={draw && !answerMode && !forbiddenMode && !question?.parts}
+            draw={draw && !forbiddenMode && !question?.parts}
             forbiddenMode={forbiddenMode}
             onForbidden={forbidden_regions => change({ forbidden_regions })}
-            answerMode={answerMode}
             readOnly={readOnly || saving}
-            onAnswer={answerOnCard}
             onSelect={(id, targetPage) => {
               setQuestionId(id)
               const q = value.questions.find(item => item.id === id)
               if (q) {
                 setPane(q.type === 'subjective' ? 'subjective' : 'objective')
                 if (q.choice_group) setSelectedGroupId(q.choice_group)
-                if (q.type === 'subjective') setAnswerMode(false)
               }
               if (targetPage) setPage(targetPage)
             }}
@@ -1071,7 +1049,6 @@ export function TeacherTemplateWorkbench({
         onDraw={() => {
           setForbiddenMode(false)
           setDraw(true)
-          setAnswerMode(false)
           setSettingsOpen(false)
         }}
         onDelete={() => {

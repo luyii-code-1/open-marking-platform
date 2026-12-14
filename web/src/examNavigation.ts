@@ -1,7 +1,7 @@
 import type { Row, Template } from './api'
 
 export const groupSections = [
-  ['overview', '工作台'], ['template', '制版工作台'], ['roster', '应考名单'],
+  ['overview', '工作台'], ['template', '制版工作台'], ['answers', '答案设置'], ['roster', '应考名单'],
   ['scans', '扫描与补扫'], ['sheets','答题卡查询'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
 export const examStatuses = {

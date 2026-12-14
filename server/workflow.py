@@ -138,7 +138,10 @@ def overview(db,group,current):
             counter['total']+=1
             counter['done']+=int(scores.get(label(question)) is not None)
     active=templates.get(group.get('template_id')) or get(db,group.get('template_id'),'templates') or {}
-    state['missing_answers']=[q['number'] for q in active.get('questions',[]) if q['type']!='subjective' and not q.get('answer')]
+    objective_questions=[q for q in active.get('questions',[]) if q['type']!='subjective']
+    state['has_objective']=bool(objective_questions)
+    state['missing_answers']=[q['number'] for q in objective_questions if not q.get('answer')]
+    state['answers_deferred']=bool(active.get('answers_deferred') and state['missing_answers'])
     state['grading_progress']=progress
     expected=len(roster['students']) if roster['configured'] else state['room_expected'] or len(submissions)
     absent_ids={s['student_id'] for s in submissions if s.get('status')=='absent'}
@@ -309,7 +312,9 @@ def publication_actions(state):
     def add(issue, section, label):
         issues.append({'issue':issue,'section':section,'label':label})
     if not state['template_id']:add('尚未发布版式','template','打开题卡设计')
-    if state.get('missing_answers'):add('请补录客观题答案：'+ '、'.join(map(str,state['missing_answers'])),'template','到题卡设计补录答案')
+    if state.get('missing_answers'):
+        prefix='已暂不设置客观题答案，发布成绩前请补全：' if state.get('answers_deferred') else '请设置客观题答案：'
+        add(prefix + '、'.join(map(str,state['missing_answers'])),'answers','前往答案设置')
     if state['open_batches']:add('仍有未完成的扫描批次','scans','核对扫描记录并确认入库')
     if state.get('active_objective_reprocess'):add('客观题重新识别正在进行，请等待完成后发布','exceptions','查看重批进度')
     if state['open_exceptions']:add('仍有影响成绩的异常','exceptions','打开异常核查')
