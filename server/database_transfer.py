@@ -19,6 +19,7 @@ BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
                'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
 TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs')
 RUNTIME_TABLES = {'password_login_attempts', 'user_last_request'}
+OPTIONAL_MIGRATED_COLUMNS = {'review_results': {'sub_scores_json'}}
 SEQUENCES = {'objects': 'rowid', 'audit': 'rowid', 'request_log': 'seq'}
 CORE = ('users', 'objects', 'audit', 'scores')
 FORMAT = 'omp-postgresql-copy-v1'
@@ -102,7 +103,12 @@ def import_archive(cur, path):
             if table not in data['tables']:
                 continue
             meta = data['tables'][table]
-            if set(meta['columns']) != set(columns(cur, table)) or len(set(meta['columns'])) != len(meta['columns']):
+            meta_cols = set(meta['columns'])
+            target_cols = set(columns(cur, table))
+            optional_cols = OPTIONAL_MIGRATED_COLUMNS.get(table, set())
+            if (len(meta_cols) != len(meta['columns'])
+                    or not meta_cols <= target_cols
+                    or not (target_cols - meta_cols) <= optional_cols):
                 raise ValueError('备份字段与目标不匹配 ' + table)
             fields = sql.SQL(',').join(map(sql.Identifier, meta['columns']))
             cmd = sql.SQL("COPY {} ({}) FROM STDIN WITH (ENCODING 'UTF8')").format(sql.Identifier(table), fields)
@@ -139,7 +145,10 @@ def import_sqlite(cur, db, path):
             fields = [row[1] for row in info]
             if table in ('objects', 'audit'):
                 fields.insert(0, 'rowid')
-            if set(fields) != set(columns(cur, table)):
+            field_set = set(fields)
+            target_cols = set(columns(cur, table))
+            optional_cols = OPTIONAL_MIGRATED_COLUMNS.get(table, set())
+            if not field_set <= target_cols or not (target_cols - field_set) <= optional_cols:
                 raise ValueError('旧数据库字段与目标不匹配 ' + table)
             cols = ','.join('"' + col.replace('"', '""') + '"' for col in fields)
             with cur.copy(sql.SQL('COPY {} ({}) FROM STDIN').format(sql.Identifier(table), sql.SQL(',').join(map(sql.Identifier, fields)))) as stream:

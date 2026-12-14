@@ -90,6 +90,14 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
         is_draft = template['status'] == 'draft'
         if template['status'] not in ('draft','published','superseded'):
             raise HTTPException(409,'当前题卡状态不支持设置答案')
+        expected_draft = body.get('expected_draft_version')
+        if is_draft and expected_draft is not None:
+            if type(expected_draft) is not int or expected_draft != template.get('draft_version', 0):
+                raise HTTPException(409, '草稿已在其他窗口更新，请刷新核对后再保存')
+        expected_rev = body.get('expected_scoring_revision')
+        if not is_draft and expected_rev is not None:
+            if type(expected_rev) is not int or expected_rev != template.get('scoring_revision', 1):
+                raise HTTPException(409, '答案配置已在其他窗口更新，请刷新后再保存')
         if has_rules and not is_draft:
             raise HTTPException(409,'正式版题卡请使用「调整答案与评分」修改评分规则并预览影响')
         questions={q['id']:q for q in template['questions'] if q['type']!='subjective'}

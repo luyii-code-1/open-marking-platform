@@ -261,6 +261,48 @@
   background: rgba(114, 46, 209, 0.14);
   border-color: rgba(167, 139, 250, 0.4);
 }
+:root[data-theme='dark'] .editor-group {
+  background: var(--surface-elevated);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .editor-group-title {
+  color: var(--text-secondary);
+  border-bottom-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .tech-special-summary {
+  background: rgba(30, 58, 138, 0.16);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+:root[data-theme='dark'] .tech-section-card {
+  background: var(--surface-elevated);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .tech-q-group-label {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark'] .tech-q-chip {
+  background: var(--surface);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+:root[data-theme='dark'] .tech-q-chip:hover:not(:disabled) {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.12);
+}
+:root[data-theme='dark'] .tech-q-chip.is-selected.is-it {
+  background: rgba(22, 119, 255, 0.22);
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+:root[data-theme='dark'] .tech-q-chip.is-selected.is-gt {
+  background: rgba(19, 194, 194, 0.2);
+  border-color: #2dd4bf;
+  color: #5eead4;
+}
+:root[data-theme='dark'] .tech-q-chip.is-other {
+  background: transparent;
+  color: var(--text-tertiary);
+}
 :root[data-theme='dark'] .note-overlay-row {
   color: #ddd6fe;
 }

@@ -168,23 +168,25 @@ function summarizeNames(names: string[], limit = 2) {
 function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }: Scope & { projectName?: string }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
+  const [section, setSection] = useState('')
   const [page, setPage] = useState(1)
   const [filters, setFilters] = useState<Record<string, string[]>>({})
   const [text, setText] = useState('')
   const [q, setQ] = useState('')
   const [exporting, setExporting] = useState(false)
 
-  const activeMetric = view === 'totals' ? metric : 'raw'
+  const activeMetric = view === 'totals' && !section ? metric : 'raw'
   const baseParams = useMemo(() => {
     const params = new URLSearchParams({ project_id: projectId!, view, metric: activeMetric, q })
     if (subjectId) params.set('subject_id', subjectId)
     if (gradeId) params.set('grade_id', gradeId)
     if (groupId) params.set('group_id', groupId)
+    if (section) params.set('section', section)
     Object.entries(filters).forEach(([key, ids]) => {
       if (ids.length) params.set(key, ids.join(','))
     })
     return params
-  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, filters])
+  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, section, filters])
 
   const queryParams = new URLSearchParams(baseParams)
   queryParams.set('page', String(page))
@@ -197,6 +199,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
 
   const resetAll = () => {
     setFilters({})
+    setSection('')
     setText('')
     setQ('')
     setPage(1)
@@ -272,16 +275,18 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
           : activeMetric === 'converted'
             ? '成绩(赋分)'
             : '成绩(原始分)'
+    const sectionLabel = (opts.subject_sections || []).find(s => s.id === section)?.name
     const parts = [
       summarizeNames(gradeNames),
       summarizeNames(tagNames),
       projectName || '',
       cardName?.replace(/ · Default$/, '') || summarizeNames(subjectNames),
+      sectionLabel || '',
       summarizeNames(classNames),
       viewLabel,
     ].filter(Boolean)
     return parts.join('-') || '成绩'
-  }, [data.data.options, filters, gradeId, subjectId, groupId, projectName, view, activeMetric])
+  }, [data.data.options, filters, gradeId, subjectId, groupId, projectName, view, activeMetric, section])
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -322,6 +327,26 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                 value={filters.subject_ids}
                 onChange={ids => change('subject_ids', ids)}
               />
+            </Space>
+          )}
+          {(data.data.options.subject_sections || []).length > 0 && (
+            <Space wrap align="center">
+              <Typography.Text type="secondary">技术分科</Typography.Text>
+              <Segmented
+                aria-label="技术分科"
+                value={section}
+                onChange={v => {
+                  const next = String(v || '')
+                  setSection(next)
+                  if (next) setMetric('raw')
+                  setPage(1)
+                }}
+                options={[
+                  { value: '', label: '全卷' },
+                  ...(data.data.options.subject_sections || []).map(s => ({ value: s.id, label: s.name })),
+                ]}
+              />
+              {section && <Typography.Text type="secondary" style={{ fontSize: 12 }}>分科统计按原始分计，赋分仅针对技术总分</Typography.Text>}
             </Space>
           )}
           {(data.data.options.statuses || []).length > 0 && (
@@ -475,14 +500,14 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                 {view === 'totals' && (
                   <Segmented<'raw' | 'converted'>
                     aria-label="总分口径"
-                    value={metric}
+                    value={activeMetric}
                     onChange={v => {
                       setMetric(v)
                       setPage(1)
                     }}
                     options={[
                       { value: 'raw', label: '原始分（裸分）' },
-                      { value: 'converted', label: '赋分模式' },
+                      { value: 'converted', label: '赋分模式', disabled: !!section },
                     ]}
                   />
                 )}

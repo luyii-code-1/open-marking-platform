@@ -1,7 +1,7 @@
 import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Alert, App, Card, Checkbox, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -22,6 +22,8 @@ import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, type Questi
 import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
+import { SubjectSpecialSettings } from './SubjectSpecialSettings'
+import { analyzeSubjectSections, isTechnologySubject } from './subjectSections'
 import { useUnsavedChanges } from './useNavigation'
 
 const { Text } = Typography
@@ -77,6 +79,7 @@ export function TeacherTemplateWorkbench({
   const [editing, setEditing] = useState<TextTarget | null>(null)
   const [noteId, setNoteId] = useState('')
   const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
+  const [specialDrawerOpen, setSpecialDrawerOpen] = useState(false)
   const [paperOpen, setPaperOpen] = useState(() => incoming.creation_mode === 'paper' && !(incoming.definition?.questions?.length) && incoming.can_edit)
   const [paperJson, setPaperJson] = useState('')
   const [paperBusy, setPaperBusy] = useState(false)
@@ -517,175 +520,186 @@ export function TeacherTemplateWorkbench({
   const note = notes.find(n => n.id === noteId && n.page === page)
   const total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
   const meta = statusMeta[row.status] || { label: row.status, color: 'default' }
+  const isTech = isTechnologySubject(value.subject_name || row.target_subject_name)
+  const techAnalysis = useMemo(() => analyzeSubjectSections(value), [value])
 
   const setup = (
     <div className="editor-section">
       <Form layout="vertical" disabled={readOnly || saving}>
-        <Form.Item label="题卡标题">
-          <Input value={value.name} onChange={e => change({ name: e.target.value })} />
-        </Form.Item>
-        <Form.Item label="学科">
-          <TagPicker
-            compact
-            allowCustom
-            allowClear
-            disabled={readOnly || saving}
-            value={value.subject_name}
-            maxLength={40}
-            options={subjectOptions}
-            customPlaceholder="点击学科标签快速填充或自定义输入"
-            onChange={v => {
-              change({ subject_name: v || '' })
-            }}
-          />
-        </Form.Item>
-        <Form.Item label="内部链接">
-          <Space.Compact style={{ width: '100%' }}>
-            <Input readOnly value={row.internal_link} />
-            <Button icon={<CopyOutlined />} onClick={onCopyLink}>
-              复制
-            </Button>
-          </Space.Compact>
-        </Form.Item>
-        <Form.Item label="制卡说明">
-          <Input.TextArea
-            rows={2}
-            maxLength={2000}
-            value={value.description}
-            onChange={e => {
-              change({ description: e.target.value })
-            }}
-          />
-        </Form.Item>
-        <Form.Item label="副标题">
-          <Input value={value.subtitle || ''} onChange={e => change({ subtitle: e.target.value })} />
-        </Form.Item>
-        <div className="editor-form-grid">
-          <Form.Item label="纸张">
+        <div className="editor-group">
+          <div className="editor-group-title">基本信息</div>
+          <Form.Item label="题卡标题">
+            <Input value={value.name} onChange={e => change({ name: e.target.value })} />
+          </Form.Item>
+          <Form.Item label="学科">
             <TagPicker
               compact
+              allowCustom
+              allowClear
               disabled={readOnly || saving}
-              value={value.paper}
-              options={[{ label: 'A4 纵向', value: 'A4' }, { label: 'A3 横向', value: 'A3' }]}
-              onChange={paper => paper && change({ paper, sheet_columns: paper === 'A3' ? 2 : 1, layout_version: 3 })}
-            />
-          </Form.Item>
-          <Form.Item label="面数">
-            <TagPicker
-              compact
-              disabled={readOnly || saving}
-              value={value.sides}
-              options={[{ label: '单面', value: 1 }, { label: '双面', value: 2 }]}
-              onChange={sides => {
-                if (!sides) return
-                if (sides === 1 && (value.questions.some(q => q.regions.some(r => r.page === 2)) || notes.some(n => n.page === 2) || (value.forbidden_regions || []).some(r => r.page === 2))) {
-                  message.warning('背面已有答题区域，请先调整后再改为单面')
-                  return
-                }
-                change({ sides })
-                setPage(1)
+              value={value.subject_name}
+              maxLength={40}
+              options={subjectOptions}
+              customPlaceholder="点击学科标签快速填充或自定义输入"
+              onChange={v => {
+                change({ subject_name: v || '' })
               }}
             />
+          </Form.Item>
+          <Form.Item label="内部链接">
+            <Space.Compact style={{ width: '100%' }}>
+              <Input readOnly value={row.internal_link} />
+              <Button icon={<CopyOutlined />} onClick={onCopyLink}>
+                复制
+              </Button>
+            </Space.Compact>
+          </Form.Item>
+          <Form.Item label="制卡说明">
+            <Input.TextArea
+              rows={2}
+              maxLength={2000}
+              value={value.description}
+              onChange={e => {
+                change({ description: e.target.value })
+              }}
+            />
+          </Form.Item>
+          <Form.Item label="副标题">
+            <Input placeholder="选填，显示在主标题下方" value={value.subtitle || ''} onChange={e => change({ subtitle: e.target.value })} />
           </Form.Item>
         </div>
-        {value.paper === 'A3' && (
-          <Form.Item label="题卡分栏模板">
-            <Select
-              value={value.sheet_columns || 2}
-              options={[{ label: '2×2 · 正反面各2栏', value: 2 }, { label: '3×3 · 正反面各3栏', value: 3 }]}
-              onChange={sheet_columns => change({ sheet_columns, layout_version: 3 })}
-            />
-          </Form.Item>
-        )}
-        <div className="editor-form-grid">
-          <Form.Item label="题干与自定义文字字号（磅）">
-            <InputNumber
-              min={6}
-              max={36}
-              value={value.font_size ?? 9}
-              onChange={size => {
-                if (size != null) change({ font_size: size, leading: Math.max(size, value.leading ?? 13) })
-              }}
-            />
-          </Form.Item>
-          <Form.Item label="文字行距（磅）">
-            <InputNumber
-              min={value.font_size ?? 9}
-              max={72}
-              value={value.leading ?? 13}
-              onChange={leading => {
-                if (leading != null) change({ leading })
-              }}
-            />
-          </Form.Item>
-        </div>
-        <Form.Item label="分栏底版">
-          <Select
-            value={value.column_frame ? 'framed' : 'classic'}
-            options={[{ label: '整栏圆角框与边缘提示', value: 'framed' }, { label: '逐题圆角框', value: 'classic' }]}
-            onChange={v => change({ column_frame: v === 'framed' })}
-          />
-        </Form.Item>
-        <Form.Item label="准考证号位数">
-          <InputNumber min={1} max={11} value={value.candidate_length} onChange={length => change({ candidate_length: length || 9 })} />
-        </Form.Item>
-        <Form.Item label="内置须知">
-          <Select
-            value={value.notice_template || 'none'}
-            options={[{ label: '标准模板 · 考生禁填、注意事项与填涂样例', value: 'standard-v1' }, { label: '不添加', value: 'none' }]}
-            onChange={notice_template => change({ notice_template })}
-          />
-        </Form.Item>
-        <Space wrap>
-          <Upload
-            disabled={readOnly}
-            accept="image/*"
-            showUploadList={false}
-            beforeUpload={async file => {
-              const data = new FormData()
-              data.append('file', file)
-              try {
-                const asset = await request<Row>('/assets', { method: 'POST', body: data })
-                const pageW = value.paper === 'A3' ? 420 : 210
-                const defaultBox = { x: 12, y: page === 1 ? 100 : 34, width: pageW - 24, height: page === 1 ? 165 : 225 }
-                change({ background_assets: { ...value.background_assets, [String(page)]: asset.id }, background_boxes: { ...value.background_boxes, [String(page)]: defaultBox } })
-                setForbiddenMode(false)
-                message.success('当前面底图已导入，可在画布上自由拖动和缩放')
-              } catch (e) {
-                message.error((e as Error).message)
-              }
-              return false
-            }}
-          >
-            <Button disabled={readOnly || saving}>导入当前面题卡底图</Button>
-          </Upload>
-          {value.background_assets?.[String(page)] && !readOnly && (
-            <>
-              <Button
-                disabled={saving}
-                onClick={() => {
-                  const pageW = value.paper === 'A3' ? 420 : 210
-                  change({ background_boxes: { ...value.background_boxes, [String(page)]: { x: 0, y: 0, width: pageW, height: 297 } } })
+        <div className="editor-group">
+          <div className="editor-group-title">纸张与排版</div>
+          <div className="editor-form-grid">
+            <Form.Item label="纸张">
+              <TagPicker
+                compact
+                disabled={readOnly || saving}
+                value={value.paper}
+                options={[{ label: 'A4 纵向', value: 'A4' }, { label: 'A3 横向', value: 'A3' }]}
+                onChange={paper => paper && change({ paper, sheet_columns: paper === 'A3' ? 2 : 1, layout_version: 3 })}
+              />
+            </Form.Item>
+            <Form.Item label="面数">
+              <TagPicker
+                compact
+                disabled={readOnly || saving}
+                value={value.sides}
+                options={[{ label: '单面', value: 1 }, { label: '双面', value: 2 }]}
+                onChange={sides => {
+                  if (!sides) return
+                  if (sides === 1 && (value.questions.some(q => q.regions.some(r => r.page === 2)) || notes.some(n => n.page === 2) || (value.forbidden_regions || []).some(r => r.page === 2))) {
+                    message.warning('背面已有答题区域，请先调整后再改为单面')
+                    return
+                  }
+                  change({ sides })
+                  setPage(1)
                 }}
-              >
-                铺满整页
-              </Button>
-              <Button
-                danger
-                disabled={saving}
-                onClick={() => {
-                  const nextAssets = { ...value.background_assets }
-                  delete nextAssets[String(page)]
-                  const nextBoxes = { ...value.background_boxes }
-                  delete nextBoxes[String(page)]
-                  change({ background_assets: nextAssets, background_boxes: nextBoxes })
-                }}
-              >
-                移除底图
-              </Button>
-            </>
+              />
+            </Form.Item>
+          </div>
+          {value.paper === 'A3' && (
+            <Form.Item label="题卡分栏模板" extra="内容依次续排到下一栏、下一面；改变模板后请重新排布客观题。">
+              <Select
+                value={value.sheet_columns || 2}
+                options={[{ label: '2×2 · 正反面各2栏', value: 2 }, { label: '3×3 · 正反面各3栏', value: 3 }]}
+                onChange={sheet_columns => change({ sheet_columns, layout_version: 3 })}
+              />
+            </Form.Item>
           )}
-        </Space>
+          <div className="editor-form-grid">
+            <Form.Item label="正文字号（磅）" tooltip="题干与自定义文字字号">
+              <InputNumber
+                min={6}
+                max={36}
+                value={value.font_size ?? 9}
+                onChange={size => {
+                  if (size != null) change({ font_size: size, leading: Math.max(size, value.leading ?? 13) })
+                }}
+              />
+            </Form.Item>
+            <Form.Item label="文字行距（磅）">
+              <InputNumber
+                min={value.font_size ?? 9}
+                max={72}
+                value={value.leading ?? 13}
+                onChange={leading => {
+                  if (leading != null) change({ leading })
+                }}
+              />
+            </Form.Item>
+          </div>
+          <Form.Item label="分栏底版">
+            <Select
+              value={value.column_frame ? 'framed' : 'classic'}
+              options={[{ label: '整栏圆角框与边缘提示', value: 'framed' }, { label: '逐题圆角框', value: 'classic' }]}
+              onChange={v => change({ column_frame: v === 'framed' })}
+            />
+          </Form.Item>
+        </div>
+        <div className="editor-group">
+          <div className="editor-group-title">考号、须知与底图</div>
+          <Form.Item label="准考证号位数">
+            <InputNumber min={1} max={11} value={value.candidate_length} onChange={length => change({ candidate_length: length || 9 })} />
+          </Form.Item>
+          <Form.Item label="内置须知" extra="标准模板保留条形码核对及错区扣分说明；扣分文字仅用于印刷说明，不自动扣分。">
+            <Select
+              value={value.notice_template || 'none'}
+              options={[{ label: '标准模板 · 考生禁填、注意事项与填涂样例', value: 'standard-v1' }, { label: '不添加', value: 'none' }]}
+              onChange={notice_template => change({ notice_template })}
+            />
+          </Form.Item>
+          <div className="editor-toolbar-row">
+            <Upload
+              disabled={readOnly}
+              accept="image/*"
+              showUploadList={false}
+              beforeUpload={async file => {
+                const data = new FormData()
+                data.append('file', file)
+                try {
+                  const asset = await request<Row>('/assets', { method: 'POST', body: data })
+                  const pageW = value.paper === 'A3' ? 420 : 210
+                  const defaultBox = { x: 12, y: page === 1 ? 100 : 34, width: pageW - 24, height: page === 1 ? 165 : 225 }
+                  change({ background_assets: { ...value.background_assets, [String(page)]: asset.id }, background_boxes: { ...value.background_boxes, [String(page)]: defaultBox } })
+                  setForbiddenMode(false)
+                  message.success('当前面底图已导入，可在画布上自由拖动和缩放')
+                } catch (e) {
+                  message.error((e as Error).message)
+                }
+                return false
+              }}
+            >
+              <Button disabled={readOnly || saving}>导入当前面题卡底图</Button>
+            </Upload>
+            {value.background_assets?.[String(page)] && !readOnly && (
+              <>
+                <Button
+                  disabled={saving}
+                  onClick={() => {
+                    const pageW = value.paper === 'A3' ? 420 : 210
+                    change({ background_boxes: { ...value.background_boxes, [String(page)]: { x: 0, y: 0, width: pageW, height: 297 } } })
+                  }}
+                >
+                  铺满整页
+                </Button>
+                <Button
+                  danger
+                  disabled={saving}
+                  onClick={() => {
+                    const nextAssets = { ...value.background_assets }
+                    delete nextAssets[String(page)]
+                    const nextBoxes = { ...value.background_boxes }
+                    delete nextBoxes[String(page)]
+                    change({ background_assets: nextAssets, background_boxes: nextBoxes })
+                  }}
+                >
+                  移除底图
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
       </Form>
     </div>
   )
@@ -742,8 +756,8 @@ export function TeacherTemplateWorkbench({
   }
 
   return (
-    <div className="template-workspace">
-      <Card className="template-action-bar">
+    <div className="template-workspace teacher-template-design-page">
+      <Card className="template-action-bar" size="small">
         <div className="template-actions">
           <Space wrap>
             <Button icon={<ArrowLeftOutlined />} disabled={saving} onClick={onBack}>返回列表</Button>
@@ -761,6 +775,11 @@ export function TeacherTemplateWorkbench({
                 else setPane('answers')
               }}
             />
+            {value.external_sheet && isTech && (
+              <Button onClick={() => setSpecialDrawerOpen(true)}>
+                特殊设定
+              </Button>
+            )}
             {!readOnly && !value.external_sheet && (
               <Button icon={<FileTextOutlined />} disabled={busy} onClick={() => setPaperOpen(true)}>
                 原卷制作
@@ -1094,6 +1113,26 @@ export function TeacherTemplateWorkbench({
                   </div>
                 ),
               },
+              ...(isTech ? [{
+                key: 'special',
+                label: (
+                  <Space size={4}>
+                    <span>特殊设定</span>
+                    {techAnalysis.configured && (
+                      <Tag color={techAnalysis.valid ? 'blue' : 'orange'} style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 4 }}>
+                        {techAnalysis.valid ? '已分科' : '待完善'}
+                      </Tag>
+                    )}
+                  </Space>
+                ),
+                children: (
+                  <SubjectSpecialSettings
+                    template={value}
+                    readOnly={readOnly || saving}
+                    onChange={subject_sections => change({ subject_sections })}
+                  />
+                ),
+              }] : []),
               {
                 key: 'answers',
                 label: (
@@ -1204,7 +1243,7 @@ export function TeacherTemplateWorkbench({
                 }}
                 options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))}
               />
-              {!readOnly && pane !== 'notes' && pane !== 'objective' && pane !== 'answers' && (
+              {!readOnly && pane !== 'notes' && pane !== 'objective' && pane !== 'answers' && pane !== 'special' && (
                 <Radio.Group
                   size="small"
                   value={forbiddenMode ? 'forbidden' : draw ? 'draw' : 'move'}
@@ -1320,6 +1359,15 @@ export function TeacherTemplateWorkbench({
       </div>
       )}
 
+      {value.external_sheet && isTech && (
+        <Drawer title="技术学科特殊设定" width={480} open={specialDrawerOpen} onClose={() => setSpecialDrawerOpen(false)}>
+          <SubjectSpecialSettings
+            template={value}
+            readOnly={readOnly || saving}
+            onChange={subject_sections => change({ subject_sections })}
+          />
+        </Drawer>
+      )}
       {value.external_sheet && (
         <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => setAnswersDrawerOpen(false)}>
           <AnswerKeyPanel

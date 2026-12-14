@@ -56,6 +56,8 @@ def correct_objective(identifier:str,body:dict,current=Depends(system_admin)):
 
 
 def invalidate(db,submission,question_ids,actor):
+    from .review_pools import expand_pool_question_ids
+    question_ids = expand_pool_question_ids(db, submission.get('template_id'), question_ids)
     if overrides := submission.get('subjective_overrides'):
         submission['subjective_overrides'] = {qid: amount for qid, amount in overrides.items() if qid not in question_ids}
     for question_id in question_ids:

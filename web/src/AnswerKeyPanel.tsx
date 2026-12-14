@@ -7,7 +7,7 @@ import { Table } from './DataTable'
 import { ScoringChanges } from './ScoringChanges'
 import { ObjectiveRuleModal } from './ObjectiveRuleEditor'
 import { formatRuleShortTag, formatRuleSummary, type ObjectiveRule } from './objectiveScoring'
-import { send, type Question, type QuestionNumber, type Template } from './api'
+import { ApiError, send, type Question, type QuestionNumber, type Template } from './api'
 import { compareQuestionNumbers } from './questionNumbers'
 
 type ScoringTemplate = Template & { scoring_revision?: number }
@@ -319,6 +319,7 @@ function ServerAnswerPanel({
   const [ruleSaving, setRuleSaving] = useState(false)
   const [ruleModalTarget, setRuleModalTarget] = useState<RuleModalTarget | null>(null)
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string[]>>({})
+  const [conflictMessage, setConflictMessage] = useState('')
   const { message } = App.useApp()
 
   const objectiveQuestions = useMemo(
@@ -337,6 +338,7 @@ function ServerAnswerPanel({
       initial[q.id] = [...(q.answer || [])]
     }
     setDraftAnswers(initial)
+    setConflictMessage('')
   }, [syncKey])
 
   const isDraft = template.status === 'draft'
@@ -375,11 +377,15 @@ function ServerAnswerPanel({
   async function saveAnswers() {
     if (!pendingCount || busy) return
     setBusy(true)
+    setConflictMessage('')
     try {
+      const versionGuard = isDraft
+        ? { expected_draft_version: template.draft_version ?? 0 }
+        : { expected_scoring_revision: template.scoring_revision ?? 1 }
       const result = await send<{
         missing_answers?: number[]
         graded_submissions?: number
-      }>(`/templates/${template.id}/answer-key`, { answers: pendingPayload, defer: false }, 'PUT')
+      }>(`/templates/${template.id}/answer-key`, { answers: pendingPayload, defer: false, ...versionGuard }, 'PUT')
       await onSaved()
       const remaining = result?.missing_answers?.length ?? 0
       if (isDraft) {
@@ -395,7 +401,11 @@ function ServerAnswerPanel({
         )
       }
     } catch (e) {
-      message.error((e as Error).message)
+      if (e instanceof ApiError && e.status === 409) {
+        setConflictMessage(e.message || '草稿或答案已在其他窗口更新，请重新载入最新版本后再保存')
+      } else {
+        message.error((e as Error).message)
+      }
     } finally {
       setBusy(false)
     }
@@ -404,15 +414,23 @@ function ServerAnswerPanel({
   async function deferAnswers() {
     if (busy) return
     setBusy(true)
+    setConflictMessage('')
     try {
-      await send(`/templates/${template.id}/answer-key`, { defer: true }, 'PUT')
+      const versionGuard = isDraft
+        ? { expected_draft_version: template.draft_version ?? 0 }
+        : { expected_scoring_revision: template.scoring_revision ?? 1 }
+      await send(`/templates/${template.id}/answer-key`, { defer: true, ...versionGuard }, 'PUT')
       const reset: Record<string, string[]> = {}
       for (const q of objectiveQuestions) reset[q.id] = [...(q.answer || [])]
       setDraftAnswers(reset)
       await onSaved()
       message.success('已选择暂不设置，可直接扫描；客观题自动批阅将在设置答案后开始')
     } catch (e) {
-      message.error((e as Error).message)
+      if (e instanceof ApiError && e.status === 409) {
+        setConflictMessage(e.message || '草稿或答案已在其他窗口更新，请重新载入最新版本后再保存')
+      } else {
+        message.error((e as Error).message)
+      }
     } finally {
       setBusy(false)
     }
@@ -421,15 +439,24 @@ function ServerAnswerPanel({
   async function saveDraftRules(nextRule: ObjectiveRule) {
     if (!ruleModalTarget || ruleSaving) return
     setRuleSaving(true)
+    setConflictMessage('')
     try {
       const rules: Record<string, ObjectiveRule> = {}
       for (const qid of ruleModalTarget.questionIds) rules[qid] = nextRule
-      await send(`/templates/${template.id}/answer-key`, { rules }, 'PUT')
+      await send(`/templates/${template.id}/answer-key`, {
+        rules,
+        expected_draft_version: template.draft_version ?? 0,
+      }, 'PUT')
       setRuleModalTarget(null)
       await onSaved()
       message.success(`已更新 ${ruleModalTarget.questionIds.length} 道题的计分规则`)
     } catch (e) {
-      message.error((e as Error).message)
+      if (e instanceof ApiError && e.status === 409) {
+        setRuleModalTarget(null)
+        setConflictMessage(e.message || '草稿已在其他窗口更新，请重新载入最新版本后再修改规则')
+      } else {
+        message.error((e as Error).message)
+      }
     } finally {
       setRuleSaving(false)
     }
@@ -452,6 +479,19 @@ function ServerAnswerPanel({
 
   return (
     <Space direction="vertical" size={compact ? 12 : 16} style={{ width: '100%' }}>
+      {conflictMessage && (
+        <Alert
+          type="warning"
+          showIcon
+          message="版本冲突，未覆盖服务器最新修改"
+          description={conflictMessage}
+          action={
+            <Button size="small" type="primary" onClick={() => void onSaved()}>
+              重新加载服务器版本
+            </Button>
+          }
+        />
+      )}
       <Card
         size="small"
         title={

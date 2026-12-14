@@ -23,6 +23,7 @@ import { DesktopOutlined, MoreOutlined, ReloadOutlined } from '@ant-design/icons
 import { ApiError, request, send, useResource, watchChanges, type Row, type Template } from './api'
 import { questionLabel } from './mergeQuestions'
 import { isMobileWideLayout, rememberMobileTask } from './mobilePlatform'
+import { questionSection } from './subjectSections'
 import {
   beginPinch,
   canZoomIn,
@@ -760,9 +761,10 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   }
 
   const subjectName = subject?.name || record?.template.subject_name || ''
+  const activeSection = question ? questionSection(template, question) : null
   const projectName = project?.name || record?.template.project_name || template?.name || '阅卷任务'
   const qLabel = effectiveLabel ? `第 ${effectiveLabel} 题` : '阅卷中'
-  const heading = subjectName ? `${subjectName} · ${qLabel}` : qLabel
+  const heading = subjectName ? `${subjectName}${activeSection ? `（${activeSection.label}）` : ''} · ${qLabel}` : qLabel
   const myCompleted = progress.data.my_completed ?? 0
   const myTotal = progress.data.my_total ?? 0
   const myProgress = progress.data.my_progress ?? 0

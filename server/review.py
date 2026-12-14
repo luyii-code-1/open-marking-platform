@@ -117,14 +117,16 @@ def objective_selections(db,submission):
 
 def result_for(db,submission,question,scored_task=None,*,selections=None):
     if submission['status']=='absent': return 0
-    if question['type']!='subjective':
+    q_type = question.get('type', 'subjective')
+    qid = question.get('anchor_id', question['id'])
+    if q_type!='subjective':
         if not question.get('answer'):return None
-        if question['id'] in submission.get('objective_overrides',{}):return objective_score(submission['objective_overrides'][question['id']],question.get('answer',[]),question['points'],question.get('rule'))
+        if qid in submission.get('objective_overrides',{}):return objective_score(submission['objective_overrides'][qid],question.get('answer',[]),question['points'],question.get('rule'))
         answers=selections if selections is not None else objective_selections(db,submission)
-        return objective_score(answers.get(question['id'],()),question['answer'],question['points'],question.get('rule'))
-    if (forced := submission.get('subjective_overrides', {}).get(question['id'])) is not None:
+        return objective_score(answers.get(qid,()),question['answer'],question['points'],question.get('rule'))
+    if (forced := submission.get('subjective_overrides', {}).get(qid)) is not None:
         return forced
-    tasks=completed(db,submission['id'],question['id'])
+    tasks=completed(db,submission['id'],qid)
     if scored_task is not None:
         for index, previous in enumerate(tasks):
             if previous['id'] == scored_task['id']:
@@ -448,9 +450,18 @@ def personal_task_summary(db, current, project_id, prepare):
         personal=allocation_progress(db,template['id'],cfg['anchor_id'],assignment,user_id=current['id'])
         if not personal:continue
         if context:
+            from .subject_sections import question_sections, section_summary
+            matched_sections = []
+            seen_sec = set()
+            for q_member in cfg['members']:
+                for sec in question_sections(template, q_member):
+                    if sec['key'] not in seen_sec:
+                        seen_sec.add(sec['key'])
+                        matched_sections.append(sec)
             context.update(template_name=template.get('name') or context['card_name'] or '题卡', question_label=cfg['label'],
                            points=cfg['points'], review_mode=cfg['review_mode'],
-                           question_ids=cfg['question_ids'], scoring_mode=cfg['scoring_mode'], split_items=cfg['split_items'])
+                           question_ids=cfg['question_ids'], scoring_mode=cfg['scoring_mode'], split_items=cfg['split_items'],
+                           subject_sections=matched_sections, template_subject_sections=section_summary(template))
         rows.append({**context,**personal[0],'template_id':template['id'],'question_id':cfg['anchor_id'],
                      'can_arbitrate':current['id'] in pools(assignment)[1] or personal[0]['arbitration_total']>0})
     return rows
@@ -713,9 +724,19 @@ def validate_review_amount(question, amount):
         raise HTTPException(422, '分值不符合评分步长')
 
 
-def store_review_result(db, submission_id, question_id, final):
-    db.execute('INSERT INTO review_results(submission_id,question_id,final_cents) VALUES(?,?,?) ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
-               (submission_id, question_id, final))
+def store_review_result(db, submission_id, question_id, final, *, clear_sub_scores=True):
+    if clear_sub_scores:
+        db.execute(
+            'INSERT INTO review_results(submission_id,question_id,final_cents,sub_scores_json) VALUES(?,?,?,NULL) '
+            'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents, sub_scores_json=NULL',
+            (submission_id, question_id, final),
+        )
+    else:
+        db.execute(
+            'INSERT INTO review_results(submission_id,question_id,final_cents) VALUES(?,?,?) '
+            'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
+            (submission_id, question_id, final),
+        )
 
 
 def retire_review_task(db, task, actor, *, audit_action=None, audit_details=None):
@@ -726,12 +747,15 @@ def retire_review_task(db, task, actor, *, audit_action=None, audit_details=None
 
 
 def set_subjective_override(db, submission, question, tasks, actor, amount, previous_final, reason, **context):
-    question_id = question['id']
-    override = {**submission.get('subjective_overrides', {}), question_id: amount}
+    from .review_pools import clear_pool_results
+    question_id = question.get('anchor_id', question['id'])
+    pool_qids = set(question.get('question_ids') or [question_id])
+    override = {k: v for k, v in submission.get('subjective_overrides', {}).items() if k not in pool_qids}
+    override[question_id] = amount
     put(db, 'submissions', {**submission, 'subjective_overrides': override}, actor,
         audit_action='review.force-final', audit_details={'question_id': question_id, 'previous_final': previous_final,
                                                           'score_cents': amount, 'reason': reason, **context})
-    store_review_result(db, submission['id'], question_id, amount)
+    clear_pool_results(db, submission['id'], question, amount, clear_sub_scores=True)
     for task in tasks:
         if task['status'] == 'completed':
             db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))

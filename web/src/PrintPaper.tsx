@@ -517,7 +517,7 @@ export function Paper({
   ) : null
 
   return (
-    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+    <div className="paper-canvas-shell">
       <div className="paper-toolbar-row">
         <Space size={6} wrap>
           <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 10} onClick={() => setZoom(Math.max(10, scale - 10))}>
@@ -1190,6 +1190,6 @@ export function Paper({
           </div>
         </Modal>
       )}
-    </Space>
+    </div>
   )
 }

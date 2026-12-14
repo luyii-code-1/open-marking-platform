@@ -42,9 +42,32 @@ const VALID_ROUNDINGS = new Set<ProportionalRounding>(['exact', 'floor_half', 'f
 const ANSWER_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'] as const
 
 function toCents(value: unknown): number {
-  const num = Number(value)
-  if (!Number.isFinite(num)) return 0
-  return Math.round(num * 100)
+  if (typeof value === 'boolean' || value == null) return 0
+  const raw = typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '') : String(value).trim()
+  if (!raw) return 0
+  const match = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw)
+  if (!match) {
+    const num = Number(raw)
+    if (!Number.isFinite(num)) return 0
+    return toCents(num.toFixed(10))
+  }
+  const sign = match[1] === '-' ? -1 : 1
+  const intPart = match[2] || '0'
+  const fracPart = match[3] ?? match[4] ?? ''
+  const exp = match[5] ? Number(match[5]) : 0
+  if (!Number.isInteger(exp) || Math.abs(exp) > 12) return 0
+  let digits = `${intPart}${fracPart}`.replace(/^0+(?=\d)/, '')
+  let decimalPos = intPart.length + exp + 2 // shift by +2 for cents
+  if (decimalPos < 0) {
+    digits = '0'.repeat(-decimalPos) + digits
+    decimalPos = 0
+  }
+  while (digits.length < decimalPos + 1) digits += '0'
+  const wholeStr = digits.slice(0, decimalPos) || '0'
+  const nextDigit = Number(digits[decimalPos] || '0')
+  let cents = Number(wholeStr)
+  if (nextDigit >= 5) cents += 1
+  return sign * cents
 }
 
 export function formatScoreValue(value: number): string {

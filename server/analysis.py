@@ -18,6 +18,7 @@ from .review import results_for
 from .room_tags import includes
 from .result_filters import (STATUS_NAMES, ResultFilters, result_filter_query, filter_rows,
                              filter_options, summary_school, unique_answer_rows, has_answer)
+from .subject_sections import project_row_to_section, questions_for_section, section_summary
 
 router=APIRouter(prefix='/api/v1')
 
@@ -65,22 +66,32 @@ def _mark_other_card_duplicates(db, group, current, rows):
     ]
 
 
-def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,excellent_ratio=.85,room_tag_id=None,filters=None):
+def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,excellent_ratio=.85,room_tag_id=None,filters=None,section=None):
     if metric not in ('raw','converted') or not math.isfinite(pass_ratio) or not math.isfinite(excellent_ratio) or not 0<=pass_ratio<=excellent_ratio<=1:raise HTTPException(422,'统计口径或比例无效')
     group=require(db,group_id,'groups')
     template=require(db,group.get('template_id'),'templates')
+    configured_sections = section_summary(template)
+    section_key = section.strip() if isinstance(section, str) and section.strip() else None
+    if section_key:
+        if metric == 'converted':
+            raise HTTPException(422, '分科筛选仅支持按原始分统计，赋分仅适用于技术总分')
+        active_questions = questions_for_section(template, section_key)
+    else:
+        active_questions = template['questions']
     from .gradebook import published_rows
     scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
     scope_rows = _mark_other_card_duplicates(db, group, current, scope_rows)
+    if section_key:
+        scope_rows = [project_row_to_section(r, active_questions) for r in scope_rows]
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
     project_schools=list(project.get('school_tags') or [])
     rows=filter_rows(scope_rows,filters,room_tag_id,project_schools)
     if filters and filters.group_ids and group_id not in filters.group_ids:rows=[]
-    maximum=sum(q['points'] for q in template['questions'])
+    maximum=round(sum(float(q['points']) for q in active_questions), 2)
     from .conversion_bindings import resolve as resolve_conversion
     resolved_group=resolve_conversion(db,group)
-    conversion_enabled=bool(resolved_group.get('conversion_id'))
+    conversion_enabled=False if section_key else bool(resolved_group.get('conversion_id'))
     if metric=='converted':
         if not resolved_group.get('conversion_id'):raise HTTPException(422,'本题卡组尚未配置赋分')
         from .conversion import active_config
@@ -104,11 +115,11 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         by_class.append({'id':cid,'name':cohort[0]['class_name'],'grade':cohort[0]['grade'],**summarize(cohort)})
     unique_rows=unique_answer_rows(rows)
     questions=[]
-    for q in template['questions']:
+    for q in active_questions:
         values=[r['scores'][question_label(q)] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
         questions.append({'id':q['id'],'number':question_label(q) if (q.get('parts') or q.get('group_items')) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
     group_buckets={}
-    for q in template['questions']:
+    for q in active_questions:
         major, mlabel = major_question_key(q)
         gkey = major if major is not None else question_label(q)
         bucket = group_buckets.setdefault(gkey, {'major': major, 'label': f'第 {mlabel} 题' if major is not None else str(mlabel), 'questions': []})
@@ -171,12 +182,32 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         if sc := summary_school(row, project_schools):
             school_buckets.setdefault(sc,[]).append(row)
     schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
+    section_subtotals = []
+    if not section_key and configured_sections:
+        for sec in configured_sections:
+            sec_qs = questions_for_section(template, sec['key'])
+            sec_rows = [project_row_to_section(r, sec_qs) for r in unique_rows]
+            sec_full = sec['points']
+            sec_vals = [
+                v
+                for r in sec_rows
+                if r['status'] != 'duplicate_subject'
+                and (include_absent or r['status'] != 'absent')
+                and (v := (r.get('total') if r.get('total') is not None else r.get('scored_total'))) is not None
+            ]
+            section_subtotals.append({
+                'key': sec['key'],
+                'label': sec['label'],
+                'question_count': sec['question_count'],
+                'full_score': sec_full,
+                **describe(sec_vals, sec_full, pass_ratio, excellent_ratio),
+            })
     is_pub=bool(group.get('frozen'))
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'question_groups':question_groups,'distribution':distribution,'students':ranked}
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','subject_sections':configured_sections,'active_section':section_key,'section_subtotals':section_subtotals,'summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'question_groups':question_groups,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')
-def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,filters:ResultFilters=Depends(result_filter_query)):
+def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,section:str|None=None,filters:ResultFilters=Depends(result_filter_query)):
     filter_payload = {
         'class_ids': sorted(filters.class_ids) if filters else [],
         'student_ids': sorted(filters.student_ids) if filters else [],
@@ -192,6 +223,7 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
         'pass_ratio': pass_ratio,
         'excellent_ratio': excellent_ratio,
         'room_tag_id': room_tag_id or '',
+        'section': (section or '').strip(),
         'filters': filter_payload,
         'uid': current['id'],
         'role': current['role'],
@@ -201,9 +233,9 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
     def _compute():
         with connect() as db:
             db.execute('BEGIN')
-            return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
+            return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
 
-    return cached_json('analysis-group-v3', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('analysis-group-v4', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 def project_result_groups(db,identifier,current):
@@ -335,8 +367,6 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
     subjects={s['id']:s for s in objects(db,'subjects')}
     grades={g['id']:g for g in objects(db,'grades')}
     groups=[g for g in objects(db,'groups') if g.get('template_id') and g.get('subject_id') in subjects and projects.get(subjects[g['subject_id']].get('project_id'),{}).get('category')!='statistics']
-    if group_id:
-        groups=[g for g in groups if g['id']==group_id]
     if project_id:
         require(db,project_id,'projects')
         groups=[g for g in groups if subjects[g['subject_id']]['project_id']==project_id]
@@ -348,31 +378,39 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         from .visibility import result_groups
         visible=result_groups(db,current['id'])
         groups=[g for g in groups if g['id'] in visible]
+    target_groups = groups
+    if group_id:
+        target_groups=[g for g in target_groups if g['id']==group_id]
     if detail_id:
         kind,_,scope=detail_id.partition(':')
         if kind=='card':
-            groups=[g for g in groups if g['id']==scope]
+            target_groups=[g for g in target_groups if g['id']==scope]
         elif kind in ('subject','grade','class','school'):
             subject_id=scope.partition(':')[0]
-            groups=[g for g in groups if g['subject_id']==subject_id]
+            target_groups=[g for g in target_groups if g['subject_id']==subject_id]
         else:
             return []
+    target_subject_ids = {g['subject_id'] for g in target_groups}
+    target_group_ids = {g['id'] for g in target_groups}
     cohorts={}
     from .gradebook import published_rows
     preloaded=[]
     subject_actual_counts={}
     for group in groups:
+        if group['subject_id'] not in target_subject_ids:
+            continue
         subject=subjects[group['subject_id']];project=projects.get(subject['project_id'])
         if not project:continue
-        template=require(db,group['template_id'],'templates')
-        maximum=sum(q['points'] for q in template.get('questions',[]))
         is_pub=bool(group.get('frozen'))
         rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
         for r in rows:
             if r.get('submission_id') or r.get('status')!='unscanned':
                 skey=(subject['id'],r['student_id'])
                 subject_actual_counts[skey]=subject_actual_counts.get(skey,0)+1
-        preloaded.append((group,subject,project,maximum,is_pub,rows))
+        if group['id'] in target_group_ids:
+            template=require(db,group['template_id'],'templates')
+            maximum=sum(q['points'] for q in template.get('questions',[]))
+            preloaded.append((group,subject,project,maximum,is_pub,rows))
     dup_by_subject={skey for skey,cnt in subject_actual_counts.items() if cnt>1}
     for group,subject,project,maximum,is_pub,raw_rows in preloaded:
         base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
@@ -553,6 +591,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                     'subject_id': subject['id'], 'subject_name': subject['name'],
                     'grade_id': group.get('grade_id'), 'grade_name': grades.get(group.get('grade_id'), ''),
                     'full_score': sum(q['points'] for q in template.get('questions', [])),
+                    'subject_sections': section_summary(template),
                 }
                 if school_tag:
                     rows = [r for r in rows if school_tag == summary_school(r, project_schools)]
@@ -611,7 +650,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                 },
             }
 
-    return cached_json('project-overview-v3', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('project-overview-v4', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
 
 
 @router.get('/analysis/overview/export')
@@ -629,14 +668,18 @@ def export_overview(scope_ids:str='',project_id:str|None=None,group_id:str|None=
     return table_response(ExportTable('成绩概览与对比',['考试','科目','范围类型','年级','范围','应考份次','已结分','待结分','缺考','未扫描','统计份数','平均分','满分','平均得分率%','及格率%','优秀率%'],values),'result-comparison',format)
 
 
-def question_score_table(db, group, students, title):
+def question_score_table(db, group, students, title, *, section=None):
     template = get(db, group.get('template_id'), 'templates') or {}
-    labels = {question_label(q) for q in template.get('questions', [])}
-    for row in students:
-        labels.update(row['scores'])
-    # Older submissions can refer to a previous template with different printed numbers.
-    from .question_numbers import question_sort_key
-    labels = sorted(labels, key=question_sort_key)
+    if section:
+        qs = questions_for_section(template, section)
+        labels = [question_label(q) for q in qs]
+    else:
+        label_set = {question_label(q) for q in template.get('questions', [])}
+        for row in students:
+            label_set.update(row['scores'])
+        # Older submissions can refer to a previous template with different printed numbers.
+        from .question_numbers import question_sort_key
+        labels = sorted(label_set, key=question_sort_key)
     headings = ['准考证号', '姓名', '班级', '状态', '总分', '赋分']
     for label in labels:
         combined = '～' in label or '、' in label
@@ -655,7 +698,7 @@ def question_score_table(db, group, students, title):
 
 
 @router.get('/results/export')
-def export_results(group_id: str, room_tag_id: str | None = None, current=Depends(user), format: FileFormat = 'csv',filters:ResultFilters=Depends(result_filter_query)):
+def export_results(group_id: str, room_tag_id: str | None = None, section: str | None = None, current=Depends(user), format: FileFormat = 'csv',filters:ResultFilters=Depends(result_filter_query)):
     from .result_filters import question_export_scope
     with connect() as db:
         db.execute('BEGIN')
@@ -663,16 +706,21 @@ def export_results(group_id: str, room_tag_id: str | None = None, current=Depend
         from .gradebook import published_rows
         rows = published_rows(db, group, current) if group.get('frozen') else results_for(db, group_id, current)
         rows = _mark_other_card_duplicates(db, group, current, rows)
+        section_key = section.strip() if isinstance(section, str) and section.strip() else None
+        if section_key:
+            template = require(db, group.get('template_id'), 'templates')
+            sec_qs = questions_for_section(template, section_key)
+            rows = [project_row_to_section(r, sec_qs) for r in rows]
         students = filter_rows(rows,filters,room_tag_id,_project_schools(db, group))
-        table = question_score_table(db, group, students, '小题分')
+        table = question_score_table(db, group, students, '小题分', section=section_key)
     return table_response(table, 'results', format)
 
 
 @router.get('/analysis/group/export')
-def export_group(group_id:str,view:str='classes',metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,format:FileFormat='csv',filters:ResultFilters=Depends(result_filter_query)):
+def export_group(group_id:str,view:str='classes',metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,section:str|None=None,format:FileFormat='csv',filters:ResultFilters=Depends(result_filter_query)):
     with connect() as db:
         db.execute('BEGIN')
-        data=analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters)
+        data=analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
         group=require(db,group_id,'groups')
         subject=get(db,group.get('subject_id'),'subjects') or {}
     if view=='ranking':

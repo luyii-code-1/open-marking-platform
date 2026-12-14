@@ -102,17 +102,21 @@ function ProjectTasks({projectId,project,cached,catalogPending,catalogError,onBa
   const path=workspace.offline||projectId===localProjectId?null:'/review-task-progress?project_id='+encodeURIComponent(projectId)
   const progress=useReviewList<AssignedQuestion>(path,progressChanges,15000)
   const rows=projectQuestions(progress.data,cached)
+  const [sectionFilter,setSectionFilter]=useState<'all'|'it'|'gt'>('all')
+  const hasTechSections=useMemo(()=>rows.some(r=>(r.subject_sections?.length||0)>0),[rows])
+  const visibleRows=useMemo(()=>!hasTechSections||sectionFilter==='all'?rows:rows.filter(r=>r.subject_sections?.some(s=>s.key===sectionFilter)),[rows,hasTechSections,sectionFilter])
   const pending=rows.reduce((sum,row)=>sum+(row.arbitration_pending||0),0)
   return <Card title={<Space><Button type="text" aria-label="返回考试列表" icon={<ArrowLeftOutlined/>} onClick={onBack}/>
     {project?.name||'考试阅卷任务'}{project&&<Status value={project.exam_status}/>}</Space>}
     extra={path&&<Button onClick={progress.reload} loading={progress.loading}>刷新进度</Button>}>
     <ErrorNotice error={progress.error||catalogError}/>
     {pending>0&&<Alert type="warning" showIcon message={`本场有 ${pending} 份答卷待你仲裁`} style={{marginBottom:12}}/>}
-    <Table<AssignedQuestion> rowKey={questionKey} dataSource={rows} loading={catalogPending||(!progress.loaded&&progress.loading)}
+    {hasTechSections&&<Space wrap style={{marginBottom:12}}><Typography.Text type="secondary">技术分科：</Typography.Text><Segmented<'all'|'it'|'gt'> aria-label="技术分科筛选" value={sectionFilter} onChange={setSectionFilter} options={[{value:'all',label:'全部'},{value:'it',label:'信息技术'},{value:'gt',label:'通用技术'}]}/></Space>}
+    <Table<AssignedQuestion> rowKey={questionKey} dataSource={visibleRows} loading={catalogPending||(!progress.loaded&&progress.loading)}
       locale={{emptyText:'本场暂无分配给你的阅卷任务'}} columns={[
         {title:'科目 / 题卡',render:(_,r)=><Space direction="vertical" size={0}><strong>{r.subject_name||r.template_name}</strong>
           <Typography.Text type="secondary">{[r.grade_name,r.card_name&&r.card_name!=='Default'?r.card_name:r.template_name].filter(Boolean).join(' · ')}</Typography.Text></Space>},
-        {title:'评阅题目',render:(_,r)=><Space wrap>第 {r.question_label} 题 · {r.points} 分<Tag>{r.review_mode==='double'?'双评':'单评'}</Tag>{(r as AssignedQuestion&{scoring_mode?:string}).scoring_mode==='split'&&<Tag color="cyan">分项给分</Tag>}{r.published&&<Tag color="red">成绩已锁定</Tag>}{!r.published&&r.reopened&&<Tag color="blue">复核中 · 可回评</Tag>}</Space>},
+        {title:'评阅题目',render:(_,r)=><Space wrap>第 {r.question_label} 题 · {r.points} 分{r.subject_sections?.map(s=><Tag key={s.key} color={s.key==='it'?'blue':'cyan'}>{s.label}</Tag>)}<Tag>{r.review_mode==='double'?'双评':'单评'}</Tag>{(r as AssignedQuestion&{scoring_mode?:string}).scoring_mode==='split'&&<Tag color="cyan">分项给分</Tag>}{r.published&&<Tag color="red">成绩已锁定</Tag>}{!r.published&&r.reopened&&<Tag color="blue">复核中 · 可回评</Tag>}</Space>},
         {title:'我的进度',render:(_,r)=><TaskProgress row={r}/>},
         {title:'操作',width:140,render:(_,r)=><Button type={r.published?'default':'primary'} onClick={()=>onOpen(r.template_id,r.question_id)}>
           {r.published?'查看记录':r.arbitration_pending?'进入仲裁':r.cached?'继续阅卷':r.ordinary_pending?'进入阅卷':r.reopened?'复核回评':'历史与回评'}</Button>},

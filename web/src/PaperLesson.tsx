@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Drawer, Empty, Input, Segmented, Select, Space, Spin, Tabs } from 'antd'
+import { Alert, Drawer, Empty, Input, Segmented, Select, Space, Spin, Tabs, Tag } from 'antd'
 import {
   ArrowLeftOutlined,
   DownOutlined,
@@ -27,6 +27,7 @@ type Lesson = {
   group_id: string
   class_id: string
   full_score: number
+  subject_sections?: { key: string; label: string; question_count: number; points: number }[]
   questions: Question[]
   weak_order?: string[]
   comparison: Comparison
@@ -70,6 +71,7 @@ function LessonContent({
   const params = new URLSearchParams({ group_id: card.id, class_id: cls.id })
   const data = useResource<Lesson | null>('/analysis/paper-lesson?' + params, null)
   const [sort, setSort] = useState<SortMode>('paper')
+  const [section, setSection] = useState<string>('')
   const [activeId, setActiveId] = useState('')
   const [tab, setTab] = useState<'questions' | 'compare'>('questions')
   const [metric, setMetric] = useState('total')
@@ -79,8 +81,17 @@ function LessonContent({
   const [searchTerm, setSearchTerm] = useState('')
   const [navOpen, setNavOpen] = useState(false)
 
+  useEffect(() => {
+    setSection('')
+  }, [card.id])
+
   const stale = !!data.data && (data.data.group_id !== card.id || data.data.class_id !== cls.id)
-  const questions = !stale && data.data ? data.data.questions : []
+  const subjectSections = !stale && data.data ? (data.data.subject_sections || []) : []
+  const allQuestions = !stale && data.data ? data.data.questions : []
+  const questions = useMemo(
+    () => (section ? allQuestions.filter(q => q.section_key === section) : allQuestions),
+    [allQuestions, section],
+  )
   const weakOrder = !stale && data.data ? data.data.weak_order : undefined
 
   const orderedQuestions = useMemo(() => {
@@ -90,6 +101,7 @@ function LessonContent({
       const byId = new Map(questions.map(q => [q.id, q]))
       const list = weakOrder.map(id => byId.get(id)).filter((q): q is Question => !!q)
       if (list.length === questions.length) return list
+      if (list.length > 0 && section) return list
     }
     return [...questions]
       .map((q, idx) => ({ q, idx }))
@@ -181,6 +193,19 @@ function LessonContent({
 
   const questionNavigator = (
     <>
+      {subjectSections.length > 0 && (
+        <Segmented
+          block
+          size={mobile ? 'middle' : 'small'}
+          aria-label="技术分科筛选"
+          value={section}
+          onChange={v => setSection(String(v || ''))}
+          options={[
+            { value: '', label: '全部' },
+            ...subjectSections.map(s => ({ value: s.key, label: s.label })),
+          ]}
+        />
+      )}
       <Segmented<SortMode>
         block
         size={mobile ? 'middle' : 'small'}
@@ -240,6 +265,7 @@ function LessonContent({
         <div className="lesson-main-head">
           <Space wrap size={8} align="center">
             <h2 className="lesson-q-heading">第 {current.number} 题</h2>
+            {current.section_label && <Tag color={current.section_key === 'it' ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>{current.section_label}</Tag>}
             <span className="lesson-q-meta">
               {current.type === 'subjective' ? '主观题' : current.type === 'multiple' ? '多选题' : '单选题'} · 满分 {current.points} 分
             </span>
@@ -309,6 +335,9 @@ function LessonContent({
                     value={metric}
                     options={[
                       { value: 'total', label: '整卷原始总分' },
+                      ...subjectSections
+                        .filter(s => comparison.averages[`section:${s.key}`] !== undefined)
+                        .map(s => ({ value: `section:${s.key}`, label: `${s.label}（${s.points}分）` })),
                       ...orderedQuestions.map(v => ({ value: v.id, label: `第 ${v.number} 题` })),
                     ]}
                     onChange={setMetric}
@@ -322,7 +351,11 @@ function LessonContent({
                 <ClassChart
                   comparison={comparison}
                   metric={metric}
-                  maximum={questions.find(v => v.id === metric)?.points ?? full_score}
+                  maximum={
+                    metric.startsWith('section:')
+                      ? (subjectSections.find(s => `section:${s.key}` === metric)?.points ?? full_score)
+                      : (questions.find(v => v.id === metric)?.points ?? full_score)
+                  }
                   activeClassName={cls.name}
                 />
               </div>

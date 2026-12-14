@@ -136,7 +136,7 @@ export function buildFillBlankHtml(config: FillBlankConfig, baseFontSizePt = 9):
   const leading = Math.max(fontSize, Math.min(72, Math.round(config.lineHeightPt || 24)))
   const afterPt = Math.max(0, Math.min(36, Math.round((config.afterPt ?? 4) * 10) / 10))
   const mainPrefix = config.mainPrefix.trim()
-  const hangPt = mainPrefix && config.hangIndent ? estimatePrefixWidthPt(mainPrefix, fontSize) : 0
+  const hangPt = mainPrefix && config.hangIndent ? estimatePrefixWidthPt(mainPrefix, fontSize, 0) : 0
 
   return lines
     .map((row, rowIdx) => {
@@ -190,7 +190,7 @@ export function autoPackBlankRows(
     const cards = group.rows.flatMap(r => r.cards)
     if (!cards.length) return group
     const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
-    const hangMm = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize) * ptToMm : 0
+    const hangMm = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize, 0) * ptToMm : 0
     const usableMm = Math.max(40, availableWidthMm - 6 - hangMm)
     const rows: BlankRow[] = []
     let currentCards: BlankCard[] = []
@@ -443,7 +443,7 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
     .map(({ group, row, rowIdxInGroup }, flatIdx) => {
       const leading = Math.max(fontSize, Math.min(72, Math.round(row.lineHeightPt ?? config.lineHeightPt ?? 26)))
       const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
-      const hangPt = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize) : 0
+      const hangPt = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize, 0) : 0
 
       const styles: string[] = [
         `line-height: ${leading}pt`,

@@ -8,6 +8,7 @@ from .merged_questions import label
 from .result_reports import mean, percent
 from .review import card_result_rows, objective_selections, result_class_scope
 from .scoring import cents
+from .subject_sections import question_section, questions_for_section, section_summary
 
 router=APIRouter(prefix='/api/v1/analysis')
 
@@ -80,6 +81,10 @@ def grade_comparison(rows,questions,holds,classes,full_score=None,submissions_by
     points_by_key={q['id']:q['points'] for q in questions}
     if full_score is None:full_score=sum(q['points'] for q in questions)
     points_by_key['total']=full_score
+    sec_defs = section_summary(template) if template else []
+    sec_qs = {s['key']: questions_for_section(template, s['key']) for s in sec_defs}
+    for sec in sec_defs:
+        points_by_key[f"section:{sec['key']}"] = sec['points']
     versions={template['id']:{label(q):q for q in questions}} if template else {}
     for row in rows:
         cls_scores=scores[row['class_id']]
@@ -102,6 +107,10 @@ def grade_comparison(rows,questions,holds,classes,full_score=None,submissions_by
                     continue
             values[q['id']]=row['scores'].get(title)
         if row['status']=='completed' and not blocked:values['total']=row['total']
+        for sec in sec_defs:
+            sq_list = sec_qs.get(sec['key'], [])
+            if sq_list and all(q['id'] in values and values[q['id']] is not None for q in sq_list):
+                values[f"section:{sec['key']}"] = round(sum(float(values[q['id']]) for q in sq_list), 2)
         for key,value in values.items():
             if value is not None:
                 grade_scores[key].append(value)
@@ -156,8 +165,11 @@ def class_questions(db,questions,rows,submissions,template,holds,grade_averages=
                 correct+=selected==set(actual['answer'])
         ratio=score_ratio(values,q['points'])
         grade_ratio=(grade_ratios or {}).get(q['id'])
+        sec = question_section(template, q)
         item={
             'id':q['id'],'number':title,'type':q['type'],'points':q['points'],'average':mean(values),
+            'section_key': sec['key'] if sec else None,
+            'section_label': sec['label'] if sec else None,
             'scored_count':len(values),
             'score_rate':rounded(ratio*100) if ratio is not None else None,
             'raw_score_rate':ratio*100 if ratio is not None else None,
@@ -215,4 +227,5 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
         items=class_questions(db,questions,own,subs_by_id,template,holds,chart['averages'],grade_ratios)
         weak_order=[item['id'] for _,item in sorted(enumerate(items),key=lambda pair:(pair[1]['raw_score_rate'] is None,pair[1]['raw_score_rate'] if pair[1]['raw_score_rate'] is not None else 0.0,pair[0]))]
         return {'group_id':group_id,'class_id':class_id,'full_score':full_score,
+                'subject_sections': section_summary(template),
                 'questions':items,'weak_order':weak_order,'comparison':chart}

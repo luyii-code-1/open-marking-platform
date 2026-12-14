@@ -125,18 +125,23 @@ def overview(db,group,current):
         return state
     # Count scores against the version actually used by each submitted sheet.
     from .merged_questions import label
+    from .review_pools import result_columns_for_template
     templates={}
+    cols_by_tid={}
     by_student={r['student_id']:r for r in rows}
     progress={kind:{'done':0,'total':0} for kind in ('objective','subjective')}
     for submission in submissions:
         if submission['status']=='absent':continue
         tid=submission['template_id']
-        if tid not in templates:templates[tid]=require(db,tid,'templates')
+        if tid not in templates:
+            templates[tid]=require(db,tid,'templates')
+            cols_by_tid[tid]=result_columns_for_template(templates[tid],find(db,'assignments',template_id=tid))
         scores=by_student.get(submission['student_id'],{}).get('scores',{})
-        for question in templates[tid]['questions']:
-            counter=progress['subjective' if question['type']=='subjective' else 'objective']
+        for col in cols_by_tid[tid]:
+            is_subj = col['kind'] == 'pool' or col['question']['type'] == 'subjective'
+            counter=progress['subjective' if is_subj else 'objective']
             counter['total']+=1
-            counter['done']+=int(scores.get(label(question)) is not None)
+            counter['done']+=int(scores.get(col['label']) is not None)
     active=templates.get(group.get('template_id')) or get(db,group.get('template_id'),'templates') or {}
     objective_questions=[q for q in active.get('questions',[]) if q['type']!='subjective']
     state['has_objective']=bool(objective_questions)
@@ -164,9 +169,16 @@ def overview(db,group,current):
     arbitration=0
     for submission in submissions:
         if submission.get('status')!='ready':continue
-        template=templates.get(submission['template_id'],{})
+        tid=submission['template_id']
+        cols=cols_by_tid.get(tid) or []
         scores=by_student.get(submission['student_id'],{}).get('scores',{})
-        arbitration+=sum(q['type']=='subjective' and q.get('review_mode')=='double' and task_counts.get((submission['id'],q['id']),0)==2 and scores.get(label(q)) is None for q in template.get('questions',[]))
+        for col in cols:
+            if col['kind'] == 'pool':
+                a = col.get('assignment') or {}
+                if a.get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+                    arbitration += 1
+            elif col['question']['type'] == 'subjective' and col['question'].get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+                arbitration += 1
     exception_submissions={exception_source(db,e).get('id') for e in exceptions if exception_source(db,e).get('id') in {s['id'] for s in submissions}}
     for kind in ('objective','subjective'):
         question_count=sum((q['type']=='subjective')==(kind=='subjective') for q in active.get('questions',[]))

@@ -17,6 +17,7 @@ import { ErrorNotice } from './EntityTable'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
 import { MarkingExceptionReport } from './MarkingExceptionReport'
 import { FullSheetViewer } from './FullSheetViewer'
+import { questionSection } from './subjectSections'
 
 export function Marking({ admin, groupId, initialProjectId, initialTemplateId, initialQuestionId, onExit }: { admin: boolean; groupId?: string; initialProjectId?:string; initialTemplateId?: string; initialQuestionId?: string; onExit?: (projectId?:string) => void }) {
   const workspace=useReviewWorkspace()
@@ -42,6 +43,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const effectivePoints = typeof task?.pool_points === 'number' ? task.pool_points : (question?.points ?? 0)
   const effectiveStep = typeof task?.pool_step === 'number' ? task.pool_step : (question?.step ?? 0.5)
   const effectiveLabel = task?.pool_label || (question ? questionLabel(question) : '')
+  const activeSection = question ? questionSection(template, question) : null
   const effectiveReviewMode = task?.review_mode || question?.review_mode || 'single'
   const group=groups.data.find(g=>g.id===template?.group_id),subject=subjects.data.find(s=>s.id===group?.subject_id),project=projects.data.find(p=>p.id===subject?.project_id)
   const published=group?.frozen!==undefined?Boolean(group.frozen):Boolean((progress.data as Row|undefined)?.published)
@@ -314,7 +316,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     <header className="marking-toolbar">
       <div className="marking-selectors" hidden={!!onExit}>
         <Select aria-label="考试科目与题卡" className="marking-template-select" showSearch optionFilterProp="label" placeholder="选择考试 / 科目 / 年级 / 题卡" value={templateId||undefined} options={templates.data.map(t=>({label:groupId?t.name:`${projects.data.find(p=>p.id===subjects.data.find(s=>s.id===groups.data.find(g=>g.id===t.group_id)?.subject_id)?.project_id)?.name||''} / ${subjects.data.find(s=>s.id===groups.data.find(g=>g.id===t.group_id)?.subject_id)?.name||''} / ${groups.data.find(g=>g.id===t.group_id)?.grade_name||'待设置年级'} / ${groups.data.find(g=>g.id===t.group_id)?.name||''} / ${t.name}`,value:t.id}))} disabled={locked||workspace.offline} onChange={id=>{setTemplateId(id);setQuestionId('');clearTask()}} />
-        <Select aria-label="评阅题目" className="marking-question-select" placeholder="选择主观题" value={questionId||undefined} options={template?.questions.filter(q=>q.type==='subjective').map(q=>({label:`第 ${questionLabel(q)} 题 · ${q.points} 分`,value:q.id}))} disabled={locked||workspace.offline} onChange={id=>{setQuestionId(id);clearTask()}} />
+        <Select aria-label="评阅题目" className="marking-question-select" placeholder="选择主观题" value={questionId||undefined} options={template?.questions.filter(q=>q.type==='subjective').map(q=>{const sec=questionSection(template,q);return {label:`${sec?`[${sec.label}] `:''}第 ${questionLabel(q)} 题 · ${q.points} 分`,value:q.id}})} disabled={locked||workspace.offline} onChange={id=>{setQuestionId(id);clearTask()}} />
         <Button type="primary" disabled={!question||workspace.updateLocked||!workspace.ready||busy||record?.status==='draft'} loading={action.pending==='claim'} onClick={next}>{task?'领取下一份':'进入阅卷'}</Button>
       </div>
       <Space size={4} wrap>
@@ -334,7 +336,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       {reopened&&<Alert type="info" showIcon message="复核中 · 可回评：管理员已发起成绩复核，当前可继续评分、回评历史作答或从此处重阅。"/>}
       {workspace.offline&&<Alert type="info" showIcon message="离线评阅：评分保存在本机，恢复连接后上传。"/>}
     </div>
-    <div className="marking-context"><span title={origin}>{origin||'请选择阅卷任务'}{question&&` / 第 ${effectiveLabel} 题`}{task?.grade_name&&` · ${task.grade_name}`}{task?.room_tags?.length?` · ${task.room_tags.map((t:Row)=>t.label||t.name).join('、')}`:''}</span>{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task?.review_role==='arbitration'&&<Tag color="orange">仲裁</Tag>}{isSplit&&<Tag color="cyan">分项给分</Tag>}{record?.status==='draft'&&saveState&&<Tag>{saveState}</Tag>}</div>
+    <div className="marking-context"><span title={origin}>{origin||'请选择阅卷任务'}{question&&` / 第 ${effectiveLabel} 题`}{task?.grade_name&&` · ${task.grade_name}`}{task?.room_tags?.length?` · ${task.room_tags.map((t:Row)=>t.label||t.name).join('、')}`:''}</span>{activeSection&&<Tag color={activeSection.key==='it'?'blue':'cyan'}>{activeSection.label}</Tag>}{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task?.review_role==='arbitration'&&<Tag color="orange">仲裁</Tag>}{isSplit&&<Tag color="cyan">分项给分</Tag>}{record?.status==='draft'&&saveState&&<Tag>{saveState}</Tag>}</div>
 
     {task&&question?<main className="marking-layout">
       <section className="marking-image-panel" aria-label="作答图像区">

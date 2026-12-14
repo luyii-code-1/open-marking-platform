@@ -19,6 +19,7 @@ const fbUrl = moduleUrl(
     .replace("'./richTextSmart'", JSON.stringify(smartUrl)),
 )
 
+const { estimatePrefixWidthPt } = await import(smartUrl)
 const {
   formatSubLabel,
   formatContLabel,
@@ -99,5 +100,36 @@ assert.deepEqual(extractBlankTreeQuestionNumbers(multiHierTree), {
   numbers: ['33.1', '33.2', '33.3', '34.1', '34.2', '34.3', '35.1'],
   majorNumbers: [33, 34, 35],
 })
+
+// 5. Hanging indent width precision: "34." at 13pt and "1." at 9pt must match proportional glyph width
+const hang34 = estimatePrefixWidthPt('34.', 13, 0)
+assert.ok(hang34 >= 16 && hang34 <= 19, `expected 34. at 13pt in [16,19], got ${hang34}`)
+const hang1 = estimatePrefixWidthPt('1.', 9, 0)
+assert.ok(hang1 >= 6 && hang1 < 9, `expected 1. at 9pt < 9pt, got ${hang1}`)
+
+const tree34 = {
+  mode: 'hierarchical',
+  startNumber: 34,
+  contStyle: 'dot',
+  subStyle: 'half_paren',
+  defaultLengthMm: 26,
+  lineHeightPt: 26,
+  afterPt: 4,
+  fontSizePt: 13,
+  hangIndent: true,
+  groups: [
+    {
+      id: 'g34',
+      titlePrefix: '34.',
+      rows: [
+        { id: 'r1', cards: [makeBlankCard(26), makeBlankCard(26)] },
+        { id: 'r2', cards: [makeBlankCard(26)] },
+      ],
+    },
+  ],
+}
+const html34 = buildTreeFillBlankHtml(tree34, 13)
+assert.match(html34, new RegExp(`margin-left: ${hang34}pt; text-indent: -${hang34}pt`))
+assert.match(html34, new RegExp(`margin-left: ${hang34}pt">\\(3\\)`))
 
 console.log('test-fill-blank-tree OK')

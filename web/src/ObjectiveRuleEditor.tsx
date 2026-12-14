@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ArrowRightOutlined } from '@ant-design/icons'
 import { Alert, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import {
@@ -420,7 +421,7 @@ export function ObjectiveRuleEditor({
               </Space>
               <span className="obj-rule-sim-result">
                 标准答案 <b>{effectiveSimAnswer.join('')}</b> · 学生选{' '}
-                <b>{simSelected.length ? simSelected.join('') : '空白'}</b> →{' '}
+                <b>{simSelected.length ? simSelected.join('') : '空白'}</b> <ArrowRightOutlined />{' '}
                 <Tag
                   color={simScore >= safePoints ? 'green' : simScore > 0 ? 'blue' : 'default'}
                   style={{ marginInlineEnd: 0, fontWeight: 600 }}

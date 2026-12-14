@@ -8,6 +8,7 @@ from ..db import find, get, put
 from ..dependencies import require, operation_note
 from ..review import (_ensure_group_unlocked, close_exception, question_for, result_for, retire_review_task, review_amount,
                       save_review_score, set_subjective_override, store_review_result, tasks_for_answer, validate_review_amount)
+from ..review_pools import assignment_for_question, pool_effective_config
 from .operations import digest
 from .score_management import answer_state
 
@@ -31,7 +32,9 @@ def target(db, item):
         raise HTTPException(422, '请选择主观题异常报告')
     task = require(db, item['task_id'], 'tasks')
     submission = require(db, task['submission_id'], 'submissions')
-    template, question = question_for(db, task['template_id'], task['question_id'])
+    template, raw_question = question_for(db, task['template_id'], task['question_id'])
+    assignment = assignment_for_question(db, template['id'], raw_question['id'])
+    question = pool_effective_config(template, assignment) or raw_question
     group = require(db, submission['group_id'], 'groups')
     if (question['type'] != 'subjective' or submission['status'] != 'ready'
         or submission['template_id'] != template['id'] or group.get('template_id') != template['id']):

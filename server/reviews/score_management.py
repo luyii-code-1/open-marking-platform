@@ -8,6 +8,7 @@ from ..dependencies import require
 from ..lifecycle import project_for, writable
 from ..review import (_ensure_group_unlocked, adopted_score, retire_review_task, review_amount,
                       set_subjective_override, store_review_result, tasks_for_answer, validate_review_amount)
+from ..review_pools import assignment_for_question, clear_pool_results, pool_effective_config
 from .records import as_points, review_round
 
 
@@ -68,7 +69,13 @@ def inspect(db, template_id, body):
     force = body.action == 'force'
     if force and len(body.items) != 1:
         raise HTTPException(422, '请逐题核定采用分')
-    questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
+    questions = {}
+    for q in template['questions']:
+        if q['type'] != 'subjective':
+            continue
+        assignment = assignment_for_question(db, template_id, q['id'])
+        cfg = pool_effective_config(template, assignment) if assignment else None
+        questions[q['id']] = cfg or q
     selections = {}
     seen = set()
     for item in body.items:
@@ -91,7 +98,8 @@ def inspect(db, template_id, body):
         if submission['status'] != 'ready' or submission['template_id'] != template_id or submission['group_id'] != template['group_id']:
             raise HTTPException(409, '答卷已变更或当前不可评阅')
         question = questions[question_id]
-        override = submission.get('subjective_overrides', {}).get(question_id)
+        pool_qids = set(question.get('question_ids') or [question_id])
+        override = next((submission.get('subjective_overrides', {}).get(pid) for pid in pool_qids if pid in submission.get('subjective_overrides', {})), None)
         if body.action == 'reset_round' and override is not None:
             raise HTTPException(409, '本题已有核定分，请选择整题重置')
         slice_id = submission.get('answer_slice_ids', {}).get(question_id)
@@ -140,8 +148,12 @@ def apply(db, decisions, actor, action, reason, operation_id):
         for answer_resets in resets.values():
             submission = answer_resets[0].submission
             overrides = submission.get('subjective_overrides', {})
-            cleared = {d.question['id']: overrides[d.question['id']] for d in answer_resets
-                       if d.question['id'] in overrides}
+            cleared = {
+                pid: overrides[pid]
+                for d in answer_resets
+                for pid in (d.question.get('question_ids') or [d.question['id']])
+                if pid in overrides
+            }
             if cleared:
                 remaining = {qid: amount for qid, amount in overrides.items() if qid not in cleared}
                 put(db, 'submissions', {**submission, 'subjective_overrides': remaining}, actor,
@@ -162,7 +174,7 @@ def apply(db, decisions, actor, action, reason, operation_id):
                  'previous_final': decision.before, 'final_cents': decision.after}
         for task in decision.retired:
             retire_review_task(db, task, actor, audit_action=audit_action, audit_details=audit)
-        store_review_result(db, submission_id, question_id, decision.after)
+        clear_pool_results(db, submission_id, decision.question, decision.after, clear_sub_scores=True)
         if decision.clear_arbitration:
             db.execute('DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3',
                        (submission_id, question_id))

@@ -28,6 +28,7 @@ type Lesson = {
   group_id: string
   class_id: string
   full_score: number
+  subject_sections?: { key: string; label: string; question_count: number; points: number }[]
   questions: Question[]
   weak_order?: string[]
   comparison: Comparison
@@ -60,6 +61,7 @@ function MobileLessonContent({
   const params = new URLSearchParams({ group_id: card.id, class_id: cls.id })
   const data = useResource<Lesson | null>('/analysis/paper-lesson?' + params, null)
   const [sort, setSort] = useState<SortMode>('paper')
+  const [section, setSection] = useState<string>('')
   const [activeId, setActiveId] = useState('')
   const [tab, setTab] = useState<'questions' | 'compare'>('questions')
   const [metric, setMetric] = useState('total')
@@ -70,8 +72,17 @@ function MobileLessonContent({
   const [navOpen, setNavOpen] = useState(false)
   const [metricOpen, setMetricOpen] = useState(false)
 
+  useEffect(() => {
+    setSection('')
+  }, [card.id])
+
   const stale = !!data.data && (data.data.group_id !== card.id || data.data.class_id !== cls.id)
-  const questions = !stale && data.data ? data.data.questions : []
+  const subjectSections = !stale && data.data ? (data.data.subject_sections || []) : []
+  const allQuestions = !stale && data.data ? data.data.questions : []
+  const questions = useMemo(
+    () => (section ? allQuestions.filter(q => q.section_key === section) : allQuestions),
+    [allQuestions, section],
+  )
   const weakOrder = !stale && data.data ? data.data.weak_order : undefined
 
   const orderedQuestions = useMemo(() => {
@@ -81,6 +92,7 @@ function MobileLessonContent({
       const byId = new Map(questions.map(q => [q.id, q]))
       const list = weakOrder.map(id => byId.get(id)).filter((q): q is Question => !!q)
       if (list.length === questions.length) return list
+      if (list.length > 0 && section) return list
     }
     return [...questions]
       .map((q, idx) => ({ q, idx }))
@@ -175,7 +187,9 @@ function MobileLessonContent({
 
   const metricLabel = metric === 'total'
     ? '整卷原始总分'
-    : `第 ${orderedQuestions.find(q => q.id === metric)?.number ?? ''} 题`
+    : metric.startsWith('section:')
+      ? `${subjectSections.find(s => `section:${s.key}` === metric)?.label ?? '分科'}总分`
+      : `第 ${orderedQuestions.find(q => q.id === metric)?.number ?? ''} 题`
 
   return (
     <>
@@ -184,6 +198,7 @@ function MobileLessonContent({
           title={
             <div className="m-adm-tag-row">
               <strong style={{ fontSize: 17 }}>第 {current.number} 题</strong>
+              {current.section_label && <Tag color="primary" fill="outline">{current.section_label}</Tag>}
               <Tag fill="outline">{current.type === 'subjective' ? '主观题' : current.type === 'multiple' ? '多选题' : '单选题'}</Tag>
               <Tag fill="outline">满分 {current.points} 分</Tag>
               <AdmDifficultyTag difficulty={current.difficulty} />
@@ -396,7 +411,11 @@ function MobileLessonContent({
             <ClassChart
               comparison={comparison}
               metric={metric}
-              maximum={questions.find(v => v.id === metric)?.points ?? full_score}
+              maximum={
+                metric.startsWith('section:')
+                  ? (subjectSections.find(s => `section:${s.key}` === metric)?.points ?? full_score)
+                  : (questions.find(v => v.id === metric)?.points ?? full_score)
+              }
               activeClassName={cls.name}
             />
           </div>
@@ -426,6 +445,14 @@ function MobileLessonContent({
           <Button size="mini" fill="none" onClick={() => setNavOpen(false)}>关闭</Button>
         </div>
         <div className="m-adm-popup-body" style={{ flex: 1 }}>
+          {subjectSections.length > 0 && (
+            <CapsuleTabs activeKey={section} onChange={next => setSection(next)}>
+              <CapsuleTabs.Tab title="全部" key="" />
+              {subjectSections.map(s => (
+                <CapsuleTabs.Tab title={s.label} key={s.key} />
+              ))}
+            </CapsuleTabs>
+          )}
           <CapsuleTabs activeKey={sort} onChange={next => { setSort(next as SortMode); setActiveId(current.id) }}>
             <CapsuleTabs.Tab title="原卷顺序" key="paper" />
             <CapsuleTabs.Tab title="低得分率优先" key="weak" />
@@ -472,6 +499,16 @@ function MobileLessonContent({
               extra={metric === 'total' ? <Tag color="primary">当前</Tag> : null}
               onClick={() => { setMetric('total'); setMetricOpen(false) }}
             />
+            {subjectSections
+              .filter(s => comparison.averages[`section:${s.key}`] !== undefined)
+              .map(s => (
+                <List.Item
+                  key={`section:${s.key}`}
+                  title={`${s.label}总分（满分 ${s.points} 分）`}
+                  extra={metric === `section:${s.key}` ? <Tag color="primary">当前</Tag> : null}
+                  onClick={() => { setMetric(`section:${s.key}`); setMetricOpen(false) }}
+                />
+              ))}
             {orderedQuestions.map(q => (
               <List.Item
                 key={q.id}

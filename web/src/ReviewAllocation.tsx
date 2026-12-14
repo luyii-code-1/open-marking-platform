@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ListActionButton } from './ListActions'
@@ -12,6 +12,7 @@ import { compareQuestionNumbers, formatQuestionRanges, majorQuestionGroup } from
 import type { SplitItem } from './reviewInteraction'
 import { ReviewAutoAllocation } from './ReviewAutoAllocation'
 import { EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash, parsePoolRouteState, type PoolRouteState } from './reviewRecordsModel'
+import { normalizeSubjectSections, questionSection } from './subjectSections'
 
 const ReviewRecords = loadPage(() => import('./ReviewRecords').then(module => ({ default: module.ReviewRecords })))
 
@@ -72,11 +73,17 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   const templates = useResource<Template[]>('/templates', []), users = useResource<Row[]>('/users', [])
   const assignments = useResource<Row[]>('/assignments', []), summary = useResource<Row[]>(`/review-allocation-progress?template_id=${templateId}`, [])
   const classes = useResource<Row[]>('/classes', []), grades = useResource<Row[]>('/grades', [])
+  const activeTemplate = useMemo(() => templates.data.find(t => t.id === templateId), [templates.data, templateId])
+  const templateSections = useMemo(() => normalizeSubjectSections(activeTemplate?.subject_sections) || [], [activeTemplate])
+  const [sectionFilter, setSectionFilter] = useState<'all' | 'it' | 'gt'>('all')
+  useEffect(() => {
+    setSectionFilter('all')
+  }, [templateId])
   const questions = useMemo(
-    () => (templates.data.find(t => t.id === templateId)?.questions.filter(q => q.type === 'subjective') || [])
+    () => (activeTemplate?.questions.filter(q => q.type === 'subjective') || [])
       .slice()
       .sort((a, b) => compareQuestionNumbers(a.number, b.number)),
-    [templates.data, templateId],
+    [activeTemplate],
   )
   const [editingRow, setEditingRow] = useState<PoolRow | null>(null)
   const [modalQuestionIds, setModalQuestionIds] = useState<string[]>([])
@@ -225,6 +232,11 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     () => modalQuestionIds.map(id => qById.get(id)).filter((q): q is Question => !!q).sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [modalQuestionIds, qById],
   )
+  const modalMixedSections = useMemo(() => {
+    if (!templateSections.length) return false
+    const keys = new Set(modalMembers.map(q => questionSection(activeTemplate, q)?.key).filter(Boolean))
+    return keys.size > 1
+  }, [templateSections, modalMembers, activeTemplate])
   const modalTotalPoints = useMemo(
     () => Math.round(modalMembers.reduce((sum, q) => sum + Math.round(q.points * 100), 0)) / 100,
     [modalMembers],
@@ -330,6 +342,11 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     )
   }
 
+  const visiblePoolRows = useMemo(() => {
+    if (!templateSections.length || sectionFilter === 'all') return poolRows
+    return poolRows.filter(row => row.questions.some(q => questionSection(activeTemplate, q)?.key === sectionFilter))
+  }, [poolRows, templateSections, sectionFilter, activeTemplate])
+
   const selectedBundleQuestions = useMemo(() => {
     const out: Question[] = []
     for (const key of selectedRowKeys) {
@@ -371,6 +388,17 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
               <Radio.Button value="equal">按题/池等量分配</Radio.Button>
               <Radio.Button value="whole" disabled>单一批卷</Radio.Button>
             </Radio.Group>
+            {templateSections.length > 0 && (
+              <Segmented<'all' | 'it' | 'gt'>
+                aria-label="技术分科筛选"
+                value={sectionFilter}
+                onChange={setSectionFilter}
+                options={[
+                  { value: 'all', label: '技术全部' },
+                  ...templateSections.map(s => ({ value: s.key, label: s.label })),
+                ]}
+              />
+            )}
             {!frozen && selectedBundleQuestions.length >= 2 && (
               <Button type="primary" onClick={() => openPoolEditor(selectedBundleQuestions)}>
                 合并所选 {selectedBundleQuestions.length} 题为同一分配池
@@ -385,21 +413,32 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         <Typography.Text type="secondary">支持勾选多道主观题/主观题组打包为同一分配池，并配置「统一给总分」或「独立分项给分」（如 1-2: 5 分灵活组合）。</Typography.Text>
         <Table<PoolRow>
           rowKey="id"
-          dataSource={poolRows}
+          dataSource={visiblePoolRows}
           loading={!templates.loaded || !assignments.loaded}
           rowSelection={frozen ? undefined : { selectedRowKeys, onChange: keys => setSelectedRowKeys(keys.map(String)) }}
           locale={{ emptyText: '当前题卡没有主观题' }}
           columns={[
             {
               title: '题目 / 分配单元',
-              render: (_, row) => (
-                <Space wrap size={4}>
-                  <strong>第 {row.label} 题</strong>
-                  <Tag>{row.points} 分</Tag>
-                  {row.questions.length > 1 && <Tag color="purple">合并 {row.questions.length} 题</Tag>}
-                  {row.scoring_mode === 'split' && <Tag color="cyan">分项给分（{row.split_items.length} 项）</Tag>}
-                </Space>
-              ),
+              render: (_, row) => {
+                const secKeys = templateSections.length
+                  ? [...new Set(row.questions.map(q => questionSection(activeTemplate, q)?.key).filter(Boolean))]
+                  : []
+                return (
+                  <Space wrap size={4}>
+                    <strong>第 {row.label} 题</strong>
+                    {secKeys.length === 1 && (
+                      <Tag color={secKeys[0] === 'it' ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+                        {secKeys[0] === 'it' ? '信息技术' : '通用技术'}
+                      </Tag>
+                    )}
+                    {secKeys.length > 1 && <Tag color="orange" style={{ marginInlineEnd: 0 }}>跨分科</Tag>}
+                    <Tag>{row.points} 分</Tag>
+                    {row.questions.length > 1 && <Tag color="purple">合并 {row.questions.length} 题</Tag>}
+                    {row.scoring_mode === 'split' && <Tag color="cyan">分项给分（{row.split_items.length} 项）</Tag>}
+                  </Space>
+                )
+              },
             },
             { title: '评阅方式', width: 90, render: (_, row) => row.review_mode === 'double' ? '双评' : '单评' },
             { title: '阅卷池', render: (_, row) => poolTags(row.assignment?.user_ids, row.assignment?.weights) },
@@ -482,6 +521,14 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         onOk={save}
       >
         <Form layout="vertical" form={form} preserve={false}>
+          {modalMixedSections && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="当前合并池包含「信息技术」和「通用技术」两个分科的题目，请确认是否需要跨分科由同一批教师批阅。"
+            />
+          )}
           <Form.Item label={`包含主观题 / 题组（合计满分 ${modalTotalPoints} 分）`}>
             <Select
               mode="multiple"

@@ -11,6 +11,7 @@ from ..db import add_audit, get, put
 from ..dependencies import require
 from ..lifecycle import writable
 from ..review import _ensure_group_unlocked, adopted_score, completed, save_review_score, validate_review_amount
+from ..review_pools import assignment_for_question, clear_pool_results, pool_effective_config
 from ..scoring import cents
 from . import score_management
 from .records import as_points, assignments_for, review_round, reviewer_available, score_history
@@ -42,7 +43,13 @@ def inspect(db, template_id, body):
     template = require(db, template_id, 'templates')
     writable(db, 'templates', template)
     _ensure_group_unlocked(require(db, template['group_id'], 'groups'))
-    questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
+    questions = {}
+    for q in template['questions']:
+        if q['type'] != 'subjective':
+            continue
+        assignment = assignment_for_question(db, template_id, q['id'])
+        cfg = pool_effective_config(template, assignment) if assignment else None
+        questions[q['id']] = cfg or q
     assignments = assignments_for(db, template_id) if body.action == 'regrade' else {}
     pending = defaultdict(list)
     seen = set()
@@ -195,6 +202,8 @@ def apply_review_changes(db, answers, actor, action, reason, operation_id):
                                   previous_final=answer.before, round_number=change.round_number,
                                   action=action, reason=reason, operation_id=operation_id,
                                   history_id=change.source_id)
+                if len(answer.question.get('question_ids') or ()) > 1:
+                    clear_pool_results(db, answer.submission['id'], answer.question, answer.after, clear_sub_scores=True)
 
 
 def compare_preview(operation_id, actor, request, state, token):

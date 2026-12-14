@@ -9,6 +9,8 @@ export type Question = {
   number: string
   type: string
   points: number
+  section_key?: string | null
+  section_label?: string | null
   average: number | null
   count: number
   scored_count?: number

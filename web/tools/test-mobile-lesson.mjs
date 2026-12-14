@@ -94,7 +94,7 @@ const modules = new Map(Object.entries({
       return children
     },
     WorkspaceNotificationButton: () => null,
-    useWorkspaceNotifications: () => ({ templateNotices: [], slow: false, setOpen: () => {} }),
+    useWorkspaceNotifications: () => ({ templateNotices: [], siteMessages: [], slow: false, setOpen: () => {} }),
   },
   './MobileMarking': {},
   './ResultExport': { ResultExport: () => h('button', { type: 'button' }, '导出') },
@@ -132,12 +132,13 @@ const props = { user, authToken: 'fixture', location, page: location.page }
 const page = await render(MobileTeacherApp, props)
 const notices = await render(notificationDrawer, {
   open: true, slow: true, count: 2,
+  siteMessages: [],
   templateNotices: [{ id: 'card', title: '制卡任务', kind: 'assigned_template' }],
 })
 assert.match(notices, /重要通知（2）/)
 assert.match(notices, /清空全部/)
 assert.equal(notices.match(/>清理<\/button>/g)?.length, 2)
-const empty = await render(notificationDrawer, { open: true, slow: false, count: 0, templateNotices: [] })
+const empty = await render(notificationDrawer, { open: true, slow: false, count: 0, siteMessages: [], templateNotices: [] })
 assert.match(empty, /暂无通知/)
 assert.doesNotMatch(empty, /清空全部|服务连接正常/)
 assert.deepEqual(requests.filter(Boolean), ['/analysis/class-catalog', lessonUrl])

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Card, Checkbox, Col, Empty, Row as AntRow, Space, Statistic, Tag, Typography, type TableColumnsType } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
+import { Card, Checkbox, Col, Empty, Row as AntRow, Segmented, Space, Statistic, Tag, Typography, type TableColumnsType } from 'antd'
+import { ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { Button } from './Button'
@@ -78,6 +78,8 @@ export function SingleSubjectOverview({
   onBack,
   includeAbsent: controlledAbsent,
   onIncludeAbsentChange,
+  section: controlledSection,
+  onSectionChange,
 }: {
   groupId: string
   classIds?: string[]
@@ -86,23 +88,32 @@ export function SingleSubjectOverview({
   onBack?: () => void
   includeAbsent?: boolean
   onIncludeAbsentChange?: (value: boolean) => void
+  section?: string
+  onSectionChange?: (value: string) => void
 }) {
   const [localAbsent, setLocalAbsent] = useState(false)
+  const [localSection, setLocalSection] = useState('')
   const includeAbsent = controlledAbsent ?? localAbsent
   const setIncludeAbsent = onIncludeAbsentChange ?? setLocalAbsent
+  const section = controlledSection ?? localSection
+  const setSection = onSectionChange ?? setLocalSection
   const query = useMemo(() => {
     const params = new URLSearchParams({ group_id: groupId })
     if (includeAbsent) params.set('include_absent', 'true')
     if (classIds?.length) params.set('class_ids', classIds.join(','))
     if (schoolTags?.length) params.set('school_tags', schoolTags.join(','))
+    if (section) params.set('section', section)
     return `/analysis/group?${params}`
-  }, [groupId, includeAbsent, classIds, schoolTags])
+  }, [groupId, includeAbsent, classIds, schoolTags, section])
 
   const res = useResource<Row | null>(query, null)
   const data = res.error ? null : res.data
   const classes: Row[] = data?.classes || []
   const schools: Row[] = data?.schools || []
-  const displayTitle = title || [data?.subject_name, data?.group_name].filter(Boolean).join(' · ') || '单科成绩总览'
+  const subjectSections: Row[] = data?.subject_sections || []
+  const sectionSubtotals: Row[] = data?.section_subtotals || []
+  const activeSectionObj = subjectSections.find(s => s.key === section)
+  const displayTitle = [title || [data?.subject_name, data?.group_name].filter(Boolean).join(' · ') || '单科成绩总览', activeSectionObj?.label].filter(Boolean).join(' · ')
   const schoolNames: string[] = schoolTags?.length ? schoolTags : data?.school_tags || []
 
   return (
@@ -120,10 +131,23 @@ export function SingleSubjectOverview({
             <span>{displayTitle}</span>
             {schoolNames.map(tag => <Tag key={tag} color="blue">{tag}</Tag>)}
             {data && <Tag color={data.published ? 'green' : 'orange'}>{data.published ? '已发布' : '未发布'}</Tag>}
+            {activeSectionObj && <Tag color={activeSectionObj.key === 'it' ? 'blue' : 'cyan'}>分科原始分（满分 {activeSectionObj.points} 分）</Tag>}
           </Space>
         }
         extra={
           <Space wrap>
+            {subjectSections.length > 0 && (
+              <Segmented
+                size="small"
+                aria-label="技术分科筛选"
+                value={section}
+                onChange={v => setSection(String(v || ''))}
+                options={[
+                  { value: '', label: '技术（全卷）' },
+                  ...subjectSections.map(s => ({ value: s.key, label: s.label })),
+                ]}
+              />
+            )}
             <Checkbox checked={includeAbsent} onChange={e => setIncludeAbsent(e.target.checked)}>
               缺考按 0 分计入统计
             </Checkbox>
@@ -135,6 +159,35 @@ export function SingleSubjectOverview({
       >
         <ErrorNotice error={res.error} retry={res.reload} />
         {data && <SingleSubjectSummary summary={data.summary} fullScore={data.full_score} includeAbsent={data.include_absent} />}
+        {!section && sectionSubtotals.length > 0 && (
+          <AntRow gutter={[12, 12]} style={{ marginTop: 12 }}>
+            {sectionSubtotals.map(sec => (
+              <Col xs={24} md={12} key={sec.key}>
+                <Card
+                  size="small"
+                  hoverable
+                  onClick={() => setSection(sec.key)}
+                  title={
+                    <Space size={6}>
+                      <Tag color={sec.key === 'it' ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>{sec.label}</Tag>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {sec.question_count} 题 · 满分 {sec.full_score} 分
+                      </Typography.Text>
+                    </Space>
+                  }
+                  extra={<Typography.Link style={{ fontSize: 12 }}>单独查看 <ArrowRightOutlined /></Typography.Link>}
+                >
+                  <Space wrap size={[16, 4]}>
+                    <span>均分 <strong>{fmt(sec.average)}</strong></span>
+                    <span>得分率 {fmt(sec.score_rate, '%')}</span>
+                    <span>及格率 {fmt(sec.pass_rate, '%')}</span>
+                    <span>优秀率 {fmt(sec.excellent_rate, '%')}</span>
+                  </Space>
+                </Card>
+              </Col>
+            ))}
+          </AntRow>
+        )}
       </Card>
       {classes.length > 0 && (
         <Card size="small" title="各班单科成绩指标">

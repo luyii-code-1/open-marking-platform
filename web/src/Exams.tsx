@@ -335,7 +335,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           </Button>
           <Breadcrumb items={[...crumbs, { title: '制版工作台' }]} />
           <Space style={{ marginInlineStart: 'auto' }}>
-            {!statistics && (
+            {!statistics && !location.versionId && (
               <Button size="small" onClick={() => go({ ...base, section: 'answers' })}>
                 答案设置
               </Button>
@@ -351,6 +351,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
         <TemplateEditor
           key={group.id}
           groupId={group.id}
+          subjectName={subject?.name}
           statistics={statistics}
           versionId={location.versionId}
           onVersionChange={changeVersion}
@@ -781,7 +782,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
           scanTab={location.scanTab || 'capture'}
           onScanTab={tab => go({ ...base, section: 'scans', scanTab: tab === 'correct' ? 'correct' : undefined })}
           sections={groupSections}
-          renderTemplateEditor={id => <TemplateEditor key={id} groupId={id} statistics={statistics} />}
+          renderTemplateEditor={id => <TemplateEditor key={id} groupId={id} subjectName={subject?.name} statistics={statistics} />}
         />
       ) : (
         <Tabs

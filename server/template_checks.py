@@ -1,11 +1,25 @@
 """Shared draft/print/publish checks for answer-sheet definitions."""
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 import math
 from . import paper
 from .question_numbers import is_valid_question_number, question_number_str, question_sort_key
 from .scoring import cents
 from .review_layout import frame_errors
+from .subject_sections import validate_subject_sections
 from .template_errors import TemplateValidationError
+
+
+def _has_at_most_two_decimals(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+    if not dec.is_finite():
+        return False
+    exp = dec.normalize().as_tuple().exponent
+    return not isinstance(exp, int) or exp >= -2
 
 
 def _layout_issues(template):
@@ -75,9 +89,11 @@ def issues(template,complete=False,*,require_answers=True):
         if not isinstance(regions,list) or any(not isinstance(r,dict) for r in regions):errors.append(label+'答题区应为区域列表')
         elif complete and not regions:errors.append(label+'请设置答题区域')
         try:
+            if not _has_at_most_two_decimals(q.get('points', 0)):
+                raise ValueError()
             points=cents(q.get('points',0))
             if points<0 or (complete and points==0):raise ValueError()
-        except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'分值应为有限正数');points=None
+        except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'分值应为最多两位小数的有限正数');points=None
         if q.get('group_items') is not None:
             gitems = q['group_items']
             if q.get('type') != 'subjective' or 'parts' in q or not isinstance(gitems, list) or len(gitems) < 2:
@@ -164,9 +180,12 @@ def issues(template,complete=False,*,require_answers=True):
                 if set(rule)-allowed:errors.append(label+'含不支持的规则字段')
                 for key in {'partial':('partial_points',),'per_option':('correct_points','wrong_penalty')}.get(rule.get('mode'),()):
                     try:
-                        value=cents(rule.get(key,0 if key=='partial_points' else 1))
+                        raw_val = rule.get(key,0 if key=='partial_points' else 1)
+                        if not _has_at_most_two_decimals(raw_val):
+                            raise ValueError()
+                        value=cents(raw_val)
                         if value<0 or (key=='correct_points' and value==0):raise ValueError()
-                    except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+key+'应为有效的非负分值')
+                    except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+key+'应为最多两位小数的非负分值')
                 if rule.get('mode')=='tiered':
                     scores=rule.get('scores',{})
                     if not isinstance(scores,dict):
@@ -177,11 +196,12 @@ def issues(template,complete=False,*,require_answers=True):
                                 errors.append(label+'分档键应为 1 至 6 的整数文本')
                                 break
                             try:
-                                if type(val) is bool:raise ValueError()
+                                if type(val) is bool or not _has_at_most_two_decimals(val):raise ValueError()
                                 if cents(val)<0:raise ValueError()
                             except (ValueError,TypeError,InvalidOperation,OverflowError):
-                                errors.append(label+f'选对 {key} 项得分应为有效的非负分值')
+                                errors.append(label+f'选对 {key} 项得分应为最多两位小数的非负分值')
                                 break
+    errors.extend(validate_subject_sections(template, complete=complete))
     if complete:
         obj_groups=template.get('objective_groups',[])
         if isinstance(obj_groups,list):

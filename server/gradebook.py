@@ -11,6 +11,15 @@ from .result_filters import selected, STATUS_NAMES, summary_school, unique_answe
 from .class_memberships import class_rows
 from .scoring import objective_score
 from .export_tables import ExportTable, FileFormat, table_response
+from .merged_questions import label as question_label
+from .subject_sections import (
+    TECH_SECTIONS,
+    TECH_SECTION_KEYS,
+    TECH_SECTION_LABELS,
+    project_row_to_section,
+    questions_for_section,
+    section_summary,
+)
 
 router = APIRouter(prefix='/api/v1')
 
@@ -32,7 +41,7 @@ def _rank_students(rows):
         row['rank'] = ranks[row['total']]
 
 
-def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices):
+def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices, section=''):
     from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']: c for c in objects(db, 'classes')}
     school_names = school_tag_names(db)
@@ -87,7 +96,8 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
                 active_subs.append(sub)
         selections_by_sub = {sub['id']: objective_selections(db, sub) for sub in active_subs}
 
-        for question in template.get('questions', []):
+        questions = questions_for_section(template, section) if section else template.get('questions', [])
+        for question in questions:
             if question.get('type') == 'subjective':
                 continue
             opt_count = int(question.get('options', 4) or 4)
@@ -163,9 +173,14 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
 
 def build_table(db, current, project_id, subject_id='', grade_id='', group_id='',
                 subject_ids='', grade_ids='', class_ids='', student_ids='', group_ids='', school_tags='',
-                statuses='', q='', view='totals', metric='raw', **unused):
+                statuses='', q='', view='totals', metric='raw', section='', **unused):
     if view not in ('totals', 'items', 'options') or metric not in ('raw', 'converted'):
         raise HTTPException(422, '成绩视图或口径无效')
+    section_key = section.strip() if isinstance(section, str) and section.strip() else ''
+    if section_key and section_key not in TECH_SECTION_KEYS:
+        raise HTTPException(422, '技术分科筛选参数无效')
+    if section_key and view == 'totals' and metric == 'converted':
+        raise HTTPException(422, '分科筛选仅支持按原始分查看，赋分仅针对技术总分')
     project, subjects, groups = project_result_groups(db, project_id, current)
     if subject_id and subject_id not in subjects:raise HTTPException(404, '科目不属于当前考试')
     if group_id:
@@ -177,21 +192,35 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
              and (not grade_id or grade_id in (group_grade_ids(g) or ['unassigned']))
              and (not group_id or g['id'] == group_id)]
     unpublished_groups = sum(1 for g in scope if not g.get('frozen'))
-    choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[], 'schools':[]}
+    choices = {'subjects':[], 'grades':[], 'groups':[], 'classes':[], 'students':[], 'schools':[], 'subject_sections':[]}
+    seen_section_keys = set()
+    group_sections_map = {}
+    group_templates = {}
     for g in scope:
         s = subjects[g['subject_id']]
         choices['subjects'].append({'id':s['id'], 'name':s['name']})
         grade = get(db, g.get('grade_id'), 'grades')
         if grade:choices['grades'].append({'id':grade['id'], 'name':grade['name']})
         choices['groups'].append({'id':g['id'], 'name':s['name']+' · '+g['name']})
+        tpl = get(db, g.get('template_id'), 'templates')
+        group_templates[g['id']] = tpl
+        secs = section_summary(tpl)
+        if secs:
+            group_sections_map[g['id']] = secs
+            for sec in secs:
+                seen_section_keys.add(sec['key'])
+    for key, label in TECH_SECTIONS:
+        if key in seen_section_keys:
+            choices['subject_sections'].append({'id': key, 'name': label})
     filters = {k:selected(v) for k,v in [('subjects',subject_ids),('grades',grade_ids),('groups',group_ids),('classes',class_ids),('students',student_ids),('statuses',statuses),('schools',school_tags)]}
     groups = [g for g in scope if (not filters['subjects'] or g['subject_id'] in filters['subjects'])
               and (not filters['grades'] or bool(set(group_grade_ids(g)) & filters['grades']))
-              and (not filters['groups'] or g['id'] in filters['groups'])]
+              and (not filters['groups'] or g['id'] in filters['groups'])
+              and (not section_key or any(sec['key'] == section_key for sec in group_sections_map.get(g['id'], ())))]
     if view == 'options':
-        return _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices)
+        return _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices, section=section_key)
     columns = [{'key':k, 'label':v} for k,v in [('candidate_number','准考证号'),('name','姓名'),('grade','年级'),('class_name','班级')]]
-    students = {}; question_columns = {}; subject_columns = {}
+    students = {}; question_columns = {}; subject_columns = {}; subject_section_columns = {}
     from .db import objects as db_objects
     from .school import entity_school_tags, school_tag_names
     class_objects = {c['id']:c for c in db_objects(db,'classes')}
@@ -204,8 +233,21 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         # A restricted view may omit the other half of a historical conflict.
         if is_pub and (group_id or grade_id or filters['groups'] or filters['grades']):
             rows = _mark_other_card_duplicates(db, g, current, rows)
+        tpl = group_templates.get(g['id'])
+        if section_key and tpl:
+            sec_qs = questions_for_section(tpl, section_key)
+            rows = [project_row_to_section(r, sec_qs) for r in rows]
         subject = subjects[g['subject_id']]
-        subject_columns[subject['id']] = subject['name']
+        subject_columns[subject['id']] = f"{subject['name']}（{TECH_SECTION_LABELS[section_key]}）" if section_key else subject['name']
+        g_secs = group_sections_map.get(g['id'], [])
+        sec_q_labels = {}
+        if not section_key and view == 'totals' and metric == 'raw' and g_secs and tpl:
+            for sec in g_secs:
+                col_key = f"{subject['id']}:sec:{sec['key']}"
+                subject_section_columns.setdefault(subject['id'], [])
+                if all(item['key'] != col_key for item in subject_section_columns[subject['id']]):
+                    subject_section_columns[subject['id']].append({'key': col_key, 'label': f"{subject['name']}·{sec['label']}"})
+                sec_q_labels[col_key] = [question_label(item) for item in questions_for_section(tpl, sec['key'])]
         expanded = class_rows(rows, expand=True)
         for row in expanded:
             if row.get('class_type') == 'teaching' and row['class_id']:
@@ -250,20 +292,25 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
+            if sec_q_labels:
+                student.setdefault('_sec_labels', {})[subject['id']] = sec_q_labels
             for number, score in row['scores'].items():
                 key = g['id']+':'+str(number)
                 question_columns[key] = subject['name']+' / '+g['name']+' / 第'+str(number)+'题'
                 student['_item_keys'].setdefault(subject['id'], set()).add(key)
                 student[key] = score
     if view == 'totals':
-        columns += [{'key':sid, 'label':name} for sid,name in subject_columns.items()]
+        for sid, name in subject_columns.items():
+            columns.append({'key': sid, 'label': name})
+            for sec_col in subject_section_columns.get(sid, ()):
+                columns.append(sec_col)
         columns += [{'key':'total','label':'总分'},{'key':'rank','label':'范围排名'}]
     else:columns += [{'key':key, 'label':label} for key,label in question_columns.items()]
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
     ranking_scopes = defaultdict(list)
     for student in students.values():
-        scores = student.pop('_scores'); student.pop('_records'); student.pop('_priority', None); item_keys_by_subj = student.pop('_item_keys', {})
+        scores = student.pop('_scores'); student.pop('_records'); student.pop('_priority', None); item_keys_by_subj = student.pop('_item_keys', {}); sec_labels_by_subj = student.pop('_sec_labels', {})
         duplicate = []
         effective_rows = {}
         for sid, rows in scores.items():
@@ -289,6 +336,15 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             raw_value = None if is_dup else effective_raw
             value = raw_value if metric == 'raw' else (None if is_dup else (row.get('converted_score') if row.get('total') is not None else None))
             student[sid] = value
+            for col_key, lbls in sec_labels_by_subj.get(sid, {}).items():
+                if is_dup or row.get('status') in ('duplicate_subject', 'unscanned'):
+                    student[col_key] = None
+                elif row.get('status') == 'absent':
+                    student[col_key] = 0 if row.get('total') == 0 else None
+                else:
+                    r_scores = row.get('scores') or {}
+                    sec_vals = [r_scores.get(lbl) for lbl in lbls if r_scores.get(lbl) is not None]
+                    student[col_key] = round(sum(float(v) for v in sec_vals), 2) if sec_vals else None
             if value is not None:
                 values.append(value)
                 if raw_value is not None:
@@ -335,14 +391,14 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
 @router.get('/gradebook')
 def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='', subject_ids:str='', grade_ids:str='',
               class_ids:str='', student_ids:str='', group_ids:str='', school_tags:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
-              columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
+              section:str='', columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
               format:FileFormat|None=None, preview_version:str='', current=Depends(user)):
     from .result_filters import question_export_scope
     with connect() as db:
         db.execute('BEGIN')
         if format and view=='items':
             question_export_scope(db,current,group_id,selected(class_ids))
-        data = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric)
+        data = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric,section=section)
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')
     cols = [c for c in data['columns'] if not chosen or c['key'] in chosen]

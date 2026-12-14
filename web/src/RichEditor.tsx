@@ -1043,7 +1043,6 @@ export function RichEditor({
   }
 
   function handleSmartEnter(event: React.KeyboardEvent) {
-    if (!autoContinue) return false
     const root = editor.current
     const sel = window.getSelection()
     if (!root || !sel?.rangeCount) return false
@@ -1052,8 +1051,44 @@ export function RichEditor({
     const block = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div')
     if (!block || block === root || !root.contains(block) || block.closest('li,td,th,table,ul,ol')) return false
     const plain = stripZeroWidth(block.textContent || '')
-    const parsed = parseContinuationPrefix(plain)
-    if (!parsed) return false
+    const hasProtected = !!block.querySelector('[data-answer-line], [data-enclosed-text], img')
+    const hasIndent = !!(block.style.marginLeft || block.style.textIndent)
+
+    if (!hasProtected && plain.trim() === '' && hasIndent) {
+      event.preventDefault()
+      block.innerHTML = '<br>'
+      block.style.removeProperty('margin-left')
+      block.style.removeProperty('text-indent')
+      const r = document.createRange()
+      r.selectNodeContents(block)
+      r.collapse(true)
+      select(r)
+      return true
+    }
+
+    const parsed = autoContinue ? parseContinuationPrefix(plain) : null
+    if (!parsed) {
+      if (!hasIndent) return false
+      const after = document.createRange()
+      after.selectNodeContents(block)
+      after.setStart(range.startContainer, range.startOffset)
+      if (stripZeroWidth(after.toString()).trim() !== '' || after.cloneContents().querySelector('[data-answer-line], [data-enclosed-text], img')) {
+        return false
+      }
+      event.preventDefault()
+      const nextBlock = document.createElement('p')
+      if (block.style.fontSize) nextBlock.style.fontSize = block.style.fontSize
+      if (block.style.lineHeight) nextBlock.style.lineHeight = block.style.lineHeight
+      if (block.style.marginBottom) nextBlock.style.marginBottom = block.style.marginBottom
+      if (block.dataset.lineLeading) nextBlock.dataset.lineLeading = block.dataset.lineLeading
+      nextBlock.innerHTML = '<br>'
+      block.after(nextBlock)
+      const r = document.createRange()
+      r.selectNodeContents(nextBlock)
+      r.collapse(true)
+      select(r)
+      return true
+    }
 
     if (parsed.isEmptyItem) {
       event.preventDefault()
@@ -1077,15 +1112,46 @@ export function RichEditor({
     const nextBlock = document.createElement('p')
     if (block.getAttribute('style')) nextBlock.setAttribute('style', block.getAttribute('style')!)
     if (block.dataset.lineLeading) nextBlock.dataset.lineLeading = block.dataset.lineLeading
-    const blockSize = parseFloat(pointLength(nextBlock.style.fontSize || '', 6, 36)) || baseFontSize
-    const hang = estimatePrefixWidthPt(parsed.nextPrefix.trim(), blockSize)
-    nextBlock.style.marginLeft = `${hang}pt`
-    nextBlock.style.textIndent = `-${hang}pt`
+    if (block.style.marginLeft && !block.style.textIndent) {
+      // Preserve parent hanging alignment when continuing nested sub-items like (3) -> (4).
+      nextBlock.style.marginLeft = block.style.marginLeft
+      nextBlock.style.removeProperty('text-indent')
+    } else {
+      const blockSize = parseFloat(pointLength(nextBlock.style.fontSize || '', 6, 36)) || baseFontSize
+      const hang = estimatePrefixWidthPt(parsed.nextPrefix.trim(), blockSize)
+      nextBlock.style.marginLeft = `${hang}pt`
+      nextBlock.style.textIndent = `-${hang}pt`
+    }
     const textNode = document.createTextNode(parsed.nextPrefix)
     nextBlock.append(textNode)
     block.after(nextBlock)
     const r = document.createRange()
     r.setStart(textNode, textNode.length)
+    r.collapse(true)
+    select(r)
+    return true
+  }
+
+  function handleSmartBackspace(event: React.KeyboardEvent) {
+    const root = editor.current
+    const sel = window.getSelection()
+    if (!root || !sel?.rangeCount) return false
+    const range = sel.getRangeAt(0)
+    if (!range.collapsed || !root.contains(range.commonAncestorContainer)) return false
+    const block = (range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement)?.closest<HTMLElement>('p,div')
+    if (!block || block === root || !root.contains(block) || block.closest('li,td,th,table,ul,ol')) return false
+    if (!block.style.marginLeft && !block.style.textIndent) return false
+    const before = document.createRange()
+    before.selectNodeContents(block)
+    before.setEnd(range.startContainer, range.startOffset)
+    if (stripZeroWidth(before.toString()) !== '' || before.cloneContents().querySelector('[data-answer-line], [data-enclosed-text], img')) {
+      return false
+    }
+    event.preventDefault()
+    block.style.removeProperty('margin-left')
+    block.style.removeProperty('text-indent')
+    const r = document.createRange()
+    r.setStart(range.startContainer, range.startOffset)
     r.collapse(true)
     select(r)
     return true
@@ -1748,6 +1814,9 @@ export function RichEditor({
           }
           if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
             if (handleSmartEnter(event)) return
+          }
+          if (event.key === 'Backspace' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            if (handleSmartBackspace(event)) return
           }
           if ((event.ctrlKey || event.metaKey) && !event.altKey) {
             const key = event.key.toLowerCase()

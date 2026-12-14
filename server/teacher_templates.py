@@ -23,6 +23,7 @@ from .asset_access import authorized_assets
 from .electives import subject_tag
 from .objective_groups import ensure_objective_groups
 from .school import grade_by_name
+from .subject_sections import normalize_subject_sections
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter()
@@ -97,6 +98,12 @@ def _clean_definition(definition: dict, fallback_name: str, *, previous: dict | 
     apply_sheet_defaults(clean)
     normalize_definition_numbers(clean)
     prepare_questions(clean)
+    if 'subject_sections' in clean:
+        normalized_sections = normalize_subject_sections(clean.get('subject_sections'))
+        if normalized_sections:
+            clean['subject_sections'] = normalized_sections
+        else:
+            clean.pop('subject_sections', None)
     from .objective_groups import ensure_objective_groups
     if not clean.get('external_sheet') and any(
         q.get('type') != 'subjective' and not any(g.get('id') == q.get('choice_group') for g in clean['objective_groups'])

@@ -37,11 +37,15 @@ def classify_client(actor_kind: str, user_agent: str) -> str:
     ua = (user_agent or '').lower()
     if not ua:
         return 'other'
-    if 'omp-scanner' in ua or 'webview2' in ua or 'electron/' in ua:
+    if 'omp-scanner' in ua:
         return 'scanner'
     if any(token in ua for token in ('python', 'httpx', 'curl/', 'wget/', 'postman', 'insomnia', 'node-fetch', 'undici', 'go-http-client', 'okhttp', 'openai', 'claude', 'axios/')):
         return 'api_tool'
-    if any(token in ua for token in ('android', 'iphone', 'ipad', 'ipod', 'harmonyos', 'mobile', 'micromessenger')):
+    if any(token in ua for token in ('android', 'iphone', 'ipad', 'ipod', 'harmonyos', 'mobile')):
+        return 'mobile_browser'
+    if any(token in ua for token in ('windows nt', 'macintosh', 'mac os x', 'x11; linux', 'cros')):
+        return 'desktop_browser'
+    if 'micromessenger' in ua:
         return 'mobile_browser'
     if any(token in ua for token in ('mozilla/', 'chrome/', 'safari/', 'edg/', 'firefox/')):
         return 'desktop_browser'

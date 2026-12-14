@@ -14,6 +14,7 @@ from .result_filters import (STATUS_NAMES, ResultFilters, has_answer, question_e
                              result_filter_query, unique_answer_rows)
 from .merged_questions import label as question_label
 from .export_tables import worksheet_name, XLSX_TYPE
+from .subject_sections import TECH_SECTION_LABELS, questions_for_section, section_summary
 
 router = APIRouter(prefix='/api/v1/analysis')
 REPORT_NAMES = {'items':'小题分', 'averages':'小题平均分对比', 'questions':'试题分析', 'ranks':'名次段分析', 'bands':'分数段分析'}
@@ -60,7 +61,8 @@ def class_catalog(current=Depends(user)):
             ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip()))}
             if not ids and not admin:continue
             resolved_card=resolve_conversion(db,card)
-            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub})
+            tpl=get(db,card.get('template_id'),'templates')
+            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub,'subject_sections':section_summary(tpl)})
         projects=[]
         for project in exams:
             selected=[c for c in cards if c['project_id']==project['id']]
@@ -116,16 +118,38 @@ def rank_limits(value):
     except (ValueError, AttributeError):raise HTTPException(422,'名次段应填写1至1000000之间的整数，最多20项，以逗号分隔')
 
 
-def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw', score_step=10, ranks='10,30,50,100,200'):
+def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw', score_step=10, ranks='10,30,50,100,200', section=None):
     from .analysis import analyze
     if not math.isfinite(score_step) or score_step<=0:raise HTTPException(422,'分数段间隔应大于0')
     limits=rank_limits(ranks)
-    data=analyze(db,group_id,current,metric=metric,filters=filters,room_tag_id=room_tag_id)
+    section_key = section.strip() if isinstance(section, str) and section.strip() else None
+    effective_metric = 'raw' if section_key else metric
+    data=analyze(db,group_id,current,metric=effective_metric,filters=filters,room_tag_id=room_tag_id,section=section_key)
     if math.ceil(data['full_score']/score_step)>200:raise HTTPException(422,'分数段最多200段，请增大分段间隔')
     card=require(db,group_id,'groups');template=require(db,card['template_id'],'templates')
     subject=require(db,card['subject_id'],'subjects');project=require(db,subject['project_id'],'projects')
     from .question_numbers import question_sort_key
-    questions=sorted(template.get('questions',[]),key=lambda q:question_sort_key(q['number']))
+    from .review_pools import result_columns_for_template
+    raw_questions = questions_for_section(template, section_key) if section_key else template.get('questions', [])
+    allowed_qids = {q['id'] for q in raw_questions}
+    col_defs = result_columns_for_template(template, find(db, 'assignments', template_id=template['id']))
+    questions = []
+    for col in col_defs:
+        if col['kind'] == 'pool':
+            members = [q for q in col['questions'] if q['id'] in allowed_qids]
+            if not members:
+                continue
+            questions.append({
+                'id': col['anchor_id'],
+                'number': members[0]['number'],
+                'type': 'subjective',
+                'points': round(sum(float(q.get('points', 0)) for q in members), 2) if section_key and len(members) != len(col['questions']) else col['points'],
+                '_pool_label': col['label'],
+                '_pool_note': '合并池',
+            })
+        elif col['question']['id'] in allowed_qids:
+            questions.append(col['question'])
+    questions = sorted(questions, key=lambda q: question_sort_key(q['number']))
     subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
     page_cache={};students=[]
     for row in data['students']:
@@ -141,20 +165,50 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                         selected.extend(page_cache[pid].get('selections',{}).get(q['id'],[]))
                 answers[q['id']]=sorted(set(selected))
         students.append({**row,'answers':answers})
+    title = ' · '.join((project['name'], subject['name'], card['name']))
+    if section_key:
+        title += f'（{TECH_SECTION_LABELS.get(section_key, section_key)}）'
+    section_question_map = {}
+    if not section_key and data.get('subject_sections'):
+        for sec in data['subject_sections']:
+            sec_raw = questions_for_section(template, sec['key'])
+            sec_ids = {q['id'] for q in sec_raw}
+            sec_items = []
+            seen_pool_ids = set()
+            for q in questions:
+                if q.get('_pool_label'):
+                    col = next((c for c in col_defs if c['kind'] == 'pool' and c['label'] == q['_pool_label']), None)
+                    if col and any(m['id'] in sec_ids for m in col['questions']) and col['anchor_id'] not in seen_pool_ids:
+                        seen_pool_ids.add(col['anchor_id'])
+                        sec_items.append(q)
+                elif q['id'] in sec_ids:
+                    sec_items.append(q)
+            section_question_map[sec['key']] = sec_items
     return {**data,'students':students,'question_definitions':questions,'question_groups':data.get('question_groups',[]),'rank_limits':limits,'score_step':score_step,
-            'title':' · '.join((project['name'],subject['name'],card['name']))}
+            'section_question_map':section_question_map,'title':title}
 
 
 def score(row, q):
-    return row['scores'].get(question_label(q)) if has_answer(row) else None
+    key = q.get('_pool_label') or question_label(q)
+    return row['scores'].get(key) if has_answer(row) else None
 
 
 def subtotal(row, questions):
-    values=[score(row,q) for q in questions]
+    seen_pools = set()
+    values = []
+    for q in questions:
+        pool_lbl = q.get('_pool_label')
+        if pool_lbl:
+            if pool_lbl in seen_pools:
+                continue
+            seen_pools.add(pool_lbl)
+        values.append(score(row, q))
     return round(sum(values),2) if values and all(v is not None for v in values) else None
 
 
 def qtitle(q):
+    if q.get('_pool_label'):
+        return f"第{q['_pool_label']}题（{q['points']:g}分，合并池）"
     name={'single':'单选','multiple':'多选','subjective':'第'}[q['type']]+question_label(q)
     return f"{name}{'题' if q['type']=='subjective' else ''}（{q['points']:g}分{'，合计' if q.get('parts') else ''}）"
 
@@ -172,7 +226,11 @@ def tables(data):
     multi_groups=[g for g in (data.get('question_groups') or []) if len(g.get('question_labels') or []) >= 2]
     identity=[leaf('candidate_number','准考证号',18),leaf('name','姓名',12),leaf('grade','年级',12),leaf('class_name','行政班级',14),leaf('state','状态',12)]
     totals=[leaf('total','全卷'),leaf('objective','客观题'),leaf('subjective','主观题')]
-    if any('converted_score' in row for row in students):totals.append(leaf('converted','赋分'))
+    sec_defs = data.get('subject_sections') or [] if not data.get('active_section') else []
+    sec_q_map = data.get('section_question_map') or {}
+    for sec in sec_defs:
+        totals.append(leaf(f"section-{sec['key']}", sec['label']))
+    if not data.get('active_section') and any('converted_score' in row for row in students):totals.append(leaf('converted','赋分'))
     item_columns=[*identity,group('成绩汇总',totals)]
     if multi_groups:
         item_columns.append(group('大题汇总', [leaf(f"grp-{g.get('major')}", f"{g['label']}（{g['points']:g}分）", 16) for g in multi_groups]))
@@ -184,6 +242,8 @@ def tables(data):
     for row in sorted(students,key=lambda r:(str(r.get('grade') or ''),r['class_name'],r['candidate_number'])):
         value={k:row.get(k) for k in ('candidate_number','name','grade','class_name')}
         value.update(state=STATUS_NAMES[row['status']],total=row['total'] if has_answer(row) else None,objective=subtotal(row,objective),subjective=subtotal(row,subjective),converted=row.get('converted_score') if has_answer(row) else None)
+        for sec in sec_defs:
+            value[f"section-{sec['key']}"] = subtotal(row, sec_q_map.get(sec['key'], []))
         for g in multi_groups:
             lbls = g['question_labels']
             value[f"grp-{g.get('major')}"] = (
@@ -340,15 +400,15 @@ def xlsx(data, selected='workbook'):
 
 
 @router.get('/reports')
-def report_data(group_id:str,current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200'):
+def report_data(group_id:str,current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200',section:str|None=None):
     with connect() as db:
-        db.execute('BEGIN');data=prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks)
-        return {'group_id':group_id,'title':data['title'],'metric':metric,'summary':data['summary'],'rank_scope':data['rank_scope'],
+        db.execute('BEGIN');data=prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks,section=section)
+        return {'group_id':group_id,'title':data['title'],'metric':data['metric'],'active_section':data.get('active_section'),'subject_sections':data.get('subject_sections',[]),'summary':data['summary'],'rank_scope':data['rank_scope'],
                 'reports':{key:{'name':table.name,'columns':table.columns,'rows':table.rows} for key,table in tables(data).items()}}
 
 
 @router.get('/reports/export')
-def export_reports(group_id:str|None=None,project_id:str|None=None,report:str='workbook',current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200'):
+def export_reports(group_id:str|None=None,project_id:str|None=None,report:str='workbook',current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200',section:str|None=None):
     if bool(group_id)==bool(project_id):raise HTTPException(422,'请选择一个题卡或考试范围')
     if report!='workbook' and report not in REPORT_NAMES:raise HTTPException(422,'导出报表类型无效')
     with connect() as db:
@@ -356,7 +416,7 @@ def export_reports(group_id:str|None=None,project_id:str|None=None,report:str='w
         if report in ('workbook','items'):
             question_export_scope(db,current,group_id,filters.class_ids)
         if group_id:
-            content=xlsx(prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks),report)
+            content=xlsx(prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks,section=section),report)
             return Response(content,media_type=XLSX_TYPE,headers={'Content-Disposition':'attachment; filename="score-reports.xlsx"','Cache-Control':'private, no-store'})
         from .analysis import project_result_groups
         _,subjects,cards=project_result_groups(db,project_id,current)

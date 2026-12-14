@@ -103,6 +103,39 @@ def assignment_for_question(db, template_id, question_id):
     return packed[-1] if packed else None
 
 
+def expand_pool_question_ids(db, template_id, question_ids):
+    """Expand any anchor or member ID to every question ID belonging to touched pools."""
+    expanded = set(question_ids or ())
+    if not expanded or not template_id:
+        return expanded
+    for assignment in find(db, 'assignments', template_id=template_id):
+        qids = pool_question_ids(assignment)
+        if qids and (expanded & set(qids)):
+            expanded.update(qids)
+    return expanded
+
+
+def clear_pool_results(db, submission_id, question, final_cents=None, *, clear_sub_scores=True):
+    """Update anchor `review_results` (clearing stale `sub_scores_json`) and remove sibling member rows."""
+    anchor_id = question.get('anchor_id', question['id']) if isinstance(question, dict) else question
+    if clear_sub_scores:
+        db.execute(
+            'INSERT INTO review_results(submission_id,question_id,final_cents,sub_scores_json) VALUES(?,?,?,NULL) '
+            'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents, sub_scores_json=NULL',
+            (submission_id, anchor_id, final_cents),
+        )
+    else:
+        db.execute(
+            'INSERT INTO review_results(submission_id,question_id,final_cents) VALUES(?,?,?) '
+            'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
+            (submission_id, anchor_id, final_cents),
+        )
+    if isinstance(question, dict):
+        for member_id in question.get('question_ids') or ():
+            if member_id != anchor_id:
+                db.execute('DELETE FROM review_results WHERE submission_id=? AND question_id=?', (submission_id, member_id))
+
+
 def validate_pool_assignment(db, template, assignment):
     """Validate multi-question pool structure & split items; returns `(pool_cfg, absorbed_assignment_ids)`."""
     tid = template['id']
@@ -289,16 +322,47 @@ def compute_final_pool_scores(pool_cfg, completed_tasks):
         iid = it['id']
         final_sub[iid] = _half_up_avg(int(s0.get(iid, 0)), int(s1.get(iid, 0)))
 
-    # Reconcile 1-cent rounding parity drift so sum(sub) strictly equals final_total.
+    # Reconcile 1-cent rounding drift deterministically 1 cent at a time so sum(sub) strictly equals final_total.
     diff = final_total - sum(final_sub.values())
     if diff != 0:
-        for it in sorted(items, key=lambda x: cents(x['max_points']), reverse=True):
-            iid = it['id']
-            max_c = cents(it['max_points'])
-            cand = final_sub[iid] + diff
-            if 0 <= cand <= max_c:
-                final_sub[iid] = cand
-                break
+        step = 1 if diff > 0 else -1
+        indexed_items = list(enumerate(items))
+        while diff != 0:
+            if step > 0:
+                candidates = [
+                    (idx, it)
+                    for idx, it in indexed_items
+                    if final_sub[it['id']] + 1 <= cents(it['max_points'])
+                ]
+                candidates.sort(
+                    key=lambda pair: (
+                        -(cents(pair[1]['max_points']) - final_sub[pair[1]['id']]),
+                        -cents(pair[1]['max_points']),
+                        pair[0],
+                    )
+                )
+            else:
+                candidates = [
+                    (idx, it)
+                    for idx, it in indexed_items
+                    if final_sub[it['id']] - 1 >= 0
+                ]
+                candidates.sort(
+                    key=lambda pair: (
+                        -final_sub[pair[1]['id']],
+                        -cents(pair[1]['max_points']),
+                        pair[0],
+                    )
+                )
+            if not candidates:
+                raise ValueError('无法在分项满分边界内摊平舍入差额')
+            for _, it in candidates:
+                if diff == 0:
+                    break
+                final_sub[it['id']] += step
+                diff -= step
+    if sum(final_sub.values()) != final_total:
+        raise ValueError('分项得分汇总与总分不一致')
     return final_total, final_sub
 
 

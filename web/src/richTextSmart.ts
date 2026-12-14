@@ -304,21 +304,24 @@ export function detectParagraphPrefix(plainText: string, startsWithEnclosed = fa
   return null
 }
 
-export function estimatePrefixWidthPt(prefix: string, fontSize: number): number {
+export function estimatePrefixWidthPt(prefix: string, fontSize: number, gapEm = 0.25): number {
   let width = 0
   for (const ch of prefix) {
     const code = ch.codePointAt(0) ?? 0
     if (code <= 0x7f) {
-      width += (/[.\s,;:!|Iil1\(\)\[\]]/.test(ch) ? 0.42 : 0.58) * fontSize
+      if (/[.,;:!|'`]/.test(ch)) width += 0.26 * fontSize
+      else if (/[\sIil()[\]]/.test(ch)) width += 0.34 * fontSize
+      else if (/[0-9]/.test(ch)) width += 0.55 * fontSize
+      else width += 0.56 * fontSize
     } else if (code >= 0x2460 && code <= 0x2473) {
-      width += 1.05 * fontSize
-    } else {
       width += 1.02 * fontSize
+    } else {
+      width += 1.0 * fontSize
     }
   }
-  // Add small gap between marker and first character of body text.
-  const raw = width + 0.35 * fontSize
-  return Math.max(12, Math.min(72, Math.round(raw * 2) / 2))
+  // Add small gap between marker and first character of body text when requested.
+  const raw = width + (gapEm > 0 ? gapEm * fontSize : 0)
+  return Math.max(4, Math.min(72, Math.round(raw * 2) / 2))
 }
 
 export function parseContinuationPrefix(plainText: string): {

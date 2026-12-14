@@ -33,7 +33,8 @@ def upsert_user_agent(db, user_id: str, user_agent: str, ts: float | None = None
     when = float(ts if ts is not None else time.time())
     db.execute(
         'INSERT INTO user_last_request(user_id, user_agent, updated_at) VALUES(?,?,?) '
-        'ON CONFLICT(user_id) DO UPDATE SET user_agent=excluded.user_agent, updated_at=excluded.updated_at',
+        'ON CONFLICT(user_id) DO UPDATE SET user_agent=excluded.user_agent, updated_at=excluded.updated_at '
+        'WHERE excluded.updated_at >= user_last_request.updated_at',
         (user_id, clean_ua, when),
     )
 

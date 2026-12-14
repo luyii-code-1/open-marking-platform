@@ -1,4 +1,5 @@
-import {useState} from 'react'
+import {Fragment, useState} from 'react'
+import {ArrowRightOutlined} from '@ant-design/icons'
 import {Alert,App,Checkbox,Collapse,Form,Input,Modal,Select,Space,Typography} from 'antd'
 import { Table } from './DataTable'
 import {Button} from './Button'
@@ -153,7 +154,7 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
           ]}/>
           <Table rowKey="id" dataSource={report.rows} pagination={{defaultPageSize:50}} columns={[
             {title:'考号',dataIndex:'candidate_number'},
-            {title:'小题分变化',render:(_,row)=>row.score_changes.map(s=>`第 ${s.number} 题 ${s.before??'待计分'} → ${s.after}`).join('，')||'无'},
+            {title:'小题分变化',render:(_,row)=>row.score_changes.length?row.score_changes.map((s,idx)=><Fragment key={`${s.number}-${idx}`}>{idx>0?'，':null}第 {s.number} 题 {s.before??'待计分'} <ArrowRightOutlined /> {s.after}</Fragment>):'无'},
             {title:'原合计',dataIndex:'before'},
             {title:'新合计',dataIndex:'after'},
           ]}/>
