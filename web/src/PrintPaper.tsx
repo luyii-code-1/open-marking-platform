@@ -1,6 +1,6 @@
 import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Input, Modal, Space, Switch, Tag, Typography } from 'antd'
+import { Alert, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import { requestBlob, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
@@ -11,6 +11,7 @@ import {
   columnBounds,
   forbiddenRegion,
   intersects,
+  isOverlayNote,
   measureNoteHeaderMetrics,
   noteRegion,
   sheetBodyTop,
@@ -69,6 +70,7 @@ export function Paper({
   onNoteSelect,
   onNoteRegion,
   onNoteUpdate,
+  onAutoFix,
   onSelect,
   onSelectGroup,
   onMoveObjectiveGroup,
@@ -97,6 +99,7 @@ export function Paper({
   onNoteSelect?: (id: string) => void
   onNoteRegion?: (region: Region, id?: string) => void
   onNoteUpdate?: (id: string, patch: Partial<PrintNote>) => void
+  onAutoFix?: () => void
   onSelect: (id: string, page?: number) => void
   onSelectGroup?: (id: string, page?: number) => void
   onMoveObjectiveGroup?: (id: string, target: { page: number; x: number; y: number }) => void
@@ -128,25 +131,25 @@ export function Paper({
     editQ && editRegion && !editNote && (editing?.index ?? 0) === 0
       ? measureNoteHeaderMetrics(promptNumberText, editQ.note, editRegion.width).subjectiveExtraHeightMm
       : 0
-  const inset = editNote ? 0 : 3
+  const inset = editNote ? 0 : 1.5
   const editorBox =
     editing && editRegion?.page === page && !readOnly
       ? {
           x: editRegion.x + inset,
-          y: editRegion.y + (editNote ? 0 : 9 + noteExtraHeight),
+          y: editRegion.y + (editNote ? 0 : 6.0 + noteExtraHeight),
           w: editRegion.width - 2 * inset,
           h: Math.max(
             4,
             editRegion.height -
-              (editNote ? 0 : 12 + noteExtraHeight) -
-              (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - 12 - noteExtraHeight), prompt.image_height ?? 25) : 0),
+              (editNote ? 0 : 8.0 + noteExtraHeight) -
+              (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - 8.5 - noteExtraHeight), prompt.image_height ?? 25) : 0),
           ),
         }
       : null
 
   const conflictSummary = useMemo(() => analyzeTemplateConflicts(value), [value])
   const pageConflicts = useMemo(() => conflictSummary.byPage(page), [conflictSummary, page])
-  const [showAllConflicts, setShowAllConflicts] = useState(false)
+  const [conflictsOpen, setConflictsOpen] = useState(false)
 
   function editAt(e: React.MouseEvent) {
     if (readOnly || forbiddenMode || !onEdit) return
@@ -154,7 +157,7 @@ export function Paper({
     const x = ((e.clientX - box.left) * width) / box.width
     const y = ((e.clientY - box.top) * height) / box.height
     const hit = (r: Region) => r.page === page && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
-    const n = [...(value.print_notes || [])].sort((a, b) => Number(!!b.overlay) - Number(!!a.overlay)).find(hit)
+    const n = [...(value.print_notes || [])].sort((a, b) => Number(isOverlayNote(b)) - Number(isOverlayNote(a))).find(hit)
     if (n) {
       onNoteSelect?.(n.id)
       onEdit?.({ kind: 'note', id: n.id, index: 0 })
@@ -190,9 +193,9 @@ export function Paper({
       const w = box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
       const viewHeight = window.visualViewport?.height ?? window.innerHeight
       const top = Math.max(0, box.getBoundingClientRect().top)
-      const remaining = top >= viewHeight ? viewHeight * 0.65 : viewHeight - top - 48
-      const available = Math.max(1, Math.min(window.innerHeight * 0.68, remaining) - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom))
-      if (w > 0) setFit(Math.max(1, Math.min(100, Math.floor((available * width) / (height * w) * 100))))
+      const remaining = top >= viewHeight ? viewHeight * 0.72 : viewHeight - top - 18
+      const available = Math.max(1, remaining - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom))
+      if (w > 0) setFit(Math.max(1, Math.min(125, Math.floor((available * width) / (height * w) * 100))))
     }
     const observer = new ResizeObserver(measure)
     observer.observe(box)
@@ -210,6 +213,17 @@ export function Paper({
   }, [width, height])
 
   const scale = zoom ?? fit
+  useEffect(() => {
+    const box = scroll.current
+    if (!box) return
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      setZoom(cur => Math.max(20, Math.min(300, (cur ?? fit) + (event.deltaY < 0 ? 10 : -10))))
+    }
+    box.addEventListener('wheel', onWheel, { passive: false })
+    return () => box.removeEventListener('wheel', onWheel)
+  }, [fit])
   const [selectedForbidden, setSelectedForbidden] = useState<number | null>(null)
   const [multiIds, setMultiIds] = useState<string[]>([])
   const [groupOffset, setGroupOffset] = useState<{ dx: number; dy: number } | null>(null)
@@ -322,7 +336,8 @@ export function Paper({
     const targetX = grp.x + (p.x - s.x)
     const bounds = columnBounds(value, page, targetX)
     const rawY = grp.y + (p.y - s.y)
-    const y = Math.round(Math.max(bounds.top, Math.min(Math.max(bounds.top, SHEET_BODY_BOTTOM - Math.min(grp.height, 24)), rawY)) * 1000) / 1000
+    const maxY = Math.max(bounds.top, SHEET_BODY_BOTTOM - grp.height)
+    const y = Math.round(Math.max(bounds.top, Math.min(maxY, rawY)) * 1000) / 1000
     return { page, x: bounds.left, y, width: bounds.width, height: grp.height }
   }
 
@@ -436,7 +451,7 @@ export function Paper({
       return
     }
     start.current = { ...point(e), qid: note.id, note: true, region: note }
-    e.currentTarget.setPointerCapture(e.pointerId)
+    svg.current!.setPointerCapture(e.pointerId)
   }
 
   function focusConflict(conflict: TemplateConflict) {
@@ -462,70 +477,95 @@ export function Paper({
     editing && onApplyMeta && editing.kind === 'question'
       ? (meta: { lines?: number; points?: number; note?: string }) => onApplyMeta(editing, meta)
       : undefined
-  const displayedConflicts = showAllConflicts ? conflictSummary.conflicts : conflictSummary.conflicts.slice(0, 4)
+  const conflictPopoverContent = conflictSummary.conflicts.length > 0 ? (
+    <div className="paper-conflict-popover">
+      {!readOnly && onAutoFix && (
+        <div className="paper-conflict-popover-head">
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>共 {conflictSummary.conflicts.length} 项待调整（可保存草稿）</Typography.Text>
+          <Button size="small" type="primary" onClick={() => { setConflictsOpen(false); onAutoFix() }}>
+            一键自动处理
+          </Button>
+        </div>
+      )}
+      <div className="paper-conflict-list">
+        {conflictSummary.conflicts.map(conflict => (
+          <button
+            type="button"
+            key={conflict.id}
+            className="paper-conflict-item"
+            onClick={() => { setConflictsOpen(false); focusConflict(conflict) }}
+          >
+            <Tag color={conflict.severity === 'error' ? 'red' : 'orange'} style={{ marginInlineEnd: 6 }}>
+              {conflict.page ? `${conflict.page === 1 ? '正' : '背'}` : '卡'}
+            </Tag>
+            <span>{conflict.message}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }}>
-      <Space size={8} wrap>
-        <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 10} onClick={() => setZoom(Math.max(10, scale - 10))}>
-          缩小
-        </Button>
-        <Button size="small" type={zoom === null ? 'primary' : 'default'} onClick={() => setZoom(null)}>
-          适合屏幕
-        </Button>
-        <Button size="small" title="恢复 100%" onClick={() => setZoom(100)}>
-          {scale}%
-        </Button>
-        <Button size="small" icon={<ZoomInOutlined />} disabled={scale >= 300} onClick={() => setZoom(Math.min(300, scale + 10))}>
-          放大
-        </Button>
-        {multiIds.length > 1 && (
-          <>
-            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-              已框选 {multiIds.length} 题（拖动任意选中题可整体移动）
-            </Tag>
-            <Button size="small" type="text" onClick={() => setMultiIds([])}>
-              取消多选
+    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+      <div className="paper-toolbar-row">
+        <Space size={6} wrap>
+          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 10} onClick={() => setZoom(Math.max(10, scale - 10))}>
+            缩小
+          </Button>
+          <Button size="small" type={zoom === null ? 'primary' : 'default'} onClick={() => setZoom(null)}>
+            适合屏幕
+          </Button>
+          <Tooltip title="点击恢复 100%（支持 Ctrl+滚轮缩放）">
+            <Button size="small" onClick={() => setZoom(100)}>
+              {scale}%
             </Button>
-          </>
-        )}
-        {conflictSummary.conflicts.length > 0 && (
-          <Tag color="error" icon={<WarningOutlined />} style={{ marginInlineEnd: 0 }}>
-            {conflictSummary.conflicts.length} 处排版冲突（可正常保存与预览）
-          </Tag>
-        )}
-      </Space>
-
-      {conflictSummary.conflicts.length > 0 && (
-        <Alert
-          className="paper-conflict-banner"
-          type={conflictSummary.conflicts.some(c => c.severity === 'error') ? 'warning' : 'info'}
-          showIcon
-          message={`当前有 ${conflictSummary.conflicts.length} 处冲突或待调整项（已高亮标注，仍可保存草稿）`}
-          description={
-            <div className="paper-conflict-list">
-              {displayedConflicts.map(conflict => (
-                <button
-                  type="button"
-                  key={conflict.id}
-                  className="paper-conflict-item"
-                  onClick={() => focusConflict(conflict)}
-                >
-                  <Tag color={conflict.severity === 'error' ? 'red' : 'orange'} style={{ marginInlineEnd: 6 }}>
-                    {conflict.page ? `${conflict.page === 1 ? '正' : '背'}` : '卡'}
-                  </Tag>
-                  <span>{conflict.message}</span>
-                </button>
-              ))}
-              {conflictSummary.conflicts.length > 4 && (
-                <Button size="small" type="link" style={{ paddingInline: 0 }} onClick={() => setShowAllConflicts(v => !v)}>
-                  {showAllConflicts ? '收起冲突列表' : `展开其余 ${conflictSummary.conflicts.length - 4} 项`}
+          </Tooltip>
+          <Button size="small" icon={<ZoomInOutlined />} disabled={scale >= 300} onClick={() => setZoom(Math.min(300, scale + 10))}>
+            放大
+          </Button>
+          {multiIds.length > 1 && (
+            <>
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                已框选 {multiIds.length} 题（拖动可整体移动）
+              </Tag>
+              <Button size="small" type="text" onClick={() => setMultiIds([])}>
+                取消多选
+              </Button>
+            </>
+          )}
+          {conflictSummary.conflicts.length > 0 && (
+            <Space size={4}>
+              <Popover
+                trigger="click"
+                open={conflictsOpen}
+                onOpenChange={setConflictsOpen}
+                placement="bottomLeft"
+                title="待调整项（点击定位到画布）"
+                content={conflictPopoverContent}
+              >
+                <Button size="small" danger type="dashed" icon={<WarningOutlined />}>
+                  {conflictSummary.conflicts.length} 项待调整
+                </Button>
+              </Popover>
+              {!readOnly && onAutoFix && (
+                <Button size="small" type="primary" onClick={onAutoFix}>
+                  一键自动处理
                 </Button>
               )}
-            </div>
-          }
-        />
-      )}
+            </Space>
+          )}
+        </Space>
+        {error ? (
+          <Space size={6}>
+            <Typography.Text type="danger" style={{ fontSize: 12 }}>预览更新失败：{error}</Typography.Text>
+            <Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>
+          </Space>
+        ) : (
+          <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
+            {pending ? '更新预览中…' : '预览已同步'}
+          </Typography.Text>
+        )}
+      </div>
 
       {editorBox && (
         <div className="paper-edit-bar">
@@ -556,12 +596,12 @@ export function Paper({
             <div className="paper-edit-bar-note">
               <Switch
                 size="small"
-                aria-label="版面文字覆盖模式"
-                checked={!!editNote.overlay}
+                aria-label="版面文字叠加态"
+                checked={isOverlayNote(editNote)}
                 onChange={overlay => onNoteUpdate(editNote.id, { overlay })}
               />
               <span className="paper-edit-meta">
-                {editNote.overlay ? '覆盖模式已开启：位于最顶层，可拖放到页首或任意区域上方覆盖' : '覆盖模式（开启后置于最顶层，可随意覆盖）'}
+                {isOverlayNote(editNote) ? '叠加态（默认）：置于最顶层，可拖到任意位置覆盖且不影响答题区' : '独立占位：自动排版避让此文字框，碰撞时提示重叠'}
               </span>
             </div>
           )}
@@ -584,7 +624,7 @@ export function Paper({
 
       {forbiddenMode && (
         <Space wrap>
-          <Typography.Text type="secondary">拖动添加横向占满本栏的禁答区；拖动移动位置，拖动底边调整高度。</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>拖动添加横向占满本栏的禁答区；拖动移动位置，拖动底边调整高度。</Typography.Text>
           <Button
             size="small"
             danger
@@ -597,26 +637,6 @@ export function Paper({
             删除选中禁答区
           </Button>
         </Space>
-      )}
-
-      {error ? (
-        <Alert
-          type="warning"
-          showIcon
-          message="打印预览尚未更新"
-          description={error}
-          action={
-            <Button size="small" onClick={() => setRetry(v => v + 1)}>
-              重试
-            </Button>
-          }
-        />
-      ) : (
-        <Typography.Text type="secondary" role="status">
-          {pending ? '正在更新打印预览…' : '预览已更新'}
-          {pending && visible ? '，下方暂显示上次生成的打印稿。' : ''}
-          {value.status !== 'published' && value.status !== 'superseded' ? ' · 草稿预览，发布后可导出打印稿。' : ''}
-        </Typography.Text>
       )}
 
       <div ref={scroll} className="paper-scroll">
@@ -971,36 +991,35 @@ export function Paper({
               ),
             )}
 
-          {/* Print Notes: full-width vertical drag; overlay notes render last on top layer */}
+          {/* Print Notes: draggable anytime in move mode as well as noteMode; overlay notes sit on top */}
           {[...(value.print_notes || [])]
             .filter(note => note.page === page)
-            .sort((a, b) => Number(!!a.overlay) - Number(!!b.overlay))
+            .sort((a, b) => Number(isOverlayNote(a)) - Number(isOverlayNote(b)))
             .map(note => {
               const nIssues = conflictSummary.targetMessages.get(`print_note:${note.id}`)
               const isSelected = selectedNote === note.id
-              const isOverlay = !!note.overlay
-              if (!noteMode && !nIssues?.length && !isSelected) return null
+              const isOverlay = isOverlayNote(note)
+              const canDragNote = !readOnly && !draw && !forbiddenMode && !answerMode && !editorBox
               return (
-                <g key={`note-box-${note.id}`}>
+                <g key={`note-box-${note.id}`} pointerEvents={canDragNote ? undefined : 'none'}>
                   <rect
                     x={note.x}
                     y={note.y}
                     width={note.width}
                     height={note.height}
-                    fill={nIssues?.length ? '#ff4d4f16' : isOverlay && noteMode ? '#722ed112' : 'transparent'}
-                    stroke={nIssues?.length ? '#ff4d4f' : isOverlay ? '#722ed1' : isSelected ? '#0866ff' : '#789'}
+                    fill={nIssues?.length ? '#ff4d4f16' : isOverlay && (noteMode || isSelected) ? '#722ed110' : 'transparent'}
+                    stroke={nIssues?.length ? '#ff4d4f' : isSelected ? '#0866ff' : noteMode ? (isOverlay ? '#722ed1' : '#789') : 'transparent'}
                     strokeWidth={nIssues?.length || isSelected ? 0.55 : 0.4}
                     strokeDasharray={nIssues?.length ? '2.5 1.2' : isOverlay ? '2.2 1' : '1 1'}
-                    style={noteMode && !readOnly ? { cursor: 'move' } : undefined}
-                    pointerEvents={noteMode ? undefined : 'none'}
-                    onPointerDown={noteMode ? e => dragNote(e, note) : undefined}
+                    style={canDragNote ? { cursor: 'move' } : undefined}
+                    onPointerDown={canDragNote ? e => dragNote(e, note) : undefined}
                   >
                     <title>
                       {nIssues?.length
                         ? nIssues.join('；')
                         : isOverlay
-                          ? '覆盖模式（最顶层，可拖放到页首或任意区域上方覆盖）'
-                          : '拖动移动版面文字位置（横向占满，高度自动）'}
+                          ? '版面文字（默认叠加态，可直接拖动到任意位置覆盖，双击编辑）'
+                          : '版面文字（独立占位，拖动移动，双击编辑）'}
                     </title>
                   </rect>
                   {isOverlay && (noteMode || isSelected) && note.height >= 4 && (
@@ -1013,7 +1032,7 @@ export function Paper({
                       fill="#722ed1"
                       pointerEvents="none"
                     >
-                      覆盖最顶层
+                      叠加最顶层
                     </text>
                   )}
                 </g>
@@ -1094,7 +1113,16 @@ export function Paper({
                 pointerEvents="none"
               />
             ))}
-          {draft && <rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#0866ff" fill="#0866ff20" strokeDasharray="2 1" strokeWidth={0.6} pointerEvents="none" />}
+          {draft && (
+            <g pointerEvents="none">
+              <rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#0866ff" fill="#0866ff20" strokeDasharray="2 1" strokeWidth={0.65} />
+              {draft.width >= 16 && draft.height >= 4 && !start.current?.marquee && (
+                <text x={draft.x + 1.5} y={Math.max(4, draft.y + 3.4)} fontSize={2.6} fontWeight={600} fill="#0866ff">
+                  Y:{Math.round(draft.y * 10) / 10}mm · 高:{Math.round(draft.height * 10) / 10}mm
+                </text>
+              )}
+            </g>
+          )}
         </svg>
       </div>
 

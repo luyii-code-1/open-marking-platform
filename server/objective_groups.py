@@ -12,14 +12,14 @@ from . import sheet_style
 from .omr import dimensions, manual_binding, panels
 from .paper_fonts import FONT
 
-CHOICE_ROW_HEIGHT = 4.6
-CHOICE_ROW_PITCH = 4.8
-CHOICE_GROUP_PITCH = 27.0
-CHOICE_COLUMN_GAP = 3.0
-GROUP_INNER_PAD_X = 1.5
-GROUP_PAD_TOP = 1.5
-GROUP_PAD_BOTTOM = 1.5
-HEADER_LINE_STEP = 3.8
+CHOICE_ROW_HEIGHT = 4.4
+CHOICE_ROW_PITCH = 4.4
+CHOICE_GROUP_PITCH = 22.8
+CHOICE_COLUMN_GAP = 1.8
+GROUP_INNER_PAD_X = 0.8
+GROUP_PAD_TOP = 0.8
+GROUP_PAD_BOTTOM = 0.8
+HEADER_LINE_STEP = 3.4
 
 
 def column_bounds(template, page, x=None, panel=None):
@@ -89,10 +89,10 @@ def group_header_metrics(number_label, note, group_width_mm):
     clean_note = ' '.join(str(note or '').split())
     if not clean_note:
         return {'label': number_label, 'first_line': '', 'extra_lines': [], 'x_offset': 0.0, 'height': 0.0}
-    avail = max(16.0, float(group_width_mm) - 4.0)
+    avail = max(16.0, float(group_width_mm) - 2.0)
     first_line, extra_lines, x_offset = wrap_header_note(number_label, clean_note, avail, 9.0, 8.5)
-    # 1.5 top pad + 4.2 first line + extra_lines * 3.8 + 1.5 gap below header
-    height = round(1.5 + 4.2 + len(extra_lines) * HEADER_LINE_STEP + 1.5, 3)
+    # 0.8 top pad + 3.6 first line + extra_lines * 3.4 + 0.6 gap below header
+    height = round(0.8 + 3.6 + len(extra_lines) * HEADER_LINE_STEP + 0.6, 3)
     return {
         'label': number_label,
         'first_line': first_line,
@@ -107,7 +107,7 @@ def subjective_note_extra_height(number_label, note, region_width_mm):
     clean_note = ' '.join(str(note or '').split())
     if not clean_note:
         return 0.0
-    avail = max(16.0, float(region_width_mm) - 4.0)
+    avail = max(16.0, float(region_width_mm) - 3.0)
     _, extra_lines, _ = wrap_header_note(number_label, clean_note, avail, 9.0, 8.5)
     return round(len(extra_lines) * HEADER_LINE_STEP, 3)
 
@@ -169,7 +169,7 @@ def layout_objective_group(template, group, members):
         q['choice_style'] = style
 
     if not sorted_members:
-        group['height'] = round(max(12.0, pad_top + 8.0), 3)
+        group['height'] = round(max(9.0, pad_top + 5.5), 3)
         return group
 
     inner_left = group['x'] + GROUP_INNER_PAD_X
@@ -292,7 +292,7 @@ def ensure_objective_groups(template, *, repack=False):
             obstacles = [
                 r for q in questions if isinstance(q, dict) and q.get('type') == 'subjective' for r in q.get('regions', [])
                 if isinstance(r, dict)
-            ] + [r for r in (*template.get('print_notes', []), *template.get('forbidden_regions', [])) if isinstance(r, dict) and not r.get('overlay')]
+            ] + [r for r in template.get('print_notes', []) if isinstance(r, dict) and r.get('overlay') is False] + [r for r in template.get('forbidden_regions', []) if isinstance(r, dict)]
 
             def sort_key(q):
                 r = (q.get('regions') or [{}])[0]

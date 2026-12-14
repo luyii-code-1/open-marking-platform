@@ -16,6 +16,7 @@ const DatabaseBackups = loadPage(() => import('./DatabaseBackups').then(module =
 const ApiOAuthSettings = loadPage(() => import('./ApiOAuthSettings'))
 const DomainSettings = loadPage(() => import('./DomainSettings'))
 const FeedbackSettings = loadPage(() => import('./FeedbackSettings'))
+const SiteMessagesSettings = loadPage(() => import('./SiteMessagesSettings'))
 
 export function Scans({groupId,tab,onTab}:{groupId?:string;tab?:string;onTab?:(key:string)=>void}) {
   const [activeTab,setActiveTab]=useState(tab||'capture')
@@ -40,6 +41,7 @@ export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: 
     { key: 'title', label: '网站标题', children: tab === 'title' ? <SiteTitleSettings /> : null },
     { key: 'domain', label: '网站域名', children: <DomainSettings /> },
     { key: 'feedback', label: '意见反馈', children: tab === 'feedback' ? <FeedbackSettings /> : null },
+    { key: 'messages', label: '站内信', children: tab === 'messages' ? <SiteMessagesSettings /> : null },
     { key: 'api', label: 'API 接入', children: tab === 'api' ? <ApiOAuthSettings view="api" /> : null },
     { key: 'oauth', label: 'OAuth 授权', children: tab === 'oauth' ? <ApiOAuthSettings view="oauth" /> : null },
     { key: 'devices', label: '扫描设备', children: <ScannerDevices /> },

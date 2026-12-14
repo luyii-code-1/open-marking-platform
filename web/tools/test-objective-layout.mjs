@@ -64,7 +64,7 @@ const withNote = syncObjectiveGroups({
   ...created.template,
   objective_groups: created.template.objective_groups.map(g => ({ ...g, note: '每小题2分，在每小题给出的四个选项中，只有一项是符合题目要求的。' })),
 })
-assert.ok(withNote.objective_groups[0].height > grp.height + 5)
+assert.ok(withNote.objective_groups[0].height > grp.height + 3)
 
 // Move group across A3 columns snaps full width cleanly
 const a3Base = { ...template, paper: 'A3', sheet_columns: 3, sides: 2 }

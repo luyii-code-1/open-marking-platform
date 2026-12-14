@@ -264,6 +264,32 @@
 :root[data-theme='dark'] .note-overlay-row {
   color: #ddd6fe;
 }
+:root[data-theme='dark'] .template-compact-alert {
+  background: rgba(30, 58, 138, 0.2);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+:root[data-theme='dark'] .template-compact-alert.is-warn {
+  background: rgba(180, 83, 9, 0.22);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .template-compact-alert.is-error {
+  background: rgba(153, 27, 27, 0.25);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+:root[data-theme='dark'] .fill-gen-row {
+  background: var(--surface-elevated);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .fill-gen-field,
+:root[data-theme='dark'] .fill-gen-break-toggle {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark'] .fill-gen-preview-wrap {
+  background: #0f172a;
+  border-color: var(--border-subtle);
+}
 
 :root[data-theme='dark'] .tag-picker-pill.is-selected,
 :root[data-theme='dark'] .tag-picker-btn.is-selected {

@@ -4,6 +4,7 @@ import {
   AlignRightOutlined,
   BoldOutlined,
   ClearOutlined,
+  FormOutlined,
   ItalicOutlined,
   OrderedListOutlined,
   RedoOutlined,
@@ -14,6 +15,7 @@ import {
   UndoOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
+import { FillBlankGeneratorModal } from './FillBlankGeneratorModal'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { App, Badge, Divider, Input, InputNumber, Popover, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
@@ -318,6 +320,7 @@ export function RichEditor({
   const [tableColumns, setTableColumns] = useState(2)
   const [autoContinue, setAutoContinue] = useState(true)
   const [autoCleanPaste, setAutoCleanPaste] = useState(true)
+  const [fillGenOpen, setFillGenOpen] = useState(false)
   const [contentSnapshot, setContentSnapshot] = useState(value)
   const [paragraph, setParagraph] = useState({ left: 0, right: 0, first: 0, before: 0, after: 3, leading: baseLeading, align: 'left' })
 
@@ -1627,6 +1630,19 @@ export function RichEditor({
         <Popover trigger="click" title="表格" open={openPopover === 'table'} onOpenChange={open => setOpenPopover(open ? 'table' : null)} content={tablePanel}>
           {tool('表格', () => {}, <TableOutlined />)}
         </Popover>
+        <Button
+          size="small"
+          icon={<FormOutlined />}
+          disabled={readOnly}
+          onMouseDown={preserve}
+          onClick={() => {
+            remember()
+            setOpenPopover(null)
+            setFillGenOpen(true)
+          }}
+        >
+          填空生成器
+        </Button>
       </span>
       <span className="rich-tools-group rich-tools-smart">
         <Tooltip title="正文首行缩进 2 字，题号/小问自动悬挂对齐并清理段首多余空格">
@@ -1758,6 +1774,23 @@ export function RichEditor({
           }
         }}
       />
+      {fillGenOpen && (
+        <FillBlankGeneratorModal
+          open={fillGenOpen}
+          baseFontSize={baseFontSize}
+          availableWidthMm={availableWidthMm}
+          onCancel={() => setFillGenOpen(false)}
+          onApply={(generatedHtml, mode) => {
+            setFillGenOpen(false)
+            if (mode === 'replace') {
+              replaceEntireContent(generatedHtml, '已生成非选择填空格式')
+            } else {
+              insert(generatedHtml)
+              message.success('已插入填空格式')
+            }
+          }}
+        />
+      )}
     </>
   )
 }

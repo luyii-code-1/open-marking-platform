@@ -70,10 +70,10 @@ def validate(template):
             tight=question.get('choice_style')=='compact'
             if question.get('choice_style') not in (None,'bracket','compact'):raise TemplateValidationError('选择题填涂样式无效')
             minimum_width=12+(question.get('options',4)-1)*5 if tight else 20+(question.get('options',4)-1)*9.5 if bracket else 12+question.get('options',4)*6
-            if question['type']!='subjective' and (region['width']<minimum_width or region['height']<(4.6 if tight else 6 if bracket else 14)): raise TemplateValidationError('客观题区域不足以容纳选项')
+            if question['type']!='subjective' and (region['width']<minimum_width or region['height']<(4.4 if tight else 6 if bracket else 14)): raise TemplateValidationError('客观题区域不足以容纳选项')
             if compact and not manual_binding(template) and region['x']<110 and region['x']+region['width']>12 and region['y']<h-26 and region['y']+region['height']>h-38:raise TemplateValidationError('答题区与页脚灰度校准区域重叠')
             for previous in occupied:
-                if previous['page']==region['page'] and region['x']<previous['x']+previous['width'] and previous['x']<region['x']+region['width'] and region['y']<previous['y']+previous['height'] and previous['y']<region['y']+region['height']: raise TemplateValidationError('答题区域重叠')
+                if previous['page']==region['page'] and region['x']<previous['x']+previous['width']-.002 and previous['x']<region['x']+region['width']-.002 and region['y']<previous['y']+previous['height']-.002 and previous['y']<region['y']+region['height']-.002: raise TemplateValidationError('答题区域重叠')
             occupied.append(region)
             if question.get('note') is not None:
                 n = question['note']
@@ -87,8 +87,8 @@ def validate(template):
                 from .objective_groups import subjective_note_extra_height
                 num_label = str(question.get('print_label') or question['number'])
                 note_extra = subjective_note_extra_height(num_label, question.get('note', ''), region['width'])
-                image_height=min(region['height']-12-note_extra,question.get('image_height',25)) if question.get('image_asset_id') else 0
-                rich_layout(question['content_html'],(region['width']-6)*mm,max(0.0,(region['height']-12-note_extra-image_height)*mm),**text_options)
+                image_height=min(max(0.0,region['height']-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0
+                rich_layout(question['content_html'],(region['width']-3)*mm,max(0.0,(region['height']-8.5-note_extra-image_height)*mm),**text_options)
         if question['type']!='subjective':
             count=int(question.get('options',4))
             if template.get('statistics_mode'):
@@ -118,11 +118,11 @@ def validate(template):
             left=12+panel*(panel_width+8);top=sheet_style.body_top(template,grp['page'],panel)
             if gx<left-.01 or gx+gw>left+panel_width+.01 or gy<top or gy+gh>(sheet_style.BODY_BOTTOM if sheet_style.enabled(template) else h-8) or min(gw,gh)<=0:
                 raise TemplateValidationError('选择题组超出本栏可用范围')
-            if any(other['page']==grp['page'] and gx<other['x']+other['width'] and other['x']<gx+gw and gy<other['y']+other['height'] and other['y']<gy+gh for other in subj_and_forbidden):
+            if any(other['page']==grp['page'] and gx<other['x']+other['width']-.002 and other['x']<gx+gw-.002 and gy<other['y']+other['height']-.002 and other['y']<gy+gh-.002 for other in subj_and_forbidden):
                 raise TemplateValidationError('选择题组与主观题区重叠')
             for other_grp in obj_groups:
                 if other_grp is grp:continue
-                if other_grp.get('page')==grp['page'] and gx<other_grp.get('x',0)+other_grp.get('width',0) and other_grp.get('x',0)<gx+gw and gy<other_grp.get('y',0)+other_grp.get('height',0) and other_grp.get('y',0)<gy+gh:
+                if other_grp.get('page')==grp['page'] and gx<other_grp.get('x',0)+other_grp.get('width',0)-.002 and other_grp.get('x',0)<gx+gw-.002 and gy<other_grp.get('y',0)+other_grp.get('height',0)-.002 and other_grp.get('y',0)<gy+gh-.002:
                     raise TemplateValidationError('选择题组相互重叠')
             occupied.append(grp)
     areas=template.get('forbidden_regions',[])
@@ -153,7 +153,8 @@ def validate(template):
         if not all(type(note.get(k)) in (int,float) and math.isfinite(note[k]) for k in ('x','y','width','height')):
             raise TemplateValidationError('版面文字坐标无效')
         x,y,width,height=(note[k] for k in ('x','y','width','height'))
-        if note.get('overlay'):
+        from .subjective_layout import is_overlay_note, trim_note_html
+        if is_overlay_note(note):
             if x<-.01 or x+width>w+.01 or y<-.01 or y+height>h+.01 or min(width,height)<=0:
                 raise TemplateValidationError('覆盖模式版面文字超出纸张范围')
         else:
@@ -164,7 +165,7 @@ def validate(template):
                 raise TemplateValidationError('版面文字超出本栏可用范围')
             if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
                 raise TemplateValidationError('版面文字与选择题或禁答区重叠')
-        rich_layout(note['html'],width*mm,height*mm,**text_options)
+        rich_layout(trim_note_html(note['html']),width*mm,height*mm,**text_options)
 
 
 
@@ -357,7 +358,7 @@ def pdf(template, only_page=None, *, strict=True):
             num_range=format_number_ranges(q.get('number') for q in members) or '选择题组'
             grp_note=' '.join(str(grp.get('note') or '').split())
             if grp_note:
-                _draw_header_note(c,h,gx+2.0,gy+4.6,num_range,grp_note,max(12.0,gw-4.0),9.0,8.5)
+                _draw_header_note(c,h,gx+1.2,gy+3.9,num_range,grp_note,max(12.0,gw-2.4),9.0,8.5)
             elif not members and not strict:
                 c.setFillGray(.45);c.setFont(FONT,8.5)
                 c.drawCentredString((gx+gw/2)*mm,(h-gy-gh/2-1)*mm,'空选择题组（请在左侧添加选择题）')
@@ -392,8 +393,8 @@ def pdf(template, only_page=None, *, strict=True):
                     num_font=9.0
                     if question.get('print_label') and not q_note:
                         label_width=pdfmetrics.stringWidth(number,FONT,9)
-                        num_font=min(9,9*(rw-4)*mm/max(1,label_width))
-                    note_extra=_draw_header_note(c,h,x+2.0 if not question.get('print_label') or q_note else x+1.0,y+5.0,number,q_note,max(12.0,rw-4.0),num_font,8.5) if q_note else (_draw_header_note(c,h,x+1.0,y+5.0,number,'',max(12.0,rw-4.0),num_font,8.5) or 0.0)
+                        num_font=min(9,9*(rw-3)*mm/max(1,label_width))
+                    note_extra=_draw_header_note(c,h,x+1.5,y+4.1,number,q_note,max(12.0,rw-3.0),num_font,8.5) if q_note else (_draw_header_note(c,h,x+1.0,y+4.1,number,'',max(12.0,rw-3.0),num_font,8.5) or 0.0)
                     note_extra=subjective_note_extra_height(number,q_note,rw)
                 else:
                     c.drawString((x+1)*mm,(h-y-(3.2 if tight else 3.8 if bracket else 5))*mm,number)
@@ -419,28 +420,28 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setStrokeColorRGB(.7,.7,.7)
                     style=question.get('style','none' if background_id else 'line')
                     if question.get('content_html'):
-                        text_height=rich_layout(question['content_html'],max(1.0,(rw-6))*mm,max(0.0,(rh-12-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
+                        text_height=rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-8.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
                     else:text_height=0
-                    body_top=y+12+note_extra+text_height
-                    body_bottom=y+rh-3-(min(max(0.0,rh-12-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
+                    body_top=y+7.0+note_extra+text_height
+                    body_bottom=y+rh-1.5-(min(max(0.0,rh-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
                     if style=='line' and body_top<=body_bottom:
                         region_lines=region.get('lines')
-                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-14)/8))))
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-9)/7.2))))
                         if strict and not 1<=lines<=100:raise ValueError('横线行数应为1至100')
                         lines=max(1,min(100,lines))
-                        for ly in np.linspace(body_top,body_bottom,lines):c.line((x+3)*mm,(h-ly)*mm,(x+rw-3)*mm,(h-ly)*mm)
+                        for ly in np.linspace(body_top,body_bottom,lines):c.line((x+1.5)*mm,(h-ly)*mm,(x+rw-1.5)*mm,(h-ly)*mm)
                     elif style=='grid':
                         cell=float(question.get('cell_size',8))
                         if strict and not 4<=cell<=20:raise ValueError('作文格大小应为4至20毫米')
                         cell=max(4.0,min(20.0,cell))
-                        grid_top=y+10+note_extra+text_height
-                        cols=max(0,int((rw-6)/cell));rows=max(0,int((body_bottom-grid_top+1)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-12)/cell))
+                        grid_top=y+6.5+note_extra+text_height
+                        cols=max(0,int((rw-3)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-8.0)/cell))
                         for row in range(rows):
-                            for col in range(cols):c.rect((x+3+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
+                            for col in range(cols):c.rect((x+1.5+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
                     c.setStrokeColorRGB(0,0,0)
                     custom_img_box=question.get('image_box') if isinstance(question.get('image_box'),dict) and all(isinstance(question['image_box'].get(k),(int,float)) for k in ('x','y','width','height')) else None
-                    image_height=0 if custom_img_box else (min(max(0.0,rh-12-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
-                    if question.get('content_html'):rich_layout(question['content_html'],max(1.0,(rw-6))*mm,max(0.0,(rh-12-note_extra-image_height))*mm,c,(x+3)*mm,(h-y-9-note_extra)*mm,**text_options,allow_overflow=not strict)
+                    image_height=0 if custom_img_box else (min(max(0.0,rh-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
+                    if question.get('content_html'):rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-8.5-note_extra-image_height))*mm,c,(x+1.5)*mm,(h-y-6.0-note_extra)*mm,**text_options,allow_overflow=not strict)
                     if question.get('image_asset_id'):
                         from .storage import materialize
                         asset=None
@@ -455,7 +456,7 @@ def pdf(template, only_page=None, *, strict=True):
                                 ih=max(4.0,min(float(rh)-iy,float(custom_img_box['height'])))
                                 c.drawImage(str(asset),(x+ix)*mm,(h-(y+iy+ih))*mm,width=iw*mm,height=ih*mm,preserveAspectRatio=True,anchor='c',mask='auto')
                             else:
-                                c.drawImage(str(asset),(x+3)*mm,(h-y-rh+3)*mm,width=max(1.0,(rw-6))*mm,height=max(1.0,min(max(1.0,rh-12-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                                c.drawImage(str(asset),(x+1.5)*mm,(h-y-rh+1.5)*mm,width=max(1.0,(rw-3))*mm,height=max(1.0,min(max(1.0,rh-8.5-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
         for left,top,right,bottom in major_frames.values():
             c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
         if template.get('column_frame'):
@@ -469,22 +470,25 @@ def pdf(template, only_page=None, *, strict=True):
                 c.setStrokeColorRGB(.73,.36,.32)
                 for panel in range(count):
                     left=12+panel*(pw+8)
-                    top=sheet_style.body_top(template,page,panel)-(3 if page==1 and panel==0 else 4)
-                    c.roundRect((left-1.5)*mm,8*mm,(pw+3)*mm,(h-top-8)*mm,2.5*mm)
+                    top=sheet_style.body_top(template,page,panel)-(2 if page==1 and panel==0 else 2.5)
+                    c.roundRect((left-0.8)*mm,8*mm,(pw+1.6)*mm,(h-top-8)*mm,2.0*mm)
             else:
                 for left,top,right,bottom in major_frames.values():
-                    c.roundRect((left-1)*mm,(h-bottom-1)*mm,(right-left+2)*mm,(bottom-top+2)*mm,2*mm)
+                    c.roundRect((left-0.4)*mm,(h-bottom-0.4)*mm,(right-left+0.8)*mm,(bottom-top+0.8)*mm,1.2*mm)
                 for q in template.get('questions',[]):
                     if q['type']!='subjective' or q.get('_shared_major_frame'):continue
                     for r in q['regions']:
-                        if r['page']==page:c.roundRect((r['x']-1)*mm,(h-r['y']-r['height']-1)*mm,(r['width']+2)*mm,(r['height']+2)*mm,2*mm)
+                        if r['page']==page:c.roundRect((r['x']-0.4)*mm,(h-r['y']-r['height']-0.4)*mm,(r['width']+0.8)*mm,(r['height']+0.8)*mm,1.2*mm)
             size=min(8.5,(pw-4)*mm/pdfmetrics.stringWidth(sheet_style.FOOTER,FONT,1))
             c.setFillGray(.25);c.setFont(FONT,size)
             for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,9.5*mm,sheet_style.FOOTER)
             c.restoreState()
+        from .subjective_layout import is_overlay_note, trim_note_html
         for note in template.get('print_notes',[]):
-            if note['page']==page and not note.get('overlay'):
-                rich_layout(note['html'],max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
+            if note['page']==page and not is_overlay_note(note):
+                trimmed = trim_note_html(note['html'])
+                if trimmed:
+                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
         for area in printed_forbidden:
             x,y,rw,rh=(area[k] for k in ('x','y','width','height'))
             c.saveState();c.setStrokeGray(.7);c.setLineWidth(.15*mm);c.setDash(2,2)
@@ -506,13 +510,15 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setFillGray(gray/255);c.rect((62+index*8)*mm,29*mm,6*mm,5*mm,fill=1,stroke=0)
                     c.setFillGray(0);c.setLineWidth(.12*mm);c.rect((62+index*8)*mm,29*mm,6*mm,5*mm,fill=0,stroke=1)
             c.setLineWidth(1)
-        overlay_notes=[note for note in template.get('print_notes',[]) if note.get('page')==page and note.get('overlay')]
+        overlay_notes=[note for note in template.get('print_notes',[]) if note.get('page')==page and is_overlay_note(note)]
         if overlay_notes:
             c.saveState()
             c.setFillGray(0)
             c.setStrokeGray(0)
             for note in overlay_notes:
-                rich_layout(note['html'],max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
+                trimmed = trim_note_html(note['html'])
+                if trimmed:
+                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
             c.restoreState()
         c.showPage()
     c.save()

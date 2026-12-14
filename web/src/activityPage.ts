@@ -4,7 +4,7 @@ type Ref = 'project' | 'subject' | 'grade' | 'group' | 'template' | 'question' |
 export type ActivityPage = { view: string; refs: Partial<Record<Ref, string>> }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
-const settings = ['login', 'title', 'domain', 'feedback', 'api', 'oauth', 'devices', 'storage', 'space', 'backups', 'audit', 'logging']
+const settings = ['login', 'title', 'domain', 'feedback', 'messages', 'api', 'oauth', 'devices', 'storage', 'space', 'backups', 'audit', 'logging']
 const traffic = ['overview', 'traffic', 'accounts', 'events', 'performance']
 const people = ['users', 'grades', 'classes', 'students', 'tags']
 const projectSections = ['subjects', 'summary', 'sheets', 'storage', 'archives', 'conversions']

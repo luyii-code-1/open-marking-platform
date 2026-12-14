@@ -14,6 +14,7 @@ type NotificationsContextValue = {
   slow: boolean
   jobs: Row[]
   templateNotices: Row[]
+  siteMessages: Row[]
   exams: Row[]
   events: Row[]
   activityLoaded: boolean
@@ -67,6 +68,7 @@ const fallbackContext: NotificationsContextValue = {
   slow: false,
   jobs: [],
   templateNotices: [],
+  siteMessages: [],
   exams: [],
   events: [],
   activityLoaded: false,
@@ -90,10 +92,12 @@ export type NotificationsDrawerProps = {
   setOpen: (open: boolean) => void
   slow: boolean
   templateNotices: Row[]
+  siteMessages: Row[]
   activityLoading: boolean
   reloadActivity: () => Promise<void>
   count: number
   dismissOne: (item: Row) => void
+  markSiteMessageRead: (id: string) => void
   dismissSlow: () => void
   dismissAll: () => void
 }
@@ -104,6 +108,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const [incident, setIncident] = useState('')
   const [jobs, setJobs] = useState<Row[]>([])
   const [templates, setTemplates] = useState<Row[]>([])
+  const [rawSiteMessages, setRawSiteMessages] = useState<Row[]>([])
   const [exams, setExams] = useState<Row[]>([])
   const [events, setEvents] = useState<Row[]>([])
   const [dismissed, setDismissed] = useState(() => readDismissals(storageKey))
@@ -130,8 +135,14 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     if (offline) return
     const sequence = ++templateRequest.current
     try {
-      const items = await request<Row[]>('/teacher-templates/notifications')
-      if (mounted.current && sequence === templateRequest.current && Array.isArray(items)) setTemplates(items)
+      const [items, inbox] = await Promise.all([
+        request<Row[]>('/teacher-templates/notifications'),
+        request<Row[]>('/site-messages/inbox').catch(() => null),
+      ])
+      if (mounted.current && sequence === templateRequest.current) {
+        if (Array.isArray(items)) setTemplates(items)
+        if (Array.isArray(inbox)) setRawSiteMessages(inbox)
+      }
     } catch {
       /* Ignore offline or transient errors. */
     }
@@ -167,7 +178,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   }, [isAdmin, offline, loadTemplateNotices])
 
   useEffect(() => watchChanges(roots => {
-    if (!offline && (!roots || roots.includes('teacher-templates'))) void loadTemplateNotices()
+    if (!offline && (!roots || roots.includes('teacher-templates') || roots.includes('site-messages'))) void loadTemplateNotices()
   }), [offline, loadTemplateNotices])
 
   useEffect(() => {
@@ -183,6 +194,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     if (offline) {
       setIncident('')
       setTemplates([])
+      setRawSiteMessages([])
       return () => {
         mounted.current = false
       }
@@ -209,6 +221,10 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const { visibleJobs, templateNotices, slowKey, keys } = useMemo(
     () => visibleNotices(jobs, offline ? templates : [...advice, ...templates], incident, dismissed),
     [jobs, templates, advice, incident, dismissed, offline],
+  )
+  const siteMessages = useMemo(
+    () => (offline ? [] : rawSiteMessages.filter(m => !m.read && !dismissed.has(noticeKey(m)))),
+    [rawSiteMessages, dismissed, offline],
   )
   const slow = !!slowKey
   const examNames = useMemo(() => new Map(exams.map(e => [e.id, e.name])), [exams])
@@ -255,9 +271,22 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     setDismissed(next.keys)
     if (!next.saved) message.warning('浏览器无法保存清理记录，本次清理仅在当前页面生效。')
   }
+  const markSiteMessageRead = (id: string) => {
+    const item = rawSiteMessages.find(m => m.id === id)
+    setRawSiteMessages(prev => prev.map(m => (m.id === id ? { ...m, read: true } : m)))
+    if (item) dismiss([noticeKey(item)])
+    void send(`/site-messages/${id}/read`, {}).catch(() => {})
+  }
   const dismissOne = (item: Row) => dismiss([noticeKey(item)])
   const dismissSlow = () => dismiss([slowKey])
-  const dismissAll = () => dismiss(keys)
+  const dismissAll = () => {
+    const msgKeys = siteMessages.map(noticeKey)
+    if (siteMessages.length) {
+      setRawSiteMessages(prev => prev.map(m => ({ ...m, read: true })))
+      void send('/site-messages/read-all', {}).catch(() => {})
+    }
+    dismiss([...keys, ...msgKeys])
+  }
   const dismissPasskeyAdvice = () => {
     const item = advice.find(row => row.id === 'account-passkeys')
     if (item) dismissOne(item)
@@ -277,13 +306,14 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     }
   }
 
-  const count = keys.length
+  const count = keys.length + siteMessages.length
   return (
     <NotificationsContext.Provider
       value={{
         slow,
         jobs: visibleJobs,
         templateNotices,
+        siteMessages,
         exams,
         events,
         activityLoaded,
@@ -297,7 +327,7 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
       }}
     >
       {children}
-      {renderDrawer ? renderDrawer({ open, setOpen, slow, templateNotices, count, dismissOne, dismissSlow, dismissAll, activityLoading, reloadActivity: loadActivity }) : (
+      {renderDrawer ? renderDrawer({ open, setOpen, slow, templateNotices, siteMessages, count, dismissOne, markSiteMessageRead, dismissSlow, dismissAll, activityLoading, reloadActivity: loadActivity }) : (
       <Drawer
         title={`重要通知${count > 0 ? `（${count}）` : ''}`}
         open={open}
@@ -320,6 +350,46 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
           {slow && <Alert type="warning" showIcon message="服务器响应较慢" description="正在自动降低状态查询频率，请稍候。"
             action={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="清理慢响应通知" title="清理通知" onClick={dismissSlow} />} />}
           {isAdmin && <ErrorNotice error={activityError} retry={loadActivity} />}
+
+          {siteMessages.length > 0 && (
+            <div className="notification-card-list">
+              {siteMessages.map(item => (
+                <article key={`msg-${item.id}`} className={`notification-card ${item.level === 'warning' ? 'is-failed' : 'is-running'}`}>
+                  <div className="notification-card-head">
+                    <Space size={6} wrap>
+                      <Tag color={item.level === 'warning' ? 'red' : item.level === 'important' ? 'gold' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                        {item.level === 'warning' ? '紧急提醒' : item.level === 'important' ? '重要公告' : '站内信'}
+                      </Tag>
+                      <strong className="notification-card-title">{item.title}</strong>
+                    </Space>
+                    <Space size={4}>
+                      {item.created_at && <span className="notification-card-time">{formatJobTime(item.created_at)}</span>}
+                      <Button type="text" size="small" className="notification-card-close" icon={<CloseOutlined />}
+                        aria-label={`标记${item.title}已读`} title="标记已读" onClick={() => markSiteMessageRead(item.id)} />
+                    </Space>
+                  </div>
+                  {(item.sender_name || item.scope_label) && (
+                    <div className="notification-card-scope">
+                      {[item.sender_name && `发送人：${item.sender_name}`, item.scope_label].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                  <Typography.Paragraph className="notification-card-detail" style={{ marginBottom: 0, whiteSpace: 'pre-wrap' }}>
+                    {item.content}
+                  </Typography.Paragraph>
+                  <div className="notification-card-actions">
+                    {item.href ? (
+                      <Button size="small" type="primary" onClick={() => { markSiteMessageRead(item.id); setOpen(false); window.location.hash = item.href }}>
+                        前往查看
+                      </Button>
+                    ) : <span />}
+                    <Button size="small" onClick={() => markSiteMessageRead(item.id)}>
+                      标记已读
+                    </Button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
 
           {templateNotices.length > 0 && (
             <div className="notification-card-list">
@@ -437,8 +507,8 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
 }
 
 export function WorkspaceNotificationButton({ compact = false, onlyWhenActive = false }: { compact?: boolean; onlyWhenActive?: boolean }) {
-  const { slow, jobs, templateNotices, setOpen } = useWorkspaceNotifications()
-  const count = jobs.length + templateNotices.length + (slow ? 1 : 0)
+  const { slow, jobs, templateNotices, siteMessages, setOpen } = useWorkspaceNotifications()
+  const count = jobs.length + templateNotices.length + siteMessages.length + (slow ? 1 : 0)
   if (onlyWhenActive && count === 0) return null
   return (
     <Button

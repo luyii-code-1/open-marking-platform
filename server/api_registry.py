@@ -128,3 +128,5 @@ def register_domain_routes(app):
     app.include_router(home_ai_oauth_router)
     from .site_domain_settings import router as site_domain_settings_router
     app.include_router(site_domain_settings_router)
+    from .site_messages import router as site_messages_router
+    app.include_router(site_messages_router)

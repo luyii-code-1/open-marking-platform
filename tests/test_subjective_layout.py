@@ -26,13 +26,13 @@ def definition():
 def test_content_growth_pushes_prompts_across_columns_and_back_without_overlap():
     value=definition()
     value['questions']=[question(1,region(1,12,120),lines=15,content_html='<p>题干文字</p>'),question(2,region(1,12,165)),question(3,region(1,214,180),lines=20)]
-    value['print_notes']=[{'id':str(uuid4()),'page':1,'x':214,'y':35,'width':194,'height':18,'html':'版面说明'}]
+    value['print_notes']=[{'id':str(uuid4()),'page':1,'x':214,'y':35,'width':194,'height':18,'html':'版面说明','overlay':False}]
     value['forbidden_regions']=[{'page':1,'x':214,'y':105,'width':194,'height':10}]
     original=deepcopy(value)
     result,placed=reflow(value)
     assert value==original
     first,second,third=[q['regions'][0] for q in result['questions']]
-    assert first['height']>35 and second['page']==1 and second['x']==214 and second['y']==55
+    assert first['height']>35 and second['page']==1 and second['x']==214 and second['y']==54
     assert third['page']==2 and third['x']==12 and third['y']>=35
     assert all(r['y']+r['height']<=282 for r in placed)
     assert reflow(result)[0]==result
@@ -78,7 +78,7 @@ def test_merged_prompts_keep_part_regions_and_real_pdf_line_coordinates(monkeypa
     monkeypatch.setattr(paper,'PaperCanvas',RecordingCanvas)
     assert paper.pdf(result).startswith(b'%PDF')
     for part,area in zip(q['parts'],result['questions'][0]['regions']):
-        ink=[line for line in lines if abs(line[0]-(area['x']+3)*mm)<.001 and abs(line[2]-(area['x']+area['width']-3)*mm)<.001 and (297-area['y']-area['height'])*mm<=line[1]<=(297-area['y'])*mm]
+        ink=[line for line in lines if abs(line[0]-(area['x']+1.5)*mm)<.001 and abs(line[2]-(area['x']+area['width']-1.5)*mm)<.001 and (297-area['y']-area['height'])*mm<=line[1]<=(297-area['y'])*mm]
         assert len(ink)==part['lines']
 
 

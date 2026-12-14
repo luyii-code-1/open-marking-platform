@@ -113,7 +113,7 @@ export default function MobileTeacherApp(props: Props) {
             isAdmin={false}
             offline={offlineAccess}
             userId={user.id}
-            renderDrawer={({ open, setOpen, slow, templateNotices, count, dismissOne, dismissSlow, dismissAll, activityLoading, reloadActivity }) => (
+            renderDrawer={({ open, setOpen, slow, templateNotices, siteMessages, count, dismissOne, markSiteMessageRead, dismissSlow, dismissAll, activityLoading, reloadActivity }) => (
               <Popup
                 visible={open}
                 onMaskClick={() => setOpen(false)}
@@ -131,6 +131,34 @@ export default function MobileTeacherApp(props: Props) {
                 <div className="m-adm-popup-body">
                   {slow && <NoticeBar color="alert" wrap content="服务器响应较慢，正在自动降低状态查询频率。"
                     extra={<Button size="mini" fill="none" aria-label="清理慢响应通知" onClick={dismissSlow}>清理</Button>} />}
+                  {siteMessages.length > 0 && (
+                    <List>
+                      {siteMessages.map(item => (
+                        <List.Item
+                          key={`msg-${item.id}`}
+                          title={
+                            <div className="m-adm-tag-row">
+                              <Tag color={item.level === 'warning' ? 'danger' : item.level === 'important' ? 'warning' : 'primary'}>
+                                {item.level === 'warning' ? '紧急提醒' : item.level === 'important' ? '重要公告' : '站内信'}
+                              </Tag>
+                              <strong>{item.title}</strong>
+                            </div>
+                          }
+                          description={item.content}
+                          extra={
+                            <Space direction="vertical" align="center" style={{ '--gap': '4px' }}>
+                              {item.href && (
+                                <Button size="mini" color="primary" onClick={() => { markSiteMessageRead(item.id); setOpen(false); window.location.hash = item.href }}>
+                                  前往查看
+                                </Button>
+                              )}
+                              <Button size="mini" fill="none" onClick={() => markSiteMessageRead(item.id)}>已读</Button>
+                            </Space>
+                          }
+                        />
+                      ))}
+                    </List>
+                  )}
                   {templateNotices.length > 0 ? (
                     <List>
                       {templateNotices.map(item => (
@@ -164,7 +192,7 @@ export default function MobileTeacherApp(props: Props) {
                       ))}
                     </List>
                   ) : (
-                    !slow && !activityLoading && <Empty description="暂无通知" />
+                    siteMessages.length === 0 && !slow && !activityLoading && <Empty description="暂无通知" />
                   )}
                 </div>
               </Popup>
@@ -250,7 +278,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
   const [filter, setFilter] = useState<ProjectFilter>('in_progress')
   const { offline, pendingCount } = useReviewWorkspace()
   const notifications = useWorkspaceNotifications()
-  const noticeCount = notifications.templateNotices.length + (notifications.slow ? 1 : 0)
+  const noticeCount = notifications.templateNotices.length + notifications.siteMessages.length + (notifications.slow ? 1 : 0)
   const isLessonSection = location.page === 'lesson' || location.page === 'results'
   const isFullscreenMarking = page === 'marking' && !!location.templateId && !!location.questionId
 

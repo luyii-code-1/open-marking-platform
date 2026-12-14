@@ -52,6 +52,7 @@ PAGES = {
     'settings/title': '系统设置 · 网站标题',
     'settings/domain': '系统设置 · 网站域名',
     'settings/feedback': '系统设置 · 意见反馈',
+    'settings/messages': '系统设置 · 站内信',
     'settings/api': '系统设置 · API 接入',
     'settings/oauth': '系统设置 · OAuth 授权',
     'settings/devices': '系统设置 · 扫描设备',

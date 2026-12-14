@@ -8,13 +8,30 @@ from .richtext import layout
 from .template_errors import TemplateValidationError
 
 
+_EMPTY_BLOCK_RE = r'(?:<(?:p|div)\b[^>]*>(?:\s|&nbsp;|\xa0|<br\s*/?>)*</(?:p|div)>|<br\s*/?>)+'
+
+
+def is_overlay_note(note):
+    return isinstance(note, dict) and note.get('overlay', True) is not False
+
+
+def trim_note_html(html):
+    import re
+    clean = str(html or '').strip()
+    if not clean:
+        return ''
+    clean = re.sub(r'^(?:' + _EMPTY_BLOCK_RE + r'\s*)+', '', clean, flags=re.I)
+    clean = re.sub(r'(?:\s*' + _EMPTY_BLOCK_RE + r')+$', '', clean, flags=re.I)
+    return clean.strip()
+
+
 def required_height(question,width,template):
     from .objective_groups import subjective_note_extra_height
     from .paper import text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
     number_label = str(question.get('print_label') or question.get('number') or '')
     note_extra = subjective_note_extra_height(number_label, question.get('note', ''), width)
-    text=layout(question.get('content_html',''),(width-6)*mm,10000*mm,**text_layout_options(template))/mm
+    text=layout(question.get('content_html',''),(width-3)*mm,10000*mm,**text_layout_options(template))/mm
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
     if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
     style=question.get('style','line')
@@ -22,18 +39,19 @@ def required_height(question,width,template):
     if style=='line':
         lines=question.get('lines',5)
         if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
-        answer=(lines-1)*8
+        answer=(lines-1)*7.2
     elif style=='grid':answer=question.get('cell_size',8)
-    return math.ceil((15+note_extra+text+image+answer)*1000)/1000
+    return math.ceil((8.5+note_extra+text+image+answer)*1000)/1000
 
 
 def note_required_height(note, width, template):
     from .paper import text_layout_options
-    html = note.get('html', '') if isinstance(note, dict) else ''
-    if not html or not str(html).strip():
-        return 8.0
-    measured = layout(str(html), max(6.0, float(width)) * mm, 10000 * mm, **text_layout_options(template)) / mm
-    return round(max(8.0, measured + 1.5), 3)
+    raw = note.get('html', '') if isinstance(note, dict) else ''
+    html = trim_note_html(raw)
+    if not html:
+        return 5.5
+    measured = layout(html, max(6.0, float(width)) * mm, 10000 * mm, **text_layout_options(template)) / mm
+    return round(max(5.5, measured + 0.3), 3)
 
 
 def reflow(template, *, strict=True):
@@ -61,7 +79,7 @@ def reflow(template, *, strict=True):
             note['x'] = bounds['left']
             note['width'] = bounds['width']
             note['height'] = note_required_height(note, bounds['width'], value)
-            if note.get('overlay'):
+            if is_overlay_note(note):
                 note['y'] = round(max(0.0, min(max(0.0, 297.0 - note['height']), float(note.get('y', 0) or 0))), 3)
             else:
                 note['y'] = round(max(bounds['top'], float(note.get('y', bounds['top']) or bounds['top'])), 3)
@@ -71,7 +89,7 @@ def reflow(template, *, strict=True):
         {'page':g['page'],'x':g['x'],'y':g['y'],'width':g['width'],'height':g['height']}
         for g in value.get('objective_groups',[]) if isinstance(g,dict)
     ]
-    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not n.get('overlay')]+value.get('forbidden_regions',[])
+    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not is_overlay_note(n)]+value.get('forbidden_regions',[])
     blocks=[]
     for question in movable:
         parts=question.get('parts') or [question]
@@ -79,10 +97,10 @@ def reflow(template, *, strict=True):
             regions=[r for r in question.get('regions',[]) if not question.get('parts') or r.get('part_number')==part['number']]
             # Existing hand-drawn continuations retain their boundaries and stitch order.
             for region_index,first in enumerate(regions or [None]):
-                minimum=first.get('min_height',first['height']) if first else 35
+                minimum=first.get('min_height',first['height']) if first else 22
                 if not isinstance(minimum,(int,float)) or not math.isfinite(minimum) or minimum<=0:
                     if strict:raise ValueError('题区手动高度无效')
-                    minimum=35
+                    minimum=22
                 blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(part['number'],region_index),
                                'slot':slot_for(first) if first else len(slots),'y':first.get('anchor_y',first['y']) if first else 0})
     blocks.sort(key=lambda block:(block['slot'],block['y'],block['prompt']['number']))
@@ -100,7 +118,7 @@ def reflow(template, *, strict=True):
             slot=slots[index]
             y=max(slot['top'],cursor_y if index==cursor_slot else slot['top'],block['y'] if index==preferred and block['first'] else slot['top'])
             for obstacle in sorted([r for r in obstacles if r['page']==slot['page'] and r['x']<slot['x']+slot['width'] and r['x']+r['width']>slot['x']],key=lambda r:r['y']):
-                if obstacle['y']<y+height and obstacle['y']+obstacle['height']>y:y=obstacle['y']+obstacle['height']+2
+                if obstacle['y']<y+height and obstacle['y']+obstacle['height']>y:y=obstacle['y']+obstacle['height']+1.0
             if y+height<=slot['bottom']+.0001:
                 found=(index,slot,y);break
         if found is None:
@@ -120,7 +138,7 @@ def reflow(template, *, strict=True):
             region['lines'] = first['lines']
         if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
         by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
-        cursor_slot=index;cursor_y=y+height+2
+        cursor_slot=index;cursor_y=round(y+height+1.0,3)
     for question in movable:
         question['regions']=[area for _,area in sorted(by_question[id(question)],key=lambda item:item[0])]
     if strict:

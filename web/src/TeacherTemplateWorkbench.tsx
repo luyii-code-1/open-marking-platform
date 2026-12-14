@@ -14,7 +14,8 @@ import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
 import { moveObjectiveGroup } from './objectiveLayout'
 import { applyQuestionMeta, editSheetText, planQuestionMerge } from './sheetEditing'
-import { initialNoteRegion, initialSubjectiveRegion, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
+import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
+import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { useUnsavedChanges } from './useNavigation'
 
@@ -641,17 +642,12 @@ export function TeacherTemplateWorkbench({
           title: '放弃本地修改并查看服务器版本？', onOk: () => { draft.discard(); render() },
         })}>放弃本地修改</Button>} />}
       {layoutError && (
-        <Alert
-          type="error"
-          showIcon
-          message="题区需要调整"
-          description={layoutError}
-          action={
-            <Button disabled={readOnly || layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
-              重新排版
-            </Button>
-          }
-        />
+        <div className="template-compact-alert is-warn">
+          <span>排版提示：{layoutError}</span>
+          <Button size="small" disabled={readOnly || layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
+            重新排版
+          </Button>
+        </div>
       )}
 
       <div className="template-workbench">
@@ -859,7 +855,7 @@ export function TeacherTemplateWorkbench({
                     >
                       添加版面文字
                     </Button>
-                    <Text type="secondary" style={{ fontSize: 12 }}>版面文字横向占满所属栏、高度随文字自动调节。开启「覆盖模式」后置于最顶层，可自由拖放到页首或任意区域上方覆盖，不触发重叠冲突。</Text>
+                    <Text type="secondary" style={{ fontSize: 12 }}>版面文字横向占满所属栏、高度自动修剪。默认为「叠加态」，位于最顶层且不影响答题区；可按需切回独立占位。</Text>
                     {!!notes.filter(n => n.page === page).length && (
                       <Select
                         aria-label="当前面的文字框"
@@ -873,7 +869,7 @@ export function TeacherTemplateWorkbench({
                           .filter(n => n.page === page)
                           .map((n, i) => {
                             const preview = new DOMParser().parseFromString(n.html, 'text/html').body.textContent?.trim().slice(0, 30) || ('文字框 ' + (i + 1))
-                            return { value: n.id, label: (n.overlay ? '[覆盖] ' : '') + preview }
+                            return { value: n.id, label: (isOverlayNote(n) ? '[叠加] ' : '[占位] ') + preview }
                           })}
                       />
                     )}
@@ -881,12 +877,12 @@ export function TeacherTemplateWorkbench({
                       <>
                         <div className="note-overlay-box">
                           <div className="note-overlay-row">
-                            <span>覆盖模式（最顶层）</span>
+                            <span>叠加态（默认最顶层）</span>
                             <Switch
                               size="small"
-                              aria-label="版面文字覆盖模式"
+                              aria-label="版面文字叠加态"
                               disabled={readOnly || saving}
-                              checked={!!note.overlay}
+                              checked={isOverlayNote(note)}
                               onChange={overlay => {
                                 const nextNotes = notes.map(n => (n.id === note.id ? { ...n, overlay } : n))
                                 const normalized = uniformSubjectiveWidths({ ...value, print_notes: nextNotes })
@@ -894,7 +890,7 @@ export function TeacherTemplateWorkbench({
                               }}
                             />
                           </div>
-                          <Text type="secondary" style={{ fontSize: 11.5 }}>开启后该文字框置于最顶层，可覆盖页首、题区、选择题或禁答区。</Text>
+                          <Text type="secondary" style={{ fontSize: 11.5 }}>{isOverlayNote(note) ? '处于最顶层且不影响答题区，可随意拖动覆盖。' : '独立占位：自动排版会避让此文字框。'}</Text>
                         </div>
                         <Button disabled={readOnly || saving} onClick={() => editText({ kind: 'note', id: note.id, index: 0 })}>
                           在题卡上编辑文字
@@ -924,6 +920,7 @@ export function TeacherTemplateWorkbench({
           extra={
             <Space wrap>
               <Radio.Group
+                size="small"
                 value={page}
                 onChange={event => {
                   setEditing(null)
@@ -933,6 +930,7 @@ export function TeacherTemplateWorkbench({
               />
               {!readOnly && pane !== 'notes' && (
                 <Radio.Group
+                  size="small"
                   value={forbiddenMode ? 'forbidden' : answerMode ? 'answer' : draw ? 'draw' : 'move'}
                   onChange={event => {
                     setEditing(null)
@@ -969,7 +967,7 @@ export function TeacherTemplateWorkbench({
                 change({ print_notes: notes.map(n => (n.id === id ? { ...n, ...region } : n)) })
                 return
               }
-              const added = { ...region, id: crypto.randomUUID(), html: '' }
+              const added = { ...region, id: crypto.randomUUID(), html: '', overlay: true }
               change({ print_notes: [...notes, added] })
               setNoteId(added.id)
               editText({ kind: 'note', id: added.id, index: 0 })
@@ -978,6 +976,18 @@ export function TeacherTemplateWorkbench({
               const nextNotes = notes.map(n => (n.id === id ? { ...n, ...patch } : n))
               const normalized = uniformSubjectiveWidths({ ...value, print_notes: nextNotes })
               change({ print_notes: normalized.print_notes })
+            }}
+            onAutoFix={() => {
+              const res = autoResolveTemplateIssues(draft.value)
+              lastLayout.current = subjectiveLayoutKey(res.template)
+              change({
+                questions: res.template.questions,
+                objective_groups: res.template.objective_groups,
+                print_notes: res.template.print_notes,
+                forbidden_regions: res.template.forbidden_regions,
+              })
+              setLayoutError('')
+              message.success(res.summary.length ? `已自动处理：${res.summary.join('，')}` : '已同步全部题区尺寸与顺序')
             }}
             onBackgroundBox={(p, box) => change({ background_boxes: { ...value.background_boxes, [String(p)]: box } })}
             onQuestionImageBox={(id, box) => change({ questions: value.questions.map(q => (q.id === id ? { ...q, image_box: box } : q)) })}

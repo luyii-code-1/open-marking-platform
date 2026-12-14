@@ -22,10 +22,10 @@ _BOTTOM = sheet_style.BODY_BOTTOM
 _GRID_CELL = 8
 _LINE_STEP = 8
 _CHOICE_ROWS = 5
-_CHOICE_HEIGHT = 4.6
-_CHOICE_ROW_PITCH = 4.8
-_CHOICE_GROUP_PITCH = 27
-_CHOICE_COLUMN_GAP = 3
+_CHOICE_HEIGHT = 4.4
+_CHOICE_ROW_PITCH = 4.4
+_CHOICE_GROUP_PITCH = 22.8
+_CHOICE_COLUMN_GAP = 1.8
 _BLANK_GAP = 8
 
 
@@ -217,7 +217,7 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
             if not isinstance(note, dict):
                 raise ValueError(f'第 {index} 条版面文字应为对象')
             raw_id = note.get('id')
-            overlay = bool(note.get('overlay', False))
+            overlay = bool(note['overlay']) if 'overlay' in note else True
             if 'overlay' in note and type(note['overlay']) is not bool:
                 raise ValueError(f'第 {index} 条版面文字 overlay 应为布尔值')
             page = _integer(note.get('page'), 1, 2, f'第 {index} 条版面文字页码')
@@ -229,7 +229,7 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
             note_id = str(UUID(raw_id)) if isinstance(raw_id, str) and raw_id else str(
                 uuid5(NAMESPACE_URL, f'omp:print-note:{index}:{page}:{x}:{y}:{width}:{height}:{html}')
             )
-            cleaned_note = {
+            cleaned_notes.append({
                 'id': note_id,
                 'page': page,
                 'x': x,
@@ -237,10 +237,8 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
                 'width': width,
                 'height': height,
                 'html': html,
-            }
-            if overlay:
-                cleaned_note['overlay'] = True
-            cleaned_notes.append(cleaned_note)
+                'overlay': overlay,
+            })
         spec['print_notes'] = cleaned_notes
     if 'forbidden_regions' in body:
         raw_areas = body['forbidden_regions']
@@ -546,8 +544,10 @@ def _place(template, proposed, figures, *, compact=False):
     slots = [(page, ceil((12 + panel * (panel_width + 8) - 1e-8) * 1000) / 1000,
               sheet_style.body_top(template, page, panel))
              for page in range(1, template['sides'] + 1) for panel in range(count)]
-    obstacles = [item for item in (*template.get('print_notes', []), *template.get('forbidden_regions', []))
-                 if item['page'] <= template['sides'] and not item.get('overlay')]
+    obstacles = [
+        *[item for item in template.get('print_notes', []) if item['page'] <= template['sides'] and item.get('overlay') is False],
+        *[item for item in template.get('forbidden_regions', []) if item['page'] <= template['sides']],
+    ]
     position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width, obstacles=obstacles)
     if position is None:
         return False

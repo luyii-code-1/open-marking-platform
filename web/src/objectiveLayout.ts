@@ -72,14 +72,14 @@ export const defaultObjectiveOrder = 'column'
 export const compactChoice = {
   width: 4,
   height: 2.3,
-  pitch: 4.8,
-  rowHeight: 4.6,
+  pitch: 4.4,
+  rowHeight: 4.4,
   optionPitch: 5,
-  bandPitch: 27,
-  gap: 3,
-  innerPadX: 1.5,
-  padTop: 1.5,
-  padBottom: 1.5,
+  bandPitch: 22.8,
+  gap: 1.8,
+  innerPadX: 0.8,
+  padTop: 0.8,
+  padBottom: 0.8,
 }
 export const choiceWidth = (options: number) => 12 + (Math.max(2, options) - 1) * compactChoice.optionPitch
 export function choiceCenters(question: Question, region: Region) {
@@ -137,7 +137,7 @@ export function layoutObjectiveGroup(template: Template, rawGroup: ObjectiveGrou
         x: bounds.left,
         width: bounds.width,
         y,
-        height: round3(Math.max(12, padTop + 8)),
+        height: round3(Math.max(9, padTop + 5.5)),
         order,
         columns: forcedCols,
       },

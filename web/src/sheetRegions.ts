@@ -1,7 +1,7 @@
 import type { PrintNote, Question, Region, Template } from './api'
 
 export const SHEET_BODY_BOTTOM = 282
-export const HEADER_LINE_STEP = 3.8
+export const HEADER_LINE_STEP = 3.4
 
 export function sheetBodyTop(template: Template, page: number, panel: number) {
   if ((template.layout_version || 2) >= 3 && (page !== 1 || panel !== 0)) return 35
@@ -83,9 +83,9 @@ export function measureNoteHeaderMetrics(numberLabel: string, noteText: string |
   if (!cleanNote) {
     return { firstLine: '', extraLines: [] as string[], groupHeaderHeightMm: 0, subjectiveExtraHeightMm: 0 }
   }
-  const usable = Math.max(16, availableWidthMm - 4)
+  const usable = Math.max(16, availableWidthMm - 2.5)
   const numWidthMm = measureTextWidthMm(numberLabel || '', 9)
-  const gapMm = 2.2
+  const gapMm = 2.0
   const firstAvailMm = usable - numWidthMm - gapMm
   let firstLine = ''
   let rest = cleanNote
@@ -95,14 +95,29 @@ export function measureNoteHeaderMetrics(numberLabel: string, noteText: string |
     rest = cleanNote.slice(firstLine.length).trimStart()
   }
   const extraLines = rest ? greedyWrapLines(rest, Math.max(12, usable), 8.5) : []
-  const groupHeaderHeightMm = round3(1.5 + 4.2 + extraLines.length * HEADER_LINE_STEP + 1.5)
+  const groupHeaderHeightMm = round3(0.8 + 3.6 + extraLines.length * HEADER_LINE_STEP + 0.6)
   const subjectiveExtraHeightMm = round3(extraLines.length * HEADER_LINE_STEP)
   return { firstLine, extraLines, groupHeaderHeightMm, subjectiveExtraHeightMm }
 }
 
-let measureHost: HTMLDivElement | null = null
-export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 9, leadingPt = 13): number {
+const EMPTY_BLOCK_RE = /(?:<(?:p|div)\b[^>]*>(?:\s|&nbsp;|\u00a0|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)+/gi
+
+export function isOverlayNote(note?: Pick<PrintNote, 'overlay'> | null): boolean {
+  return note?.overlay !== false
+}
+
+export function trimNoteHtml(html: string): string {
   const clean = String(html || '').trim()
+  if (!clean) return ''
+  return clean
+    .replace(new RegExp(`^(?:${EMPTY_BLOCK_RE.source}\\s*)+`, 'i'), '')
+    .replace(new RegExp(`(?:\\s*${EMPTY_BLOCK_RE.source})+$`, 'i'), '')
+    .trim()
+}
+
+let measureHost: HTMLDivElement | null = null
+export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 9, leadingPt = 13, trimEmpty = false): number {
+  const clean = trimEmpty ? trimNoteHtml(html) : String(html || '').trim()
   if (!clean) return 0
   const safeW = Math.max(12, widthMm)
   if (typeof document !== 'undefined' && document.body) {
@@ -133,7 +148,7 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
     measureHost.innerHTML = clean
     const heightPx = measureHost.scrollHeight
     if (heightPx > 0) {
-      return round3(heightPx * 25.4 / 96 + 1.0)
+      return round3(heightPx * 25.4 / 96 + (trimEmpty ? 0.2 : 0.4))
     }
   }
   const blockCount = Math.max(1, (clean.match(/<\/(?:p|div|li|tr|h[1-6])>|<br\s*\/?>/gi) || []).length)
@@ -142,7 +157,7 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
   const textWidthMm = measureTextWidthMm(plainText, fontSizePt)
   const wrappedLines = Math.max(blockCount, Math.ceil(textWidthMm / safeW))
   const lineMm = Math.max(leadingPt, fontSizePt * 1.2) * 25.4 / 72
-  return round3(wrappedLines * lineMm + 1.5)
+  return round3(wrappedLines * lineMm + (trimEmpty ? 0.2 : 0.4))
 }
 
 export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'content_html' | 'image_asset_id' | 'image_height' | 'style' | 'lines' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
@@ -150,17 +165,17 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   const leading = template.leading ?? 13
   const label = String(question.print_label || question.number || '')
   const { subjectiveExtraHeightMm } = measureNoteHeaderMetrics(label, question.note, widthMm)
-  const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 6), fontSize, leading) : 0
+  const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 3), fontSize, leading) : 0
   const imageHeight = question.image_asset_id ? Math.max(0, question.image_height ?? 25) : 0
   const style = question.style || 'line'
   let answerHeight = 0
   if (style === 'line') {
     const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-    answerHeight = (lines - 1) * 8
+    answerHeight = (lines - 1) * 7.2
   } else if (style === 'grid') {
     answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
   }
-  return Math.ceil((15 + subjectiveExtraHeightMm + textHeight + imageHeight + answerHeight) * 1000) / 1000
+  return Math.ceil((8.5 + subjectiveExtraHeightMm + textHeight + imageHeight + answerHeight) * 1000) / 1000
 }
 
 export function uniformSubjectiveWidths(template: Template): Template {
@@ -173,12 +188,14 @@ export function uniformSubjectiveWidths(template: Template): Template {
   })
   const print_notes = template.print_notes?.map(n => {
     const { left, width, top } = columnBounds(template, n.page, n.x)
-    const measured = Math.max(8, measureHtmlHeightMm(n.html, width, template.font_size ?? 9, template.leading ?? 13))
-    const y = n.overlay
+    const measured = Math.max(5.5, measureHtmlHeightMm(n.html, width, template.font_size ?? 9, template.leading ?? 13, true))
+    const overlay = isOverlayNote(n)
+    const y = overlay
       ? clamp(n.y, 0, Math.max(0, 297 - measured))
       : Math.max(top, n.y)
     return {
       ...n,
+      overlay,
       x: left,
       width,
       y: round3(y),
@@ -210,7 +227,7 @@ export function syncSubjectiveQuestionHeights(template: Template, targetIds?: Se
     const nextRegions = q.regions.map(r => {
       const { left, width } = columnBounds(template, r.page, r.x)
       const req = subjectiveRequiredHeightMm(template, q, width, r.lines)
-      const nextHeight = round3(Math.max(18, req))
+      const nextHeight = round3(Math.max(12, req))
       return {
         ...r,
         x: left,
@@ -245,11 +262,11 @@ export function subjectiveRegion(template: Template, page: number, start: Point,
 
 export function noteRegion(template: Template, page: number, start: Point, end: Point, existing?: PrintNote | Region, _resize = false): Region {
   const { left, width, top, bottom } = columnBounds(template, page, existing ? existing.x + end.x - start.x : start.x)
-  const height = existing ? Math.max(8, existing.height) : 10
+  const height = existing ? Math.max(5.5, existing.height) : 5.5
   const rawY = existing ? existing.y + end.y - start.y : Math.min(start.y, end.y)
-  const isOverlay = !!(existing && 'overlay' in existing && existing.overlay)
-  const minY = isOverlay ? 0 : top
-  const maxY = Math.max(minY, (isOverlay ? 297 : bottom) - height)
+  const overlay = existing ? (!('overlay' in existing) || isOverlayNote(existing)) : true
+  const minY = overlay ? 0 : top
+  const maxY = Math.max(minY, (overlay ? 297 : bottom) - height)
   const y = clamp(Math.round(rawY * 2) / 2, minY, maxY)
   return {
     page,
@@ -261,7 +278,13 @@ export function noteRegion(template: Template, page: number, start: Point, end: 
 }
 
 export function intersects(a: Region, b: Region) {
-  return a.page === b.page && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  return (
+    a.page === b.page &&
+    a.x < b.x + b.width - 0.002 &&
+    b.x < a.x + a.width - 0.002 &&
+    a.y < b.y + b.height - 0.002 &&
+    b.y < a.y + a.height - 0.002
+  )
 }
 
 export function intersectionRect(a: Region, b: Region): Region | null {
@@ -270,7 +293,7 @@ export function intersectionRect(a: Region, b: Region): Region | null {
   const y = Math.max(a.y, b.y)
   const right = Math.min(a.x + a.width, b.x + b.width)
   const bottom = Math.min(a.y + a.height, b.y + b.height)
-  if (right <= x || bottom <= y) return null
+  if (right - x <= 0.002 || bottom - y <= 0.002) return null
   return { page: a.page, x: round3(x), y: round3(y), width: round3(right - x), height: round3(bottom - y) }
 }
 
@@ -300,7 +323,7 @@ export function forbiddenConflict(template: Template, region: Region, index?: nu
   const occupied = [
     ...template.questions.flatMap(q => q.regions),
     ...(template.objective_groups || []),
-    ...(template.print_notes || []).filter(n => !n.overlay),
+    ...(template.print_notes || []).filter(n => !isOverlayNote(n)),
     ...(template.forbidden_regions || []).filter((_, i) => i !== index),
   ]
   return occupied.some(r => intersects(r, region)) ? '禁答区与已有区域重叠，请调整位置或大小' : ''
@@ -310,7 +333,7 @@ function occupiedOnPage(template: Template, page: number): Region[] {
   return [
     ...template.questions.flatMap(q => q.regions),
     ...(template.objective_groups || []),
-    ...(template.print_notes || []).filter(n => !n.overlay),
+    ...(template.print_notes || []).filter(n => !isOverlayNote(n)),
     ...(template.forbidden_regions || []),
   ].filter(r => r.page === page)
 }
@@ -324,7 +347,7 @@ export function findOpenBandInColumns(template: Template, currentPage: number, d
     const colOccupied = occupied.filter(r => r.x < col.right && r.x + r.width > col.left).sort((a, b) => a.y - b.y)
     let y = col.top
     for (const obs of colOccupied) {
-      if (obs.y < y + defaultHeight && obs.y + obs.height > y) y = obs.y + obs.height + 2
+      if (obs.y < y + defaultHeight && obs.y + obs.height > y) y = obs.y + obs.height + 1.0
     }
     const candidate = { page: targetPage, x: col.left, y: round3(y), width: col.width, top: col.top, bottom: col.bottom, fits: y + defaultHeight <= col.bottom + 0.001 }
     if (!fallback) fallback = { ...candidate, y: round3(Math.min(Math.max(col.top, y), Math.max(col.top, col.bottom - defaultHeight))) }
@@ -334,26 +357,27 @@ export function findOpenBandInColumns(template: Template, currentPage: number, d
 }
 
 export function initialSubjectiveRegion(template: Template, currentPage: number): Region | null {
-  const slot = findOpenBandInColumns(template, currentPage, 35)
+  const slot = findOpenBandInColumns(template, currentPage, 22)
   if (!slot.fits && !template.auto_subjective_layout) return {
-    page: slot.page, x: slot.x, y: slot.y, width: slot.width, height: 35, min_height: 35,
+    page: slot.page, x: slot.x, y: slot.y, width: slot.width, height: 22, min_height: 22,
     anchor_page: slot.page, anchor_x: slot.x, anchor_y: slot.y,
   }
   return {
-    page: slot.page, x: slot.x, y: slot.y, width: slot.width, height: 35, min_height: 35,
+    page: slot.page, x: slot.x, y: slot.y, width: slot.width, height: 22, min_height: 22,
     anchor_page: slot.page, anchor_x: slot.x, anchor_y: slot.y,
   }
 }
 
 export function initialNoteRegion(template: Template, currentPage: number, id = crypto.randomUUID()): PrintNote {
-  const slot = findOpenBandInColumns(template, currentPage, 10)
+  const slot = findOpenBandInColumns(template, currentPage, 5.5)
   return {
     id,
     page: slot.page,
     x: slot.x,
     y: slot.y,
     width: slot.width,
-    height: 10,
+    height: 5.5,
     html: '',
+    overlay: true,
   }
 }

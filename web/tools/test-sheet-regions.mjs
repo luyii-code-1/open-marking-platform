@@ -19,16 +19,17 @@ assert.equal(forbiddenConflict({...template,forbidden_regions:[area]},area,0),''
 assert.ok(forbiddenConflict({...template,questions:[{regions:[area]}]},area))
 assert.ok(forbiddenConflict(template,{...area,width:1}))
 
-// Full-width print notes snap horizontally to the column width and keep auto height
+// Full-width print notes snap horizontally to the column width and keep auto height (default overlay)
 const note=noteRegion(template,1,{x:40,y:130},{x:40,y:130})
-assert.equal(note.x,col1.left);assert.equal(note.width,col1.width);assert.equal(note.height,10)
+assert.equal(note.x,col1.left);assert.equal(note.width,col1.width);assert.equal(note.height,5.5)
 const movedNote=noteRegion(template,1,{x:40,y:130},{x:200,y:150},note)
 const col2=columnBounds(template,1,200)
 assert.equal(movedNote.x,col2.left);assert.equal(movedNote.width,col2.width);assert.equal(movedNote.y,150)
 
-// Overlay print notes can cover header/footer and do not block forbidden regions
-const overlayNote={...note,y:12,overlay:true}
+// Default/overlay print notes can cover header/footer and do not block forbidden regions
+const overlayNote={...note,y:12}
 const movedOverlay=noteRegion(template,1,{x:40,y:12},{x:40,y:8},overlayNote)
 assert.equal(movedOverlay.y,8)
-assert.equal(forbiddenConflict({...template,print_notes:[{...area,id:'n-ov',html:'<p>置顶</p>',overlay:true}]},area),'')
+assert.equal(forbiddenConflict({...template,print_notes:[{...area,id:'n-ov',html:'<p>置顶</p>'}]},area),'')
+assert.ok(forbiddenConflict({...template,print_notes:[{...area,id:'n-blk',html:'<p>占位</p>',overlay:false}]},area))
 console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize and overlap handling')

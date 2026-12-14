@@ -129,6 +129,7 @@ assert.deepEqual(readLocation('#/site-traffic/unknown'), {page:'site-traffic',se
 assert.deepEqual(readLocation('#/site-traffic/traffic?start=1800000000&end=1800003600&interval=hour'), {page:'site-traffic',section:'traffic'})
 assert.deepEqual(readLocation('#/site-traffic/events?start=1800000000&end=1800003600'), {page:'site-traffic',section:'events'})
 assert.deepEqual(readLocation('#/settings/logging'), {page:'settings',section:'logging'})
+assert.deepEqual(readLocation('#/settings/messages'), {page:'settings',section:'messages'})
 assert.deepEqual(readLocation('#/settings/audit?object_id=10203040-5060-4070-8070-102030405060'),
   {page:'settings',section:'audit',auditObjectId:'10203040-5060-4070-8070-102030405060'})
 assert.deepEqual(readLocation('#/settings/audit?object_id=bad'), {page:'settings',section:'audit'})

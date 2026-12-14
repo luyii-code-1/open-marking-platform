@@ -4,6 +4,7 @@ import {
   SHEET_BODY_BOTTOM,
   columnBounds,
   intersectionRect,
+  isOverlayNote,
   measureHtmlHeightMm,
   subjectiveRequiredHeightMm,
 } from './sheetRegions'
@@ -148,7 +149,7 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
   for (const note of template.print_notes || []) {
     const ref: ConflictTargetRef = { kind: 'print_note', id: note.id, page: note.page }
     const rect: Region = { page: note.page, x: note.x, y: note.y, width: note.width, height: note.height }
-    if (note.overlay) {
+    if (isOverlayNote(note)) {
       if (note.page < 1 || note.page > template.sides) {
         addConflict({
           id: `page-oob-print_note-${note.id}`,
@@ -157,7 +158,7 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
           page: note.page,
           rect,
           targets: [ref],
-          message: '版面文字（覆盖模式）所在页码超出当前题卡面数',
+          message: '版面文字（叠加态）所在页码超出当前题卡面数',
         })
       } else if (note.x < -0.05 || note.x + note.width > pageWidth + 0.05 || note.y < -0.05 || note.y + note.height > 297 + 0.05) {
         addConflict({
@@ -167,13 +168,13 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
           page: note.page,
           rect,
           targets: [ref],
-          message: '版面文字（覆盖模式）超出纸张范围',
+          message: '版面文字（叠加态）超出纸张范围',
         })
       }
     } else {
       boxes.push({ label: '版面文字', rect, ref })
     }
-    const needed = measureHtmlHeightMm(note.html, note.width, template.font_size ?? 9, template.leading ?? 13)
+    const needed = measureHtmlHeightMm(note.html, note.width, template.font_size ?? 9, template.leading ?? 13, true)
     if (needed > note.height + 0.8) {
       addConflict({
         id: `note-overflow-${note.id}`,

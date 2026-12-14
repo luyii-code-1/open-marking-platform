@@ -89,7 +89,7 @@ def draw_shared_choice_frames(canvas, template, page, height, columns, width, fo
     panel_width = (width - 24 - (columns - 1) * 8) / columns
     groups = {}
     obstacles = [_bounds(area) for area in forbidden]
-    obstacles.extend(_bounds(note) for note in template.get('print_notes', []) if note['page'] == page)
+    obstacles.extend(_bounds(note) for note in template.get('print_notes', []) if note['page'] == page and note.get('overlay') is False)
     obstacles.extend(_bounds(grp) for grp in template.get('objective_groups', []) if isinstance(grp, dict) and grp.get('page') == page)
     for question in template.get('questions', []):
         if question.get('choice_group') in managed_groups:
@@ -133,7 +133,8 @@ def draw_choice_frames(canvas,template,page,height,columns,width):
     canvas.setStrokeGray(.15)
     canvas.setLineWidth(.18*mm)
     obstacles=[r for q in template.get('questions',[]) for r in q.get('regions',[]) if r['page']==page]
-    obstacles.extend(r for r in template.get('print_notes',[])+template.get('forbidden_regions',[]) if r['page']==page)
+    obstacles.extend(r for r in template.get('print_notes',[]) if r['page']==page and r.get('overlay') is False)
+    obstacles.extend(r for r in template.get('forbidden_regions',[]) if r['page']==page)
 
     def occupied(left, top, right, bottom):
         return any(r['x'] < right and r['x'] + r['width'] > left and
