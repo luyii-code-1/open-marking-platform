@@ -18,7 +18,7 @@ BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
                'review_results', 'review_allocations', 'allocation_state', 'regrade_queue',
                'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
 TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs')
-RUNTIME_TABLES = {'password_login_attempts'}
+RUNTIME_TABLES = {'password_login_attempts', 'user_last_request'}
 SEQUENCES = {'objects': 'rowid', 'audit': 'rowid', 'request_log': 'seq'}
 CORE = ('users', 'objects', 'audit', 'scores')
 FORMAT = 'omp-postgresql-copy-v1'

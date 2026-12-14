@@ -67,9 +67,10 @@ def rotation_transaction():
 
 def export(path):
     from server.backups import inspect
-    from server.database_transfer import export_file
+    from server import database_transfer
 
-    counts = export_file(path, os.environ['OMP_DATABASE_URL'])
+    database_transfer.RUNTIME_TABLES = {*database_transfer.RUNTIME_TABLES, 'user_last_request'}
+    counts = database_transfer.export_file(path, os.environ['OMP_DATABASE_URL'])
     if inspect(path) != counts:
         raise ValueError('发布备份记录数校验失败')
 
