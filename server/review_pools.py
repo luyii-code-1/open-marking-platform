@@ -76,6 +76,8 @@ def pool_effective_config(template, assignment):
     return {
         'id': anchor['id'],
         'anchor_id': anchor['id'],
+        'type': anchor.get('type', 'subjective'),
+        'number': anchor.get('number'),
         'question_ids': [q['id'] for q in members],
         'members': members,
         'label': pool_label(template, assignment),
