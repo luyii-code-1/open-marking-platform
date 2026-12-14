@@ -398,7 +398,7 @@ export function moveObjectiveGroup(
 export function addQuestionsToGroup(
   template: Template,
   groupId: string | null,
-  config: { numbers: string; type: 'single' | 'multiple'; options: number; points: number; page?: number; order?: 'column' | 'row'; columns?: number },
+  config: { numbers: string; type: 'single' | 'multiple'; options: number; points: number; rule?: Record<string, unknown>; page?: number; order?: 'column' | 'row'; columns?: number },
   uuid = () => crypto.randomUUID(),
 ): { template: Template; group: ObjectiveGroup; created: Question[] } {
   const numbers = parseQuestionNumbers(config.numbers)
@@ -433,7 +433,7 @@ export function addQuestionsToGroup(
     options: config.options,
     points: statistics ? 0 : config.points,
     answer: [],
-    rule: { mode: 'exact' },
+    rule: config.rule ? structuredClone(config.rule) : { mode: 'exact' },
     regions: [],
     review_mode: 'single',
     threshold: 0,

@@ -156,16 +156,32 @@ def issues(template,complete=False,*,require_answers=True):
             elif len(set(answers))!=len(answers) or (q.get('type')=='single' and len(answers)>1):errors.append(label+'标准答案重复或单选题设置了多个答案')
             elif complete and require_answers and not answers:errors.append(label+'请设置标准答案')
             rule=q.get('rule') if q.get('rule') is not None else {'mode':'exact'}
-            if not isinstance(rule,dict) or rule.get('mode','exact') not in ('exact','partial','per_option'):errors.append(label+'给分规则无效')
+            if not isinstance(rule,dict) or rule.get('mode','exact') not in ('exact','partial','per_option','proportional','tiered'):errors.append(label+'给分规则无效')
             else:
                 if rule.get('wrong_action','deduct') not in ('deduct','zero'):errors.append(label+'错选处理应为扣分或整题归零')
-                allowed={'mode','partial_points','correct_points','wrong_penalty','wrong_action'}
+                if rule.get('rounding','exact') not in ('exact','floor_half','floor_int','round_half','round_int'):errors.append(label+'比例给分取整方式无效')
+                allowed={'mode','partial_points','correct_points','wrong_penalty','wrong_action','rounding','scores'}
                 if set(rule)-allowed:errors.append(label+'含不支持的规则字段')
                 for key in {'partial':('partial_points',),'per_option':('correct_points','wrong_penalty')}.get(rule.get('mode'),()):
                     try:
                         value=cents(rule.get(key,0 if key=='partial_points' else 1))
                         if value<0 or (key=='correct_points' and value==0):raise ValueError()
                     except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+key+'应为有效的非负分值')
+                if rule.get('mode')=='tiered':
+                    scores=rule.get('scores',{})
+                    if not isinstance(scores,dict):
+                        errors.append(label+'分档得分应为字典对象')
+                    else:
+                        for key,val in scores.items():
+                            if not isinstance(key,str) or not key.isdigit() or not 1<=int(key)<=6 or str(int(key))!=key:
+                                errors.append(label+'分档键应为 1 至 6 的整数文本')
+                                break
+                            try:
+                                if type(val) is bool:raise ValueError()
+                                if cents(val)<0:raise ValueError()
+                            except (ValueError,TypeError,InvalidOperation,OverflowError):
+                                errors.append(label+f'选对 {key} 项得分应为有效的非负分值')
+                                break
     if complete:
         obj_groups=template.get('objective_groups',[])
         if isinstance(obj_groups,list):

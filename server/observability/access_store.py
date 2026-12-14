@@ -17,6 +17,16 @@ BUCKET_SECONDS = {1: 60, 24: 1800, 168: 10800, 720: 43200}
 LATENCY_BOUNDS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000)
 MONITORING_ROUTES = {'/api/v1/health', '/api/v1/system/build', '/api/v1/telemetry/page-view',
                      '/api/v1/auth/activity', '/api/v1/auth/session'}
+DOWNLOAD_ROUTES = (
+    '/api/v1/scanner/download/{token}',
+    '/api/v1/archive-download/{token}',
+    '/api/v1/archives/{identifier}/download',
+    '/api/v1/system/backups/{identifier}/download',
+)
+DOWNLOAD_ROUTES_SET = frozenset(DOWNLOAD_ROUTES)
+_DOWNLOAD_SQL = ','.join('?' for _ in DOWNLOAD_ROUTES)
+_DOWNLOAD_NAMED_PARAMS = {f'dl{idx}': route for idx, route in enumerate(DOWNLOAD_ROUTES)}
+_DOWNLOAD_NAMED_SQL = ','.join(f':dl{idx}' for idx in range(len(DOWNLOAD_ROUTES)))
 EVENT_TEXT = {'actor': 160, 'actor_label': 160, 'actor_kind': 20, 'request_id': 64,
               'user_agent': 400, 'source': 64}
 
@@ -99,21 +109,21 @@ class RevisionConflict(Exception):
 
 
 def traffic_buckets(db, start, end, step, offset=0):
-    # Minute totals include WebSocket lifetimes in both old and new logs. Keep
-    # all access counts, but remove those lifetimes and samples from latency.
-    return db.execute("""
-        WITH sockets AS (
-            SELECT CAST(ts AS INTEGER)/60*60 AS ts, count(*) AS sessions, sum(duration_ms) AS elapsed
-            FROM event WHERE method='WS' AND ts>=:start AND ts<:end GROUP BY 1
+    # Minute totals include WebSocket lifetimes and large file downloads in both old and new logs.
+    # Keep all access counts and bytes_out, but remove those lifetimes/downloads from latency.
+    return db.execute(f"""
+        WITH excluded AS (
+            SELECT CAST(ts AS INTEGER)/60*60 AS ts, count(*) AS samples, sum(duration_ms) AS elapsed
+            FROM event WHERE (method='WS' OR route IN ({_DOWNLOAD_NAMED_SQL})) AND ts>=:start AND ts<:end GROUP BY 1
         )
         SELECT (ts+:offset)/:step*:step-:offset AS bucket,
                sum(requests) AS requests, sum(blocked) AS blocked, sum(observed) AS observed,
                sum(errors) AS server_errors, sum(bytes_out) AS bytes_out,
                sum(duration-coalesce(elapsed,0)) AS http_duration,
-               sum(requests-coalesce(sessions,0)) AS http_samples
-        FROM minute LEFT JOIN sockets USING(ts)
+               sum(requests-coalesce(samples,0)) AS http_samples
+        FROM minute LEFT JOIN excluded USING(ts)
         WHERE ts>=:start AND ts<:end GROUP BY 1
-    """, {'start': start, 'end': end, 'step': step, 'offset': offset})
+    """, {'start': start, 'end': end, 'step': step, 'offset': offset, **_DOWNLOAD_NAMED_PARAMS})
 
 
 class AccessStore:
@@ -197,7 +207,8 @@ class AccessStore:
                 accounts[event['actor']] = max(accounts.get(event['actor'], 0), event['ts'])
             route = event['route']
             if (event['method'] != 'WS' and route.startswith(('/api/v1/', '/api/card/v1/'))
-                    and route not in MONITORING_ROUTES and not route.startswith('/api/v1/system/access')):
+                    and route not in MONITORING_ROUTES and route not in DOWNLOAD_ROUTES_SET
+                    and not route.startswith('/api/v1/system/access')):
                 duration = event['duration_ms']
                 key = (ts - ts % 60, route, event['method'], bisect_left(LATENCY_BOUNDS, duration))
                 counts = routes[key]
@@ -278,6 +289,8 @@ class AccessStore:
                 GROUP BY route,method,bin ORDER BY route,method,bin""", (start,))
             routes = {}
             for row in bins:
+                if row['route'] in DOWNLOAD_ROUTES_SET:
+                    continue
                 key = (row['route'], row['method'])
                 data = routes.setdefault(key, {'route': key[0], 'method': key[1], 'requests': 0, 'errors': 0,
                                                'duration': 0.0, 'max_ms': 0.0, 'bins': []})
@@ -287,20 +300,20 @@ class AccessStore:
                 data['max_ms'] = max(data['max_ms'], row['peak'])
                 data['bins'].append((row['n'], row['peak']))
 
-            account_rows = db.execute("""
+            account_rows = db.execute(f"""
                 SELECT actor, max(actor_label) AS actor_label, actor_kind,
                        count(*) AS requests,
                        sum(CASE WHEN status>=400 AND status<500 THEN 1 ELSE 0 END) AS errors_4xx,
                        sum(CASE WHEN status>=500 THEN 1 ELSE 0 END) AS errors_5xx,
                        count(DISTINCT CASE WHEN ip<>'' THEN ip END) AS unique_ips,
-                       avg(CASE WHEN method<>'WS' THEN duration_ms END) AS avg_ms,
+                       avg(CASE WHEN method<>'WS' AND route NOT IN ({_DOWNLOAD_SQL}) THEN duration_ms END) AS avg_ms,
                        sum(bytes_out) AS bytes_out,
                        max(ts) AS last_seen
                 FROM event
                 WHERE ts>=? AND actor<>'' AND actor_kind IN ('user','device')
                 GROUP BY actor, actor_kind
                 ORDER BY requests DESC, last_seen DESC
-            """, (start,)).fetchall()
+            """, (*DOWNLOAD_ROUTES, start)).fetchall()
 
             kind_rows = db.execute("""
                 SELECT CASE WHEN actor_kind IN ('user','device') THEN actor_kind ELSE 'anonymous' END AS kind,

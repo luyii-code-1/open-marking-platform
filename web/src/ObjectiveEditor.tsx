@@ -7,6 +7,8 @@ import { TagPicker } from './TagPicker'
 import type { ObjectiveGroup, Question, QuestionNumber, Template } from './api'
 import { questionNumbers } from './mergeQuestions'
 import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr, questionSortKey } from './questionNumbers'
+import { ObjectiveRuleEditor, ObjectiveRuleModal } from './ObjectiveRuleEditor'
+import { formatRuleShortTag, formatRuleSummary, type ObjectiveRule } from './objectiveScoring'
 import {
   addQuestionsToGroup,
   answerLetters,
@@ -59,8 +61,25 @@ export function ObjectiveEditor({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchPoints, setBatchPoints] = useState<number | null>(2)
   const [moveTargetId, setMoveTargetId] = useState<string>('')
+  const [newGroupRule, setNewGroupRule] = useState<ObjectiveRule>({ mode: 'proportional', rounding: 'exact' })
+  const [addGroupRule, setAddGroupRule] = useState<ObjectiveRule>({ mode: 'proportional', rounding: 'exact' })
+  const [ruleModalTarget, setRuleModalTarget] = useState<{
+    title: string
+    questionIds: string[]
+    initialRule?: Record<string, unknown>
+    points: number
+    optionsCount: number
+    answer: string[]
+    questionType: 'single' | 'multiple'
+  } | null>(null)
   const [newGroupForm] = Form.useForm()
   const [addForm] = Form.useForm()
+  const newGroupType = Form.useWatch('type', newGroupForm) as 'single' | 'multiple' | undefined
+  const newGroupPoints = Number(Form.useWatch('points', newGroupForm) ?? 2)
+  const newGroupOptions = Number(Form.useWatch('options', newGroupForm) ?? 4)
+  const addType = Form.useWatch('type', addForm) as 'single' | 'multiple' | undefined
+  const addPoints = Number(Form.useWatch('points', addForm) ?? 2)
+  const addOptions = Number(Form.useWatch('options', addForm) ?? 4)
   const { message } = App.useApp()
 
   const nextNumber = nextQuestionNumber(value.questions.flatMap(questionNumbers))
@@ -127,6 +146,7 @@ export function ObjectiveEditor({
         type: (sample?.type === 'multiple' ? 'multiple' : 'single'),
         options: sample?.options ?? 4,
         points: statistics ? 0 : (sample?.points ?? 2),
+        rule: !statistics && sample?.type === 'multiple' && sample.rule ? sample.rule : undefined,
         page: grp.page,
         order: grp.order ?? 'column',
         columns: grp.columns ?? 0,
@@ -186,6 +206,7 @@ export function ObjectiveEditor({
               columns: 0,
               startPage: page,
             })
+            setNewGroupRule({ mode: 'proportional', rounding: 'exact' })
             setNewGroupOpen(true)
           }}
         >
@@ -342,6 +363,11 @@ export function ObjectiveEditor({
                     options: sample?.options ?? 4,
                     points: sample?.points ?? 2,
                   })
+                  setAddGroupRule(
+                    sample?.type === 'multiple' && sample.rule
+                      ? (sample.rule as ObjectiveRule)
+                      : { mode: 'proportional', rounding: 'exact' },
+                  )
                   setAddToGroupOpen(true)
                 }}
               >
@@ -381,6 +407,28 @@ export function ObjectiveEditor({
                 <Button size="small" onClick={() => applyBatchType('multiple')}>
                   多选
                 </Button>
+                {!statistics && (
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      const picked = groupQuestions.filter(q => selectedIds.includes(q.id))
+                      const first = picked[0]
+                      if (!first) return
+                      const hasMulti = picked.some(q => q.type === 'multiple')
+                      setRuleModalTarget({
+                        title: `批量设置计分规则（已选 ${picked.length} 题）`,
+                        questionIds: picked.map(q => q.id),
+                        initialRule: first.rule || (hasMulti ? { mode: 'proportional', rounding: 'exact' } : { mode: 'exact' }),
+                        points: first.points,
+                        optionsCount: first.options,
+                        answer: picked.length === 1 ? first.answer : [],
+                        questionType: hasMulti ? 'multiple' : 'single',
+                      })
+                    }}
+                  >
+                    设规则
+                  </Button>
+                )}
                 {groups.length > 1 && (
                   <Space size={4}>
                     <Select
@@ -453,31 +501,58 @@ export function ObjectiveEditor({
               {
                 title: '题号',
                 dataIndex: 'number',
-                width: 68,
-                render: (num: QuestionNumber, q: Question) => (
-                  <Space size={4}>
-                    <span>{num}</span>
-                    <Tag
-                      color={q.type === 'multiple' ? 'blue' : 'default'}
-                      style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px', cursor: readOnly ? 'default' : 'pointer' }}
-                      title={readOnly ? undefined : '点击切换单选/多选'}
-                      onClick={e => {
-                        e.stopPropagation()
-                        if (readOnly) return
-                        const nextType = q.type === 'multiple' ? 'single' : 'multiple'
-                        onChangeTemplate({
-                          questions: value.questions.map(item =>
-                            item.id === q.id
-                              ? { ...item, type: nextType, answer: nextType === 'single' ? item.answer.slice(0, 1) : item.answer }
-                              : item,
-                          ),
-                        })
-                      }}
-                    >
-                      {q.type === 'multiple' ? '多' : '单'}
-                    </Tag>
-                  </Space>
-                ),
+                width: 96,
+                render: (num: QuestionNumber, q: Question) => {
+                  const ruleBadge = !statistics && (q.type === 'multiple' || (q.rule && String(q.rule.mode || 'exact') !== 'exact'))
+                    ? formatRuleShortTag(q.rule)
+                    : null
+                  return (
+                    <Space size={4} wrap={false}>
+                      <span>{num}</span>
+                      <Tag
+                        color={q.type === 'multiple' ? 'blue' : 'default'}
+                        style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px', cursor: readOnly ? 'default' : 'pointer' }}
+                        title={readOnly ? undefined : '点击切换单选/多选'}
+                        onClick={e => {
+                          e.stopPropagation()
+                          if (readOnly) return
+                          const nextType = q.type === 'multiple' ? 'single' : 'multiple'
+                          onChangeTemplate({
+                            questions: value.questions.map(item =>
+                              item.id === q.id
+                                ? { ...item, type: nextType, answer: nextType === 'single' ? item.answer.slice(0, 1) : item.answer }
+                                : item,
+                            ),
+                          })
+                        }}
+                      >
+                        {q.type === 'multiple' ? '多' : '单'}
+                      </Tag>
+                      {ruleBadge && (
+                        <Tag
+                          color={ruleBadge.color}
+                          style={{ marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px', cursor: readOnly ? 'default' : 'pointer' }}
+                          title={`${formatRuleSummary(q.rule, q.points)}${readOnly ? '' : '（点击调整规则）'}`}
+                          onClick={e => {
+                            e.stopPropagation()
+                            if (readOnly) return
+                            setRuleModalTarget({
+                              title: `第 ${q.number} 题计分规则`,
+                              questionIds: [q.id],
+                              initialRule: q.rule,
+                              points: q.points,
+                              optionsCount: q.options,
+                              answer: q.answer,
+                              questionType: q.type === 'multiple' ? 'multiple' : 'single',
+                            })
+                          }}
+                        >
+                          {ruleBadge.label}
+                        </Tag>
+                      )}
+                    </Space>
+                  )
+                },
               },
               {
                 title: '选项',
@@ -581,6 +656,7 @@ export function ObjectiveEditor({
                 type: values.type,
                 options: values.options,
                 points: values.points ?? 2,
+                rule: !statistics && values.type === 'multiple' ? newGroupRule : undefined,
                 page: values.startPage ?? page,
                 order: values.order ?? 'column',
                 columns: values.columns ?? 0,
@@ -618,6 +694,18 @@ export function ObjectiveEditor({
               <InputNumber min={0.01} max={1000} precision={2} />
             </Form.Item>
           )}
+          {!statistics && newGroupType === 'multiple' && (
+            <Form.Item label="多选题给分规则">
+              <ObjectiveRuleEditor
+                compact
+                value={newGroupRule}
+                points={newGroupPoints}
+                optionsCount={newGroupOptions}
+                questionType="multiple"
+                onChange={setNewGroupRule}
+              />
+            </Form.Item>
+          )}
           <div className="editor-form-grid">
             <Form.Item name="order" label="组内排布">
               <Select options={[{ label: '每5题竖排', value: 'column' }, { label: '从左到右逐行', value: 'row' }]} />
@@ -652,6 +740,7 @@ export function ObjectiveEditor({
                 type: values.type,
                 options: values.options,
                 points: values.points ?? 2,
+                rule: !statistics && values.type === 'multiple' ? addGroupRule : undefined,
                 page: activeGroup.page,
                 order: activeGroup.order ?? 'column',
                 columns: activeGroup.columns ?? 0,
@@ -686,8 +775,40 @@ export function ObjectiveEditor({
               <InputNumber min={0.01} max={1000} precision={2} />
             </Form.Item>
           )}
+          {!statistics && addType === 'multiple' && (
+            <Form.Item label="多选题给分规则">
+              <ObjectiveRuleEditor
+                compact
+                value={addGroupRule}
+                points={addPoints}
+                optionsCount={addOptions}
+                questionType="multiple"
+                onChange={setAddGroupRule}
+              />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
+
+      <ObjectiveRuleModal
+        open={!!ruleModalTarget}
+        title={ruleModalTarget?.title || '设置计分规则'}
+        initialRule={ruleModalTarget?.initialRule}
+        points={ruleModalTarget?.points ?? 2}
+        optionsCount={ruleModalTarget?.optionsCount ?? 4}
+        answer={ruleModalTarget?.answer ?? []}
+        questionType={ruleModalTarget?.questionType ?? 'multiple'}
+        onCancel={() => setRuleModalTarget(null)}
+        onConfirm={nextRule => {
+          if (!ruleModalTarget) return
+          const idSet = new Set(ruleModalTarget.questionIds)
+          onChangeTemplate({
+            questions: value.questions.map(item => (idSet.has(item.id) ? { ...item, rule: nextRule } : item)),
+          })
+          setRuleModalTarget(null)
+          message.success(`已更新 ${idSet.size} 道题的计分规则`)
+        }}
+      />
     </div>
   )
 }

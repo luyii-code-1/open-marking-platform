@@ -18,6 +18,36 @@ def objective_score(selected, answer, maximum, rule=None):
         if selected - answer:
             return 0
         return maximum if selected == answer else min(maximum, cents(rule.get('partial_points',0))) if selected else 0
+    if rule['mode'] == 'proportional':
+        if not answer or not selected or (selected - answer):
+            return 0
+        if selected == answer:
+            return maximum
+        exact = Decimal(maximum) * Decimal(len(selected)) / Decimal(len(answer))
+        rounding = rule.get('rounding', 'exact')
+        if rounding == 'exact':
+            result = int(exact.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        elif rounding == 'floor_half':
+            result = int(exact // Decimal(50)) * 50
+        elif rounding == 'floor_int':
+            result = int(exact // Decimal(100)) * 100
+        elif rounding == 'round_half':
+            result = int((exact / Decimal(50)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) * 50
+        elif rounding == 'round_int':
+            result = int((exact / Decimal(100)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) * 100
+        else:
+            raise ValueError('不支持的取整方式')
+        return max(0, min(maximum, result))
+    if rule['mode'] == 'tiered':
+        if not answer or not selected or (selected - answer):
+            return 0
+        if selected == answer:
+            return maximum
+        scores = rule.get('scores') or {}
+        raw = scores.get(str(len(selected)))
+        if raw is None:
+            return 0
+        return max(0, min(maximum, cents(raw)))
     if rule['mode'] == 'per_option':
         if rule.get('wrong_action','deduct')=='zero' and selected-answer:return 0
         return max(0,min(maximum,len(selected & answer)*cents(rule.get('correct_points',1))-len(selected-answer)*cents(rule.get('wrong_penalty',1))))

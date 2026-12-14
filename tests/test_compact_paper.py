@@ -70,6 +70,13 @@ def test_objective_rule_trial_uses_formal_grading_and_bounds(tmp_path,monkeypatc
         assert trial([])['score']==0
         question['rule']['script']='anything';trial(['A'],422)
         question['rule']={'mode':'partial','partial_points':1};assert trial(['A'])['score']==1 and trial(['B'])['score']==0
+        question.update(answer=['A','B','C'],points=6,rule={'mode':'proportional','rounding':'exact'})
+        assert trial(['A'])['score']==2 and trial(['A','B'])['score']==4 and trial(['A','B','C'])['score']==6 and trial(['A','D'])['score']==0
+        question['rule']={'mode':'tiered','scores':{'1':1.5,'2':3.5}}
+        assert trial(['A'])['score']==1.5 and trial(['B','C'])['score']==3.5 and trial(['A','B','C'])['score']==6
+        question['rule']={'mode':'proportional','rounding':'bad'};trial(['A'],422)
+        question['rule']={'mode':'tiered','scores':{'0':1}};trial(['A'],422)
+        question['rule']={'mode':'tiered','scores':{'1':-1}};trial(['A'],422)
 
 
 def test_forbidden_placeholders_preserve_header_subjective_and_footer():

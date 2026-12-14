@@ -1,9 +1,11 @@
 import {useState} from 'react'
-import {Alert,App,Checkbox,Collapse,Form,Input,InputNumber,Modal,Select,Space,Typography} from 'antd'
+import {Alert,App,Checkbox,Collapse,Form,Input,Modal,Select,Space,Typography} from 'antd'
 import { Table } from './DataTable'
 import {Button} from './Button'
 import {AnswerEntry} from './AnswerEntry'
 import {answersComplete,completeAnswerMap} from './answerEntryLogic'
+import {ObjectiveRuleEditor} from './ObjectiveRuleEditor'
+import {formatRuleSummary} from './objectiveScoring'
 import {send,type Row,type Template,type Question,type QuestionNumber} from './api'
 import {compareQuestionNumbers} from './questionNumbers'
 
@@ -19,10 +21,7 @@ type ScoringPreview = {
 }
 
 function keyDescription({answer,rule}:Omit<Key,'id'>){
-  const method=rule.mode==='partial' ? `漏选得 ${rule.partial_points??0} 分，错选零分`
-    : rule.mode==='per_option' ? `每个正确选项 ${rule.correct_points??1} 分，${rule.wrong_action==='zero'?'错选整题零分':`每个错选扣 ${rule.wrong_penalty??1} 分`}`
-    : '全对得分'
-  return `${answer.join('')||'待录入'} · ${method}`
+  return `${answer.join('')||'待录入'} · ${formatRuleSummary(rule)}`
 }
 
 function scoringBase(template:ScoringTemplate){
@@ -73,7 +72,6 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
   let draft:Row[]=[];try{draft=JSON.parse(json)}catch{}
   const question=template.questions.find(q=>q.id===questionId),entry=Array.isArray(draft)?draft.find(q=>q?.id===questionId):undefined,rule=entry?.rule||{mode:'exact'}
   function patch(value:object){setJson(JSON.stringify(draft.map(q=>q?.id===questionId?{...q,...value}:q),null,2));setReport(undefined);setConfirmed(false)}
-  function patchRule(value:object){patch({rule:{...rule,...value}})}
   function openReview(){
     const initial=scoringBase(template)
     setBase(initial)
@@ -108,9 +106,40 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
         <Typography.Paragraph>预览受影响的答卷及分数，确认后重新计分并进入待发布状态。</Typography.Paragraph>
         <Form layout="vertical" disabled={busy}><Form.Item label="题目"><Select value={questionId} onChange={setQuestionId} options={template.questions.filter(q=>q.type!=='subjective').map(q=>({value:q.id,label:`第 ${q.number} 题 · ${q.points} 分`}))}/></Form.Item>
           {entry&&question&&<><Form.Item label="标准答案"><Select mode="multiple" value={entry.answer} options={'ABCDEFG'.slice(0,question.options||4).split('').map(value=>({label:value,value}))} onChange={answer=>patch({answer})}/></Form.Item>
-          <Form.Item label="给分方式"><Select value={rule.mode||'exact'} options={[{value:'exact',label:'全对得分'},{value:'partial',label:'漏选部分分，错选零分'},{value:'per_option',label:'按正确选项计分'}]} onChange={mode=>patch({rule:{mode}})}/></Form.Item>
-          {rule.mode==='partial'&&<Form.Item label="漏选得分"><InputNumber min={0} max={question.points} value={rule.partial_points||0} onChange={v=>patchRule({partial_points:v||0})}/></Form.Item>}
-          {rule.mode==='per_option'&&<><Form.Item label="每个正确选项得分"><InputNumber min={0.01} value={rule.correct_points??1} onChange={v=>patchRule({correct_points:v??1})}/></Form.Item><Form.Item label="错选处理"><Select value={rule.wrong_action||'deduct'} options={[{value:'zero',label:'整题零分'},{value:'deduct',label:'按错选数量扣分'}]} onChange={wrong_action=>patchRule({wrong_action})}/></Form.Item>{rule.wrong_action!=='zero'&&<Form.Item label="每个错选扣分"><InputNumber min={0} value={rule.wrong_penalty??1} onChange={v=>patchRule({wrong_penalty:v??1})}/></Form.Item>}</>}
+          <Form.Item
+            label={
+              <Space size={8}>
+                <span>给分方式</span>
+                {question.type==='multiple'&&template.questions.filter(q=>q.type==='multiple').length>1&&(
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{paddingInline:0,height:'auto'}}
+                    disabled={busy}
+                    onClick={()=>{
+                      const multiIds=new Set(template.questions.filter(q=>q.type==='multiple').map(q=>q.id))
+                      setJson(JSON.stringify(draft.map(q=>multiIds.has(q?.id)?{...q,rule:structuredClone(rule)}:q),null,2))
+                      setReport(undefined)
+                      setConfirmed(false)
+                      message.success(`已将当前规则同步到全部 ${multiIds.size} 道多选题，请点击「预览影响」`)
+                    }}
+                  >
+                    应用到全部多选题
+                  </Button>
+                )}
+              </Space>
+            }
+          >
+            <ObjectiveRuleEditor
+              value={rule}
+              points={question.points}
+              optionsCount={question.options||4}
+              answer={entry.answer||[]}
+              questionType={question.type==='multiple'?'multiple':'single'}
+              readOnly={busy}
+              onChange={nextRule=>patch({rule:nextRule})}
+            />
+          </Form.Item>
           </>}
         </Form>
         <Collapse items={[{key:'json',label:'高级 JSON',children:<Input.TextArea disabled={busy} value={json} rows={10} onChange={e=>{setJson(e.target.value);setReport(undefined);setConfirmed(false)}} aria-label="答案与评分规则JSON"/>}]}/>

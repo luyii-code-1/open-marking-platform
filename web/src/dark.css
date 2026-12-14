@@ -368,3 +368,53 @@
 :root[data-theme='dark'] .paper-conflict-item:hover {
   background: rgba(255, 255, 255, 0.06);
 }
+:root[data-theme='dark'] .obj-rule-single-bar,
+:root[data-theme='dark'] .obj-rule-config-box,
+:root[data-theme='dark'] .obj-rule-matrix-group {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .obj-rule-card,
+:root[data-theme='dark'] .obj-rule-preview {
+  background: var(--surface-elevated);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .obj-rule-card:hover:not(:disabled) {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+}
+:root[data-theme='dark'] .obj-rule-card.is-active {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.16);
+}
+:root[data-theme='dark'] .obj-rule-card-title,
+:root[data-theme='dark'] .obj-rule-matrix-title {
+  color: var(--text-primary);
+}
+:root[data-theme='dark'] .obj-rule-card-desc,
+:root[data-theme='dark'] .obj-rule-scenario-name,
+:root[data-theme='dark'] .obj-rule-per-grid label,
+:root[data-theme='dark'] .obj-rule-sim-result,
+:root[data-theme='dark'] .obj-rule-tier-row.is-fixed {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark'] .obj-rule-bar-track {
+  background: #273244;
+}
+:root[data-theme='dark'] .obj-rule-score-badge.is-full,
+:root[data-theme='dark'] .obj-rule-tier-fixed-val {
+  color: #4ade80;
+  background: rgba(22, 163, 74, 0.18);
+}
+:root[data-theme='dark'] .obj-rule-score-badge.is-partial {
+  color: #93c5fd;
+  background: rgba(37, 99, 235, 0.22);
+}
+:root[data-theme='dark'] .obj-rule-score-badge.is-zero,
+:root[data-theme='dark'] .obj-rule-tier-fixed-val.is-zero {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.14);
+}
+:root[data-theme='dark'] .obj-rule-sim {
+  border-top-color: var(--border-subtle);
+}

@@ -75,8 +75,13 @@ def preview(db,identifier,body):
 def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
     defer = bool(body.get('defer'))
     answers = body.get('answers')
-    if not defer and (not isinstance(answers,dict) or not answers):
+    rules = body.get('rules')
+    has_answers = isinstance(answers,dict) and bool(answers)
+    has_rules = isinstance(rules,dict) and bool(rules)
+    if not defer and not has_answers and not has_rules:
         raise HTTPException(422,'请填写客观题答案或选择暂不设置')
+    if rules is not None and not isinstance(rules,dict):
+        raise HTTPException(422,'评分规则参数无效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         template=require(db,identifier,'templates')
@@ -85,10 +90,13 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
         is_draft = template['status'] == 'draft'
         if template['status'] not in ('draft','published','superseded'):
             raise HTTPException(409,'当前题卡状态不支持设置答案')
+        if has_rules and not is_draft:
+            raise HTTPException(409,'正式版题卡请使用「调整答案与评分」修改评分规则并预览影响')
         questions={q['id']:q for q in template['questions'] if q['type']!='subjective'}
         added={}
         updated_existing={}
-        if isinstance(answers,dict) and answers:
+        updated_rules={}
+        if has_answers:
             for qid,answer in answers.items():
                 if qid not in questions or not isinstance(answer,list):
                     raise HTTPException(422,'题目或标准答案无效')
@@ -105,10 +113,17 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
                 elif answer:
                     question['answer']=answer
                     added[qid]=answer
+        if is_draft and has_rules:
+            for qid,rule_val in rules.items():
+                if qid not in questions or not isinstance(rule_val,dict):
+                    raise HTTPException(422,'题目或评分规则无效')
+                if (questions[qid].get('rule') or {'mode':'exact'}) != rule_val:
+                    questions[qid]['rule'] = rule_val
+                    updated_rules[qid] = rule_val
         missing = [q['number'] for q in template['questions'] if q['type']!='subjective' and not q.get('answer')]
         prev_deferred = bool(template.get('answers_deferred'))
         next_deferred = bool(defer and missing) if defer else (False if (added or updated_existing or not missing) else prev_deferred)
-        changed = bool(added or updated_existing or next_deferred != prev_deferred)
+        changed = bool(added or updated_existing or updated_rules or next_deferred != prev_deferred)
         graded_submissions = 0
         if changed:
             errors=issues(template,complete=not is_draft,require_answers=False)

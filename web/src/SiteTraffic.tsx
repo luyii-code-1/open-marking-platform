@@ -469,7 +469,7 @@ function Performance({ hours, setHours, inspectRoute }: TimeProps & { inspectRou
             ]}
           />
           <div className="site-traffic-nav">
-            <Typography.Text type="secondary">按 HTTP 方法和路由模板统计。P95 上界取第 95 百分位所在耗时区间内的实测最大值。</Typography.Text>
+            <Typography.Text type="secondary">按 HTTP 方法和路由模板统计（已剥离安装包、归档与备份等大文件下载接口）。P95 上界取第 95 百分位所在耗时区间内的实测最大值。</Typography.Text>
             <Segmented
               value={filter}
               onChange={value => setFilter(value as PerfFilter)}

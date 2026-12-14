@@ -4,6 +4,7 @@ import { Button } from './Button'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { request, type Question, type Row, type SubjectiveGroupItem, type Template } from './api'
 import { ReviewFrameEditor } from './ReviewFrameEditor'
+import { ObjectiveRuleEditor } from './ObjectiveRuleEditor'
 import { TagPicker } from './TagPicker'
 import { questionLabel } from './mergeQuestions'
 import { answerLetters } from './objectiveLayout'
@@ -60,10 +61,8 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       </Popconfirm>
     </Drawer>
   )
-  const rule = q.rule || { mode: 'exact' }, mode = String(rule.mode || 'exact')
-  const patchRule = (patch: Record<string, unknown>) => onChange({ rule: { ...rule, ...patch } })
-  const field = (key: string, fallback = 0) => typeof rule[key] === 'number' ? rule[key] as number : fallback
-  return <Drawer title={q.print_label ? q.print_label + "设置" : `第 ${questionLabel(q)} 题设置`} width={420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
+  const rule = q.rule || { mode: 'exact' }
+  return <Drawer title={q.print_label ? q.print_label + "设置" : `第 ${questionLabel(q)} 题设置`} width={q.type === 'multiple' ? 480 : 420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
     <Form layout="vertical" disabled={readOnly}>
       {q.parts ? (
         <Form.Item label="合并阅卷"><Space>第 {questionLabel(q)} 题，共 {q.points} 分<Button disabled={readOnly} onClick={onSplit}>拆分题目</Button></Space></Form.Item>
@@ -171,9 +170,17 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       )}
       {q.type !== 'subjective' ? <>
         <Form.Item label="选项数"><TagPicker compact disabled={readOnly} value={q.options} options={[3, 4, 5, 6, 7].map(n => ({ label: `${n} 项`, value: n }))} onChange={options => options && onChange({ options, answer: q.answer.filter(a => answerLetters.indexOf(a) < options) })} /></Form.Item>
-        <Form.Item label="给分方式"><Select value={mode} options={[{ label: '全部正确得满分', value: 'exact' }, { label: '漏选部分给分，错选不得分', value: 'partial' }, { label: '按正确与错误选项计分', value: 'per_option' }]} onChange={value => onChange({rule:value==='partial'?{mode:value,partial_points:0}:value==='per_option'?{mode:value,correct_points:1,wrong_penalty:0,wrong_action:'deduct'}:{mode:value}})} /></Form.Item>
-        {mode === 'partial' && <Form.Item label="漏选所得分"><InputNumber min={0} max={q.points} precision={2} value={field('partial_points')} onChange={value => patchRule({ partial_points: value ?? 0 })} /></Form.Item>}
-        {mode === 'per_option' && <><Form.Item label="每个正确选项得分"><InputNumber min={0.01} precision={2} value={field('correct_points', 1)} onChange={value => patchRule({ correct_points: value ?? 1 })} /></Form.Item><Form.Item label="错选处理"><Select value={String(rule.wrong_action||'deduct')} onChange={wrong_action=>patchRule({wrong_action})} options={[{label:'按错误选项扣分（可设为0）',value:'deduct'},{label:'出现错选，整题归零',value:'zero'}]}/></Form.Item>{rule.wrong_action!=='zero'&&<Form.Item label="每个错误选项扣分"><InputNumber min={0} precision={2} value={field('wrong_penalty', 1)} onChange={value => patchRule({ wrong_penalty: value ?? 0 })} /></Form.Item>}</>}
+        <Form.Item label="给分方式">
+          <ObjectiveRuleEditor
+            value={rule}
+            points={q.points}
+            optionsCount={q.options}
+            answer={q.answer}
+            questionType={q.type === 'multiple' ? 'multiple' : 'single'}
+            readOnly={readOnly}
+            onChange={nextRule => onChange({ rule: nextRule })}
+          />
+        </Form.Item>
         <Button type="link" className="table-name-link" onClick={() => { setRuleText(JSON.stringify(rule, null, 2)); setRuleOpen(true) }}>高级给分规则</Button>
       </> : <>
         <Form.Item label="阅卷画面"><TagPicker compact disabled={readOnly} value={q.review_layout ?? 'stack'} options={[{label:'上下拼接',value:'stack'},{label:'保留原卷排版',value:'paper'}]}
@@ -222,6 +229,6 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       </div>
     )}
     <Popconfirm title={`删除第 ${q.number} 题及其答题区域？`} onConfirm={onDelete}><Button className="question-delete" disabled={readOnly} danger icon={<DeleteOutlined />}>删除本题</Button></Popconfirm>
-    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule });setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode：exact、partial、per_option。逐项计分可配置correct_points、wrong_penalty及wrong_action（deduct或zero）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
+    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule });setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode 支持 exact、proportional（取整 rounding）、tiered（分档 scores）、partial（漏选 partial_points）与 per_option（correct_points、wrong_penalty、wrong_action）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
   </Drawer>
 }

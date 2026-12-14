@@ -5,6 +5,8 @@ import { AnswerEntry } from './AnswerEntry'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ScoringChanges } from './ScoringChanges'
+import { ObjectiveRuleModal } from './ObjectiveRuleEditor'
+import { formatRuleShortTag, formatRuleSummary, type ObjectiveRule } from './objectiveScoring'
 import { send, type Question, type QuestionNumber, type Template } from './api'
 import { compareQuestionNumbers } from './questionNumbers'
 
@@ -104,14 +106,14 @@ export function AnswerStatusTag({
   )
 }
 
-function ruleLabel(rule?: Record<string, unknown>) {
-  const mode = String(rule?.mode || 'exact')
-  if (mode === 'partial') return `漏选得 ${rule?.partial_points ?? 0} 分，错选零分`
-  if (mode === 'per_option') {
-    const wrong = rule?.wrong_action === 'zero' ? '错选整题零分' : `错选扣 ${rule?.wrong_penalty ?? 1} 分`
-    return `每选对得 ${rule?.correct_points ?? 1} 分，${wrong}`
-  }
-  return '全对得分'
+type RuleModalTarget = {
+  title: string
+  questionIds: string[]
+  initialRule?: Record<string, unknown>
+  points: number
+  optionsCount: number
+  answer: string[]
+  questionType: 'single' | 'multiple'
 }
 
 type LocalProps = {
@@ -141,11 +143,13 @@ export function AnswerKeyPanel(props: LocalProps | ServerProps) {
 
 function LocalAnswerPanel({ template, readOnly = false, compact = false, onChangeTemplate }: LocalProps) {
   const { message } = App.useApp()
+  const [ruleModalTarget, setRuleModalTarget] = useState<RuleModalTarget | null>(null)
   const meta = answerStatusMeta(template)
   const objective = useMemo(
     () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [template.questions],
   )
+  const multiObjective = useMemo(() => objective.filter(q => q.type === 'multiple'), [objective])
 
   if (!objective.length) {
     return (
@@ -162,17 +166,38 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
             已设 {meta.answered} / {meta.total} 题
           </Typography.Text>
         </Space>
-        {!readOnly && meta.missing > 0 && !meta.deferred && (
-          <Button
-            size="small"
-            onClick={() => {
-              onChangeTemplate({ answers_deferred: true })
-              message.success('已标记暂不设置，可直接发布并扫描')
-            }}
-          >
-            暂不设置
-          </Button>
-        )}
+        <Space wrap size={6}>
+          {!readOnly && multiObjective.length > 0 && (
+            <Button
+              size="small"
+              onClick={() => {
+                const first = multiObjective[0]
+                setRuleModalTarget({
+                  title: `批量设置多选题计分规则（共 ${multiObjective.length} 题）`,
+                  questionIds: multiObjective.map(q => q.id),
+                  initialRule: first.rule || { mode: 'proportional', rounding: 'exact' },
+                  points: first.points,
+                  optionsCount: first.options,
+                  answer: multiObjective.length === 1 ? first.answer : [],
+                  questionType: 'multiple',
+                })
+              }}
+            >
+              多选规则
+            </Button>
+          )}
+          {!readOnly && meta.missing > 0 && !meta.deferred && (
+            <Button
+              size="small"
+              onClick={() => {
+                onChangeTemplate({ answers_deferred: true })
+                message.success('已标记暂不设置，可直接发布并扫描')
+              }}
+            >
+              暂不设置
+            </Button>
+          )}
+        </Space>
       </div>
 
       <Alert
@@ -217,6 +242,34 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
           { title: '题型', dataIndex: 'type', width: 64, render: (t: string) => (t === 'single' ? '单选' : '多选') },
           { title: '分值', dataIndex: 'points', width: 64, render: (p: number) => `${p} 分` },
           {
+            title: '给分规则',
+            width: 84,
+            render: (_: unknown, q: Question) => {
+              const tag = formatRuleShortTag(q.rule)
+              return (
+                <Tag
+                  color={tag.color}
+                  title={`${formatRuleSummary(q.rule, q.points)}${readOnly ? '' : '（点击调整规则）'}`}
+                  style={{ marginInlineEnd: 0, cursor: readOnly ? 'default' : 'pointer' }}
+                  onClick={() => {
+                    if (readOnly) return
+                    setRuleModalTarget({
+                      title: `第 ${q.number} 题计分规则`,
+                      questionIds: [q.id],
+                      initialRule: q.rule,
+                      points: q.points,
+                      optionsCount: q.options,
+                      answer: q.answer,
+                      questionType: q.type === 'multiple' ? 'multiple' : 'single',
+                    })
+                  }}
+                >
+                  {tag.label}
+                </Tag>
+              )
+            },
+          },
+          {
             title: '标准答案',
             render: (_: unknown, q: Question) =>
               q.answer?.length ? (
@@ -228,6 +281,25 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
               ),
           },
         ]}
+      />
+      <ObjectiveRuleModal
+        open={!!ruleModalTarget}
+        title={ruleModalTarget?.title || '设置计分规则'}
+        initialRule={ruleModalTarget?.initialRule}
+        points={ruleModalTarget?.points ?? 2}
+        optionsCount={ruleModalTarget?.optionsCount ?? 4}
+        answer={ruleModalTarget?.answer ?? []}
+        questionType={ruleModalTarget?.questionType ?? 'multiple'}
+        onCancel={() => setRuleModalTarget(null)}
+        onConfirm={(nextRule: ObjectiveRule) => {
+          if (!ruleModalTarget) return
+          const idSet = new Set(ruleModalTarget.questionIds)
+          onChangeTemplate({
+            questions: template.questions.map(item => (idSet.has(item.id) ? { ...item, rule: nextRule } : item)),
+          })
+          setRuleModalTarget(null)
+          message.success(`已更新 ${idSet.size} 道题的计分规则`)
+        }}
       />
     </Space>
   )
@@ -244,6 +316,8 @@ function ServerAnswerPanel({
   onOpenTemplate,
 }: ServerProps) {
   const [busy, setBusy] = useState(false)
+  const [ruleSaving, setRuleSaving] = useState(false)
+  const [ruleModalTarget, setRuleModalTarget] = useState<RuleModalTarget | null>(null)
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string[]>>({})
   const { message } = App.useApp()
 
@@ -251,6 +325,7 @@ function ServerAnswerPanel({
     () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [template.questions],
   )
+  const multiObjective = useMemo(() => objectiveQuestions.filter(q => q.type === 'multiple'), [objectiveQuestions])
 
   const syncKey = `${template.id}:${template.scoring_revision ?? 1}:${template.draft_version ?? 0}:${template.answers_deferred ? 1 : 0}:${objectiveQuestions
     .map(q => `${q.id}=${(q.answer || []).join('')}`)
@@ -343,6 +418,23 @@ function ServerAnswerPanel({
     }
   }
 
+  async function saveDraftRules(nextRule: ObjectiveRule) {
+    if (!ruleModalTarget || ruleSaving) return
+    setRuleSaving(true)
+    try {
+      const rules: Record<string, ObjectiveRule> = {}
+      for (const qid of ruleModalTarget.questionIds) rules[qid] = nextRule
+      await send(`/templates/${template.id}/answer-key`, { rules }, 'PUT')
+      setRuleModalTarget(null)
+      await onSaved()
+      message.success(`已更新 ${ruleModalTarget.questionIds.length} 道题的计分规则`)
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setRuleSaving(false)
+    }
+  }
+
   if (!objectiveQuestions.length) {
     return (
       <Empty description="当前题卡不含客观题，无需设置客观题标准答案">
@@ -385,6 +477,26 @@ function ServerAnswerPanel({
         }
         extra={
           <Space wrap size={8}>
+            {isDraft && editableMode && multiObjective.length > 0 && (
+              <Button
+                size={compact ? 'small' : 'middle'}
+                disabled={busy || ruleSaving}
+                onClick={() => {
+                  const first = multiObjective[0]
+                  setRuleModalTarget({
+                    title: `批量设置多选题计分规则（共 ${multiObjective.length} 题）`,
+                    questionIds: multiObjective.map(q => q.id),
+                    initialRule: first.rule || { mode: 'proportional', rounding: 'exact' },
+                    points: first.points,
+                    optionsCount: first.options,
+                    answer: multiObjective.length === 1 ? (draftAnswers[first.id] || first.answer || []) : [],
+                    questionType: 'multiple',
+                  })
+                }}
+              >
+                多选规则
+              </Button>
+            )}
             {editableMode && savedMissing.length > 0 && !meta.deferred && (
               <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
                 暂不设置
@@ -536,9 +648,38 @@ function ServerAnswerPanel({
                   {
                     title: '给分方式',
                     dataIndex: 'rule',
-                    render: (rule: Record<string, unknown>) => (
-                      <Typography.Text type="secondary">{ruleLabel(rule)}</Typography.Text>
-                    ),
+                    render: (rule: Record<string, unknown>, q: Question) => {
+                      const summary = formatRuleSummary(rule, q.points)
+                      if (isDraft && editableMode) {
+                        const tag = formatRuleShortTag(rule)
+                        return (
+                          <Space size={6} wrap>
+                            <Tag
+                              color={tag.color}
+                              style={{ marginInlineEnd: 0, cursor: 'pointer' }}
+                              title="点击调整计分规则"
+                              onClick={() =>
+                                setRuleModalTarget({
+                                  title: `第 ${q.number} 题计分规则`,
+                                  questionIds: [q.id],
+                                  initialRule: rule,
+                                  points: q.points,
+                                  optionsCount: q.options,
+                                  answer: draftAnswers[q.id] || q.answer || [],
+                                  questionType: q.type === 'multiple' ? 'multiple' : 'single',
+                                })
+                              }
+                            >
+                              {tag.label}
+                            </Tag>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              {summary}
+                            </Typography.Text>
+                          </Space>
+                        )
+                      }
+                      return <Typography.Text type="secondary">{summary}</Typography.Text>
+                    },
                   },
                 ]
               : []),
@@ -578,6 +719,18 @@ function ServerAnswerPanel({
           ]}
         />
       </Card>
+      <ObjectiveRuleModal
+        open={!!ruleModalTarget}
+        title={ruleModalTarget?.title || '设置计分规则'}
+        initialRule={ruleModalTarget?.initialRule}
+        points={ruleModalTarget?.points ?? 2}
+        optionsCount={ruleModalTarget?.optionsCount ?? 4}
+        answer={ruleModalTarget?.answer ?? []}
+        questionType={ruleModalTarget?.questionType ?? 'multiple'}
+        confirmLoading={ruleSaving}
+        onCancel={() => setRuleModalTarget(null)}
+        onConfirm={saveDraftRules}
+      />
     </Space>
   )
 }
