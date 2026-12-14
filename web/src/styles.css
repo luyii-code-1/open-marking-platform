@@ -459,3 +459,5 @@
 .tech-q-chip.is-selected.is-gt{border-color:#13c2c2;background:#e6fffb;color:#006d75;font-weight:600}
 .tech-q-chip.is-other{border-style:dashed;color:#94a3b8;background:#fff}
 .tech-special-footer{display:flex;justify-content:flex-end}
+
+.template-config .ant-tabs-tab { padding: 8px 0; font-size: 13px; }

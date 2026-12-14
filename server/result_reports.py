@@ -14,7 +14,7 @@ from .result_filters import (STATUS_NAMES, ResultFilters, has_answer, question_e
                              result_filter_query, unique_answer_rows)
 from .merged_questions import label as question_label
 from .export_tables import worksheet_name, XLSX_TYPE
-from .subject_sections import TECH_SECTION_LABELS, questions_for_section, section_summary
+from .subject_sections import TECH_SECTION_LABELS, questions_for_section, section_summary, question_sections
 
 router = APIRouter(prefix='/api/v1/analysis')
 REPORT_NAMES = {'items':'小题分', 'averages':'小题平均分对比', 'questions':'试题分析', 'ranks':'名次段分析', 'bands':'分数段分析'}
@@ -137,7 +137,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
     for col in col_defs:
         if col['kind'] == 'pool':
             members = [q for q in col['questions'] if q['id'] in allowed_qids]
-            if not members:
+            if not members or (section_key and len(members) != len(col['questions'])):
                 continue
             questions.append({
                 'id': col['anchor_id'],
@@ -145,7 +145,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                 'type': 'subjective',
                 'points': round(sum(float(q.get('points', 0)) for q in members), 2) if section_key and len(members) != len(col['questions']) else col['points'],
                 '_pool_label': col['label'],
-                '_pool_note': '合并池',
+                '_pool_note': '不可拆分' if len({s['key'] for m in col['questions'] for s in question_sections(template,m)}) > 1 else '合并池',
             })
         elif col['question']['id'] in allowed_qids:
             questions.append(col['question'])
@@ -178,7 +178,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
             for q in questions:
                 if q.get('_pool_label'):
                     col = next((c for c in col_defs if c['kind'] == 'pool' and c['label'] == q['_pool_label']), None)
-                    if col and any(m['id'] in sec_ids for m in col['questions']) and col['anchor_id'] not in seen_pool_ids:
+                    if col and all(m['id'] in sec_ids for m in col['questions']) and col['anchor_id'] not in seen_pool_ids:
                         seen_pool_ids.add(col['anchor_id'])
                         sec_items.append(q)
                 elif q['id'] in sec_ids:
@@ -208,7 +208,7 @@ def subtotal(row, questions):
 
 def qtitle(q):
     if q.get('_pool_label'):
-        return f"第{q['_pool_label']}题（{q['points']:g}分，合并池）"
+        return f"第{q['_pool_label']}题（{q['points']:g}分，{q.get('_pool_note', '合并池')}）"
     name={'single':'单选','multiple':'多选','subjective':'第'}[q['type']]+question_label(q)
     return f"{name}{'题' if q['type']=='subjective' else ''}（{q['points']:g}分{'，合计' if q.get('parts') else ''}）"
 

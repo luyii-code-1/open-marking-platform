@@ -546,7 +546,7 @@ export function Exceptions({
                 {canReview && <>
                   <Button type="primary" disabled={isPurged || busy} onClick={() => selectReviewAction('review')}>{reviewActions.review}</Button>
                   <Button disabled={isPurged || busy} onClick={() => selectReviewAction('assign')}>{reviewActions.assign}</Button>
-                  {isSystemAdmin && <Button danger disabled={busy} onClick={() => selectReviewAction('force')}>{reviewActions.force}</Button>}
+                  {isSystemAdmin && <Button danger disabled={busy} onClick={() => subjective?.scoring_mode === 'split' ? message.warning('分项给分池请改派后通过分项评阅提交完整得分') : selectReviewAction('force')}>{reviewActions.force}</Button>}
                 </>}
                 {hasPageWork && (
                   <Button

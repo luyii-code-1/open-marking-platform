@@ -69,6 +69,8 @@ def inspect(db, template_id, body):
         if body.action == 'regrade' and (queue or not reviewer_available(task, assignments.get(task['question_id'])) or not get_reviewer(db, task['user_id'])):
             raise HTTPException(409, '所选评分已在回评队列，或原评阅人已不在阅卷池')
         question = questions[task['question_id']]
+        if question.get('scoring_mode') == 'split' and body.action != 'regrade':
+            raise HTTPException(422, '分项给分池请使用分项评阅修改得分')
         allocation = db.execute("""SELECT round FROM review_allocations
             WHERE template_id=? AND submission_id=? AND question_id=? AND user_id=? ORDER BY round LIMIT 1""",
             (template_id, task['submission_id'], task['question_id'], task['user_id'])).fetchone()

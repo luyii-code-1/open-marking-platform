@@ -26,6 +26,7 @@ class Decision:
     after: int | None
     clear_arbitration: bool
     rebuild_allocation: bool
+    final_sub: dict | None = None
 
     def preview(self):
         return {'task_id': self.task_id, 'score_before': None, 'score_after': None,
@@ -118,6 +119,8 @@ def inspect(db, template_id, body):
 def calculate(submission, question, task_id, tasks, allocations, before, action, selected, score):
     active = [task for task in tasks if task['status'] != 'invalidated']
     if action == 'force':
+        if question.get('scoring_mode') == 'split':
+            raise HTTPException(422, '分项给分池请提交完整分项得分，当前入口不支持核定总分')
         amount = review_amount(score)
         validate_review_amount(question, amount)
         retired = [task for task in active if task['status'] != 'completed']
@@ -134,10 +137,15 @@ def calculate(submission, question, task_id, tasks, allocations, before, action,
                or (depends_on_ordinary and rounds[task['id']] == 3)]
     retired_ids = {task['id'] for task in retired}
     remaining = [{**task, 'review_round': rounds[task['id']]} for task in completed if task['id'] not in retired_ids]
-    after = adopted_score(question, remaining)
+    final_sub = None
+    if question.get('scoring_mode') == 'split':
+        from ..review_pools import compute_final_pool_scores
+        after, final_sub = compute_final_pool_scores(question, remaining)
+    else:
+        after = adopted_score(question, remaining)
     clear_arbitration = entire_answer or depends_on_ordinary or any(rounds[task['id']] == 3 for task in retired)
     rebuild = any(task.get('exception_assignment') and rounds[task['id']] != 3 for task in (tasks if entire_answer else retired))
-    return Decision(submission, question, task_id, tasks, retired, before, after, clear_arbitration, rebuild)
+    return Decision(submission, question, task_id, tasks, retired, before, after, clear_arbitration, rebuild, final_sub)
 
 
 def apply(db, decisions, actor, action, reason, operation_id):
@@ -175,6 +183,9 @@ def apply(db, decisions, actor, action, reason, operation_id):
         for task in decision.retired:
             retire_review_task(db, task, actor, audit_action=audit_action, audit_details=audit)
         clear_pool_results(db, submission_id, decision.question, decision.after, clear_sub_scores=True)
+        if decision.question.get('scoring_mode') == 'split':
+            from ..review_pools import persist_pool_results
+            persist_pool_results(db, submission_id, None, None, decision.question, decision.after, decision.final_sub)
         if decision.clear_arbitration:
             db.execute('DELETE FROM review_allocations WHERE submission_id=? AND question_id=? AND round=3',
                        (submission_id, question_id))

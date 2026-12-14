@@ -95,7 +95,15 @@ def put(db, kind, body, actor=None, *, audit_action=None, audit_details=None):
     writable(db, kind, body)
     from .identifiers import canonical,template_questions
     canonical(body['id'])
-    if kind=='templates':template_questions(db,body,json.loads(old['body']) if old else None)
+    if kind=='templates':
+        template_questions(db,body,json.loads(old['body']) if old else None)
+        previous=json.loads(old['body']) if old else {}
+        if (previous.get('subject_sections') != body.get('subject_sections')
+                or [(q.get('id'),q.get('number'),q.get('group_items')) for q in previous.get('questions',[])] != [(q.get('id'),q.get('number'),q.get('group_items')) for q in body.get('questions',[])]):
+            from copy import deepcopy
+            from .review_pools import validate_pool_assignment
+            for assignment in find(db,'assignments',template_id=body['id']):
+                validate_pool_assignment(db,body,deepcopy(assignment))
     encoded=json.dumps(body,ensure_ascii=False)
     if old:
         db.execute('UPDATE objects SET body=? WHERE id=?',(encoded,body['id']))

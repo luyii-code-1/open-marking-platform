@@ -6,6 +6,7 @@ export type ReviewRecordOption = {
 }
 
 export type ReviewRecordItem = {
+  scoring_mode?: string | null
   id: string
   submission_id: string
   candidate_number: string

@@ -37,8 +37,7 @@ def preview(db,identifier,body):
         q=by_id.get(change['id']) if isinstance(change.get('id'),str) else None
         if not q or q['type']=='subjective' or q['id'] in seen:raise HTTPException(422,'题目无效或重复')
         seen.add(q['id']);q.update(change)
-    # Legacy clients opened the initial answer key before versioned edits were introduced.
-    expected = body.get('expected_scoring_revision', 1)
+    expected = body.get('expected_scoring_revision')
     if type(expected) is not int or expected != template.get('scoring_revision', 1):
         raise HTTPException(409, '答案或评分规则已更新，请刷新题卡后重新调整')
     errors=issues(updated,complete=True)
@@ -91,11 +90,11 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
         if template['status'] not in ('draft','published','superseded'):
             raise HTTPException(409,'当前题卡状态不支持设置答案')
         expected_draft = body.get('expected_draft_version')
-        if is_draft and expected_draft is not None:
+        if is_draft:
             if type(expected_draft) is not int or expected_draft != template.get('draft_version', 0):
                 raise HTTPException(409, '草稿已在其他窗口更新，请刷新核对后再保存')
         expected_rev = body.get('expected_scoring_revision')
-        if not is_draft and expected_rev is not None:
+        if not is_draft:
             if type(expected_rev) is not int or expected_rev != template.get('scoring_revision', 1):
                 raise HTTPException(409, '答案配置已在其他窗口更新，请刷新后再保存')
         if has_rules and not is_draft:

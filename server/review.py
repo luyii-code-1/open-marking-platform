@@ -748,6 +748,8 @@ def retire_review_task(db, task, actor, *, audit_action=None, audit_details=None
 
 def set_subjective_override(db, submission, question, tasks, actor, amount, previous_final, reason, **context):
     from .review_pools import clear_pool_results
+    if question.get('scoring_mode') == 'split':
+        raise HTTPException(422, '分项给分池须通过分项评阅提交完整得分，当前核定入口不支持单独修改总分')
     question_id = question.get('anchor_id', question['id'])
     pool_qids = set(question.get('question_ids') or [question_id])
     override = {k: v for k, v in submission.get('subjective_overrides', {}).items() if k not in pool_qids}
@@ -1046,6 +1048,9 @@ def exception_details(identifier:str,current=Depends(admin)):
                           if source and source.get('template_id')),None)
         template=get(db,template_id,'templates')
         question=next((q for q in (template or {}).get('questions',[]) if task and q['id']==task['question_id']),None)
+        if question:
+            from .review_pools import assignment_for_question, pool_effective_config
+            question=pool_effective_config(template, assignment_for_question(db, template_id, question['id'])) or question
         subjective=question and question['type']=='subjective' and item['kind']=='exception'
         current_task=get(db,item.get('review_action',{}).get('task_id'),'tasks') or task
         student=(submission or {}).get('student_snapshot') or get(db,(submission or {}).get('student_id'),'students')
@@ -1066,7 +1071,7 @@ def exception_details(identifier:str,current=Depends(admin)):
             'grade': (get(db,(group or {}).get('grade_id'),'grades') or {}).get('name'),
             'candidate_number': (submission or page or {}).get('candidate_number'),
             'student_name': (student or {}).get('name'),
-            'subjective_question': {'label':question_label(question),'points':question['points'],'step':question.get('step',.5)} if subjective else None,
+            'subjective_question': {'scoring_mode':question.get('scoring_mode'), 'label':question_label(question),'points':question['points'],'step':question.get('step',.5)} if subjective else None,
         }
         if subjective and submission:
             from .reviews.exceptions import current_source, review_state
@@ -1159,6 +1164,20 @@ def results_for(db,group_id,current,convert_scores=True):
     if is_statistics_group(db,group):raise HTTPException(404,'请选择考试项目查看成绩')
     allowed_classes=result_class_scope(db,group,current)
     rows=card_result_rows(db,group,convert_scores)
+    from .review_pools import result_columns_for_template
+    enriched=[]
+    projection_cache={}
+    from .subject_sections import score_projection
+    for row in rows:
+        if '_section_member_ids' not in row:
+            sub=get(db,row.get('submission_id'),'submissions') if row.get('submission_id') else None
+            tid=(sub or {}).get('template_id') or group.get('template_id')
+            if tid not in projection_cache:
+                tpl=get(db,tid,'templates') if tid else None
+                projection_cache[tid]=score_projection(tpl,find(db,'assignments',template_id=tid)) if tpl else {}
+            row={**row, **projection_cache[tid]}
+        enriched.append(row)
+    rows=enriched
     from .class_memberships import score_rows
     return score_rows(db,group,rows,allowed_classes)
 
@@ -1214,10 +1233,12 @@ def card_result_rows(db,group,convert_scores=True):
                 'class_name':student.get('class_name',label.get('class_name',cls.get('name',student['class_id']))),
                 'grade':student.get('grade',label.get('grade',cls.get('grade'))),
                 'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
+    from .subject_sections import score_projection
     output=[]
     versions={}
     assignments_by_tid={}
     cols_by_tid={}
+    projections_by_tid={}
     is_published=bool(group.get('frozen'))
     for submission in find(db,'submissions',group_id=group_id):
         student=submission.get('student_snapshot') or require(db,submission['student_id'],'students')
@@ -1226,6 +1247,7 @@ def card_result_rows(db,group,convert_scores=True):
             versions[tid]=require(db,tid,'templates')
             assignments_by_tid[tid]=find(db,'assignments',template_id=tid)
             cols_by_tid[tid]=result_columns_for_template(versions[tid],assignments_by_tid[tid])
+            projections_by_tid[tid]=score_projection(versions[tid],assignments_by_tid[tid])
         questions=versions[tid]['questions']
         col_defs=cols_by_tid[tid]
         read_options=submission['status']!='absent' and any(q['type']!='subjective' and q.get('answer') and q['id'] not in submission.get('objective_overrides',{}) for q in questions)
@@ -1247,8 +1269,6 @@ def card_result_rows(db,group,convert_scores=True):
             elif col['kind']=='split_question':
                 if submission['status']=='absent':
                     val=0
-                elif (forced := submission.get('subjective_overrides', {}).get(col['question']['id'])) is not None:
-                    val=forced
                 else:
                     rr_anchor=rr_rows.get(col['anchor_id'])
                     if rr_anchor and rr_anchor[1] and col['split_item_id'] in rr_anchor[1]:
@@ -1278,7 +1298,7 @@ def card_result_rows(db,group,convert_scores=True):
         scored_values=[v for v in scores.values() if v is not None]
         scored_total=0 if submission['status']=='absent' else (sum(scored_values)/100 if scored_values else None)
         row_status='absent' if submission['status']=='absent' else 'completed' if ready else 'pending'
-        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},**({'sub_scores':sub_scores_map} if sub_scores_map else {}),'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(col_defs),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
+        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),**projections_by_tid[tid], 'scores':{k:v/100 if v is not None else None for k,v in scores.items()},**({'sub_scores':sub_scores_map} if sub_scores_map else {}),'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(col_defs),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
     if members is not None:
         seen={r['student_id'] for r in output}
         template=get(db,group.get('template_id'),'templates') or {'questions':[]}

@@ -52,6 +52,8 @@ def pending_review_round(question, completed_rounds, has_result):
 
 def query(db, template, group, *, page, limit, question_id, reviewer_id, round_number, text):
     questions = {q['id']: q for q in template['questions'] if q['type'] == 'subjective'}
+    from ..review_pools import assignment_for_question, pool_effective_config
+    questions={qid: pool_effective_config(template, assignment_for_question(db, template['id'], qid)) or q for qid,q in questions.items()}
     base = f' WHERE {RECORD_FILTER}'
     values = [template['id']]
     if question_id:
@@ -117,11 +119,11 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
             'round': review_round(task, question or {'review_mode': 'unknown'}, row['round']),
             'status': task['status'], 'score': as_points(task['score_cents']), 'final_score': as_points(row['final_cents']),
             'pending_round': pending_round, 'manual_final': row['manual_final'],
-            'can_manage_answer': actionable, 'answer_slice_id': row['answer_slice_id'],
+            'scoring_mode': question.get('scoring_mode') if question else None, 'can_manage_answer': actionable, 'answer_slice_id': row['answer_slice_id'],
             'answer_image_url': f"/api/v1/analysis/groups/{group['id']}/answers/{task['submission_id']}/{task['question_id']}/image" if actionable else None,
             'score_revision': task.get('score_revision', 0), 'points': question['points'] if question else None,
             'step': question.get('step', .5) if question else None, 'queued': row['queued'] is not None,
-            'can_edit': eligible, 'can_regrade': eligible and not row['manual_final'] and row['queued'] is None and reviewer_available(task, assignments.get(task['question_id'])),
+            'can_edit': eligible and question.get('scoring_mode') != 'split', 'can_regrade': eligible and not row['manual_final'] and row['queued'] is None and reviewer_available(task, assignments.get(task['question_id'])),
         })
     return {'items': items, 'total': total, 'frozen': bool(group.get('frozen')),
             'questions': [{'id': qid, 'label': question_label(q)} for qid, q in questions.items()],

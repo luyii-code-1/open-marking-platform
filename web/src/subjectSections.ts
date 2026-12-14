@@ -24,7 +24,7 @@ export const TECH_SECTION_LABELS: Record<SubjectSectionKey, string> = {
 }
 
 export function isTechnologySubject(name?: string | null): boolean {
-  return Boolean(name && TECHNOLOGY_SUBJECTS.has(name.trim()))
+  return Boolean(name && (TECHNOLOGY_SUBJECTS.has(name.trim()) || name.trim().includes('技术')))
 }
 
 export function normalizeSubjectSections(raw?: SubjectSection[] | null): SubjectSection[] | undefined {

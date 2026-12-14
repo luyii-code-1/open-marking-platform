@@ -184,6 +184,11 @@ def validate_pool_assignment(db, template, assignment):
         raise HTTPException(422, '给分方式无效')
     assignment['scoring_mode'] = scoring_mode
 
+    from .subject_sections import question_sections
+    member_sections = {q['id']: {s['key'] for s in question_sections(template, q)} for q in members}
+    crosses_sections = len(set().union(*member_sections.values())) > 1
+    if crosses_sections and scoring_mode != 'split':
+        raise HTTPException(422, '跨技术分科的合并池须使用分项给分并绑定题目')
     total_cents = sum(cents(q['points']) for q in members)
     if scoring_mode == 'split':
         raw_items = assignment.get('split_items')
@@ -235,6 +240,9 @@ def validate_pool_assignment(db, template, assignment):
             sum_cents += max_cents
         if sum_cents != total_cents:
             raise HTTPException(422, f'各给分项满分之和（{sum_cents / 100:g}）须等于分配池总满分（{total_cents / 100:g}）')
+        if crosses_sections:
+            if seen_bound_qids != qset or any(not it.get('question_ids') or len(set().union(*(member_sections[qid] for qid in it['question_ids']))) != 1 for it in cleaned_items):
+                raise HTTPException(422, '跨分科池的每个给分项须绑定同一分科的题目并覆盖全部成员')
         assignment['split_items'] = cleaned_items
     else:
         assignment.pop('split_items', None)
@@ -416,16 +424,18 @@ def result_columns_for_template(template, assignments):
             split_entries = []
             for it in cfg['split_items']:
                 bqids = it.get('question_ids') or []
-                if len(bqids) == 1:
+                if bqids:
                     q_obj = next((m for m in cfg['members'] if m['id'] == bqids[0]), None)
                     if q_obj:
-                        mapped_qids.add(q_obj['id'])
+                        mapped_qids.update(bqids)
+                        q_obj = {**q_obj, 'points':it['max_points'], **({'_pool_label':it['label']} if len(bqids)>1 else {})}
                         split_entries.append({
                             'kind': 'split_question',
                             'question': q_obj,
                             'label': question_label(q_obj),
                             'anchor_id': cfg['anchor_id'],
                             'split_item_id': it['id'],
+                            'member_ids': bqids,
                             'points': it['max_points'],
                         })
             if len(mapped_qids) == len(cfg['members']):

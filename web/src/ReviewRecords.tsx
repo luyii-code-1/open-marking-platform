@@ -207,6 +207,10 @@ export function ReviewRecords({
   }
 
   function openOperation(draft: OperationDraft) {
+    if (['force', 'change', 'restore'].includes(draft.action) && draft.rows.some(row => row.scoring_mode === 'split')) {
+      message.warning('分项给分池请通过分项评阅提交完整得分')
+      return
+    }
     setOperation(draft)
     setResetScope(undefined)
     setReason('')

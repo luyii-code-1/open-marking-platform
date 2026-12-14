@@ -82,7 +82,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
     scope_rows = _mark_other_card_duplicates(db, group, current, scope_rows)
     if section_key:
-        scope_rows = [project_row_to_section(r, active_questions) for r in scope_rows]
+        scope_rows = [project_row_to_section(r, active_questions, section_key) for r in scope_rows]
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
     project_schools=list(project.get('school_tags') or [])
@@ -114,6 +114,16 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         cohort=[r for r in rows if r['class_id']==cid]
         by_class.append({'id':cid,'name':cohort[0]['class_name'],'grade':cohort[0]['grade'],**summarize(cohort)})
     unique_rows=unique_answer_rows(rows)
+    from .review_pools import result_columns_for_template
+    allowed_ids={q['id'] for q in active_questions}
+    score_questions=[]
+    for col in result_columns_for_template(template,find(db,'assignments',template_id=template['id'])):
+        if col['kind']=='pool':
+            if all(q['id'] in allowed_ids for q in col['questions']):
+                score_questions.append({'id':col['anchor_id'],'number':col['questions'][0]['number'],'type':'subjective','points':col['points'],'_pool_label':col['label']})
+        elif col['question']['id'] in allowed_ids:
+            score_questions.append(col['question'])
+    active_questions=score_questions
     questions=[]
     for q in active_questions:
         values=[r['scores'][question_label(q)] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
@@ -186,7 +196,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     if not section_key and configured_sections:
         for sec in configured_sections:
             sec_qs = questions_for_section(template, sec['key'])
-            sec_rows = [project_row_to_section(r, sec_qs) for r in unique_rows]
+            sec_rows = [project_row_to_section(r, sec_qs, sec['key']) for r in unique_rows]
             sec_full = sec['points']
             sec_vals = [
                 v
@@ -672,7 +682,7 @@ def question_score_table(db, group, students, title, *, section=None):
     template = get(db, group.get('template_id'), 'templates') or {}
     if section:
         qs = questions_for_section(template, section)
-        labels = [question_label(q) for q in qs]
+        labels = list(dict.fromkeys(label for row in students for label in row['scores'])) or [question_label(q) for q in qs]
     else:
         label_set = {question_label(q) for q in template.get('questions', [])}
         for row in students:
@@ -683,7 +693,7 @@ def question_score_table(db, group, students, title, *, section=None):
     headings = ['准考证号', '姓名', '班级', '状态', '总分', '赋分']
     for label in labels:
         combined = '～' in label or '、' in label
-        headings.append(f'第{label}题' + ('（合计）' if combined else ''))
+        headings.append(f'第{label}题' + ('（不可拆分）' if any(label in row.get('unsplittable_pools', []) for row in students) else '（合计）' if combined else ''))
     headings.extend(['年级', '考场'])
 
     def student_rows():
@@ -710,7 +720,7 @@ def export_results(group_id: str, room_tag_id: str | None = None, section: str |
         if section_key:
             template = require(db, group.get('template_id'), 'templates')
             sec_qs = questions_for_section(template, section_key)
-            rows = [project_row_to_section(r, sec_qs) for r in rows]
+            rows = [project_row_to_section(r, sec_qs, section_key) for r in rows]
         students = filter_rows(rows,filters,room_tag_id,_project_schools(db, group))
         table = question_score_table(db, group, students, '小题分', section=section_key)
     return table_response(table, 'results', format)

@@ -520,7 +520,7 @@ export function TeacherTemplateWorkbench({
   const note = notes.find(n => n.id === noteId && n.page === page)
   const total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
   const meta = statusMeta[row.status] || { label: row.status, color: 'default' }
-  const isTech = isTechnologySubject(value.subject_name || row.target_subject_name)
+  const isTech = ([value.subject_name, row.subject_name, row.target_subject_name].some(isTechnologySubject) || Boolean(value.subject_sections?.length))
   const techAnalysis = useMemo(() => analyzeSubjectSections(value), [value])
 
   const setup = (
@@ -777,7 +777,7 @@ export function TeacherTemplateWorkbench({
             />
             {value.external_sheet && isTech && (
               <Button onClick={() => setSpecialDrawerOpen(true)}>
-                特殊设定
+                技术分科
               </Button>
             )}
             {!readOnly && !value.external_sheet && (
@@ -912,6 +912,7 @@ export function TeacherTemplateWorkbench({
       <div className="template-workbench">
         <Card className="template-config">
           <Tabs
+            tabBarGutter={12}
             activeKey={pane}
             onChange={key => {
               setEditing(null)
@@ -921,7 +922,7 @@ export function TeacherTemplateWorkbench({
               if (key === 'subjective' && question?.type !== 'subjective') setQuestionId(subjective[0]?.id || '')
             }}
             items={[
-              { key: 'setup', label: '底版与链接', children: setup },
+              { key: 'setup', label: '底版', children: setup },
               {
                 key: 'objective',
                 label: '选择题',
@@ -1117,12 +1118,7 @@ export function TeacherTemplateWorkbench({
                 key: 'special',
                 label: (
                   <Space size={4}>
-                    <span>特殊设定</span>
-                    {techAnalysis.configured && (
-                      <Tag color={techAnalysis.valid ? 'blue' : 'orange'} style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 4 }}>
-                        {techAnalysis.valid ? '已分科' : '待完善'}
-                      </Tag>
-                    )}
+                    <span>技术分科</span>
                   </Space>
                 ),
                 children: (
@@ -1360,7 +1356,7 @@ export function TeacherTemplateWorkbench({
       )}
 
       {value.external_sheet && isTech && (
-        <Drawer title="技术学科特殊设定" width={480} open={specialDrawerOpen} onClose={() => setSpecialDrawerOpen(false)}>
+        <Drawer title="技术分科" width={480} open={specialDrawerOpen} onClose={() => setSpecialDrawerOpen(false)}>
           <SubjectSpecialSettings
             template={value}
             readOnly={readOnly || saving}

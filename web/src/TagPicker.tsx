@@ -12,7 +12,7 @@ export type TagOption<T extends string | number = string> = {
 }
 
 export const GRADE_PRESETS = ['高一', '高二', '高三']
-export const SUBJECT_PRESETS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理']
+export const SUBJECT_PRESETS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '技术']
 
 const COLOR_SWATCH: Record<string, string> = {
   blue: '#1677ff',

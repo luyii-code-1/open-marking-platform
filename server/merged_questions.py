@@ -11,6 +11,8 @@ BLOCK_FIELDS=(*PRINT_FIELDS[2:], 'print_label', 'note', 'show_number')
 
 
 def label(question):
+    if question.get('_pool_label'):
+        return question['_pool_label']
     group_items=question.get('group_items')
     if isinstance(group_items, list) and len(group_items) >= 2:
         return format_number_ranges([item.get('number') for item in group_items], range_sep='～') or str(question.get('number', ''))

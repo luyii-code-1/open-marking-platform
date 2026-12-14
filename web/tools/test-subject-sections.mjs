@@ -29,6 +29,7 @@ const {
 assert.equal(isTechnologySubject('技术'), true)
 assert.equal(isTechnologySubject(' 信息技术 '), true)
 assert.equal(isTechnologySubject('通用技术'), true)
+for (const name of ['高三技术', '选考技术', '技术（选考）']) assert.equal(isTechnologySubject(name), true)
 assert.equal(isTechnologySubject('物理'), false)
 assert.equal(isTechnologySubject(null), false)
 

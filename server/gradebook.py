@@ -236,7 +236,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         tpl = group_templates.get(g['id'])
         if section_key and tpl:
             sec_qs = questions_for_section(tpl, section_key)
-            rows = [project_row_to_section(r, sec_qs) for r in rows]
+            rows = [project_row_to_section(r, sec_qs, section_key) for r in rows]
         subject = subjects[g['subject_id']]
         subject_columns[subject['id']] = f"{subject['name']}（{TECH_SECTION_LABELS[section_key]}）" if section_key else subject['name']
         g_secs = group_sections_map.get(g['id'], [])
@@ -292,8 +292,11 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
+            row['_sec_labels'] = {}
             if sec_q_labels:
-                student.setdefault('_sec_labels', {})[subject['id']] = sec_q_labels
+                for sec in g_secs:
+                    col_key = f"{subject['id']}:sec:{sec['key']}"
+                    row['_sec_labels'][col_key] = list(project_row_to_section(row, questions_for_section(tpl, sec['key']), sec['key'])['scores'])
             for number, score in row['scores'].items():
                 key = g['id']+':'+str(number)
                 question_columns[key] = subject['name']+' / '+g['name']+' / 第'+str(number)+'题'
@@ -336,7 +339,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             raw_value = None if is_dup else effective_raw
             value = raw_value if metric == 'raw' else (None if is_dup else (row.get('converted_score') if row.get('total') is not None else None))
             student[sid] = value
-            for col_key, lbls in sec_labels_by_subj.get(sid, {}).items():
+            for col_key, lbls in row.get('_sec_labels', {}).items():
                 if is_dup or row.get('status') in ('duplicate_subject', 'unscanned'):
                     student[col_key] = None
                 elif row.get('status') == 'absent':

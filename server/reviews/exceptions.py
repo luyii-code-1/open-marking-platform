@@ -108,6 +108,8 @@ def apply(db, item, body, current):
 
     source, submission, template, question, group = target(db, item)
     _ensure_group_unlocked(group)
+    if question.get('scoring_mode') == 'split' and action in ('force', 'review'):
+        raise HTTPException(422, '分项给分池请改派后通过分项评阅提交完整得分')
     sid, qid = submission['id'], question['id']
     version, tasks, previous, assignments = review_state(db, item, submission, question)
     if body.get('review_version') != version:

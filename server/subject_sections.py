@@ -22,7 +22,7 @@ TECH_SECTION_LABELS = dict(TECH_SECTIONS)
 
 
 def is_technology_subject(name: str | None) -> bool:
-    return bool(name and name.strip() in TECHNOLOGY_SUBJECTS)
+    return bool(name and (name.strip() in TECHNOLOGY_SUBJECTS or '技术' in name.strip()))
 
 
 def normalize_subject_sections(raw) -> list[dict]:
@@ -219,9 +219,13 @@ def validate_subject_sections(template: dict, *, complete: bool = False) -> list
     return errors
 
 
-def project_row_to_section(row: dict, section_questions: list[dict]) -> dict:
+def project_row_to_section(row: dict, section_questions: list[dict], section_key=None) -> dict:
     """Project one student's score row onto a technology section (raw scores only, never converted)."""
-    labels = [question_label(q) for q in section_questions]
+    ids = set(row['_section_member_ids'].get(section_key, [])) if section_key and '_section_member_ids' in row else {q['id'] for q in section_questions}
+    members = row.get('_score_members')
+    labels = ([label for label, qids in members.items() if qids and set(qids) <= ids]
+              if members is not None else [question_label(q) for q in section_questions])
+    unsplittable = [label for label, qids in (members or {}).items() if set(qids) & ids and not set(qids) <= ids]
     raw_scores = row.get('scores') or {}
     sub_scores = row.get('sub_scores') or {}
     sec_scores = {lbl: raw_scores.get(lbl) for lbl in labels if lbl in raw_scores or row.get('status') in ('completed', 'pending')}
@@ -231,7 +235,8 @@ def project_row_to_section(row: dict, section_questions: list[dict]) -> dict:
         **row,
         'converted_score': None,
         'scores': sec_scores,
-        'total_questions': len(section_questions),
+        'total_questions': len(labels),
+        'unsplittable_pools': unsplittable,
     }
     if sec_sub_scores:
         base['sub_scores'] = sec_sub_scores
@@ -253,14 +258,14 @@ def project_row_to_section(row: dict, section_questions: list[dict]) -> dict:
         base.update(
             total=0 if row.get('total') == 0 else None,
             scored_total=0 if row.get('scored_total') == 0 else None,
-            scored_questions=len(section_questions) if row.get('total') == 0 else 0,
+            scored_questions=len(labels) if row.get('total') == 0 else 0,
             partial=False,
             scores={lbl: 0 for lbl in labels} if row.get('total') == 0 else {lbl: None for lbl in labels},
         )
         return base
 
     present = [raw_scores.get(lbl) for lbl in labels if raw_scores.get(lbl) is not None]
-    if section_questions and len(present) == len(section_questions):
+    if labels and len(present) == len(labels):
         total = round(sum(float(v) for v in present), 2)
         base.update(
             status='completed',
@@ -287,3 +292,13 @@ def project_row_to_section(row: dict, section_questions: list[dict]) -> dict:
             partial=False,
         )
     return base
+
+
+def score_projection(template, assignments):
+    """Attach score-column ownership using only IDs, with no answer-key data."""
+    from .review_pools import result_columns_for_template
+    cols = result_columns_for_template(template, assignments)
+    members = {c['label']: c.get('member_ids') or ([q['id'] for q in c['questions']] if c['kind'] == 'pool' else [c['question']['id']]) for c in cols}
+    sections = {sec['key']: [q['id'] for q in questions_for_section(template, sec['key'])] for sec in active_sections(template)}
+    unsplittable = [label for label, ids in members.items() if len([key for key, qids in sections.items() if set(ids) & set(qids)]) > 1]
+    return {'_score_members': members, '_section_member_ids': sections, 'unsplittable_pools': unsplittable}
