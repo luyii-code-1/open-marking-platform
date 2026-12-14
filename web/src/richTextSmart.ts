@@ -83,8 +83,23 @@ function serializeStyle(style: Record<string, string>): string {
     .join('; ')
 }
 
+function stripHtmlComments(input: string): string {
+  let result = input
+  while (true) {
+    const start = result.indexOf('<!--')
+    if (start === -1) break
+    const end = result.indexOf('-->', start + 4)
+    if (end === -1) {
+      result = result.slice(0, start)
+      break
+    }
+    result = result.slice(0, start) + result.slice(end + 3)
+  }
+  return result
+}
+
 export function parseHtmlNodes(html: string): SmartNode[] {
-  const cleaned = stripZeroWidth(html || '').replace(/<!--[\s\S]*?-->/g, '')
+  const cleaned = stripHtmlComments(stripZeroWidth(html || ''))
   const root: { tag: string; children: SmartNode[] } = { tag: 'root', children: [] }
   const stack: { tag: string; attrs: Record<string, string>; style: Record<string, string>; children: SmartNode[] }[] = [
     { tag: 'root', attrs: {}, style: {}, children: root.children },

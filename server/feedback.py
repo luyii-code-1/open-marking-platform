@@ -1,5 +1,6 @@
 """Site-owned Zoho Desk feedback widget for signed-in workspaces."""
 from html import unescape
+from html.parser import HTMLParser
 import json
 import re
 from urllib.parse import parse_qsl, urlsplit
@@ -50,13 +51,41 @@ def _iframe_url(url):
             f'&xnQsjsdp={key}&mode=showNewWidget&displayType=iframe')
 
 
+class _EmbedSrcParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.src = None
+        self._done = False
+
+    def handle_starttag(self, tag, attrs):
+        if self._done:
+            return
+        self._done = True
+        if tag.lower() not in ('iframe', 'script'):
+            return
+        for name, val in attrs:
+            if name.lower() == 'src' and val is not None and not any(ch in val for ch in '<>"\''):
+                self.src = val
+                return
+
+
+def _extract_embed_src(value):
+    lowered = value.lower()
+    if not (lowered.startswith(('<iframe', '<script')) and len(value) > 7 and value[7].isspace()):
+        return None
+    parser = _EmbedSrcParser()
+    parser.feed(value)
+    parser.close()
+    return parser.src
+
+
 def resolve_url(value):
     value = value.strip()
     if not value:
         return ''
     # Extract only the src. Never execute markup or fetch an admin-supplied URL directly.
-    tag = re.match(r"""<(?:iframe|script)\s+[^>]*?\bsrc\s*=\s*(["'])([^"'<>]+)\1""", value, re.I)
-    url = unescape(tag[2] if tag else value)
+    embedded_src = _extract_embed_src(value)
+    url = embedded_src if embedded_src is not None else unescape(value)
     path, params = _parts(url)
     if path == '/support/fbw':
         return _iframe_url(url)

@@ -242,17 +242,18 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
 
   useEffect(() => {
     const items = templateNotices.filter(item => item.kind === 'login_advice')
+    const toastSeenKey = `omp-notice-toast-shown:${userId}`
     if (!items.length) {
       notification.destroy('login-advice')
+      try { sessionStorage.removeItem(toastSeenKey) } catch {}
       return
     }
     const timer = window.setTimeout(() => {
-      const seenKey = `omp-login-advice:${userId}`
       const marker = noticeKey(advice[0])
-      try { if (sessionStorage.getItem(seenKey) === marker) return } catch {}
+      try { if (sessionStorage.getItem(toastSeenKey) === '1') return } catch {}
       if (announcedAdvice.current === marker) return
       announcedAdvice.current = marker
-      try { sessionStorage.setItem(seenKey, marker) } catch {}
+      try { sessionStorage.setItem(toastSeenKey, '1') } catch {}
       notification.info({
         key: 'login-advice',
         message: items.length === 1 ? items[0].title : '账号安全建议',

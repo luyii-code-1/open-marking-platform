@@ -72,6 +72,7 @@ const {
   applySmartRecognition,
   applyAutoFormat,
   parseContinuationPrefix,
+  parseHtmlNodes,
 } = await import(smartUrl)
 
 // 1. Auto-indent: prose gets 2-char first-line indent, numbered items get hanging indent, manual leading spaces removed
@@ -115,5 +116,10 @@ assert.deepEqual(parseContinuationPrefix('（1）第一小问'), { matched: '（
 assert.deepEqual(parseContinuationPrefix('（2）'), { matched: '（2）', nextPrefix: '（3）', isEmptyItem: true })
 assert.deepEqual(parseContinuationPrefix('1. 题干'), { matched: '1. ', nextPrefix: '2. ', isEmptyItem: false })
 assert.deepEqual(parseContinuationPrefix('① 选项'), { matched: '① ', nextPrefix: '② ', isEmptyItem: false })
+
+// Nested & unclosed HTML comments stripped completely
+assert.deepEqual(parseHtmlNodes('<p>a<!<!---->--evil-->b<!--unclosed</p>'), [
+  { kind: 'element', tag: 'p', attrs: {}, style: {}, children: [{ kind: 'text', text: 'ab' }] },
+])
 
 console.log('Rich text formatting & smart layout passed: embedded font mapping, safe colors/units, enclosed text, undo/redo, auto-indent, auto-format, and smart recognition')
