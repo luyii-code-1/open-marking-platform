@@ -18,7 +18,7 @@ import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions
 import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr } from './questionNumbers'
 import { SubjectiveGroupBar } from './SubjectiveGroupModal'
 import { moveObjectiveGroup } from './objectiveLayout'
-import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge } from './sheetEditing'
+import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, type QuestionMetaPatch } from './sheetEditing'
 import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
@@ -188,7 +188,7 @@ export function TeacherTemplateWorkbench({
     message.warning('请核对文字对应的题区或版面位置后重新编辑')
   }
 
-  function updateTextMeta(target: TextTarget, meta: { lines?: number; points?: number; note?: string }) {
+  function updateTextMeta(target: TextTarget, meta: QuestionMetaPatch) {
     const update = applyQuestionMeta(draft.value, target, meta)
     if (update) change(update)
   }

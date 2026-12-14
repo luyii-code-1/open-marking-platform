@@ -31,7 +31,7 @@ import { splitQuestions, questionNumbers, questionLabel } from './mergeQuestions
 import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr } from './questionNumbers'
 import { SubjectiveGroupBar } from './SubjectiveGroupModal'
 import { moveObjectiveGroup, syncObjectiveGroups } from './objectiveLayout'
-import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge } from './sheetEditing'
+import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, type QuestionMetaPatch } from './sheetEditing'
 import { columnBounds, initialNoteRegion, initialSubjectiveRegion, isOverlayNote, sheetBodyTop, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import {subjectiveLayoutKey} from './subjectiveLayout'
@@ -98,7 +98,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
     setEditing(null)
     message.warning('请核对文字对应的题区或版面位置后重新编辑')
   }
-  function updateTextMeta(target:TextTarget,meta:{lines?:number;points?:number}){
+  function updateTextMeta(target:TextTarget,meta:QuestionMetaPatch){
     const update=applyQuestionMeta(saverRef.current!.value,target,meta)
     if(update)change(update)
   }

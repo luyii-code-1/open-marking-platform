@@ -970,6 +970,133 @@ export function applySmartRecognition(html: string, options: SmartOptions = {}):
   return serializeNodes(nodes)
 }
 
+function isAnswerLineNode(node: SmartNode): boolean {
+  return node.kind === 'element' && 'data-answer-line' in node.attrs
+}
+
+function answerLineWidthMm(node: SmartNode): number {
+  if (node.kind !== 'element') return 0
+  const raw = node.attrs['data-answer-line'] || ''
+  if (raw === 'end') return 26
+  const parsed = Number.parseFloat(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 26
+}
+
+function glueTrailingSpaceBeforeBlank(nodes: SmartNode[]) {
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const curr = nodes[i]
+    const next = nodes[i + 1]
+    if (curr.kind === 'text' && isAnswerLineNode(next)) {
+      curr.text = curr.text.replace(/[ ]+$/g, '\u00a0')
+    }
+  }
+}
+
+function reflowOverflowingBlankParagraphs(nodes: SmartNode[], options: SmartOptions): SmartNode[] {
+  const ptToMm = 25.4 / 72
+  const defaultSize = options.fontSize ?? 13
+  const availWidthMm = options.availableWidthMm ?? 180
+  const output: SmartNode[] = []
+
+  for (const node of nodes) {
+    if (node.kind !== 'element' || !EDITABLE_BLOCK_TAGS.has(node.tag)) {
+      output.push(node)
+      continue
+    }
+    const lineCount = node.children.filter(isAnswerLineNode).length
+    if (lineCount < 2) {
+      output.push(node)
+      continue
+    }
+
+    const clonedChildren = structuredClone(node.children)
+    glueTrailingSpaceBeforeBlank(clonedChildren)
+
+    const fontSize = blockFontSize(node, defaultSize)
+    const marginLeftPt = Number.parseFloat(node.style['margin-left'] || '0') || 0
+    const usableMm = Math.max(40, availWidthMm - 6 - marginLeftPt * ptToMm)
+
+    // Split paragraph children into atomic chunks where each chunk ends right after an answer-line span
+    const chunks: SmartNode[][] = []
+    let buf: SmartNode[] = []
+    for (const child of clonedChildren) {
+      if (child.kind === 'text' && buf.length > 0 && isAnswerLineNode(buf[buf.length - 1])) {
+        // Carry over trailing suffix before whitespace separator, push next label into next chunk
+        const sepMatch = /^([^\s\u00a0]*)([\u0020\u3000]+)([\s\S]*)$/.exec(child.text)
+        if (sepMatch) {
+          if (sepMatch[1]) buf.push({ kind: 'text', text: sepMatch[1] })
+          chunks.push(buf)
+          buf = sepMatch[3] ? [{ kind: 'text', text: sepMatch[3] }] : []
+          continue
+        }
+      }
+      buf.push(child)
+      if (isAnswerLineNode(child)) {
+        // Look ahead handled by next iteration; keep in buf until next text split or another line
+      }
+    }
+    if (buf.length) {
+      if (chunks.length && !buf.some(isAnswerLineNode)) {
+        chunks[chunks.length - 1].push(...buf)
+      } else {
+        chunks.push(buf)
+      }
+    }
+
+    if (chunks.length < 2) {
+      output.push({ ...node, children: clonedChildren })
+      continue
+    }
+
+    const chunkWidthsMm = chunks.map(chunk => {
+      const text = chunk.map(c => (c.kind === 'element' && isAnswerLineNode(c) ? '' : nodePlainText(c))).join('')
+      const linesMm = chunk.reduce((s, c) => s + answerLineWidthMm(c), 0)
+      return estimatePrefixWidthPt(text, fontSize) * ptToMm + linesMm
+    })
+
+    const totalWidthMm = chunkWidthsMm.reduce((s, w) => s + w, 0) + (chunks.length - 1) * 3.5
+    if (totalWidthMm <= usableMm) {
+      output.push({ ...node, children: clonedChildren })
+      continue
+    }
+
+    // Greedy pack into lines fitting usableMm
+    const packedRows: SmartNode[][] = []
+    let rowChunks: SmartNode[][] = []
+    let rowWidthMm = 0
+    chunks.forEach((chunk, idx) => {
+      const w = chunkWidthsMm[idx]
+      const gapMm = rowChunks.length ? 3.5 : 0
+      if (rowChunks.length > 0 && rowWidthMm + gapMm + w > usableMm) {
+        packedRows.push(rowChunks.flatMap((ch, ci) => (ci > 0 ? [{ kind: 'text' as const, text: '  ' }, ...ch] : ch)))
+        rowChunks = [chunk]
+        rowWidthMm = w
+      } else {
+        rowChunks.push(chunk)
+        rowWidthMm += gapMm + w
+      }
+    })
+    if (rowChunks.length) {
+      packedRows.push(rowChunks.flatMap((ch, ci) => (ci > 0 ? [{ kind: 'text' as const, text: '  ' }, ...ch] : ch)))
+    }
+
+    packedRows.forEach((rowChildren, rIdx) => {
+      const rowStyle = { ...node.style }
+      if (rIdx > 0 && rowStyle['text-indent']) delete rowStyle['text-indent']
+      if (rIdx < packedRows.length - 1) rowStyle['margin-bottom'] = '4pt'
+      output.push({
+        kind: 'element',
+        tag: node.tag,
+        attrs: { ...node.attrs },
+        style: rowStyle,
+        children: rowChildren,
+      })
+    })
+  }
+
+  return output
+}
+
 export function applyAutoFormat(html: string, options: SmartOptions = {}): string {
   const maxLineMm = Math.max(20, (options.availableWidthMm ?? 180) - 10)
   let nodes = sanitizeStylesInNodes(normalizeToTopBlocks(parseHtmlNodes(html)), options.fontSize ?? 13)
@@ -992,6 +1119,7 @@ export function applyAutoFormat(html: string, options: SmartOptions = {}): strin
   }
   if (options.recognizeFormulas !== false) nodes = recognizeFormulasInNodes(nodes)
   if (options.autoIndent !== false) nodes = applyAutoIndentToNodes(nodes, options)
+  nodes = reflowOverflowingBlankParagraphs(nodes, options)
 
   // Normalize paragraph spacing cleanly (3pt between paragraphs, 0pt on final paragraph)
   nodes = nodes.map((node, index) => {

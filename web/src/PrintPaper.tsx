@@ -17,8 +17,8 @@ import {
   subjectiveHeaderHeightMm,
   subjectiveRegion,
 } from './sheetRegions'
-import { compareQuestionNumbers } from './questionNumbers'
-import { promptForRegion, type TextTarget } from './sheetEditing'
+import { compareQuestionNumbers, questionAllNumbers, questionNumberStr } from './questionNumbers'
+import { promptForRegion, type QuestionMetaPatch, type TextTarget } from './sheetEditing'
 
 export type { TextTarget } from './sheetEditing'
 export type RegionUpdate = { id: string; index: number; region: Region }
@@ -96,7 +96,7 @@ export function Paper({
   editing?: TextTarget | null
   onEdit?: (target: TextTarget | null) => void
   onTextChange?: (target: TextTarget, html: string) => void
-  onApplyMeta?: (target: TextTarget, meta: { lines?: number; points?: number; note?: string }) => void
+  onApplyMeta?: (target: TextTarget, meta: QuestionMetaPatch) => void
   onNoteSelect?: (id: string) => void
   onNoteRegion?: (region: Region, id?: string) => void
   onNoteUpdate?: (id: string, patch: Partial<PrintNote>) => void
@@ -479,8 +479,15 @@ export function Paper({
   const activeHtml = editNote?.html ?? prompt?.content_html ?? ''
   const editorMetaHandler =
     editing && onApplyMeta && editing.kind === 'question'
-      ? (meta: { lines?: number; points?: number; note?: string }) => onApplyMeta(editing, meta)
+      ? (meta: QuestionMetaPatch) => onApplyMeta(editing, meta)
       : undefined
+  const otherQuestionNumbers = useMemo(
+    () =>
+      editing?.kind === 'question'
+        ? value.questions.filter(q => q.id !== editing.id).flatMap(questionAllNumbers).map(questionNumberStr)
+        : [],
+    [value.questions, editing],
+  )
   const conflictPopoverContent = conflictSummary.conflicts.length > 0 ? (
     <div className="paper-conflict-popover">
       {!readOnly && onAutoFix && (
@@ -1088,6 +1095,7 @@ export function Paper({
               <div className="paper-text-editor" style={{ width: (editorBox.w * 96) / 25.4, height: (editorBox.h * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}>
                 <RichEditor
                   question={editQ}
+                  existingNumbers={otherQuestionNumbers}
                   textStyle={editorTextStyle}
                   availableWidthMm={editorBox.w}
                   availableHeightMm={editorBox.h}
@@ -1166,6 +1174,7 @@ export function Paper({
                 <RichEditor
                   key={`expanded-${editing.kind}-${editing.id}-${editing.index}`}
                   question={editQ}
+                  existingNumbers={otherQuestionNumbers}
                   textStyle={editorTextStyle}
                   availableWidthMm={editorBox.w}
                   availableHeightMm={editorBox.h}

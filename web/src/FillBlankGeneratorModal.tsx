@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
-import { DeleteOutlined, HolderOutlined, PlusOutlined } from '@ant-design/icons'
+import { DeleteOutlined, HolderOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { Checkbox, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import type { Question } from './api'
 import {
+  autoPackBlankRows,
   buildFillBlankHtml,
   buildTreeFillBlankHtml,
   computeTreeLabels,
   createInitialBlankTree,
+  extractBlankTreeQuestionNumbers,
   formatSubLabel,
   makeBlankCard,
   type BlankCard,
@@ -16,13 +18,14 @@ import {
   type BlankRow,
   type BlankTreeConfig,
   type BlankTreeMode,
+  type DetectedBlankNumbers,
   type FillBlankConfig,
   type FillBlankItem,
   type SubBlankStyle,
 } from './fillBlankFormat'
 
 export { buildFillBlankHtml, buildTreeFillBlankHtml, formatSubLabel }
-export type { BlankCard, BlankGroup, BlankRow, BlankTreeConfig, FillBlankConfig, FillBlankItem, SubBlankStyle }
+export type { BlankCard, BlankGroup, BlankRow, BlankTreeConfig, DetectedBlankNumbers, FillBlankConfig, FillBlankItem, SubBlankStyle }
 
 const { Text } = Typography
 
@@ -39,20 +42,20 @@ export function FillBlankGeneratorModal({
   availableWidthMm?: number
   question?: Pick<Question, 'id' | 'number' | 'group_items'> | null
   onCancel: () => void
-  onApply: (html: string, mode: 'insert' | 'replace') => void
+  onApply: (html: string, mode: 'insert' | 'replace', detected?: DetectedBlankNumbers) => void
 }) {
-  const [config, setConfig] = useState<BlankTreeConfig>(() => createInitialBlankTree(question))
+  const [config, setConfig] = useState<BlankTreeConfig>(() => createInitialBlankTree(question, availableWidthMm, baseFontSize))
   const [selectedCardId, setSelectedCardId] = useState<string>('')
   const [dragCard, setDragCard] = useState<{ groupId: string; rowId: string; cardId: string } | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
 
   useEffect(() => {
     if (open) {
-      const next = createInitialBlankTree(question)
+      const next = createInitialBlankTree(question, availableWidthMm, baseFontSize)
       setConfig(next)
       setSelectedCardId(next.groups[0]?.rows[0]?.cards[0]?.id || '')
     }
-  }, [open, question?.id])
+  }, [open, question?.id, availableWidthMm, baseFontSize])
 
   const labels = useMemo(() => computeTreeLabels(config), [config])
   const html = useMemo(() => buildTreeFillBlankHtml(config, baseFontSize), [config, baseFontSize])
@@ -239,8 +242,8 @@ export function FillBlankGeneratorModal({
       footer={
         <Space wrap>
           <Button onClick={onCancel}>取消</Button>
-          <Button disabled={!html} onClick={() => html && onApply(html, 'replace')}>替换当前题干</Button>
-          <Button type="primary" disabled={!html} onClick={() => html && onApply(html, 'insert')}>插入到光标处</Button>
+          <Button disabled={!html} onClick={() => html && onApply(html, 'replace', extractBlankTreeQuestionNumbers(config))}>替换当前题干</Button>
+          <Button type="primary" disabled={!html} onClick={() => html && onApply(html, 'insert', extractBlankTreeQuestionNumbers(config))}>插入到光标处</Button>
         </Space>
       }
     >
@@ -257,6 +260,15 @@ export function FillBlankGeneratorModal({
             ]}
           />
           <Space size={6} wrap>
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<ThunderboltOutlined />}
+              onClick={() => setConfig(prev => autoPackBlankRows(prev, availableWidthMm, baseFontSize))}
+            >
+              自动排版
+            </Button>
             <Button size="small" onClick={() => addBatchCards(5)}>+5 空</Button>
             <Button size="small" onClick={() => addBatchCards(10)}>+10 空</Button>
             <Select

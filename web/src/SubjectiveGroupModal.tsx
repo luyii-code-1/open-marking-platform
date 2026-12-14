@@ -3,6 +3,7 @@ import { Alert, App, Form, Input, InputNumber, Modal, Radio, Space, Tag, Typogra
 import { PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { newQuestion, type Question, type SubjectiveGroupItem, type Template } from './api'
+import { buildContinuousGroupHtml } from './fillBlankFormat'
 import { mergeToSubjectiveGroup } from './mergeQuestions'
 import { majorQuestionGroup, nextQuestionNumber, parseQuestionNumbers, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
 import { initialSubjectiveRegion, syncSubjectiveQuestionHeights } from './sheetRegions'
@@ -77,9 +78,12 @@ export function SubjectiveGroupBar({
     const starter = initialSubjectiveRegion(template, page)
     const contentHtml =
       style === 'rich'
-        ? `<p data-line-leading="26" style="line-height: 26pt; margin-bottom: 0pt">${items
-            .map(it => `${it.number}. <span data-answer-line="24" style="width: 24mm" contenteditable="false" aria-label="24毫米答题线">&nbsp;</span>`)
-            .join('  ')}</p>`
+        ? buildContinuousGroupHtml(
+            parsedPreview.numbers,
+            starter?.width ?? (template.paper === 'A3' ? 124 : 186),
+            template.font_size ?? 9,
+            24,
+          )
         : undefined
     const q: Question = {
       ...newQuestion(items[0].number),

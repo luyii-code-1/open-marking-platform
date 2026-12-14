@@ -1,4 +1,5 @@
 import type { Question, QuestionNumber } from './api'
+import { compareQuestionNumbers, parseFlexibleQuestionNumber, questionNumberStr } from './questionNumbers'
 import { estimatePrefixWidthPt } from './richTextSmart'
 
 export type SubBlankStyle = 'half_paren' | 'full_paren' | 'circle' | 'right_paren' | 'dot' | 'none'
@@ -85,7 +86,7 @@ export function formatContLabel(n: QuestionNumber, style: BlankContStyle): strin
   const text = String(n)
   switch (style) {
     case 'dot':
-      return text.includes('.') ? `${text} ` : `${text}.`
+      return text.includes('.') ? `${text}\u00A0` : `${text}.\u00A0`
     case 'half_paren':
       return `(${text})`
     case 'full_paren':
@@ -103,6 +104,7 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+    .replace(/\u00a0/g, '&nbsp;')
 }
 
 function answerLineHtml(item: { lengthMm: number; fillEnd?: boolean }): string {
@@ -175,8 +177,130 @@ export const makeBlankCard = (lengthMm = 26, customLabel?: string): BlankCard =>
   ...(customLabel !== undefined ? { customLabel } : {}),
 })
 
+export function autoPackBlankRows(
+  config: BlankTreeConfig,
+  availableWidthMm = 180,
+  baseFontSizePt = 9,
+): BlankTreeConfig {
+  const ptToMm = 25.4 / 72
+  const fontSize = config.fontSizePt && config.fontSizePt >= 6 && config.fontSizePt <= 36 ? config.fontSizePt : baseFontSizePt
+  const labels = computeTreeLabels(config)
+
+  const packedGroups: BlankGroup[] = config.groups.map(group => {
+    const cards = group.rows.flatMap(r => r.cards)
+    if (!cards.length) return group
+    const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
+    const hangMm = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize) * ptToMm : 0
+    const usableMm = Math.max(40, availableWidthMm - 6 - hangMm)
+    const rows: BlankRow[] = []
+    let currentCards: BlankCard[] = []
+    let usedMm = 0
+
+    cards.forEach((card, idx) => {
+      const label = labels.get(card.id) || ''
+      const firstPrefix = idx === 0 && prefix ? prefix : ''
+      const textWidthMm = estimatePrefixWidthPt(`${firstPrefix}${label}${card.prefixText || ''}${card.suffixText || ''}`, fontSize) * ptToMm
+      const lineMm = card.fillEnd ? Math.max(24, card.lengthMm || config.defaultLengthMm || 26) : Math.max(4, card.lengthMm || 26)
+      const cardWidthMm = textWidthMm + lineMm
+      const gapMm = currentCards.length ? 3.5 : 0
+
+      if (currentCards.length > 0 && usedMm + gapMm + cardWidthMm > usableMm) {
+        rows.push({ id: crypto.randomUUID(), cards: currentCards })
+        currentCards = [card]
+        usedMm = cardWidthMm
+      } else {
+        currentCards.push(card)
+        usedMm += gapMm + cardWidthMm
+      }
+
+      if (card.fillEnd) {
+        rows.push({ id: crypto.randomUUID(), cards: currentCards })
+        currentCards = []
+        usedMm = 0
+      }
+    })
+    if (currentCards.length) rows.push({ id: crypto.randomUUID(), cards: currentCards })
+    return { ...group, rows }
+  })
+
+  return { ...config, groups: packedGroups }
+}
+
+export function buildContinuousGroupHtml(
+  numbers: QuestionNumber[],
+  availableWidthMm = 180,
+  baseFontSizePt = 9,
+  lengthMm = 24,
+): string {
+  if (!numbers.length) return ''
+  const ordered = [...numbers].sort(compareQuestionNumbers)
+  const first = ordered[0]
+  const startNumber = typeof first === 'number' && Number.isInteger(first) ? first : 1
+  const isSeq = ordered.every((n, i) => typeof n === 'number' && n === startNumber + i)
+  const cards = ordered.map(n => makeBlankCard(lengthMm, isSeq ? undefined : `${n}.\u00A0`))
+  const tree: BlankTreeConfig = {
+    mode: 'continuous',
+    startNumber,
+    contStyle: 'dot',
+    subStyle: 'half_paren',
+    defaultLengthMm: lengthMm,
+    lineHeightPt: 26,
+    afterPt: 4,
+    fontSizePt: baseFontSizePt,
+    hangIndent: true,
+    groups: [{ id: crypto.randomUUID(), titlePrefix: `${startNumber}.`, rows: [{ id: crypto.randomUUID(), cards }] }],
+  }
+  return buildTreeFillBlankHtml(autoPackBlankRows(tree, availableWidthMm, baseFontSizePt), baseFontSizePt)
+}
+
+export type DetectedBlankNumbers = {
+  numbers: QuestionNumber[]
+  majorNumbers: QuestionNumber[]
+}
+
+export function extractBlankTreeQuestionNumbers(config: BlankTreeConfig): DetectedBlankNumbers {
+  const numMap = new Map<string, QuestionNumber>()
+  const majorMap = new Map<string, QuestionNumber>()
+  const pushNum = (target: Map<string, QuestionNumber>, n: QuestionNumber | null) => {
+    if (n !== null) target.set(questionNumberStr(n), n)
+  }
+
+  let contSeq = config.startNumber
+  config.groups.forEach((group, gIdx) => {
+    const rawPrefix = group.titlePrefix.replace(/[.。．、]+$/, '').trim()
+    const parsedMajor = parseFlexibleQuestionNumber(rawPrefix) ?? (config.mode !== 'continuous' ? config.startNumber + gIdx : null)
+    const majorPrefix = parsedMajor !== null ? questionNumberStr(parsedMajor) : String(config.startNumber + gIdx)
+    if (config.mode !== 'continuous' && parsedMajor !== null) {
+      pushNum(majorMap, parsedMajor)
+    }
+
+    let subIdx = 0
+    for (const row of group.rows) {
+      for (const card of row.cards) {
+        const customRaw = (card.customLabel || '').replace(/[.。．、:：\s\u00a0]+$/g, '').trim()
+        const customParsed = customRaw ? parseFlexibleQuestionNumber(customRaw) : null
+        if (customParsed !== null) {
+          pushNum(numMap, customParsed)
+        } else if (config.mode === 'continuous') {
+          pushNum(numMap, contSeq)
+        } else {
+          pushNum(numMap, `${majorPrefix}.${subIdx + 1}`)
+        }
+        contSeq += 1
+        subIdx += 1
+      }
+    }
+  })
+
+  const numbers = [...numMap.values()].sort(compareQuestionNumbers)
+  const majorNumbers = [...majorMap.values()].sort(compareQuestionNumbers)
+  return { numbers, majorNumbers }
+}
+
 export function createInitialBlankTree(
   question?: Pick<Question, 'number' | 'group_items'> | null,
+  availableWidthMm = 180,
+  baseFontSizePt = 9,
 ): BlankTreeConfig {
   const defaultLengthMm = 26
   const base = {
@@ -209,12 +333,16 @@ export function createInitialBlankTree(
         }
         return { id: crypto.randomUUID(), titlePrefix: prefix, rows }
       })
-      return {
-        ...base,
-        mode: 'dotted',
-        startNumber: Number(String(items[0].number).split('.')[0]) || 1,
-        groups,
-      }
+      return autoPackBlankRows(
+        {
+          ...base,
+          mode: 'dotted',
+          startNumber: Number(String(items[0].number).split('.')[0]) || 1,
+          groups,
+        },
+        availableWidthMm,
+        baseFontSizePt,
+      )
     }
     const startNumber = typeof items[0].number === 'number' ? items[0].number : 1
     const isSeq = items.every((it, idx) => it.number === startNumber + idx)
@@ -222,15 +350,19 @@ export function createInitialBlankTree(
     for (let i = 0; i < items.length; i += 3) {
       rows.push({
         id: crypto.randomUUID(),
-        cards: items.slice(i, i + 3).map(it => makeBlankCard(defaultLengthMm, isSeq ? undefined : String(it.number))),
+        cards: items.slice(i, i + 3).map(it => makeBlankCard(defaultLengthMm, isSeq ? undefined : `${it.number}.\u00A0`)),
       })
     }
-    return {
-      ...base,
-      mode: 'continuous',
-      startNumber,
-      groups: [{ id: crypto.randomUUID(), titlePrefix: `${startNumber}.`, rows }],
-    }
+    return autoPackBlankRows(
+      {
+        ...base,
+        mode: 'continuous',
+        startNumber,
+        groups: [{ id: crypto.randomUUID(), titlePrefix: `${startNumber}.`, rows }],
+      },
+      availableWidthMm,
+      baseFontSizePt,
+    )
   }
 
   if (question && typeof question.number === 'string' && question.number.includes('.')) {

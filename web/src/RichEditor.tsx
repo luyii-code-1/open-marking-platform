@@ -15,11 +15,13 @@ import {
   UndoOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
-import type { Question } from './api'
-import { FillBlankGeneratorModal } from './FillBlankGeneratorModal'
+import type { Question, QuestionNumber } from './api'
+import { FillBlankGeneratorModal, type DetectedBlankNumbers } from './FillBlankGeneratorModal'
+import { formatQuestionRanges, questionNumberStr } from './questionNumbers'
+import type { QuestionMetaPatch } from './sheetEditing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { App, Badge, Divider, Input, InputNumber, Popover, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Divider, Input, InputNumber, Modal, Popover, Radio, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import {
   EditorHistory,
@@ -214,8 +216,9 @@ export type RichEditorProps = {
   availableWidthMm?: number
   availableHeightMm?: number
   question?: Question
+  existingNumbers?: string[]
   onRequestClose?: () => void
-  onApplyMeta?: (meta: { lines?: number; points?: number }) => void
+  onApplyMeta?: (meta: QuestionMetaPatch) => void
   extraToolbar?: React.ReactNode
 }
 
@@ -289,6 +292,7 @@ export function RichEditor({
   textStyle,
   availableWidthMm = 180,
   question,
+  existingNumbers,
   onRequestClose,
   onApplyMeta,
   extraToolbar,
@@ -324,6 +328,12 @@ export function RichEditor({
   const [autoContinue, setAutoContinue] = useState(true)
   const [autoCleanPaste, setAutoCleanPaste] = useState(true)
   const [fillGenOpen, setFillGenOpen] = useState(false)
+  const [groupPrompt, setGroupPrompt] = useState<{
+    numbers: QuestionNumber[]
+    majorNumbers: QuestionNumber[]
+    granularity: 'sub' | 'major'
+    perPoints: number
+  } | null>(null)
   const [contentSnapshot, setContentSnapshot] = useState(value)
   const [paragraph, setParagraph] = useState({ left: 0, right: 0, first: 0, before: 0, after: 3, leading: baseLeading, align: 'left' })
 
@@ -1784,7 +1794,7 @@ export function RichEditor({
           availableWidthMm={availableWidthMm}
           question={question}
           onCancel={() => setFillGenOpen(false)}
-          onApply={(generatedHtml, mode) => {
+          onApply={(generatedHtml, mode, detected) => {
             setFillGenOpen(false)
             if (mode === 'replace') {
               replaceEntireContent(generatedHtml, '已生成非选择填空格式')
@@ -1792,9 +1802,116 @@ export function RichEditor({
               insert(generatedHtml)
               message.success('已插入填空格式')
             }
+            if (onApplyMeta && question && !question.parts && !question.print_parts && detected) {
+              const candSub = detected.numbers
+              const candMajor = detected.majorNumbers
+              const hasEnough = candSub.length >= 2 || candMajor.length >= 2
+              if (hasEnough) {
+                const existingKey = (question.group_items || []).map(it => questionNumberStr(it.number)).join(',')
+                const nextKey = (candSub.length >= 2 ? candSub : candMajor).map(questionNumberStr).join(',')
+                if (existingKey !== nextKey) {
+                  const defaultGranularity: 'sub' | 'major' = candSub.length >= 2 ? 'sub' : 'major'
+                  const activeCount = (defaultGranularity === 'sub' ? candSub : candMajor).length
+                  const evenHalf =
+                    question.points > 0 && activeCount > 0
+                      ? Math.round((question.points / activeCount) * 2) / 2
+                      : 0
+                  const defaultPerPoints =
+                    evenHalf >= 0.5 && Math.abs(evenHalf * activeCount - question.points) < 0.01
+                      ? evenHalf
+                      : activeCount >= 5
+                        ? 1.5
+                        : 2
+                  setGroupPrompt({
+                    numbers: candSub,
+                    majorNumbers: candMajor,
+                    granularity: defaultGranularity,
+                    perPoints: defaultPerPoints,
+                  })
+                }
+              }
+            }
           }}
         />
       )}
+      {groupPrompt && (() => {
+        const hasHierarchyChoice = groupPrompt.majorNumbers.length >= 2 && groupPrompt.numbers.length > groupPrompt.majorNumbers.length
+        const targetNumbers = groupPrompt.granularity === 'major' && hasHierarchyChoice ? groupPrompt.majorNumbers : groupPrompt.numbers
+        const existingSet = new Set(existingNumbers || [])
+        const conflicts = targetNumbers.filter(n => existingSet.has(questionNumberStr(n)))
+        const totalPts = Math.round(targetNumbers.length * Math.round(groupPrompt.perPoints * 100)) / 100
+        return (
+          <Modal
+            open
+            title="检测到多个题号，是否自动设为主观题组？"
+            width={500}
+            onCancel={() => setGroupPrompt(null)}
+            footer={
+              <Space>
+                <Button onClick={() => setGroupPrompt(null)}>仅保留排版</Button>
+                <Button
+                  type="primary"
+                  disabled={!targetNumbers.length || conflicts.length > 0 || !(groupPrompt.perPoints > 0)}
+                  onClick={() => {
+                    onApplyMeta?.({
+                      group_items: targetNumbers.map(num => ({
+                        number: num,
+                        points: Math.round(groupPrompt.perPoints * 100) / 100,
+                      })),
+                      show_number: false,
+                    })
+                    setGroupPrompt(null)
+                    message.success(`已自动设为主观题组（${formatQuestionRanges(targetNumbers, '～')}，共 ${totalPts} 分）`)
+                  }}
+                >
+                  转为题组
+                </Button>
+              </Space>
+            }
+          >
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              <Typography.Text>
+                检测到填空格式包含 <strong>{targetNumbers.length}</strong> 个题号（{formatQuestionRanges(targetNumbers, '～')}），可直接关联为单框主观题组，并同步题号清单、总分及按大题汇总。
+              </Typography.Text>
+              {hasHierarchyChoice && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>建组方式</Typography.Text>
+                  <Radio.Group
+                    size="small"
+                    value={groupPrompt.granularity}
+                    onChange={e => setGroupPrompt(prev => prev && { ...prev, granularity: e.target.value })}
+                    options={[
+                      { value: 'sub', label: `按小题建组（${groupPrompt.numbers.length} 题：${formatQuestionRanges(groupPrompt.numbers, '～')}）` },
+                      { value: 'major', label: `按大题建组（${groupPrompt.majorNumbers.length} 题：${formatQuestionRanges(groupPrompt.majorNumbers, '～')}）` },
+                    ]}
+                  />
+                </div>
+              )}
+              <Space align="center">
+                <Typography.Text>每题默认分值</Typography.Text>
+                <InputNumber
+                  size="small"
+                  min={0.5}
+                  max={100}
+                  step={0.5}
+                  value={groupPrompt.perPoints}
+                  onChange={v => v !== null && setGroupPrompt(prev => prev && { ...prev, perPoints: v })}
+                  addonAfter="分"
+                  style={{ width: 110 }}
+                />
+                <Typography.Text type="secondary">共 {totalPts} 分</Typography.Text>
+              </Space>
+              {conflicts.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`题号 ${conflicts.join('、')} 与当前题卡其它题目重复，请仅保留排版或调整题号后重试`}
+                />
+              )}
+            </Space>
+          </Modal>
+        )
+      })()}
     </>
   )
 }

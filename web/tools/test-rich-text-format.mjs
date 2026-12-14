@@ -122,4 +122,13 @@ assert.deepEqual(parseHtmlNodes('<p>a<!<!---->--evil-->b<!--unclosed</p>'), [
   { kind: 'element', tag: 'p', attrs: {}, style: {}, children: [{ kind: 'text', text: 'ab' }] },
 ])
 
+// Overflowing continuous blank paragraph auto-reflow keeps number glued with &nbsp; and wraps cleanly across lines
+const singleLongPara =
+  '<p>' +
+  Array.from({ length: 11 }, (_, i) => `${22 + i}. <span data-answer-line="24" style="width: 24mm">&nbsp;</span>`).join('  ') +
+  '</p>'
+const reflowed = applyAutoFormat(singleLongPara, { fontSize: 9, availableWidthMm: 186 })
+assert.ok((reflowed.match(/<p\b/g) || []).length >= 2, 'overflowing 22-32 paragraph should split into multiple rows')
+assert.match(reflowed, /27\.&nbsp;<span[^>]*data-answer-line="24"/)
+
 console.log('Rich text formatting & smart layout passed: embedded font mapping, safe colors/units, enclosed text, undo/redo, auto-indent, auto-format, and smart recognition')

@@ -1,9 +1,17 @@
-import type { Question, Template } from './api'
+import type { Question, SubjectiveGroupItem, Template } from './api'
 import { same } from './draftSaver'
 import { mergeQuestions, mergeToSubjectiveGroup } from './mergeQuestions'
+import { questionAllNumbers, questionNumberStr } from './questionNumbers'
 import { syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 
 export type TextTarget = { kind: 'question' | 'note'; id: string; index: number }
+export type QuestionMetaPatch = {
+  lines?: number
+  points?: number
+  note?: string
+  group_items?: SubjectiveGroupItem[]
+  show_number?: boolean
+}
 
 // Printed subitems use one-based positions. Merged scoring items use the printed question number.
 export function promptForRegion(question: Question, index: number) {
@@ -40,7 +48,7 @@ export function editSheetText(sheet: Template, target: TextTarget, html: string)
   return { questions: synced.questions }
 }
 
-export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { lines?: number; points?: number; note?: string }): Partial<Template> | undefined {
+export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: QuestionMetaPatch): Partial<Template> | undefined {
   if (target.kind !== 'question') return
   const q = sheet.questions.find(item => item.id === target.id)
   if (!q || q.type !== 'subjective') return
@@ -57,6 +65,30 @@ export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { l
   }
   if (typeof meta.note === 'string') {
     patch.note = meta.note
+  }
+  if (typeof meta.show_number === 'boolean') {
+    patch.show_number = meta.show_number
+  }
+  if (Array.isArray(meta.group_items) && meta.group_items.length >= 2 && !q.parts && !q.print_parts) {
+    const usedByOthers = new Set(
+      sheet.questions
+        .filter(item => item.id !== q.id)
+        .flatMap(questionAllNumbers)
+        .map(questionNumberStr),
+    )
+    const proposedKeys = meta.group_items.map(it => questionNumberStr(it.number))
+    if (new Set(proposedKeys).size === proposedKeys.length && !proposedKeys.some(k => usedByOthers.has(k))) {
+      const cleaned = meta.group_items.map(it => ({
+        number: it.number,
+        points: Math.max(0.5, Math.round(Number(it.points) * 100) / 100),
+        ...(it.label ? { label: it.label } : {}),
+      }))
+      patch.number = cleaned[0].number
+      patch.group_mode = 'single_box'
+      patch.group_items = cleaned
+      patch.points = Math.round(cleaned.reduce((s, it) => s + Math.round(it.points * 100), 0)) / 100
+      if (typeof meta.show_number !== 'boolean') patch.show_number = false
+    }
   }
   if (!Object.keys(patch).length) return
   const updatedQuestions = sheet.questions.map(item => item === q ? { ...q, ...patch } : item)
