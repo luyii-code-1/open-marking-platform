@@ -248,7 +248,7 @@ def normalize_definition_numbers(definition):
                             item['number'] = pnorm
 
 
-MIGRATION_VERSION = 2
+MIGRATION_VERSION = 3
 _LEAD_DOT_INT_RE = re.compile(r'^(?:第\s*)?\d{1,4}\s*(?:题|[.．、])\s*(?!\d)')
 
 
@@ -281,6 +281,8 @@ def convert_three_digit_sub_numbers(questions):
     if not isinstance(questions, list) or len(questions) >= 100:
         return False
     int_set = {q.get('number') for q in questions if isinstance(q, dict) and type(q.get('number')) is int}
+    if any(100 <= n <= 999 and n % 10 == 0 for n in int_set):
+        return False
     existing_all = {str(n) for q in questions if isinstance(q, dict) for n in question_all_numbers(q)}
     candidates = {}
     proposed_counts = {}
@@ -288,7 +290,7 @@ def convert_three_digit_sub_numbers(questions):
         if not isinstance(q, dict) or q.get('parts') or q.get('print_parts') or q.get('group_items'):
             continue
         num = q.get('number')
-        if type(num) is int and 101 <= num <= 999 and num % 10 != 0 and (num - 10) not in int_set:
+        if type(num) is int and 101 <= num <= 999 and num % 10 != 0:
             mapped = f'{num // 10}.{num % 10}'
             candidates[idx] = mapped
             proposed_counts[mapped] = proposed_counts.get(mapped, 0) + 1
@@ -301,6 +303,74 @@ def convert_three_digit_sub_numbers(questions):
             existing_all.add(mapped)
             changed = True
     return changed
+
+
+def _fit_migrated_rich_boxes(definition):
+    """Expand tightly-sized single-region rich subjective boxes when enabling show_number adds header height."""
+    questions = definition.get('questions') or []
+    rich_targets = [
+        q for q in questions
+        if isinstance(q, dict)
+        and q.get('type') == 'subjective'
+        and q.get('show_number') is True
+        and q.get('content_html')
+        and not q.get('parts')
+        and len(q.get('regions') or []) == 1
+    ]
+    if not rich_targets:
+        return
+    try:
+        from reportlab.lib.units import mm
+        from .objective_groups import subjective_header_height
+        from .paper import text_layout_options
+        from .richtext import layout as rich_layout
+        opts = text_layout_options(definition)
+    except Exception:
+        return
+
+    all_boxes = []
+    for q in questions:
+        if not isinstance(q, dict):
+            continue
+        for r in q.get('regions') or []:
+            if isinstance(r, dict) and all(isinstance(r.get(k), (int, float)) for k in ('page', 'x', 'y', 'width', 'height')):
+                all_boxes.append(r)
+    for grp in definition.get('objective_groups') or []:
+        if isinstance(grp, dict) and all(isinstance(grp.get(k), (int, float)) for k in ('page', 'x', 'y', 'width', 'height')):
+            all_boxes.append(grp)
+    for note in definition.get('print_notes') or []:
+        if isinstance(note, dict) and note.get('overlay', True) is False and all(isinstance(note.get(k), (int, float)) for k in ('page', 'x', 'y', 'width', 'height')):
+            all_boxes.append(note)
+    for forb in definition.get('forbidden_regions') or []:
+        if isinstance(forb, dict) and all(isinstance(forb.get(k), (int, float)) for k in ('page', 'x', 'y', 'width', 'height')):
+            all_boxes.append(forb)
+
+    for q in rich_targets:
+        r = q['regions'][0]
+        if not isinstance(r, dict) or not all(isinstance(r.get(k), (int, float)) for k in ('page', 'x', 'y', 'width', 'height')):
+            continue
+        label = str(q.get('print_label') or q.get('number') or '')
+        header_top, note_extra = subjective_header_height(True, label, q.get('note', ''), r['width'])
+        reserved_v = header_top + 2.5 + note_extra
+        image_h = float(q.get('image_height', 25) or 0) if q.get('image_asset_id') else 0.0
+        try:
+            text_h = rich_layout(q['content_html'], max(1.0, (r['width'] - 3)) * mm, 10000 * mm, **opts) / mm
+        except Exception:
+            continue
+        needed = reserved_v + image_h + text_h
+        if r['height'] + 0.01 >= needed:
+            continue
+        cur_bot = r['y'] + r['height']
+        max_bot = 282.0
+        for other in all_boxes:
+            if other is r or other['page'] != r['page']:
+                continue
+            if other['x'] < r['x'] + r['width'] - 0.1 and r['x'] < other['x'] + other['width'] - 0.1:
+                if other['y'] >= cur_bot - 0.5:
+                    max_bot = min(max_bot, float(other['y']) - 0.5)
+        target_h = round(needed + 0.5, 3)
+        if r['y'] + target_h <= max_bot:
+            r['height'] = target_h
 
 
 def _migrate_definition(definition):
@@ -359,6 +429,7 @@ def _migrate_definition(definition):
             continue
         q['show_number'] = False if has_custom_question_number(q) else True
 
+    _fit_migrated_rich_boxes(definition)
     definition['subjective_number_migrated'] = MIGRATION_VERSION
     return True
 
