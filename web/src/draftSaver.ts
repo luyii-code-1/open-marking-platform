@@ -105,7 +105,7 @@ export function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, c
   function merge(original: unknown, editing: unknown, latest: unknown, path: string[], number?: string): unknown {
     if (path.length && same(editing, original)) return latest
     if (path.length && (same(latest, original) || same(editing, latest))) return editing
-    if (path.length === 1 && (path[0] === 'questions' || path[0] === 'print_notes')) {
+    if (path.length === 1 && (path[0] === 'questions' || path[0] === 'print_notes' || path[0] === 'objective_groups')) {
       const before = itemMap(original ?? []), mine = itemMap(editing), theirs = itemMap(latest)
       if (before && mine && theirs) {
         if (path[0] === 'questions') {
@@ -132,7 +132,7 @@ export function mergeDraft<T extends DraftValue>(base: T, local: T, server: T, c
         const baseOrder = [...before.keys()].filter(shared)
         const myShared = mineOrder.filter(shared), theirShared = theirOrder.filter(shared)
         const mineReordered = !same(myShared, baseOrder), theirsReordered = !same(theirShared, baseOrder)
-        const orderLabels = (ids: string[]) => ids.map(id => path[0] === 'print_notes'
+        const orderLabels = (ids: string[]) => ids.map(id => path[0] === 'print_notes' || path[0] === 'objective_groups'
           ? String([...before.keys()].indexOf(id) + 1) : questionNumber(before.get(id)) || id)
         const localFirst = mineReordered && (!theirsReordered || (!same(myShared, theirShared) && preferLocal({
           path: [...path, '$order'], kind: 'order', local: orderLabels(myShared), server: orderLabels(theirShared),

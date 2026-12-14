@@ -5,8 +5,8 @@ from .identifiers import InvalidIdentifier, canonical
 from .scoring import cents
 from .template_errors import TemplateValidationError
 
-PRINT_FIELDS=('number','points','style','lines','cell_size','content_html','image_asset_id','image_height','image_box','print_label')
-BLOCK_FIELDS=(*PRINT_FIELDS[2:], 'print_label')
+PRINT_FIELDS=('number','points','style','lines','cell_size','content_html','image_asset_id','image_height','image_box','print_label','note')
+BLOCK_FIELDS=(*PRINT_FIELDS[2:], 'print_label', 'note')
 
 
 def label(question):
@@ -22,9 +22,18 @@ def _validate_print_label(value):
         raise TemplateValidationError('印刷题号应为1至64个可见字符')
 
 
+def _validate_note(value):
+    if value is None:
+        return
+    if not isinstance(value,str) or len(value)>500 or any(ord(char)<32 and char not in ('\n','\r','\t') for char in value):
+        raise TemplateValidationError('说明文字应为500字以内有效文字')
+
+
 def _validate_block(part):
     if 'print_label' in part:
         _validate_print_label(part['print_label'])
+    if 'note' in part:
+        _validate_note(part['note'])
     style=part.get('style','line')
     if style not in ('line','grid','rich','none'):
         raise TemplateValidationError('大题答题区样式无效')
@@ -52,6 +61,8 @@ def print_blocks(question):
     """Expand print-only areas while retaining the original scoring identity."""
     if 'print_label' in question:
         _validate_print_label(question['print_label'])
+    if 'note' in question:
+        _validate_note(question['note'])
     if 'print_parts' not in question:
         yield question
         return
@@ -75,6 +86,8 @@ def print_blocks(question):
             item['_shared_major_frame']=question['id']
         if index==1 and 'print_label' in question:
             item.setdefault('print_label',question['print_label'])
+        if index==1 and 'note' in question:
+            item.setdefault('note',question['note'])
         yield item
 
 

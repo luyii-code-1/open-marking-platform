@@ -40,6 +40,7 @@ def _default_definition(name: str) -> dict:
         'uniform_subjective': True,
         'auto_subjective_layout': True,
         'print_style': 'standard-v2',
+        'objective_groups': [],
         'forbidden_regions': [],
         'candidate_length': 9,
         'revision': 0,
@@ -71,10 +72,17 @@ def _clean_definition(definition: dict, fallback_name: str) -> dict:
     clean.setdefault('uniform_subjective', True)
     clean.setdefault('auto_subjective_layout', True)
     clean.setdefault('print_style', 'standard-v2')
+    clean.setdefault('objective_groups', [])
     clean.setdefault('forbidden_regions', [])
     clean.setdefault('questions', [])
     apply_sheet_defaults(clean)
     prepare_questions(clean)
+    from .objective_groups import ensure_objective_groups
+    if not clean.get('external_sheet') and any(
+        q.get('type') != 'subjective' and not any(g.get('id') == q.get('choice_group') for g in clean['objective_groups'])
+        for q in clean['questions']
+    ):
+        ensure_objective_groups(clean, repack=False)
     return clean
 
 
@@ -458,7 +466,7 @@ def _edited_card(db, row, body, current):
         if any(not isinstance(i, str) or not i for i in ids) or len(ids) != len(set(ids)):
             raise HTTPException(422, '请核对重复或缺失的题目标识')
         numbers = [part.get('number') for q in clean['questions'] for part in (q.get('parts') or [q]) if isinstance(part, dict)]
-        if any(type(n) is not int or n < 1 for n in numbers) or len(numbers) != len(set(numbers)):
+        if any(type(n) is not int or n < 1 for n in numbers) or (row.get('status') not in EDITABLE and len(numbers) != len(set(numbers))):
             raise HTTPException(422, '题号须为正整数且互不重复，请调整后再保存')
         try:
             authorized_assets(db,asset_ids(clean),current,for_template=True)

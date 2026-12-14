@@ -20,6 +20,8 @@ async def lifespan(app):
     migrate_legacy_credentials()
     from .school import migrate
     migrate()
+    from .objective_groups import migrate_objective_groups
+    migrate_objective_groups()
     from .statistics_projects import restore_empty_project_workspaces
     restore_empty_project_workspaces()
     from .observability.requests import Journal

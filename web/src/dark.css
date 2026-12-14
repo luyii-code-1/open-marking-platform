@@ -309,3 +309,29 @@
   background: rgba(59, 130, 246, 0.08);
   border-color: rgba(59, 130, 246, 0.35);
 }
+
+:root[data-theme='dark'] .obj-group-card {
+  background: var(--surface-elevated);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .obj-group-card:hover {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+}
+:root[data-theme='dark'] .obj-group-card.is-active {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.16);
+}
+:root[data-theme='dark'] .obj-group-workspace {
+  border-top-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .obj-group-controls {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--border-subtle);
+}
+:root[data-theme='dark'] .obj-group-ctrl-grid label {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark'] .paper-conflict-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}

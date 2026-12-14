@@ -24,7 +24,7 @@ _render_slots=threading.BoundedSemaphore(4)
 _preview_cache_lock=threading.Lock()
 _preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str]]=OrderedDict()
 _PREVIEW_CACHE_MAX=64
-DEFINITION_FIELDS=('name','subtitle','font_size','leading','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','questions')
+DEFINITION_FIELDS=('name','subtitle','font_size','leading','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','questions')
 
 
 @router.get('/templates/versions')
@@ -92,6 +92,9 @@ def save_draft_in_db(db,group_id,identifier,body,current):
     value.setdefault('notice_template','standard-v1')
     from .sheet_style import defaults
     defaults(value);prepare_questions(value)
+    if 'objective_groups' not in value:
+        from .objective_groups import ensure_objective_groups
+        ensure_objective_groups(value)
     if statistics:
         value['statistics_sheet'] = True
     else:
@@ -199,6 +202,8 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         from .sheet_style import defaults
         defaults(definition)
         prepare_questions(definition)
+        from .objective_groups import ensure_objective_groups
+        ensure_objective_groups(definition, repack=True)
         return put(db,'templates',definition,current['id'])
 
 
@@ -231,7 +236,7 @@ def check_template(body:dict,current=Depends(user)):
 
 
 @router.post('/templates/subjective-layout')
-def subjective_layout(body:dict,current=Depends(user)):
+def subjective_layout(body:dict,strict:bool=True,current=Depends(user)):
     if body.get('group_id'):
         if current['role']!='admin':raise HTTPException(403,'无权访问考试题卡分组')
         with connect() as db:
@@ -240,9 +245,20 @@ def subjective_layout(body:dict,current=Depends(user)):
             if group.get('frozen') or existing and existing.get('status') in ('published','superseded'):
                 raise HTTPException(409,'请先将已发布版式复制为草稿再调整题区')
     from .subjective_layout import reflow
-    try:value,regions=reflow(body)
+    try:value,regions=reflow(body,strict=strict)
     except (ValueError,KeyError,TypeError,OverflowError) as error:raise HTTPException(422,str(error))
     return {'value':value,'regions':regions}
+
+
+@router.post('/templates/measure-note')
+def measure_note(body:dict,current=Depends(user)):
+    from .subjective_layout import note_required_height
+    if body.get('paper') not in ('A3','A4'):raise HTTPException(422,'纸型无效')
+    html=str(body.get('html') or '')
+    width=float(body.get('width') or 186)
+    try:height=note_required_height({'html':html},width,body)
+    except (ValueError,TypeError,TemplateValidationError):height=8.0
+    return {'height':height}
 
 
 @router.post('/templates/objective-preview')
@@ -263,17 +279,23 @@ def objective_preview(body:dict,current=Depends(user)):
 
 @router.post('/templates/preview')
 def preview_template(body:dict,page:int=1,current=Depends(user)):
-    errors=issues(body)
-    if errors:raise HTTPException(422,'；'.join(errors))
+    if body.get('paper') not in ('A3','A4') or type(body.get('sides')) is not int or body['sides'] not in (1,2):
+        raise HTTPException(422,'纸型或面数无效')
+    if not isinstance(body.get('name'),str):
+        body={**body,'name':'未命名题卡'}
     if not 1<=page<=body['sides']:raise HTTPException(422,'预览页码超出题卡范围')
+    if body.get('external_sheet'):
+        errors=issues(body)
+        if errors:raise HTTPException(422,'；'.join(errors))
     check_assets(body,current)
     template={**body,'id':body.get('id') or str(uuid4()),'revision':body.get('revision',0),'layout_version':body.get('layout_version',3)}
-    return render_preview(template,page)
+    return render_preview(template,page,strict=bool(body.get('external_sheet')))
 
 
-def render_preview(template, page):
+def render_preview(template, page, *, strict=False):
     cache_payload={k:template.get(k) for k in DEFINITION_FIELDS}
     cache_payload.update({k:template.get(k) for k in ('id','revision','status','statistics_sheet','statistics_mode')})
+    cache_payload['__strict'] = strict
     cache_key=(hashlib.sha256(json.dumps(cache_payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),page)
     with _preview_cache_lock:
         cached=_preview_cache.get(cache_key)
@@ -286,7 +308,7 @@ def render_preview(template, page):
     try:
         with tempfile.TemporaryDirectory(prefix='omp-preview-') as directory:
             root=Path(directory);source=root/'sheet.pdf'
-            try:source.write_bytes(paper.pdf(template,only_page=page))
+            try:source.write_bytes(paper.pdf(template,only_page=page,strict=strict))
             except (ValueError,TypeError,KeyError,OverflowError) as error:raise HTTPException(422,str(error))
             flags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess,'CREATE_NO_WINDOW') else 0
             try:

@@ -1,5 +1,6 @@
 import type { Template } from './api'
 import { mergeDraft, same, type DraftConflict, type DraftConflictResolution } from './draftSaver'
+import { syncObjectiveGroups } from './objectiveLayout'
 import { uniformSubjectiveWidths } from './sheetRegions'
 import type { TeacherTemplateRow } from './teacherTemplate'
 
@@ -10,12 +11,12 @@ function documentFor(row: TeacherTemplateRow): Document {
   const source = { ...def, id: row.id, group_id: '', revision: 0 }
   const sheet = def.external_sheet
     ? { ...source, uniform_subjective: false, auto_subjective_layout: false }
-    : uniformSubjectiveWidths({
+    : uniformSubjectiveWidths(syncObjectiveGroups({
         ...source,
         layout_version: 3, uniform_subjective: true, auto_subjective_layout: def.auto_subjective_layout ?? false,
         column_frame: def.column_frame ?? true, notice_layout: 2, notice_template: def.notice_template || 'standard-v1',
         print_style: 'standard-v2', forbidden_regions: def.forbidden_regions || [],
-      })
+      }, row.can_edit))
   return { ...sheet, subject_name: row.subject_name || '', description: row.description || '' }
 }
 
@@ -37,7 +38,7 @@ export class TeacherDraft {
   edit(update: Partial<Document>) {
     if (!this.row.can_edit || this.conflicts.length) return
     const next = { ...this.value, ...update }
-    this.value = next.external_sheet ? next : { ...next, ...uniformSubjectiveWidths(next) }
+    this.value = next.external_sheet ? next : { ...next, ...uniformSubjectiveWidths(syncObjectiveGroups(next)) }
     this.dirty = !same(this.base, this.value)
   }
 

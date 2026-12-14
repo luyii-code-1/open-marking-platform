@@ -546,6 +546,8 @@ def _place(template, proposed, figures, *, compact=False):
     if position is None:
         return False
     slot, y = position
+    from .objective_groups import ensure_objective_groups
+    ensure_objective_groups(template, repack=False)
 
     for question, spec in ((q, spec) for q, spec in proposed if q['type'] == 'subjective'):
         if 'subitems' in spec:

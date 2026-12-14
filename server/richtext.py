@@ -312,12 +312,15 @@ def flowables(html,width,font_size=9,leading=13):
     return visit(parser.root)
 
 
-def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13):
-    if not math.isfinite(height) or height<0:raise TemplateValidationError('富文本区域高度无效')
+def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13,allow_overflow=False):
+    if not math.isfinite(height) or height<0:
+        if not allow_overflow:raise TemplateValidationError('富文本区域高度无效')
+        height=0
     used=0
+    avail_h=10000*mm if allow_overflow else height
     for flow in flowables(html,width,font_size,leading):
-        _,needed=flow.wrap(width,max(0,height-used))
-        if used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
+        _,needed=flow.wrap(width,avail_h if allow_overflow else max(0,height-used))
+        if not allow_overflow and used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         if canvas is not None:flow.drawOn(canvas,x,top-used-needed)
         used+=needed
     return used

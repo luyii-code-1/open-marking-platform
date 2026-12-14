@@ -63,6 +63,10 @@ def issues(template,complete=False,*,require_answers=True):
         if type(number) is not int or number<1:errors.append(label+'题号应为正整数')
         elif number in numbers:errors.append(label+'题号重复')
         else:numbers.add(number)
+        if 'note' in q and q['note'] is not None:
+            note_val=q['note']
+            if not isinstance(note_val,str) or len(note_val)>500 or any(ord(c)<32 and c not in ('\n','\r','\t') for c in note_val):
+                errors.append(label+'说明文字应为500字以内有效文字')
         if q.get('type') not in ('single','multiple','subjective'):errors.append(label+'题型无效')
         regions=q.get('regions',[])
         if not isinstance(regions,list) or any(not isinstance(r,dict) for r in regions):errors.append(label+'答题区应为区域列表')
@@ -123,6 +127,13 @@ def issues(template,complete=False,*,require_answers=True):
                         value=cents(rule.get(key,0 if key=='partial_points' else 1))
                         if value<0 or (key=='correct_points' and value==0):raise ValueError()
                     except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+key+'应为有效的非负分值')
+    if complete:
+        obj_groups=template.get('objective_groups',[])
+        if isinstance(obj_groups,list):
+            for grp in obj_groups:
+                if isinstance(grp,dict) and not any(q.get('type')!='subjective' and q.get('choice_group')==grp.get('id') for q in questions):
+                    errors.append('存在未添加选择题的空选择题组，请添加题目或删除空题组')
+                    break
     if not errors:
         errors.extend(_layout_issues(template))
     return errors

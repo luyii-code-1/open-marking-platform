@@ -1,5 +1,5 @@
-import type { Question, Region, Template } from './api'
-import { SHEET_BODY_BOTTOM, sheetBodyTop } from './sheetRegions'
+import type { ObjectiveGroup, Question, Region, Template } from './api'
+import { columnBounds, findOpenBandInColumns, intersects, measureNoteHeaderMetrics } from './sheetRegions'
 
 export const answerLetters = 'ABCDEFG'
 export function parseQuestionNumbers(input: string): number[] {
@@ -15,6 +15,22 @@ export function parseQuestionNumbers(input: string): number[] {
   if (!numbers.length) throw new Error('请填写题号，例如 1-20,23,25-30')
   if (new Set(numbers).size !== numbers.length) throw new Error('填写的题号有重复')
   return numbers.sort((a, b) => a - b)
+}
+
+export function formatQuestionRanges(numbers: number[]): string {
+  const clean = [...new Set(numbers.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+  if (!clean.length) return ''
+  const parts: string[] = []
+  let start = clean[0], end = clean[0]
+  for (const n of clean.slice(1)) {
+    if (n === end + 1) end = n
+    else {
+      parts.push(start === end ? String(start) : `${start}–${end}`)
+      start = end = n
+    }
+  }
+  parts.push(start === end ? String(start) : `${start}–${end}`)
+  return parts.join('、')
 }
 
 export function parseAnswer(question: Pick<Question, 'number' | 'type' | 'options'>, input: string, allowEmpty = true) {
@@ -52,139 +68,366 @@ export function applyAnswers(questions: Question[], input: string) {
   return questions.map(q => answers.has(q.id) ? { ...q, answer: answers.get(q.id)! } : q)
 }
 
-type Layout = { columns: number; startPage: number; order?: 'row'|'column' }
 export const defaultObjectiveOrder = 'column'
-export const compactChoice = { width: 4, height: 2.3, pitch: 4.8, rowHeight: 4.6, optionPitch: 5 }
-const choiceWidth = (options: number) => 12 + (options - 1) * compactChoice.optionPitch
+export const compactChoice = {
+  width: 4,
+  height: 2.3,
+  pitch: 4.8,
+  rowHeight: 4.6,
+  optionPitch: 5,
+  bandPitch: 27,
+  gap: 3,
+  innerPadX: 1.5,
+  padTop: 1.5,
+  padBottom: 1.5,
+}
+export const choiceWidth = (options: number) => 12 + (Math.max(2, options) - 1) * compactChoice.optionPitch
 export function choiceCenters(question: Question, region: Region) {
-  if (question.choice_style === 'compact') return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, question.options)].map((letter,index)=>({letter,x:region.x+9+index*compactChoice.optionPitch,y:region.y+2.4}))
+  if (question.choice_style === 'compact') return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, question.options)].map((letter, index) => ({ letter, x: region.x + 9 + index * compactChoice.optionPitch, y: region.y + 2.4 }))
   const compact = question.choice_style === 'bracket'
   return [...answerLetters.slice(0, question.options)].map((letter, index) => ({ letter, x: region.x + (compact ? 14 + index * 9.5 : 12 + index * Math.min(12, (region.width - 12) / question.options)), y: region.y + (compact ? 3 : 7) }))
 }
-const overlaps = (a: Region, b: Region) => a.page === b.page && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-export function arrangeObjective(template: Template, ids: string[], { columns, startPage, order = defaultObjectiveOrder }: Layout) {
-  const selected = new Set(ids), target = template.questions.filter(q => selected.has(q.id)).sort((a, b) => a.number - b.number)
-  if (!target.length || target.some(q => q.type === 'subjective')) throw new Error('请选择需要排布的客观题')
-  if (!Number.isInteger(columns) || columns < 0 || columns > 10 || !Number.isInteger(startPage) || startPage < 1 || startPage > template.sides) throw new Error('排布列数或起始面无效')
-  const paperWidth = template.paper === 'A3' ? 420 : 210, panels = template.paper === 'A3' ? template.sheet_columns || 2 : 1, gap = 3
-  const panelWidth = (paperWidth-24-(panels-1)*8)/panels
-  const packGroups = columns === 0 && order === 'column'
-  const widest = Math.max(...target.map(q => choiceWidth(q.options)))
-  if (columns === 0 && !packGroups) {
-    columns = Math.min(4, Math.max(1, Math.floor((panelWidth + gap) / (widest + gap + 6))))
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+
+export function layoutObjectiveGroup(template: Template, rawGroup: ObjectiveGroup, members: Question[]): { group: ObjectiveGroup; questions: Question[] } {
+  const sides = Math.max(1, template.sides || 1)
+  const page = Math.max(1, Math.min(sides, rawGroup.page || 1))
+  const bounds = columnBounds(template, page, rawGroup.x ?? 12, rawGroup.panel)
+  const y = round3(Math.max(bounds.top, Number.isFinite(rawGroup.y) ? rawGroup.y : bounds.top))
+  const order: 'column' | 'row' = rawGroup.order === 'row' ? 'row' : 'column'
+  const forcedCols = Number.isInteger(rawGroup.columns) && (rawGroup.columns ?? 0) >= 0 && (rawGroup.columns ?? 0) <= 10 ? (rawGroup.columns ?? 0) : 0
+
+  const sortedMembers = [...members].sort((a, b) => a.number - b.number || a.id.localeCompare(b.id))
+  const numberLabel = formatQuestionRanges(sortedMembers.map(q => q.number))
+  const { groupHeaderHeightMm } = measureNoteHeaderMetrics(numberLabel, rawGroup.note, bounds.width)
+  const padTop = groupHeaderHeightMm > 0 ? groupHeaderHeightMm : compactChoice.padTop
+
+  if (rawGroup.locked_regions && sortedMembers.length && sortedMembers.every(q => (q.regions || []).length)) {
+    const rects = sortedMembers.flatMap(q => (q.regions || []).filter(r => r.page === page))
+    if (rects.length) {
+      const minY = Math.min(...rects.map(r => r.y))
+      const maxY = Math.max(...rects.map(r => r.y + r.height))
+      const nextY = round3(minY - padTop)
+      return {
+        group: {
+          ...rawGroup,
+          page,
+          panel: bounds.panel,
+          x: bounds.left,
+          width: bounds.width,
+          y: nextY,
+          height: round3(maxY - nextY + compactChoice.padBottom),
+          order,
+          columns: forcedCols,
+        },
+        questions: sortedMembers,
+      }
+    }
   }
-  const fixedWidth = packGroups ? panelWidth : Math.floor(((panelWidth - (columns - 1) * gap) / columns) * 10) / 10
-  if (fixedWidth < widest) {
-    throw new Error(packGroups ? '当前题卡栏内放不下选项，请调整纸型或题卡分栏' : '当前题卡栏内放不下选项，请减少客观题列数')
+
+  const style: 'compact' = 'compact'
+  if (!sortedMembers.length) {
+    return {
+      group: {
+        ...rawGroup,
+        locked_regions: undefined,
+        page,
+        panel: bounds.panel,
+        x: bounds.left,
+        width: bounds.width,
+        y,
+        height: round3(Math.max(12, padTop + 8)),
+        order,
+        columns: forcedCols,
+      },
+      questions: [],
+    }
   }
-  const occupied = [...template.questions.filter(q => !selected.has(q.id)).flatMap(q => q.regions),...(template.forbidden_regions||[]),...(template.print_notes||[])]
-  const positions = new Map<string, { region: Region; group: string }>()
-  const rowsPerBlock = order === 'row' ? 1 : 5
-  const blockPitch = order === 'row' ? compactChoice.pitch : 27
-  const blockHeight = (rowsPerBlock - 1) * compactChoice.pitch + compactChoice.rowHeight
-  const bottom = SHEET_BODY_BOTTOM
-  for (let page = startPage; page <= template.sides && positions.size < target.length; page++) {
-    for (let panel = 0; panel < panels && positions.size < target.length; panel++) {
-      const top = sheetBodyTop(template, page, panel)
-      const panelLeft = 12 + panel * (panelWidth + 8)
-      const panelRight = panelLeft + panelWidth
-      const minHeight = packGroups ? compactChoice.rowHeight : blockHeight
-      let prevBandColumns: { x: number; width: number }[] | undefined
-      for (let blockIndex = 0; top + blockIndex * blockPitch + minHeight <= bottom && positions.size < target.length; blockIndex++) {
-        const y = Math.round((top + blockIndex * blockPitch) * 1000) / 1000
-        if (packGroups) {
-          const bandStart = Math.ceil((panelLeft - 1e-8) * 1000) / 1000
-          const bandEnd = Math.floor((panelRight + 1e-8) * 1000) / 1000
-          const band: { members: Question[]; minWidth: number; height: number; x: number }[] = []
-          let cursor = bandStart
-          let nextIndex = positions.size
-          let hadObstacle = false
-          while (nextIndex < target.length) {
-            const members = target.slice(nextIndex, nextIndex + rowsPerBlock)
-            const count = members.length
-            const minWidth = Math.max(...members.map(q => choiceWidth(q.options)))
-            const height = (count - 1) * compactChoice.pitch + compactChoice.rowHeight
-            if (y + height > bottom) break
-            const block = { page, x: cursor, y, width: minWidth, height }
-            let obstacle = occupied.find(region => overlaps(region, block))
-            while (obstacle && block.x + minWidth <= panelRight + 1e-8) {
-              hadObstacle = true
-              block.x = Math.ceil((obstacle.x + obstacle.width + gap - 1e-8) * 1000) / 1000
-              obstacle = occupied.find(region => overlaps(region, block))
-            }
-            if (block.x + minWidth > panelRight + 1e-8) break
-            band.push({ members, minWidth, height, x: block.x })
-            cursor = block.x + minWidth + gap
-            nextIndex += count
-          }
-          if (!band.length) continue
-          let placements: { x: number; width: number }[]
-          if (!hadObstacle) {
-            const bandHeight = Math.max(...band.map(item => item.height))
-            const fullBandClear = !occupied.some(region => overlaps(region, { page, x: bandStart, y, width: bandEnd - bandStart, height: bandHeight }))
-            const isTrailing = nextIndex === target.length
-            if (prevBandColumns && isTrailing && band.length < prevBandColumns.length
-                && band.every((item, i) => item.minWidth <= prevBandColumns![i].width + 1e-8)) {
-              placements = band.map((_, i) => prevBandColumns![i])
-            } else if (fullBandClear) {
-              const totalWidth = Math.round((bandEnd - bandStart) * 1000) / 1000
-              const used = band.reduce((sum, item) => sum + item.minWidth, 0) + (band.length - 1) * gap
-              const add = Math.max(0, totalWidth - used) / band.length
-              let offset = 0
-              placements = band.map((item, i) => {
-                const width = i === band.length - 1
-                  ? Math.round((totalWidth - offset) * 1000) / 1000
-                  : Math.round((item.minWidth + add) * 1000) / 1000
-                const col = { x: Math.round((bandStart + offset) * 1000) / 1000, width }
-                offset += width + gap
-                return col
-              })
-              prevBandColumns = placements
-            } else {
-              placements = band.map(item => ({ x: item.x, width: item.minWidth }))
-              prevBandColumns = undefined
-            }
-          } else {
-            placements = band.map(item => ({ x: item.x, width: item.minWidth }))
-            prevBandColumns = undefined
-          }
-          for (let i = 0; i < band.length; i++) {
-            const { members } = band[i]
-            const { x, width } = placements[i]
-            const group = `rows-${members[0].id}`
-            for (let row = 0; row < members.length; row++) {
-              const rowY = Math.round((y + row * compactChoice.pitch) * 1000) / 1000
-              positions.set(members[row].id, { region: { page, x, y: rowY, width, height: compactChoice.rowHeight }, group })
-            }
-          }
+
+  const innerLeft = bounds.left + compactChoice.innerPadX
+  const innerWidth = Math.max(12, bounds.width - 2 * compactChoice.innerPadX)
+  const gap = compactChoice.gap
+  const positioned = new Map<string, Region>()
+  let gridHeight = compactChoice.rowHeight
+
+  if (order === 'row') {
+    const widest = Math.max(...sortedMembers.map(q => choiceWidth(q.options)))
+    const maxFit = Math.max(1, Math.floor((innerWidth + gap) / (widest + gap)))
+    const cols = Math.max(1, Math.min(sortedMembers.length, forcedCols > 0 ? forcedCols : maxFit))
+    const colW = round3((innerWidth - (cols - 1) * gap) / cols)
+    sortedMembers.forEach((question, index) => {
+      const colIdx = index % cols
+      const rowIdx = Math.floor(index / cols)
+      positioned.set(question.id, {
+        page,
+        x: round3(innerLeft + colIdx * (colW + gap)),
+        y: round3(y + padTop + rowIdx * compactChoice.pitch),
+        width: colW,
+        height: compactChoice.rowHeight,
+      })
+    })
+    const totalRows = Math.ceil(sortedMembers.length / cols)
+    gridHeight = (totalRows - 1) * compactChoice.pitch + compactChoice.rowHeight
+  } else {
+    const chunks: Question[][] = []
+    for (let i = 0; i < sortedMembers.length; i += 5) {
+      chunks.push(sortedMembers.slice(i, i + 5))
+    }
+    const bands: { items: { chunk: Question[]; minW: number }[]; used: number }[] = []
+    let idx = 0
+    while (idx < chunks.length) {
+      const items: { chunk: Question[]; minW: number }[] = []
+      let used = 0
+      while (idx < chunks.length) {
+        const chunk = chunks[idx]
+        const minW = Math.max(...chunk.map(q => choiceWidth(q.options)))
+        const needed = items.length ? used + gap + minW : minW
+        if (items.length && ((forcedCols > 0 && items.length >= forcedCols) || needed > innerWidth + 1e-8)) break
+        items.push({ chunk, minW })
+        used = needed
+        idx++
+      }
+      bands.push({ items, used })
+    }
+    let prevCols: { x: number; w: number }[] | undefined
+    let bandY = y + padTop
+    for (let b = 0; b < bands.length; b++) {
+      const { items, used } = bands[b]
+      const isLast = b === bands.length - 1
+      let placements: { x: number; w: number }[]
+      if (prevCols && isLast && items.length < prevCols.length && items.every((item, i) => item.minW <= prevCols![i].w + 1e-8)) {
+        placements = prevCols.slice(0, items.length)
+      } else {
+        const extra = Math.max(0, innerWidth - used)
+        const add = extra / items.length
+        let cursor = 0
+        placements = items.map((item, i) => {
+          const w = i === items.length - 1 ? round3(innerWidth - cursor) : round3(item.minW + add)
+          const col = { x: round3(innerLeft + cursor), w }
+          cursor += w + gap
+          return col
+        })
+        prevCols = placements
+      }
+      items.forEach(({ chunk }, colIdx) => {
+        const { x: colX, w: colW } = placements[colIdx]
+        chunk.forEach((question, rowIdx) => {
+          positioned.set(question.id, {
+            page,
+            x: colX,
+            y: round3(bandY + rowIdx * compactChoice.pitch),
+            width: colW,
+            height: compactChoice.rowHeight,
+          })
+        })
+      })
+      if (!isLast) bandY += compactChoice.bandPitch
+    }
+    const lastRows = Math.max(...bands[bands.length - 1].items.map(item => item.chunk.length))
+    gridHeight = (bands.length - 1) * compactChoice.bandPitch + (lastRows - 1) * compactChoice.pitch + compactChoice.rowHeight
+  }
+
+  const nextQuestions = sortedMembers.map(q => ({
+    ...q,
+    choice_group: rawGroup.id,
+    shared_choice_frame: true,
+    choice_style: template.statistics_sheet ? q.choice_style : style,
+    regions: [positioned.get(q.id)!],
+  }))
+  const nextGroup: ObjectiveGroup = {
+    ...rawGroup,
+    page,
+    panel: bounds.panel,
+    x: bounds.left,
+    width: bounds.width,
+    y,
+    height: round3(padTop + gridHeight + compactChoice.padBottom),
+    order,
+    columns: forcedCols,
+  }
+  delete nextGroup.locked_regions
+  return { group: nextGroup, questions: nextQuestions }
+}
+
+export function syncObjectiveGroups(template: Template, repack = true): Template {
+  if (template.external_sheet) return template
+  const objective = template.questions.filter(q => q.type !== 'subjective')
+  const groups: ObjectiveGroup[] = []
+  const seen = new Set<string>()
+  for (const g of template.objective_groups || []) {
+    if (!g?.id || seen.has(g.id)) continue
+    seen.add(g.id)
+    groups.push({ ...g })
+  }
+
+  const groupMap = new Map(groups.map(g => [g.id, g]))
+  const ungrouped = objective.filter(q => !q.choice_group || !groupMap.has(q.choice_group))
+  const questionOverrides = new Map<string, Question>()
+
+  if (ungrouped.length) {
+    if (groups.length) {
+      const target = groups[0]
+      for (const q of ungrouped) {
+        questionOverrides.set(q.id, { ...q, choice_group: target.id })
+      }
+    } else {
+      const obstacles = [
+        ...template.questions.filter(q => q.type === 'subjective').flatMap(q => q.regions || []),
+        ...(template.print_notes || []),
+        ...(template.forbidden_regions || []),
+      ]
+      const sorted = [...ungrouped].sort((a, b) => {
+        const ra = a.regions?.[0], rb = b.regions?.[0]
+        const pa = ra?.page ?? 1, pb = rb?.page ?? 1
+        if (pa !== pb) return pa - pb
+        const ca = columnBounds(template, pa, ra?.x ?? 12).panel, cb = columnBounds(template, pb, rb?.x ?? 12).panel
+        if (ca !== cb) return ca - cb
+        const ya = ra?.y ?? 0, yb = rb?.y ?? 0
+        return ya !== yb ? ya - yb : a.number - b.number
+      })
+      const clusters: { page: number; panel: number; bounds: ReturnType<typeof columnBounds>; minY: number; maxY: number; items: Question[] }[] = []
+      for (const q of sorted) {
+        const r = q.regions?.[0]
+        const p = r?.page ?? 1
+        const b = columnBounds(template, p, r?.x ?? 12)
+        const qy = r?.y ?? b.top
+        const qBot = qy + (r?.height ?? compactChoice.rowHeight)
+        const last = clusters[clusters.length - 1]
+        if (!last || last.page !== p || last.panel !== b.panel) {
+          clusters.push({ page: p, panel: b.panel, bounds: b, minY: qy, maxY: qBot, items: [q] })
           continue
         }
-        for (let column = 0; column < columns && positions.size < target.length; column++) {
-          const members = target.slice(positions.size, positions.size + rowsPerBlock)
-          const count = members.length
-          const width = fixedWidth
-          const height = (count - 1) * compactChoice.pitch + compactChoice.rowHeight
-          if (y + height > bottom) break
-          const block = { page, x: Math.round((panelLeft + column * (width + gap)) * 1000) / 1000, y, width, height }
-          if (occupied.find(region => overlaps(region, block))) continue
-          const group = order === 'row' ? target[0].id : `rows-${members[0].id}`
-          for (let row = 0; row < count; row++) {
-            const rowY = Math.round((y + row * compactChoice.pitch) * 1000) / 1000
-            positions.set(members[row].id, { region: { page, x: block.x, y: rowY, width, height: compactChoice.rowHeight }, group })
-          }
+        const top = Math.min(last.minY, qy), bot = Math.max(last.maxY, qBot)
+        const blocked = obstacles.some(obs => intersects(obs, { page: p, x: b.left, y: top, width: b.width, height: bot - top }))
+        if (blocked) {
+          clusters.push({ page: p, panel: b.panel, bounds: b, minY: qy, maxY: qBot, items: [q] })
+        } else {
+          last.minY = top
+          last.maxY = bot
+          last.items.push(q)
+        }
+      }
+      for (const cluster of clusters) {
+        const baseGid = cluster.items[0]?.id ? `group-${cluster.items[0].id}` : `group-${groups.length + 1}`
+        const gid = seen.has(baseGid) ? `${baseGid}-${groups.length + 1}` : baseGid
+        seen.add(gid)
+        const firstR = cluster.items[0]?.regions?.[0], secondR = cluster.items[1]?.regions?.[0]
+        const detectedOrder: 'column' | 'row' = firstR && secondR && Math.abs(firstR.y - secondR.y) < 1 && secondR.x > firstR.x ? 'row' : 'column'
+        const grp: ObjectiveGroup = {
+          id: gid,
+          page: cluster.page,
+          panel: cluster.panel,
+          x: cluster.bounds.left,
+          y: round3(Math.max(cluster.bounds.top, cluster.minY)),
+          width: cluster.bounds.width,
+          height: round3(Math.max(12, cluster.maxY - cluster.minY + 2)),
+          order: detectedOrder,
+          columns: 0,
+        }
+        groups.push(grp)
+        groupMap.set(gid, grp)
+        for (const q of cluster.items) {
+          questionOverrides.set(q.id, { ...q, choice_group: gid })
         }
       }
     }
   }
-  if (positions.size < target.length) throw new Error(`剩余空间可放${positions.size}题，需要${target.length}题；请增加列数、启用背面或调整已有区域`)
-  return template.questions.map(question => {
-    const placement = positions.get(question.id)
-    return placement ? { ...question, choice_style: 'compact' as const, choice_group: placement.group, shared_choice_frame: true, regions: [placement.region] } : question
+
+  const nextQuestions = template.questions.map(q => questionOverrides.get(q.id) ?? q)
+  const laidOutGroups: ObjectiveGroup[] = []
+  const updatedById = new Map<string, Question>()
+
+  for (const grp of groups) {
+    const members = nextQuestions.filter(q => q.type !== 'subjective' && q.choice_group === grp.id)
+    const result = layoutObjectiveGroup(
+      template,
+      repack ? { ...grp, locked_regions: undefined } : grp,
+      members,
+    )
+    laidOutGroups.push(result.group)
+    for (const q of result.questions) updatedById.set(q.id, q)
+  }
+
+  return {
+    ...template,
+    objective_groups: laidOutGroups,
+    questions: nextQuestions.map(q => updatedById.get(q.id) ?? q),
+  }
+}
+
+export function createObjectiveGroup(
+  template: Template,
+  page: number,
+  options: { panel?: number; y?: number; order?: 'column' | 'row'; columns?: number; note?: string; id?: string } = {},
+): { template: Template; group: ObjectiveGroup } {
+  const targetPage = Math.max(1, Math.min(template.sides || 1, page || 1))
+  const forced = options.panel !== undefined && options.y !== undefined ? columnBounds(template, targetPage, 12, options.panel) : null
+  const open = forced ? null : findOpenBandInColumns(template, targetPage, 24)
+  const slotPage = forced ? targetPage : open!.page
+  const slotX = forced ? forced.left : open!.x
+  const slotWidth = forced ? forced.width : open!.width
+  const slotTop = forced ? forced.top : open!.top
+  const slotY = forced ? options.y! : open!.y
+  const slotPanel = forced ? forced.panel : columnBounds(template, slotPage, slotX).panel
+  const id = options.id || crypto.randomUUID()
+  const draftGroup: ObjectiveGroup = {
+    id,
+    page: slotPage,
+    panel: slotPanel,
+    x: slotX,
+    y: round3(Math.max(slotTop, options.y ?? slotY)),
+    width: slotWidth,
+    height: 16,
+    order: options.order ?? 'column',
+    columns: options.columns ?? 0,
+    ...(options.note ? { note: options.note } : {}),
+  }
+  const { group } = layoutObjectiveGroup(template, draftGroup, [])
+  return {
+    group,
+    template: {
+      ...template,
+      layout_version: 3,
+      objective_groups: [...(template.objective_groups || []), group],
+    },
+  }
+}
+
+export function moveObjectiveGroup(
+  template: Template,
+  groupId: string,
+  target: { page?: number; x: number; y: number },
+): Template {
+  const synced = syncObjectiveGroups(template)
+  const grp = synced.objective_groups?.find(g => g.id === groupId)
+  if (!grp) return synced
+  const page = Math.max(1, Math.min(synced.sides || 1, target.page ?? grp.page))
+  const bounds = columnBounds(synced, page, target.x)
+  const nextY = round3(Math.max(bounds.top, Math.min(bounds.bottom - 6, target.y)))
+  const movedGroup: ObjectiveGroup = {
+    ...grp,
+    locked_regions: undefined,
+    page,
+    panel: bounds.panel,
+    x: bounds.left,
+    width: bounds.width,
+    y: nextY,
+  }
+  return syncObjectiveGroups({
+    ...synced,
+    objective_groups: (synced.objective_groups || []).map(g => (g.id === groupId ? movedGroup : g)),
   })
 }
 
-export function addObjective(template: Template, config: Layout & { numbers: string; type: 'single' | 'multiple'; options: number; points: number }, uuid = () => crypto.randomUUID()) {
-  const numbers = parseQuestionNumbers(config.numbers), existing = new Set(template.questions.flatMap(q => q.parts?.map(p=>p.number)??[q.number]))
+export function addQuestionsToGroup(
+  template: Template,
+  groupId: string | null,
+  config: { numbers: string; type: 'single' | 'multiple'; options: number; points: number; page?: number; order?: 'column' | 'row'; columns?: number },
+  uuid = () => crypto.randomUUID(),
+): { template: Template; group: ObjectiveGroup; created: Question[] } {
+  const numbers = parseQuestionNumbers(config.numbers)
+  const existing = new Set(template.questions.flatMap(q => q.parts?.map(p => p.number) ?? [q.number]))
   const duplicate = numbers.filter(number => existing.has(number))
   if (duplicate.length) throw new Error(`题号已存在：${duplicate.join('、')}`)
   const statistics = template.statistics_mode
@@ -195,6 +438,94 @@ export function addObjective(template: Template, config: Layout & { numbers: str
   if (!statistics && (!Number.isFinite(config.points) || config.points <= 0 || Math.abs(config.points * 100 - Math.round(config.points * 100)) > 1e-7)) {
     throw new Error('分值须为最多两位小数的正数')
   }
-  const created: Question[] = numbers.map(number => ({ id: uuid(), number, type: config.type, options: config.options, points: statistics ? 0 : config.points, answer: [], rule: { mode: 'exact' }, regions: [], review_mode: 'single', threshold: 0 }))
-  return arrangeObjective({ ...template, questions: [...template.questions, ...created].sort((a, b) => a.number - b.number) }, created.map(q => q.id), config)
+
+  let base = syncObjectiveGroups(template)
+  let targetGroup = groupId ? base.objective_groups?.find(g => g.id === groupId) : undefined
+  if (!targetGroup) {
+    const createdGroup = createObjectiveGroup(base, config.page ?? 1, {
+      order: config.order ?? 'column',
+      columns: config.columns ?? 0,
+      id: uuid(),
+    })
+    base = createdGroup.template
+    targetGroup = createdGroup.group
+  }
+
+  const created: Question[] = numbers.map(number => ({
+    id: uuid(),
+    number,
+    type: config.type,
+    options: config.options,
+    points: statistics ? 0 : config.points,
+    answer: [],
+    rule: { mode: 'exact' },
+    regions: [],
+    review_mode: 'single',
+    threshold: 0,
+    choice_group: targetGroup!.id,
+    choice_style: 'compact',
+    shared_choice_frame: true,
+  }))
+
+  const next = syncObjectiveGroups({
+    ...base,
+    layout_version: 3,
+    questions: [...base.questions, ...created].sort((a, b) => a.number - b.number),
+  })
+  return {
+    template: next,
+    group: next.objective_groups!.find(g => g.id === targetGroup!.id)!,
+    created,
+  }
+}
+
+export function deleteQuestionsAndSyncGroups(template: Template, deleteIds: Set<string>): Template {
+  return syncObjectiveGroups({
+    ...template,
+    questions: template.questions.filter(q => !deleteIds.has(q.id)),
+  })
+}
+
+export function moveQuestionsToGroup(template: Template, questionIds: Set<string>, targetGroupId: string): Template {
+  if (!template.objective_groups?.some(g => g.id === targetGroupId)) return template
+  return syncObjectiveGroups({
+    ...template,
+    questions: template.questions.map(q => (q.type !== 'subjective' && questionIds.has(q.id) ? { ...q, choice_group: targetGroupId } : q)),
+  })
+}
+
+type Layout = { columns: number; startPage: number; order?: 'row' | 'column' }
+export function arrangeObjective(template: Template, ids: string[], { columns, startPage, order = defaultObjectiveOrder }: Layout) {
+  const selected = new Set(ids), target = template.questions.filter(q => selected.has(q.id)).sort((a, b) => a.number - b.number)
+  if (!target.length || target.some(q => q.type === 'subjective')) throw new Error('请选择需要排布的客观题')
+  if (!Number.isInteger(columns) || columns < 0 || columns > 10 || !Number.isInteger(startPage) || startPage < 1 || startPage > template.sides) throw new Error('排布列数或起始面无效')
+  const synced = syncObjectiveGroups(template)
+  const existingGroupIds = new Set(target.map(q => q.choice_group).filter((id): id is string => !!id && !!synced.objective_groups?.some(g => g.id === id)))
+  let nextTemplate = synced
+  if (existingGroupIds.size === 1) {
+    const gid = [...existingGroupIds][0]
+    nextTemplate = syncObjectiveGroups({
+      ...synced,
+      objective_groups: (synced.objective_groups || []).map(g => (g.id === gid ? { ...g, page: startPage, order, columns } : g)),
+    })
+  } else {
+    const { template: withGroup, group } = createObjectiveGroup(synced, startPage, { order, columns })
+    nextTemplate = syncObjectiveGroups({
+      ...withGroup,
+      questions: withGroup.questions.map(q => (selected.has(q.id) ? { ...q, choice_group: group.id } : q)),
+    })
+  }
+  return nextTemplate.questions
+}
+
+export function addObjective(template: Template, config: Layout & { numbers: string; type: 'single' | 'multiple'; options: number; points: number }, uuid = () => crypto.randomUUID()) {
+  return addQuestionsToGroup(template, null, {
+    numbers: config.numbers,
+    type: config.type,
+    options: config.options,
+    points: config.points,
+    page: config.startPage,
+    order: config.order,
+    columns: config.columns,
+  }, uuid).template.questions
 }

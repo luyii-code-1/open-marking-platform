@@ -9,8 +9,11 @@ from .template_errors import TemplateValidationError
 
 
 def required_height(question,width,template):
+    from .objective_groups import subjective_note_extra_height
     from .paper import text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
+    number_label = str(question.get('print_label') or question.get('number') or '')
+    note_extra = subjective_note_extra_height(number_label, question.get('note', ''), width)
     text=layout(question.get('content_html',''),(width-6)*mm,10000*mm,**text_layout_options(template))/mm
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
     if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
@@ -21,13 +24,27 @@ def required_height(question,width,template):
         if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
         answer=(lines-1)*8
     elif style=='grid':answer=question.get('cell_size',8)
-    return math.ceil((15+text+image+answer)*1000)/1000
+    return math.ceil((15+note_extra+text+image+answer)*1000)/1000
 
 
-def reflow(template):
+def note_required_height(note, width, template):
+    from .paper import text_layout_options
+    html = note.get('html', '') if isinstance(note, dict) else ''
+    if not html or not str(html).strip():
+        return 8.0
+    measured = layout(str(html), max(6.0, float(width)) * mm, 10000 * mm, **text_layout_options(template)) / mm
+    return round(max(8.0, measured + 1.5), 3)
+
+
+def reflow(template, *, strict=True):
+    from .objective_groups import column_bounds, ensure_objective_groups
     value=deepcopy(template)
-    if value.get('status') in ('published','superseded'):raise ValueError('请先将已发布版式复制为草稿再调整题区')
+    if strict and value.get('status') in ('published','superseded'):raise ValueError('请先将已发布版式复制为草稿再调整题区')
     if value.get('paper') not in ('A3','A4') or value.get('sides') not in (1,2):raise ValueError('纸型或面数无效')
+    if strict:
+        ensure_objective_groups(value, repack=False)
+    else:
+        ensure_objective_groups(value, repack=(value.get('status', 'draft') == 'draft'))
     width,_=dimensions(value);count=panels(value)
     if type(count) is not int or count not in ((2,3) if value['paper']=='A3' else (1,)):raise ValueError('分栏数量无效')
     panel_width=(width-24-(count-1)*8)/count
@@ -38,9 +55,20 @@ def reflow(template):
     def slot_for(region):
         column=max(0,min(count-1,int((region.get('anchor_x',region.get('x',12))-12+.01)/(panel_width+8))))
         return (int(region.get('anchor_page',region.get('page',1)))-1)*count+column
+    if not strict and value.get('print_notes'):
+        for note in value['print_notes']:
+            bounds = column_bounds(value, int(note.get('page', 1) or 1), x=note.get('x', 12))
+            note['x'] = bounds['left']
+            note['width'] = bounds['width']
+            note['y'] = round(max(bounds['top'], float(note.get('y', bounds['top']) or bounds['top'])), 3)
+            note['height'] = note_required_height(note, bounds['width'], value)
     questions=value.get('questions',[])
     movable=[q for q in questions if q['type']=='subjective' and not q.get('print_parts')]
-    obstacles=[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+value.get('print_notes',[])+value.get('forbidden_regions',[])
+    group_obstacles=[
+        {'page':g['page'],'x':g['x'],'y':g['y'],'width':g['width'],'height':g['height']}
+        for g in value.get('objective_groups',[]) if isinstance(g,dict)
+    ]
+    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+value.get('print_notes',[])+value.get('forbidden_regions',[])
     blocks=[]
     for question in movable:
         parts=question.get('parts') or [question]
@@ -49,13 +77,16 @@ def reflow(template):
             # Existing hand-drawn continuations retain their boundaries and stitch order.
             for region_index,first in enumerate(regions or [None]):
                 minimum=first.get('min_height',first['height']) if first else 35
-                if not isinstance(minimum,(int,float)) or not math.isfinite(minimum) or minimum<=0:raise ValueError('题区手动高度无效')
+                if not isinstance(minimum,(int,float)) or not math.isfinite(minimum) or minimum<=0:
+                    if strict:raise ValueError('题区手动高度无效')
+                    minimum=35
                 blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(part['number'],region_index),
                                'slot':slot_for(first) if first else len(slots),'y':first.get('anchor_y',first['y']) if first else 0})
     blocks.sort(key=lambda block:(block['slot'],block['y'],block['prompt']['number']))
     for question in movable:
         question['regions']=[]
     cursor_slot=0;cursor_y=slots[0]['top'];placed=[];by_question={id(q):[] for q in movable}
+    overflow_errors=[]
     for block in blocks:
         preferred=min(block['slot'],len(slots)-1) if block['first'] else cursor_slot
         start=max(cursor_slot,preferred)
@@ -69,7 +100,15 @@ def reflow(template):
                 if obstacle['y']<y+height and obstacle['y']+obstacle['height']>y:y=obstacle['y']+obstacle['height']+2
             if y+height<=slot['bottom']+.0001:
                 found=(index,slot,y);break
-        if found is None:raise ValueError(f"第{block['prompt']['number']}题没有足够的完整栏空间，请减少内容或行数、缩小手动高度，或增加面数/分栏")
+        if found is None:
+            msg = f"第{block['prompt']['number']}题没有足够的完整栏空间，请减少内容或行数、缩小手动高度，或增加面数/分栏"
+            if strict:
+                raise ValueError(msg)
+            overflow_errors.append(msg)
+            last_slot_idx = max(start, min(preferred, len(slots) - 1)) if block['first'] else min(cursor_slot, len(slots) - 1)
+            slot = slots[last_slot_idx]
+            y = max(slot['top'], cursor_y if last_slot_idx == cursor_slot else slot['top'])
+            found = (last_slot_idx, slot, y)
         index,slot,y=found;first=block['first'] or {}
         region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':block['minimum'],
                 'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
@@ -81,7 +120,8 @@ def reflow(template):
         cursor_slot=index;cursor_y=y+height+2
     for question in movable:
         question['regions']=[area for _,area in sorted(by_question[id(question)],key=lambda item:item[0])]
-    from .template_checks import issues
-    errors=issues(value,require_answers=False)
-    if errors:raise ValueError('；'.join(errors))
+    if strict:
+        from .template_checks import issues
+        errors=issues(value,require_answers=False)
+        if errors:raise ValueError('；'.join(errors))
     return value,placed

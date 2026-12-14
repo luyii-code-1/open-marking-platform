@@ -85,11 +85,15 @@ def _shared_choice_blocks(regions, obstacles):
 def draw_shared_choice_frames(canvas, template, page, height, columns, width, forbidden):
     from reportlab.lib.units import mm
 
+    managed_groups = {g.get('id') for g in template.get('objective_groups', []) if isinstance(g, dict) and g.get('id')}
     panel_width = (width - 24 - (columns - 1) * 8) / columns
     groups = {}
     obstacles = [_bounds(area) for area in forbidden]
     obstacles.extend(_bounds(note) for note in template.get('print_notes', []) if note['page'] == page)
+    obstacles.extend(_bounds(grp) for grp in template.get('objective_groups', []) if isinstance(grp, dict) and grp.get('page') == page)
     for question in template.get('questions', []):
+        if question.get('choice_group') in managed_groups:
+            continue
         shared = _uses_shared_choice_frame(question)
         for region in question.get('regions', []):
             if region['page'] != page:
@@ -114,10 +118,11 @@ def draw_shared_choice_frames(canvas, template, page, height, columns, width, fo
 
 def draw_choice_frames(canvas,template,page,height,columns,width):
     from reportlab.lib.units import mm
+    managed_groups = {g.get('id') for g in template.get('objective_groups', []) if isinstance(g, dict) and g.get('id')}
     panel_width=(width-24-(columns-1)*8)/columns
     groups={}
     for q in template.get('questions',[]):
-        if q['type']=='subjective' or not q.get('choice_group') or _uses_shared_choice_frame(q):
+        if q['type']=='subjective' or not q.get('choice_group') or q.get('choice_group') in managed_groups or _uses_shared_choice_frame(q):
             continue
         for r in q['regions']:
             if r['page']==page:

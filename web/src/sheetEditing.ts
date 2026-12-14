@@ -1,6 +1,7 @@
 import type { Question, Template } from './api'
 import { same } from './draftSaver'
 import { mergeQuestions } from './mergeQuestions'
+import { syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 
 export type TextTarget = { kind: 'question' | 'note'; id: string; index: number }
 
@@ -21,7 +22,9 @@ export function promptForRegion(question: Question, index: number) {
 export function editSheetText(sheet: Template, target: TextTarget, html: string): Partial<Template> | undefined {
   if (target.kind === 'note') {
     if (!sheet.print_notes?.some(note => note.id === target.id)) return
-    return { print_notes: sheet.print_notes.map(note => note.id === target.id ? { ...note, html } : note) }
+    const nextNotes = sheet.print_notes.map(note => note.id === target.id ? { ...note, html } : note)
+    const normalized = uniformSubjectiveWidths({ ...sheet, print_notes: nextNotes })
+    return { print_notes: normalized.print_notes }
   }
   const q = sheet.questions.find(item => item.id === target.id)
   if (!q) return
@@ -32,10 +35,12 @@ export function editSheetText(sheet: Template, target: TextTarget, html: string)
     : q.parts
       ? { parts: q.parts.map(part => part === prompt ? { ...part, content_html: html } : part) }
       : { content_html: html }
-  return { questions: sheet.questions.map(item => item === q ? { ...q, ...update } : item) }
+  const updatedQuestions = sheet.questions.map(item => item === q ? { ...q, ...update } : item)
+  const synced = syncSubjectiveQuestionHeights({ ...sheet, questions: updatedQuestions }, new Set([q.id]))
+  return { questions: synced.questions }
 }
 
-export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { lines?: number; points?: number }): Partial<Template> | undefined {
+export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { lines?: number; points?: number; note?: string }): Partial<Template> | undefined {
   if (target.kind !== 'question') return
   const q = sheet.questions.find(item => item.id === target.id)
   if (!q || q.type !== 'subjective') return
@@ -50,8 +55,13 @@ export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { l
   if (typeof meta.points === 'number' && Number.isFinite(meta.points) && meta.points > 0 && !q.parts) {
     patch.points = Math.round(meta.points * 100) / 100
   }
+  if (typeof meta.note === 'string') {
+    patch.note = meta.note
+  }
   if (!Object.keys(patch).length) return
-  return { questions: sheet.questions.map(item => item === q ? { ...q, ...patch } : item) }
+  const updatedQuestions = sheet.questions.map(item => item === q ? { ...q, ...patch } : item)
+  const synced = syncSubjectiveQuestionHeights({ ...sheet, questions: updatedQuestions }, new Set([q.id]))
+  return { questions: synced.questions }
 }
 
 export function planQuestionMerge(sheet: Template, ids: string[]) {

@@ -12,8 +12,9 @@ import { ApiError, download, newQuestion, request, send, type Question, type Row
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
+import { moveObjectiveGroup } from './objectiveLayout'
 import { applyQuestionMeta, editSheetText, planQuestionMerge } from './sheetEditing'
-import { initialSubjectiveRegion } from './sheetRegions'
+import { initialNoteRegion, initialSubjectiveRegion, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { useUnsavedChanges } from './useNavigation'
 
@@ -61,6 +62,7 @@ export function TeacherTemplateWorkbench({
   const [pane, setPane] = useState('setup')
   const [page, setPage] = useState(1)
   const [questionId, setQuestionId] = useState('')
+  const [selectedGroupId, setSelectedGroupId] = useState('')
   const [draw, setDraw] = useState(false)
   const [answerMode, setAnswerMode] = useState(false)
   const [forbiddenMode, setForbiddenMode] = useState(false)
@@ -127,7 +129,7 @@ export function TeacherTemplateWorkbench({
     message.warning('请核对文字对应的题区或版面位置后重新编辑')
   }
 
-  function updateTextMeta(target: TextTarget, meta: { lines?: number; points?: number }) {
+  function updateTextMeta(target: TextTarget, meta: { lines?: number; points?: number; note?: string }) {
     const update = applyQuestionMeta(draft.value, target, meta)
     if (update) change(update)
   }
@@ -139,21 +141,21 @@ export function TeacherTemplateWorkbench({
     const key = subjectiveLayoutKey(source)
     setLayoutBusy(true)
     try {
-      const result = await request<{ value: Template }>('/templates/subjective-layout', {
+      const result = await request<{ value: Template }>('/templates/subjective-layout?strict=false', {
         method: 'POST',
         body: JSON.stringify(source),
         signal,
       })
       if (signal?.aborted || seq !== layoutSeq.current || subjectiveLayoutKey(draft.value) !== key) return draft.value
       const arranged = new Map(result.value.questions.map(q => [q.id, q.regions]))
-      const next = {
+      const next = uniformSubjectiveWidths({
         ...draft.value,
         questions: draft.value.questions.map(q => ({ ...q, regions: arranged.get(q.id) ?? q.regions })),
-      }
+      })
       lastLayout.current = subjectiveLayoutKey(next)
       setLayoutError('')
-      if (JSON.stringify(next.questions) !== JSON.stringify(draft.value.questions)) {
-        draft.edit({ questions: next.questions })
+      if (JSON.stringify(next.questions) !== JSON.stringify(draft.value.questions) || JSON.stringify(next.print_notes) !== JSON.stringify(draft.value.print_notes)) {
+        draft.edit({ questions: next.questions, print_notes: next.print_notes })
         render()
       }
       const target = editingRef.current
@@ -207,7 +209,7 @@ export function TeacherTemplateWorkbench({
       if (draft.dirty) {
         if (!draft.row.can_edit) return
         if (!quiet && draft.value.auto_subjective_layout && draft.value.questions.some(q => q.type === 'subjective')) {
-          await arrange(draft.value)
+          try { await arrange(draft.value) } catch { /* allow saving drafts with layout conflicts */ }
         }
         const sent = draft.value
         const saved = await send<TeacherTemplateRow>(path, {
@@ -274,16 +276,20 @@ export function TeacherTemplateWorkbench({
     })
   }
 
-  function select(id: string, edit = false) {
+  function select(id: string, edit = false, targetPage?: number) {
     setEditing(null)
     setQuestionId(id)
     setForbiddenMode(false)
     const q = value.questions.find(item => item.id === id)
     if (q) {
       setPane(q.type === 'subjective' ? 'subjective' : 'objective')
+      if (q.choice_group) setSelectedGroupId(q.choice_group)
       setAnswerMode(false)
       setDraw(false)
-      if (q.regions[0]) setPage(q.regions[0].page)
+      if (targetPage) setPage(targetPage)
+      else if (q.regions[0]) setPage(q.regions[0].page)
+    } else if (targetPage) {
+      setPage(targetPage)
     }
     if (edit) setSettingsOpen(true)
   }
@@ -302,10 +308,12 @@ export function TeacherTemplateWorkbench({
   function patchQuestion(patch: Partial<Question>) {
     if (!question) return
     if (patch.number && value.questions.some(q => q.id !== question.id && questionNumbers(q).includes(patch.number!))) {
-      message.warning('该题号已存在')
-      return
+      message.warning('题号重复，已在画布高亮标注')
     }
-    change({ questions: value.questions.map(q => (q.id === question.id ? { ...q, ...patch } : q)) })
+    const updated = value.questions.map(q => (q.id === question.id ? { ...q, ...patch } : q))
+    const heightRelevant = 'lines' in patch || 'note' in patch || 'style' in patch || 'cell_size' in patch || 'image_asset_id' in patch || 'image_height' in patch || 'content_html' in patch
+    const nextTemplate = heightRelevant ? syncSubjectiveQuestionHeights({ ...value, questions: updated }, new Set([question.id])) : { ...value, questions: updated }
+    change({ questions: nextTemplate.questions })
     if (patch.type) setPane(patch.type === 'subjective' ? 'subjective' : 'objective')
   }
 
@@ -669,8 +677,13 @@ export function TeacherTemplateWorkbench({
                     page={page}
                     readOnly={readOnly || saving}
                     selected={questionId}
-                    onChange={questions => change({ questions, layout_version: 3 })}
-                    onSelect={id => select(id)}
+                    selectedGroup={selectedGroupId}
+                    onChangeTemplate={patch => change(patch)}
+                    onSelect={(id, targetPage) => select(id, false, targetPage)}
+                    onSelectGroup={(gid, targetPage) => {
+                      setSelectedGroupId(gid)
+                      if (targetPage) setPage(targetPage)
+                    }}
                     onEdit={id => select(id, true)}
                   />
                 ),
@@ -696,6 +709,20 @@ export function TeacherTemplateWorkbench({
                         {value.sides === 2 ? `添加主观题（${page === 2 ? '背面' : '正面'}）` : '添加主观题'}
                       </Button>
                     </Space>
+                    {question?.type === 'subjective' && !question.parts && !question.print_parts && (
+                      <div className="subj-note-quick">
+                        <Text style={{ fontSize: 12 }}>第 {question.print_label || question.number} 题说明文字</Text>
+                        <Input
+                          size="small"
+                          allowClear
+                          maxLength={500}
+                          disabled={readOnly || saving}
+                          placeholder="渲染在题号后面（如：本小题满分12分）"
+                          value={question.note || ''}
+                          onChange={e => patchQuestion({ note: e.target.value })}
+                        />
+                      </div>
+                    )}
                     {!readOnly && validSubIds.length > 0 && (
                       <div className="question-batch-bar">
                         <Space wrap size={6}>
@@ -818,7 +845,20 @@ export function TeacherTemplateWorkbench({
                 label: '版面文字',
                 children: (
                   <div className="editor-section">
-                    <Text>点击网格添加文字，双击已有文字修改。拖动文字框移动，拖右下角调整大小。</Text>
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<PlusOutlined />}
+                      disabled={readOnly || saving}
+                      onClick={() => {
+                        const added = initialNoteRegion(value, page)
+                        change({ print_notes: [...notes, added] })
+                        editText({ kind: 'note', id: added.id, index: 0 })
+                      }}
+                    >
+                      添加版面文字
+                    </Button>
+                    <Text type="secondary" style={{ fontSize: 12 }}>版面文字横向占满所属栏、高度随文字自动调节。点击上方按钮或在网格点击添加，双击已有文字编辑，拖动可调整位置。</Text>
                     {!!notes.filter(n => n.page === page).length && (
                       <Select
                         aria-label="当前面的文字框"
@@ -901,7 +941,11 @@ export function TeacherTemplateWorkbench({
             noteMode={pane === 'notes'}
             bgMode={pane === 'setup' && !forbiddenMode}
             selectedNote={noteId}
-            onNoteSelect={setNoteId}
+            onNoteSelect={id => {
+              setNoteId(id)
+              const n = notes.find(item => item.id === id)
+              if (n) setPage(n.page)
+            }}
             onNoteRegion={(region, id) => {
               if (id) {
                 change({ print_notes: notes.map(n => (n.id === id ? { ...n, ...region } : n)) })
@@ -916,6 +960,20 @@ export function TeacherTemplateWorkbench({
             value={value}
             page={page}
             selected={questionId}
+            selectedGroup={selectedGroupId}
+            onSelectGroup={(gid, targetPage) => {
+              setEditing(null)
+              setSelectedGroupId(gid)
+              setPane('objective')
+              setAnswerMode(false)
+              setForbiddenMode(false)
+              setDraw(false)
+              if (targetPage) setPage(targetPage)
+            }}
+            onMoveObjectiveGroup={(gid, target) => {
+              const moved = moveObjectiveGroup(draft.value, gid, target)
+              change({ objective_groups: moved.objective_groups, questions: moved.questions })
+            }}
             draw={draw && !answerMode && !forbiddenMode && !question?.parts}
             forbiddenMode={forbiddenMode}
             onForbidden={forbidden_regions => change({ forbidden_regions })}
@@ -927,6 +985,7 @@ export function TeacherTemplateWorkbench({
               const q = value.questions.find(item => item.id === id)
               if (q) {
                 setPane(q.type === 'subjective' ? 'subjective' : 'objective')
+                if (q.choice_group) setSelectedGroupId(q.choice_group)
                 if (q.type === 'subjective') setAnswerMode(false)
               }
               if (targetPage) setPage(targetPage)
