@@ -107,7 +107,7 @@ def test_pool_reports_reconcile(tmp_path,monkeypatch,mode):
 
 def test_split_reset_retains_remaining_subscores():
     cfg={'id':'a','anchor_id':'a','question_ids':['a','b'],'scoring_mode':'split','review_mode':'single','split_items':[{'id':'x','max_points':5},{'id':'y','max_points':5}]}
-    tasks=[{'id':'old','status':'completed','created_at':1,'review_round':1,'score_cents':600,'sub_scores_cents':{'x':300,'y':300}}, {'id':'keep','status':'completed','created_at':2,'review_round':1,'score_cents':800,'sub_scores_cents':{'x':400,'y':400}}]
+    tasks=[{'id':'old','user_id':'u','status':'completed','created_at':1,'review_round':1,'score_cents':600,'sub_scores_cents':{'x':300,'y':300}}, {'id':'keep','user_id':'v','status':'completed','created_at':2,'review_round':1,'score_cents':800,'sub_scores_cents':{'x':400,'y':400}}]
     decision=calculate({},cfg,'old',tasks,{},600,'reset_round',{'old'},None)
     assert decision.after==800 and decision.final_sub=={'x':400,'y':400}
 
