@@ -396,6 +396,11 @@ export function ProjectCardTree({
                 <ListActionButton onClick={() => go({ ...cardLoc, section: 'template' })}>
                   制版
                 </ListActionButton>
+                {!statistics && (
+                  <ListActionButton onClick={() => go({ ...cardLoc, section: 'answers' })}>
+                    答案设置
+                  </ListActionButton>
+                )}
                 <ListMoreMenu
                   ariaLabel={`${cardName(row, subject)}更多操作`}
                   items={[

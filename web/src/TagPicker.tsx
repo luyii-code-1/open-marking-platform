@@ -11,7 +11,7 @@ export type TagOption<T extends string | number = string> = {
   disabled?: boolean
 }
 
-export const GRADE_PRESETS = ['高一', '高二', '高三', '初一', '初二', '初三']
+export const GRADE_PRESETS = ['高一', '高二', '高三']
 export const SUBJECT_PRESETS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理']
 
 const COLOR_SWATCH: Record<string, string> = {

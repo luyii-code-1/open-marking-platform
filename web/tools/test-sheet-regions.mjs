@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})
@@ -32,4 +32,13 @@ const movedOverlay=noteRegion(template,1,{x:40,y:12},{x:40,y:8},overlayNote)
 assert.equal(movedOverlay.y,8)
 assert.equal(forbiddenConflict({...template,print_notes:[{...area,id:'n-ov',html:'<p>置顶</p>'}]},area),'')
 assert.ok(forbiddenConflict({...template,print_notes:[{...area,id:'n-blk',html:'<p>占位</p>',overlay:false}]},area))
+
+// Trailing empty paragraphs in subjective content_html are trimmed before height calculation
+const trailingBlankHtml='<p data-line-leading="26" style="line-height: 26pt; margin-left: 15.5pt; text-indent: -15.5pt; margin-bottom: 0pt;">1.(1)<span data-answer-line="26" style="width: 26mm;">&nbsp;</span>  (2)<span data-answer-line="26" style="width: 26mm;">&nbsp;</span></p>' + '<p data-line-leading="26" style="line-height: 26pt; margin-bottom: 0pt;"><br></p>'.repeat(5)
+assert.equal(trimNoteHtml(trailingBlankHtml).includes('<br>'),false)
+assert.equal(trimNoteHtml('<br>'),'')
+const richSingleHeight=subjectiveRequiredHeightMm({paper:'A4',sides:1,font_size:9,leading:13}, {number:11,style:'rich',content_html:trailingBlankHtml}, 186)
+assert.ok(richSingleHeight>8.5 && richSingleHeight<25, `Expected compact height, got ${richSingleHeight}`)
+const blankNoneHeight=subjectiveRequiredHeightMm({paper:'A4',sides:1,font_size:9,leading:13}, {number:56,style:'none',content_html:'<br>'}, 186)
+assert.equal(blankNoneHeight,8.5)
 console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize and overlap handling')

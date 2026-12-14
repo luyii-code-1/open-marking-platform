@@ -31,7 +31,8 @@ def required_height(question,width,template):
     if width<=6:raise TemplateValidationError('主观题区域过窄')
     number_label = str(question.get('print_label') or question.get('number') or '')
     note_extra = subjective_note_extra_height(number_label, question.get('note', ''), width)
-    text=layout(question.get('content_html',''),(width-3)*mm,10000*mm,**text_layout_options(template))/mm
+    content_html = trim_note_html(question.get('content_html', ''))
+    text=layout(content_html,(width-3)*mm,10000*mm,**text_layout_options(template))/mm if content_html else 0
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
     if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
     style=question.get('style','line')

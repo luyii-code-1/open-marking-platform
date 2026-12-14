@@ -358,7 +358,7 @@ export function TeacherTemplates({
         <Alert
           type="info"
           showIcon
-          message="将为目标考试项目创建独立题卡草稿，完整保留所有题型、区域、底图、插图与标准答案，管理员可继续编辑后审查发布。"
+          message="将为目标考试项目创建独立题卡草稿，完整保留所有题型、区域、底图与插图，管理员可继续编辑后审查发布，并在「答案设置」中录入客观题答案。"
         />
         <AdoptTargetFields
           value={adoptSpec}

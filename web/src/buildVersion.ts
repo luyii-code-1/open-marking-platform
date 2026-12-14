@@ -1,7 +1,7 @@
 export type BuildMetadata={commit:string;built_at:string;build_number:string;shell_version:string}
 
 export async function serverBuild():Promise<BuildMetadata>{
-  const response=await fetch('/api/v1/system/build',{cache:'no-store',signal:AbortSignal.timeout(8000)})
+  const response=await fetch('/api/v1/system/build',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)})
   if(!response.ok)throw new Error('版本信息暂不可用')
   const value:BuildMetadata=await response.json()
   if(!/^[a-f0-9]{16}$/.test(value.shell_version))throw new Error('版本信息暂不可用')

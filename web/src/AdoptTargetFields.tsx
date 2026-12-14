@@ -86,8 +86,8 @@ export function AdoptTargetFields({
     ].filter(Boolean)),
   ].map(name => ({ label: name, value: name }))
 
-  const activeGrades = grades.filter(g => !g.archived).map(g => String(g.name || '').trim())
-  const gradeOptions = [...new Set([...activeGrades, ...GRADE_PRESETS].filter(Boolean))].map(name => ({
+  const activeGrades = grades.filter(g => !g.archived).map(g => String(g.name || '').trim()).filter(Boolean)
+  const gradeOptions = [...new Set(activeGrades.length ? activeGrades : GRADE_PRESETS)].map(name => ({
     label: name,
     value: name,
     color: gradeColor(name),

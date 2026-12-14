@@ -131,6 +131,49 @@ export function autoResolveTemplateIssues(source: Template): {
       summary.push(`优化 ${trimmedCount} 处版面文字叠加态与空白区域`)
     }
   }
+  let trimmedSubjCount = 0
+  working.questions = working.questions.map(q => {
+    if (q.type !== 'subjective') return q
+    let changed = false
+    let next = { ...q }
+    if (typeof next.content_html === 'string') {
+      const cleaned = trimNoteHtml(next.content_html)
+      if (cleaned !== next.content_html) {
+        next.content_html = cleaned
+        changed = true
+        trimmedSubjCount++
+      }
+    }
+    if (next.parts?.length) {
+      next.parts = next.parts.map(p => {
+        if (typeof p.content_html !== 'string') return p
+        const cleaned = trimNoteHtml(p.content_html)
+        if (cleaned !== p.content_html) {
+          changed = true
+          trimmedSubjCount++
+          return { ...p, content_html: cleaned }
+        }
+        return p
+      })
+    }
+    if (next.print_parts?.length) {
+      next.print_parts = next.print_parts.map(p => {
+        if (typeof p.content_html !== 'string') return p
+        const cleaned = trimNoteHtml(p.content_html)
+        if (cleaned !== p.content_html) {
+          changed = true
+          trimmedSubjCount++
+          return { ...p, content_html: cleaned }
+        }
+        return p
+      })
+    }
+    return changed ? next : q
+  })
+  if (trimmedSubjCount > 0) {
+    fixedCount += trimmedSubjCount
+    summary.push(`清理 ${trimmedSubjCount} 处主观题末尾空白段落`)
+  }
   const beforeHeights = working.questions.map(q => q.regions.map(r => r.height))
   working = syncObjectiveGroups(working)
   working = uniformSubjectiveWidths(working)

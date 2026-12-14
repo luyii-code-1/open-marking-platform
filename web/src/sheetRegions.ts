@@ -131,8 +131,12 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
         visibility: 'hidden',
         pointerEvents: 'none',
         boxSizing: 'border-box',
+        minHeight: '0',
+        height: 'auto',
+        border: '0',
         padding: '0',
         margin: '0',
+        overflow: 'visible',
         overflowWrap: 'anywhere',
         wordBreak: 'break-word',
         whiteSpace: 'normal',
@@ -146,7 +150,8 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
     measureHost.style.fontSize = `${fontSizePt}pt`
     measureHost.style.lineHeight = `${leadingPt}pt`
     measureHost.innerHTML = clean
-    const heightPx = measureHost.scrollHeight
+    const rectHeight = measureHost.getBoundingClientRect().height
+    const heightPx = Math.max(rectHeight, measureHost.scrollHeight)
     if (heightPx > 0) {
       return round3(heightPx * 25.4 / 96 + (trimEmpty ? 0.2 : 0.4))
     }
@@ -165,7 +170,7 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   const leading = template.leading ?? 13
   const label = String(question.print_label || question.number || '')
   const { subjectiveExtraHeightMm } = measureNoteHeaderMetrics(label, question.note, widthMm)
-  const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 3), fontSize, leading) : 0
+  const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 3), fontSize, leading, true) : 0
   const imageHeight = question.image_asset_id ? Math.max(0, question.image_height ?? 25) : 0
   const style = question.style || 'line'
   let answerHeight = 0

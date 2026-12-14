@@ -363,6 +363,8 @@
 .template-compact-alert{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:5px 10px;border-radius:6px;font-size:12.5px;border:1px solid #d6e4ff;background:#f0f6ff}
 .template-compact-alert.is-warn{border-color:#fde68a;background:#fffbeb;color:#92400e}
 .template-compact-alert.is-error{border-color:#fecaca;background:#fef2f2;color:#b91c1c}
+.paper-html-measure{min-height:0!important;height:auto!important;border:0!important;padding:0!important;margin:0!important;overflow:visible!important}
+.paper-html-measure p{margin:0 0 3pt}
 .paper-html-measure p:last-child,.paper-html-measure div:last-child{margin-bottom:0!important}
 .paper-edit-bar-note{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
 .paper-edit-bar-note .ant-input-affix-wrapper{flex:1;min-width:180px}
