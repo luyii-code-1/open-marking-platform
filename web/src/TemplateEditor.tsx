@@ -1,11 +1,12 @@
 import { DraftSaver, type DraftConflictResolution } from './draftSaver'
+import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { Alert, App, Card, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { Alert, App, Card, Drawer, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
-import { ApiError, request, download, newQuestion, send, useResource, type Question, type Row, type Template } from './api'
+import { ApiError, announceChanges, request, download, newQuestion, send, useResource, type Question, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
 import { canExportTemplatePdf, versionStatusMeta, workbenchBanner } from './templateWorkflow'
 import { Paper, type TextTarget } from './PrintPaper'
@@ -61,6 +62,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
   const [value, setValue] = useState<Template>(() => emptyTemplate(groupId, statistics)), [questionId, setQuestionId] = useState(''), [selectedGroupId, setSelectedGroupId] = useState(''), [page, setPage] = useState(1), [draw, setDraw] = useState(false)
   const [saveAction, setSaveAction] = useState(''), [dirty, setDirty] = useState(false), [pane, setPane] = useState('setup'), [settingsOpen, setSettingsOpen] = useState(false)
   const [forbiddenMode,setForbiddenMode]=useState(false)
+  const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
   const [mergeIds,setMergeIds]=useState<string[]>([]),[subBatchPoints,setSubBatchPoints]=useState<number|null>(10)
   const [hasVersion, setHasVersion] = useState(!groupId)
   const [versionView, setVersionView] = useState<TemplateVersionView>({ keyword: '', status: 'all', page: 1 })
@@ -502,18 +504,24 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
         const published = await send<Template>(`/templates/${stored.id}/publish`,{replace_id:official??null,draft_version:stored.draft_version??0})
         saver.load(published)
         message.success('题卡已发布')
-        if (!statistics && onOpenAnswers && published.questions.some(q => q.type !== 'subjective' && !q.answer?.length)) {
+        if (!statistics && published.questions.some(q => q.type !== 'subjective' && !q.answer?.length)) {
           modal.confirm({
             title: '题卡已发布，是否现在设置客观题答案？',
-            content: '扫描与入库无需检查答案，现在即可开始扫描；客观题自动批阅将在「答案设置」页面保存答案后自动开始。',
-            okText: '前往答案设置',
+            content: '扫描与入库无需检查答案，现在即可开始扫描；您可在右侧「设答案」页签设置答案，或先选「暂不设置」。',
+            okText: '前往设答案',
             cancelText: '暂不设置',
-            onOk: () => onOpenAnswers(),
+            onOk: () => {
+              if (published.external_sheet) setAnswersDrawerOpen(true)
+              else setPane('answers')
+            },
             onCancel: async () => {
               try {
                 await send(`/templates/${published.id}/answer-key`, { defer: true }, 'PUT')
+                const refreshed = await request<Template[]>(versionsPath, { cache: 'no-store' })
+                const latest = refreshed.find(t => t.id === published.id)
+                if (latest) saver.load(latest)
                 await templates.reload()
-                message.info('已选择暂不设置，可直接前往扫描；随时可在「答案设置」页录入答案')
+                message.info('已选择暂不设置，可直接前往扫描；随时可在「设答案」页签补设答案')
               } catch { /* ignore */ }
             },
           })
@@ -613,6 +621,16 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
           {templateLocked && <Tag>正式版已锁定</Tag>}
           {calibrationPending && <Tag color="processing">有纸面待校准</Tag>}
           <Text type="secondary">{value.questions.length} 题{!statistics && ` · ${total} 分`}</Text>
+          {!statistics && (
+            <AnswerStatusTag
+              template={value}
+              compact
+              onClick={() => {
+                if (value.external_sheet) setAnswersDrawerOpen(true)
+                else setPane('answers')
+              }}
+            />
+          )}
         </Space>
         <Space wrap size={8}>
           {aiEditEnabled && <DraftAiActions key={value.id} path={aiPath} templateId={value.id} ai={editAi}
@@ -626,9 +644,15 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
                 onOk: () => save(true),
               })}>审查发布</Button>
           </>}
-          {statusMeta.kind === 'published' && !statistics && onOpenAnswers && (
-            <Button type={hasMissingObjectiveAnswers ? 'primary' : 'default'} onClick={onOpenAnswers}>
-              {hasMissingObjectiveAnswers ? '前往答案设置' : '答案设置'}
+          {statusMeta.kind === 'published' && !statistics && (
+            <Button
+              type={hasMissingObjectiveAnswers ? 'primary' : 'default'}
+              onClick={() => {
+                if (value.external_sheet) setAnswersDrawerOpen(true)
+                else setPane('answers')
+              }}
+            >
+              {hasMissingObjectiveAnswers ? '补设答案' : '答案设置'}
             </Button>
           )}
           {statusMeta.kind === 'published' && onOpenScans && (
@@ -744,6 +768,29 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
         { key: 'setup', label: statistics ? '基础设置' : '底版', children: setup },
         { key: 'objective', label: '选择题', children: <ObjectiveEditor value={value} page={page} readOnly={editDisabled} selected={questionId} selectedGroup={selectedGroupId} onChangeTemplate={patch => change(patch)} onSelect={(id, targetPage) => select(id, false, targetPage)} onSelectGroup={(gid, targetPage) => { setSelectedGroupId(gid); if (targetPage) setPage(targetPage) }} onEdit={id => select(id, true)} /> },
         ...(!statistics ? [{ key: 'subjective', label: '主观题', children: <div className="editor-section"><Space wrap size={6}><Switch size="small" aria-label="题区随内容自动调整" disabled={editDisabled} checked={!!value.auto_subjective_layout} onChange={auto_subjective_layout=>change({auto_subjective_layout})}/><Text style={{fontSize:12}}>自动排版</Text><Button size="small" disabled={editDisabled||layoutBusy} loading={layoutBusy} onClick={()=>void arrange(saver.value).catch(error=>setLayoutError((error as Error).message))}>按内容排版</Button><Button size="small" type="primary" icon={<PlusOutlined />} disabled={editDisabled} onClick={addSubjective}>{value.sides===2?`添加主观题（${page===2?'背面':'正面'}）`:'添加主观题'}</Button></Space>{question?.type==='subjective'&&!question.parts&&!question.print_parts&&<div className="subj-note-quick"><Text style={{fontSize:12}}>第 {question.print_label||question.number} 题说明文字</Text><Input size="small" allowClear maxLength={500} disabled={editDisabled} placeholder="渲染在题号后面（如：本小题满分12分）" value={question.note||''} onChange={e=>patchQuestion({note:e.target.value})}/></div>}{!editDisabled&&validSubIds.length>0&&<div className="question-batch-bar"><Space wrap size={6}><Text style={{fontSize:12}}>已选 {validSubIds.length} 题</Text><InputNumber size="small" min={0.01} precision={2} value={subBatchPoints} onChange={setSubBatchPoints} style={{width:64}} aria-label="主观题批量分值"/><Button size="small" onClick={()=>{if(subBatchPoints==null||subBatchPoints<=0)return;const ids=new Set(scoreableIds);change({questions:value.questions.map(q=>ids.has(q.id)?{...q,points:subBatchPoints}:q)});message.success('已批量更新分值')}}>设分</Button><Button size="small" disabled={saving||mergeableIds.length<2} onClick={combine}>合并</Button><Popconfirm title={`删除选中的 ${validSubIds.length} 道主观题？`} onConfirm={()=>{const ids=new Set(validSubIds);change({questions:value.questions.filter(q=>!ids.has(q.id))});setMergeIds([]);if(ids.has(questionId))setQuestionId('')}}><Button size="small" danger>删除</Button></Popconfirm><Button size="small" type="text" onClick={()=>setMergeIds([])}>取消</Button></Space></div>}<Table<Question> columnChooser={false} exportable={false} rowSelection={editDisabled?undefined:{columnWidth:32,selectedRowKeys:validSubIds,onChange:keys=>setMergeIds(keys.map(String))}} rowClassName={q=>q.id===questionId?'selected-question-row':''} onRow={q=>({onClick:()=>{setEditing(null);setQuestionId(q.id);setDraw(false);if(q.regions.length)setPage(q.regions[0].page)}})} rowKey="id" size="small" dataSource={subjective} pagination={subjective.length>50?{defaultPageSize:50,size:'small'}:false} locale={{ emptyText: <Empty description="点击「添加主观题」在当前面创建答题区" /> }} columns={[{ title: '题号', width: 92, render:(_,q)=><Space size={4}><span>{q.print_label||questionLabel(q)}</span>{q.regions.length?<Tag style={{marginInlineEnd:0,fontSize:11,paddingInline:4,lineHeight:'16px'}}>{[...new Set(q.regions.map(r=>r.page===1?'正':'背'))].join('/')}</Tag>:<Tag color="orange" style={{marginInlineEnd:0,fontSize:11,paddingInline:4,lineHeight:'16px'}}>待框选</Tag>}</Space> }, { title: '分值', width: 76, render:(_,q)=><InputNumber size="small" aria-label={'第'+q.number+'题分值'} disabled={editDisabled||!!q.parts} min={0.01} precision={2} value={q.points} onClick={e=>e.stopPropagation()} onChange={points=>{if(points!==null)change({questions:value.questions.map(item=>item.id===q.id?{...item,points}:item)})}}/> }, { title: '', width: 48, render: (_, q) => <Button size="small" type="link" style={{paddingInline:2}} onClick={e => { e.stopPropagation(); select(q.id, true) }}>设置</Button> }]} /></div> }] : []),
+        ...(!statistics ? [{
+          key: 'answers',
+          label: <Space size={4}><span>设答案</span><AnswerStatusTag template={value} compact /></Space>,
+          children: !readOnly ? (
+            <AnswerKeyPanel mode="local" compact template={value} readOnly={saving} onChangeTemplate={patch => change(patch)} />
+          ) : (
+            <AnswerKeyPanel
+              mode="server"
+              compact
+              template={value}
+              frozen={!!group?.frozen}
+              canEdit={!group?.frozen && (value.status === 'published' || value.status === 'superseded')}
+              onOpenScans={onOpenScans}
+              onSaved={async () => {
+                const next = await request<Template[]>(versionsPath, { cache: 'no-store' })
+                const t = next.find(item => item.id === value.id)
+                if (t) saver.load(t)
+                await Promise.all([templates.reload(), groups.reload()])
+                announceChanges(['templates', 'groups', 'analysis', 'workflow'])
+              }}
+            />
+          ),
+        }] : []),
         { key:'notes',label:'版面文字',children:<div className="editor-section">
           <Button size="small" type="primary" icon={<PlusOutlined />} disabled={editDisabled} onClick={()=>{const added=initialNoteRegion(value,page);change({print_notes:[...notes,added]});setNoteId(added.id);editText({kind:'note',id:added.id,index:0})}}>添加版面文字</Button>
           <Text type="secondary" style={{fontSize:12}}>版面文字横向占满所属栏、高度自动修剪。默认为「叠加态」，位于最顶层且不影响答题区；可按需切回独立占位。</Text>
@@ -761,7 +808,7 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
           </>}
         </div>}
       ]} /></Card>
-      <Card className="template-preview" title={pane==='notes'?'文字排版网格':'题卡画布'} extra={<Space wrap><Radio.Group size="small" value={page} onChange={event => {setEditing(null);setPage(event.target.value)}} options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))} />{!editDisabled && pane!=='notes' && pane!=='objective' && <Radio.Group size="small" value={forbiddenMode?'forbidden':draw?'draw':'move'} onChange={event=>{setEditing(null);setForbiddenMode(event.target.value==='forbidden');setDraw(event.target.value==='draw')}} options={[{label:'移动位置',value:'move'},...(pane==='subjective'?[{label:'框选题区',value:'draw'}]:[]),...(pane==='setup'?[{label:'禁答区',value:'forbidden'}]:[])]} />}</Space>}>
+      <Card className="template-preview" title={pane==='notes'?'文字排版网格':'题卡画布'} extra={<Space wrap><Radio.Group size="small" value={page} onChange={event => {setEditing(null);setPage(event.target.value)}} options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))} />{!editDisabled && pane!=='notes' && pane!=='objective' && pane!=='answers' && <Radio.Group size="small" value={forbiddenMode?'forbidden':draw?'draw':'move'} onChange={event=>{setEditing(null);setForbiddenMode(event.target.value==='forbidden');setDraw(event.target.value==='draw')}} options={[{label:'移动位置',value:'move'},...(pane==='subjective'?[{label:'框选题区',value:'draw'}]:[]),...(pane==='setup'?[{label:'禁答区',value:'forbidden'}]:[])]} />}</Space>}>
         <Paper editing={editing} onEdit={editText} onTextChange={updateText} onApplyMeta={updateTextMeta} noteMode={pane==='notes'} bgMode={pane==='setup'&&!forbiddenMode} selectedNote={noteId} onNoteSelect={id=>{setNoteId(id);const n=notes.find(item=>item.id===id);if(n)setPage(n.page)}} onNoteRegion={(region,id)=>{
           if(id){change({print_notes:notes.map(n=>n.id===id?{...n,...region}:n)});return}
           const added={...region,id:crypto.randomUUID(),html:'',overlay:true}
@@ -777,9 +824,32 @@ export function TemplateEditor({ groupId, statistics = false, versionId, onVersi
           setLayoutError('')
           message.success(res.summary.length?`已自动处理：${res.summary.join('，')}`:'已同步全部题区尺寸与顺序')
         }} onBackgroundBox={(p,box)=>change({background_boxes:{...value.background_boxes,[String(p)]:box}})} onQuestionImageBox={(id,box)=>change({questions:value.questions.map(q=>q.id===id?{...q,image_box:box}:q)})} value={value} page={page} selected={questionId} selectedGroup={selectedGroupId} onSelectGroup={(gid,targetPage)=>{setEditing(null);setSelectedGroupId(gid);setPane('objective');setForbiddenMode(false);setDraw(false);if(targetPage)setPage(targetPage)}} onMoveObjectiveGroup={(gid,target)=>{const moved=moveObjectiveGroup(saver.value,gid,target);change({objective_groups:moved.objective_groups,questions:moved.questions})}} draw={draw&&!forbiddenMode&&!question?.parts&&!question?.print_parts} forbiddenMode={forbiddenMode} onForbidden={forbidden_regions=>change({forbidden_regions})} readOnly={editDisabled} onSelect={(id,targetPage)=>{setQuestionId(id);const q=value.questions.find(q=>q.id===id);if(q){setPane(q.type==='subjective'?'subjective':'objective');if(q.choice_group)setSelectedGroupId(q.choice_group)}if(targetPage)setPage(targetPage)}} onRegion={(id, region, index) => change({ questions: value.questions.map(q => q.id === id ? { ...q, regions: index === undefined ? [...q.regions, region] : q.regions.map((r, i) => i === index ? region : r) } : q) })} onBatchRegions={updates => { const byId = new Map<string, Map<number, typeof updates[number]['region']>>(); for (const u of updates) { const m = byId.get(u.id) || new Map(); m.set(u.index, u.region); byId.set(u.id, m) } change({ questions: value.questions.map(q => { const m = byId.get(q.id); return m ? { ...q, regions: q.regions.map((r, i) => m.get(i) ?? r) } : q }) }) }} />
-        {!editDisabled && !editing && pane!=='notes' && <Text type="secondary" className="preview-selection">{forbiddenMode?'拖动框选或移动禁答区。':draw?(question?`当前第 ${question.number} 题 · 在画布拖动添加答题区`:'先选题目再拖动框选'):'直接拖动选择题组、主观题或版面文字移动，双击文字即可编辑。'}</Text>}
+        {!editDisabled && !editing && pane!=='notes' && <Text type="secondary" className="preview-selection">{pane==='answers'?'在左侧「设答案」页签录入或补设标准答案，或点击「暂不设置」直接扫描。':forbiddenMode?'拖动框选或移动禁答区。':draw?(question?`当前第 ${question.number} 题 · 在画布拖动添加答题区`:'先选题目再拖动框选'):'直接拖动选择题组、主观题或版面文字移动，双击文字即可编辑。'}</Text>}
       </Card>
     </div>}
+    {value.external_sheet && !statistics && (
+      <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => setAnswersDrawerOpen(false)}>
+        {!readOnly ? (
+          <AnswerKeyPanel mode="local" compact template={value} readOnly={saving} onChangeTemplate={patch => change(patch)} />
+        ) : (
+          <AnswerKeyPanel
+            mode="server"
+            compact
+            template={value}
+            frozen={!!group?.frozen}
+            canEdit={!group?.frozen && (value.status === 'published' || value.status === 'superseded')}
+            onOpenScans={onOpenScans}
+            onSaved={async () => {
+              const next = await request<Template[]>(versionsPath, { cache: 'no-store' })
+              const t = next.find(item => item.id === value.id)
+              if (t) saver.load(t)
+              await Promise.all([templates.reload(), groups.reload()])
+              announceChanges(['templates', 'groups', 'analysis', 'workflow'])
+            }}
+          />
+        )}
+      </Drawer>
+    )}
     <QuestionSettings template={value} onText={()=>{if(!question?.regions.length)return;const index=Math.max(0,question.regions.findIndex(r=>r.page===page));setPage(question.regions[index].page);editText({kind:'question',id:question.id,index})}} onSplit={()=>{if(!question?.parts)return;change({questions:value.questions.flatMap(q=>q.id===question.id?splitQuestions(q):[q])});setSettingsOpen(false);setMergeIds([])}} question={question} open={settingsOpen} readOnly={editDisabled} onClose={() => setSettingsOpen(false)} onChange={patchQuestion} onDraw={() => { setForbiddenMode(false); setDraw(true); setSettingsOpen(false) }} onDelete={() => { if (!question) return; change({ questions: value.questions.filter(q => q.id !== question.id) }); setQuestionId(''); setSettingsOpen(false) }} />
     </>}
   </div>

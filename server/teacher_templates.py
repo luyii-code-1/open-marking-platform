@@ -7,8 +7,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import JSONResponse, Response
 
 from . import paper
 from .db import connect, find, get, objects, put
@@ -17,6 +17,7 @@ from .identifiers import prepare_questions
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .sheet_style import defaults as apply_sheet_defaults
 from .template_checks import asset_ids, issues
+from .template_errors import TemplateValidationError
 from .asset_access import authorized_assets
 from .electives import subject_tag
 from .objective_groups import ensure_objective_groups
@@ -26,7 +27,7 @@ from .templates import DEFINITION_FIELDS, default_group
 router = APIRouter()
 
 
-def _default_definition(name: str) -> dict:
+def _default_definition(name: str, *, creation_mode: str = 'native', compatible_mode: str = 'blank') -> dict:
     definition = {
         'id': str(uuid4()),
         'name': name,
@@ -34,14 +35,14 @@ def _default_definition(name: str) -> dict:
         'font_size': 13,
         'leading': 20,
         'paper': 'A4',
-        'sides': 2,
+        'sides': 1 if creation_mode == 'compatible' else 2,
         'layout_version': 3,
         'sheet_columns': 1,
-        'notice_template': 'standard-v1',
+        'notice_template': 'none' if creation_mode == 'compatible' else 'standard-v1',
         'notice_layout': 2,
         'column_frame': True,
-        'uniform_subjective': True,
-        'auto_subjective_layout': True,
+        'uniform_subjective': creation_mode != 'compatible',
+        'auto_subjective_layout': creation_mode != 'compatible',
         'print_style': 'standard-v2',
         'objective_groups': [],
         'forbidden_regions': [],
@@ -49,12 +50,15 @@ def _default_definition(name: str) -> dict:
         'revision': 0,
         'questions': [],
     }
+    if creation_mode == 'compatible':
+        definition['external_sheet'] = {'version': 1, 'mode': compatible_mode, 'pages': {}}
+        definition['external_trials'] = {}
     apply_sheet_defaults(definition)
     prepare_questions(definition)
     return definition
 
 
-def _clean_definition(definition: dict, fallback_name: str) -> dict:
+def _clean_definition(definition: dict, fallback_name: str, *, previous: dict | None = None) -> dict:
     if not isinstance(definition, dict):
         raise HTTPException(422, '题卡配置无效')
     name = str(definition.get('name', fallback_name) or fallback_name).strip()
@@ -69,11 +73,22 @@ def _clean_definition(definition: dict, fallback_name: str) -> dict:
     clean.setdefault('candidate_length', 9)
     clean.setdefault('layout_version', 3)
     clean.setdefault('sheet_columns', 2 if clean['paper'] == 'A3' else 1)
-    clean.setdefault('notice_template', 'standard-v1')
+    if 'external_sheet' in clean:
+        clean['layout_version'] = 3
+        clean['notice_template'] = 'none'
+        clean['auto_subjective_layout'] = False
+        clean['uniform_subjective'] = False
+        clean['external_trials'] = deepcopy(
+            definition.get('external_trials')
+            if isinstance(definition.get('external_trials'), dict)
+            else (previous or {}).get('external_trials', {})
+        )
+    else:
+        clean.setdefault('notice_template', 'standard-v1')
+        clean.setdefault('uniform_subjective', True)
+        clean.setdefault('auto_subjective_layout', True)
     clean.setdefault('notice_layout', 2)
     clean.setdefault('column_frame', True)
-    clean.setdefault('uniform_subjective', True)
-    clean.setdefault('auto_subjective_layout', True)
     clean.setdefault('print_style', 'standard-v2')
     clean.setdefault('objective_groups', [])
     clean.setdefault('forbidden_regions', [])
@@ -414,10 +429,20 @@ def create_teacher_template(body: dict, current=Depends(user)):
     name = str(body.get('name', '未命名题卡') or '未命名题卡').strip()
     subject_name = str(body.get('subject_name', '') or '').strip()
     description = str(body.get('description', '') or '').strip()
+    creation_mode = body.get('creation_mode') or 'native'
+    compatible_mode = body.get('compatible_mode') or 'blank'
+    if creation_mode not in ('native', 'compatible', 'paper'):
+        raise HTTPException(422, '制卡方式无效')
+    if compatible_mode not in ('blank', 'completed'):
+        raise HTTPException(422, '兼容题卡样张来源无效')
     if not 1 <= len(name) <= 100 or len(subject_name) > 40 or len(description) > 2000:
         raise HTTPException(422, '请填写100字以内的题卡标题与有效说明')
     raw_def = body.get('definition')
-    definition = _clean_definition(raw_def, name) if isinstance(raw_def, dict) else _default_definition(name)
+    definition = (
+        _clean_definition(raw_def, name)
+        if isinstance(raw_def, dict)
+        else _default_definition(name, creation_mode=creation_mode, compatible_mode=compatible_mode)
+    )
     now = time.time()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -432,6 +457,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'owner_username': current['username'],
             **_collaboration(db, body, current),
             'version': 1,
+            'creation_mode': creation_mode,
             'name': definition['name'],
             'subject_name': subject_name,
             'description': description,
@@ -464,7 +490,7 @@ def _edited_card(db, row, body, current):
     raw_def = body.get('definition')
     if isinstance(raw_def, dict):
         fallback = str(body.get('name') or row.get('name') or '未命名题卡')
-        clean = _clean_definition(raw_def, fallback)
+        clean = _clean_definition(raw_def, fallback, previous=row.get('definition') or {})
         ids = [q.get('id') for q in clean['questions']]
         if any(not isinstance(i, str) or not i for i in ids) or len(ids) != len(set(ids)):
             raise HTTPException(422, '请核对重复或缺失的题目标识')
@@ -748,13 +774,15 @@ def _resolve_adopt_group(db, body: dict, entry: dict, card_name: str, actor: str
 @router.post('/teacher-templates/{identifier}/adopt')
 def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
     payload = body or {}
+    publish_now = bool(payload.get('publish'))
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         entry = require(db, identifier, 'teacher-templates')
         _check_version(entry, payload)
         if not _can_adopt(entry, current):
             raise HTTPException(409, '请在教师推送后查看并锁定题卡，再采用该版本')
-        definition = deepcopy(entry.get('definition') or {})
+        raw_entry_def = entry.get('definition') or {}
+        definition = deepcopy(raw_entry_def)
         try:
             authorized_assets(db, asset_ids(definition), current, for_template=True)
         except (ValueError, KeyError, TypeError) as err:
@@ -775,11 +803,37 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             layout_version=3,
             source_teacher_template_id=identifier,
         )
-        definition.setdefault('notice_template', 'standard-v1')
+        if 'external_sheet' in definition:
+            definition['notice_template'] = 'none'
+            definition['auto_subjective_layout'] = False
+            definition['uniform_subjective'] = False
+            definition['external_trials'] = deepcopy(raw_entry_def.get('external_trials') or {})
+        else:
+            definition.setdefault('notice_template', 'standard-v1')
         apply_sheet_defaults(definition)
         prepare_questions(definition)
         ensure_objective_groups(definition, repack=False)
+        if publish_now:
+            from .templates import require_replaceable
+            require_replaceable(db, group['id'])
+            errors = issues(definition, complete=True, require_answers=False)
+            if errors:
+                raise HTTPException(422, '无法立即发布：' + '；'.join(errors))
+            if definition.get('external_sheet'):
+                from .compatible_templates import trials_current
+                if not trials_current(definition):
+                    raise HTTPException(422, '兼容题卡需先完成逐面试扫并核对结果后才能直接发布')
+            versions = find(db, 'templates', group_id=group['id'])
+            if group.get('template_id'):
+                previous = require(db, group['template_id'], 'templates')
+                put(db, 'templates', {**previous, 'status': 'superseded'}, current['id'])
+            definition.update(
+                status='published',
+                revision=max((v.get('revision', 0) for v in versions), default=0) + 1,
+            )
         saved_template = put(db, 'templates', definition, current['id'])
+        if publish_now:
+            group = put(db, 'groups', {**group, 'template_id': saved_template['id']}, current['id'])
 
         saved_entry = entry
         if entry['status'] != 'approved':
@@ -792,7 +846,176 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             'group': group,
             'subject': subject,
             'project': project,
+            'published': publish_now,
         }
+
+
+def _check_teacher_draft(db, identifier: str, current: dict, *, write: bool = True):
+    row = require(db, identifier, 'teacher-templates')
+    _check_read_access(row, current)
+    if write and not _can_edit(row, current):
+        raise HTTPException(403, '当前无权编辑此题卡或题卡已锁定')
+    return row
+
+
+@router.post('/teacher-templates/{identifier}/compatible/reference')
+def teacher_compatible_reference(
+    identifier: str,
+    files: list[UploadFile] = File(),
+    paper: str = Form(),
+    rotation: int = Form(0),
+    corners: str = Form(''),
+    combine: bool = Form(False),
+    already_corrected: bool = Form(False),
+    apply_grayscale: bool = Form(True),
+    source_only: bool = Form(False),
+    corner_sets: str = Form(''),
+    current=Depends(user),
+):
+    from .compatible_templates import process_reference
+    with connect() as db:
+        _check_teacher_draft(db, identifier, current, write=True)
+    return process_reference(
+        files=files, paper=paper, rotation=rotation, corners=corners, combine=combine,
+        already_corrected=already_corrected, apply_grayscale=apply_grayscale,
+        source_only=source_only, corner_sets=corner_sets, anonymous=False, statistics=False,
+    )
+
+
+@router.post('/teacher-templates/{identifier}/compatible/anchor')
+def teacher_compatible_anchor(
+    identifier: str,
+    file: UploadFile = File(),
+    box: str = Form(),
+    paper: str = Form(),
+    tighten: bool = Form(True),
+    current=Depends(user),
+):
+    from .compatible_templates import process_anchor
+    with connect() as db:
+        _check_teacher_draft(db, identifier, current, write=True)
+    return process_anchor(file=file, box=box, paper=paper, tighten=tighten)
+
+
+@router.post('/teacher-templates/{identifier}/compatible/reextract-anchors')
+def teacher_compatible_reextract_anchors(
+    identifier: str,
+    file: UploadFile = File(),
+    boxes: str = Form(),
+    paper: str = Form(),
+    tighten: bool = Form(True),
+    lenient: bool = Form(False),
+    ensure_distinctive: bool = Form(True),
+    avoid_boxes: str = Form(''),
+    current=Depends(user),
+):
+    from .compatible_templates import process_reextract_anchors
+    with connect() as db:
+        _check_teacher_draft(db, identifier, current, write=True)
+    return process_reextract_anchors(
+        file=file, boxes=boxes, paper=paper, tighten=tighten, lenient=lenient,
+        ensure_distinctive=ensure_distinctive, avoid_boxes=avoid_boxes,
+    )
+
+
+@router.post('/teacher-templates/{identifier}/compatible/rectify')
+def teacher_compatible_rectify(
+    identifier: str,
+    file: UploadFile = File(),
+    paper: str = Form(),
+    corners: str = Form(''),
+    anchors: str = Form(''),
+    apply_grayscale: bool = Form(True),
+    detect_regions: bool = Form(True),
+    already_rectified: bool = Form(False),
+    current=Depends(user),
+):
+    from .compatible_templates import process_rectify
+    with connect() as db:
+        _check_teacher_draft(db, identifier, current, write=True)
+    return process_rectify(
+        file=file, paper=paper, corners=corners, anchors=anchors,
+        apply_grayscale=apply_grayscale, detect_regions=detect_regions,
+        already_rectified=already_rectified, anonymous=False, statistics=False,
+    )
+
+
+@router.post('/teacher-templates/{identifier}/compatible/trial')
+def teacher_compatible_trial(
+    identifier: str,
+    file: UploadFile = File(),
+    side: str = Form(),
+    current=Depends(user),
+):
+    import subprocess
+    import cv2
+    from . import omr, statistics_sheet
+    from .compatible_templates import fingerprint, input_pages, picture, prep_dimensions, read_file
+    from .omr import absent_mark, recognize
+    with connect() as db:
+        row = _check_teacher_draft(db, identifier, current, write=True)
+    definition = deepcopy(row.get('definition') or {})
+    if not omr.profile(definition) or side not in ('front', 'back')[:definition.get('sides', 1)]:
+        raise HTTPException(422, '请选择兼容题卡中的有效纸面')
+    errors = issues(definition, complete=True, require_answers=False)
+    if errors:
+        raise HTTPException(422, '；'.join(errors))
+    try:
+        images = input_pages(read_file(file), *prep_dimensions(definition['paper']))
+        if len(images) != 1:
+            raise ValueError('试扫时请逐面上传样张')
+        normalized, candidate, selections = recognize(images[0], definition, side)
+        missing = absent_mark(normalized, side, definition)
+        if side == 'front' and statistics_sheet.uses_candidate_number(definition) and omr.profile(definition)['mode'] == 'completed' and (not candidate or '?' in candidate):
+            raise ValueError('试扫件存在无法识读的考号，请核对考号格或使用填涂清晰的试扫件')
+    except (ValueError, OSError, cv2.error, subprocess.SubprocessError) as error:
+        raise HTTPException(422, str(error)) from error
+    signature = fingerprint(definition)
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        latest = _check_teacher_draft(db, identifier, current, write=True)
+        latest_def = deepcopy(latest.get('definition') or {})
+        if fingerprint(latest_def) != signature:
+            raise HTTPException(409, '试扫期间题卡已修改，请按最新配置重试')
+        latest_def['external_trials'] = {**(latest_def.get('external_trials') or {}), side: signature}
+        saved = _save(db, latest, current, definition=latest_def)
+    return JSONResponse({
+        'image': picture(normalized, '.jpg'),
+        'candidate': candidate,
+        'selections': selections,
+        'absent': missing,
+        'teacher_template': _serialize(saved, current),
+    }, headers={'Cache-Control': 'private, no-store'})
+
+
+@router.post('/teacher-templates/{identifier}/paper-layout')
+def teacher_paper_layout(identifier: str, body: dict, current=Depends(user)):
+    from .paper_ai_layout import build_paper_draft
+    payload = body or {}
+    spec = payload.get('spec')
+    if not isinstance(spec, dict):
+        raise HTTPException(422, '请提交结构化原卷题卡 JSON 配置')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = _check_teacher_draft(db, identifier, current, write=True)
+        _check_version(row, payload)
+        base_def = deepcopy(row.get('definition') or _default_definition(row.get('name', '未命名题卡')))
+        base_def.pop('external_sheet', None)
+        base_def.pop('external_trials', None)
+        try:
+            draft, warnings = build_paper_draft(base_def, spec)
+        except (ValueError, KeyError, TypeError, TemplateValidationError) as error:
+            raise HTTPException(422, str(error)) from error
+        clean = _clean_definition(draft, row.get('name', '未命名题卡'))
+        saved = _save(
+            db,
+            row,
+            current,
+            definition=clean,
+            name=clean['name'],
+            **_participation(row, current),
+        )
+        return {'teacher_template': _serialize(saved, current), 'warnings': warnings}
 
 
 @router.get('/teacher-templates/{identifier}/pdf')

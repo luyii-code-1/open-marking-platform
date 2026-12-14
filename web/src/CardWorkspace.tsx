@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { CheckCircleFilled, ClockCircleOutlined, RightOutlined, WarningOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Empty, Popconfirm, Progress, Space, Tabs, Tag, Typography } from 'antd'
+import { AnswerStatusTag } from './AnswerKeyPanel'
 import { Button } from './Button'
 import { ConversionWorkspace, readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
 import { ErrorNotice } from './EntityTable'
@@ -483,7 +484,7 @@ export function CardWorkspace({
   const statistics = project.category === 'statistics'
   const groups = useResource<Row[]>(statistics ? '/groups' : null, [])
   const closed = groups.data.find(item => item.id === group.id)?.frozen ?? group.frozen
-  const templates = useResource<Template[]>(statistics ? '/templates' : null, [])
+  const templates = useResource<Template[]>(group.template_id ? '/templates' : null, [])
   const activeTemplate = templates.data.find(t => t.id === group.template_id)
   const anonymous = statistics && activeTemplate?.candidate_enabled === false
   const visibleSections = sections.filter(
@@ -549,7 +550,17 @@ export function CardWorkspace({
         }
         items={visibleSections.map(([key, label]) => ({
           key,
-          label: statistics && key === 'results' ? '统计结果' : label,
+          label:
+            statistics && key === 'results' ? (
+              '统计结果'
+            ) : key === 'answers' && activeTemplate ? (
+              <Space size={6}>
+                <span>{label}</span>
+                <AnswerStatusTag template={activeTemplate} compact />
+              </Space>
+            ) : (
+              label
+            ),
           children:
             key === 'sheets' ? (
               <SheetLookup key={group.id} projectId={project.id} groupId={group.id} />

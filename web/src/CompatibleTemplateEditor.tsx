@@ -136,9 +136,28 @@ type Props = {
   onCalibrationPendingChange?: (pending: boolean) => void
   persistAiDraft?: () => Promise<Template>
   acceptAiDraft?: (result: Template) => boolean
+  compatibleEndpoint?: string
+  trialEndpoint?: string
+  enableAiSession?: boolean
+  onTrialSaved?: (payload: Record<string, unknown>) => void
 }
 
-export function CompatibleTemplateEditor({ value, disabled, readOnly, change, flush, settings, onCalibrationPendingChange, persistAiDraft, acceptAiDraft, persistedVersion = !!value.draft_version }: Props) {
+export function CompatibleTemplateEditor({
+  value,
+  disabled,
+  readOnly,
+  change,
+  flush,
+  settings,
+  onCalibrationPendingChange,
+  persistAiDraft,
+  acceptAiDraft,
+  compatibleEndpoint,
+  trialEndpoint,
+  enableAiSession = true,
+  onTrialSaved,
+  persistedVersion = !!value.draft_version,
+}: Props) {
   const profile = value.external_sheet!
   const legacyStatistics = value.statistics_sheet === true
   const statistics = legacyStatistics || value.statistics_mode === true
@@ -185,7 +204,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const { message } = App.useApp()
 
   const workPath = '/groups/' + value.group_id + '/compatible/ai-sessions'
-  const workEnabled = !legacyStatistics && !readOnly && !!persistAiDraft && !!acceptAiDraft
+  const workEnabled = enableAiSession && !legacyStatistics && !readOnly && !!persistAiDraft && !!acceptAiDraft && !!value.group_id
   const work = useExternalTemplateAi(workPath, value.id, workEnabled && !!value.draft_version, page, 'compatible')
   const workSession = work.session
   const sessionUsable = !!workSession && workSession.status !== 'cancelled' && workSession.status !== 'expired'
@@ -208,7 +227,7 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
   const image = correcting ? correctingSource : trial?.image || (!staleWork && work.preview) || reference?.image || savedArt
   const asset = value.background_assets?.[String(page)]
   const blocked = disabled || readOnly || busy
-  const endpoint = `/groups/${value.group_id}/compatible`
+  const endpoint = compatibleEndpoint || `/groups/${value.group_id}/compatible`
   const canEditOnCanvas = !blocked && !trial && !correcting && step === 1
 
   const calibrationInProgress = (hasPendingCalibration && (manualCalibration || !(sessionUsable && preparedSessionId.current === workSession?.id)))
@@ -797,7 +816,8 @@ export function CompatibleTemplateEditor({ value, disabled, readOnly, change, fl
     const body = new FormData()
     body.append('file', file, file instanceof File ? file.name : 'sample.jpg')
     body.append('side', page === 1 ? 'front' : 'back')
-    const result = await request<Trial>(`/templates/${saved.id}/compatible/trial`, { method: 'POST', body })
+    const result = await request<Trial & Record<string, unknown>>(trialEndpoint || `/templates/${saved.id}/compatible/trial`, { method: 'POST', body })
+    onTrialSaved?.(result)
     setTrial(result)
     setSessionTrialPassed(prev => ({ ...prev, [page]: true }))
   }

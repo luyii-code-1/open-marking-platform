@@ -30,7 +30,7 @@ type NotificationsContextValue = {
 export function noticeLabel(item: Row) {
   if (item.kind === 'login_advice') return '账号安全'
   if (item.kind === 'assigned_template') return item.status === 'rejected' ? '退回修改' : '制卡任务'
-  return item.status === 'reviewing' ? '审核中' : '待查看'
+  return item.status === 'reviewing' ? '已审核-待采用' : '待审核'
 }
 
 function accountNotices(userId: string): Row[] {

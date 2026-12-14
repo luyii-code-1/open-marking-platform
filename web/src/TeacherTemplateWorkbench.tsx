@@ -1,8 +1,11 @@
 import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
+import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
+import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { Alert, App, Card, Empty, Form, Input, InputNumber, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
-import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import { Table } from './DataTable'
 import { ObjectiveEditor } from './ObjectiveEditor'
 import { Paper, type TextTarget } from './PrintPaper'
@@ -71,6 +74,10 @@ export function TeacherTemplateWorkbench({
   const [mergeIds, setMergeIds] = useState<string[]>([])
   const [editing, setEditing] = useState<TextTarget | null>(null)
   const [noteId, setNoteId] = useState('')
+  const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
+  const [paperOpen, setPaperOpen] = useState(() => incoming.creation_mode === 'paper' && !(incoming.definition?.questions?.length) && incoming.can_edit)
+  const [paperJson, setPaperJson] = useState('')
+  const [paperBusy, setPaperBusy] = useState(false)
   const [layoutBusy, setLayoutBusy] = useState(false)
   const [layoutError, setLayoutError] = useState('')
   const layoutSeq = useRef(0)
@@ -82,7 +89,58 @@ export function TeacherTemplateWorkbench({
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    const paperPromptText = [
+    '请读取我上传的原卷（PDF/Word/图片），输出可直接用于系统自动排版答题卡的 JSON（仅输出一段合法 JSON，不要附加 Markdown 解释）：',
+    '```json',
+    JSON.stringify({
+      title: value.name || '考试答题卡',
+      paper: 'A4',
+      sides: 2,
+      candidate_length: 9,
+      questions: [
+        { type: 'single', number: 1, options: 4, points: 3 },
+        { type: 'multiple', number: 9, options: 4, points: 6 },
+        { type: 'subjective', number: 11, points: 12, writing: 'lines', lines: 5 },
+        { type: 'subjective', number: 12, points: 14, writing: 'rich', content_html: '<p>12.(1)<span data-answer-line="26" style="width: 26mm">&nbsp;</span></p>' },
+      ],
+    }, null, 2),
+    '```',
+    '说明：',
+    '1. paper 可选 "A4" 或 "A3"（A3 可设 sheet_columns: 2 或 3），sides 为 1 或 2。',
+    '2. 客观题 type 为 "single"（单选）或 "multiple"（多选），填写 number、options（3–7）、points。',
+    '3. 主观大题 type 为 "subjective"，按整道大题合并为一个对象，writing 支持 "lines"（配 lines 1–32）、"blank"（空白区）、"blanks"（短横线，配 blank_widths）、"essay"（作文格，配 characters 与可选 cell_size 4–20）或 "rich"（配 content_html）。',
+  ].join('\n')
+
+  async function applyPaperJson() {
+    if (!paperJson.trim() || paperBusy) return
+    let spec: unknown
+    try {
+      const cleaned = paperJson.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      spec = JSON.parse(cleaned)
+    } catch {
+      message.error('JSON 格式无效，请检查后重试')
+      return
+    }
+    setPaperBusy(true)
+    try {
+      const res = await send<{ teacher_template: TeacherTemplateRow; warnings?: string[] }>(
+        `/teacher-templates/${row.id}/paper-layout`,
+        { expected_version: draft.row.version, spec },
+      )
+      draft.receive(res.teacher_template)
+      onUpdated(res.teacher_template)
+      render()
+      setPaperOpen(false)
+      setPaperJson('')
+      message.success(res.warnings?.length ? `已按原卷生成题卡（${res.warnings[0]}）` : '已按原卷生成题卡草稿，请在画布核对')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  return () => { mounted.current = false }
   }, [])
 
   // WebSocket invalidation refreshes the open row. Delay incoming snapshots during a write.
@@ -179,7 +237,58 @@ export function TeacherTemplateWorkbench({
         if (!controller.signal.aborted) setLayoutError((error as Error).message)
       })
     }, 500)
-    return () => {
+    const paperPromptText = [
+    '请读取我上传的原卷（PDF/Word/图片），输出可直接用于系统自动排版答题卡的 JSON（仅输出一段合法 JSON，不要附加 Markdown 解释）：',
+    '```json',
+    JSON.stringify({
+      title: value.name || '考试答题卡',
+      paper: 'A4',
+      sides: 2,
+      candidate_length: 9,
+      questions: [
+        { type: 'single', number: 1, options: 4, points: 3 },
+        { type: 'multiple', number: 9, options: 4, points: 6 },
+        { type: 'subjective', number: 11, points: 12, writing: 'lines', lines: 5 },
+        { type: 'subjective', number: 12, points: 14, writing: 'rich', content_html: '<p>12.(1)<span data-answer-line="26" style="width: 26mm">&nbsp;</span></p>' },
+      ],
+    }, null, 2),
+    '```',
+    '说明：',
+    '1. paper 可选 "A4" 或 "A3"（A3 可设 sheet_columns: 2 或 3），sides 为 1 或 2。',
+    '2. 客观题 type 为 "single"（单选）或 "multiple"（多选），填写 number、options（3–7）、points。',
+    '3. 主观大题 type 为 "subjective"，按整道大题合并为一个对象，writing 支持 "lines"（配 lines 1–32）、"blank"（空白区）、"blanks"（短横线，配 blank_widths）、"essay"（作文格，配 characters 与可选 cell_size 4–20）或 "rich"（配 content_html）。',
+  ].join('\n')
+
+  async function applyPaperJson() {
+    if (!paperJson.trim() || paperBusy) return
+    let spec: unknown
+    try {
+      const cleaned = paperJson.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      spec = JSON.parse(cleaned)
+    } catch {
+      message.error('JSON 格式无效，请检查后重试')
+      return
+    }
+    setPaperBusy(true)
+    try {
+      const res = await send<{ teacher_template: TeacherTemplateRow; warnings?: string[] }>(
+        `/teacher-templates/${row.id}/paper-layout`,
+        { expected_version: draft.row.version, spec },
+      )
+      draft.receive(res.teacher_template)
+      onUpdated(res.teacher_template)
+      render()
+      setPaperOpen(false)
+      setPaperJson('')
+      message.success(res.warnings?.length ? `已按原卷生成题卡（${res.warnings[0]}）` : '已按原卷生成题卡草稿，请在画布核对')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  return () => {
       clearTimeout(timer)
       controller.abort()
     }
@@ -260,7 +369,58 @@ export function TeacherTemplateWorkbench({
   useEffect(() => {
     if (!collaborative || !dirty || readOnly || busy || layoutBusy || syncError) return
     const timer = setTimeout(() => void perform('sync'), 650)
-    return () => clearTimeout(timer)
+    const paperPromptText = [
+    '请读取我上传的原卷（PDF/Word/图片），输出可直接用于系统自动排版答题卡的 JSON（仅输出一段合法 JSON，不要附加 Markdown 解释）：',
+    '```json',
+    JSON.stringify({
+      title: value.name || '考试答题卡',
+      paper: 'A4',
+      sides: 2,
+      candidate_length: 9,
+      questions: [
+        { type: 'single', number: 1, options: 4, points: 3 },
+        { type: 'multiple', number: 9, options: 4, points: 6 },
+        { type: 'subjective', number: 11, points: 12, writing: 'lines', lines: 5 },
+        { type: 'subjective', number: 12, points: 14, writing: 'rich', content_html: '<p>12.(1)<span data-answer-line="26" style="width: 26mm">&nbsp;</span></p>' },
+      ],
+    }, null, 2),
+    '```',
+    '说明：',
+    '1. paper 可选 "A4" 或 "A3"（A3 可设 sheet_columns: 2 或 3），sides 为 1 或 2。',
+    '2. 客观题 type 为 "single"（单选）或 "multiple"（多选），填写 number、options（3–7）、points。',
+    '3. 主观大题 type 为 "subjective"，按整道大题合并为一个对象，writing 支持 "lines"（配 lines 1–32）、"blank"（空白区）、"blanks"（短横线，配 blank_widths）、"essay"（作文格，配 characters 与可选 cell_size 4–20）或 "rich"（配 content_html）。',
+  ].join('\n')
+
+  async function applyPaperJson() {
+    if (!paperJson.trim() || paperBusy) return
+    let spec: unknown
+    try {
+      const cleaned = paperJson.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      spec = JSON.parse(cleaned)
+    } catch {
+      message.error('JSON 格式无效，请检查后重试')
+      return
+    }
+    setPaperBusy(true)
+    try {
+      const res = await send<{ teacher_template: TeacherTemplateRow; warnings?: string[] }>(
+        `/teacher-templates/${row.id}/paper-layout`,
+        { expected_version: draft.row.version, spec },
+      )
+      draft.receive(res.teacher_template)
+      onUpdated(res.teacher_template)
+      render()
+      setPaperOpen(false)
+      setPaperJson('')
+      message.success(res.warnings?.length ? `已按原卷生成题卡（${res.warnings[0]}）` : '已按原卷生成题卡草稿，请在画布核对')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  return () => clearTimeout(timer)
   }, [value, row.version, collaborative, dirty, readOnly, busy, layoutBusy, syncError])
 
   function startRevision() {
@@ -525,6 +685,57 @@ export function TeacherTemplateWorkbench({
     </div>
   )
 
+  const paperPromptText = [
+    '请读取我上传的原卷（PDF/Word/图片），输出可直接用于系统自动排版答题卡的 JSON（仅输出一段合法 JSON，不要附加 Markdown 解释）：',
+    '```json',
+    JSON.stringify({
+      title: value.name || '考试答题卡',
+      paper: 'A4',
+      sides: 2,
+      candidate_length: 9,
+      questions: [
+        { type: 'single', number: 1, options: 4, points: 3 },
+        { type: 'multiple', number: 9, options: 4, points: 6 },
+        { type: 'subjective', number: 11, points: 12, writing: 'lines', lines: 5 },
+        { type: 'subjective', number: 12, points: 14, writing: 'rich', content_html: '<p>12.(1)<span data-answer-line="26" style="width: 26mm">&nbsp;</span></p>' },
+      ],
+    }, null, 2),
+    '```',
+    '说明：',
+    '1. paper 可选 "A4" 或 "A3"（A3 可设 sheet_columns: 2 或 3），sides 为 1 或 2。',
+    '2. 客观题 type 为 "single"（单选）或 "multiple"（多选），填写 number、options（3–7）、points。',
+    '3. 主观大题 type 为 "subjective"，按整道大题合并为一个对象，writing 支持 "lines"（配 lines 1–32）、"blank"（空白区）、"blanks"（短横线，配 blank_widths）、"essay"（作文格，配 characters 与可选 cell_size 4–20）或 "rich"（配 content_html）。',
+  ].join('\n')
+
+  async function applyPaperJson() {
+    if (!paperJson.trim() || paperBusy) return
+    let spec: unknown
+    try {
+      const cleaned = paperJson.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      spec = JSON.parse(cleaned)
+    } catch {
+      message.error('JSON 格式无效，请检查后重试')
+      return
+    }
+    setPaperBusy(true)
+    try {
+      const res = await send<{ teacher_template: TeacherTemplateRow; warnings?: string[] }>(
+        `/teacher-templates/${row.id}/paper-layout`,
+        { expected_version: draft.row.version, spec },
+      )
+      draft.receive(res.teacher_template)
+      onUpdated(res.teacher_template)
+      render()
+      setPaperOpen(false)
+      setPaperJson('')
+      message.success(res.warnings?.length ? `已按原卷生成题卡（${res.warnings[0]}）` : '已按原卷生成题卡草稿，请在画布核对')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
   return (
     <div className="template-workspace">
       <Card className="template-action-bar">
@@ -537,6 +748,19 @@ export function TeacherTemplateWorkbench({
           </Space>
           <Space wrap>
             <Text type="secondary">{value.questions.length} 题 · {total} 分</Text>
+            <AnswerStatusTag
+              template={value}
+              compact
+              onClick={() => {
+                if (value.external_sheet) setAnswersDrawerOpen(true)
+                else setPane('answers')
+              }}
+            />
+            {!readOnly && !value.external_sheet && (
+              <Button icon={<FileTextOutlined />} disabled={busy} onClick={() => setPaperOpen(true)}>
+                原卷制作
+              </Button>
+            )}
             {syncing ? <Tag color="processing">同步中</Tag> : dirty ? <Tag color="orange">未保存修改</Tag>
               : collaborative && row.can_edit && <Tag color="green">已同步</Tag>}
             <Button icon={<CopyOutlined />} onClick={onCopyLink}>
@@ -617,11 +841,11 @@ export function TeacherTemplateWorkbench({
       {management && row.status === 'submitted' && <Alert type="info" showIcon message="教师已推送题卡，等待管理员查看。"
         action={<Button disabled={busy || dirty} onClick={onReview}>开始审核</Button>} />}
       {!management && row.status === 'submitted' && !collaborative && (
-        <Alert type="info" showIcon message="管理员确认查看前，保存会同步更新待查看的题卡。进入审核后，请创建副本继续修改。" />
+        <Alert type="info" showIcon message="管理员确认查看前，保存会同步更新待审核的题卡。锁定后如需继续修改，可创建副本。" />
       )}
       {!management && row.can_revise && <Alert type={dirty ? 'warning' : 'info'} showIcon
         message={isRevision ? '已推送，当前版本已锁定。发起修订后可继续共同编辑。'
-          : `当前题卡${row.status === 'approved' ? '已采用' : '正在审核'}，请创建副本修改后重新推送。`}
+          : `当前题卡${row.status === 'approved' ? '已采用' : '已审核-待采用'}，请创建副本修改后重新推送。`}
         description={dirty ? '本地还有未保存的修改，可带入新草稿。' : undefined}
         action={dirty && <Button disabled={busy} onClick={() => modal.confirm({
           title: '放弃本地修改并查看服务器版本？', onOk: () => { draft.discard(); render() },
@@ -635,6 +859,32 @@ export function TeacherTemplateWorkbench({
         </div>
       )}
 
+      {value.external_sheet ? (
+        <CompatibleTemplateEditor
+          key={value.id}
+          value={value}
+          disabled={saving}
+          readOnly={readOnly || saving}
+          persistedVersion={true}
+          compatibleEndpoint={`/teacher-templates/${row.id}/compatible`}
+          trialEndpoint={`/teacher-templates/${row.id}/compatible/trial`}
+          enableAiSession={false}
+          onTrialSaved={payload => {
+            const updated = payload?.teacher_template as TeacherTemplateRow | undefined
+            if (updated) {
+              draft.receive(updated)
+              onUpdated(updated)
+              render()
+            }
+          }}
+          change={patch => change(patch)}
+          flush={async () => {
+            await perform('save')
+            return draft.value
+          }}
+          settings={id => select(id, true)}
+        />
+      ) : (
       <div className="template-workbench">
         <Card className="template-config">
           <Tabs
@@ -821,6 +1071,24 @@ export function TeacherTemplateWorkbench({
                 ),
               },
               {
+                key: 'answers',
+                label: (
+                  <Space size={4}>
+                    <span>设答案</span>
+                    <AnswerStatusTag template={value} compact />
+                  </Space>
+                ),
+                children: (
+                  <AnswerKeyPanel
+                    mode="local"
+                    compact
+                    template={value}
+                    readOnly={readOnly || saving}
+                    onChangeTemplate={patch => change(patch)}
+                  />
+                ),
+              },
+              {
                 key: 'notes',
                 label: '版面文字',
                 children: (
@@ -912,7 +1180,7 @@ export function TeacherTemplateWorkbench({
                 }}
                 options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))}
               />
-              {!readOnly && pane !== 'notes' && pane !== 'objective' && (
+              {!readOnly && pane !== 'notes' && pane !== 'objective' && pane !== 'answers' && (
                 <Radio.Group
                   size="small"
                   value={forbiddenMode ? 'forbidden' : draw ? 'draw' : 'move'}
@@ -1026,6 +1294,57 @@ export function TeacherTemplateWorkbench({
           />
         </Card>
       </div>
+      )}
+
+      {value.external_sheet && (
+        <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => setAnswersDrawerOpen(false)}>
+          <AnswerKeyPanel
+            mode="local"
+            compact
+            template={value}
+            readOnly={readOnly || saving}
+            onChangeTemplate={patch => change(patch)}
+          />
+        </Drawer>
+      )}
+
+      <Modal
+        title="原卷制作（AI 结构化生成答题卡）"
+        open={paperOpen}
+        width={680}
+        onCancel={() => !paperBusy && setPaperOpen(false)}
+        onOk={() => void applyPaperJson()}
+        confirmLoading={paperBusy}
+        okText="一键生成题卡"
+        okButtonProps={{ disabled: !paperJson.trim() || readOnly }}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type="info"
+            showIcon
+            message="第 1 步：复制下方提示词连同原卷文件发给外部 AI；第 2 步：将返回的 JSON 粘贴到下方即可自动生成答题卡。"
+          />
+          <Space>
+            <Button
+              icon={<CopyOutlined />}
+              onClick={() => void copyPreparedAiPrompt(Promise.resolve(paperPromptText)).then(res => {
+                if (res?.copied) message.success('已复制原卷解析提示词')
+                else message.warning('未能自动写入剪贴板，请手动全选复制提示词')
+              })}
+            >
+              复制原卷解析提示词
+            </Button>
+          </Space>
+          <Input.TextArea
+            rows={10}
+            value={paperJson}
+            disabled={paperBusy}
+            onChange={e => setPaperJson(e.target.value)}
+            placeholder="将 AI 生成的 JSON 粘贴到这里..."
+            className="code-input"
+          />
+        </Space>
+      </Modal>
 
       <QuestionSettings
         template={value}

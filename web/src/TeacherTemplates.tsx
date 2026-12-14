@@ -1,16 +1,18 @@
 import { statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow } from './teacherTemplate'
+import { AnswerStatusTag } from './AnswerKeyPanel'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Card, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Tag, Tooltip, Typography } from 'antd'
-import { CopyOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Steps, Tag, Tooltip, Typography } from 'antd'
+import { CopyOutlined, EditOutlined, FileTextOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { AdoptTargetFields, buildAdoptPayload, createInitialAdoptTarget, type AdoptTargetValue } from './AdoptTargetFields'
-import { ApiError, announceChanges, request, send, useResource, type Row, type Template } from './api'
+import { compatibleSourceOptions } from './TemplateCreationField'
+import { ApiError, announceChanges, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
 import { examPath } from './examNavigation'
 
 const { Text } = Typography
@@ -45,6 +47,9 @@ export function TeacherTemplates({
   const [openError, setOpenError] = useState('')
   const [openAttempt, setOpenAttempt] = useState(0)
   const [createOpen, setCreateOpen] = useState(false)
+  const [createStep, setCreateStep] = useState(0)
+  const [createMode, setCreateMode] = useState<'native' | 'compatible' | 'paper'>('native')
+  const [createCompatibleMode, setCreateCompatibleMode] = useState<ExternalMode>('blank')
   const [createForm] = Form.useForm()
   const [assignOpen, setAssignOpen] = useState(false)
   const [assignForm] = Form.useForm()
@@ -55,6 +60,7 @@ export function TeacherTemplates({
   const [adoptTarget, setAdoptTarget] = useState<TeacherTemplateRow | null>(null)
   const [adoptSpec, setAdoptSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]))
   const [adoptName, setAdoptName] = useState('')
+  const [adoptPublish, setAdoptPublish] = useState(false)
   const [rejectTarget, setRejectTarget] = useState<TeacherTemplateRow | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
@@ -149,14 +155,20 @@ export function TeacherTemplates({
     }
   }
 
-  async function createItem(values: CardForm & { subject_name?: string }) {
+  async function createItem() {
+    const values = createForm.getFieldsValue(true) as CardForm & { subject_name?: string }
     setActionBusy(true)
     try {
       const created = await send<TeacherTemplateRow>('/teacher-templates', {
-        name: values.name, subject_name: values.subject_name, description: values.description,
+        name: values.name,
+        subject_name: values.subject_name,
+        description: values.description,
         collaborator_ids: collaborators(values),
+        creation_mode: createMode,
+        compatible_mode: createMode === 'compatible' ? createCompatibleMode : undefined,
       })
       setCreateOpen(false)
+      setCreateStep(0)
       createForm.resetFields()
       void list.reload()
       openCard(created)
@@ -216,6 +228,7 @@ export function TeacherTemplates({
       }),
     )
     setAdoptName(row.name || '')
+    setAdoptPublish(false)
     void projects.reload()
     void subjects.reload()
     void groups.reload()
@@ -243,12 +256,14 @@ export function TeacherTemplates({
         group?: Row
         subject?: Row
         project?: Row
+        published?: boolean
       }>(
         `/teacher-templates/${adoptTarget.id}/adopt`,
         {
           expected_version: adoptTarget.version,
           ...built.payload,
           ...(adoptName.trim() ? { name: adoptName.trim() } : {}),
+          publish: adoptPublish,
         },
       )
       setAdoptTarget(null)
@@ -262,8 +277,10 @@ export function TeacherTemplates({
       const targetSubject = res.subject || subjects.data.find(s => s.id === targetGroup?.subject_id)
       const targetProjectId = res.project?.id || targetSubject?.project_id
       modal.success({
-        title: '已采用并归入考试项目',
-        content: `已将「${res.template.name}」生成为题卡草稿并归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}，可在制版工作台中继续微调或审查发布。`,
+        title: res.published ? '已采用并发布题卡' : '已采用并归入考试项目',
+        content: res.published
+          ? `已将「${res.template.name}」归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}并正式发布，现在即可开始扫描；如有未设答案的客观题，可前往「设答案」页签补设。`
+          : `已将「${res.template.name}」生成为题卡草稿并归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}，可在制版工作台中继续微调或审查发布。`,
         okText: targetProjectId && targetSubject ? '前往制版工作台' : '完成',
         onOk: () => {
           if (targetProjectId && targetSubject) {
@@ -351,14 +368,14 @@ export function TeacherTemplates({
       onCancel={() => !actionBusy && setAdoptTarget(null)}
       onOk={() => void confirmAdopt()}
       confirmLoading={actionBusy}
-      okText="确认采用并生成草稿"
+      okText={adoptPublish ? '确认采用并发布' : '确认采用并生成草稿'}
       width={620}
     >
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Alert
           type="info"
           showIcon
-          message="将为目标考试项目创建独立题卡草稿，完整保留所有题型、区域、底图与插图，管理员可继续编辑后审查发布，并在「答案设置」中录入客观题答案。"
+          message="将为目标考试项目创建独立题卡，完整保留题型、区域、底图、插图及已设答案；可选择保存为草稿或立即发布。"
         />
         <AdoptTargetFields
           value={adoptSpec}
@@ -378,6 +395,18 @@ export function TeacherTemplates({
             value={adoptName}
             onChange={e => setAdoptName(e.target.value)}
             placeholder={adoptTarget?.name || '留空沿用教师题卡标题'}
+          />
+        </div>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 6 }}>采用后是否发布题卡</div>
+          <Radio.Group
+            disabled={actionBusy}
+            value={adoptPublish}
+            onChange={e => setAdoptPublish(!!e.target.value)}
+            options={[
+              { label: '仅保存为草稿（稍后在制版工作台发布）', value: false },
+              { label: '采用并立即发布题卡（发布后即可开始扫描）', value: true },
+            ]}
           />
         </div>
       </Space>
@@ -477,11 +506,11 @@ export function TeacherTemplates({
               onChange={v => setStatusFilter(String(v))}
               options={[
                 { label: `全部 (${visible.length})`, value: 'all' },
-                { label: statusLabel('待查看', 'submitted'), value: 'submitted' },
-                { label: statusLabel('审核中', 'reviewing'), value: 'reviewing' },
-                { label: statusLabel('草稿', 'draft'), value: 'draft' },
+                { label: statusLabel('已审核-待采用', 'reviewing'), value: 'reviewing' },
                 { label: statusLabel('已采用', 'approved'), value: 'approved' },
-                { label: statusLabel('已退回', 'rejected'), value: 'rejected' },
+                { label: statusLabel('待审核', 'submitted'), value: 'submitted' },
+                { label: statusLabel('回退/待修改', 'rejected'), value: 'rejected' },
+                { label: statusLabel('草稿', 'draft'), value: 'draft' },
               ]}
             />
             {subjectsInList.length > 1 && (
@@ -519,7 +548,7 @@ export function TeacherTemplates({
                 </Button>
               </>
             )}
-            <Button type={management ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => { createForm.resetFields(); setCreateOpen(true) }}>
+            <Button type={management ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => { createForm.resetFields(); setCreateStep(0); setCreateMode('native'); setCreateCompatibleMode('blank'); setCreateOpen(true) }}>
               新建题卡
             </Button>
           </Space>
@@ -553,7 +582,10 @@ export function TeacherTemplates({
                       {v}
                     </Button>
                     {isShared(row) && <Tag color="blue" style={{ marginInlineEnd: 0 }}>协作</Tag>}
+                    {row.definition?.external_sheet && <Tag style={{ marginInlineEnd: 0 }}>外部兼容</Tag>}
+                    {!row.definition?.external_sheet && row.creation_mode === 'paper' && <Tag color="purple" style={{ marginInlineEnd: 0 }}>原卷制作</Tag>}
                     {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
+                    <AnswerStatusTag template={row.definition} compact />
                   </div>
                   {!management && isShared(row) && (
                     <Text type="secondary" style={{ fontSize: 12 }}>协作成员：{authors(row)}</Text>
@@ -736,28 +768,132 @@ export function TeacherTemplates({
       <Modal
         title="新建题卡"
         open={createOpen}
+        width={640}
         onCancel={() => !actionBusy && setCreateOpen(false)}
-        onOk={() => createForm.submit()}
-        confirmLoading={actionBusy}
+        footer={
+          createStep === 0 ? (
+            <Space>
+              <Button disabled={actionBusy} onClick={() => setCreateOpen(false)}>取消</Button>
+              <Button
+                type="primary"
+                onClick={async () => {
+                  try {
+                    await createForm.validateFields()
+                    setCreateStep(1)
+                  } catch { /* validation displayed */ }
+                }}
+              >
+                下一步：选择制卡方式
+              </Button>
+            </Space>
+          ) : (
+            <Space>
+              <Button disabled={actionBusy} onClick={() => setCreateStep(0)}>上一步</Button>
+              <Button type="primary" loading={actionBusy} onClick={() => void createItem()}>
+                创建并进入制卡
+              </Button>
+            </Space>
+          )
+        }
       >
-        <Form form={createForm} layout="vertical" onFinish={createItem}>
-          {!management && <TeacherCollaborators />}
-          <Form.Item name="name" label="题卡标题" rules={[{ required: true, whitespace: true, message: '请填写题卡标题' }]}>
-            <Input maxLength={100} placeholder="例如：高一数学周测答题卡" />
-          </Form.Item>
-          <Form.Item name="subject_name" label="学科（选填）">
-            <TagPicker
-              allowCustom
-              allowClear
-              maxLength={40}
-              options={subjectOptions}
-              customPlaceholder="点击上方学科标签快速填充，或输入自定义学科"
-            />
-          </Form.Item>
-          <Form.Item name="description" label="制作说明（选填）">
-            <Input.TextArea rows={3} maxLength={2000} placeholder="可备注适用年级、试卷结构或审核提示" />
-          </Form.Item>
-        </Form>
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Steps
+            size="small"
+            current={createStep}
+            items={[
+              { title: '基本信息' },
+              { title: '选择制卡方式' },
+            ]}
+          />
+          <Form form={createForm} layout="vertical" style={{ display: createStep === 0 ? 'block' : 'none' }}>
+            {!management && <TeacherCollaborators />}
+            <Form.Item name="name" label="题卡标题" rules={[{ required: true, whitespace: true, message: '请填写题卡标题' }]}>
+              <Input maxLength={100} placeholder="例如：高一数学周测答题卡" />
+            </Form.Item>
+            <Form.Item name="subject_name" label="学科（选填）">
+              <TagPicker
+                allowCustom
+                allowClear
+                maxLength={40}
+                options={subjectOptions}
+                customPlaceholder="点击上方学科标签快速填充，或输入自定义学科"
+              />
+            </Form.Item>
+            <Form.Item name="description" label="制作说明（选填）">
+              <Input.TextArea rows={3} maxLength={2000} placeholder="可备注适用年级、试卷结构或审核提示" />
+            </Form.Item>
+          </Form>
+
+          {createStep === 1 && (
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              <Typography.Text type="secondary">
+                请选择本次题卡的制作方式，创建后可随时在制卡工作台中修改内容或设置客观题答案。
+              </Typography.Text>
+              <div style={{ display: 'grid', gap: 10 }}>
+                {[
+                  {
+                    key: 'native' as const,
+                    icon: <EditOutlined />,
+                    title: '系统制卡',
+                    desc: '从空白标准 A4/A3 答题卡开始，自由排版选择题组、主观大题、版面文字与设答案。',
+                  },
+                  {
+                    key: 'compatible' as const,
+                    icon: <ScanOutlined />,
+                    title: '外部兼容导入',
+                    desc: '导入已印制好的第三方答题卡（空白原稿或已填样张），完成纸角校正、题区标定与试扫。',
+                  },
+                  {
+                    key: 'paper' as const,
+                    icon: <FileTextOutlined />,
+                    title: '原卷制作',
+                    desc: '提供原卷解析提示词，将外部 AI 生成的结构化 JSON 一键自动排版为标准答题卡草稿。',
+                  },
+                ].map(item => {
+                  const selected = createMode === item.key
+                  return (
+                    <Card
+                      key={item.key}
+                      size="small"
+                      hoverable
+                      onClick={() => setCreateMode(item.key)}
+                      style={{
+                        cursor: 'pointer',
+                        borderColor: selected ? '#0866ff' : undefined,
+                        background: selected ? 'rgba(8, 102, 255, 0.04)' : undefined,
+                      }}
+                    >
+                      <Space align="start" size={10}>
+                        <span style={{ fontSize: 18, color: selected ? '#0866ff' : undefined }}>{item.icon}</span>
+                        <div>
+                          <Space size={6}>
+                            <Typography.Text strong>{item.title}</Typography.Text>
+                            {selected && <Tag color="blue" style={{ marginInlineEnd: 0 }}>已选</Tag>}
+                          </Space>
+                          <div style={{ fontSize: 12.5, color: 'var(--text-secondary, #5c6675)', marginTop: 2 }}>
+                            {item.desc}
+                          </div>
+                        </div>
+                      </Space>
+                    </Card>
+                  )
+                })}
+              </div>
+              {createMode === 'compatible' && (
+                <Card size="small" title="兼容题卡样张来源">
+                  <Radio.Group
+                    value={createCompatibleMode}
+                    onChange={e => setCreateCompatibleMode(e.target.value)}
+                    options={compatibleSourceOptions.map(opt => ({
+                      value: opt.value,
+                      label: opt.value === 'blank' ? '空白原稿（支持导出打印稿）' : '已填样张（可合用多张样张识读）',
+                    }))}
+                  />
+                </Card>
+              )}
+            </Space>
+          )}
+        </Space>
       </Modal>
 
       <Modal
@@ -769,7 +905,7 @@ export function TeacherTemplates({
       >
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <Typography.Text type="secondary">
-            粘贴内部链接或题卡编号。待查看的题卡可在确认锁定后开始审核。
+            粘贴内部链接或题卡编号。待审核的题卡可在确认锁定后开始审核。
           </Typography.Text>
           <Space.Compact style={{ width: '100%' }}>
             <Input

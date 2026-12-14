@@ -328,15 +328,9 @@ def _calibration_source(image, rotation=0):
     return cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA) if factor < 1 else image
 
 
-@router.post('/groups/{group_id}/compatible/reference')
-def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form(),
-              rotation: int = Form(0), corners: str = Form(''), combine: bool = Form(False),
-              already_corrected: bool = Form(False), apply_grayscale: bool = Form(True),
-              source_only: bool = Form(False), corner_sets: str = Form(''), current=Depends(admin)):
-    with connect() as db:
-        group = draft_in_group(db, group_id, current)
-        from .statistics_projects import is_statistics_group
-        statistics = is_statistics_group(db, group)
+def process_reference(*, files: list[UploadFile], paper: str, rotation: int = 0, corners: str = '',
+                      combine: bool = False, already_corrected: bool = False, apply_grayscale: bool = True,
+                      source_only: bool = False, corner_sets: str = '', anonymous: bool = False, statistics: bool = False):
     if not 1 <= len(files) <= (5 if combine else 2) or not 0 <= rotation <= 3:
         raise HTTPException(422, '请选择有效的题卡样张和旋转方向')
     if not _slots.acquire(blocking=False):
@@ -361,7 +355,6 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
                 for image in sources
             ]}, headers={'Cache-Control': 'private, no-store'})
         result, pages = {}, []
-        anonymous = bool(group.get('statistics_group'))
         for index, image in enumerate(images):
             image = _calibration_source(image, rotation)
             if already_corrected:
@@ -413,6 +406,23 @@ def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form
         _slots.release()
 
 
+@router.post('/groups/{group_id}/compatible/reference')
+def reference(group_id: str, files: list[UploadFile] = File(), paper: str = Form(),
+              rotation: int = Form(0), corners: str = Form(''), combine: bool = Form(False),
+              already_corrected: bool = Form(False), apply_grayscale: bool = Form(True),
+              source_only: bool = Form(False), corner_sets: str = Form(''), current=Depends(admin)):
+    with connect() as db:
+        group = draft_in_group(db, group_id, current)
+        from .statistics_projects import is_statistics_group
+        statistics = is_statistics_group(db, group)
+    anonymous = bool(group.get('statistics_group'))
+    return process_reference(
+        files=files, paper=paper, rotation=rotation, corners=corners, combine=combine,
+        already_corrected=already_corrected, apply_grayscale=apply_grayscale,
+        source_only=source_only, corner_sets=corner_sets, anonymous=anonymous, statistics=statistics,
+    )
+
+
 def _decode_page_for_anchor(content, width, height, apply_grayscale=True):
     image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_GRAYSCALE)
     if image is None:
@@ -425,11 +435,7 @@ def _decode_page_for_anchor(content, width, height, apply_grayscale=True):
     return omr.grayscale(image) if apply_grayscale else image
 
 
-@router.post('/groups/{group_id}/compatible/anchor')
-def anchor(group_id: str, file: UploadFile = File(), box: str = Form(), paper: str = Form(),
-           tighten: bool = Form(True), current=Depends(admin)):
-    with connect() as db:
-        draft_in_group(db, group_id, current)
+def process_anchor(*, file: UploadFile, box: str, paper: str, tighten: bool = True):
     try:
         width, height = prep_dimensions(paper)
         normalized = _decode_page_for_anchor(read_file(file), width, height)
@@ -438,12 +444,16 @@ def anchor(group_id: str, file: UploadFile = File(), box: str = Form(), paper: s
         raise HTTPException(422, str(error)) from error
 
 
-@router.post('/groups/{group_id}/compatible/reextract-anchors')
-def reextract_anchors(group_id: str, file: UploadFile = File(), boxes: str = Form(), paper: str = Form(),
-                      tighten: bool = Form(True), lenient: bool = Form(False),
-                      ensure_distinctive: bool = Form(True), avoid_boxes: str = Form(''), current=Depends(admin)):
+@router.post('/groups/{group_id}/compatible/anchor')
+def anchor(group_id: str, file: UploadFile = File(), box: str = Form(), paper: str = Form(),
+           tighten: bool = Form(True), current=Depends(admin)):
     with connect() as db:
         draft_in_group(db, group_id, current)
+    return process_anchor(file=file, box=box, paper=paper, tighten=tighten)
+
+
+def process_reextract_anchors(*, file: UploadFile, boxes: str, paper: str, tighten: bool = True,
+                              lenient: bool = False, ensure_distinctive: bool = True, avoid_boxes: str = ''):
     try:
         width, height = prep_dimensions(paper)
         normalized = _decode_page_for_anchor(read_file(file), width, height)
@@ -487,16 +497,21 @@ def reextract_anchors(group_id: str, file: UploadFile = File(), boxes: str = For
         raise HTTPException(422, str(error)) from error
 
 
-@router.post('/groups/{group_id}/compatible/rectify')
-def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
-            corners: str = Form(''), anchors: str = Form(''),
-            apply_grayscale: bool = Form(True), detect_regions: bool = Form(True),
-            already_rectified: bool = Form(False), current=Depends(admin)):
-    """Run grayscale + rectangular perspective correction first, then detect regions on the clean sheet."""
+@router.post('/groups/{group_id}/compatible/reextract-anchors')
+def reextract_anchors(group_id: str, file: UploadFile = File(), boxes: str = Form(), paper: str = Form(),
+                      tighten: bool = Form(True), lenient: bool = Form(False),
+                      ensure_distinctive: bool = Form(True), avoid_boxes: str = Form(''), current=Depends(admin)):
     with connect() as db:
-        group = draft_in_group(db, group_id, current)
-        from .statistics_projects import is_statistics_group
-        statistics = is_statistics_group(db, group)
+        draft_in_group(db, group_id, current)
+    return process_reextract_anchors(
+        file=file, boxes=boxes, paper=paper, tighten=tighten, lenient=lenient,
+        ensure_distinctive=ensure_distinctive, avoid_boxes=avoid_boxes,
+    )
+
+
+def process_rectify(*, file: UploadFile, paper: str, corners: str = '', anchors: str = '',
+                    apply_grayscale: bool = True, detect_regions: bool = True,
+                    already_rectified: bool = False, anonymous: bool = False, statistics: bool = False):
     if not _slots.acquire(blocking=False):
         raise HTTPException(503, '题卡校正较繁忙，请稍后重试')
     try:
@@ -528,7 +543,7 @@ def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
             warped, _ = omr.reference_page(image, width, height)
             cleaned = omr.grayscale(warped) if apply_grayscale else warped
             normalized = cleaned if apply_grayscale else omr.grayscale(warped)
-        detected = suggest_regions(normalized, bool(group.get('statistics_group')), statistics)
+        detected = suggest_regions(normalized, anonymous, statistics)
         avoid = _anchor_exclusions(detected, normalized)
         if mapped_boxes is None:
             found_anchors = suggest_anchors(normalized, avoid)
@@ -541,6 +556,23 @@ def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
         raise HTTPException(422, f'灰度与矩形校正失败：{error}') from error
     finally:
         _slots.release()
+
+
+@router.post('/groups/{group_id}/compatible/rectify')
+def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
+            corners: str = Form(''), anchors: str = Form(''),
+            apply_grayscale: bool = Form(True), detect_regions: bool = Form(True),
+            already_rectified: bool = Form(False), current=Depends(admin)):
+    """Run grayscale + rectangular perspective correction first, then detect regions on the clean sheet."""
+    with connect() as db:
+        group = draft_in_group(db, group_id, current)
+        from .statistics_projects import is_statistics_group
+        statistics = is_statistics_group(db, group)
+    return process_rectify(
+        file=file, paper=paper, corners=corners, anchors=anchors,
+        apply_grayscale=apply_grayscale, detect_regions=detect_regions,
+        already_rectified=already_rectified, anonymous=bool(group.get('statistics_group')), statistics=statistics,
+    )
 
 
 def fingerprint(template):

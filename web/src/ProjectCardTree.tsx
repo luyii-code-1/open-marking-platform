@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DownOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { App, Card, Drawer, Empty, Form, Input, Modal, Radio, Select, Tag, Typography } from 'antd'
 import { Button } from './Button'
@@ -105,6 +105,13 @@ export function ProjectCardTree({
   const isSystemAdmin = user.role === 'admin'
   const projectSubjects = subjects.filter(s => s.project_id === project.id)
   const storageKey = `omp-exam-tree-open:${project.id}`
+  const subjectsWithCards = projectSubjects
+    .filter(s => groups.some(g => g.subject_id === s.id))
+    .map(s => s.id)
+  const userToggledRef = useRef(false)
+  try {
+    if (sessionStorage.getItem(storageKey) !== null) userToggledRef.current = true
+  } catch {}
 
   const [keyword, setKeyword] = useState('')
   const [gradeFilter, setGradeFilter] = useState<string>('')
@@ -118,7 +125,11 @@ export function ProjectCardTree({
         return list
       }
     } catch {}
-    const defaults = projectSubjects.length <= 4 ? projectSubjects.map(s => s.id) : projectSubjects.slice(0, 1).map(s => s.id)
+    const defaults = subjectsWithCards.length > 0
+      ? subjectsWithCards
+      : projectSubjects.length <= 4
+        ? projectSubjects.map(s => s.id)
+        : projectSubjects.slice(0, 1).map(s => s.id)
     return focusSubjectId && !defaults.includes(focusSubjectId) ? [...defaults, focusSubjectId] : defaults
   })
   const [closedGrades, setClosedGrades] = useState<Record<string, boolean>>({})
@@ -173,6 +184,22 @@ export function ProjectCardTree({
   }, [initialConversionTarget?.subjectId, initialConversionTarget?.gradeId, statistics])
 
   useEffect(() => {
+    if (userToggledRef.current) return
+    const next = subjectsWithCards.length > 0
+      ? subjectsWithCards
+      : projectSubjects.length <= 4
+        ? projectSubjects.map(s => s.id)
+        : projectSubjects.slice(0, 1).map(s => s.id)
+    const desired = focusSubjectId && !next.includes(focusSubjectId) ? [...next, focusSubjectId] : next
+    if (!desired.length) return
+    setOpenSubjects(prev => {
+      const merged = [...new Set([...prev, ...desired])]
+      return merged.length === prev.length ? prev : merged
+    })
+  }, [project.id, subjectsWithCards.join(','), projectSubjects.map(s => s.id).join(','), focusSubjectId])
+
+  useEffect(() => {
+    if (!userToggledRef.current) return
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(openSubjects))
     } catch {}
@@ -247,6 +274,7 @@ export function ProjectCardTree({
 
   function toggleSubject(subjectId: string) {
     if (hasActiveFilter) return
+    userToggledRef.current = true
     setOpenSubjects(prev => (prev.includes(subjectId) ? prev.filter(id => id !== subjectId) : [...prev, subjectId]))
   }
 
@@ -263,7 +291,10 @@ export function ProjectCardTree({
       await refresh()
       setCreateSubjectOpen(false)
       subjectForm.resetFields()
-      if (created?.id) setOpenSubjects(prev => (prev.includes(created.id) ? prev : [...prev, created.id]))
+      if (created?.id) {
+        userToggledRef.current = true
+        setOpenSubjects(prev => (prev.includes(created.id) ? prev : [...prev, created.id]))
+      }
       message.success('科目已创建')
     } catch (e) {
       message.error((e as Error).message)
@@ -278,6 +309,7 @@ export function ProjectCardTree({
     try {
       const cards = createdCards(await createCardRecord({ subject_id: createCardTarget.subject.id, ...values }))
       await refresh()
+      userToggledRef.current = true
       setOpenSubjects(prev => (prev.includes(createCardTarget.subject.id) ? prev : [...prev, createCardTarget.subject.id]))
       setCreateCardTarget(null)
       cardForm.resetFields()
@@ -473,7 +505,10 @@ export function ProjectCardTree({
             ]}
           />
           {allSubjectIds.length > 0 && !hasActiveFilter && (
-            <Button onClick={() => setOpenSubjects(allExpanded ? [] : allSubjectIds)}>
+            <Button onClick={() => {
+              userToggledRef.current = true
+              setOpenSubjects(allExpanded ? [] : allSubjectIds)
+            }}>
               {allExpanded ? '全部收起' : '全部展开'}
             </Button>
           )}

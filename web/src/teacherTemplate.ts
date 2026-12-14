@@ -31,16 +31,17 @@ export type TeacherTemplateRow = Row & {
   can_revise: boolean
   source_id?: string
   superseded_by?: string
+  creation_mode?: 'native' | 'compatible' | 'paper'
   definition: Template
 }
 
 export const statusMeta: Record<string, { label: string; color: string }> = {
   draft: { label: '草稿', color: 'default' },
-  submitted: { label: '待查看', color: 'processing' },
-  reviewing: { label: '审核中', color: 'gold' },
+  submitted: { label: '待审核', color: 'processing' },
+  reviewing: { label: '已审核-待采用', color: 'gold' },
   superseded: { label: '已更新', color: 'default' },
   approved: { label: '已采用', color: 'green' },
-  rejected: { label: '已退回', color: 'error' },
+  rejected: { label: '回退/待修改', color: 'error' },
 }
 
 export const teacherTemplateReviewPrompt = {
