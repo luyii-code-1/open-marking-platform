@@ -1,4 +1,5 @@
 """Hierarchical decimal question numbers, natural ordering, grouping, and unpublished card migration."""
+from html import unescape
 import json
 import re
 from unicodedata import normalize as _unicode_normalize
@@ -247,58 +248,118 @@ def normalize_definition_numbers(definition):
                             item['number'] = pnorm
 
 
+MIGRATION_VERSION = 2
+_LEAD_DOT_INT_RE = re.compile(r'^(?:第\s*)?\d{1,4}\s*(?:题|[.．、])\s*(?!\d)')
+
+
+def has_custom_question_number(question):
+    """Return True when the subjective question visibly carries its own custom number/group label."""
+    if not isinstance(question, dict):
+        return False
+    if isinstance(question.get('group_items'), list) and question['group_items']:
+        return True
+    for field in ('print_label', 'note'):
+        cand, _ = extract_embedded_number(question.get(field) or '')
+        if cand is not None:
+            return True
+    raw_html = str(question.get('content_html') or '').strip()
+    if raw_html:
+        blocks = re.split(r'</(?:p|div|li|h[1-6])>|<br\s*/?>', raw_html, flags=re.I)
+        for block in blocks:
+            plain = unescape(re.sub(r'<[^>]+>', ' ', block)).replace('\xa0', ' ').strip()
+            if not plain:
+                continue
+            nfkc = _unicode_normalize('NFKC', plain)
+            if extract_embedded_number(nfkc)[0] is not None or _LEAD_DOT_INT_RE.match(nfkc):
+                return True
+            break
+    return False
+
+
+def convert_three_digit_sub_numbers(questions):
+    """Convert encoded 3-digit numbers like 201/261/303 -> '20.1'/'26.1'/'30.3' when collision-free."""
+    if not isinstance(questions, list) or len(questions) >= 100:
+        return False
+    int_set = {q.get('number') for q in questions if isinstance(q, dict) and type(q.get('number')) is int}
+    existing_all = {str(n) for q in questions if isinstance(q, dict) for n in question_all_numbers(q)}
+    candidates = {}
+    proposed_counts = {}
+    for idx, q in enumerate(questions):
+        if not isinstance(q, dict) or q.get('parts') or q.get('print_parts') or q.get('group_items'):
+            continue
+        num = q.get('number')
+        if type(num) is int and 101 <= num <= 999 and num % 10 != 0 and (num - 10) not in int_set:
+            mapped = f'{num // 10}.{num % 10}'
+            candidates[idx] = mapped
+            proposed_counts[mapped] = proposed_counts.get(mapped, 0) + 1
+    changed = False
+    for idx, mapped in candidates.items():
+        if proposed_counts.get(mapped, 0) == 1 and mapped not in existing_all:
+            old_str = str(questions[idx].get('number'))
+            questions[idx]['number'] = mapped
+            existing_all.discard(old_str)
+            existing_all.add(mapped)
+            changed = True
+    return changed
+
+
 def _migrate_definition(definition):
-    """Migrate an unpublished template definition in place. Returns True if changed."""
+    """Migrate an unpublished template definition in place to v2. Returns True if changed."""
     if not isinstance(definition, dict):
         return False
     if definition.get('statistics_sheet') or definition.get('statistics_mode'):
         return False
-    if definition.get('subjective_number_migrated') == 1:
+    if (definition.get('subjective_number_migrated') or 0) >= MIGRATION_VERSION:
         return False
 
     questions = definition.get('questions')
     if not isinstance(questions, list):
-        definition['subjective_number_migrated'] = 1
+        definition['subjective_number_migrated'] = MIGRATION_VERSION
         return True
 
-    fixed_used = set()
-    candidates = {}
-    for idx, q in enumerate(questions):
-        if not isinstance(q, dict):
+    if (definition.get('subjective_number_migrated') or 0) < 1:
+        fixed_used = set()
+        candidates = {}
+        for idx, q in enumerate(questions):
+            if not isinstance(q, dict):
+                continue
+            if q.get('type') != 'subjective' or q.get('parts') or q.get('print_parts') or q.get('group_items'):
+                for n in question_all_numbers(q):
+                    fixed_used.add(str(n))
+                continue
+            extracted = None
+            for field in ('print_label', 'note'):
+                cand, _ = extract_embedded_number(q.get(field) or '')
+                if cand is not None:
+                    extracted = cand
+                    break
+            if extracted is not None:
+                candidates[idx] = extracted
+            else:
+                fixed_used.add(str(q.get('number')))
+
+        proposed_counts = {}
+        for cand in candidates.values():
+            key = str(cand)
+            proposed_counts[key] = proposed_counts.get(key, 0) + 1
+
+        for idx, cand in candidates.items():
+            key = str(cand)
+            q = questions[idx]
+            if key not in fixed_used and proposed_counts.get(key, 0) == 1:
+                q['number'] = cand
+                fixed_used.add(key)
+            else:
+                fixed_used.add(str(q.get('number')))
+
+    convert_three_digit_sub_numbers(questions)
+
+    for q in questions:
+        if not isinstance(q, dict) or q.get('type') != 'subjective':
             continue
-        if q.get('type') == 'subjective' and 'show_number' not in q:
-            q['show_number'] = False
-        if q.get('type') != 'subjective' or q.get('parts') or q.get('print_parts') or q.get('group_items'):
-            for n in question_all_numbers(q):
-                fixed_used.add(str(n))
-            continue
-        extracted = None
-        for field in ('print_label', 'note'):
-            cand, _ = extract_embedded_number(q.get(field) or '')
-            if cand is not None:
-                extracted = cand
-                break
-        if extracted is not None:
-            candidates[idx] = extracted
-        else:
-            fixed_used.add(str(q.get('number')))
+        q['show_number'] = False if has_custom_question_number(q) else True
 
-    # Apply extracted embedded numbers only when they introduce zero collisions on this sheet.
-    proposed_counts = {}
-    for cand in candidates.values():
-        key = str(cand)
-        proposed_counts[key] = proposed_counts.get(key, 0) + 1
-
-    for idx, cand in candidates.items():
-        key = str(cand)
-        q = questions[idx]
-        if key not in fixed_used and proposed_counts.get(key, 0) == 1:
-            q['number'] = cand
-            fixed_used.add(key)
-        else:
-            fixed_used.add(str(q.get('number')))
-
-    definition['subjective_number_migrated'] = 1
+    definition['subjective_number_migrated'] = MIGRATION_VERSION
     return True
 
 

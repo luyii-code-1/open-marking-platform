@@ -81,7 +81,7 @@ def validate(template):
                     raise TemplateValidationError('题目说明文字应为500字以内有效文字')
             if template.get('auto_subjective_layout') and question['type']=='subjective' and not question.get('parts'):
                 from .subjective_layout import required_height
-                if region['height']+.001<required_height(question,region['width'],template):
+                if region['height']+.001<required_height(question,region['width'],template,for_validation=True):
                     raise TemplateValidationError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
             if question.get('content_html') and not question.get('parts'):
                 from .objective_groups import subjective_header_height
@@ -439,14 +439,17 @@ def pdf(template, only_page=None, *, strict=True):
                     if question.get('content_html'):
                         text_height=rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
                     else:text_height=0
-                    body_top=y+header_top+1.0+note_extra+text_height
+                    area_top=y+header_top+note_extra+text_height
                     body_bottom=y+rh-1.5-(min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
-                    if style=='line' and body_top<=body_bottom:
+                    if style=='line' and area_top<body_bottom:
                         region_lines=region.get('lines')
-                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-header_top-3.0)/7.2))))
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/7.2))))
                         if strict and not 1<=lines<=100:raise ValueError('横线行数应为1至100')
                         lines=max(1,min(100,lines))
-                        for ly in np.linspace(body_top,body_bottom,lines):c.line((x+1.5)*mm,(h-ly)*mm,(x+rw-1.5)*mm,(h-ly)*mm)
+                        step=(body_bottom-area_top)/lines
+                        for idx in range(1,lines+1):
+                            ly=area_top+step*idx
+                            c.line((x+1.5)*mm,(h-ly)*mm,(x+rw-1.5)*mm,(h-ly)*mm)
                     elif style=='grid':
                         cell=float(question.get('cell_size',8))
                         if strict and not 4<=cell<=20:raise ValueError('作文格大小应为4至20毫米')

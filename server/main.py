@@ -18,6 +18,7 @@ from .app_runtime import lifespan
 from .lifecycle import RESULTS_REVIEW_GUIDE
 from .db import connect, find, get, objects, put
 from .scoring import cents, final_score
+from .user_agent_tracker import fetch_last_user_agents
 from . import db as database
 from . import paper, statistics_sheet
 
@@ -134,7 +135,19 @@ def me(current=Depends(user)):
 def users(current=Depends(admin)):
     with connect() as db:
         profiles={p['id']:p for p in objects(db,'teacher-profiles')}
-        return [{**dict(r),'subjects':profiles.get(r['id'],{}).get('subjects',[]),'grade_ids':profiles.get(r['id'],{}).get('grade_ids',[]),'tags':profiles.get(r['id'],{}).get('tags',[]),'school_tags':profiles.get(r['id'],{}).get('school_tags',[]),'permission_scopes':profiles.get(r['id'],{}).get('permission_scopes',{})} for r in db.execute('SELECT id,username,name,role FROM users')]
+        ua_map=fetch_last_user_agents(db)
+        return [{**dict(r),'subjects':profiles.get(r['id'],{}).get('subjects',[]),'grade_ids':profiles.get(r['id'],{}).get('grade_ids',[]),'tags':profiles.get(r['id'],{}).get('tags',[]),'school_tags':profiles.get(r['id'],{}).get('school_tags',[]),'permission_scopes':profiles.get(r['id'],{}).get('permission_scopes',{}),'last_user_agent':ua_map.get(r['id'],(None,None))[0],'last_request_at':ua_map.get(r['id'],(None,None))[1]} for r in db.execute('SELECT id,username,name,role FROM users')]
+
+
+@app.get('/api/v1/users/user-agents')
+def user_last_agents(current=Depends(admin)):
+    with connect() as db:
+        rows=db.execute(
+            'SELECT u.id,u.username,u.name,u.role,r.user_agent AS last_user_agent,r.updated_at AS last_request_at '
+            'FROM users u LEFT JOIN user_last_request r ON r.user_id=u.id '
+            'ORDER BY COALESCE(r.updated_at, 0) DESC, u.username ASC'
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 @app.post('/api/v1/users')

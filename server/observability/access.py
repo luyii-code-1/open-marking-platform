@@ -14,6 +14,7 @@ from starlette.datastructures import Headers
 from starlette.routing import Mount
 
 from .geoip import GeoIP
+from ..user_agent_tracker import record_user_agent
 from ..web_static import WebStaticFiles
 from .access_store import DEFAULT_RETENTION_DAYS, AccessStore
 
@@ -266,6 +267,8 @@ class AccessLogMiddleware:
             if not route and method in ('GET', 'HEAD') and scope['path'] in access.static_paths:
                 route = '<static>'
             user_agent = Headers(scope=scope).get('user-agent', '')
+            if state.get('actor_kind') == 'user' and state.get('actor') and user_agent:
+                record_user_agent(state['actor'], user_agent)
             if not state.get('activity_heartbeat'):
                 access.offer({
                     'ts': time.time(), 'ip': ip, 'country': access._country(ip), 'asn': access.geo.asn(ip),

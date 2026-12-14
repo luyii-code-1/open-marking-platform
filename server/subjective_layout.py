@@ -26,7 +26,7 @@ def trim_note_html(html):
     return clean.strip()
 
 
-def required_height(question,width,template):
+def required_height(question,width,template,*,for_validation=False):
     from .objective_groups import subjective_header_height
     from .paper import text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
@@ -42,7 +42,7 @@ def required_height(question,width,template):
     if style=='line':
         lines=question.get('lines',5)
         if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
-        answer=(lines-1)*7.2
+        answer=(lines-1)*7.2 if for_validation else lines*7.2
     elif style=='grid':answer=question.get('cell_size',8)
     return math.ceil((header_top+2.5+note_extra+text+image+answer)*1000)/1000
 

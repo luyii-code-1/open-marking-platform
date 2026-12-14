@@ -192,7 +192,7 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   let answerHeight = 0
   if (style === 'line') {
     const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-    answerHeight = (lines - 1) * 7.2
+    answerHeight = lines * 7.2
   } else if (style === 'grid') {
     answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
   }

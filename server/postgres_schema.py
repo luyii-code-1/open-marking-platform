@@ -9,6 +9,7 @@ PERF_INDEXES_VERSION = 'perf-indexes-v1'
 LOG_RETENTION_VERSION = 'log-retention-v1'
 LOGIN_ATTEMPTS_VERSION = 'login-attempts-v1'
 SPLIT_SCORING_VERSION = 'split-scoring-v1'
+USER_LAST_REQUEST_VERSION = 'user-last-request-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -105,3 +106,11 @@ def initialize(db):
         if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (SPLIT_SCORING_VERSION,)).fetchone():
             connection.execute('ALTER TABLE review_results ADD COLUMN IF NOT EXISTS sub_scores_json text')
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (SPLIT_SCORING_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (USER_LAST_REQUEST_VERSION,)).fetchone():
+            connection.execute("""CREATE TABLE IF NOT EXISTS user_last_request (
+                user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                user_agent text NOT NULL,
+                updated_at double precision NOT NULL
+            )""")
+            connection.execute('CREATE INDEX IF NOT EXISTS user_last_request_updated ON user_last_request(updated_at DESC)')
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (USER_LAST_REQUEST_VERSION,))
