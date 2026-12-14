@@ -18,6 +18,9 @@ from .lifecycle import RESULTS_REVIEW_GUIDE
 from .sheet_style import defaults as apply_sheet_defaults
 from .template_checks import asset_ids, issues
 from .asset_access import authorized_assets
+from .electives import subject_tag
+from .objective_groups import ensure_objective_groups
+from .school import grade_by_name
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter()
@@ -640,31 +643,128 @@ def reject_teacher_template(identifier: str, body: dict, current=Depends(admin))
         return _serialize(saved, current)
 
 
+def _resolve_adopt_group(db, body: dict, entry: dict, card_name: str, actor: str):
+    group_id = body.get('group_id')
+    if group_id:
+        group = require(db, group_id, 'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
+        subject = get(db, group.get('subject_id'), 'subjects')
+        project = get(db, subject.get('project_id'), 'projects') if subject else None
+        return group, subject, project
+
+    project_id = body.get('project_id')
+    project_name = str(body.get('project_name') or '').strip()
+    subject_id = body.get('subject_id')
+    grade_id = body.get('grade_id')
+    grade_name = str(body.get('grade_name') or '').strip()
+
+    # Preserve legacy single-subject default-group adoption when neither project nor grade is specified.
+    if subject_id and not project_id and not project_name and not grade_id and not grade_name:
+        group = default_group(db, subject_id, actor)
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
+        subject = get(db, group.get('subject_id'), 'subjects')
+        project = get(db, subject.get('project_id'), 'projects') if subject else None
+        return group, subject, project
+
+    if not project_id and not project_name and not subject_id:
+        raise HTTPException(422, '请选择目标考试项目或已有题卡')
+
+    if project_id:
+        project = require(db, project_id, 'projects')
+        if project.get('category', 'exam') != 'exam':
+            raise HTTPException(422, '教师题卡仅可采用到考试项目')
+    elif project_name:
+        if not 1 <= len(project_name) <= 100:
+            raise HTTPException(422, '请填写100字以内考试项目名称')
+        project = put(db, 'projects', {
+            'name': project_name,
+            'category': 'exam',
+            'status': 'draft',
+            'school_tags': [],
+            'exam_status_mode': 'auto',
+            'created_at': time.time(),
+        }, actor)
+    else:
+        subject_row = require(db, subject_id, 'subjects')
+        project = require(db, subject_row['project_id'], 'projects')
+        if project.get('category', 'exam') != 'exam':
+            raise HTTPException(422, '教师题卡仅可采用到考试项目')
+
+    if grade_id:
+        grade = require(db, grade_id, 'grades')
+        if grade.get('archived'):
+            raise HTTPException(422, '年级已停用')
+    elif grade_name:
+        grade = grade_by_name(db, grade_name, actor)
+        if grade.get('archived'):
+            raise HTTPException(422, '年级已停用，请选择或新建其他年级')
+    else:
+        raise HTTPException(422, '请选择或填写适用年级')
+
+    if subject_id:
+        subject = require(db, subject_id, 'subjects')
+        if subject.get('project_id') != project['id']:
+            raise HTTPException(422, '所选科目不属于目标考试项目')
+    else:
+        subject_name = str(body.get('subject_name') or entry.get('subject_name') or '').strip()
+        if not 1 <= len(subject_name) <= 100:
+            raise HTTPException(422, '请选择或填写100字以内学科名称')
+        tag = subject_tag(db, subject_name, actor)
+        subject = next(
+            (s for s in find(db, 'subjects', project_id=project['id'])
+             if s.get('subject_tag_id') == tag['id'] or s.get('name') == tag['name']),
+            None,
+        )
+        if not subject:
+            subject = put(db, 'subjects', {
+                'project_id': project['id'],
+                'name': tag['name'],
+                'subject_tag_id': tag['id'],
+                'group_mode': 'custom',
+                'grade_ids': [grade['id']],
+            }, actor)
+
+    grade_ids = list(subject.get('grade_ids') or [])
+    if grade['id'] not in grade_ids:
+        subject = put(db, 'subjects', {**subject, 'grade_ids': [*grade_ids, grade['id']]}, actor)
+
+    group_name = str(body.get('group_name') or card_name).strip()
+    if not 1 <= len(group_name) <= 100:
+        raise HTTPException(422, '请填写100字以内题卡标题')
+    group = put(db, 'groups', {
+        'subject_id': subject['id'],
+        'name': group_name,
+        'grade_id': grade['id'],
+        'roster_mode': 'open',
+        'conversion_mode': 'none',
+        'conversion_id': None,
+        'template_id': None,
+    }, actor)
+    return group, subject, project
+
+
 @router.post('/teacher-templates/{identifier}/adopt')
 def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
-    group_id = (body or {}).get('group_id')
-    subject_id = (body or {}).get('subject_id')
-    if not group_id and not subject_id:
-        raise HTTPException(422, '请选择要导入的目标考试题卡或科目')
+    payload = body or {}
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         entry = require(db, identifier, 'teacher-templates')
-        _check_version(entry, body)
+        _check_version(entry, payload)
         if not _can_adopt(entry, current):
             raise HTTPException(409, '请在教师推送后查看并锁定题卡，再采用该版本')
-        group = require(db, group_id, 'groups') if group_id else default_group(db, subject_id, current['id'])
-        if group.get('frozen'):
-            raise HTTPException(409, RESULTS_REVIEW_GUIDE + '也可以选择其他题卡。')
         definition = deepcopy(entry.get('definition') or {})
         try:
-            authorized_assets(db,asset_ids(definition),current,for_template=True)
+            authorized_assets(db, asset_ids(definition), current, for_template=True)
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
         for q in definition.get('questions', []):
             q.pop('id', None)
-        name = str((body or {}).get('name') or entry.get('name') or definition.get('name') or '未命名题卡').strip()
+        name = str(payload.get('name') or entry.get('name') or definition.get('name') or '未命名题卡').strip()
         if not 1 <= len(name) <= 100:
             raise HTTPException(422, '请填写100字以内题卡标题')
+        group, subject, project = _resolve_adopt_group(db, payload, entry, name, current['id'])
         definition.update(
             id=str(uuid4()),
             name=name,
@@ -678,6 +778,7 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
         definition.setdefault('notice_template', 'standard-v1')
         apply_sheet_defaults(definition)
         prepare_questions(definition)
+        ensure_objective_groups(definition, repack=False)
         saved_template = put(db, 'templates', definition, current['id'])
 
         saved_entry = entry
@@ -685,7 +786,13 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             saved_entry = _save(db, entry, current, status='approved', adopted_template_id=saved_template['id'],
                                 adopted_group_id=group['id'], reviewed_at=time.time(), reviewed_by=current['id'],
                                 review_note='')
-        return {'template': saved_template, 'teacher_template': _serialize(saved_entry, current)}
+        return {
+            'template': saved_template,
+            'teacher_template': _serialize(saved_entry, current),
+            'group': group,
+            'subject': subject,
+            'project': project,
+        }
 
 
 @router.get('/teacher-templates/{identifier}/pdf')

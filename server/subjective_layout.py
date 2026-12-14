@@ -60,15 +60,18 @@ def reflow(template, *, strict=True):
             bounds = column_bounds(value, int(note.get('page', 1) or 1), x=note.get('x', 12))
             note['x'] = bounds['left']
             note['width'] = bounds['width']
-            note['y'] = round(max(bounds['top'], float(note.get('y', bounds['top']) or bounds['top'])), 3)
             note['height'] = note_required_height(note, bounds['width'], value)
+            if note.get('overlay'):
+                note['y'] = round(max(0.0, min(max(0.0, 297.0 - note['height']), float(note.get('y', 0) or 0))), 3)
+            else:
+                note['y'] = round(max(bounds['top'], float(note.get('y', bounds['top']) or bounds['top'])), 3)
     questions=value.get('questions',[])
     movable=[q for q in questions if q['type']=='subjective' and not q.get('print_parts')]
     group_obstacles=[
         {'page':g['page'],'x':g['x'],'y':g['y'],'width':g['width'],'height':g['height']}
         for g in value.get('objective_groups',[]) if isinstance(g,dict)
     ]
-    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+value.get('print_notes',[])+value.get('forbidden_regions',[])
+    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not n.get('overlay')]+value.get('forbidden_regions',[])
     blocks=[]
     for question in movable:
         parts=question.get('parts') or [question]

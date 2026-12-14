@@ -146,18 +146,24 @@ def validate(template):
         if not isinstance(note,dict) or not isinstance(note.get('id'),str) or not note['id'] or note['id'] in ids:
             raise TemplateValidationError('版面文字编号无效')
         ids.add(note['id'])
+        if 'overlay' in note and type(note['overlay']) is not bool:
+            raise TemplateValidationError('版面文字覆盖模式设置无效')
         if not isinstance(note.get('html'),str) or type(note.get('page')) is not int or not 1<=note['page']<=template['sides']:
             raise TemplateValidationError('版面文字或页码无效')
         if not all(type(note.get(k)) in (int,float) and math.isfinite(note[k]) for k in ('x','y','width','height')):
             raise TemplateValidationError('版面文字坐标无效')
         x,y,width,height=(note[k] for k in ('x','y','width','height'))
-        panel=max(0,min(columns-1,int((x-12+.01)/(panel_width+8))))
-        left=12+panel*(panel_width+8)
-        top=sheet_style.body_top(template,note['page'],panel)
-        if x<left-.01 or x+width>left+panel_width+.01 or y<top or y+height>sheet_style.BODY_BOTTOM or min(width,height)<=0:
-            raise TemplateValidationError('版面文字超出本栏可用范围')
-        if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
-            raise TemplateValidationError('版面文字与选择题或禁答区重叠')
+        if note.get('overlay'):
+            if x<-.01 or x+width>w+.01 or y<-.01 or y+height>h+.01 or min(width,height)<=0:
+                raise TemplateValidationError('覆盖模式版面文字超出纸张范围')
+        else:
+            panel=max(0,min(columns-1,int((x-12+.01)/(panel_width+8))))
+            left=12+panel*(panel_width+8)
+            top=sheet_style.body_top(template,note['page'],panel)
+            if x<left-.01 or x+width>left+panel_width+.01 or y<top or y+height>sheet_style.BODY_BOTTOM or min(width,height)<=0:
+                raise TemplateValidationError('版面文字超出本栏可用范围')
+            if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
+                raise TemplateValidationError('版面文字与选择题或禁答区重叠')
         rich_layout(note['html'],width*mm,height*mm,**text_options)
 
 
@@ -477,7 +483,7 @@ def pdf(template, only_page=None, *, strict=True):
             for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,9.5*mm,sheet_style.FOOTER)
             c.restoreState()
         for note in template.get('print_notes',[]):
-            if note['page']==page:
+            if note['page']==page and not note.get('overlay'):
                 rich_layout(note['html'],max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
         for area in printed_forbidden:
             x,y,rw,rh=(area[k] for k in ('x','y','width','height'))
@@ -500,6 +506,14 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setFillGray(gray/255);c.rect((62+index*8)*mm,29*mm,6*mm,5*mm,fill=1,stroke=0)
                     c.setFillGray(0);c.setLineWidth(.12*mm);c.rect((62+index*8)*mm,29*mm,6*mm,5*mm,fill=0,stroke=1)
             c.setLineWidth(1)
+        overlay_notes=[note for note in template.get('print_notes',[]) if note.get('page')==page and note.get('overlay')]
+        if overlay_notes:
+            c.saveState()
+            c.setFillGray(0)
+            c.setStrokeGray(0)
+            for note in overlay_notes:
+                rich_layout(note['html'],max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
+            c.restoreState()
         c.showPage()
     c.save()
     return output.getvalue()

@@ -292,7 +292,7 @@ def ensure_objective_groups(template, *, repack=False):
             obstacles = [
                 r for q in questions if isinstance(q, dict) and q.get('type') == 'subjective' for r in q.get('regions', [])
                 if isinstance(r, dict)
-            ] + [r for r in (*template.get('print_notes', []), *template.get('forbidden_regions', [])) if isinstance(r, dict)]
+            ] + [r for r in (*template.get('print_notes', []), *template.get('forbidden_regions', [])) if isinstance(r, dict) and not r.get('overlay')]
 
             def sort_key(q):
                 r = (q.get('regions') or [{}])[0]

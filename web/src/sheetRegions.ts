@@ -174,11 +174,14 @@ export function uniformSubjectiveWidths(template: Template): Template {
   const print_notes = template.print_notes?.map(n => {
     const { left, width, top } = columnBounds(template, n.page, n.x)
     const measured = Math.max(8, measureHtmlHeightMm(n.html, width, template.font_size ?? 9, template.leading ?? 13))
+    const y = n.overlay
+      ? clamp(n.y, 0, Math.max(0, 297 - measured))
+      : Math.max(top, n.y)
     return {
       ...n,
       x: left,
       width,
-      y: round3(Math.max(top, n.y)),
+      y: round3(y),
       height: round3(measured),
     }
   })
@@ -240,11 +243,14 @@ export function subjectiveRegion(template: Template, page: number, start: Point,
   }
 }
 
-export function noteRegion(template: Template, page: number, start: Point, end: Point, existing?: Region, _resize = false): Region {
+export function noteRegion(template: Template, page: number, start: Point, end: Point, existing?: PrintNote | Region, _resize = false): Region {
   const { left, width, top, bottom } = columnBounds(template, page, existing ? existing.x + end.x - start.x : start.x)
   const height = existing ? Math.max(8, existing.height) : 10
   const rawY = existing ? existing.y + end.y - start.y : Math.min(start.y, end.y)
-  const y = clamp(Math.round(rawY * 2) / 2, top, Math.max(top, bottom - height))
+  const isOverlay = !!(existing && 'overlay' in existing && existing.overlay)
+  const minY = isOverlay ? 0 : top
+  const maxY = Math.max(minY, (isOverlay ? 297 : bottom) - height)
+  const y = clamp(Math.round(rawY * 2) / 2, minY, maxY)
   return {
     page,
     x: left,
@@ -294,7 +300,7 @@ export function forbiddenConflict(template: Template, region: Region, index?: nu
   const occupied = [
     ...template.questions.flatMap(q => q.regions),
     ...(template.objective_groups || []),
-    ...(template.print_notes || []),
+    ...(template.print_notes || []).filter(n => !n.overlay),
     ...(template.forbidden_regions || []).filter((_, i) => i !== index),
   ]
   return occupied.some(r => intersects(r, region)) ? '禁答区与已有区域重叠，请调整位置或大小' : ''
@@ -304,7 +310,7 @@ function occupiedOnPage(template: Template, page: number): Region[] {
   return [
     ...template.questions.flatMap(q => q.regions),
     ...(template.objective_groups || []),
-    ...(template.print_notes || []),
+    ...(template.print_notes || []).filter(n => !n.overlay),
     ...(template.forbidden_regions || []),
   ].filter(r => r.page === page)
 }

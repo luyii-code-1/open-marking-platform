@@ -144,10 +144,35 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
     }
   }
 
+  const pageWidth = template.paper === 'A3' ? 420 : 210
   for (const note of template.print_notes || []) {
     const ref: ConflictTargetRef = { kind: 'print_note', id: note.id, page: note.page }
     const rect: Region = { page: note.page, x: note.x, y: note.y, width: note.width, height: note.height }
-    boxes.push({ label: '版面文字', rect, ref })
+    if (note.overlay) {
+      if (note.page < 1 || note.page > template.sides) {
+        addConflict({
+          id: `page-oob-print_note-${note.id}`,
+          kind: 'out_of_bounds',
+          severity: 'error',
+          page: note.page,
+          rect,
+          targets: [ref],
+          message: '版面文字（覆盖模式）所在页码超出当前题卡面数',
+        })
+      } else if (note.x < -0.05 || note.x + note.width > pageWidth + 0.05 || note.y < -0.05 || note.y + note.height > 297 + 0.05) {
+        addConflict({
+          id: `page-edge-oob-print_note-${note.id}`,
+          kind: 'out_of_bounds',
+          severity: 'error',
+          page: note.page,
+          rect,
+          targets: [ref],
+          message: '版面文字（覆盖模式）超出纸张范围',
+        })
+      }
+    } else {
+      boxes.push({ label: '版面文字', rect, ref })
+    }
     const needed = measureHtmlHeightMm(note.html, note.width, template.font_size ?? 9, template.leading ?? 13)
     if (needed > note.height + 0.8) {
       addConflict({

@@ -25,4 +25,10 @@ assert.equal(note.x,col1.left);assert.equal(note.width,col1.width);assert.equal(
 const movedNote=noteRegion(template,1,{x:40,y:130},{x:200,y:150},note)
 const col2=columnBounds(template,1,200)
 assert.equal(movedNote.x,col2.left);assert.equal(movedNote.width,col2.width);assert.equal(movedNote.y,150)
+
+// Overlay print notes can cover header/footer and do not block forbidden regions
+const overlayNote={...note,y:12,overlay:true}
+const movedOverlay=noteRegion(template,1,{x:40,y:12},{x:40,y:8},overlayNote)
+assert.equal(movedOverlay.y,8)
+assert.equal(forbiddenConflict({...template,print_notes:[{...area,id:'n-ov',html:'<p>置顶</p>',overlay:true}]},area),'')
 console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize and overlap handling')

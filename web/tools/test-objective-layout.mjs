@@ -97,6 +97,16 @@ const conflictedTpl = {
 const summary = analyzeTemplateConflicts(conflictedTpl)
 assert.ok(summary.conflicts.some(c => c.kind === 'overlap' && c.rect && c.rect.page === 1))
 
+// Overlay print notes covering header and existing boxes trigger zero conflicts
+const overlaySummary = analyzeTemplateConflicts({
+  ...created.template,
+  print_notes: [
+    { id: uuid(), page: 1, x: 12, y: 12, width: 186, height: 10, html: '<p>页首覆盖</p>', overlay: true },
+    { id: uuid(), page: 1, x: 12, y: 102, width: 186, height: 10, html: '<p>题区覆盖</p>', overlay: true },
+  ],
+})
+assert.equal(overlaySummary.conflicts.length, 0)
+
 // Existing compatibility assertions: answers, choiceCenters, full-width subjective
 const answers = applyAnswers(questions, 'ABCD'.repeat(15))
 assert.equal(answers[0].answer.join(''), 'A')

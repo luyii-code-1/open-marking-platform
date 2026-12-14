@@ -1,6 +1,6 @@
 import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Input, Modal, Space, Tag, Typography } from 'antd'
+import { Alert, Input, Modal, Space, Switch, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { requestBlob, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
@@ -26,7 +26,7 @@ type Drag = {
   y: number
   qid: string
   index?: number
-  region?: Region
+  region?: Region | PrintNote
   objGroup?: ObjectiveGroup
   forbidden?: boolean
   note?: boolean
@@ -68,6 +68,7 @@ export function Paper({
   onApplyMeta,
   onNoteSelect,
   onNoteRegion,
+  onNoteUpdate,
   onSelect,
   onSelectGroup,
   onMoveObjectiveGroup,
@@ -95,6 +96,7 @@ export function Paper({
   onApplyMeta?: (target: TextTarget, meta: { lines?: number; points?: number; note?: string }) => void
   onNoteSelect?: (id: string) => void
   onNoteRegion?: (region: Region, id?: string) => void
+  onNoteUpdate?: (id: string, patch: Partial<PrintNote>) => void
   onSelect: (id: string, page?: number) => void
   onSelectGroup?: (id: string, page?: number) => void
   onMoveObjectiveGroup?: (id: string, target: { page: number; x: number; y: number }) => void
@@ -152,7 +154,7 @@ export function Paper({
     const x = ((e.clientX - box.left) * width) / box.width
     const y = ((e.clientY - box.top) * height) / box.height
     const hit = (r: Region) => r.page === page && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
-    const n = value.print_notes?.find(hit)
+    const n = [...(value.print_notes || [])].sort((a, b) => Number(!!b.overlay) - Number(!!a.overlay)).find(hit)
     if (n) {
       onNoteSelect?.(n.id)
       onEdit?.({ kind: 'note', id: n.id, index: 0 })
@@ -550,6 +552,19 @@ export function Paper({
               </Button>
             </Space>
           </div>
+          {editNote && onNoteUpdate && (
+            <div className="paper-edit-bar-note">
+              <Switch
+                size="small"
+                aria-label="版面文字覆盖模式"
+                checked={!!editNote.overlay}
+                onChange={overlay => onNoteUpdate(editNote.id, { overlay })}
+              />
+              <span className="paper-edit-meta">
+                {editNote.overlay ? '覆盖模式已开启：位于最顶层，可拖放到页首或任意区域上方覆盖' : '覆盖模式（开启后置于最顶层，可随意覆盖）'}
+              </span>
+            </div>
+          )}
           {!editNote && editQ && !editQ.parts && !editQ.print_parts && onApplyMeta && editing && (
             <div className="paper-edit-bar-note">
               <span className="paper-edit-meta">题号后说明文字</span>
@@ -900,33 +915,6 @@ export function Paper({
             }),
           )}
 
-          {/* Print Notes: full-width vertical drag only (no width/height manual handle) */}
-          {(value.print_notes || [])
-            .filter(note => note.page === page)
-            .map(note => {
-              const nIssues = conflictSummary.targetMessages.get(`print_note:${note.id}`)
-              const isSelected = selectedNote === note.id
-              if (!noteMode && !nIssues?.length && !isSelected) return null
-              return (
-                <rect
-                  key={`note-box-${note.id}`}
-                  x={note.x}
-                  y={note.y}
-                  width={note.width}
-                  height={note.height}
-                  fill={nIssues?.length ? '#ff4d4f16' : 'transparent'}
-                  stroke={nIssues?.length ? '#ff4d4f' : isSelected ? '#0866ff' : '#789'}
-                  strokeWidth={nIssues?.length || isSelected ? 0.5 : 0.35}
-                  strokeDasharray={nIssues?.length ? '2.5 1.2' : '1 1'}
-                  style={noteMode && !readOnly ? { cursor: 'move' } : undefined}
-                  pointerEvents={noteMode ? undefined : 'none'}
-                  onPointerDown={noteMode ? e => dragNote(e, note) : undefined}
-                >
-                  <title>{nIssues?.length ? nIssues.join('；') : '拖动移动版面文字位置（横向占满，高度自动）'}</title>
-                </rect>
-              )
-            })}
-
           {noteMode && (
             <>
               <defs>
@@ -982,6 +970,55 @@ export function Paper({
                 </g>
               ),
             )}
+
+          {/* Print Notes: full-width vertical drag; overlay notes render last on top layer */}
+          {[...(value.print_notes || [])]
+            .filter(note => note.page === page)
+            .sort((a, b) => Number(!!a.overlay) - Number(!!b.overlay))
+            .map(note => {
+              const nIssues = conflictSummary.targetMessages.get(`print_note:${note.id}`)
+              const isSelected = selectedNote === note.id
+              const isOverlay = !!note.overlay
+              if (!noteMode && !nIssues?.length && !isSelected) return null
+              return (
+                <g key={`note-box-${note.id}`}>
+                  <rect
+                    x={note.x}
+                    y={note.y}
+                    width={note.width}
+                    height={note.height}
+                    fill={nIssues?.length ? '#ff4d4f16' : isOverlay && noteMode ? '#722ed112' : 'transparent'}
+                    stroke={nIssues?.length ? '#ff4d4f' : isOverlay ? '#722ed1' : isSelected ? '#0866ff' : '#789'}
+                    strokeWidth={nIssues?.length || isSelected ? 0.55 : 0.4}
+                    strokeDasharray={nIssues?.length ? '2.5 1.2' : isOverlay ? '2.2 1' : '1 1'}
+                    style={noteMode && !readOnly ? { cursor: 'move' } : undefined}
+                    pointerEvents={noteMode ? undefined : 'none'}
+                    onPointerDown={noteMode ? e => dragNote(e, note) : undefined}
+                  >
+                    <title>
+                      {nIssues?.length
+                        ? nIssues.join('；')
+                        : isOverlay
+                          ? '覆盖模式（最顶层，可拖放到页首或任意区域上方覆盖）'
+                          : '拖动移动版面文字位置（横向占满，高度自动）'}
+                    </title>
+                  </rect>
+                  {isOverlay && (noteMode || isSelected) && note.height >= 4 && (
+                    <text
+                      x={note.x + note.width - 1.5}
+                      y={note.y + 3.2}
+                      textAnchor="end"
+                      fontSize={2.4}
+                      fontWeight={600}
+                      fill="#722ed1"
+                      pointerEvents="none"
+                    >
+                      覆盖最顶层
+                    </text>
+                  )}
+                </g>
+              )
+            })}
 
           {/* Live visual conflict overlays (intersections / out-of-bounds strips) */}
           {pageConflicts

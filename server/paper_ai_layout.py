@@ -217,16 +217,19 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
             if not isinstance(note, dict):
                 raise ValueError(f'第 {index} 条版面文字应为对象')
             raw_id = note.get('id')
+            overlay = bool(note.get('overlay', False))
+            if 'overlay' in note and type(note['overlay']) is not bool:
+                raise ValueError(f'第 {index} 条版面文字 overlay 应为布尔值')
             page = _integer(note.get('page'), 1, 2, f'第 {index} 条版面文字页码')
-            x = round(_number(note.get('x'), 12, 410, f'第 {index} 条版面文字 x'), 3)
-            y = round(_number(note.get('y'), 35, _BOTTOM, f'第 {index} 条版面文字 y'), 3)
-            width = round(_number(note.get('width'), 4, 396, f'第 {index} 条版面文字宽度'), 3)
-            height = round(_number(note.get('height'), 4, 247, f'第 {index} 条版面文字高度'), 3)
+            x = round(_number(note.get('x'), 0 if overlay else 12, 410, f'第 {index} 条版面文字 x'), 3)
+            y = round(_number(note.get('y'), 0 if overlay else 35, 297 if overlay else _BOTTOM, f'第 {index} 条版面文字 y'), 3)
+            width = round(_number(note.get('width'), 4, 420 if overlay else 396, f'第 {index} 条版面文字宽度'), 3)
+            height = round(_number(note.get('height'), 4, 297 if overlay else 247, f'第 {index} 条版面文字高度'), 3)
             html = _html_text(note.get('html'), 4000, f'第 {index} 条版面文字内容')
             note_id = str(UUID(raw_id)) if isinstance(raw_id, str) and raw_id else str(
                 uuid5(NAMESPACE_URL, f'omp:print-note:{index}:{page}:{x}:{y}:{width}:{height}:{html}')
             )
-            cleaned_notes.append({
+            cleaned_note = {
                 'id': note_id,
                 'page': page,
                 'x': x,
@@ -234,7 +237,10 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
                 'width': width,
                 'height': height,
                 'html': html,
-            })
+            }
+            if overlay:
+                cleaned_note['overlay'] = True
+            cleaned_notes.append(cleaned_note)
         spec['print_notes'] = cleaned_notes
     if 'forbidden_regions' in body:
         raw_areas = body['forbidden_regions']
@@ -541,7 +547,7 @@ def _place(template, proposed, figures, *, compact=False):
               sheet_style.body_top(template, page, panel))
              for page in range(1, template['sides'] + 1) for panel in range(count)]
     obstacles = [item for item in (*template.get('print_notes', []), *template.get('forbidden_regions', []))
-                 if item['page'] <= template['sides']]
+                 if item['page'] <= template['sides'] and not item.get('overlay')]
     position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width, obstacles=obstacles)
     if position is None:
         return False

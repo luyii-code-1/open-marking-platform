@@ -853,12 +853,13 @@ export function TeacherTemplateWorkbench({
                       onClick={() => {
                         const added = initialNoteRegion(value, page)
                         change({ print_notes: [...notes, added] })
+                        setNoteId(added.id)
                         editText({ kind: 'note', id: added.id, index: 0 })
                       }}
                     >
                       添加版面文字
                     </Button>
-                    <Text type="secondary" style={{ fontSize: 12 }}>版面文字横向占满所属栏、高度随文字自动调节。点击上方按钮或在网格点击添加，双击已有文字编辑，拖动可调整位置。</Text>
+                    <Text type="secondary" style={{ fontSize: 12 }}>版面文字横向占满所属栏、高度随文字自动调节。开启「覆盖模式」后置于最顶层，可自由拖放到页首或任意区域上方覆盖，不触发重叠冲突。</Text>
                     {!!notes.filter(n => n.page === page).length && (
                       <Select
                         aria-label="当前面的文字框"
@@ -870,14 +871,31 @@ export function TeacherTemplateWorkbench({
                         }}
                         options={notes
                           .filter(n => n.page === page)
-                          .map((n, i) => ({
-                            value: n.id,
-                            label: new DOMParser().parseFromString(n.html, 'text/html').body.textContent?.trim().slice(0, 35) || '文字框 ' + (i + 1),
-                          }))}
+                          .map((n, i) => {
+                            const preview = new DOMParser().parseFromString(n.html, 'text/html').body.textContent?.trim().slice(0, 30) || ('文字框 ' + (i + 1))
+                            return { value: n.id, label: (n.overlay ? '[覆盖] ' : '') + preview }
+                          })}
                       />
                     )}
                     {note && (
                       <>
+                        <div className="note-overlay-box">
+                          <div className="note-overlay-row">
+                            <span>覆盖模式（最顶层）</span>
+                            <Switch
+                              size="small"
+                              aria-label="版面文字覆盖模式"
+                              disabled={readOnly || saving}
+                              checked={!!note.overlay}
+                              onChange={overlay => {
+                                const nextNotes = notes.map(n => (n.id === note.id ? { ...n, overlay } : n))
+                                const normalized = uniformSubjectiveWidths({ ...value, print_notes: nextNotes })
+                                change({ print_notes: normalized.print_notes })
+                              }}
+                            />
+                          </div>
+                          <Text type="secondary" style={{ fontSize: 11.5 }}>开启后该文字框置于最顶层，可覆盖页首、题区、选择题或禁答区。</Text>
+                        </div>
                         <Button disabled={readOnly || saving} onClick={() => editText({ kind: 'note', id: note.id, index: 0 })}>
                           在题卡上编辑文字
                         </Button>
@@ -953,7 +971,13 @@ export function TeacherTemplateWorkbench({
               }
               const added = { ...region, id: crypto.randomUUID(), html: '' }
               change({ print_notes: [...notes, added] })
+              setNoteId(added.id)
               editText({ kind: 'note', id: added.id, index: 0 })
+            }}
+            onNoteUpdate={(id, patch) => {
+              const nextNotes = notes.map(n => (n.id === id ? { ...n, ...patch } : n))
+              const normalized = uniformSubjectiveWidths({ ...value, print_notes: nextNotes })
+              change({ print_notes: normalized.print_notes })
             }}
             onBackgroundBox={(p, box) => change({ background_boxes: { ...value.background_boxes, [String(p)]: box } })}
             onQuestionImageBox={(id, box) => change({ questions: value.questions.map(q => (q.id === id ? { ...q, image_box: box } : q)) })}

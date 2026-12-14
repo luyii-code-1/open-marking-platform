@@ -257,6 +257,13 @@
 :root[data-theme='dark'] .tag-picker-btn:hover {
   border-color: #3b82f6;
 }
+:root[data-theme='dark'] .note-overlay-box {
+  background: rgba(114, 46, 209, 0.14);
+  border-color: rgba(167, 139, 250, 0.4);
+}
+:root[data-theme='dark'] .note-overlay-row {
+  color: #ddd6fe;
+}
 
 :root[data-theme='dark'] .tag-picker-pill.is-selected,
 :root[data-theme='dark'] .tag-picker-btn.is-selected {

@@ -9,7 +9,8 @@ import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { SUBJECT_PRESETS, TagPicker } from './TagPicker'
-import { ApiError, request, send, useResource, type Row, type Template } from './api'
+import { AdoptTargetFields, buildAdoptPayload, createInitialAdoptTarget, type AdoptTargetValue } from './AdoptTargetFields'
+import { ApiError, announceChanges, request, send, useResource, type Row, type Template } from './api'
 import { examPath } from './examNavigation'
 
 const { Text } = Typography
@@ -36,6 +37,7 @@ export function TeacherTemplates({
   const projects = useResource<Row[]>(management ? '/projects' : null, [])
   const subjects = useResource<Row[]>(management ? '/subjects' : null, [])
   const groups = useResource<Row[]>(management ? '/groups' : null, [])
+  const grades = useResource<Row[]>(management ? '/grades' : null, [])
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [subjectFilter, setSubjectFilter] = useState<string>('all')
@@ -51,8 +53,8 @@ export function TeacherTemplates({
   const [linkMatch, setLinkMatch] = useState<TeacherTemplateRow | null>(null)
   const [linkBusy, setLinkBusy] = useState(false)
   const [adoptTarget, setAdoptTarget] = useState<TeacherTemplateRow | null>(null)
-  const [adoptMode, setAdoptMode] = useState<'group' | 'subject'>('group')
-  const [adoptForm] = Form.useForm()
+  const [adoptSpec, setAdoptSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]))
+  const [adoptName, setAdoptName] = useState('')
   const [rejectTarget, setRejectTarget] = useState<TeacherTemplateRow | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
@@ -207,11 +209,18 @@ export function TeacherTemplates({
   function openAdopt(row: TeacherTemplateRow) {
     if (!row.can_adopt) return
     setAdoptTarget(row)
-    setAdoptMode('group')
-    adoptForm.setFieldsValue({ name: row.name, group_id: row.target_group_id || undefined, subject_id: undefined })
+    setAdoptSpec(
+      createInitialAdoptTarget(projects.data, {
+        targetGroupId: row.target_group_id || undefined,
+        subjectName: row.subject_name || '',
+      }),
+    )
+    setAdoptName(row.name || '')
     void projects.reload()
     void subjects.reload()
     void groups.reload()
+    void grades.reload()
+    void subjectTags.reload()
   }
 
   function openReject(row: TeacherTemplateRow) {
@@ -219,30 +228,42 @@ export function TeacherTemplates({
     setRejectReason('')
   }
 
-  async function confirmAdopt(values: { group_id?: string; subject_id?: string; name?: string }) {
+  async function confirmAdopt() {
     if (!adoptTarget) return
+    const built = buildAdoptPayload(adoptSpec)
+    if (built.error || !built.payload) {
+      message.warning(built.error || '请完善采用目标信息')
+      return
+    }
     setActionBusy(true)
     try {
-      const res = await send<{ template: Template; teacher_template: TeacherTemplateRow }>(
+      const res = await send<{
+        template: Template
+        teacher_template: TeacherTemplateRow
+        group?: Row
+        subject?: Row
+        project?: Row
+      }>(
         `/teacher-templates/${adoptTarget.id}/adopt`,
         {
           expected_version: adoptTarget.version,
-          ...(adoptMode === 'group' ? { group_id: values.group_id } : { subject_id: values.subject_id }),
-          ...(values.name?.trim() ? { name: values.name.trim() } : {}),
+          ...built.payload,
+          ...(adoptName.trim() ? { name: adoptName.trim() } : {}),
         },
       )
       setAdoptTarget(null)
       setLinkOpen(false)
       setLinkMatch(null)
       setLinkText('')
-      await Promise.all([list.reload(), groups.reload()])
+      await Promise.all([list.reload(), projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
+      announceChanges(['/projects', '/subjects', '/groups', '/grades', '/templates', '/teacher-templates'])
       updateEditor(res.teacher_template)
-      const targetGroup = groups.data.find(g => g.id === res.template.group_id)
-      const targetSubject = subjects.data.find(s => s.id === targetGroup?.subject_id)
-      const targetProjectId = targetSubject?.project_id
+      const targetGroup = res.group || groups.data.find(g => g.id === res.template.group_id)
+      const targetSubject = res.subject || subjects.data.find(s => s.id === targetGroup?.subject_id)
+      const targetProjectId = res.project?.id || targetSubject?.project_id
       modal.success({
-        title: '已导入为考试题卡草稿',
-        content: `已将「${res.template.name}」导入目标题卡分组，可在制版工作台中继续微调或审查发布。`,
+        title: '已采用并归入考试项目',
+        content: `已将「${res.template.name}」生成为题卡草稿并归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}，可在制版工作台中继续微调或审查发布。`,
         okText: targetProjectId && targetSubject ? '前往制版工作台' : '完成',
         onOk: () => {
           if (targetProjectId && targetSubject) {
@@ -325,63 +346,41 @@ export function TeacherTemplates({
 
   const adoptModal = (
     <Modal
-      title={adoptTarget ? `采用「${adoptTarget.name}」到考试题卡` : '采用到考试题卡'}
+      title={adoptTarget ? `采用「${adoptTarget.name}」到考试项目` : '采用到考试项目'}
       open={!!adoptTarget}
       onCancel={() => !actionBusy && setAdoptTarget(null)}
-      onOk={() => adoptForm.submit()}
+      onOk={() => void confirmAdopt()}
       confirmLoading={actionBusy}
       okText="确认采用并生成草稿"
+      width={620}
     >
-      <Form form={adoptForm} layout="vertical" onFinish={confirmAdopt}>
+      <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Alert
           type="info"
           showIcon
-          style={{ marginBottom: 14 }}
-          message="将为目标考试题卡创建独立草稿，完整保留所有题型、区域、底图、插图与标准答案，管理员可继续编辑后审查发布。"
+          message="将为目标考试项目创建独立题卡草稿，完整保留所有题型、区域、底图、插图与标准答案，管理员可继续编辑后审查发布。"
         />
-        <Form.Item label="目标位置">
-          <Radio.Group
-            value={adoptMode}
-            onChange={e => setAdoptMode(e.target.value)}
-            options={[
-              { label: '导入到已有题卡分组', value: 'group' },
-              { label: '按考试科目自动创建默认题卡', value: 'subject' },
-            ]}
+        <AdoptTargetFields
+          value={adoptSpec}
+          onChange={setAdoptSpec}
+          projects={projects.data}
+          subjects={subjects.data}
+          groups={groups.data}
+          grades={grades.data}
+          subjectTags={subjectTags.data}
+          disabled={actionBusy}
+        />
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 6 }}>生成后的题卡标题</div>
+          <Input
+            maxLength={100}
+            disabled={actionBusy}
+            value={adoptName}
+            onChange={e => setAdoptName(e.target.value)}
+            placeholder={adoptTarget?.name || '留空沿用教师题卡标题'}
           />
-        </Form.Item>
-        {adoptMode === 'group' ? (
-          <Form.Item name="group_id" label="所属题卡" rules={[{ required: true, message: '请选择目标题卡' }]}>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              options={groups.data
-                .filter(g => !g.frozen)
-                .map(g => {
-                  const s = subjects.data.find(item => item.id === g.subject_id)
-                  const p = projects.data.find(item => item.id === s?.project_id)
-                  return {
-                    value: g.id,
-                    label: `${p?.name || ''} / ${s?.name || ''} / ${g.grade_name || ''} · ${g.name}${g.template_id ? '（已有题卡）' : ''}`,
-                  }
-                })}
-            />
-          </Form.Item>
-        ) : (
-          <Form.Item name="subject_id" label="所属科目" rules={[{ required: true, message: '请选择考试科目' }]}>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              options={subjects.data.map(s => {
-                const p = projects.data.find(item => item.id === s.project_id)
-                return { value: s.id, label: `${p?.name || ''} / ${s.name}` }
-              })}
-            />
-          </Form.Item>
-        )}
-        <Form.Item name="name" label="生成后的题卡标题">
-          <Input maxLength={100} />
-        </Form.Item>
-      </Form>
+        </div>
+      </Space>
     </Modal>
   )
 
