@@ -1,130 +1,674 @@
-import {useEffect, useState} from 'react'
-import {Alert,App,Form,Modal,Progress,Radio,Select,Space,Tag,Typography} from 'antd'
-import {Button} from './Button'
-import {Table} from './DataTable'
-import {ListActionButton} from './ListActions'
-import {RecordPicker,type FilterField} from './RecordPicker'
-import {useResource,send,request,type Row,type Question,type Template} from './api'
-import {loadPage} from './loadPage'
-import {questionLabel} from './mergeQuestions'
-import {ReviewAutoAllocation} from './ReviewAutoAllocation'
-import {EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash, parsePoolRouteState, type PoolRouteState} from './reviewRecordsModel'
+import { useEffect, useMemo, useState } from 'react'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Select, Space, Tag, Typography } from 'antd'
+import { Button } from './Button'
+import { Table } from './DataTable'
+import { ListActionButton } from './ListActions'
+import { RecordPicker, type FilterField } from './RecordPicker'
+import { useResource, send, request, type Row, type Question, type Template } from './api'
+import { loadPage } from './loadPage'
+import { questionLabel, questionNumbers } from './mergeQuestions'
+import { compareQuestionNumbers, formatQuestionRanges, majorQuestionGroup } from './questionNumbers'
+import type { SplitItem } from './reviewInteraction'
+import { ReviewAutoAllocation } from './ReviewAutoAllocation'
+import { EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash, parsePoolRouteState, type PoolRouteState } from './reviewRecordsModel'
 
 const ReviewRecords = loadPage(() => import('./ReviewRecords').then(module => ({ default: module.ReviewRecords })))
 
-export function ReviewAllocation({templateId,frozen,systemAdmin=false,onOpenResults}:{templateId:string;frozen:boolean;systemAdmin?:boolean;onOpenResults?:()=>void}){
-  const templates=useResource<Template[]>('/templates',[]),users=useResource<Row[]>('/users',[])
-  const assignments=useResource<Row[]>('/assignments',[]),summary=useResource<Row[]>(`/review-allocation-progress?template_id=${templateId}`,[])
-  const classes=useResource<Row[]>('/classes',[]),grades=useResource<Row[]>('/grades',[])
-  const questions=templates.data.find(t=>t.id===templateId)?.questions.filter(q=>q.type==='subjective')||[]
-  const [editing,setEditing]=useState<Question|null>(null),[saving,setSaving]=useState(false),[pool,setPool]=useState<'user_ids'|'arbitrator_ids'|null>(null)
-  const [autoOpen,setAutoOpen]=useState(false)
-  const [progressTeacher,setProgressTeacher]=useState<string>()
-  const [form]=Form.useForm(),{message}=App.useApp()
-  const [routeState,setRouteState]=useState<PoolRouteState>(()=>parsePoolRouteState(window.location.hash,systemAdmin))
-  useEffect(()=>{
-    const sync=()=>setRouteState(parsePoolRouteState(window.location.hash,systemAdmin))
+type PoolRow = {
+  id: string
+  questions: Question[]
+  assignment?: Row
+  label: string
+  points: number
+  review_mode: 'single' | 'double'
+  scoring_mode: 'unified' | 'split'
+  split_items: SplitItem[]
+}
+
+function assignmentQuestionIds(a?: Row): string[] {
+  if (!a) return []
+  if (Array.isArray(a.question_ids) && a.question_ids.length) return a.question_ids
+  return a.question_id ? [a.question_id] : []
+}
+
+function makeSplitFromQuestions(members: Question[]): SplitItem[] {
+  return members.map((q, idx) => ({
+    id: `q-${idx + 1}-${q.id.slice(0, 6)}`,
+    label: questionLabel(q),
+    max_points: q.points,
+    step: q.step ?? 0.5,
+    question_ids: [q.id],
+  }))
+}
+
+function makeSplitFromGroupItems(members: Question[]): SplitItem[] {
+  const out: SplitItem[] = []
+  for (const q of members) {
+    if (q.group_items?.length) {
+      q.group_items.forEach((it, idx) => {
+        out.push({
+          id: `gi-${out.length + 1}-${idx}`,
+          label: String(it.label || it.number),
+          max_points: it.points,
+          step: q.step ?? 0.5,
+          item_numbers: [it.number],
+        })
+      })
+    } else {
+      out.push({
+        id: `q-${out.length + 1}-${q.id.slice(0, 6)}`,
+        label: questionLabel(q),
+        max_points: q.points,
+        step: q.step ?? 0.5,
+        question_ids: [q.id],
+      })
+    }
+  }
+  return out
+}
+
+export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOpenResults }: { templateId: string; frozen: boolean; systemAdmin?: boolean; onOpenResults?: () => void }) {
+  const templates = useResource<Template[]>('/templates', []), users = useResource<Row[]>('/users', [])
+  const assignments = useResource<Row[]>('/assignments', []), summary = useResource<Row[]>(`/review-allocation-progress?template_id=${templateId}`, [])
+  const classes = useResource<Row[]>('/classes', []), grades = useResource<Row[]>('/grades', [])
+  const questions = useMemo(
+    () => (templates.data.find(t => t.id === templateId)?.questions.filter(q => q.type === 'subjective') || [])
+      .slice()
+      .sort((a, b) => compareQuestionNumbers(a.number, b.number)),
+    [templates.data, templateId],
+  )
+  const [editingRow, setEditingRow] = useState<PoolRow | null>(null)
+  const [modalQuestionIds, setModalQuestionIds] = useState<string[]>([])
+  const [modalReviewMode, setModalReviewMode] = useState<'single' | 'double'>('single')
+  const [modalThreshold, setModalThreshold] = useState<number>(2)
+  const [modalScoringMode, setModalScoringMode] = useState<'unified' | 'split'>('unified')
+  const [modalSplitItems, setModalSplitItems] = useState<SplitItem[]>([])
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([])
+  const [saving, setSaving] = useState(false), [pool, setPool] = useState<'user_ids' | 'arbitrator_ids' | null>(null)
+  const [autoOpen, setAutoOpen] = useState(false)
+  const [progressTeacher, setProgressTeacher] = useState<string>()
+  const [form] = Form.useForm(), { message } = App.useApp()
+  const [routeState, setRouteState] = useState<PoolRouteState>(() => parsePoolRouteState(window.location.hash, systemAdmin))
+
+  useEffect(() => {
+    const sync = () => setRouteState(parsePoolRouteState(window.location.hash, systemAdmin))
     sync()
-    window.addEventListener('hashchange',sync)
-    return()=>window.removeEventListener('hashchange',sync)
-  },[systemAdmin])
-  function updatePoolRoute(next:Partial<PoolRouteState>&{view:'allocation'|'records'}){
-    const nextHash=buildPoolRouteHash(window.location.hash,next,systemAdmin)
-    setRouteState(parsePoolRouteState(nextHash,systemAdmin))
-    if(window.location.hash!==nextHash)window.location.hash=nextHash
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [systemAdmin])
+
+  function updatePoolRoute(next: Partial<PoolRouteState> & { view: 'allocation' | 'records' }) {
+    const nextHash = buildPoolRouteHash(window.location.hash, next, systemAdmin)
+    setRouteState(parsePoolRouteState(nextHash, systemAdmin))
+    if (window.location.hash !== nextHash) window.location.hash = nextHash
   }
-  const graders:string[]=Form.useWatch('user_ids',form)||[],arbiters:string[]=Form.useWatch('arbitrator_ids',form)||[]
-  const teacherLabel=(u:Row)=>u.name+'（'+u.username+'）'
-  const cardAssignments=assignments.data.filter(a=>a.template_id===templateId&&questions.some(q=>q.id===a.question_id))
-  const assignment=(q:Question)=>cardAssignments.find(a=>a.question_id===q.id)
-  const gradeNames=new Map(grades.data.map(g=>[g.id,g.name]))
-  const relationClasses=(u:Row)=>classes.data.filter(c=>c.teacher_ids?.includes(u.id)||c.teaching?.[u.id])
-  const subjects=(u:Row)=>[...new Set<string>(relationClasses(u).flatMap(c=>c.teaching?.[u.id]?.subjects||[]))]
-  const fields:FilterField<Row>[]=[
-    {key:'grades',label:'任教年级',options:grades.data.map(g=>({value:g.id,label:g.name})),values:u=>relationClasses(u).map(c=>c.grade_id||c.grade).filter(Boolean)},
-    {key:'subjects',label:'任教科目',options:[...new Set<string>(users.data.flatMap(subjects))].sort().map(value=>({value,label:value})),values:subjects},
-    {key:'classes',label:'行政班',options:classes.data.map(c=>({value:c.id,label:[gradeNames.get(c.grade_id)||c.grade,c.name].filter(Boolean).join(' · ')})),values:u=>relationClasses(u).map(c=>c.id)},
-    {key:'homeroom',label:'班主任',options:[{value:'yes',label:'班主任'}],values:u=>relationClasses(u).some(c=>c.teaching?.[u.id]?.homeroom)?['yes']:[]}
+
+  const graders: string[] = Form.useWatch('user_ids', form) || [], arbiters: string[] = Form.useWatch('arbitrator_ids', form) || []
+  const teacherLabel = (u: Row) => u.name + '（' + u.username + '）'
+  const qById = useMemo(() => new Map(questions.map(q => [q.id, q])), [questions])
+  const cardAssignments = useMemo(
+    () => assignments.data.filter(a => a.template_id === templateId && assignmentQuestionIds(a).some(id => qById.has(id))),
+    [assignments.data, templateId, qById],
+  )
+
+  const poolRows = useMemo<PoolRow[]>(() => {
+    const covered = new Set<string>()
+    const rows: PoolRow[] = []
+    for (const a of cardAssignments) {
+      const qids = assignmentQuestionIds(a).filter(id => qById.has(id))
+      if (!qids.length) continue
+      const members = qids.map(id => qById.get(id)!).sort((x, y) => compareQuestionNumbers(x.number, y.number))
+      members.forEach(m => covered.add(m.id))
+      const allNums = members.flatMap(questionNumbers)
+      const label = a.pool_name || (members.length === 1 ? questionLabel(members[0]) : formatQuestionRanges(allNums, '～'))
+      const points = Math.round(members.reduce((sum, m) => sum + Math.round(m.points * 100), 0)) / 100
+      rows.push({
+        id: a.question_id,
+        questions: members,
+        assignment: a,
+        label,
+        points,
+        review_mode: (members.length > 1 && (a.review_mode === 'double' || a.review_mode === 'single')) ? a.review_mode : members[0].review_mode,
+        scoring_mode: a.scoring_mode === 'split' ? 'split' : 'unified',
+        split_items: Array.isArray(a.split_items) ? a.split_items : [],
+      })
+    }
+    for (const q of questions) {
+      if (covered.has(q.id)) continue
+      rows.push({
+        id: q.id,
+        questions: [q],
+        label: questionLabel(q),
+        points: q.points,
+        review_mode: q.review_mode,
+        scoring_mode: 'unified',
+        split_items: [],
+      })
+    }
+    return rows.sort((a, b) => compareQuestionNumbers(a.questions[0].number, b.questions[0].number))
+  }, [cardAssignments, questions, qById])
+
+  const unassigned = useMemo(
+    () => (templates.loaded && assignments.loaded ? poolRows.filter(r => !r.assignment?.user_ids?.length).flatMap(r => r.questions) : []),
+    [templates.loaded, assignments.loaded, poolRows],
+  )
+
+  const autoMajorGroups = useMemo(() => {
+    const byMajor = new Map<number, { major: number; label: string; questions: Question[] }>()
+    for (const q of unassigned) {
+      const grp = majorQuestionGroup(q)
+      if (!grp.isSub || grp.major === null) continue
+      const entry = byMajor.get(grp.major) || { major: grp.major, label: grp.label, questions: [] }
+      entry.questions.push(q)
+      byMajor.set(grp.major, entry)
+    }
+    return [...byMajor.values()].filter(g => g.questions.length >= 2).sort((a, b) => a.major - b.major)
+  }, [unassigned])
+
+  const gradeNames = new Map(grades.data.map(g => [g.id, g.name]))
+  const relationClasses = (u: Row) => classes.data.filter(c => c.teacher_ids?.includes(u.id) || c.teaching?.[u.id])
+  const subjects = (u: Row) => [...new Set<string>(relationClasses(u).flatMap(c => c.teaching?.[u.id]?.subjects || []))]
+  const fields: FilterField<Row>[] = [
+    { key: 'grades', label: '任教年级', options: grades.data.map(g => ({ value: g.id, label: g.name })), values: u => relationClasses(u).map(c => c.grade_id || c.grade).filter(Boolean) },
+    { key: 'subjects', label: '任教科目', options: [...new Set<string>(users.data.flatMap(subjects))].sort().map(value => ({ value, label: value })), values: subjects },
+    { key: 'classes', label: '行政班', options: classes.data.map(c => ({ value: c.id, label: [gradeNames.get(c.grade_id) || c.grade, c.name].filter(Boolean).join(' · ') })), values: u => relationClasses(u).map(c => c.id) },
+    { key: 'homeroom', label: '班主任', options: [{ value: 'yes', label: '班主任' }], values: u => relationClasses(u).some(c => c.teaching?.[u.id]?.homeroom) ? ['yes'] : [] },
   ]
-  const teacherColumns=[{title:'姓名',dataIndex:'name'},{title:'账号',dataIndex:'username'},{title:'任教科目',render:(_:unknown,u:Row)=>subjects(u).join('、')||'—'},{title:'任教班级',render:(_:unknown,u:Row)=>relationClasses(u).map(c=>[gradeNames.get(c.grade_id)||c.grade,c.name].filter(Boolean).join(' · ')).join('、')||'—'}]
-  const reloadAllocation=()=>Promise.all([assignments.reload(),summary.reload()])
-  function edit(q:Question){
-    const a=assignment(q);setPool(null);form.resetFields()
-    form.setFieldsValue({user_ids:a?.user_ids||[],arbitrator_ids:a&&(a.arbitration_mode==='random'||(!a.arbitration_mode&&!a.arbitrator_ids?.length))&&q.review_mode==='double'?a.user_ids:a?.arbitrator_ids||[]})
-    setEditing(q)
+  const teacherColumns = [{ title: '姓名', dataIndex: 'name' }, { title: '账号', dataIndex: 'username' }, { title: '任教科目', render: (_: unknown, u: Row) => subjects(u).join('、') || '—' }, { title: '任教班级', render: (_: unknown, u: Row) => relationClasses(u).map(c => [gradeNames.get(c.grade_id) || c.grade, c.name].filter(Boolean).join(' · ')).join('、') || '—' }]
+  const reloadAllocation = () => Promise.all([assignments.reload(), summary.reload()])
+
+  function openPoolEditor(members: Question[], existing?: Row) {
+    const ordered = [...members].sort((a, b) => compareQuestionNumbers(a.number, b.number))
+    const allNums = ordered.flatMap(questionNumbers)
+    const label = existing?.pool_name || (ordered.length === 1 ? questionLabel(ordered[0]) : formatQuestionRanges(allNums, '～'))
+    const points = Math.round(ordered.reduce((s, q) => s + Math.round(q.points * 100), 0)) / 100
+    const mode: 'single' | 'double' = (ordered.length > 1 && (existing?.review_mode === 'double' || existing?.review_mode === 'single'))
+      ? existing.review_mode
+      : ordered[0].review_mode
+    const scoringMode: 'unified' | 'split' = existing?.scoring_mode === 'split' ? 'split' : 'unified'
+    const existingSplit: SplitItem[] = Array.isArray(existing?.split_items) && existing.split_items.length >= 2
+      ? existing.split_items.map((it: SplitItem) => ({ ...it }))
+      : ordered.length > 1
+        ? makeSplitFromQuestions(ordered)
+        : ordered[0].group_items?.length
+          ? makeSplitFromGroupItems(ordered)
+          : [
+              { id: 'part-1', label: `${questionLabel(ordered[0])}(1)`, max_points: Math.round((points / 2) * 100) / 100, step: ordered[0].step ?? 0.5 },
+              { id: 'part-2', label: `${questionLabel(ordered[0])}(2)`, max_points: Math.round((points - Math.round((points / 2) * 100) / 100) * 100) / 100, step: ordered[0].step ?? 0.5 },
+            ]
+
+    setPool(null)
+    form.resetFields()
+    form.setFieldsValue({
+      user_ids: existing?.user_ids || [],
+      arbitrator_ids: existing && (existing.arbitration_mode === 'random' || (!existing.arbitration_mode && !existing.arbitrator_ids?.length)) && mode === 'double' ? existing.user_ids : existing?.arbitrator_ids || [],
+    })
+    setModalQuestionIds(ordered.map(q => q.id))
+    setModalReviewMode(mode)
+    setModalThreshold(existing?.threshold ?? ordered[0].threshold ?? Math.min(2, points))
+    setModalScoringMode(scoringMode)
+    setModalSplitItems(existingSplit)
+    setEditingRow({
+      id: existing?.question_id || ordered[0].id,
+      questions: ordered,
+      assignment: existing,
+      label,
+      points,
+      review_mode: mode,
+      scoring_mode: scoringMode,
+      split_items: existingSplit,
+    })
   }
-  async function save(){
-    const v=await form.validateFields();if(!editing)return
+
+  const modalMembers = useMemo(
+    () => modalQuestionIds.map(id => qById.get(id)).filter((q): q is Question => !!q).sort((a, b) => compareQuestionNumbers(a.number, b.number)),
+    [modalQuestionIds, qById],
+  )
+  const modalTotalPoints = useMemo(
+    () => Math.round(modalMembers.reduce((sum, q) => sum + Math.round(q.points * 100), 0)) / 100,
+    [modalMembers],
+  )
+  const modalSplitSum = useMemo(
+    () => Math.round(modalSplitItems.reduce((sum, it) => sum + Math.round((Number(it.max_points) || 0) * 100), 0)) / 100,
+    [modalSplitItems],
+  )
+  const splitSumMismatch = modalScoringMode === 'split' && Math.round(modalSplitSum * 100) !== Math.round(modalTotalPoints * 100)
+
+  async function save() {
+    const v = await form.validateFields()
+    if (!editingRow || !modalMembers.length) return
+    if (modalScoringMode === 'split') {
+      if (modalSplitItems.length < 2) {
+        message.warning('独立分项给分至少需要 2 个给分项')
+        return
+      }
+      if (splitSumMismatch) {
+        message.error(`各分项满分之和（${modalSplitSum} 分）须等于分配池总满分（${modalTotalPoints} 分）`)
+        return
+      }
+      if (modalSplitItems.some(it => !it.label.trim() || !(it.max_points > 0))) {
+        message.error('请完善每个分项的名称和正数满分')
+        return
+      }
+    }
     setSaving(true)
-    try{
-      const ids:string[]=v.user_ids,arbIds:string[]=editing.review_mode==='double'?v.arbitrator_ids||[]:[]
-      await send('/assignments',{template_id:templateId,question_id:editing.id,user_ids:ids,weights:Object.fromEntries(ids.map(id=>[id,assignment(editing)?.weights?.[id]===0?0:1])),arbitration_mode:'weighted',arbitrator_ids:arbIds,arbitrator_weights:Object.fromEntries(arbIds.map(id=>[id,assignment(editing)?.arbitrator_weights?.[id]===0?0:1]))})
-      await reloadAllocation();setEditing(null);message.success('分配已保存')
-    }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
+    try {
+      const ids: string[] = v.user_ids
+      const arbIds: string[] = modalReviewMode === 'double' ? v.arbitrator_ids || [] : []
+      const existing = editingRow.assignment
+      const qids = modalMembers.map(q => q.id)
+      const payload: Record<string, unknown> = {
+        ...(existing?.id ? { id: existing.id } : {}),
+        template_id: templateId,
+        question_id: qids[0],
+        question_ids: qids,
+        user_ids: ids,
+        weights: Object.fromEntries(ids.map(id => [id, existing?.weights?.[id] === 0 ? 0 : 1])),
+        arbitration_mode: 'weighted',
+        arbitrator_ids: arbIds,
+        arbitrator_weights: Object.fromEntries(arbIds.map(id => [id, existing?.arbitrator_weights?.[id] === 0 ? 0 : 1])),
+        scoring_mode: modalScoringMode,
+        ...(modalScoringMode === 'split' ? { split_items: modalSplitItems } : {}),
+        ...(qids.length > 1 ? { review_mode: modalReviewMode, threshold: modalThreshold, threshold_inclusive: false } : {}),
+      }
+      await send('/assignments', payload)
+      await reloadAllocation()
+      setEditingRow(null)
+      setSelectedRowKeys([])
+      message.success('分配已保存')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
   }
-  const poolTags=(ids:string[]=[],weights:Record<string,number>={})=>ids.length?ids.map(id=><Tag key={id}>{users.data.find(u=>u.id===id)?.name||id}{weights[id]===0?'（暂停）':''}</Tag>):<Tag color="orange">待分配</Tag>
-  const progressRows=summary.data.flatMap(q=>(q.teachers||[]).map((teacher:Row)=>({
-    ...teacher,id:q.question_id+':'+teacher.user_id,question_id:q.question_id,
-    ordinaryDone:Math.max(0,teacher.ordinary_completed-(teacher.ordinary_regrade_pending||0)),
-    arbitrationDone:Math.max(0,teacher.arbitration_completed-(teacher.arbitration_regrade_pending||0)),
-    regradePending:(teacher.ordinary_regrade_pending||0)+(teacher.arbitration_regrade_pending||0),
+
+  async function dissolvePool(assignmentId: string) {
+    try {
+      await request(`/assignments/${assignmentId}`, { method: 'DELETE' })
+      await reloadAllocation()
+      message.success('已解散该分配池')
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  const poolTags = (ids: string[] = [], weights: Record<string, number> = {}) =>
+    ids.length ? ids.map(id => <Tag key={id}>{users.data.find(u => u.id === id)?.name || id}{weights[id] === 0 ? '（暂停）' : ''}</Tag>) : <Tag color="orange">待分配</Tag>
+
+  const progressRows = summary.data.flatMap(q => (q.teachers || []).map((teacher: Row) => ({
+    ...teacher,
+    id: q.question_id + ':' + teacher.user_id,
+    question_id: q.question_id,
+    pool_label: q.pool_label,
+    ordinaryDone: Math.max(0, teacher.ordinary_completed - (teacher.ordinary_regrade_pending || 0)),
+    arbitrationDone: Math.max(0, teacher.arbitration_completed - (teacher.arbitration_regrade_pending || 0)),
+    regradePending: (teacher.ordinary_regrade_pending || 0) + (teacher.arbitration_regrade_pending || 0),
   })))
-  const progressTeacherOptions=[...new Set<string>(progressRows.map(row=>row.user_id))].map(id=>{
-    const teacher=users.data.find(u=>u.id===id)
-    return {value:id,label:teacher?teacherLabel(teacher):id}
+  const progressTeacherOptions = [...new Set<string>(progressRows.map(row => row.user_id))].map(id => {
+    const teacher = users.data.find(u => u.id === id)
+    return { value: id, label: teacher ? teacherLabel(teacher) : id }
   })
-  const error=templates.error||assignments.error||users.error||summary.error
-  const unassigned=templates.loaded&&assignments.loaded?questions.filter(q=>!assignment(q)?.user_ids?.length):[]
-  function poolField(name:'user_ids'|'arbitrator_ids',label:string,ids:string[]){return <Form.Item label={label} required><Form.Item name={name} hidden rules={[{required:true,type:'array',min:1,message:'请选择'+label+'教师'}]}><input/></Form.Item><Space wrap>{ids.map(id=><Tag key={id} closable onClose={()=>form.setFieldValue(name,ids.filter(value=>value!==id))}>{users.data.find(u=>u.id===id)?.name||id}</Tag>)}<Button onClick={()=>setPool(name)}>选择教师</Button></Space></Form.Item>}
-  if(systemAdmin && routeState.view==='records'){
-    return <ReviewRecords templateId={templateId} frozen={frozen} systemAdmin={systemAdmin} routeState={routeState} onRouteChange={updatePoolRoute} onOpenResults={onOpenResults} onApplied={async()=>{await summary.reload()}}/>
+  const error = templates.error || assignments.error || users.error || summary.error
+
+  function poolField(name: 'user_ids' | 'arbitrator_ids', label: string, ids: string[]) {
+    return (
+      <Form.Item label={label} required>
+        <Form.Item name={name} hidden rules={[{ required: true, type: 'array', min: 1, message: '请选择' + label + '教师' }]}>
+          <input />
+        </Form.Item>
+        <Space wrap>
+          {ids.map(id => (
+            <Tag key={id} closable onClose={() => form.setFieldValue(name, ids.filter(value => value !== id))}>
+              {users.data.find(u => u.id === id)?.name || id}
+            </Tag>
+          ))}
+          <Button onClick={() => setPool(name)}>选择教师</Button>
+        </Space>
+      </Form.Item>
+    )
   }
-  return <><Space direction="vertical" size={20} style={{width:'100%'}}>{error&&<Alert type="error" showIcon message={error} action={<Button onClick={()=>{void templates.reload();void assignments.reload();void users.reload();void summary.reload()}}>重试</Button>}/>}
-    {frozen&&<Alert type="info" showIcon message="当前题卡成绩已发布，阅卷教师分配已锁定。如需调整分配，请先在「成绩」中发起成绩复核。"/>}
-    {!frozen&&unassigned.length>0&&<Alert type="warning" showIcon message={`第 ${unassigned.map(questionLabel).join('、')} 题尚未分配阅卷教师，分配后教师即可在阅卷中心领取任务。`}/>}
-    <Space wrap style={{width:'100%',justifyContent:'space-between'}}>
-      <Radio.Group value="equal" aria-label="分配模式"><Radio.Button value="equal">按题等量分配</Radio.Button><Radio.Button value="whole" disabled>单一批卷</Radio.Button></Radio.Group>
-      <Space wrap>
-        <Button disabled={frozen||!unassigned.length||!users.loaded||!!error} onClick={()=>setAutoOpen(true)}>自动分配</Button>
-        {systemAdmin&&<Button onClick={()=>updatePoolRoute({view:'records',filters:EMPTY_REVIEW_RECORD_FILTERS,page:1,limit:50,taskId:''})}>阅卷记录</Button>}
+
+  const selectedBundleQuestions = useMemo(() => {
+    const out: Question[] = []
+    for (const key of selectedRowKeys) {
+      const row = poolRows.find(r => r.id === key)
+      if (row) out.push(...row.questions)
+    }
+    return [...new Map(out.map(q => [q.id, q])).values()]
+  }, [selectedRowKeys, poolRows])
+
+  if (systemAdmin && routeState.view === 'records') {
+    return <ReviewRecords templateId={templateId} frozen={frozen} systemAdmin={systemAdmin} routeState={routeState} onRouteChange={updatePoolRoute} onOpenResults={onOpenResults} onApplied={async () => { await summary.reload() }} />
+  }
+
+  return (
+    <>
+      <Space direction="vertical" size={20} style={{ width: '100%' }}>
+        {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => { void templates.reload(); void assignments.reload(); void users.reload(); void summary.reload() }}>重试</Button>} />}
+        {frozen && <Alert type="info" showIcon message="当前题卡成绩已发布，阅卷教师分配已锁定。如需调整分配，请先在「成绩」中发起成绩复核。" />}
+        {!frozen && unassigned.length > 0 && <Alert type="warning" showIcon message={`第 ${unassigned.map(questionLabel).join('、')} 题尚未分配阅卷教师，分配后教师即可在阅卷中心领取任务。`} />}
+        {!frozen && autoMajorGroups.length > 0 && (
+          <Alert
+            type="info"
+            showIcon
+            message={
+              <Space wrap size={8}>
+                <span>按大题号识别到未分配小题组：</span>
+                {autoMajorGroups.map(g => (
+                  <Button key={g.major} size="small" type="primary" ghost onClick={() => openPoolEditor(g.questions)}>
+                    整组合并分配 {g.label}（{g.questions.map(questionLabel).join('、')}）
+                  </Button>
+                ))}
+              </Space>
+            }
+          />
+        )}
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+          <Space wrap>
+            <Radio.Group value="equal" aria-label="分配模式">
+              <Radio.Button value="equal">按题/池等量分配</Radio.Button>
+              <Radio.Button value="whole" disabled>单一批卷</Radio.Button>
+            </Radio.Group>
+            {!frozen && selectedBundleQuestions.length >= 2 && (
+              <Button type="primary" onClick={() => openPoolEditor(selectedBundleQuestions)}>
+                合并所选 {selectedBundleQuestions.length} 题为同一分配池
+              </Button>
+            )}
+          </Space>
+          <Space wrap>
+            <Button disabled={frozen || !unassigned.length || !users.loaded || !!error} onClick={() => setAutoOpen(true)}>自动分配</Button>
+            {systemAdmin && <Button onClick={() => updatePoolRoute({ view: 'records', filters: EMPTY_REVIEW_RECORD_FILTERS, page: 1, limit: 50, taskId: '' })}>阅卷记录</Button>}
+          </Space>
+        </Space>
+        <Typography.Text type="secondary">支持勾选多道主观题/主观题组打包为同一分配池，并配置「统一给总分」或「独立分项给分」（如 1-2: 5 分灵活组合）。</Typography.Text>
+        <Table<PoolRow>
+          rowKey="id"
+          dataSource={poolRows}
+          loading={!templates.loaded || !assignments.loaded}
+          rowSelection={frozen ? undefined : { selectedRowKeys, onChange: keys => setSelectedRowKeys(keys.map(String)) }}
+          locale={{ emptyText: '当前题卡没有主观题' }}
+          columns={[
+            {
+              title: '题目 / 分配单元',
+              render: (_, row) => (
+                <Space wrap size={4}>
+                  <strong>第 {row.label} 题</strong>
+                  <Tag>{row.points} 分</Tag>
+                  {row.questions.length > 1 && <Tag color="purple">合并 {row.questions.length} 题</Tag>}
+                  {row.scoring_mode === 'split' && <Tag color="cyan">分项给分（{row.split_items.length} 项）</Tag>}
+                </Space>
+              ),
+            },
+            { title: '评阅方式', width: 90, render: (_, row) => row.review_mode === 'double' ? '双评' : '单评' },
+            { title: '阅卷池', render: (_, row) => poolTags(row.assignment?.user_ids, row.assignment?.weights) },
+            {
+              title: '仲裁池',
+              render: (_, row) => {
+                const a = row.assignment
+                return row.review_mode === 'double' ? poolTags(a?.arbitration_mode === 'random' ? a.user_ids : a?.arbitrator_ids, a?.arbitrator_weights) : '—'
+              },
+            },
+            {
+              title: '操作',
+              width: 170,
+              render: (_, row) => (
+                <Space size={6}>
+                  <Button disabled={frozen || !users.loaded || !!error} onClick={() => openPoolEditor(row.questions, row.assignment)}>
+                    {row.assignment ? '编辑分配' : '分配教师'}
+                  </Button>
+                  {!frozen && row.assignment && row.questions.length > 1 && (
+                    <Popconfirm title="确认解散该合并分配池？仅在无评阅记录时允许解散。" onConfirm={() => void dissolvePool(row.assignment!.id)}>
+                      <Button danger size="small">解散</Button>
+                    </Popconfirm>
+                  )}
+                </Space>
+              ),
+            },
+          ]}
+        />
+        <div>
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Typography.Text strong>教师任务与进度</Typography.Text>
+            <Select
+              aria-label="筛选教师进度"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="全部教师"
+              style={{ minWidth: 180 }}
+              value={progressTeacher}
+              options={progressTeacherOptions}
+              onChange={setProgressTeacher}
+            />
+            <Button size="small" onClick={() => summary.reload()}>刷新进度</Button>
+          </Space>
+          <Table<Row>
+            rowKey="id"
+            dataSource={progressRows.filter(row => !progressTeacher || row.user_id === progressTeacher)}
+            loading={summary.loading}
+            locale={{ emptyText: '暂无教师任务' }}
+            columns={[
+              { title: '题目', render: (_, r) => '第 ' + (r.pool_label || questionLabel(qById.get(r.question_id) || { number: 0 } as Question)) + ' 题' },
+              { title: '教师', render: (_, r) => users.data.find(u => u.id === r.user_id)?.name || r.user_id },
+              { title: '阅卷', render: (_, r) => `${r.ordinaryDone} / ${r.ordinary_total} 份` },
+              { title: '仲裁', render: (_, r) => `${r.arbitrationDone} / ${r.arbitration_total} 份` },
+              { title: '待重阅', dataIndex: 'regradePending' },
+              {
+                title: '进度',
+                render: (_, r) => {
+                  const total = r.ordinary_total + r.arbitration_total
+                  const done = r.ordinaryDone + r.arbitrationDone
+                  const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done / total * 1000) / 10) : 0
+                  return <Progress percent={percent} size="small" style={{ minWidth: 140 }} />
+                },
+              },
+              ...(systemAdmin ? [{ title: '操作', className: 'row-actions', render: (_: unknown, r: Row) => <ListActionButton onClick={() => updatePoolRoute({ view: 'records', filters: { ...EMPTY_REVIEW_RECORD_FILTERS, question_id: r.question_id, reviewer_id: r.user_id }, page: 1, limit: 50, taskId: '' })}>阅卷记录</ListActionButton> }] : []),
+            ]}
+          />
+        </div>
       </Space>
-    </Space>
-    <Typography.Text type="secondary">各题在阅卷池中等量分配。调整教师后，已完成和正在评阅的答卷保留，其余答卷重新分配。</Typography.Text>
-    <Table<Question> rowKey="id" dataSource={questions} loading={!templates.loaded||!assignments.loaded} locale={{emptyText:'当前题卡没有主观题'}} columns={[
-      {title:'题目',render:(_,q)=>'第 '+questionLabel(q)+' 题'},
-      {title:'评阅方式',render:(_,q)=>q.review_mode==='double'?'双评':'单评'},
-      {title:'阅卷池',render:(_,q)=>poolTags(assignment(q)?.user_ids,assignment(q)?.weights)},
-      {title:'仲裁池',render:(_,q)=>{const a=assignment(q);return q.review_mode==='double'?poolTags(a?.arbitration_mode==='random'?a.user_ids:a?.arbitrator_ids,a?.arbitrator_weights):'—'}},
-      {title:'操作',render:(_,q)=><Button disabled={frozen||!users.loaded||!!error} onClick={()=>edit(q)}>分配教师</Button>}
-    ]}/>
-    <div><Space wrap style={{marginBottom:12}}><Typography.Text strong>教师任务与进度</Typography.Text>
-      <Select aria-label="筛选教师进度" allowClear showSearch optionFilterProp="label" placeholder="全部教师" style={{minWidth:180}}
-        value={progressTeacher} options={progressTeacherOptions} onChange={setProgressTeacher}/>
-      <Button size="small" onClick={()=>summary.reload()}>刷新进度</Button></Space>
-      <Table<Row> rowKey="id" dataSource={progressRows.filter(row=>!progressTeacher||row.user_id===progressTeacher)} loading={summary.loading} locale={{emptyText:'暂无教师任务'}} columns={[
-      {title:'题目',render:(_,r)=>'第 '+questionLabel(questions.find(q=>q.id===r.question_id)||{number:0} as Question)+' 题'},
-      {title:'教师',render:(_,r)=>users.data.find(u=>u.id===r.user_id)?.name||r.user_id},
-      {title:'阅卷',render:(_,r)=>`${r.ordinaryDone} / ${r.ordinary_total} 份`},
-      {title:'仲裁',render:(_,r)=>`${r.arbitrationDone} / ${r.arbitration_total} 份`},
-      {title:'待重阅',dataIndex:'regradePending'},
-      {title:'进度',render:(_,r)=>{
-        const total=r.ordinary_total+r.arbitration_total
-        const done=r.ordinaryDone+r.arbitrationDone
-        const percent=total?Math.min(done<total?99.9:100,Math.round(done/total*1000)/10):0
-        return <Progress percent={percent} size="small" style={{minWidth:140}}/>
-      }},
-      ...(systemAdmin?[{title:'操作',className:'row-actions',render:(_:unknown,r:Row)=><ListActionButton onClick={()=>updatePoolRoute({view:'records',filters:{...EMPTY_REVIEW_RECORD_FILTERS,question_id:r.question_id,reviewer_id:r.user_id},page:1,limit:50,taskId:''})}>阅卷记录</ListActionButton>}]:[])
-    ]}/></div></Space>
-    <Modal width={760} forceRender title={editing?'第 '+questionLabel(editing)+' 题 · 分配教师':'分配教师'} open={!!editing} onCancel={()=>!saving&&setEditing(null)} confirmLoading={saving} okText="保存分配" onOk={save}>
-      <Form layout="vertical" form={form} preserve={false}>{poolField('user_ids','阅卷池',graders)}{editing?.review_mode==='double'&&poolField('arbitrator_ids','仲裁池',arbiters)}</Form>
-    </Modal>
-    <RecordPicker<Row> open={!!pool&&!!editing} onClose={()=>setPool(null)} title={pool==='arbitrator_ids'?'选择仲裁教师':'选择阅卷教师'} records={users.data} value={pool==='arbitrator_ids'?arbiters:graders} onChange={ids=>pool&&form.setFieldValue(pool,ids)} label={teacherLabel} fields={fields} loading={users.loading||classes.loading||grades.loading}
-      columns={teacherColumns}
-      importer={{templateUrl:'/selection/users/template',templateName:'教师选择模板.xlsx',upload:async file=>{const body=new FormData();body.append('file',file);return (await request<{ids:string[]}>('/selection/users/match',{method:'POST',body})).ids}}}/>
-    {autoOpen&&<ReviewAutoAllocation templateId={templateId} questions={unassigned}
-      assignments={cardAssignments.map(a=>({question_id:a.question_id,user_ids:a.user_ids??[],arbitrator_ids:a.arbitrator_ids??[]}))}
-      teachers={users.data} fields={fields} teacherColumns={teacherColumns} teacherLabel={teacherLabel} frozen={frozen}
-      loading={users.loading||assignments.loading||templates.loading} onClose={()=>setAutoOpen(false)}
-      onApplied={()=>Promise.all([reloadAllocation(),users.reload()])}/>}
-  </>
+
+      <Modal
+        width={820}
+        forceRender
+        title={editingRow ? `第 ${formatQuestionRanges(modalMembers.flatMap(questionNumbers), '～') || editingRow.label} 题 · 阅卷池与给分配置` : '分配教师'}
+        open={!!editingRow}
+        onCancel={() => !saving && setEditingRow(null)}
+        confirmLoading={saving}
+        okText="保存分配"
+        okButtonProps={{ disabled: splitSumMismatch || !modalMembers.length }}
+        onOk={save}
+      >
+        <Form layout="vertical" form={form} preserve={false}>
+          <Form.Item label={`包含主观题 / 题组（合计满分 ${modalTotalPoints} 分）`}>
+            <Select
+              mode="multiple"
+              value={modalQuestionIds}
+              onChange={ids => {
+                if (!ids.length) return
+                setModalQuestionIds(ids)
+                const nextMembers = ids.map(id => qById.get(id)).filter((q): q is Question => !!q).sort((a, b) => compareQuestionNumbers(a.number, b.number))
+                if (nextMembers.length === 1) {
+                  setModalReviewMode(nextMembers[0].review_mode)
+                  setModalThreshold(nextMembers[0].threshold ?? 2)
+                }
+                if (modalScoringMode === 'split' && nextMembers.length > 1) {
+                  setModalSplitItems(makeSplitFromQuestions(nextMembers))
+                }
+              }}
+              options={questions.map(q => ({
+                value: q.id,
+                label: `第 ${questionLabel(q)} 题（${q.points} 分${q.group_items?.length ? ` · 题组${q.group_items.length}空` : ''}）`,
+              }))}
+            />
+          </Form.Item>
+
+          {modalMembers.length > 1 && (
+            <Space wrap size={16} style={{ marginBottom: 12 }}>
+              <Form.Item label="合并池评阅方式" style={{ marginBottom: 0 }}>
+                <Radio.Group value={modalReviewMode} onChange={e => setModalReviewMode(e.target.value)} options={[{ label: '单评', value: 'single' }, { label: '双评盲评', value: 'double' }]} />
+              </Form.Item>
+              {modalReviewMode === 'double' && (
+                <Form.Item label="双评最大分差（按总分判定仲裁）" style={{ marginBottom: 0 }}>
+                  <InputNumber min={0.01} max={modalTotalPoints} precision={2} value={modalThreshold} onChange={v => v && setModalThreshold(v)} />
+                </Form.Item>
+              )}
+            </Space>
+          )}
+
+          <Form.Item
+            label="阅卷给分方式"
+            extra={modalReviewMode === 'double' ? '双评模式下，无论统一给分还是独立分项给分，均按总分差值判定是否进入仲裁。' : undefined}
+          >
+            <Radio.Group
+              value={modalScoringMode}
+              onChange={e => {
+                const nextMode = e.target.value as 'unified' | 'split'
+                setModalScoringMode(nextMode)
+                if (nextMode === 'split' && modalSplitItems.length < 2) {
+                  setModalSplitItems(
+                    modalMembers.length > 1
+                      ? makeSplitFromQuestions(modalMembers)
+                      : makeSplitFromGroupItems(modalMembers),
+                  )
+                }
+              }}
+              options={[
+                { label: '统一给分（1 个总分框）', value: 'unified' },
+                { label: '独立分项给分（多个给分框，可灵活组合）', value: 'split' },
+              ]}
+            />
+          </Form.Item>
+
+          {modalScoringMode === 'split' && (
+            <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 12, marginBottom: 16 }}>
+              <Space wrap style={{ justifyContent: 'space-between', width: '100%', marginBottom: 10 }}>
+                <Space wrap size={6}>
+                  <Typography.Text strong>给分项配置</Typography.Text>
+                  {modalMembers.length > 1 && (
+                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromQuestions(modalMembers))}>按所选题逐题生成</Button>
+                  )}
+                  {modalMembers.some(q => q.group_items?.length) && (
+                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromGroupItems(modalMembers))}>按主观题组各空生成</Button>
+                  )}
+                  <Button
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={() => setModalSplitItems(prev => [...prev, { id: `part-${Date.now()}`, label: `分项${prev.length + 1}`, max_points: 1, step: 0.5 }])}
+                  >
+                    添加分项
+                  </Button>
+                </Space>
+                <Tag color={splitSumMismatch ? 'error' : 'success'}>
+                  拆分满分合计：{modalSplitSum} / {modalTotalPoints} 分{splitSumMismatch ? '（须与总分一致）' : ' ✓'}
+                </Tag>
+              </Space>
+
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                {modalSplitItems.map((item, idx) => (
+                  <Space key={item.id} wrap size={8} align="center" style={{ width: '100%' }}>
+                    <Input
+                      size="small"
+                      style={{ width: 140 }}
+                      placeholder="如 1-2 或 56-60"
+                      value={item.label}
+                      onChange={e => setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, label: e.target.value } : it))}
+                    />
+                    <InputNumber
+                      size="small"
+                      min={0.01}
+                      precision={2}
+                      style={{ width: 105 }}
+                      addonAfter="分"
+                      value={item.max_points}
+                      onChange={v => v !== null && setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, max_points: v } : it))}
+                    />
+                    <InputNumber
+                      size="small"
+                      min={0.01}
+                      max={10}
+                      precision={2}
+                      style={{ width: 105 }}
+                      addonBefore="步长"
+                      value={item.step ?? 0.5}
+                      onChange={v => v !== null && setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, step: v } : it))}
+                    />
+                    {modalMembers.length > 1 && (
+                      <Select
+                        size="small"
+                        mode="multiple"
+                        allowClear
+                        placeholder="关联制卡题（选填）"
+                        style={{ minWidth: 180 }}
+                        value={item.question_ids || []}
+                        options={modalMembers.map(q => ({ value: q.id, label: `第 ${questionLabel(q)} 题 (${q.points}分)` }))}
+                        onChange={qids => {
+                          const bound = qids.map(id => qById.get(id)).filter((q): q is Question => !!q)
+                          const boundPts = bound.length ? Math.round(bound.reduce((s, q) => s + Math.round(q.points * 100), 0)) / 100 : item.max_points
+                          const boundLabel = bound.length ? formatQuestionRanges(bound.flatMap(questionNumbers), '-') : item.label
+                          setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, question_ids: qids.length ? qids : undefined, max_points: boundPts, label: boundLabel } : it))
+                        }}
+                      />
+                    )}
+                    {modalSplitItems.length > 2 && (
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        onClick={() => setModalSplitItems(prev => prev.filter((_, i) => i !== idx))}
+                      />
+                    )}
+                  </Space>
+                ))}
+              </Space>
+            </div>
+          )}
+
+          {poolField('user_ids', '阅卷池', graders)}
+          {modalReviewMode === 'double' && poolField('arbitrator_ids', '仲裁池', arbiters)}
+        </Form>
+      </Modal>
+
+      <RecordPicker<Row>
+        open={!!pool && !!editingRow}
+        onClose={() => setPool(null)}
+        title={pool === 'arbitrator_ids' ? '选择仲裁教师' : '选择阅卷教师'}
+        records={users.data}
+        value={pool === 'arbitrator_ids' ? arbiters : graders}
+        onChange={ids => pool && form.setFieldValue(pool, ids)}
+        label={teacherLabel}
+        fields={fields}
+        loading={users.loading || classes.loading || grades.loading}
+        columns={teacherColumns}
+        importer={{
+          templateUrl: '/selection/users/template',
+          templateName: '教师选择模板.xlsx',
+          upload: async file => {
+            const body = new FormData()
+            body.append('file', file)
+            return (await request<{ ids: string[] }>('/selection/users/match', { method: 'POST', body })).ids
+          },
+        }}
+      />
+
+      {autoOpen && (
+        <ReviewAutoAllocation
+          templateId={templateId}
+          questions={unassigned}
+          assignments={cardAssignments.map(a => ({ question_id: a.question_id, user_ids: a.user_ids ?? [], arbitrator_ids: a.arbitrator_ids ?? [] }))}
+          teachers={users.data}
+          fields={fields}
+          teacherColumns={teacherColumns}
+          teacherLabel={teacherLabel}
+          frozen={frozen}
+          loading={users.loading || assignments.loading || templates.loading}
+          onClose={() => setAutoOpen(false)}
+          onApplied={() => Promise.all([reloadAllocation(), users.reload()])}
+        />
+      )}
+    </>
+  )
 }

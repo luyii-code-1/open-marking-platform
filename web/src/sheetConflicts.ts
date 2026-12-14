@@ -279,14 +279,15 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
   }
 
   // Duplicate question numbers check
-  const seenNumbers = new Map<number, ConflictTargetRef[]>()
+  const seenNumbers = new Map<string, ConflictTargetRef[]>()
   for (const q of template.questions) {
-    const nums = q.parts ? q.parts.map(p => p.number) : [q.number]
+    const nums = q.group_items ? q.group_items.map(i => i.number) : q.parts ? q.parts.map(p => p.number) : [q.number]
     const ref: ConflictTargetRef = q.type === 'subjective'
       ? { kind: 'question', id: q.id, page: q.regions[0]?.page }
       : { kind: 'objective_group', id: q.choice_group || q.id, page: q.regions[0]?.page }
     for (const n of nums) {
-      seenNumbers.set(n, [...(seenNumbers.get(n) || []), ref])
+      const key = String(n)
+      seenNumbers.set(key, [...(seenNumbers.get(key) || []), ref])
     }
   }
   for (const [num, refs] of seenNumbers) {

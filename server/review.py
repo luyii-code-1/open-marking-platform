@@ -18,7 +18,16 @@ from .scoring import cents,final_score,objective_score
 from .allocation import participants,ensure,allocate_arbitration,progress as allocation_progress,pools
 from .exam_status import project_views
 
-from .review_writes import submit as submit_write
+from .review_pools import (
+    assignment_for_question,
+    compute_final_pool_scores,
+    persist_pool_results,
+    pool_effective_config,
+    pool_question_ids,
+    pool_questions,
+    result_columns_for_template,
+    validate_sub_scores,
+)
 
 router=APIRouter(prefix='/api/v1')
 REPORT_CATEGORIES={'scan':'卷面扫描问题','answer':'作答问题','other':'其他问题'}
@@ -45,7 +54,30 @@ def authorize_task(db,task,current):
     if current['role']!='admin' and task['user_id']!=current['id']: raise HTTPException(403,'无权访问该任务')
 
 
-def public_task(task,db=None,submission=None,group=None,review_role=None):
+from .review_writes import submit as submit_write
+
+
+def _attach_pool_meta(value, db, template=None, assignment=None):
+    tid = value.get('template_id')
+    qid = value.get('question_id')
+    if assignment is None and tid and qid:
+        assignment = assignment_for_question(db, tid, qid)
+    if template is None and tid and assignment:
+        template = get(db, tid, 'templates')
+    cfg = pool_effective_config(template, assignment) if template and assignment else None
+    if cfg:
+        value.setdefault('question_ids', cfg['question_ids'])
+        value.setdefault('scoring_mode', cfg['scoring_mode'])
+        if cfg['scoring_mode'] == 'split':
+            value.setdefault('split_items', cfg['split_items'])
+        value.setdefault('pool_label', cfg['label'])
+        value.setdefault('pool_points', cfg['points'])
+        value.setdefault('pool_step', cfg['step'])
+        value.setdefault('review_mode', cfg['review_mode'])
+    return value
+
+
+def public_task(task,db=None,submission=None,group=None,review_role=None,template=None,assignment=None):
     value={k:v for k,v in task.items() if k not in ('student_id','candidate_number','regrade_position')}
     if db is not None:
         if review_role is None:
@@ -57,6 +89,7 @@ def public_task(task,db=None,submission=None,group=None,review_role=None):
         if group.get('grade_id'):
             from .room_tags import view
             value.update(grade_id=group['grade_id'],grade_name=(get(db,group['grade_id'],'grades') or {}).get('name',''),room_tags=view(db,submission.get('room_tags',[])))
+        _attach_pool_meta(value, db, template=template, assignment=assignment)
     return value
 
 
@@ -157,22 +190,26 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         nonlocal shared
         template,question=question_for(db,template_id,question_id)
         group=require(db,template['group_id'],'groups')
-        assignments=find(db,'assignments',template_id=template_id,question_id=question_id)
+        assignment=assignment_for_question(db,template_id,question_id)
+        assignments=[assignment] if assignment else []
+        pool_cfg=pool_effective_config(template,assignment) if assignment else None
+        effective_q = {**question, **pool_cfg} if pool_cfg else question
+        target_qid = effective_q['id']
         if current['role']!='admin' and not any(current['id'] in participants(a) for a in assignments):
-            if (template_id,question_id) not in delegated_questions(db,current['id'],template_id=template_id,question_id=question_id):
+            if (template_id,target_qid) not in delegated_questions(db,current['id'],template_id=template_id,question_id=target_qid):
                 raise HTTPException(403,'未分配此题')
         if shared is None:
-            shared = SharedProgress(db, template_id, question_id)
-        if assignments:
-            prepare(db, template, question, assignments[-1])
+            shared = SharedProgress(db, template_id, target_qid)
+        if assignment:
+            prepare(db, template, effective_q, assignment)
         count, finalized, all_final = shared.counts(db)
-        mine=find(db,'tasks',user_id=current['id'],template_id=template_id,question_id=question_id)
+        mine=find(db,'tasks',user_id=current['id'],template_id=template_id,question_id=target_qid)
         regrade_ids = {row[0] for row in db.execute(
             'SELECT task_id FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=?',
-            (current['id'], template_id, question_id),
+            (current['id'], template_id, target_qid),
         )}
         objective=sum(1 for q in template['questions'] if q['type']!='subjective' and q.get('answer'))
-        personal=next(iter(allocation_progress(db,template_id,question_id,assignments[-1],user_id=current['id'])),{}) if assignments else {}
+        personal=next(iter(allocation_progress(db,template_id,target_qid,assignment,user_id=current['id'])),{}) if assignment else {}
         my_total=personal.get('ordinary_total',0)+personal.get('arbitration_total',0)
         completed_tasks = [task for task in mine if task['status'] == 'completed']
         my_completed = sum(task['id'] not in regrade_ids for task in completed_tasks)
@@ -182,13 +219,13 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         my_average=round(sum(my_completed_scores)/len(my_completed_scores)/100,2) if my_completed_scores else None
         all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
             FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.template_id')=?
-            AND json_extract(body,'$.question_id')=? AND json_extract(body,'$.status')='completed'""",(template_id,question_id)).fetchall()
+            AND json_extract(body,'$.question_id')=? AND json_extract(body,'$.status')='completed'""",(template_id,target_qid)).fetchall()
         sub_task_scores={}
         for sid_val,cents_val in all_tasks_rows:
             if sid_val and cents_val is not None:sub_task_scores.setdefault(sid_val,[]).append(cents_val)
         final_rows=db.execute("""SELECT r.submission_id, r.final_cents
             FROM review_results r JOIN objects s ON s.id=r.submission_id AND s.kind='submissions' AND s.deleted=0
-            WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=? AND r.final_cents IS NOT NULL""",(template_id,question_id)).fetchall()
+            WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=? AND r.final_cents IS NOT NULL""",(template_id,target_qid)).fetchall()
         sub_final={sid_val:cents_val for sid_val,cents_val in final_rows if sid_val}
         overall_values=[]
         for sid_val in set(sub_task_scores)|set(sub_final):
@@ -239,14 +276,22 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
             """, (template_id,))}
         rows=[]
         for assignment in find(db,'assignments',template_id=template_id):
-            question=next((q for q in template['questions'] if q['id']==assignment['question_id']),None)
-            if not question:continue
-            prepare(db,template,question,assignment)
-            teachers=allocation_progress(db,template_id,question['id'],assignment)
+            cfg=pool_effective_config(template,assignment)
+            if not cfg:continue
+            prepare(db,template,cfg,assignment)
+            teachers=allocation_progress(db,template_id,cfg['anchor_id'],assignment)
             for teacher in teachers:
-                ordinary, arbitration = regrades.get((question['id'], teacher['user_id']), (0, 0))
+                ordinary, arbitration = regrades.get((cfg['anchor_id'], teacher['user_id']), (0, 0))
                 teacher.update(ordinary_regrade_pending=ordinary, arbitration_regrade_pending=arbitration)
-            rows.append({'question_id':question['id'],'teachers':teachers})
+            rows.append({
+                'assignment_id': assignment['id'],
+                'question_id': cfg['anchor_id'],
+                'question_ids': cfg['question_ids'],
+                'pool_label': cfg['label'],
+                'scoring_mode': cfg['scoring_mode'],
+                'split_items': cfg['split_items'],
+                'teachers': teachers,
+            })
         return rows
     return read_progress(read)
 
@@ -318,8 +363,8 @@ def delegated_questions(db, user_id, **filters):
 
 
 def current_review_pool(db, template_id, question_id):
-    assignments = find(db, 'assignments', template_id=template_id, question_id=question_id)
-    return participants(assignments[-1]) if assignments else set()
+    assignment = assignment_for_question(db, template_id, question_id)
+    return participants(assignment) if assignment else set()
 
 
 _PERSONAL_PROJECT_ASSIGNMENTS = """
@@ -397,15 +442,16 @@ def personal_task_summary(db, current, project_id, prepare):
         if tid not in templates:
             templates[tid] = get(db, tid, 'templates')
         template = templates[tid]
-        question=next((q for q in (template or {}).get('questions',[]) if q['id']==assignment['question_id']),None)
-        if not question:continue
-        prepare(db,template,question,assignment)
-        personal=allocation_progress(db,template['id'],question['id'],assignment,user_id=current['id'])
+        cfg = pool_effective_config(template, assignment) if template else None
+        if not cfg:continue
+        prepare(db,template,cfg,assignment)
+        personal=allocation_progress(db,template['id'],cfg['anchor_id'],assignment,user_id=current['id'])
         if not personal:continue
         if context:
-            context.update(template_name=template.get('name') or context['card_name'] or '题卡', question_label=question_label(question),
-                           points=question['points'], review_mode=question.get('review_mode', 'single'))
-        rows.append({**context,**personal[0],'template_id':template['id'],'question_id':question['id'],
+            context.update(template_name=template.get('name') or context['card_name'] or '题卡', question_label=cfg['label'],
+                           points=cfg['points'], review_mode=cfg['review_mode'],
+                           question_ids=cfg['question_ids'], scoring_mode=cfg['scoring_mode'], split_items=cfg['split_items'])
+        rows.append({**context,**personal[0],'template_id':template['id'],'question_id':cfg['anchor_id'],
                      'can_arbitrate':current['id'] in pools(assignment)[1] or personal[0]['arbitration_total']>0})
     return rows
 
@@ -437,17 +483,18 @@ def claim_in_transaction(db, prepared, current, body):
     key = ('claim', tid, qid)
     config = prepared.get(key)
     if config is None:
-        template, question = question_for(db, tid, qid)
-        if question['type'] != 'subjective':
+        template, raw_question = question_for(db, tid, qid)
+        if raw_question['type'] != 'subjective':
             raise HTTPException(422, '客观题由系统给分')
         if require(db, template['group_id'], 'groups').get('frozen'):
             raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-        assignments = find(db, 'assignments', template_id=tid, question_id=qid)
-        if not assignments:
+        assignment = assignment_for_question(db, tid, qid)
+        if not assignment:
             raise HTTPException(409, '请先配置阅卷教师')
-        assignment = assignments[-1]
+        question = pool_effective_config(template, assignment) or raw_question
         config = template, question, assignment, participants(assignment)
     template, question, assignment, teachers = config
+    qid = question['id']
     if current['id'] not in teachers:
         if (tid,qid) not in delegated_questions(db,current['id'],template_id=tid,question_id=qid):
             raise HTTPException(403, '尚未分配该题')
@@ -549,12 +596,13 @@ def claim_in_transaction(db, prepared, current, body):
         submission=sync(db,submission,template,current['id'])
         assigned=next((t for t in relevant if t['user_id']==current['id'] and t.get('exception_assignment')
                        and t['status'] in ('assigned','skipped','expired','claimed')),None)
-        task=assigned or {'id':str(uuid4()),'template_id':template['id'],'question_id':question['id'],'submission_id':submission['id'],'student_id':submission['student_id'],'student_name':'匿名作答','user_id':current['id'],'created_at':time.time(),'score':None,'final_score':None,'regions':question['regions']}
+        clean_regions = [{k: v for k, v in r.items() if k != '_source_question_id'} for r in question['regions']]
+        task=assigned or {'id':str(uuid4()),'template_id':template['id'],'question_id':question['id'],'question_ids':question.get('question_ids',[question['id']]),'submission_id':submission['id'],'student_id':submission['student_id'],'student_name':'匿名作答','user_id':current['id'],'created_at':time.time(),'score':None,'final_score':None,'regions':clean_regions}
         if assigned and task['status']!='assigned':task['score_revision']=task.get('score_revision',0)+1
         task.update(status='claimed',expires_at=time.time()+900,review_round=row['round'])
-        task['answer_slice_id']=submission.get('answer_slice_ids',{}).get(question['id'])
+        task['answer_slice_id']=submission.get('answer_slice_ids',{}).get(question['id']) if len(question.get('question_ids',[question['id']]))==1 else None
         task['image_url']=f"/api/v1/tasks/{task['id']}/image"
-        return public_task(put(db,'tasks',task,current['id']),db,submission=submission)
+        return public_task(put(db,'tasks',task,current['id']),db,submission=submission,template=template,assignment=assignment)
     return None
 
 
@@ -606,10 +654,12 @@ def score_in_transaction(db, prepared, current, identifier, body):
     config_key = ('score', task['template_id'], task['question_id'])
     config = prepared.get(config_key)
     if config is None:
-        template, question = question_for(db, task['template_id'], task['question_id'])
+        template, raw_question = question_for(db, task['template_id'], task['question_id'])
+        assignment = assignment_for_question(db, task['template_id'], task['question_id'])
+        question = pool_effective_config(template, assignment) if assignment else raw_question
         group = require(db, template['group_id'], 'groups')
-        config = prepared[config_key] = question, group
-    question, group = config
+        config = prepared[config_key] = template, question, assignment, group
+    template, question, assignment, group = config
     _ensure_group_unlocked(group)
     if task['status'] not in ('claimed','completed') or (task['status']=='claimed' and task['expires_at']<time.time()): raise HTTPException(409,'任务已失效，请重新领取')
     if task['status'] == 'claimed' and (question.get('review_mode') == 'double' or round_number is not None):
@@ -634,10 +684,25 @@ def score_in_transaction(db, prepared, current, identifier, body):
             raise HTTPException(403, '您已移出本题阅卷池')
     if task.get('exception_report_id') and open_exception_report(db,identifier):raise HTTPException(409,'该作答正在核查')
     validate_review_amount(question, amount)
-    final=result_for(db,submission,question,scored_task={**task,'score_cents':amount,'review_round':round_number})
-    task=save_review_score(db, task, submission, question, current['id'], key, amount, final,
-                           previous_final=row['final_cents'], round_number=round_number)
-    return {**public_task(task,db,submission=submission,group=group,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
+    sub_cents = validate_sub_scores(question, body.get('sub_scores'), amount) if question.get('scoring_mode') == 'split' else None
+    tasks_list = completed(db, submission['id'], question['id'])
+    scored_task = {**task, 'score_cents': amount, 'review_round': round_number,
+                   **({'sub_scores_cents': sub_cents} if sub_cents is not None else {})}
+    for index, previous in enumerate(tasks_list):
+        if previous['id'] == scored_task['id']:
+            tasks_list[index] = scored_task
+            break
+    else:
+        tasks_list.append(scored_task)
+        tasks_list.sort(key=lambda item: item['created_at'])
+    if (forced := submission.get('subjective_overrides', {}).get(question['id'])) is not None:
+        final_total, final_sub = forced, None
+    else:
+        final_total, final_sub = compute_final_pool_scores(question, tasks_list)
+    task=save_review_score(db, task, submission, question, current['id'], key, amount, final_total,
+                           previous_final=row['final_cents'], round_number=round_number,
+                           sub_scores_cents=sub_cents, template=template, assignment=assignment, final_sub=final_sub)
+    return {**public_task(task,db,submission=submission,group=group,review_role=review_role,template=template,assignment=assignment),'accepted_operation':{'id':key,'score':amount/100}}
 
 
 def validate_review_amount(question, amount):
@@ -649,7 +714,7 @@ def validate_review_amount(question, amount):
 
 
 def store_review_result(db, submission_id, question_id, final):
-    db.execute('INSERT INTO review_results VALUES(?,?,?) ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
+    db.execute('INSERT INTO review_results(submission_id,question_id,final_cents) VALUES(?,?,?) ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
                (submission_id, question_id, final))
 
 
@@ -676,17 +741,27 @@ def set_subjective_override(db, submission, question, tasks, actor, amount, prev
 
 def save_review_score(db, task, submission, question, actor, key, amount, final, *,
                       previous_final, round_number, action='score', reason=None,
-                      operation_id=None, history_id=None):
+                      operation_id=None, history_id=None, sub_scores_cents=None,
+                      template=None, assignment=None, final_sub=None):
     details = {'previous_score': task.get('score'),
                'previous_final': previous_final / 100 if previous_final is not None else None,
                'reason': reason, 'operation_id': operation_id, 'history_id': history_id}
     task = {**task, 'status': 'completed', 'score_cents': amount, 'score': amount / 100,
             'score_revision': task.get('score_revision', 0) + 1,
             'final_score': final / 100 if final is not None else None}
+    if sub_scores_cents is not None:
+        task['sub_scores_cents'] = sub_scores_cents
+        task['sub_scores'] = {k: v / 100 for k, v in sub_scores_cents.items()}
+    else:
+        task.pop('sub_scores_cents', None)
+        task.pop('sub_scores', None)
     task.pop('regrade_position', None)
     if round_number is not None:
         task['review_round'] = round_number
-    store_review_result(db,submission['id'],question['id'],final)
+    if assignment is not None and template is not None:
+        persist_pool_results(db, submission['id'], template, assignment, question, final, final_sub)
+    else:
+        store_review_result(db,submission['id'],question['id'],final)
     put(db, 'tasks', task, actor, audit_action=f'review.{action}', audit_details={'review_event': details})
     if final is not None and question.get('review_mode') == 'double':
         # Withdraw the in-flight arbitration and its seat together. Completed
@@ -811,20 +886,25 @@ def image(identifier:str,current=Depends(user)):
         task=own_task(db,identifier,current)
         submission=require(db,task['submission_id'],'submissions')
         template,question=question_for(db,task['template_id'],task['question_id'])
+        assignment=assignment_for_question(db,task['template_id'],task['question_id'])
+        members=pool_questions(template,assignment) if assignment else [question]
         answer=get(db,task.get('answer_slice_id'),'answer-slices')
-    return render_answer_image(submission,template,question,answer)
+        if len(members) > 1:
+            answer = None
+    return render_answer_image(submission,template,question,answer,member_questions=members)
 
 
-def render_answer_image(submission,template,question,answer):
+def render_answer_image(submission,template,question,answer,*,member_questions=None):
     from .review_layout import display_sources,pixel_box
-    override=submission.get('region_overrides',{}).get(question['id'],{})
-    if answer:override={'asset_id':answer.get('asset_id')}
+    members=member_questions if member_questions else [question]
+    override=submission.get('region_overrides',{}).get(question['id'],{}) if len(members)==1 else {}
+    if answer and len(members)==1:override={'asset_id':answer.get('asset_id')}
     if override.get('asset_id'):
         from fastapi.responses import FileResponse
         from .storage import materialize
         return FileResponse(materialize('assets/'+override['asset_id']+'.png'),headers={'Cache-Control':'private, no-store'})
     pieces=[]
-    sources=display_sources(submission,template,question,answer)
+    sources=display_sources(submission,template,question,answer,member_questions=members)
     for source in sources:
         region=source['region']
         page=int(region['page'])-1
@@ -1112,27 +1192,79 @@ def card_result_rows(db,group,convert_scores=True):
                 'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
     output=[]
     versions={}
+    assignments_by_tid={}
+    cols_by_tid={}
     is_published=bool(group.get('frozen'))
     for submission in find(db,'submissions',group_id=group_id):
         student=submission.get('student_snapshot') or require(db,submission['student_id'],'students')
         tid=submission['template_id']
-        if tid not in versions:versions[tid]=require(db,tid,'templates')
+        if tid not in versions:
+            versions[tid]=require(db,tid,'templates')
+            assignments_by_tid[tid]=find(db,'assignments',template_id=tid)
+            cols_by_tid[tid]=result_columns_for_template(versions[tid],assignments_by_tid[tid])
         questions=versions[tid]['questions']
+        col_defs=cols_by_tid[tid]
         read_options=submission['status']!='absent' and any(q['type']!='subjective' and q.get('answer') and q['id'] not in submission.get('objective_overrides',{}) for q in questions)
         selections=objective_selections(db,submission) if read_options else None
-        scores={question_label(q):result_for(db,submission,q,selections=selections) for q in questions}
+        rr_rows={
+            r[0]: (r[1], json.loads(r[2]) if r[2] else None)
+            for r in db.execute('SELECT question_id, final_cents, sub_scores_json FROM review_results WHERE submission_id=?', (submission['id'],))
+        }
+        scores={}
+        sub_scores_map={}
+        for col in col_defs:
+            if col['kind']=='question':
+                q_obj=col['question']
+                val=result_for(db,submission,q_obj,selections=selections)
+                scores[col['label']]=val
+                rr=rr_rows.get(q_obj['id'])
+                if rr and rr[1] is not None:
+                    sub_scores_map[col['label']]={k: v/100 for k, v in rr[1].items()}
+            elif col['kind']=='split_question':
+                if submission['status']=='absent':
+                    val=0
+                elif (forced := submission.get('subjective_overrides', {}).get(col['question']['id'])) is not None:
+                    val=forced
+                else:
+                    rr_anchor=rr_rows.get(col['anchor_id'])
+                    if rr_anchor and rr_anchor[1] and col['split_item_id'] in rr_anchor[1]:
+                        val=rr_anchor[1][col['split_item_id']]
+                    elif col['question']['id'] != col['anchor_id']:
+                        rr_direct=rr_rows.get(col['question']['id'])
+                        val=rr_direct[0] if rr_direct else None
+                    else:
+                        val=None
+                scores[col['label']]=val
+            else:
+                if submission['status']=='absent':
+                    val=0
+                else:
+                    cfg=pool_effective_config(versions[tid],col['assignment'])
+                    rr_anchor=rr_rows.get(col['anchor_id'])
+                    if rr_anchor and rr_anchor[0] is not None:
+                        val=rr_anchor[0]
+                    elif cfg:
+                        val=compute_final_pool_scores(cfg, completed(db, submission['id'], col['anchor_id']))[0]
+                    else:
+                        val=None
+                    if rr_anchor and rr_anchor[1]:
+                        sub_scores_map[col['label']]={k: v/100 for k, v in rr_anchor[1].items()}
+                scores[col['label']]=val
         ready=all(v is not None for v in scores.values())
         scored_values=[v for v in scores.values() if v is not None]
         scored_total=0 if submission['status']=='absent' else (sum(scored_values)/100 if scored_values else None)
         row_status='absent' if submission['status']=='absent' else 'completed' if ready else 'pending'
-        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(questions),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
+        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),'scores':{k:v/100 if v is not None else None for k,v in scores.items()},**({'sub_scores':sub_scores_map} if sub_scores_map else {}),'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(col_defs),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
     if members is not None:
         seen={r['student_id'] for r in output}
         template=get(db,group.get('template_id'),'templates') or {'questions':[]}
-        q_count=len(template['questions'])
+        t_assigns=find(db,'assignments',template_id=template.get('id')) if template.get('id') else []
+        t_cols=result_columns_for_template(template,t_assigns) if template.get('id') else []
+        q_count=len(t_cols) or len(template['questions'])
+        empty_scores={c['label']:None for c in t_cols} if t_cols else {question_label(q):None for q in template['questions']}
         for student in members:
             if student['id'] not in seen:
-                output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':{question_label(q):None for q in template['questions']},'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
+                output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':dict(empty_scores),'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
     # Decide the official sample across the subject before conversion or any
     # class projection. Frozen snapshots returned above are never recalculated.
     from collections import Counter as _Counter

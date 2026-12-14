@@ -848,7 +848,8 @@ def _require_answers(state):
 
 
 def _answer_questions(template):
-    return {q['number']: q for q in sorted(template.get('questions', []), key=lambda q: q['number'])
+    from .question_numbers import question_sort_key
+    return {q['number']: q for q in sorted(template.get('questions', []), key=lambda q: question_sort_key(q['number']))
             if q['type'] in ('single', 'multiple')}
 
 
@@ -862,11 +863,12 @@ def _answer_entries(rows):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
         raise _error(422, '每次请提交 1 至 500 道客观题的标准答案')
     entries = {}
+    from .question_numbers import parse_flexible_question_number, question_number_str
     for row in rows:
-        number = row.get('number') if isinstance(row, dict) else None
-        if type(number) is not int or not 1 <= number <= 999999:
+        number = parse_flexible_question_number(row.get('number')) if isinstance(row, dict) else None
+        if number is None:
             raise _error(422, '请提交有效的印刷题号')
-        if number in entries:
+        if question_number_str(number) in {question_number_str(k) for k in entries}:
             raise _error(422, f'第 {number} 题重复，请每题只提交一次')
         answer = row.get('answer')
         if (not isinstance(answer, list) or not 1 <= len(answer) <= 7
@@ -900,7 +902,7 @@ def put_answers(session_id: str, body: dict, authorization: str | None = Header(
         if type(replace_existing) is not bool:
             raise _error(422, 'replace_existing 应为布尔值')
         entries = _answer_entries(body.get('answers'))
-        signature = hashlib.sha256(json.dumps([base_version, replace_existing, sorted(entries.items())]).encode()).hexdigest()
+        signature = hashlib.sha256(json.dumps([base_version, replace_existing, sorted(entries.items(), key=lambda pair: str(pair[0]))]).encode()).hexdigest()
         requests = state.get('answer_requests', {})
         if request_id in requests:
             if requests[request_id] != signature:

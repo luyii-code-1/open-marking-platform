@@ -2,12 +2,18 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 
+const qnText = await readFile(new URL('../src/questionNumbers.ts', import.meta.url), 'utf8')
+const qnUrl = `data:text/javascript;base64,${Buffer.from(
+  ts.transpileModule(qnText, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText,
+).toString('base64')}`
+
 async function loadTs(name) {
   const source = await readFile(new URL('../src/' + name, import.meta.url), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
   })
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+  const resolved = outputText.replaceAll("'./questionNumbers'", JSON.stringify(qnUrl))
+  return import(`data:text/javascript;base64,${Buffer.from(resolved).toString('base64')}`)
 }
 
 const { buildCompatibleAiPrompt, parseCompatibleAiJson, exportCompatibleToAiJson } = await loadTs('compatibleAiJson.ts')

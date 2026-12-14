@@ -84,11 +84,13 @@ def validate(template):
                 if region['height']+.001<required_height(question,region['width'],template):
                     raise TemplateValidationError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
             if question.get('content_html') and not question.get('parts'):
-                from .objective_groups import subjective_note_extra_height
-                num_label = str(question.get('print_label') or question['number'])
-                note_extra = subjective_note_extra_height(num_label, question.get('note', ''), region['width'])
-                image_height=min(max(0.0,region['height']-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0
-                rich_layout(question['content_html'],(region['width']-3)*mm,max(0.0,(region['height']-8.5-note_extra-image_height)*mm),**text_options)
+                from .objective_groups import subjective_header_height
+                show_num = question.get('show_number', True)
+                num_label = str(question.get('print_label') or question['number']) if show_num else ''
+                header_top, note_extra = subjective_header_height(show_num, num_label, question.get('note', ''), region['width'])
+                reserved_v = header_top + 2.5 + note_extra
+                image_height=min(max(0.0,region['height']-reserved_v),question.get('image_height',25)) if question.get('image_asset_id') else 0
+                rich_layout(question['content_html'],(region['width']-3)*mm,max(0.0,(region['height']-reserved_v-image_height)*mm),**text_options)
         if question['type']!='subjective':
             count=int(question.get('options',4))
             if template.get('statistics_mode'):
@@ -212,8 +214,9 @@ def _safe_text_layout_options(template):
 
 def _draw_header_note(c, page_h, x_mm, baseline_y_mm, number_text, note_text, max_width_mm, number_font_size=9.0, note_font_size=8.5):
     from .objective_groups import HEADER_LINE_STEP, wrap_header_note
-    c.setFont(FONT, number_font_size)
-    c.drawString(x_mm * mm, (page_h - baseline_y_mm) * mm, number_text)
+    if number_text:
+        c.setFont(FONT, number_font_size)
+        c.drawString(x_mm * mm, (page_h - baseline_y_mm) * mm, number_text)
     clean_note = ' '.join(str(note_text or '').split())
     if not clean_note:
         return 0.0
@@ -383,19 +386,33 @@ def pdf(template, only_page=None, *, strict=True):
                     ) if box else (x,y,x+rw,y+rh)
                 elif not bracket and not in_managed_group:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
                 if bracket:c.setFont('Helvetica',2.8*mm)
-                number=question.get('print_label') if question['type']=='subjective' else None
-                number=number or str(question['number'])
+                show_num = question.get('show_number', True) if question['type'] == 'subjective' else True
+                if question['type'] == 'subjective' and show_num:
+                    from .merged_questions import label as _question_label
+                    number = question.get('print_label') or _question_label(question)
+                elif question['type'] != 'subjective':
+                    number = str(question['number'])
+                else:
+                    number = ''
                 if question['type']=='subjective' and region_index>0:
                     number='续'+number
+                header_top = 6.0
                 note_extra=0.0
                 if question['type']=='subjective':
+                    from .objective_groups import subjective_header_height
                     q_note='' if region_index>0 else question.get('note','')
                     num_font=9.0
-                    if question.get('print_label') and not q_note:
+                    if show_num and question.get('print_label') and not q_note:
                         label_width=pdfmetrics.stringWidth(number,FONT,9)
                         num_font=min(9,9*(rw-3)*mm/max(1,label_width))
-                    note_extra=_draw_header_note(c,h,x+1.5,y+4.1,number,q_note,max(12.0,rw-3.0),num_font,8.5) if q_note else (_draw_header_note(c,h,x+1.0,y+4.1,number,'',max(12.0,rw-3.0),num_font,8.5) or 0.0)
-                    note_extra=subjective_note_extra_height(number,q_note,rw)
+                    if region_index > 0 or show_num or (q_note and q_note.strip()):
+                        if q_note:
+                            _draw_header_note(c,h,x+1.5,y+4.1,number,q_note,max(12.0,rw-3.0),num_font,8.5)
+                        elif number:
+                            _draw_header_note(c,h,x+1.0,y+4.1,number,'',max(12.0,rw-3.0),num_font,8.5)
+                        header_top, note_extra = subjective_header_height(True if region_index > 0 else show_num, number, q_note, rw)
+                    else:
+                        header_top, note_extra = 2.0, 0.0
                 else:
                     c.drawString((x+1)*mm,(h-y-(3.2 if tight else 3.8 if bracket else 5))*mm,number)
                 if question['type']!='subjective':
@@ -420,13 +437,13 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setStrokeColorRGB(.7,.7,.7)
                     style=question.get('style','none' if background_id else 'line')
                     if question.get('content_html'):
-                        text_height=rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-8.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
+                        text_height=rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
                     else:text_height=0
-                    body_top=y+7.0+note_extra+text_height
-                    body_bottom=y+rh-1.5-(min(max(0.0,rh-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
+                    body_top=y+header_top+1.0+note_extra+text_height
+                    body_bottom=y+rh-1.5-(min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
                     if style=='line' and body_top<=body_bottom:
                         region_lines=region.get('lines')
-                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-9)/7.2))))
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((rh-header_top-3.0)/7.2))))
                         if strict and not 1<=lines<=100:raise ValueError('横线行数应为1至100')
                         lines=max(1,min(100,lines))
                         for ly in np.linspace(body_top,body_bottom,lines):c.line((x+1.5)*mm,(h-ly)*mm,(x+rw-1.5)*mm,(h-ly)*mm)
@@ -434,14 +451,14 @@ def pdf(template, only_page=None, *, strict=True):
                         cell=float(question.get('cell_size',8))
                         if strict and not 4<=cell<=20:raise ValueError('作文格大小应为4至20毫米')
                         cell=max(4.0,min(20.0,cell))
-                        grid_top=y+6.5+note_extra+text_height
-                        cols=max(0,int((rw-3)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-8.0)/cell))
+                        grid_top=y+header_top+0.5+note_extra+text_height
+                        cols=max(0,int((rw-3)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-header_top-2.0)/cell))
                         for row in range(rows):
                             for col in range(cols):c.rect((x+1.5+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
                     c.setStrokeColorRGB(0,0,0)
                     custom_img_box=question.get('image_box') if isinstance(question.get('image_box'),dict) and all(isinstance(question['image_box'].get(k),(int,float)) for k in ('x','y','width','height')) else None
-                    image_height=0 if custom_img_box else (min(max(0.0,rh-8.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
-                    if question.get('content_html'):rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-8.5-note_extra-image_height))*mm,c,(x+1.5)*mm,(h-y-6.0-note_extra)*mm,**text_options,allow_overflow=not strict)
+                    image_height=0 if custom_img_box else (min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
+                    if question.get('content_html'):rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-header_top-2.5-note_extra-image_height))*mm,c,(x+1.5)*mm,(h-y-header_top-note_extra)*mm,**text_options,allow_overflow=not strict)
                     if question.get('image_asset_id'):
                         from .storage import materialize
                         asset=None
@@ -456,7 +473,7 @@ def pdf(template, only_page=None, *, strict=True):
                                 ih=max(4.0,min(float(rh)-iy,float(custom_img_box['height'])))
                                 c.drawImage(str(asset),(x+ix)*mm,(h-(y+iy+ih))*mm,width=iw*mm,height=ih*mm,preserveAspectRatio=True,anchor='c',mask='auto')
                             else:
-                                c.drawImage(str(asset),(x+1.5)*mm,(h-y-rh+1.5)*mm,width=max(1.0,(rw-3))*mm,height=max(1.0,min(max(1.0,rh-8.5-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                                c.drawImage(str(asset),(x+1.5)*mm,(h-y-rh+1.5)*mm,width=max(1.0,(rw-3))*mm,height=max(1.0,min(max(1.0,rh-header_top-2.5-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
         for left,top,right,bottom in major_frames.values():
             c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
         if template.get('column_frame'):

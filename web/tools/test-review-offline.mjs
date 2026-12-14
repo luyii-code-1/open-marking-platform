@@ -12,12 +12,14 @@ async function sourceUrl(name,replacements={}){
   const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
   return `data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`
 }
+const qnUrl=await sourceUrl('questionNumbers.ts')
 const interactionUrl=await sourceUrl('reviewInteraction.ts')
 const storeUrl=await sourceUrl('reviewStore.ts',{"'./reviewInteraction'":JSON.stringify(interactionUrl)}),store=await import(storeUrl)
 const {syncReviewRecords,reviewTransport}=await import(await sourceUrl('reviewSync.ts',{"'./reviewStore'":JSON.stringify(storeUrl)}))
 const owner='teacher-1',question={id:'q1',number:1,type:'subjective',points:10,step:.5},template={id:'t1',name:'题卡',group_id:'g1',revision:1}
 const task=id=>({id,question_id:'q1',status:'claimed',score_revision:0})
-const projectsModule=await sourceUrl('reviewProjects.ts',{"'./mergeQuestions'":JSON.stringify(await sourceUrl('mergeQuestions.ts'))})
+const mergeUrl=await sourceUrl('mergeQuestions.ts',{"'./questionNumbers'":JSON.stringify(qnUrl)})
+const projectsModule=await sourceUrl('reviewProjects.ts',{"'./mergeQuestions'":JSON.stringify(mergeUrl),"'./questionNumbers'":JSON.stringify(qnUrl)})
 const {withCachedProjects,projectQuestions,localProjectId}=await import(projectsModule)
 const legacy={template,question,status:'draft'}
 const archived={template:{...template,id:'t2',project_id:'p2',project_name:'期中',exam_status:'completed'},question,status:'draft'}

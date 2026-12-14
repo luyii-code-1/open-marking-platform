@@ -1,6 +1,9 @@
+import type { Question, QuestionNumber } from './api'
 import { estimatePrefixWidthPt } from './richTextSmart'
 
 export type SubBlankStyle = 'half_paren' | 'full_paren' | 'circle' | 'right_paren' | 'dot' | 'none'
+export type BlankTreeMode = 'continuous' | 'hierarchical' | 'dotted'
+export type BlankContStyle = 'dot' | 'half_paren' | 'full_paren' | 'right_paren' | 'none'
 
 export type FillBlankItem = {
   id: string
@@ -24,6 +27,40 @@ export type FillBlankConfig = {
   items: FillBlankItem[]
 }
 
+export type BlankCard = {
+  id: string
+  prefixText: string
+  lengthMm: number
+  fillEnd?: boolean
+  suffixText: string
+  customLabel?: string
+}
+
+export type BlankRow = {
+  id: string
+  lineHeightPt?: number
+  cards: BlankCard[]
+}
+
+export type BlankGroup = {
+  id: string
+  titlePrefix: string
+  rows: BlankRow[]
+}
+
+export type BlankTreeConfig = {
+  mode: BlankTreeMode
+  startNumber: number
+  contStyle: BlankContStyle
+  subStyle: SubBlankStyle
+  defaultLengthMm: number
+  lineHeightPt: number
+  afterPt: number
+  fontSizePt?: number
+  hangIndent: boolean
+  groups: BlankGroup[]
+}
+
 const CIRCLE_CHARS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳']
 
 export function formatSubLabel(index: number, style: SubBlankStyle, startNumber = 1): string {
@@ -44,6 +81,22 @@ export function formatSubLabel(index: number, style: SubBlankStyle, startNumber 
   }
 }
 
+export function formatContLabel(n: QuestionNumber, style: BlankContStyle): string {
+  const text = String(n)
+  switch (style) {
+    case 'dot':
+      return text.includes('.') ? `${text} ` : `${text}.`
+    case 'half_paren':
+      return `(${text})`
+    case 'full_paren':
+      return `（${text}）`
+    case 'right_paren':
+      return `${text})`
+    case 'none':
+      return ''
+  }
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -52,7 +105,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
-function answerLineHtml(item: FillBlankItem): string {
+function answerLineHtml(item: { lengthMm: number; fillEnd?: boolean }): string {
   if (item.fillEnd) {
     return '<span data-answer-line="end" contenteditable="false" aria-label="答题线铺到行末">&nbsp;</span>'
   }
@@ -110,6 +163,179 @@ export function buildFillBlankHtml(config: FillBlankConfig, baseFontSizePt = 9):
       })
       const body = chunks.join('  ')
       return `<p data-line-leading="${leading}" style="${styles.join('; ')}">${body}</p>`
+    })
+    .join('')
+}
+
+export const makeBlankCard = (lengthMm = 26, customLabel?: string): BlankCard => ({
+  id: crypto.randomUUID(),
+  prefixText: '',
+  lengthMm,
+  suffixText: '',
+  ...(customLabel !== undefined ? { customLabel } : {}),
+})
+
+export function createInitialBlankTree(
+  question?: Pick<Question, 'number' | 'group_items'> | null,
+): BlankTreeConfig {
+  const defaultLengthMm = 26
+  const base = {
+    contStyle: 'dot' as BlankContStyle,
+    subStyle: 'half_paren' as SubBlankStyle,
+    defaultLengthMm,
+    lineHeightPt: 26,
+    afterPt: 4,
+    hangIndent: true,
+  }
+
+  if (question?.group_items?.length) {
+    const items = question.group_items
+    const hasDotted = items.some(it => typeof it.number === 'string' && it.number.includes('.'))
+    if (hasDotted) {
+      const byMajor = new Map<string, typeof items>()
+      for (const it of items) {
+        const prefix = String(it.number).split('.')[0] || '1'
+        const list = byMajor.get(prefix) || []
+        list.push(it)
+        byMajor.set(prefix, list)
+      }
+      const groups: BlankGroup[] = [...byMajor.entries()].map(([prefix, list]) => {
+        const rows: BlankRow[] = []
+        for (let i = 0; i < list.length; i += 3) {
+          rows.push({
+            id: crypto.randomUUID(),
+            cards: list.slice(i, i + 3).map(it => makeBlankCard(defaultLengthMm)),
+          })
+        }
+        return { id: crypto.randomUUID(), titlePrefix: prefix, rows }
+      })
+      return {
+        ...base,
+        mode: 'dotted',
+        startNumber: Number(String(items[0].number).split('.')[0]) || 1,
+        groups,
+      }
+    }
+    const startNumber = typeof items[0].number === 'number' ? items[0].number : 1
+    const isSeq = items.every((it, idx) => it.number === startNumber + idx)
+    const rows: BlankRow[] = []
+    for (let i = 0; i < items.length; i += 3) {
+      rows.push({
+        id: crypto.randomUUID(),
+        cards: items.slice(i, i + 3).map(it => makeBlankCard(defaultLengthMm, isSeq ? undefined : String(it.number))),
+      })
+    }
+    return {
+      ...base,
+      mode: 'continuous',
+      startNumber,
+      groups: [{ id: crypto.randomUUID(), titlePrefix: `${startNumber}.`, rows }],
+    }
+  }
+
+  if (question && typeof question.number === 'string' && question.number.includes('.')) {
+    const major = Number(question.number.split('.')[0]) || 1
+    return {
+      ...base,
+      mode: 'dotted',
+      startNumber: major,
+      groups: [
+        {
+          id: crypto.randomUUID(),
+          titlePrefix: String(major),
+          rows: [
+            { id: crypto.randomUUID(), cards: [makeBlankCard(26), makeBlankCard(26)] },
+            { id: crypto.randomUUID(), cards: [makeBlankCard(26)] },
+          ],
+        },
+      ],
+    }
+  }
+
+  const startNum = typeof question?.number === 'number' && question.number >= 1 ? question.number : 1
+  return {
+    ...base,
+    mode: 'hierarchical',
+    startNumber: startNum,
+    groups: [
+      {
+        id: crypto.randomUUID(),
+        titlePrefix: `${startNum}.`,
+        rows: [
+          { id: crypto.randomUUID(), cards: [makeBlankCard(26), makeBlankCard(26)] },
+        ],
+      },
+    ],
+  }
+}
+
+export function computeTreeLabels(config: BlankTreeConfig): Map<string, string> {
+  const map = new Map<string, string>()
+  let contSeq = config.startNumber
+  config.groups.forEach((group, gIdx) => {
+    const majorPrefix = group.titlePrefix.replace(/[.。．、]+$/, '').trim() || String(config.startNumber + gIdx)
+    let subIdx = 0
+    for (const row of group.rows) {
+      for (const card of row.cards) {
+        if (card.customLabel !== undefined && card.customLabel.trim() !== '') {
+          map.set(card.id, card.customLabel.trim())
+        } else if (config.mode === 'continuous') {
+          map.set(card.id, formatContLabel(contSeq, config.contStyle))
+        } else if (config.mode === 'dotted') {
+          map.set(card.id, formatContLabel(`${majorPrefix}.${subIdx + 1}`, config.contStyle))
+        } else {
+          map.set(card.id, formatSubLabel(subIdx, config.subStyle, 1))
+        }
+        contSeq += 1
+        subIdx += 1
+      }
+    }
+  })
+  return map
+}
+
+export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt = 9): string {
+  const flatRows: { group: BlankGroup; row: BlankRow; rowIdxInGroup: number }[] = []
+  for (const group of config.groups) {
+    group.rows.forEach((row, rowIdxInGroup) => {
+      if (row.cards.length) flatRows.push({ group, row, rowIdxInGroup })
+    })
+  }
+  if (!flatRows.length) return ''
+
+  const labels = computeTreeLabels(config)
+  const fontSize = config.fontSizePt && config.fontSizePt >= 6 && config.fontSizePt <= 36 ? config.fontSizePt : baseFontSizePt
+  const afterPt = Math.max(0, Math.min(36, Math.round((config.afterPt ?? 4) * 10) / 10))
+
+  return flatRows
+    .map(({ group, row, rowIdxInGroup }, flatIdx) => {
+      const leading = Math.max(fontSize, Math.min(72, Math.round(row.lineHeightPt ?? config.lineHeightPt ?? 26)))
+      const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
+      const hangPt = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize) : 0
+
+      const styles: string[] = [
+        `line-height: ${leading}pt`,
+        `margin-bottom: ${flatIdx === flatRows.length - 1 ? 0 : afterPt}pt`,
+      ]
+      if (config.fontSizePt) styles.push(`font-size: ${fontSize}pt`)
+      if (hangPt > 0) {
+        styles.push(`margin-left: ${hangPt}pt`)
+        if (rowIdxInGroup === 0) styles.push(`text-indent: -${hangPt}pt`)
+      }
+
+      const chunks = row.cards.map((card, cardIdx) => {
+        const sub = labels.get(card.id) || ''
+        const parts: string[] = []
+        if (config.mode === 'hierarchical' && rowIdxInGroup === 0 && cardIdx === 0 && prefix) {
+          parts.push(escapeHtml(prefix))
+        }
+        if (sub) parts.push(escapeHtml(sub))
+        if (card.prefixText) parts.push(escapeHtml(card.prefixText))
+        parts.push(answerLineHtml(card))
+        if (card.suffixText) parts.push(escapeHtml(card.suffixText))
+        return parts.join('')
+      })
+      return `<p data-line-leading="${leading}" style="${styles.join('; ')}">${chunks.join('  ')}</p>`
     })
     .join('')
 }

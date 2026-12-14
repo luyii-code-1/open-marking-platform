@@ -8,6 +8,7 @@ SCANNER_DIAGNOSTICS_VERSION = 'scanner-diagnostics-v1'
 PERF_INDEXES_VERSION = 'perf-indexes-v1'
 LOG_RETENTION_VERSION = 'log-retention-v1'
 LOGIN_ATTEMPTS_VERSION = 'login-attempts-v1'
+SPLIT_SCORING_VERSION = 'split-scoring-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -101,3 +102,6 @@ def initialize(db):
             )""")
             connection.execute('CREATE INDEX IF NOT EXISTS password_login_attempts_expiry ON password_login_attempts(expires_at)')
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOGIN_ATTEMPTS_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (SPLIT_SCORING_VERSION,)).fetchone():
+            connection.execute('ALTER TABLE review_results ADD COLUMN IF NOT EXISTS sub_scores_json text')
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (SPLIT_SCORING_VERSION,))

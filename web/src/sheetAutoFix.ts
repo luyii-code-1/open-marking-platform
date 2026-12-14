@@ -1,5 +1,6 @@
-import type { ObjectiveGroup, PrintNote, Question, Region, Template } from './api'
+import type { ObjectiveGroup, PrintNote, Question, QuestionNumber, Region, Template } from './api'
 import { layoutObjectiveGroup, syncObjectiveGroups } from './objectiveLayout'
+import { isValidQuestionNumber, nextQuestionNumber, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
 import {
   SHEET_BODY_BOTTOM,
   allColumnBounds,
@@ -62,35 +63,45 @@ export function autoResolveTemplateIssues(source: Template): {
   }
 
   // 2. Fix duplicate question numbers & invalid scoring steps / non-positive points
-  const seenNumbers = new Set<number>()
-  let maxNumber = working.questions.reduce((max, q) => {
-    const nums = q.parts ? q.parts.map(p => p.number) : [q.number]
-    return Math.max(max, ...nums)
-  }, 0)
+  const seenNumbers = new Set<string>()
+  let maxNumber = nextQuestionNumber(working.questions.flatMap(questionAllNumbers)) - 1
   let dupFixed = 0
   let stepFixed = 0
   working.questions = working.questions.map(q => {
     let next = { ...q }
-    if (!next.parts?.length) {
-      if (!Number.isInteger(next.number) || next.number < 1 || seenNumbers.has(next.number)) {
+    if (!next.parts?.length && !next.group_items?.length) {
+      if (!isValidQuestionNumber(next.number) || seenNumbers.has(questionNumberStr(next.number))) {
         maxNumber += 1
         next.number = maxNumber
         dupFixed++
       }
-      seenNumbers.add(next.number)
-    } else {
-      next.parts = next.parts.map(part => {
-        if (!Number.isInteger(part.number) || part.number < 1 || seenNumbers.has(part.number)) {
+      seenNumbers.add(questionNumberStr(next.number))
+    } else if (next.group_items?.length) {
+      next.group_items = next.group_items.map(item => {
+        if (!isValidQuestionNumber(item.number) || seenNumbers.has(questionNumberStr(item.number))) {
           maxNumber += 1
           dupFixed++
-          seenNumbers.add(maxNumber)
+          seenNumbers.add(String(maxNumber))
+          return { ...item, number: maxNumber }
+        }
+        seenNumbers.add(questionNumberStr(item.number))
+        return item
+      })
+      next.number = next.group_items[0]?.number ?? next.number
+      next.points = Math.round(next.group_items.reduce((sum, item) => sum + Math.round(Number(item.points || 0) * 100), 0)) / 100
+    } else if (next.parts?.length) {
+      next.parts = next.parts.map(part => {
+        if (!isValidQuestionNumber(part.number) || seenNumbers.has(questionNumberStr(part.number))) {
+          maxNumber += 1
+          dupFixed++
+          seenNumbers.add(String(maxNumber))
           return { ...part, number: maxNumber }
         }
-        seenNumbers.add(part.number)
+        seenNumbers.add(questionNumberStr(part.number))
         return part
       })
       next.number = next.parts[0]?.number ?? next.number
-      next.points = next.parts.reduce((sum, p) => sum + Number(p.points || 0), 0)
+      next.points = Math.round(next.parts.reduce((sum, p) => sum + Math.round(Number(p.points || 0) * 100), 0)) / 100
     }
     if (next.type === 'subjective' && !working.statistics_mode && !next.parts?.length) {
       if (!(Number(next.points) > 0)) {
@@ -240,7 +251,7 @@ export function autoResolveTemplateIssues(source: Template): {
   const blocks: FlowBlock[] = []
   ;(working.objective_groups || []).forEach((grp, idx) => {
     const members = working.questions.filter(q => q.type !== 'subjective' && q.choice_group === grp.id)
-    const firstNum = members.length ? Math.min(...members.map(q => q.number)) : 10000 + idx
+    const firstKey = members.length ? Math.min(...members.map(q => questionSortKey(q.number)[0] || 0)) : 10000 + idx
     const col = columnBounds(working, Math.max(1, Math.min(sides, grp.page || 1)), grp.x)
     blocks.push({
       kind: 'group',
@@ -249,7 +260,7 @@ export function autoResolveTemplateIssues(source: Template): {
       panel: col.panel,
       y: grp.y,
       height: grp.height,
-      orderWeight: firstNum,
+      orderWeight: firstKey,
     })
   })
 
@@ -258,6 +269,8 @@ export function autoResolveTemplateIssues(source: Template): {
     q.regions.forEach((r, rIndex) => {
       const p = Math.max(1, Math.min(sides, r.page || 1))
       const col = columnBounds(working, p, r.x)
+      const sk = questionSortKey(q.number)
+      const weight = ((sk[0] || 0) * 1000 + (sk[1] || 0)) * 100 + rIndex
       blocks.push({
         kind: 'subj',
         qid: q.id,
@@ -266,7 +279,7 @@ export function autoResolveTemplateIssues(source: Template): {
         panel: col.panel,
         y: r.y,
         height: r.height,
-        orderWeight: q.number * 100 + rIndex,
+        orderWeight: weight,
       })
     })
   })

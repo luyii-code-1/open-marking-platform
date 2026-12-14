@@ -15,6 +15,7 @@ import {
   UndoOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
+import type { Question } from './api'
 import { FillBlankGeneratorModal } from './FillBlankGeneratorModal'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -212,6 +213,7 @@ export type RichEditorProps = {
   textStyle?: React.CSSProperties
   availableWidthMm?: number
   availableHeightMm?: number
+  question?: Question
   onRequestClose?: () => void
   onApplyMeta?: (meta: { lines?: number; points?: number }) => void
   extraToolbar?: React.ReactNode
@@ -276,7 +278,7 @@ function restore(root: HTMLElement, mark: Bookmark | null) {
   return range
 }
 
-type OpenPopover = null | 'paragraph' | 'line' | 'symbol' | 'enclosure' | 'table' | 'color' | 'highlight' | 'smart'
+type OpenPopover = null | 'paragraph' | 'line' | 'symbol' | 'enclosure' | 'table' | 'color' | 'highlight' | 'smart' | 'style' | 'insert'
 
 export function RichEditor({
   value,
@@ -286,6 +288,7 @@ export function RichEditor({
   autoFocus = false,
   textStyle,
   availableWidthMm = 180,
+  question,
   onRequestClose,
   onApplyMeta,
   extraToolbar,
@@ -1466,13 +1469,10 @@ export function RichEditor({
 
   const defaultFontLabel = paperFonts.find(f => f.value === paperFont(String(textStyle?.fontFamily || 'OMP Sans')))?.label || '黑体'
 
-  const toolbar = (
-    <Space size={4} wrap className="rich-tools" onPointerDownCapture={() => remember()}>
-      <span className="rich-tools-group">
-        {tool('撤销 (Ctrl+Z)', () => undo(), <UndoOutlined />)}
-        {tool('重做 (Ctrl+Y)', () => undo(true), <RedoOutlined />)}
-      </span>
-      <span className="rich-tools-group">
+  const stylePanel = (
+    <Space direction="vertical" size={10} className="rich-tool-panel" style={{ minWidth: 260 }}>
+      <label>
+        字体
         <select
           aria-label="字体"
           value={font}
@@ -1489,120 +1489,61 @@ export function RichEditor({
             </option>
           ))}
         </select>
-        <label>
-          字号
-          <input
-            ref={sizeInputRef}
-            type="number"
-            min={6}
-            max={36}
-            step={0.5}
-            aria-label="字号（磅）"
-            value={fontSize}
-            disabled={readOnly}
-            onChange={event => {
-              const val = Number(event.target.value)
-              setFontSize(val)
-              if (Number.isFinite(val) && val >= 6 && val <= 36 && Math.abs(val - Math.round(val)) < 1e-6) {
-                // Apply immediately on stepper clicks for preset-like integer changes when input is valid
-              }
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                commitFontSize(fontSize)
-                editor.current?.focus({ preventScroll: true })
-              }
-            }}
-          />
-          <select
-            aria-label="常用字号"
-            style={{ width: 58 }}
-            value={fontSizePresets.includes(fontSize) ? String(fontSize) : ''}
-            disabled={readOnly}
-            onChange={event => {
-              const v = Number(event.target.value)
-              if (v) commitFontSize(v)
-            }}
-          >
-            <option value="" disabled>
-              磅
-            </option>
-            {fontSizePresets.map(pt => (
-              <option key={pt} value={pt}>
-                {pt}pt
-              </option>
-            ))}
-          </select>
-        </label>
-      </span>
-      <span className="rich-tools-group">
+      </label>
+      <Space wrap size={4}>
         {tool('粗体 (Ctrl+B)', () => command('bold'), <BoldOutlined />, formats.bold)}
         {tool('斜体 (Ctrl+I)', () => command('italic'), <ItalicOutlined />, formats.italic)}
         {tool('下划线 (Ctrl+U)', () => command('underline'), <UnderlineOutlined />, formats.underline)}
         {tool('删除线', () => command('strikeThrough'), <StrikethroughOutlined />, formats.strikeThrough)}
         {tool('上标', () => command('superscript'), undefined, formats.superscript)}
         {tool('下标', () => command('subscript'), undefined, formats.subscript)}
-      </span>
-      <span className="rich-tools-group">
-        <Popover trigger="click" title="文字颜色" open={openPopover === 'color'} onOpenChange={open => setOpenPopover(open ? 'color' : null)} content={colorPanel}>
-          <Button size="small" disabled={readOnly} onMouseDown={preserve} aria-label="文字颜色" title="文字颜色">
-            <span className="rich-color-btn">A<span className="rich-color-bar" style={{ background: textColor }} /></span>
-          </Button>
-        </Popover>
-        <Popover trigger="click" title="文字底色" open={openPopover === 'highlight'} onOpenChange={open => setOpenPopover(open ? 'highlight' : null)} content={highlightPanel}>
-          <Button size="small" disabled={readOnly} onMouseDown={preserve} aria-label="文字底色" title="文字底色">
-            <span className="rich-color-btn">底<span className="rich-color-bar" style={{ background: activeHighlight || highlight }} /></span>
-          </Button>
-        </Popover>
         {tool('清除格式', clearFormat, <ClearOutlined />)}
-      </span>
-      <span className="rich-tools-group">
+      </Space>
+      <Divider style={{ margin: '2px 0' }} />
+      <div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>文字颜色</Typography.Text>
+        <div style={{ marginTop: 4 }}>{colorPanel}</div>
+      </div>
+      <div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>文字底色</Typography.Text>
+        <div style={{ marginTop: 4 }}>{highlightPanel}</div>
+      </div>
+    </Space>
+  )
+
+  const paragraphCombinedPanel = (
+    <Space direction="vertical" size={10} className="rich-tool-panel" style={{ minWidth: 290 }}>
+      <Space wrap size={4}>
         {tool('左对齐', () => blockStyle('text-align', 'left'), <AlignLeftOutlined />)}
         {tool('居中', () => blockStyle('text-align', 'center'), <AlignCenterOutlined />)}
         {tool('右对齐', () => blockStyle('text-align', 'right'), <AlignRightOutlined />)}
         {tool('两端对齐', () => blockStyle('text-align', 'justify'))}
+        {tool('编号列表', () => command('insertOrderedList'), <OrderedListOutlined />, formats.insertOrderedList)}
+        {tool('项目符号', () => command('insertUnorderedList'), <UnorderedListOutlined />, formats.insertUnorderedList)}
+      </Space>
+      <Space wrap size={4}>
         {tool('首行/悬挂缩进 (Tab)', smartFirstLineOrHang)}
         {tool('减少缩进 (Shift+Tab)', () => indent(-18))}
         {tool('增加缩进', () => indent(18))}
-        {tool('编号列表', () => command('insertOrderedList'), <OrderedListOutlined />, formats.insertOrderedList)}
-        {tool('项目符号', () => command('insertUnorderedList'), <UnorderedListOutlined />, formats.insertUnorderedList)}
-      </span>
-      <span className="rich-tools-group">
-        <label>
-          行距
-          <select
-            aria-label="当前行距"
-            value={currentLeading}
-            disabled={readOnly}
-            onChange={event => setLineHeight(event.target.value)}
-          >
-            <option value="">跟随整卡（{baseLeading} 磅）</option>
-            {[...new Set([Math.ceil(fontSize || baseFontSize), 13, 16, 18, 20, 22, 24, 28, 32, 36, 42, 48, 60, 72, ...(currentLeading ? [Number(currentLeading)] : [])])]
-              .filter(points => Number.isFinite(points) && points >= 6 && points <= 72)
-              .sort((a, b) => a - b)
-              .map(points => (
-                <option key={points} value={String(points)}>
-                  {points} 磅
-                </option>
-              ))}
-          </select>
-        </label>
-        <Popover trigger="click" title="段落设置" open={openPopover === 'paragraph'} onOpenChange={openParagraph} content={paragraphPanel}>
-          {tool('段落设置', () => {})}
-        </Popover>
-      </span>
-      <span className="rich-tools-group">
-        <Popover trigger="click" title="答题横线" open={openPopover === 'line'} onOpenChange={open => setOpenPopover(open ? 'line' : null)} content={linePanel}>
-          {tool('横线', () => {})}
-        </Popover>
-        <Popover
-          trigger="click"
-          title="序号与特殊符号"
-          open={openPopover === 'symbol'}
-          onOpenChange={open => setOpenPopover(open ? 'symbol' : null)}
-          content={
-            <div className="rich-tool-panel">
+        <Button size="small" disabled={readOnly} onMouseDown={preserve} onClick={runAutoIndent}>
+          自动缩进
+        </Button>
+      </Space>
+      <Divider style={{ margin: '2px 0' }} />
+      {paragraphPanel}
+    </Space>
+  )
+
+  const insertPanel = (
+    <div style={{ maxWidth: 360 }}>
+      <Tabs
+        size="small"
+        items={[
+          { key: 'line', label: '横线', children: linePanel },
+          {
+            key: 'symbol',
+            label: '序号/符号',
+            children: (
               <Tabs
                 size="small"
                 items={symbolGroups.map(group => ({
@@ -1619,16 +1560,83 @@ export function RichEditor({
                   ),
                 }))}
               />
-            </div>
-          }
+            ),
+          },
+          { key: 'enclosure', label: '带圈文字', children: enclosurePanel },
+          { key: 'table', label: '表格', children: tablePanel },
+        ]}
+      />
+    </div>
+  )
+
+  const toolbar = (
+    <Space size={4} wrap className="rich-tools" onPointerDownCapture={() => remember()}>
+      <span className="rich-tools-group">
+        {tool('撤销 (Ctrl+Z)', () => undo(), <UndoOutlined />)}
+        {tool('重做 (Ctrl+Y)', () => undo(true), <RedoOutlined />)}
+      </span>
+      <span className="rich-tools-group">
+        <label>
+          字号
+          <select
+            aria-label="常用字号"
+            style={{ width: 66 }}
+            value={String(fontSize)}
+            disabled={readOnly}
+            onChange={event => {
+              const v = Number(event.target.value)
+              if (v) commitFontSize(v)
+            }}
+          >
+            {[...new Set([...fontSizePresets, ...(Number.isFinite(fontSize) ? [fontSize] : [])])].sort((a, b) => a - b).map(pt => (
+              <option key={pt} value={String(pt)}>
+                {pt}pt
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          行距
+          <select
+            aria-label="当前行距"
+            value={currentLeading}
+            disabled={readOnly}
+            onChange={event => setLineHeight(event.target.value)}
+          >
+            <option value="">整卡({baseLeading}pt)</option>
+            {[...new Set([Math.ceil(fontSize || baseFontSize), 13, 16, 18, 20, 22, 24, 28, 32, 36, 42, 48, 60, 72, ...(currentLeading ? [Number(currentLeading)] : [])])]
+              .filter(points => Number.isFinite(points) && points >= 6 && points <= 72)
+              .sort((a, b) => a - b)
+              .map(points => (
+                <option key={points} value={String(points)}>
+                  {points} 磅
+                </option>
+              ))}
+          </select>
+        </label>
+      </span>
+      <span className="rich-tools-group">
+        {tool('粗体 (Ctrl+B)', () => command('bold'), <BoldOutlined />, formats.bold)}
+        {tool('上标', () => command('superscript'), undefined, formats.superscript)}
+        {tool('下标', () => command('subscript'), undefined, formats.subscript)}
+        <Popover trigger="click" title="文字样式与颜色" open={openPopover === 'style'} onOpenChange={open => setOpenPopover(open ? 'style' : null)} content={stylePanel}>
+          <Button size="small" disabled={readOnly} onMouseDown={preserve}>样式 ▾</Button>
+        </Popover>
+        <Popover trigger="click" title="对齐、缩进与段落" open={openPopover === 'paragraph'} onOpenChange={openParagraph} content={paragraphCombinedPanel}>
+          <Button size="small" disabled={readOnly} onMouseDown={preserve}>段落 ▾</Button>
+        </Popover>
+      </span>
+      <span className="rich-tools-group">
+        <Popover
+          trigger="click"
+          title="插入内容"
+          open={openPopover === 'insert' || openPopover === 'enclosure'}
+          onOpenChange={open => setOpenPopover(open ? 'insert' : null)}
+          content={insertPanel}
         >
-          {tool('序号 / 符号', () => {})}
-        </Popover>
-        <Popover trigger="click" title="带圈文字" open={openPopover === 'enclosure'} onOpenChange={openEnclosurePopover} content={enclosurePanel}>
-          {tool('带圈文字', () => {}, undefined, editingEnclosure)}
-        </Popover>
-        <Popover trigger="click" title="表格" open={openPopover === 'table'} onOpenChange={open => setOpenPopover(open ? 'table' : null)} content={tablePanel}>
-          {tool('表格', () => {}, <TableOutlined />)}
+          <Button size="small" icon={<TableOutlined />} disabled={readOnly} onMouseDown={preserve}>
+            插入 ▾
+          </Button>
         </Popover>
         <Button
           size="small"
@@ -1645,11 +1653,6 @@ export function RichEditor({
         </Button>
       </span>
       <span className="rich-tools-group rich-tools-smart">
-        <Tooltip title="正文首行缩进 2 字，题号/小问自动悬挂对齐并清理段首多余空格">
-          <Button size="small" disabled={readOnly} onMouseDown={preserve} onClick={runAutoIndent}>
-            自动缩进
-          </Button>
-        </Tooltip>
         <Tooltip title="一键清理杂项、识别空白/小问/表格/公式并自动缩进排版 (Ctrl+Shift+F)">
           <Button size="small" type="primary" ghost icon={<ThunderboltOutlined />} disabled={readOnly} onMouseDown={preserve} onClick={runAutoFormat}>
             自动排版
@@ -1658,7 +1661,7 @@ export function RichEditor({
         <Popover trigger="click" title="智能识别与辅助" open={openPopover === 'smart'} onOpenChange={open => setOpenPopover(open ? 'smart' : null)} content={smartPanel}>
           <Badge count={smartHintsCount} size="small" offset={[-2, 2]}>
             <Button size="small" disabled={readOnly} onMouseDown={preserve}>
-              智能识别
+              智能 ▾
             </Button>
           </Badge>
         </Popover>
@@ -1779,6 +1782,7 @@ export function RichEditor({
           open={fillGenOpen}
           baseFontSize={baseFontSize}
           availableWidthMm={availableWidthMm}
+          question={question}
           onCancel={() => setFillGenOpen(false)}
           onApply={(generatedHtml, mode) => {
             setFillGenOpen(false)

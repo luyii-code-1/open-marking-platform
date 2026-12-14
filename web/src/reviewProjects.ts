@@ -1,5 +1,6 @@
 import type {ReviewRecord} from './reviewStore'
 import {questionLabel} from './mergeQuestions'
+import {compareQuestionLabels} from './questionNumbers'
 
 export type ProjectFilter = 'in_progress' | 'pending_review' | 'completed' | 'all'
 export type ReviewProject = {
@@ -47,5 +48,5 @@ export function projectQuestions(online:AssignedQuestion[], cached?:Map<string,A
   for (const row of online) rows.set(questionKey(row),{...row,cached:rows.has(questionKey(row))})
   return [...rows.values()].sort((a,b)=>(b.arbitration_pending||0)-(a.arbitration_pending||0)
     || (a.subject_name||'').localeCompare(b.subject_name||'','zh-CN')
-    || a.template_name.localeCompare(b.template_name,'zh-CN') || parseInt(a.question_label)-parseInt(b.question_label))
+    || a.template_name.localeCompare(b.template_name,'zh-CN') || compareQuestionLabels(a.question_label, b.question_label))
 }

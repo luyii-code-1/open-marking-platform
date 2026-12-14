@@ -2,7 +2,7 @@ import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { Alert, App, Card, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { Alert, App, Card, Checkbox, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
@@ -15,8 +15,10 @@ import { ApiError, download, newQuestion, request, send, type Question, type Row
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
+import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr } from './questionNumbers'
+import { SubjectiveGroupBar } from './SubjectiveGroupModal'
 import { moveObjectiveGroup } from './objectiveLayout'
-import { applyQuestionMeta, editSheetText, planQuestionMerge } from './sheetEditing'
+import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge } from './sheetEditing'
 import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
@@ -454,7 +456,7 @@ export function TeacherTemplateWorkbench({
 
   function patchQuestion(patch: Partial<Question>) {
     if (!question) return
-    if (patch.number && value.questions.some(q => q.id !== question.id && questionNumbers(q).includes(patch.number!))) {
+    if (patch.number && value.questions.some(q => q.id !== question.id && questionNumbers(q).some(n => questionNumberStr(n) === questionNumberStr(patch.number)))) {
       message.warning('题号重复，已在画布高亮标注')
     }
     const updated = value.questions.map(q => (q.id === question.id ? { ...q, ...patch } : q))
@@ -467,14 +469,14 @@ export function TeacherTemplateWorkbench({
   function combine() {
     const targets = mergeIds.filter(id => {
       const q = value.questions.find(item => item.id === id)
-      return q && q.type === 'subjective' && !q.parts
+      return q && q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length
     })
     try {
-      const plan = planQuestionMerge(value, targets)
+      const plan = planSubjectiveGroupMerge(value, targets)
       const q = plan.question
       modal.confirm({
-        title: `合并第 ${questionLabel(q)} 题？`,
-        content: `合并后共 ${q.points} 分，每份答卷只录一个总分。评阅方式、评分步长和双评允许差值沿用第 ${q.number} 题的设置。`,
+        title: `合并为单框主观题组 ${questionLabel(q)}？`,
+        content: `合并后共 ${q.points} 分，可在框内统一编辑内容并整框拖动；阅卷分配池中支持统一给分或灵活拆合给分。`,
         onOk: () => {
           const questions = plan.apply(draft.value)
           if (!questions || !draft.row.can_edit || draft.conflicts.length) {
@@ -485,7 +487,7 @@ export function TeacherTemplateWorkbench({
           setQuestionId(q.id)
           setMergeIds([])
           setDraw(false)
-          setPage(q.regions[0].page)
+          if (q.regions[0]) setPage(q.regions[0].page)
         },
       })
     } catch (e) {
@@ -494,7 +496,7 @@ export function TeacherTemplateWorkbench({
   }
 
   function addSubjective() {
-    const num = Math.max(0, ...value.questions.flatMap(questionNumbers)) + 1
+    const num = nextQuestionNumber(value.questions.flatMap(questionNumbers))
     const starter = initialSubjectiveRegion(value, page)
     const q = { ...newQuestion(num), regions: starter ? [starter] : [] }
     change({ questions: [...value.questions, q] })
@@ -505,9 +507,12 @@ export function TeacherTemplateWorkbench({
   }
 
   const question = value.questions.find(q => q.id === questionId)
-  const subjective = value.questions.filter(q => q.type === 'subjective').sort((a, b) => a.number - b.number)
+  const subjective = value.questions.filter(q => q.type === 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
   const validSubIds = mergeIds.filter(id => subjective.some(q => q.id === id))
-  const mergeableIds = validSubIds.filter(id => !subjective.find(q => q.id === id)?.parts)
+  const mergeableIds = validSubIds.filter(id => {
+    const item = subjective.find(q => q.id === id)
+    return item && !item.parts && !item.print_parts && !item.group_items?.length
+  })
   const notes = value.print_notes || []
   const note = notes.find(n => n.id === noteId && n.page === page)
   const total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
@@ -938,16 +943,32 @@ export function TeacherTemplateWorkbench({
                       <Button size="small" type="primary" icon={<PlusOutlined />} disabled={readOnly || saving} onClick={addSubjective}>
                         {value.sides === 2 ? `添加主观题（${page === 2 ? '背面' : '正面'}）` : '添加主观题'}
                       </Button>
+                      <SubjectiveGroupBar
+                        template={value}
+                        page={page}
+                        disabled={readOnly || saving}
+                        onApplyQuestions={questions => change({ questions })}
+                        onSelectQuestion={(id, targetPage) => select(id, false, targetPage)}
+                      />
                     </Space>
                     {question?.type === 'subjective' && !question.parts && !question.print_parts && (
                       <div className="subj-note-quick">
-                        <Text style={{ fontSize: 12 }}>第 {question.print_label || question.number} 题说明文字</Text>
+                        <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
+                          <Text style={{ fontSize: 12 }}>第 {question.print_label || questionLabel(question)} 题说明文字</Text>
+                          <Checkbox
+                            disabled={readOnly || saving}
+                            checked={question.show_number !== false}
+                            onChange={e => patchQuestion({ show_number: e.target.checked })}
+                          >
+                            显示系统题号
+                          </Checkbox>
+                        </Space>
                         <Input
                           size="small"
                           allowClear
                           maxLength={500}
                           disabled={readOnly || saving}
-                          placeholder="渲染在题号后面（如：本小题满分12分）"
+                          placeholder="渲染在题框顶部（如：本小题满分12分）"
                           value={question.note || ''}
                           onChange={e => patchQuestion({ note: e.target.value })}
                         />
@@ -978,7 +999,7 @@ export function TeacherTemplateWorkbench({
                             设分
                           </Button>
                           <Button size="small" disabled={saving || mergeableIds.length < 2} onClick={combine}>
-                            合并
+                            合并为题组
                           </Button>
                           <Popconfirm
                             title={`删除选中的 ${validSubIds.length} 道主观题？`}
@@ -1016,10 +1037,13 @@ export function TeacherTemplateWorkbench({
                       columns={[
                         {
                           title: '题号',
-                          width: 92,
+                          width: 102,
                           render: (_, q) => (
                             <Space size={4}>
                               <span>{questionLabel(q)}</span>
+                              {!!q.group_items?.length && (
+                                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>题组</Tag>
+                              )}
                               {q.regions.length ? (
                                 <Tag style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>
                                   {[...new Set(q.regions.map(r => (r.page === 1 ? '正' : '背')))].join('/')}
@@ -1037,7 +1061,7 @@ export function TeacherTemplateWorkbench({
                             <InputNumber
                               size="small"
                               aria-label={'第' + q.number + '题分值'}
-                              disabled={readOnly || saving || !!q.parts}
+                              disabled={readOnly || saving || !!q.parts || !!q.group_items?.length}
                               min={0.01}
                               precision={2}
                               value={q.points}
@@ -1355,7 +1379,7 @@ export function TeacherTemplateWorkbench({
           editText({ kind: 'question', id: question.id, index })
         }}
         onSplit={() => {
-          if (!question?.parts) return
+          if (!question?.parts && !question?.group_items?.length) return
           change({ questions: value.questions.flatMap(q => (q.id === question.id ? splitQuestions(q) : [q])) })
           setSettingsOpen(false)
           setMergeIds([])

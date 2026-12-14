@@ -4,7 +4,8 @@ import { Table } from './DataTable'
 import {Button} from './Button'
 import {AnswerEntry} from './AnswerEntry'
 import {answersComplete,completeAnswerMap} from './answerEntryLogic'
-import {send,type Row,type Template,type Question} from './api'
+import {send,type Row,type Template,type Question,type QuestionNumber} from './api'
+import {compareQuestionNumbers} from './questionNumbers'
 
 type ScoringTemplate = Template & { scoring_revision?: number }
 type Key = Pick<Question,'id'|'answer'|'rule'>
@@ -13,8 +14,8 @@ type ScoringPreview = {
   affected_submissions:number
   changed_scores:number
   changed_totals:number
-  question_changes:{id:string;number:number;before:Omit<Key,'id'>;after:Omit<Key,'id'>}[]
-  rows:{id:string;candidate_number:string;before:number|null;after:number;score_changes:{number:number;before:number|null;after:number}[]}[]
+  question_changes:{id:string;number:QuestionNumber;before:Omit<Key,'id'>;after:Omit<Key,'id'>}[]
+  rows:{id:string;candidate_number:string;before:number|null;after:number;score_changes:{number:QuestionNumber;before:number|null;after:number}[]}[]
 }
 
 function keyDescription({answer,rule}:Omit<Key,'id'>){
@@ -58,7 +59,7 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
   const [questionId,setQuestionId]=useState('')
   const [base,setBase]=useState<ReturnType<typeof scoringBase>>()
   const [json,setJson]=useState(''),[reason,setReason]=useState(''),[report,setReport]=useState<ScoringPreview>(),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),{message}=App.useApp()
-  const missing=template.questions.filter(q=>q.type!=='subjective'&&!q.answer?.length).sort((a,b)=>a.number-b.number)
+  const missing=template.questions.filter(q=>q.type!=='subjective'&&!q.answer?.length).sort((a,b)=>compareQuestionNumbers(a.number,b.number))
   const [filling,setFilling]=useState(false),[keyQuestions,setKeyQuestions]=useState<Question[]>([])
   async function saveKey(){
     setBusy(true)

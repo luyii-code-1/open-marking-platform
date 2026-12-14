@@ -124,7 +124,8 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
     if math.ceil(data['full_score']/score_step)>200:raise HTTPException(422,'分数段最多200段，请增大分段间隔')
     card=require(db,group_id,'groups');template=require(db,card['template_id'],'templates')
     subject=require(db,card['subject_id'],'subjects');project=require(db,subject['project_id'],'projects')
-    questions=sorted(template.get('questions',[]),key=lambda q:q['number'])
+    from .question_numbers import question_sort_key
+    questions=sorted(template.get('questions',[]),key=lambda q:question_sort_key(q['number']))
     subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
     page_cache={};students=[]
     for row in data['students']:
@@ -140,7 +141,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                         selected.extend(page_cache[pid].get('selections',{}).get(q['id'],[]))
                 answers[q['id']]=sorted(set(selected))
         students.append({**row,'answers':answers})
-    return {**data,'students':students,'question_definitions':questions,'rank_limits':limits,'score_step':score_step,
+    return {**data,'students':students,'question_definitions':questions,'question_groups':data.get('question_groups',[]),'rank_limits':limits,'score_step':score_step,
             'title':' · '.join((project['name'],subject['name'],card['name']))}
 
 
@@ -168,10 +169,13 @@ def class_cohorts(students):
 def tables(data):
     from .analysis import rounded
     qs=data['question_definitions'];students=data['students'];objective=[q for q in qs if q['type']!='subjective'];subjective=[q for q in qs if q['type']=='subjective']
+    multi_groups=[g for g in (data.get('question_groups') or []) if len(g.get('question_labels') or []) >= 2]
     identity=[leaf('candidate_number','准考证号',18),leaf('name','姓名',12),leaf('grade','年级',12),leaf('class_name','行政班级',14),leaf('state','状态',12)]
     totals=[leaf('total','全卷'),leaf('objective','客观题'),leaf('subjective','主观题')]
     if any('converted_score' in row for row in students):totals.append(leaf('converted','赋分'))
     item_columns=[*identity,group('成绩汇总',totals)]
+    if multi_groups:
+        item_columns.append(group('大题汇总', [leaf(f"grp-{g.get('major')}", f"{g['label']}（{g['points']:g}分）", 16) for g in multi_groups]))
     for q in qs:
         cols=[leaf(q['id'],'得分',24 if q['type']=='subjective' else 10)]
         if q['type']!='subjective':cols.append(leaf(q['id']+'-answer','作答（答案'+(''.join(q.get('answer',[])) or '待录入')+'）',17))
@@ -180,6 +184,12 @@ def tables(data):
     for row in sorted(students,key=lambda r:(str(r.get('grade') or ''),r['class_name'],r['candidate_number'])):
         value={k:row.get(k) for k in ('candidate_number','name','grade','class_name')}
         value.update(state=STATUS_NAMES[row['status']],total=row['total'] if has_answer(row) else None,objective=subtotal(row,objective),subjective=subtotal(row,subjective),converted=row.get('converted_score') if has_answer(row) else None)
+        for g in multi_groups:
+            lbls = g['question_labels']
+            value[f"grp-{g.get('major')}"] = (
+                round(sum(row['scores'][lbl] for lbl in lbls), 2)
+                if has_answer(row) and all(row['scores'].get(lbl) is not None for lbl in lbls) else None
+            )
         for q in qs:
             value[q['id']]=score(row,q)
             if q['type']!='subjective':value[q['id']+'-answer']=(''.join(row['answers'][q['id']]) or '留空') if has_answer(row) and q['id'] in row['answers'] else None
@@ -212,6 +222,22 @@ def tables(data):
                 count=sum((len(a)>1 if option=='多选' else len(a)==0 if option=='留空' else option in a) for a in answers)
                 value[option+'-count']=count;value[option+'-rate']=percent(count,len(answers))
         analyzed.append(value)
+    for g in multi_groups:
+        analyzed.append({
+            'question': f"{g['label']}汇总（{g['points']:g}分）",
+            'answer': None,
+            'points': g['points'],
+            'analyzed': g.get('analyzed'),
+            'respondents': None,
+            'maximum': g.get('maximum'),
+            'minimum': g.get('minimum'),
+            'average': g.get('average'),
+            'deviation': g.get('standard_deviation'),
+            'rate': g.get('score_rate'),
+            'full_rate': None,
+            'zero_rate': None,
+            'difficulty': rounded(g['average'] / g['points']) if g.get('average') is not None and g['points'] else None,
+        })
     result['questions']=ReportTable(REPORT_NAMES['questions'],question_columns,analyzed)
     key='converted_score' if data['metric']=='converted' else 'total'
     eligible=lambda rows:[r for r in rows if r['status']=='completed' and r.get(key) is not None]

@@ -22,6 +22,8 @@ async def lifespan(app):
     migrate()
     from .objective_groups import migrate_objective_groups
     migrate_objective_groups()
+    from .question_numbers import migrate_subjective_numbers
+    migrate_subjective_numbers()
     from .statistics_projects import restore_empty_project_workspaces
     restore_empty_project_workspaces()
     from .observability.requests import Journal

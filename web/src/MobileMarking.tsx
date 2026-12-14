@@ -38,7 +38,7 @@ import {
 } from './mobileZoom'
 import { ReviewImage } from './ReviewImage'
 import { loadReviewSheet } from './reviewImages'
-import { previousReview, scoreInputError, scorePresets } from './reviewInteraction'
+import { previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
 import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
@@ -125,12 +125,21 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     {} as Row,
   )
 
-  const value = scoreText.trim() !== '' && Number.isFinite(Number(scoreText)) ? Number(scoreText) : null
+  const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
+  const [activeSplitId, setActiveSplitId] = useState<string>('')
+  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 2 ? task.split_items : []
+  const isSplit = splitItems.length >= 2
+  const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
+  const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim() !== '' && Number.isFinite(Number(scoreText)) ? Number(scoreText) : null)
   const [reportedRecord, setReportedRecord] = useState<ReviewRecord | null>(null)
   const reported = task?.status === 'reported'
   const record = workspace.records.find(r => r.task.id === task?.id) || (reported ? reportedRecord : null)
   const template = templates.find(t => t.id === templateId)
   const question = record?.question || template?.questions.find(q => q.id === questionId)
+  const effectivePoints = typeof task?.pool_points === 'number' ? task.pool_points : (question?.points ?? 0)
+  const effectiveStep = typeof task?.pool_step === 'number' ? task.pool_step : (question?.step ?? 0.5)
+  const effectiveLabel = task?.pool_label || (question ? questionLabel(question) : '')
+  const effectiveReviewMode = task?.review_mode || question?.review_mode || 'single'
   const group = groups.data.find(g => g.id === template?.group_id)
   const subject = subjects.data.find(s => s.id === group?.subject_id)
   const project = projects.data.find(p => p.id === subject?.project_id)
@@ -252,9 +261,27 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setQuestionId(row.question.id)
     setTask(row.task)
     setReportedRecord(null)
-    const text = row.draftText ?? String(row.draft ?? '')
-    setScoreText(text)
-    setScoreError(text ? scoreInputError(text, row.question.points, row.question.step) : '')
+    const items: SplitItem[] = row.task.scoring_mode === 'split' && Array.isArray(row.task.split_items) ? row.task.split_items : []
+    if (items.length >= 2) {
+      const nextSub: Record<string, string> = {}
+      const serverSub = row.task.sub_scores && typeof row.task.sub_scores === 'object' ? row.task.sub_scores : {}
+      for (const it of items) {
+        nextSub[it.id] = row.draftSubScores?.[it.id] ?? (serverSub[it.id] != null ? String(serverSub[it.id]) : '')
+      }
+      setSubScoresText(nextSub)
+      setActiveSplitId(items[0].id)
+      const check = validateSplitScores(items, nextSub)
+      setScoreText(check.total !== null ? String(check.total) : '')
+      setScoreError(Object.values(nextSub).some(s => s.trim() !== '') ? check.summaryError : '')
+    } else {
+      setSubScoresText({})
+      setActiveSplitId('')
+      const text = row.draftText ?? String(row.draft ?? '')
+      const pts = typeof row.task.pool_points === 'number' ? row.task.pool_points : row.question.points
+      const st = typeof row.task.pool_step === 'number' ? row.task.pool_step : row.question.step
+      setScoreText(text)
+      setScoreError(text ? scoreInputError(text, pts, st) : '')
+    }
     setSaveState('草稿已保存')
     setFeedback('')
     setError('')
@@ -273,6 +300,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setTask(null)
     setReportedRecord(null)
     setScoreText('')
+    setSubScoresText({})
+    setActiveSplitId('')
     setScoreError('')
     setSkipWarn(false)
     setSaveState('')
@@ -398,7 +427,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setSkipWarn(false)
     setFeedback('')
     setSaveState('正在保存本地草稿')
-    setScoreError(raw && question ? scoreInputError(text, question.points, question.step) : '')
+    setScoreError(raw && question ? scoreInputError(text, effectivePoints, effectiveStep) : '')
     const version = ++saveVersion.current
     void saveReviewDraft(workspace.user.id, task.id, score, text, task.score_revision ?? 0)
       .then(saved => {
@@ -414,18 +443,55 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       })
   }
 
+  function editSplitScore(itemId: string, text: string) {
+    if (!task || !editable || !isSplit) return
+    const nextSub = { ...subScoresText, [itemId]: text }
+    setSubScoresText(nextSub)
+    setSkipWarn(false)
+    setFeedback('')
+    setSaveState('正在保存本地草稿')
+    const check = validateSplitScores(splitItems, nextSub)
+    setScoreText(check.total !== null ? String(check.total) : '')
+    setScoreError(Object.values(nextSub).some(s => s.trim() !== '') ? check.summaryError : '')
+    const version = ++saveVersion.current
+    void saveReviewDraft(workspace.user.id, task.id, check.valid ? check.total : null, check.valid && check.total !== null ? String(check.total) : '', task.score_revision ?? 0, nextSub)
+      .then(saved => {
+        if (version !== saveVersion.current) return
+        displayedDraft.current = saved
+        setSaveState('草稿已保存')
+      })
+      .catch(e => {
+        if (version === saveVersion.current) {
+          setSaveState(e instanceof ReviewStateError ? '' : '本地保存失败')
+          setError((e as Error).message)
+        }
+      })
+  }
+
   async function submit() {
     if (!task || !editable || savingDraft || submitted.current || !question) return
-    const issue = scoreInputError(scoreText, question.points, question.step)
-    if (issue || value === null) {
-      setScoreError(issue)
-      return
+    let finalValue = value
+    let numericSub: Record<string, number> | undefined
+    if (isSplit) {
+      const check = validateSplitScores(splitItems, subScoresText)
+      if (!check.valid || check.total === null || !check.numeric) {
+        setScoreError(check.summaryError)
+        return
+      }
+      finalValue = check.total
+      numericSub = check.numeric
+    } else {
+      const issue = scoreInputError(scoreText, effectivePoints, effectiveStep)
+      if (issue || finalValue === null) {
+        setScoreError(issue)
+        return
+      }
     }
     await action.run('score', async () => {
       setError('')
       setFeedback('')
       try {
-        const queued = await enqueueReview(workspace.user.id, task.id, value, task.score_revision ?? 0)
+        const queued = await enqueueReview(workspace.user.id, task.id, finalValue!, task.score_revision ?? 0, numericSub)
         submitted.current = queued.operation
         gradingSeconds.current = (Date.now() - started.current) / 1000
         setSaveState('')
@@ -695,13 +761,16 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   const subjectName = subject?.name || record?.template.subject_name || ''
   const projectName = project?.name || record?.template.project_name || template?.name || '阅卷任务'
-  const qLabel = question ? `第 ${questionLabel(question)} 题` : '阅卷中'
+  const qLabel = effectiveLabel ? `第 ${effectiveLabel} 题` : '阅卷中'
   const heading = subjectName ? `${subjectName} · ${qLabel}` : qLabel
   const myCompleted = progress.data.my_completed ?? 0
   const myTotal = progress.data.my_total ?? 0
   const myProgress = progress.data.my_progress ?? 0
-  const presets = question ? scorePresets(question.points, Math.max(step, question.step ?? 0.5)).filter(n => !scoreInputError(String(n), question.points, question.step)) : []
-  const canSubmit = !!task && editable && !savingDraft && value !== null && !scoreError && !submitted.current
+  const activeSplitItem = isSplit ? (splitItems.find(it => it.id === activeSplitId) || splitItems[0]) : null
+  const presetPts = activeSplitItem ? activeSplitItem.max_points : effectivePoints
+  const presetStep = activeSplitItem ? (activeSplitItem.step ?? 0.5) : effectiveStep
+  const presets = question ? scorePresets(presetPts, Math.max(step, presetStep)).filter(n => !scoreInputError(String(n), presetPts, presetStep)) : []
+  const canSubmit = !!task && editable && !savingDraft && (isSplit ? !!splitValidation?.valid : (value !== null && !scoreError)) && !submitted.current
   const queueStatus = record?.status === 'queued' ? '评分已保存，等待服务器确认'
     : record?.status === 'conflict' ? record.error || '评分需要核对'
     : record?.status === 'failed' ? '评分待上传，请重试' : ''
@@ -819,8 +888,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
           <aside className="m-deck" aria-label="评分板">
             <div className="m-deck-top">
               <div className="m-deck-badges">
-                <span>本题给分</span>
-                {question.review_mode === 'double' && <Tag fill="outline">双评</Tag>}
+                <span>{isSplit ? `分项给分（合 ${splitValidation?.total ?? '—'}/${effectivePoints}）` : '本题给分'}</span>
+                {effectiveReviewMode === 'double' && <Tag fill="outline">双评</Tag>}
                 {task.review_role === 'arbitration' && <Tag color="warning">仲裁</Tag>}
                 {task.regrading && <Tag color="warning">重阅</Tag>}
                 {reported && <Tag color="warning">已报告异常</Tag>}
@@ -842,35 +911,71 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                   columns={wide ? 2 : 4}
                   disabled={!editable}
                   showCheckMark={false}
-                  value={value !== null ? [String(value)] : []}
+                  value={activeSplitItem ? (subScoresText[activeSplitItem.id] ? [subScoresText[activeSplitItem.id]] : []) : (value !== null ? [String(value)] : [])}
                   options={presets.map(n => ({ label: String(n), value: String(n) }))}
                   onChange={arr => {
-                    if (arr[0] !== undefined) editScore(arr[0])
+                    if (arr[0] === undefined) return
+                    if (activeSplitItem) editSplitScore(activeSplitItem.id, arr[0])
+                    else editScore(arr[0])
                   }}
                 />
               </div>
             )}
 
-            <div className="m-actions">
-              <label className={`m-score-field${scoreError || skipWarn ? ' is-error' : ''}`}>
-                <input
-                  inputMode="decimal"
-                  type="text"
-                  autoComplete="off"
-                  readOnly={!editable}
-                  value={scoreText}
-                  aria-label={`给分，满分 ${question.points} 分`}
-                  aria-invalid={!!scoreError || skipWarn}
-                  onChange={e => editScore(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
-                      e.preventDefault()
-                      void submit()
-                    }
-                  }}
-                />
-                <span>/ {question.points}</span>
-              </label>
+            <div className="m-actions" style={isSplit ? { flexDirection: 'column', alignItems: 'stretch', gap: 8 } : undefined}>
+              {isSplit ? (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 6 }}>
+                  {splitItems.map(item => {
+                    const active = activeSplitItem?.id === item.id
+                    const err = splitValidation?.itemErrors[item.id]
+                    return (
+                      <label
+                        key={item.id}
+                        className={`m-score-field${err ? ' is-error' : ''}`}
+                        style={{
+                          borderColor: err ? '#ff4d4f' : active ? '#1677ff' : undefined,
+                          background: active ? '#f0f7ff' : undefined,
+                          padding: '4px 8px',
+                        }}
+                        onClick={() => setActiveSplitId(item.id)}
+                      >
+                        <span style={{ fontSize: 11, fontWeight: 600, marginRight: 4 }}>{item.label}</span>
+                        <input
+                          inputMode="decimal"
+                          type="text"
+                          autoComplete="off"
+                          readOnly={!editable}
+                          value={subScoresText[item.id] ?? ''}
+                          aria-label={`${item.label} 给分，满分 ${item.max_points} 分`}
+                          onFocus={() => setActiveSplitId(item.id)}
+                          onChange={e => editSplitScore(item.id, e.target.value)}
+                        />
+                        <span>/{item.max_points}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              ) : (
+                <label className={`m-score-field${scoreError || skipWarn ? ' is-error' : ''}`}>
+                  <input
+                    inputMode="decimal"
+                    type="text"
+                    autoComplete="off"
+                    readOnly={!editable}
+                    value={scoreText}
+                    aria-label={`给分，满分 ${effectivePoints} 分`}
+                    aria-invalid={!!scoreError || skipWarn}
+                    onChange={e => editScore(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
+                        e.preventDefault()
+                        void submit()
+                      }
+                    }}
+                  />
+                  <span>/ {effectivePoints}</span>
+                </label>
+              )}
               {!reported && <Button
                 color="primary"
                 size="large"

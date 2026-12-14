@@ -9,7 +9,7 @@ from .db import connect, find
 
 
 def config_signature(question, assignment):
-    fields = ['equal-v2', assignment, question.get('review_mode', 'single')]
+    fields = ['pool-v3', assignment, question.get('review_mode', 'single'), question.get('question_ids', [question['id']])]
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 

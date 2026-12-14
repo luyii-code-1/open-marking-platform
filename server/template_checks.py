@@ -2,6 +2,7 @@
 from decimal import InvalidOperation
 import math
 from . import paper
+from .question_numbers import is_valid_question_number, question_number_str, question_sort_key
 from .scoring import cents
 from .review_layout import frame_errors
 from .template_errors import TemplateValidationError
@@ -60,9 +61,11 @@ def issues(template,complete=False,*,require_answers=True):
     for index,q in enumerate(questions,1):
         label=f"第{q.get('number',index)}题："
         number=q.get('number')
-        if type(number) is not int or number<1:errors.append(label+'题号应为正整数')
-        elif number in numbers:errors.append(label+'题号重复')
-        else:numbers.add(number)
+        if not is_valid_question_number(number):errors.append(label+'题号应为正整数或小数形式（如 1.1）')
+        elif question_number_str(number) in numbers:errors.append(label+'题号重复')
+        else:numbers.add(question_number_str(number))
+        if 'show_number' in q and q['show_number'] is not None and type(q['show_number']) is not bool:
+            errors.append(label+'显示题号设置无效')
         if 'note' in q and q['note'] is not None:
             note_val=q['note']
             if not isinstance(note_val,str) or len(note_val)>500 or any(ord(c)<32 and c not in ('\n','\r','\t') for c in note_val):
@@ -75,6 +78,42 @@ def issues(template,complete=False,*,require_answers=True):
             points=cents(q.get('points',0))
             if points<0 or (complete and points==0):raise ValueError()
         except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'分值应为有限正数');points=None
+        if q.get('group_items') is not None:
+            gitems = q['group_items']
+            if q.get('type') != 'subjective' or 'parts' in q or not isinstance(gitems, list) or len(gitems) < 2:
+                errors.append(label+'主观题组至少包含两道主观小题')
+            else:
+                gnums = []
+                gpts_sum = 0
+                valid_gitems = True
+                for gi in gitems:
+                    if not isinstance(gi, dict) or not is_valid_question_number(gi.get('number')):
+                        errors.append(label+'主观题组内含无效小数或整数题号')
+                        valid_gitems = False
+                        break
+                    gnums.append(gi['number'])
+                    try:
+                        gp = cents(gi.get('points', 0))
+                        if gp <= 0:
+                            raise ValueError()
+                        gpts_sum += gp
+                    except (ValueError, TypeError, InvalidOperation, OverflowError):
+                        errors.append(label+'主观题组各小题分值应为有限正数')
+                        valid_gitems = False
+                        break
+                if valid_gitems:
+                    gkeys = [question_number_str(n) for n in gnums]
+                    if len(gkeys) != len(set(gkeys)) or gnums != sorted(gnums, key=question_sort_key):
+                        errors.append(label+'主观题组的小题号应唯一并按自然顺序排列')
+                    elif question_number_str(gnums[0]) != question_number_str(number):
+                        errors.append(label+'主观题组主框题号应与首个小题号一致')
+                    elif points is not None and gpts_sum != points:
+                        errors.append(label+'主观题组总分应等于各小题满分之和')
+                    for gk in gkeys[1:]:
+                        if gk in numbers:
+                            errors.append(label+f'题组内小题号 {gk} 与其他题目重复')
+                            break
+                        numbers.add(gk)
         if q.get('type')=='subjective':
             if template.get('paper') in ('A3','A4'):
                 errors.extend(label+error for error in frame_errors(template,q))

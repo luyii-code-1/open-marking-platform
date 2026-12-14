@@ -1,3 +1,12 @@
+export type SplitItem = {
+  id: string
+  label: string
+  max_points: number
+  step?: number
+  question_ids?: string[]
+  item_numbers?: (number | string)[]
+}
+
 export function focusScoreInput(container: Pick<HTMLElement, 'querySelector'> | null) {
   const input=container?.querySelector<HTMLInputElement>('input')
   if(!input||input.disabled)return
@@ -22,6 +31,54 @@ export function scoreInputError(raw:string,points:number,step=.5):string {
   if(!Number.isFinite(score)||score<0||score>points)return `本题满分 ${points} 分，请输入 0～${points} 分`
   if(!(step>0)||Math.round(score*100)%Math.round(step*100)!==0)return `本题按 ${step} 分递增，请调整分数`
   return ''
+}
+
+export function validateSplitScores(
+  items: SplitItem[],
+  drafts: Record<string, string>,
+): {
+  valid: boolean
+  total: number | null
+  itemErrors: Record<string, string>
+  summaryError: string
+  numeric: Record<string, number> | null
+} {
+  const itemErrors: Record<string, string> = {}
+  const numeric: Record<string, number> = {}
+  let totalCents = 0
+  let missingAny = false
+  for (const item of items) {
+    const raw = (drafts[item.id] ?? '').trim()
+    if (!raw) {
+      missingAny = true
+      continue
+    }
+    const err = scoreInputError(raw, item.max_points, item.step ?? 0.5)
+    if (err) {
+      itemErrors[item.id] = err
+    } else {
+      const val = Number(raw)
+      numeric[item.id] = val
+      totalCents += Math.round(val * 100)
+    }
+  }
+  const hasErr = Object.keys(itemErrors).length > 0
+  if (missingAny || hasErr) {
+    return {
+      valid: false,
+      total: Object.keys(numeric).length ? Math.round(totalCents) / 100 : null,
+      itemErrors,
+      summaryError: hasErr ? Object.values(itemErrors)[0] : '请填写所有分项分数',
+      numeric: null,
+    }
+  }
+  return {
+    valid: true,
+    total: Math.round(totalCents) / 100,
+    itemErrors: {},
+    summaryError: '',
+    numeric,
+  }
 }
 
 // History is displayed newest first; previous moves toward earlier reviews.

@@ -1,17 +1,51 @@
-import { useState } from 'react'
-import { App, Collapse, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, Upload } from 'antd'
+import { useEffect, useState } from 'react'
+import { App, Checkbox, Collapse, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Tag, Typography, Upload } from 'antd'
 import { Button } from './Button'
-import { DeleteOutlined } from '@ant-design/icons'
-import { request, type Question, type Row, type Template } from './api'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { request, type Question, type Row, type SubjectiveGroupItem, type Template } from './api'
 import { ReviewFrameEditor } from './ReviewFrameEditor'
 import { TagPicker } from './TagPicker'
 import { questionLabel } from './mergeQuestions'
 import { answerLetters } from './objectiveLayout'
+import { compareQuestionNumbers, parseFlexibleQuestionNumber, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
 
 export function QuestionSettings({ template, question: q, open, readOnly, onClose, onChange, onDelete, onDraw, onSplit, onText }: { template: Template; question?: Question; open: boolean; readOnly: boolean; onClose: () => void; onChange: (patch: Partial<Question>) => void; onDelete: () => void; onDraw: () => void; onSplit:()=>void;onText:()=>void }) {
   const [ruleOpen, setRuleOpen] = useState(false), [ruleText, setRuleText] = useState(''), { message } = App.useApp()
   const [frameOpen,setFrameOpen] = useState(false)
+  const [numberDraft, setNumberDraft] = useState('')
+  useEffect(() => {
+    setNumberDraft(q ? String(q.number) : '')
+  }, [q?.id, q?.number])
   if (!q) return null
+  const commitQuestionNumber = (raw: string) => {
+    const parsed = parseFlexibleQuestionNumber(raw)
+    if (parsed === null) {
+      message.warning('题号支持正整数或小数形式（如 1.1、26(1)）')
+      setNumberDraft(String(q.number))
+      return
+    }
+    if (questionNumberStr(parsed) !== questionNumberStr(q.number)) {
+      const conflict = template.questions.some(other => other.id !== q.id && questionAllNumbers(other).some(n => questionNumberStr(n) === questionNumberStr(parsed)))
+      if (conflict) {
+        message.warning(`第 ${parsed} 题已存在，请换一个题号`)
+        setNumberDraft(String(q.number))
+        return
+      }
+      onChange({ number: parsed })
+    }
+    setNumberDraft(String(parsed))
+  }
+  const updateGroupItems = (items: SubjectiveGroupItem[]) => {
+    if (items.length < 2) return
+    const sorted = [...items].sort((a, b) => compareQuestionNumbers(a.number, b.number))
+    const totalPoints = Math.round(sorted.reduce((sum, item) => sum + Math.round(Number(item.points || 0) * 100), 0)) / 100
+    onChange({
+      group_mode: 'single_box',
+      group_items: sorted,
+      number: sorted[0].number,
+      points: totalPoints,
+    })
+  }
   if (template.statistics_mode) return (
     <Drawer title={'第 '+q.number+' 题设置'} width={420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
       <Form layout="vertical" disabled={readOnly}>
@@ -31,13 +65,109 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
   const field = (key: string, fallback = 0) => typeof rule[key] === 'number' ? rule[key] as number : fallback
   return <Drawer title={q.print_label ? q.print_label + "设置" : `第 ${questionLabel(q)} 题设置`} width={420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
     <Form layout="vertical" disabled={readOnly}>
-      {q.parts?<Form.Item label="合并阅卷"><Space>第 {questionLabel(q)} 题，共 {q.points} 分<Button disabled={readOnly} onClick={onSplit}>拆分题目</Button></Space></Form.Item>:<><div className="editor-form-grid"><Form.Item label="题号"><InputNumber min={1} value={q.number} onChange={number => number && onChange({ number })} /></Form.Item><Form.Item label="分值"><InputNumber min={0.01} precision={2} value={q.points} onChange={points => points !== null && onChange({ points })} /></Form.Item></div>
-      {!q.print_parts&&<Form.Item label="题型"><TagPicker compact disabled={readOnly} value={q.type} options={[{ label: '单选题', value: 'single' }, { label: '多选题', value: 'multiple' }, { label: '主观题', value: 'subjective' }]} onChange={type => type && onChange({ type, answer: [], ...(type === 'subjective' ? { style: q.style || 'line', choice_group: undefined, shared_choice_frame: undefined, choice_style: undefined } : {}) })} /></Form.Item>}
+      {q.parts ? (
+        <Form.Item label="合并阅卷"><Space>第 {questionLabel(q)} 题，共 {q.points} 分<Button disabled={readOnly} onClick={onSplit}>拆分题目</Button></Space></Form.Item>
+      ) : q.group_items?.length ? (
+        <Form.Item label={`单框主观题组（共 ${q.group_items.length} 空 · 合计 ${q.points} 分）`}>
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
+              <Tag color="blue">单框联立：可整框拖动，在阅卷池灵活拆合给分</Tag>
+              <Button size="small" disabled={readOnly} onClick={onSplit}>拆分为独立小题</Button>
+            </Space>
+            {q.group_items.map((item, idx) => (
+              <Space key={`${item.number}-${idx}`} size={6} style={{ width: '100%' }}>
+                <Input
+                  size="small"
+                  style={{ width: 96 }}
+                  defaultValue={String(item.number)}
+                  key={`${q.id}-gi-${idx}-${item.number}`}
+                  aria-label={`第${idx + 1}个小题号`}
+                  onBlur={e => {
+                    const parsed = parseFlexibleQuestionNumber(e.target.value)
+                    if (parsed === null) {
+                      e.target.value = String(item.number)
+                      return
+                    }
+                    if (questionNumberStr(parsed) === questionNumberStr(item.number)) return
+                    const conflict = template.questions.some(other =>
+                      other.id === q.id
+                        ? q.group_items!.some((g, i) => i !== idx && questionNumberStr(g.number) === questionNumberStr(parsed))
+                        : questionAllNumbers(other).some(n => questionNumberStr(n) === questionNumberStr(parsed)),
+                    )
+                    if (conflict) {
+                      message.warning(`题号 ${parsed} 重复`)
+                      e.target.value = String(item.number)
+                      return
+                    }
+                    updateGroupItems(q.group_items!.map((g, i) => (i === idx ? { ...g, number: parsed } : g)))
+                  }}
+                  onPressEnter={e => (e.target as HTMLInputElement).blur()}
+                />
+                <InputNumber
+                  size="small"
+                  min={0.01}
+                  precision={2}
+                  style={{ width: 88 }}
+                  value={item.points}
+                  addonAfter="分"
+                  onChange={pts => {
+                    if (pts !== null && pts > 0) {
+                      updateGroupItems(q.group_items!.map((g, i) => (i === idx ? { ...g, points: pts } : g)))
+                    }
+                  }}
+                />
+                {q.group_items!.length > 2 && (
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    icon={<DeleteOutlined />}
+                    disabled={readOnly}
+                    onClick={() => updateGroupItems(q.group_items!.filter((_, i) => i !== idx))}
+                  />
+                )}
+              </Space>
+            ))}
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              disabled={readOnly}
+              onClick={() => {
+                const used = new Set(template.questions.flatMap(questionAllNumbers).map(questionNumberStr))
+                const last = q.group_items![q.group_items!.length - 1]
+                let nextNum: string | number
+                if (typeof last.number === 'string' && last.number.includes('.')) {
+                  const segs = last.number.split('.')
+                  const prefix = segs.slice(0, -1).join('.')
+                  let tail = Number(segs[segs.length - 1]) + 1
+                  while (used.has(`${prefix}.${tail}`)) tail++
+                  nextNum = `${prefix}.${tail}`
+                } else {
+                  let n = questionSortKey(last.number)[0] + 1
+                  while (used.has(String(n))) n++
+                  nextNum = n
+                }
+                updateGroupItems([...q.group_items!, { number: nextNum, points: last.points || 1 }])
+              }}
+            >
+              添加成员小题
+            </Button>
+          </Space>
+        </Form.Item>
+      ) : <><div className="editor-form-grid"><Form.Item label="题号" extra="支持 1、1.1 或 26(1)"><Input value={numberDraft} onChange={e => setNumberDraft(e.target.value)} onBlur={() => commitQuestionNumber(numberDraft)} onPressEnter={() => commitQuestionNumber(numberDraft)} /></Form.Item><Form.Item label="分值"><InputNumber min={0.01} precision={2} value={q.points} onChange={points => points !== null && onChange({ points })} /></Form.Item></div>
+      {!q.print_parts&&<Form.Item label="题型"><TagPicker compact disabled={readOnly} value={q.type} options={[{ label: '单选题', value: 'single' }, { label: '多选题', value: 'multiple' }, { label: '主观题', value: 'subjective' }]} onChange={type => type && onChange({ type, answer: [], ...(type === 'subjective' ? { show_number: q.show_number ?? false, style: q.style || 'line', choice_group: undefined, shared_choice_frame: undefined, choice_style: undefined } : {}) })} /></Form.Item>}
       </>}
       {q.type === 'subjective' && !q.parts && !q.print_parts && (
-        <Form.Item label="说明文字" extra="可选，直接渲染在题号后面（如：本小题满分12分）。">
-          <Input allowClear maxLength={500} placeholder="可选，渲染在题号后面" value={q.note || ''} onChange={e => onChange({ note: e.target.value })} />
-        </Form.Item>
+        <>
+          <Form.Item extra="默认关闭，避免与正文或说明中的自定义题号（如 26(1)）重复。">
+            <Checkbox checked={q.show_number !== false} onChange={e => onChange({ show_number: e.target.checked })}>
+              在题卡框角显示系统题号
+            </Checkbox>
+          </Form.Item>
+          <Form.Item label="说明文字" extra="可选，直接渲染在题框顶部（如：本小题满分12分）。">
+            <Input allowClear maxLength={500} placeholder="可选，渲染在题框顶部" value={q.note || ''} onChange={e => onChange({ note: e.target.value })} />
+          </Form.Item>
+        </>
       )}
       {q.type !== 'subjective' ? <>
         <Form.Item label="选项数"><TagPicker compact disabled={readOnly} value={q.options} options={[3, 4, 5, 6, 7].map(n => ({ label: `${n} 项`, value: n }))} onChange={options => options && onChange({ options, answer: q.answer.filter(a => answerLetters.indexOf(a) < options) })} /></Form.Item>

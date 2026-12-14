@@ -29,7 +29,7 @@ export async function syncReviewRecords(owner:string,transport:ReviewTransport,n
   if(capabilities.status!==200||!capabilities.body.protocols.includes(1))return {state:'upgrade',sent,profile:me.body,message:'服务器尚不支持当前离线评分协议，记录已保留'}
   for(const record of due){
     const operation=record.operation!
-    const result=await request(`/tasks/${record.task.id}/score`,{score:operation.score,idempotency_key:operation.id,base_score_revision:operation.revision,offline_protocol:operation.protocol})
+    const result=await request(`/tasks/${record.task.id}/score`,{score:operation.score,...(operation.sub_scores?{sub_scores:operation.sub_scores}:{}),idempotency_key:operation.id,base_score_revision:operation.revision,offline_protocol:operation.protocol})
     if(transient(result.status)){
       await recordUploadFailure(record,result.status?`服务器暂不可用（${result.status}）`:'无法连接服务器',now())
       continue

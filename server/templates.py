@@ -18,13 +18,14 @@ from .asset_access import authorized_assets
 from .template_checks import issues,asset_ids
 from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
+from .question_numbers import normalize_definition_numbers
 
 router=APIRouter()
 _render_slots=threading.BoundedSemaphore(4)
 _preview_cache_lock=threading.Lock()
 _preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str]]=OrderedDict()
 _PREVIEW_CACHE_MAX=64
-DEFINITION_FIELDS=('name','subtitle','font_size','leading','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','questions')
+DEFINITION_FIELDS=('name','subtitle','font_size','leading','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','subjective_number_migrated','questions')
 
 
 @router.get('/templates/versions')
@@ -91,7 +92,7 @@ def save_draft_in_db(db,group_id,identifier,body,current):
                      external_trials=(old or {}).get('external_trials', {}))
     value.setdefault('notice_template','standard-v1')
     from .sheet_style import defaults
-    defaults(value);prepare_questions(value)
+    defaults(value);normalize_definition_numbers(value);prepare_questions(value)
     if 'objective_groups' not in value:
         from .objective_groups import ensure_objective_groups
         ensure_objective_groups(value)

@@ -152,6 +152,27 @@ export function SingleSubjectOverview({
           />
         </Card>
       )}
+      {Array.isArray(data?.question_groups) && data.question_groups.length > 0 && (
+        <Card size="small" title="大题自动归组汇总">
+          <Table<Row>
+            rowKey={row => String(row.major ?? row.label)}
+            loading={res.loading}
+            dataSource={data.question_groups}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: '大题', dataIndex: 'label', fixed: 'left', width: 100 },
+              { title: '包含题号', dataIndex: 'question_labels', render: (v: string[]) => Array.isArray(v) ? v.join('、') : '—' },
+              { title: '满分', dataIndex: 'points', render: v => v ?? '—' },
+              { title: '均分', dataIndex: 'mean', render: v => v ?? '—' },
+              { title: '得分率', dataIndex: 'score_rate', render: v => v != null ? `${v}%` : '—' },
+              { title: '最高分', dataIndex: 'maximum', render: v => v ?? '—' },
+              { title: '最低分', dataIndex: 'minimum', render: v => v ?? '—' },
+              { title: '标准差', dataIndex: 'std', render: v => v ?? '—' },
+            ]}
+          />
+        </Card>
+      )}
       {schools.length > 1 && (
         <Card size="small" title="各校单科成绩对比">
           <Table<Row>

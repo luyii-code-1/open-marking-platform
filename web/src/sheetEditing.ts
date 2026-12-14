@@ -1,6 +1,6 @@
 import type { Question, Template } from './api'
 import { same } from './draftSaver'
-import { mergeQuestions } from './mergeQuestions'
+import { mergeQuestions, mergeToSubjectiveGroup } from './mergeQuestions'
 import { syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 
 export type TextTarget = { kind: 'question' | 'note'; id: string; index: number }
@@ -64,11 +64,19 @@ export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: { l
   return { questions: synced.questions }
 }
 
-export function planQuestionMerge(sheet: Template, ids: string[]) {
+function planMerge(
+  sheet: Template,
+  ids: string[],
+  merge: (rows: Question[], ids: string[]) => Question,
+  syncHeight = false,
+) {
   const selected = new Set(ids)
   const targets = (value: Template) => value.questions.filter(item => selected.has(item.id))
   const original = targets(sheet)
-  const question = mergeQuestions(original, ids)
+  const rawMerged = merge(original, ids)
+  const question = syncHeight
+    ? syncSubjectiveQuestionHeights({ ...sheet, questions: [rawMerged] }, new Set([rawMerged.id])).questions[0]
+    : rawMerged
   return {
     question,
     apply(current: Template) {
@@ -76,4 +84,12 @@ export function planQuestionMerge(sheet: Template, ids: string[]) {
       return current.questions.flatMap(item => item.id === question.id ? [question] : selected.has(item.id) ? [] : [item])
     },
   }
+}
+
+export function planQuestionMerge(sheet: Template, ids: string[]) {
+  return planMerge(sheet, ids, mergeQuestions, false)
+}
+
+export function planSubjectiveGroupMerge(sheet: Template, ids: string[]) {
+  return planMerge(sheet, ids, mergeToSubjectiveGroup, true)
 }

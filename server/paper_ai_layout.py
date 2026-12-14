@@ -11,6 +11,7 @@ from . import paper, sheet_style
 from .ai_question_units import major_subjective_label, validate_subjective_units
 from .omr import dimensions, panels
 from .paper_fonts import FONT
+from .question_numbers import format_number_ranges, parse_flexible_question_number, question_number_str, question_sort_key
 from .richtext import layout as rich_layout
 from .subjective_layout import required_height
 from .template_checks import issues
@@ -109,10 +110,13 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
     for question in questions:
         if not isinstance(question, dict):
             raise ValueError('每道试题应为一个对象')
-        number = _integer(question.get('number'), 1, 9999, '题号')
-        if number in numbers:
+        number = parse_flexible_question_number(question.get('number'))
+        if number is None:
+            raise ValueError('题号应为正整数或小数形式（如 1.1）')
+        num_key = question_number_str(number)
+        if num_key in numbers:
             raise ValueError(f'第 {number} 题重复，请合并同题的小问或续页')
-        numbers.add(number)
+        numbers.add(num_key)
         label = f'第 {number} 题'
         kind = question.get('type')
         if statistics:
@@ -164,7 +168,7 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
     notes = body.get('notes', [])
     if not isinstance(notes, list) or len(notes) > 12:
         raise ValueError('待核对事项应为不超过 12 项的列表')
-    spec = dict(questions=sorted(result, key=lambda q: q['number']),
+    spec = dict(questions=sorted(result, key=lambda q: question_sort_key(q['number'])),
                 notes=list(dict.fromkeys(_plain(note, 120, '待核对事项') for note in notes)))
     if not statistics and ('subjective_units' in body or (require_subjective_units and not forced)
                            and any(question['type'] == 'subjective' for question in result)):
@@ -260,16 +264,7 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
 
 
 def _number_text(numbers):
-    groups = []
-    start = end = numbers[0]
-    for number in numbers[1:]:
-        if number == end + 1:
-            end = number
-        else:
-            groups.append(str(start) if start == end else f'{start}–{end}')
-            start = end = number
-    groups.append(str(start) if start == end else f'{start}–{end}')
-    return '、'.join(groups)
+    return format_number_ranges(numbers)
 
 
 def _print_style(data):
@@ -327,6 +322,7 @@ def _new_questions(template, spec, statistics):
             question.update(options=options, choice_style='compact')
         else:
             question.update(_print_style(data))
+            question['show_number'] = old.get('show_number', False)
             if 'label' in data:
                 question['print_label'] = data['label']
         result.append((question, data))

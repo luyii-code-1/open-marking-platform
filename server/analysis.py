@@ -1,4 +1,5 @@
 from .merged_questions import label as question_label
+from .question_numbers import major_question_key, question_all_numbers, question_sort_key
 import json
 import math
 import re
@@ -105,7 +106,39 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     questions=[]
     for q in template['questions']:
         values=[r['scores'][question_label(q)] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
-        questions.append({'id':q['id'],'number':question_label(q) if q.get('parts') else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
+        questions.append({'id':q['id'],'number':question_label(q) if (q.get('parts') or q.get('group_items')) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
+    group_buckets={}
+    for q in template['questions']:
+        major, mlabel = major_question_key(q)
+        gkey = major if major is not None else question_label(q)
+        bucket = group_buckets.setdefault(gkey, {'major': major, 'label': f'第 {mlabel} 题' if major is not None else str(mlabel), 'questions': []})
+        bucket['questions'].append(q)
+    question_groups=[]
+    for _, bucket in sorted(group_buckets.items(), key=lambda pair: question_sort_key(pair[0])):
+        g_qs = sorted(bucket['questions'], key=lambda item: question_sort_key(item.get('number')))
+        item_count = sum(len(question_all_numbers(item)) for item in g_qs)
+        if item_count < 2:
+            continue
+        g_labels = [question_label(item) for item in g_qs]
+        g_points = round(sum(float(item.get('points', 0)) for item in g_qs), 2)
+        g_values = []
+        for r in unique_rows:
+            if r['status'] == 'duplicate_subject' or (not include_absent and r['status'] == 'absent'):
+                continue
+            r_scores = r.get('scores') or {}
+            if all(r_scores.get(lbl) is not None for lbl in g_labels):
+                g_values.append(round(sum(float(r_scores[lbl]) for lbl in g_labels), 2))
+        stats = describe(g_values, g_points, pass_ratio, excellent_ratio)
+        question_groups.append({
+            'major': bucket['major'],
+            'label': bucket['label'],
+            'question_labels': g_labels,
+            'item_count': item_count,
+            'points': g_points,
+            **stats,
+            'mean': stats['average'],
+            'std': stats['standard_deviation'],
+        })
     eligible=[r for r in unique_rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
     rank_eligible=[r for r in scope_rows if effective_value(r) is not None and (include_absent or r['status']!='absent')]
     # Competition ranks: ties share their rank and the next rank has a gap.
@@ -139,7 +172,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
             school_buckets.setdefault(sc,[]).append(row)
     schools_summary=[{'school':sc,**summarize(cohort)} for sc,cohort in sorted(school_buckets.items())]
     is_pub=bool(group.get('frozen'))
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'distribution':distribution,'students':ranked}
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'question_groups':question_groups,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')
@@ -602,7 +635,8 @@ def question_score_table(db, group, students, title):
     for row in students:
         labels.update(row['scores'])
     # Older submissions can refer to a previous template with different printed numbers.
-    labels = sorted(labels, key=lambda label: tuple(map(int, re.findall(r'\d+', label))))
+    from .question_numbers import question_sort_key
+    labels = sorted(labels, key=question_sort_key)
     headings = ['准考证号', '姓名', '班级', '状态', '总分', '赋分']
     for label in labels:
         combined = '～' in label or '、' in label

@@ -8,7 +8,7 @@ import { useAction } from './useAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Progress, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
-import { focusScoreInput, previousReview, scoreInputError, scorePresets } from './reviewInteraction'
+import { focusScoreInput, previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useUnsavedChanges } from './useNavigation'
@@ -24,7 +24,12 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const templateResource = useResource<Template[]>('/templates', []), templates = {...templateResource, data: [...new Map([...workspace.records.map(r=>({...r.template,questions:[r.question]} as Template)),...templateResource.data].map(t=>[t.id,t])).values()].filter(t => !groupId || t.group_id === groupId)}, groups=useResource<Row[]>('/groups',[]), subjects=useResource<Row[]>('/subjects',[]), projects=useResource<Row[]>('/projects',[]), assignments = useResource<Row[]>('/assignments', [])
   const [templateId, setTemplateId] = useState(initialTemplateId || ''), [questionId, setQuestionId] = useState(initialQuestionId || ''), [task, setTask] = useState<Row | null>(null), [history, setHistory] = useState<Row[]>([])
   const [scoreText,setScoreText]=useState(''),[scoreError,setScoreError]=useState('')
-  const value=scoreText.trim()!==''&&Number.isFinite(Number(scoreText))?Number(scoreText):null
+  const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
+  const [activeSplitId, setActiveSplitId] = useState<string>('')
+  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 2 ? task.split_items : []
+  const isSplit = splitItems.length >= 2
+  const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
+  const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim()!==''&&Number.isFinite(Number(scoreText))?Number(scoreText):null)
   const [step, setStep] = useState(.5), [error, setError] = useState(''), [skipWarn, setSkipWarn] = useState(false), [automatic, setAutomatic] = useState(true), [osd, setOsd] = useState<{text:string}|null>(null), [zoom, setZoom] = useState(1), [contrast, setContrast] = useState(1)
   const started = useRef(Date.now()), [count, setCount] = useState(0), [seconds, setSeconds] = useState(0), { message } = App.useApp()
   const historyVersion=useRef(0),historyContext=useRef('');historyContext.current=`${templateId}:${questionId}`
@@ -34,6 +39,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const reported=task?.status==='reported'
   const record=workspace.records.find(r=>r.task.id===task?.id)||(reported?reportedRecord:null)
   const template = templates.data.find(t => t.id === templateId), question = record?.question||template?.questions.find(q => q.id === questionId)
+  const effectivePoints = typeof task?.pool_points === 'number' ? task.pool_points : (question?.points ?? 0)
+  const effectiveStep = typeof task?.pool_step === 'number' ? task.pool_step : (question?.step ?? 0.5)
+  const effectiveLabel = task?.pool_label || (question ? questionLabel(question) : '')
+  const effectiveReviewMode = task?.review_mode || question?.review_mode || 'single'
   const group=groups.data.find(g=>g.id===template?.group_id),subject=subjects.data.find(s=>s.id===group?.subject_id),project=projects.data.find(p=>p.id===subject?.project_id)
   const published=group?.frozen!==undefined?Boolean(group.frozen):Boolean((progress.data as Row|undefined)?.published)
   const reopened=!published&&Boolean(((group as Row|undefined)?.reopened_at&&(group as Row|undefined)?.published_at)||(progress.data as Row|undefined)?.reopened)
@@ -66,11 +75,29 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     displayedDraft.current=row.status==='draft'?row:null
     ++saveVersion.current;submitted.current=null;started.current=Date.now();setTemplateId(row.template.id);setQuestionId(row.question.id);setTask(row.task)
     setReportedRecord(null)
-    const text=row.draftText??String(row.draft??'')
-    setScoreText(text);setScoreError(text?scoreInputError(text,row.question.points,row.question.step):'')
+    const items: SplitItem[] = row.task.scoring_mode === 'split' && Array.isArray(row.task.split_items) ? row.task.split_items : []
+    if (items.length >= 2) {
+      const nextSub: Record<string, string> = {}
+      const serverSub = row.task.sub_scores && typeof row.task.sub_scores === 'object' ? row.task.sub_scores : {}
+      for (const it of items) {
+        nextSub[it.id] = row.draftSubScores?.[it.id] ?? (serverSub[it.id] != null ? String(serverSub[it.id]) : '')
+      }
+      setSubScoresText(nextSub)
+      setActiveSplitId(items[0].id)
+      const v = validateSplitScores(items, nextSub)
+      setScoreText(v.total !== null ? String(v.total) : '')
+      setScoreError(Object.values(nextSub).some(s => s.trim() !== '') ? v.summaryError : '')
+    } else {
+      setSubScoresText({})
+      setActiveSplitId('')
+      const text=row.draftText??String(row.draft??'')
+      const pts = typeof row.task.pool_points === 'number' ? row.task.pool_points : row.question.points
+      const st = typeof row.task.pool_step === 'number' ? row.task.pool_step : row.question.step
+      setScoreText(text);setScoreError(text?scoreInputError(text,pts,st):'')
+    }
     setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0});setZoom(1)
   }
-  function clearTask(){++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setScoreError('');setSkipWarn(false);setSaveState('')}
+  function clearTask(){++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setSubScoresText({});setActiveSplitId('');setScoreError('');setSkipWarn(false);setSaveState('')}
   function showReported(id:string){
     if(task?.id!==id||!record)return
     ++saveVersion.current
@@ -153,7 +180,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(!task||!editable)return
     const raw=text.trim(),score=raw&&Number.isFinite(Number(raw))?Number(raw):null
     setScoreText(text);setSkipWarn(false);setSaveState('正在保存本地草稿')
-    setScoreError(raw&&question?scoreInputError(text,question.points,question.step):'')
+    setScoreError(raw&&question?scoreInputError(text,effectivePoints,effectiveStep):'')
     const version=++saveVersion.current
     void saveReviewDraft(workspace.user.id,task.id,score,text,task.score_revision??0).then(saved=>{
       if(version===saveVersion.current){displayedDraft.current=saved;setSaveState('本地草稿已保存')}
@@ -161,16 +188,49 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       if(version===saveVersion.current){setSaveState(e instanceof ReviewStateError?'':'本地保存失败');setError((e as Error).message)}
     })
   }
+  function editSplitScore(itemId: string, text: string) {
+    if (!task || !editable || !isSplit) return
+    const nextSub = { ...subScoresText, [itemId]: text }
+    setSubScoresText(nextSub)
+    setSkipWarn(false)
+    setSaveState('正在保存本地草稿')
+    const check = validateSplitScores(splitItems, nextSub)
+    setScoreText(check.total !== null ? String(check.total) : '')
+    setScoreError(Object.values(nextSub).some(s => s.trim() !== '') ? check.summaryError : '')
+    const version = ++saveVersion.current
+    void saveReviewDraft(workspace.user.id, task.id, check.valid ? check.total : null, check.valid && check.total !== null ? String(check.total) : '', task.score_revision ?? 0, nextSub).then(saved => {
+      if (version === saveVersion.current) { displayedDraft.current = saved; setSaveState('本地草稿已保存') }
+    }).catch(e => {
+      if (version === saveVersion.current) { setSaveState(e instanceof ReviewStateError ? '' : '本地保存失败'); setError((e as Error).message) }
+    })
+  }
   async function submit() {
     if(!task||!editable||submitted.current===task.id)return
     if(!question)return
-    const issue=scoreInputError(scoreText,question.points,question.step)
-    if(issue||value===null){setScoreError(issue);refocusScore();return}
+    let finalValue = value
+    let numericSub: Record<string, number> | undefined
+    if (isSplit) {
+      const check = validateSplitScores(splitItems, subScoresText)
+      if (!check.valid || check.total === null || !check.numeric) {
+        setScoreError(check.summaryError)
+        const bad = splitItems.find(it => check.itemErrors[it.id] || !(subScoresText[it.id] ?? '').trim())
+        if (bad) {
+          setActiveSplitId(bad.id)
+          document.getElementById(`marking-split-${bad.id}`)?.focus()
+        }
+        return
+      }
+      finalValue = check.total
+      numericSub = check.numeric
+    } else {
+      const issue=scoreInputError(scoreText,effectivePoints,effectiveStep)
+      if(issue||finalValue===null){setScoreError(issue);refocusScore();return}
+    }
     await action.run('score',async()=>{setError('')
     try{
-      await enqueueReview(workspace.user.id,task.id,value,task.score_revision??0)
+      await enqueueReview(workspace.user.id,task.id,finalValue!,task.score_revision??0,numericSub)
       submitted.current=task.id
-      setSaveState('');setOsd({text:`评分：${value}分`});setCount(n=>n+1)
+      setSaveState('');setOsd({text:`评分：${finalValue}分`});setCount(n=>n+1)
       const elapsed=(Date.now()-started.current)/1000;setSeconds(n=>n+elapsed)
       void workspace.sync()
       if(automatic)await advance(task.id)
@@ -274,11 +334,11 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       {reopened&&<Alert type="info" showIcon message="复核中 · 可回评：管理员已发起成绩复核，当前可继续评分、回评历史作答或从此处重阅。"/>}
       {workspace.offline&&<Alert type="info" showIcon message="离线评阅：评分保存在本机，恢复连接后上传。"/>}
     </div>
-    <div className="marking-context"><span title={origin}>{origin||'请选择阅卷任务'}{question&&` / 第 ${questionLabel(question)} 题`}{task?.grade_name&&` · ${task.grade_name}`}{task?.room_tags?.length?` · ${task.room_tags.map((t:Row)=>t.label||t.name).join('、')}`:''}</span>{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task?.review_role==='arbitration'&&<Tag color="orange">仲裁</Tag>}{record?.status==='draft'&&saveState&&<Tag>{saveState}</Tag>}</div>
+    <div className="marking-context"><span title={origin}>{origin||'请选择阅卷任务'}{question&&` / 第 ${effectiveLabel} 题`}{task?.grade_name&&` · ${task.grade_name}`}{task?.room_tags?.length?` · ${task.room_tags.map((t:Row)=>t.label||t.name).join('、')}`:''}</span>{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task?.review_role==='arbitration'&&<Tag color="orange">仲裁</Tag>}{isSplit&&<Tag color="cyan">分项给分</Tag>}{record?.status==='draft'&&saveState&&<Tag>{saveState}</Tag>}</div>
 
     {task&&question?<main className="marking-layout">
       <section className="marking-image-panel" aria-label="作答图像区">
-        <div className="marking-image-toolbar"><strong>第 {questionLabel(question)} 题</strong><Space size={4}>
+        <div className="marking-image-toolbar"><strong>第 {effectiveLabel} 题</strong><Space size={4}>
           <Button type="text" aria-label="缩小作答" icon={<ZoomOutOutlined/>} onClick={()=>{setZoom(z=>Math.max(.5,z-.25));refocusScore()}}/>
           <Button type="text" title="适应窗口" onClick={()=>{setZoom(1);setPan({x:0,y:0});refocusScore()}}>{Math.round(zoom*100)}%</Button>
           <Button type="text" aria-label="放大作答" icon={<ZoomInOutlined/>} onClick={()=>{setZoom(z=>Math.min(4,z+.25));refocusScore()}}/>
@@ -289,18 +349,112 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         </div>
       </section>
       <aside className="marking-score-panel" aria-label="评分板">
-        <div className="marking-score-heading"><strong>评分板</strong><span>{question.review_mode==='double'?'双评盲评':'单评'} · 满分 {question.points}</span>{reported&&<Tag color="orange">已报告异常</Tag>}{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task.regrading&&<Tag color="orange">重阅</Tag>}</div>
+        <div className="marking-score-heading"><strong>评分板</strong><span>{effectiveReviewMode==='double'?'双评盲评':'单评'} · 满分 {effectivePoints}</span>{reported&&<Tag color="orange">已报告异常</Tag>}{published&&<Tag color="red">成绩已锁定</Tag>}{reopened&&<Tag color="blue">复核中 · 可回评</Tag>}{task.regrading&&<Tag color="orange">重阅</Tag>}</div>
         <div className="marking-score-body">
-          <div className="marking-score-entry" ref={scoreRef}>
-            <label htmlFor="marking-score">给分 {!reported&&<span>Enter 提交</span>}</label>
-            <Input id="marking-score" aria-label="给分" aria-describedby="marking-score-hint" aria-invalid={!!scoreError||skipWarn}
-              readOnly={!editable} status={scoreError||skipWarn?'error':undefined} size="large" inputMode="decimal" autoComplete="off"
-              value={scoreText} onChange={e=>editScore(e.target.value)} onPressEnter={e=>{e.preventDefault();if(!e.nativeEvent.isComposing&&!e.repeat)void submit()}}/>
-            <div id="marking-score-hint" className={published||scoreError||skipWarn?'marking-score-hint error':'marking-score-hint'} role={scoreError||skipWarn?'alert':undefined}>{reported?'等待核查':published?'成绩已锁定，不可修改评分或回评':scoreError||(skipWarn?'再次点下一份可跳过当前作答':'输入分数或选择预设，然后按 Enter')}</div>
-          </div>
-          {!reported&&<><div className="score-presets" aria-label="预设分值">{scorePresets(question.points,Math.max(step,question.step??.5)).filter(n=>!scoreInputError(String(n),question.points,question.step)).map(n=><Button key={n} type={value===n?'primary':'default'} disabled={!editable} onClick={()=>{editScore(String(n));refocusScore()}}>{n}</Button>)}</div>
-          <Checkbox checked={automatic} onChange={e=>{setAutomatic(e.target.checked);refocusScore()}}>评分后自动下一份</Checkbox>
-          <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending==='score'} onClick={submit}>评分 / Enter</Button></>}
+          {isSplit ? (
+            <div className="marking-score-entry" ref={scoreRef}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span>分项给分 {!reported && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Enter 下一项/提交</Typography.Text>}</span>
+                <Tag color={splitValidation?.valid ? 'success' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                  合计：{splitValidation?.total ?? '—'} / {effectivePoints}
+                </Tag>
+              </div>
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                {splitItems.map((item, idx) => {
+                  const err = splitValidation?.itemErrors[item.id]
+                  const isActive = (activeSplitId || splitItems[0]?.id) === item.id
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${err ? '#ff4d4f' : isActive ? '#1677ff' : '#d9d9d9'}`,
+                        background: isActive ? '#f0f7ff' : '#fff',
+                      }}
+                      onClick={() => setActiveSplitId(item.id)}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                        <strong>{item.label}</strong>
+                        <Typography.Text type="secondary">满分 {item.max_points} 分</Typography.Text>
+                      </div>
+                      <Input
+                        id={`marking-split-${item.id}`}
+                        aria-label={`${item.label} 给分`}
+                        readOnly={!editable}
+                        status={err ? 'error' : undefined}
+                        size="middle"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        value={subScoresText[item.id] ?? ''}
+                        onFocus={() => setActiveSplitId(item.id)}
+                        onChange={e => editSplitScore(item.id, e.target.value)}
+                        onPressEnter={e => {
+                          e.preventDefault()
+                          if (e.nativeEvent.isComposing || e.repeat) return
+                          const nextItem = splitItems[idx + 1]
+                          if (nextItem) {
+                            setActiveSplitId(nextItem.id)
+                            const nextEl = document.getElementById(`marking-split-${nextItem.id}`) as HTMLInputElement | null
+                            nextEl?.focus()
+                            nextEl?.select()
+                          } else {
+                            void submit()
+                          }
+                        }}
+                      />
+                    </div>
+                  )
+                })}
+              </Space>
+              <div id="marking-score-hint" className={published || scoreError || skipWarn ? 'marking-score-hint error' : 'marking-score-hint'} role={scoreError || skipWarn ? 'alert' : undefined}>
+                {reported ? '等待核查' : published ? '成绩已锁定，不可修改评分或回评' : scoreError || (skipWarn ? '再次点下一份可跳过当前作答' : '选择或输入各分项分数，末项按 Enter 提交')}
+              </div>
+            </div>
+          ) : (
+            <div className="marking-score-entry" ref={scoreRef}>
+              <label htmlFor="marking-score">给分 {!reported&&<span>Enter 提交</span>}</label>
+              <Input id="marking-score" aria-label="给分" aria-describedby="marking-score-hint" aria-invalid={!!scoreError||skipWarn}
+                readOnly={!editable} status={scoreError||skipWarn?'error':undefined} size="large" inputMode="decimal" autoComplete="off"
+                value={scoreText} onChange={e=>editScore(e.target.value)} onPressEnter={e=>{e.preventDefault();if(!e.nativeEvent.isComposing&&!e.repeat)void submit()}}/>
+              <div id="marking-score-hint" className={published||scoreError||skipWarn?'marking-score-hint error':'marking-score-hint'} role={scoreError||skipWarn?'alert':undefined}>{reported?'等待核查':published?'成绩已锁定，不可修改评分或回评':scoreError||(skipWarn?'再次点下一份可跳过当前作答':'输入分数或选择预设，然后按 Enter')}</div>
+            </div>
+          )}
+          {!reported && (() => {
+            const activeItem = isSplit ? (splitItems.find(it => it.id === activeSplitId) || splitItems[0]) : null
+            const presetPts = activeItem ? activeItem.max_points : effectivePoints
+            const presetStep = activeItem ? (activeItem.step ?? 0.5) : effectiveStep
+            const activeVal = activeItem
+              ? (subScoresText[activeItem.id]?.trim() !== '' && Number.isFinite(Number(subScoresText[activeItem.id])) ? Number(subScoresText[activeItem.id]) : null)
+              : value
+            return (
+              <>
+                <div className="score-presets" aria-label="预设分值">
+                  {scorePresets(presetPts, Math.max(step, presetStep)).filter(n => !scoreInputError(String(n), presetPts, presetStep)).map(n => (
+                    <Button
+                      key={n}
+                      type={activeVal === n ? 'primary' : 'default'}
+                      disabled={!editable}
+                      onClick={() => {
+                        if (activeItem) {
+                          editSplitScore(activeItem.id, String(n))
+                          const el = document.getElementById(`marking-split-${activeItem.id}`) as HTMLInputElement | null
+                          el?.focus()
+                        } else {
+                          editScore(String(n))
+                          refocusScore()
+                        }
+                      }}
+                    >
+                      {n}
+                    </Button>
+                  ))}
+                </div>
+                <Checkbox checked={automatic} onChange={e => { setAutomatic(e.target.checked); refocusScore() }}>评分后自动下一份</Checkbox>
+                <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending === 'score'} onClick={submit}>评分 / Enter</Button>
+              </>
+            )
+          })()}
           <div className="marking-page-actions">
             <Button icon={<ArrowLeftOutlined/>} disabled={published||locked||workspace.offline||record?.status==='queued'||record?.status==='conflict'} loading={action.pending==='previous'} onClick={previous}>上一份</Button>
             <Button type={reported?'primary':'default'} icon={<ArrowRightOutlined/>} disabled={published||locked||(workspace.offline&&editable)} loading={action.pending==='skip'||action.pending==='claim'} onClick={()=>!reported&&record?.status==='draft'?skip():next()}>下一份</Button>

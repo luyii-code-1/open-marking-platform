@@ -11,6 +11,7 @@ from reportlab.pdfbase import pdfmetrics
 from . import sheet_style
 from .omr import dimensions, manual_binding, panels
 from .paper_fonts import FONT
+from .question_numbers import format_number_ranges as _format_qnum_ranges, question_sort_key
 
 CHOICE_ROW_HEIGHT = 4.4
 CHOICE_ROW_PITCH = 4.4
@@ -44,20 +45,8 @@ def column_bounds(template, page, x=None, panel=None):
 
 
 def format_number_ranges(numbers):
-    """Compress sorted integer question numbers into concise ranges like 1–10、12."""
-    clean = sorted({int(n) for n in numbers if isinstance(n, int) and n > 0})
-    if not clean:
-        return ''
-    parts = []
-    start = end = clean[0]
-    for number in clean[1:]:
-        if number == end + 1:
-            end = number
-        else:
-            parts.append(str(start) if start == end else f'{start}–{end}')
-            start = end = number
-    parts.append(str(start) if start == end else f'{start}–{end}')
-    return '、'.join(parts)
+    """Compress sorted question numbers into concise ranges like 1–10、12 or 26.1–26.3."""
+    return _format_qnum_ranges(numbers, range_sep='–')
 
 
 def wrap_header_note(number_label, note, max_width_mm, number_font_size=9.0, note_font_size=8.5):
@@ -67,11 +56,11 @@ def wrap_header_note(number_label, note, max_width_mm, number_font_size=9.0, not
     """
     clean_note = ' '.join(str(note or '').split())
     label_text = str(number_label or '')
-    num_w_mm = pdfmetrics.stringWidth(label_text, FONT, number_font_size) / mm
+    num_w_mm = pdfmetrics.stringWidth(label_text, FONT, number_font_size) / mm if label_text else 0.0
+    gap_mm = 2.2 if label_text else 0.0
     if not clean_note:
-        return '', [], num_w_mm + 2.0
+        return '', [], num_w_mm + (2.0 if label_text else 0.0)
 
-    gap_mm = 2.2
     first_avail_mm = max_width_mm - num_w_mm - gap_mm
     if first_avail_mm >= 14.0:
         first_lines = simpleSplit(clean_note, FONT, note_font_size, first_avail_mm * mm)
@@ -112,6 +101,15 @@ def subjective_note_extra_height(number_label, note, region_width_mm):
     return round(len(extra_lines) * HEADER_LINE_STEP, 3)
 
 
+def subjective_header_height(show_number, number_label, note, region_width_mm):
+    """Return `(header_top_offset_mm, note_extra_mm)` aligned across PDF and editor layout."""
+    clean_note = ' '.join(str(note or '').split())
+    if not show_number and not clean_note:
+        return 2.0, 0.0
+    effective_label = str(number_label or '') if show_number else ''
+    return 6.0, subjective_note_extra_height(effective_label, clean_note, region_width_mm)
+
+
 def _choice_min_width(question):
     options = max(2, int(question.get('options', 4) or 4))
     return 12.0 + (options - 1) * 5.0
@@ -120,7 +118,7 @@ def _choice_min_width(question):
 def _detect_order(members):
     if len(members) <= 1:
         return 'column'
-    ordered = sorted(members, key=lambda q: (q.get('number', 0), q.get('id', '')))
+    ordered = sorted(members, key=lambda q: (question_sort_key(q.get('number', 0)), q.get('id', '')))
     first_r = (ordered[0].get('regions') or [None])[0]
     second_r = (ordered[1].get('regions') or [None])[0]
     if first_r and second_r and abs(first_r.get('y', 0) - second_r.get('y', 0)) < 1.0 and second_r.get('x', 0) > first_r.get('x', 0):
@@ -147,7 +145,7 @@ def layout_objective_group(template, group, members):
     if type(group.get('columns')) is not int or group['columns'] < 0 or group['columns'] > 10:
         group['columns'] = 0
 
-    sorted_members = sorted(members, key=lambda q: (int(q.get('number', 0) or 0), str(q.get('id', ''))))
+    sorted_members = sorted(members, key=lambda q: (question_sort_key(q.get('number', 0)), str(q.get('id', ''))))
     number_label = format_number_ranges(q.get('number') for q in sorted_members)
     header = group_header_metrics(number_label, group.get('note', ''), group['width'])
     pad_top = header['height'] if header['height'] > 0 else GROUP_PAD_TOP
@@ -298,7 +296,7 @@ def ensure_objective_groups(template, *, repack=False):
                 r = (q.get('regions') or [{}])[0]
                 page = int(r.get('page', 1) or 1)
                 bounds = column_bounds(template, page, x=r.get('x', 12))
-                return (page, bounds['panel'], float(r.get('y', bounds['top']) or bounds['top']), int(q.get('number', 0) or 0))
+                return (page, bounds['panel'], float(r.get('y', bounds['top']) or bounds['top']), question_sort_key(q.get('number', 0)))
 
             ordered = sorted(ungrouped, key=sort_key)
             clusters = []

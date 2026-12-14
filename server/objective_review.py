@@ -64,9 +64,10 @@ def _build_objective_review(
         if not template_id:
             raise HTTPException(409, '本题卡组尚未关联正式题卡')
         template = require(db, template_id, 'templates')
+        from .question_numbers import question_sort_key
         objective_questions = sorted(
             [item for item in template.get('questions', []) if item.get('type') != 'subjective'],
-            key=lambda item: item['number'],
+            key=lambda item: question_sort_key(item['number']),
         )
         full_obj_score = round(sum(float(item.get('points', 0)) for item in objective_questions), 2)
 

@@ -4,8 +4,9 @@ import { App, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space,
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
-import type { ObjectiveGroup, Question, Template } from './api'
+import type { ObjectiveGroup, Question, QuestionNumber, Template } from './api'
 import { questionNumbers } from './mergeQuestions'
+import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr, questionSortKey } from './questionNumbers'
 import {
   addQuestionsToGroup,
   answerLetters,
@@ -43,7 +44,7 @@ export function ObjectiveEditor({
 }) {
   const statistics = value.statistics_mode
   const groups = value.objective_groups || []
-  const allObjective = value.questions.filter(q => q.type !== 'subjective').sort((a, b) => a.number - b.number)
+  const allObjective = value.questions.filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
   const activeGroup =
     groups.find(g => g.id === selectedGroup) ||
     groups.find(g => g.id === value.questions.find(q => q.id === selected)?.choice_group) ||
@@ -62,7 +63,7 @@ export function ObjectiveEditor({
   const [addForm] = Form.useForm()
   const { message } = App.useApp()
 
-  const nextNumber = Math.max(0, ...value.questions.flatMap(questionNumbers)) + 1
+  const nextNumber = nextQuestionNumber(value.questions.flatMap(questionNumbers))
   const panelCount = value.paper === 'A3' ? value.sheet_columns || 2 : 1
 
   useEffect(() => {
@@ -105,10 +106,20 @@ export function ObjectiveEditor({
 
   function quickAddOne(grp: ObjectiveGroup) {
     const members = allObjective.filter(q => q.choice_group === grp.id)
-    const maxInGroup = members.length ? Math.max(...members.map(q => q.number)) : nextNumber - 1
-    let candidate = maxInGroup + 1
-    const used = new Set(value.questions.flatMap(questionNumbers))
-    while (used.has(candidate)) candidate++
+    const lastNum = members.length ? members[members.length - 1].number : null
+    const used = new Set(value.questions.flatMap(questionNumbers).map(questionNumberStr))
+    let candidate: QuestionNumber
+    if (typeof lastNum === 'string' && lastNum.includes('.')) {
+      const segs = lastNum.split('.')
+      const prefix = segs.slice(0, -1).join('.')
+      let tail = Number(segs[segs.length - 1]) + 1
+      while (used.has(`${prefix}.${tail}`)) tail++
+      candidate = `${prefix}.${tail}`
+    } else {
+      let n = lastNum !== null ? questionSortKey(lastNum)[0] + 1 : nextNumber
+      while (used.has(String(n))) n++
+      candidate = n
+    }
     const sample = members[members.length - 1]
     try {
       const result = addQuestionsToGroup(value, grp.id, {
@@ -323,7 +334,7 @@ export function ObjectiveEditor({
                 size="small"
                 disabled={readOnly}
                 onClick={() => {
-                  const maxNum = groupQuestions.length ? Math.max(...groupQuestions.map(q => q.number)) + 1 : nextNumber
+                  const maxNum = groupQuestions.length ? nextQuestionNumber(groupQuestions.map(q => q.number)) : nextNumber
                   const sample = groupQuestions[groupQuestions.length - 1]
                   addForm.setFieldsValue({
                     numbers: `${maxNum}-${maxNum + 4}`,
@@ -443,7 +454,7 @@ export function ObjectiveEditor({
                 title: '题号',
                 dataIndex: 'number',
                 width: 68,
-                render: (num: number, q: Question) => (
+                render: (num: QuestionNumber, q: Question) => (
                   <Space size={4}>
                     <span>{num}</span>
                     <Tag

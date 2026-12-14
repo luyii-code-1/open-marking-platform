@@ -12,25 +12,31 @@ from .review_layout import display_sources, pixel_box
 
 def sources(identifier,current):
     from .review import own_task,question_for
+    from .review_pools import assignment_for_question, pool_questions
     with connect() as db:
         task=own_task(db,identifier,current)
         submission=require(db,task['submission_id'],'submissions')
         template,question=question_for(db,task['template_id'],task['question_id'])
+        assignment=assignment_for_question(db,task['template_id'],task['question_id'])
+        members=pool_questions(template,assignment) if assignment else [question]
         answer=get(db,task.get('answer_slice_id'),'answer-slices')
-        return answer_sources(db,submission,template,question,answer)
+        if len(members) > 1:
+            answer = None
+        return answer_sources(db,submission,template,question,answer,member_questions=members)
 
 
-def answer_sources(db,submission,template,question,answer):
+def answer_sources(db,submission,template,question,answer,*,member_questions=None):
     from .omr import dimensions
+    members=member_questions if member_questions else [question]
     override=submission.get('region_overrides',{}).get(question['id'],{})
-    asset=answer.get('asset_id') if answer else override.get('asset_id')
+    asset=(answer.get('asset_id') if answer else override.get('asset_id')) if len(members)==1 else None
     group=require(db,template['group_id'],'groups');subject=require(db,group['subject_id'],'subjects')
     project=require(db,subject['project_id'],'projects')
     mode=project.get('review_image_delivery','direct')
     rows=[]
     if asset:rows=[{'relative':'assets/'+asset+'.png','rect':None}]
     else:
-        regions=display_sources(submission,template,question,answer)
+        regions=display_sources(submission,template,question,answer,member_questions=members)
         width,height=dimensions(template)
         for source in regions:
             region=source['region'];index=int(region['page'])-1

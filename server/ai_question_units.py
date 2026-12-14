@@ -1,6 +1,7 @@
 """Validate the source numbering of subjective items submitted by external AI."""
 import re
 from unicodedata import normalize
+from .question_numbers import is_valid_question_number, question_number_str, question_sort_key
 
 
 # Only standalone part markers count here. Section titles may end in a
@@ -30,7 +31,8 @@ def major_subjective_label(value, number, *, allow_split=False):
     if _NESTED.match(normalized) or _SUB_DECIMAL.match(normalized) or _CIRCLED.match(text):
         raise ValueError(f'“{text}”是题内小问，请归入所属大题的作答区并在大题上统一设分（若用户已明确确认需单独拆题或保留该编号，可传 force=true 重新提交）')
     printed = _PRINTED_NUMBER.match(normalized)
-    if printed and int(printed[1]) != number:
+    major = int(str(number).split('.')[0]) if isinstance(number, str) and '.' in number else number
+    if printed and int(printed[1]) != major:
         raise ValueError(f'第 {number} 题须沿用原卷主编号 {printed[1]}（若用户已明确确认需保留该编号，可传 force=true 重新提交）')
     return text
 
@@ -51,7 +53,7 @@ def validate_draft_subjective_labels(questions, previous_questions=None, *, allo
             if qid in previous and previous[qid] == label:
                 continue
             number = question.get('number')
-            if type(number) is int and number >= 1:
+            if is_valid_question_number(number):
                 major_subjective_label(label, number, allow_split=allow_split)
 
 
@@ -79,25 +81,26 @@ def check_subjective_unit_overlap(span, all_numbers):
 
 def validate_subjective_units(raw, questions, *, allow_split=False):
     """Match one scoring item to each source unit and all its named answer parts."""
-    written = {question['number']: question for question in questions if question['type'] == 'subjective'}
+    written = {question_number_str(question['number']): question for question in questions if question['type'] == 'subjective'}
     if not isinstance(raw, list) or len(raw) != len(written):
         raise ValueError('subjective_units 须逐一对应原卷的主观大题或独立大节，每个单位仅提交一条主观题（若用户已明确确认需单独拆题评分，可传 force=true 重新提交）')
-    all_numbers = {question['number'] for question in questions}
+    all_numbers = [question['number'] for question in questions if isinstance(question.get('number'), int)]
     units = {}
     for unit in raw:
         number = unit.get('number') if isinstance(unit, dict) else None
-        if type(number) is not int or number not in written or number in units:
+        num_key = question_number_str(number)
+        if not is_valid_question_number(number) or num_key not in written or num_key in units:
             raise ValueError('subjective_units 的主编号须与主观题一一对应，请合并题内小问（若用户已明确确认需单独拆题评分，可传 force=true 重新提交）')
         printed = major_subjective_label(unit.get('printed'), number, allow_split=allow_split)
         parts = unit.get('parts')
         if not isinstance(parts, list) or len(parts) > 100:
             raise ValueError(f'第 {number} 题须列出原卷的小问标签，无小问时填空数组')
-        question = written[number]
+        question = written[num_key]
         layout_parts = [part['label'] for part in question.get('subitems', [])] or question.get('blank_labels', [])
         if [_part_label(part) for part in parts] != [_part_label(part) for part in layout_parts]:
             raise ValueError(f'第 {number} 题的小问须按原卷顺序完整放入同一大题的 subitems 或 blank_labels')
         clean = {'number': number, 'printed': printed, 'parts': list(parts)}
-        if span := subjective_unit_range(number, printed, unit.get('range')):
+        if isinstance(number, int) and (span := subjective_unit_range(number, printed, unit.get('range'))):
             if not allow_split:
                 check_subjective_unit_overlap(span, all_numbers)
             if len(parts) < span[1] - span[0] + 1:
@@ -105,5 +108,5 @@ def validate_subjective_units(raw, questions, *, allow_split=False):
             clean['range'] = span
         if 'label' not in question and not _NUMBER_ONLY.fullmatch(normalize('NFKC', printed)):
             question['label'] = printed
-        units[number] = clean
-    return [units[number] for number in sorted(units)]
+        units[num_key] = clean
+    return [units[k] for k in sorted(units, key=lambda key: question_sort_key(units[key]['number']))]

@@ -1,37 +1,9 @@
-import type { ObjectiveGroup, Question, Region, Template } from './api'
+import type { ObjectiveGroup, Question, QuestionNumber, Region, Template } from './api'
 import { columnBounds, findOpenBandInColumns, intersects, measureNoteHeaderMetrics } from './sheetRegions'
+import { compareQuestionNumbers, formatQuestionRanges, parseFlexibleQuestionNumber, parseQuestionNumbers, questionNumberStr } from './questionNumbers'
 
 export const answerLetters = 'ABCDEFG'
-export function parseQuestionNumbers(input: string): number[] {
-  const numbers: number[] = []
-  for (const part of input.trim().replace(/[，、；;]/g, ',').replace(/[–—~～]/g, '-').split(/[\s,]+/).filter(Boolean)) {
-    const match = /^(\d+)(?:-(\d+))?$/.exec(part)
-    if (!match) throw new Error(`题号格式不正确：${part}`)
-    const from = Number(match[1]), to = Number(match[2] || match[1])
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from || to - from > 500) throw new Error('题号须为正整数，范围按从小到大填写，每批不超过500题')
-    for (let number = from; number <= to; number++) numbers.push(number)
-    if (numbers.length > 500) throw new Error('每批不超过500题')
-  }
-  if (!numbers.length) throw new Error('请填写题号，例如 1-20,23,25-30')
-  if (new Set(numbers).size !== numbers.length) throw new Error('填写的题号有重复')
-  return numbers.sort((a, b) => a - b)
-}
-
-export function formatQuestionRanges(numbers: number[]): string {
-  const clean = [...new Set(numbers.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
-  if (!clean.length) return ''
-  const parts: string[] = []
-  let start = clean[0], end = clean[0]
-  for (const n of clean.slice(1)) {
-    if (n === end + 1) end = n
-    else {
-      parts.push(start === end ? String(start) : `${start}–${end}`)
-      start = end = n
-    }
-  }
-  parts.push(start === end ? String(start) : `${start}–${end}`)
-  return parts.join('、')
-}
+export { parseQuestionNumbers, formatQuestionRanges }
 
 export function parseAnswer(question: Pick<Question, 'number' | 'type' | 'options'>, input: string, allowEmpty = true) {
   const value = input.trim().toUpperCase()
@@ -43,21 +15,24 @@ export function parseAnswer(question: Pick<Question, 'number' | 'type' | 'option
 }
 
 export function applyAnswers(questions: Question[], input: string) {
-  const objective = questions.filter(q => q.type !== 'subjective').sort((a, b) => a.number - b.number)
+  const objective = questions.filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
   const source = input.trim().toUpperCase()
   if (!objective.length) throw new Error('请先创建客观题')
   if (!source) throw new Error('请粘贴答案')
   const lines = source.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-  const numbered = lines.every(line => /^\d+\s*[.、:：\s]\s*[A-G]+$/.test(line))
+  const lineRe = /^(\d+(?:[.(（]\d+[)）]?)*)\s*[.、:：\s]\s*([A-G]+)$/
+  const numbered = lines.every(line => lineRe.test(line))
   const answers = new Map<string, string[]>()
   if (numbered) {
-    const seen = new Set<number>()
+    const seen = new Set<string>()
     for (const line of lines) {
-      const [, numberText, text] = /^(\d+)\s*[.、:：\s]\s*([A-G]+)$/.exec(line)!
-      const number = Number(numberText), question = objective.find(q => q.number === number)
-      if (!question) throw new Error(`第${number}题不存在或不是客观题`)
-      if (seen.has(number)) throw new Error(`第${number}题重复出现`)
-      seen.add(number); answers.set(question.id, parseAnswer(question, text, false))
+      const [, numberText, text] = lineRe.exec(line)!
+      const number = parseFlexibleQuestionNumber(numberText)
+      const numKey = questionNumberStr(number)
+      const question = number !== null ? objective.find(q => questionNumberStr(q.number) === numKey) : undefined
+      if (!question) throw new Error(`第${numberText}题不存在或不是客观题`)
+      if (seen.has(numKey)) throw new Error(`第${numKey}题重复出现`)
+      seen.add(numKey); answers.set(question.id, parseAnswer(question, text, false))
     }
     if (answers.size !== objective.length) throw new Error(`需要${objective.length}题答案，当前仅匹配${answers.size}题`)
   } else {
@@ -98,7 +73,7 @@ export function layoutObjectiveGroup(template: Template, rawGroup: ObjectiveGrou
   const order: 'column' | 'row' = rawGroup.order === 'row' ? 'row' : 'column'
   const forcedCols = Number.isInteger(rawGroup.columns) && (rawGroup.columns ?? 0) >= 0 && (rawGroup.columns ?? 0) <= 10 ? (rawGroup.columns ?? 0) : 0
 
-  const sortedMembers = [...members].sort((a, b) => a.number - b.number || a.id.localeCompare(b.id))
+  const sortedMembers = [...members].sort((a, b) => compareQuestionNumbers(a.number, b.number) || a.id.localeCompare(b.id))
   const numberLabel = formatQuestionRanges(sortedMembers.map(q => q.number))
   const { groupHeaderHeightMm } = measureNoteHeaderMetrics(numberLabel, rawGroup.note, bounds.width)
   const padTop = groupHeaderHeightMm > 0 ? groupHeaderHeightMm : compactChoice.padTop
@@ -284,7 +259,7 @@ export function syncObjectiveGroups(template: Template, repack = true): Template
         const ca = columnBounds(template, pa, ra?.x ?? 12).panel, cb = columnBounds(template, pb, rb?.x ?? 12).panel
         if (ca !== cb) return ca - cb
         const ya = ra?.y ?? 0, yb = rb?.y ?? 0
-        return ya !== yb ? ya - yb : a.number - b.number
+        return ya !== yb ? ya - yb : compareQuestionNumbers(a.number, b.number)
       })
       const clusters: { page: number; panel: number; bounds: ReturnType<typeof columnBounds>; minY: number; maxY: number; items: Question[] }[] = []
       for (const q of sorted) {
@@ -427,8 +402,8 @@ export function addQuestionsToGroup(
   uuid = () => crypto.randomUUID(),
 ): { template: Template; group: ObjectiveGroup; created: Question[] } {
   const numbers = parseQuestionNumbers(config.numbers)
-  const existing = new Set(template.questions.flatMap(q => q.parts?.map(p => p.number) ?? [q.number]))
-  const duplicate = numbers.filter(number => existing.has(number))
+  const existing = new Set(template.questions.flatMap(q => (q.group_items?.map(i => i.number) ?? q.parts?.map(p => p.number) ?? [q.number]).map(questionNumberStr)))
+  const duplicate = numbers.filter(number => existing.has(questionNumberStr(number)))
   if (duplicate.length) throw new Error(`题号已存在：${duplicate.join('、')}`)
   const statistics = template.statistics_mode
   if (!['single', 'multiple'].includes(config.type) || !Number.isInteger(config.options) ||
@@ -470,7 +445,7 @@ export function addQuestionsToGroup(
   const next = syncObjectiveGroups({
     ...base,
     layout_version: 3,
-    questions: [...base.questions, ...created].sort((a, b) => a.number - b.number),
+    questions: [...base.questions, ...created].sort((a, b) => compareQuestionNumbers(a.number, b.number)),
   })
   return {
     template: next,
@@ -496,7 +471,7 @@ export function moveQuestionsToGroup(template: Template, questionIds: Set<string
 
 type Layout = { columns: number; startPage: number; order?: 'row' | 'column' }
 export function arrangeObjective(template: Template, ids: string[], { columns, startPage, order = defaultObjectiveOrder }: Layout) {
-  const selected = new Set(ids), target = template.questions.filter(q => selected.has(q.id)).sort((a, b) => a.number - b.number)
+  const selected = new Set(ids), target = template.questions.filter(q => selected.has(q.id)).sort((a, b) => compareQuestionNumbers(a.number, b.number))
   if (!target.length || target.some(q => q.type === 'subjective')) throw new Error('请选择需要排布的客观题')
   if (!Number.isInteger(columns) || columns < 0 || columns > 10 || !Number.isInteger(startPage) || startPage < 1 || startPage > template.sides) throw new Error('排布列数或起始面无效')
   const synced = syncObjectiveGroups(template)

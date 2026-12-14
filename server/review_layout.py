@@ -32,10 +32,18 @@ def pixel_box(region):
     return (int(x), int(y), int(x+w), int(y+h))
 
 
-def display_sources(submission, template, question, answer):
+def display_sources(submission, template, question, answer, *, member_questions=None):
     overrides = submission.get('region_overrides', {})
-    regions = overrides.get(question['id'], {}).get('regions', question['regions'])
-    sources = answer['sources'] if answer else [{'region': r} for r in regions]
+    members = member_questions if member_questions else [question]
+    member_ids = {q['id'] for q in members}
+    if answer and answer.get('sources'):
+        sources = answer['sources']
+    else:
+        regions = []
+        for mq in members:
+            for r in overrides.get(mq['id'], {}).get('regions', mq.get('regions', [])):
+                regions.append({**r})
+        sources = [{'region': r} for r in regions]
     if question.get('review_layout') != 'paper':
         return sources
 
@@ -43,14 +51,14 @@ def display_sources(submission, template, question, answer):
     pages = {}
     for source in sources:
         pages.setdefault(source['region']['page'], []).append(source)
-    others = [r for q in template['questions'] if q['id'] != question['id']
+    others = [r for q in template['questions'] if q['id'] not in member_ids
               for r in overrides.get(q['id'], {}).get('regions', q['regions'])]
     result = []
     for page, pieces in sorted(pages.items()):
         boxes = [pixel_box(p['region']) for p in pieces]
         # An individually corrected slice takes precedence over the template frame.
-        original = [pixel_box(r) for r in question['regions'] if r['page'] == page]
-        if page in frames and sorted(boxes) == sorted(original):
+        original = [pixel_box(r) for mq in members for r in mq.get('regions', []) if r['page'] == page]
+        if page in frames and len(members) == 1 and sorted(boxes) == sorted(original):
             bounds = pixel_box(frames[page])
         else:
             bounds = (min(b[0] for b in boxes), min(b[1] for b in boxes),
@@ -64,8 +72,8 @@ def display_sources(submission, template, question, answer):
             l, t, r, b = max(x, l), max(y, t), min(right, r), min(bottom, b)
             if l < r and t < b:
                 masks.append([l, t, r-l, b-t])
-        from .review_images import full_sheet_redaction_boxes
-        for rx, ry, rw, rh in full_sheet_redaction_boxes(template, page):
+        from .review_images import full_sheet_redact_boxes
+        for rx, ry, rw, rh in full_sheet_redact_boxes(template, page):
             l, t, r, b = max(x, rx), max(y, ry), min(right, rx + rw), min(bottom, ry + rh)
             if l < r and t < b:
                 masks.append([l, t, r - l, b - t])

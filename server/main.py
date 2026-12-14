@@ -305,8 +305,8 @@ def create_route(kind):
                 set_template_mode(db,group,value)
             if kind=='assignments':
                 from .review import assignment_template
+                from .review_pools import validate_pool_assignment
                 template=assignment_template(db,value['template_id'])
-                if not any(q['id']==value.get('question_id') for q in template['questions']): raise HTTPException(422,'题目不存在')
                 ids=value.get('user_ids',[])
                 if not ids or not isinstance(ids,list) or len(set(ids))!=len(ids): raise HTTPException(422,'请选择不重复的阅卷教师')
                 for identifier in ids:
@@ -318,12 +318,11 @@ def create_route(kind):
                 arb_weights=value.get('arbitrator_weights',{})
                 if not isinstance(arb_weights,dict) or any(k not in arbitrators or type(w) not in (int,float) or not 0<=w<=255 for k,w in arb_weights.items()):
                     raise HTTPException(422,'仲裁权重应在0至255之间')
+                previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==(value.get('question_ids') or [value.get('question_id')])[0]]
+                if previous and not value.get('id'): value['id']=previous[-1]['id']
+                pool_cfg, absorbed_ids = validate_pool_assignment(db, template, value)
                 from .allocation import validate as validate_assignment
-                question=next(q for q in template['questions'] if q['id']==value['question_id'])
-                if question['type']!='subjective':raise HTTPException(422,'客观题无需分配教师')
-                validate_assignment(value,question)
-                previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==value['question_id']]
-                if previous: value['id']=previous[-1]['id']
+                validate_assignment(value, pool_cfg)
             if kind=='students':
                 from .class_memberships import validate_student_classes
                 validate_student_classes(db,value,body)
@@ -374,8 +373,17 @@ def create_route(kind):
                 from .templates import default_group
                 group=default_group(db,result['id'],current['id']);result['default_group_id']=group['id']
             if kind=='assignments':
+                from .db import mark_db_dirty
+                for aid in absorbed_ids:
+                    old_row = get(db, aid, 'assignments')
+                    db.execute('UPDATE objects SET deleted=1 WHERE id=?', (aid,))
+                    if old_row and old_row['question_id'] != pool_cfg['anchor_id']:
+                        db.execute('DELETE FROM review_allocations WHERE question_id=?', (old_row['question_id'],))
+                        db.execute('DELETE FROM allocation_state WHERE question_id=?', (old_row['question_id'],))
+                if absorbed_ids:
+                    mark_db_dirty(db, 'assignments')
                 from .allocation import ensure
-                ensure(db,template,question,result)
+                ensure(db,template,pool_cfg,result)
             if kind=='projects':return project_views(db,[result])[0]
             return result
     return endpoint
@@ -391,6 +399,29 @@ for kind in KINDS:
 shared_template_routes.add_api_route('/templates', list_route('templates'), methods=['GET'], name='list_card_templates')
 shared_template_routes.add_api_route('/templates', create_route('templates'), methods=['POST'], name='create_card_template')
 register_card_api(app)
+
+
+@app.delete('/api/v1/assignments/{identifier}')
+def delete_assignment(identifier: str, current=Depends(admin)):
+    from .db import add_audit, mark_db_dirty
+    from .review import assignment_template
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'assignments')
+        assignment_template(db, row['template_id'])
+        active_tasks = [
+            t for t in find(db, 'tasks', template_id=row['template_id'], question_id=row['question_id'])
+            if t.get('status') in ('claimed', 'completed', 'reported') or t.get('exception_assignment')
+        ]
+        if active_tasks:
+            raise HTTPException(409, '该分配池已有评阅或领卷记录，不能直接解散')
+        db.execute('UPDATE objects SET deleted=1 WHERE id=?', (identifier,))
+        db.execute('DELETE FROM review_allocations WHERE question_id=?', (row['question_id'],))
+        db.execute('DELETE FROM allocation_state WHERE question_id=?', (row['question_id'],))
+        db.execute('DELETE FROM regrade_queue WHERE question_id=?', (row['question_id'],))
+        add_audit(db, current['id'], 'delete', identifier, {'template_id': row['template_id'], 'question_id': row['question_id']})
+        mark_db_dirty(db, 'assignments')
+        return {'deleted': True, 'id': identifier}
 
 
 @app.get('/api/v1/dashboard')

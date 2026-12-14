@@ -204,7 +204,8 @@ def paper_lesson(group_id:str,class_id:str,current=Depends(user)):
         own=[r for r in rows if r['class_id']==class_id]
         if not own:raise HTTPException(404,'该班无此题卡的成绩记录')
         template=require(db,group['template_id'],'templates')
-        questions=sorted(template['questions'],key=lambda q:q['number'])
+        from .question_numbers import question_sort_key
+        questions=sorted(template['questions'],key=lambda q:question_sort_key(q['number']))
         full_score=sum(q['points'] for q in questions)
         submissions=find(db,'submissions',group_id=group_id)
         subs_by_id={s['id']:s for s in submissions}

@@ -5,14 +5,21 @@ import ts from 'typescript'
 const source = await readFile(new URL('../src/objectiveLayout.ts', import.meta.url), 'utf8')
 const geometrySource = await readFile(new URL('../src/sheetRegions.ts', import.meta.url), 'utf8')
 const conflictsSource = await readFile(new URL('../src/sheetConflicts.ts', import.meta.url), 'utf8')
+const qnSource = await readFile(new URL('../src/questionNumbers.ts', import.meta.url), 'utf8')
 const compile = value => ts.transpileModule(value, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
 const moduleUrl = value => 'data:text/javascript;base64,' + Buffer.from(value).toString('base64')
+const qnUrl = moduleUrl(compile(qnSource))
 const geometryUrl = moduleUrl(compile(geometrySource))
-const objectiveUrl = moduleUrl(compile(source).replace("'./sheetRegions'", JSON.stringify(geometryUrl)))
+const objectiveUrl = moduleUrl(
+  compile(source)
+    .replace("'./sheetRegions'", JSON.stringify(geometryUrl))
+    .replace("'./questionNumbers'", JSON.stringify(qnUrl)),
+)
 const conflictsUrl = moduleUrl(
   compile(conflictsSource)
     .replace("'./objectiveLayout'", JSON.stringify(objectiveUrl))
-    .replace("'./sheetRegions'", JSON.stringify(geometryUrl)),
+    .replace("'./sheetRegions'", JSON.stringify(geometryUrl))
+    .replace("'./questionNumbers'", JSON.stringify(qnUrl)),
 )
 const { subjectiveRegion, uniformSubjectiveWidths } = await import(geometryUrl)
 const {

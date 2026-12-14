@@ -1,4 +1,5 @@
-import type { ExternalPage, ImageBox, Question, Template } from './api'
+import type { ExternalPage, ImageBox, Question, QuestionNumber, Template } from './api'
+import { compareQuestionNumbers, nextQuestionNumber, parseFlexibleQuestionNumber, parseQuestionNumbers, questionSortKey } from './questionNumbers'
 
 export type AiPromptContext = {
   paper: 'A4' | 'A3'
@@ -7,13 +8,13 @@ export type AiPromptContext = {
   statistics: boolean
   anonymous: boolean
   candidateLength: number
-  nextQuestionNumber: number
-  otherSideSubjectiveNumbers?: readonly number[]
+  nextQuestionNumber: QuestionNumber
+  otherSideSubjectiveNumbers?: readonly QuestionNumber[]
   sheetName?: string
 }
 
 export type ParsedAiChoice = {
-  number: number
+  number: QuestionNumber
   type: 'single' | 'multiple'
   options: number
   points: number
@@ -23,7 +24,7 @@ export type ParsedAiChoice = {
 }
 
 export type ParsedAiSubjective = {
-  number: number
+  number: QuestionNumber
   points: number
   pointsConfirmed?: boolean
   regions: ImageBox[]
@@ -123,7 +124,7 @@ export function buildCompatibleAiPrompt(ctx: AiPromptContext): string {
         : {}),
       choices: [
         { number: ctx.nextQuestionNumber, title: '题目简述（选填）', type: 'single', options: 4, rows: 1, direction: 'horizontal', box: { x: 80, y: 240, width: 420, height: 28 } },
-        { number: ctx.nextQuestionNumber + 1, title: '多选示例', type: 'multiple', options: 16, rows: 2, direction: 'horizontal', box: { x: 80, y: 290, width: 820, height: 56 } },
+        { number: nextQuestionNumber([ctx.nextQuestionNumber]), title: '多选示例', type: 'multiple', options: 16, rows: 2, direction: 'horizontal', box: { x: 80, y: 290, width: 820, height: 56 } },
       ],
     }
     return [
@@ -283,26 +284,18 @@ function convertBox(
   return clampToPage({ x: round2(mx), y: round2(my), width: round2(mw), height: round2(mh) }, pageW, pageH, minSize)
 }
 
-function parseNumberList(raw: unknown): number[] {
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return [raw]
+function parseNumberList(raw: unknown): QuestionNumber[] {
+  const direct = parseFlexibleQuestionNumber(raw)
+  if (direct !== null) return [direct]
   if (Array.isArray(raw)) {
-    return raw.map(v => Number(v)).filter(v => Number.isInteger(v) && v > 0)
+    return raw.map(v => parseFlexibleQuestionNumber(v)).filter((v): v is QuestionNumber => v !== null)
   }
   if (typeof raw === 'string') {
-    const out: number[] = []
-    for (const part of raw.split(/[,，\s]+/).filter(Boolean)) {
-      const range = part.match(/^(\d+)\s*[-~至]\s*(\d+)$/)
-      if (range) {
-        const a = Number(range[1]), b = Number(range[2])
-        if (a > 0 && b >= a && b - a <= 100) {
-          for (let n = a; n <= b; n++) out.push(n)
-        }
-      } else if (/^\d+$/.test(part)) {
-        const n = Number(part)
-        if (n > 0) out.push(n)
-      }
+    try {
+      return parseQuestionNumbers(raw)
+    } catch {
+      return []
     }
-    return out
   }
   return []
 }
@@ -430,7 +423,9 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
   const maxOpts = ctx.statistics ? 26 : 7
   const choices: ParsedAiChoice[] = []
   const rawChoices = Array.isArray(data.choices) ? data.choices : Array.isArray(data.objective) ? data.objective : []
-  let autoNum = ctx.nextQuestionNumber
+  let autoNum = typeof ctx.nextQuestionNumber === 'number' && Number.isInteger(ctx.nextQuestionNumber)
+    ? ctx.nextQuestionNumber
+    : (questionSortKey(ctx.nextQuestionNumber)[0] || 0) + 1
   for (const entry of rawChoices) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
@@ -443,8 +438,9 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     if (rawCells && rawCells.length >= minOpts && rawCells.length <= maxOpts) {
       const cells = rawCells.map(c => convertBox(c, unit, pageW, pageH, imgW, imgH, 1)).filter((c): c is ImageBox => !!c)
       if (cells.length === rawCells.length) {
-        const num = typeof item.number === 'number' && Number.isInteger(item.number) && item.number > 0 ? item.number : autoNum
-        autoNum = Math.max(autoNum, num + 1)
+        const parsedNum = parseFlexibleQuestionNumber(item.number)
+        const num = parsedNum ?? autoNum
+        autoNum = Math.max(autoNum, (questionSortKey(num)[0] || 0) + 1)
         choices.push({ number: num, type: qType, options: cells.length, points, title, cells, region: enclosingBox(cells) })
         continue
       }
@@ -461,7 +457,7 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
     if (finalNums.length === 1) {
       const rows = typeof item.rows === 'number' && item.rows >= 1 ? Math.round(item.rows) : (ctx.statistics && optCount > 13 ? 2 : 1)
       const cells = splitOptionCells(box, optCount, rows, vertical)
-      autoNum = Math.max(autoNum, finalNums[0] + 1)
+      autoNum = Math.max(autoNum, (questionSortKey(finalNums[0])[0] || 0) + 1)
       choices.push({ number: finalNums[0], type: qType, options: optCount, points, title, cells, region: enclosingBox(cells) })
     } else {
       const count = finalNums.length
@@ -478,7 +474,7 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
           choices.push({ number: num, type: qType, options: optCount, points, title, cells, region: enclosingBox(cells) })
         })
       }
-      autoNum = Math.max(autoNum, Math.max(...finalNums) + 1)
+      autoNum = Math.max(autoNum, ...finalNums.map(n => (questionSortKey(n)[0] || 0) + 1))
     }
   }
 
@@ -496,8 +492,8 @@ export function parseCompatibleAiJson(rawText: string, ctx: AiPromptContext): Pa
         warnings.push(`主观题 ${item.number ?? '?'} 区域坐标无效，已跳过`)
         continue
       }
-      const num = item.number
-      if (typeof num !== 'number' || !Number.isSafeInteger(num) || num < 1) {
+      const num = parseFlexibleQuestionNumber(item.number)
+      if (num === null) {
         warnings.push('有主观题尚未确认题号，请补齐 JSON 中的题号再导入该题')
         continue
       }
@@ -530,7 +526,7 @@ export function exportCompatibleToAiJson(template: Template, page: number): stri
   const pageQuestions = template.questions.filter(q => q.regions.some(r => r.page === page))
   const choices = pageQuestions
     .filter(q => q.type !== 'subjective')
-    .sort((a, b) => a.number - b.number)
+    .sort((a, b) => compareQuestionNumbers(a.number, b.number))
     .map(q => ({
       number: q.number,
       ...(statistics && q.title ? { title: q.title } : {}),
@@ -543,7 +539,7 @@ export function exportCompatibleToAiJson(template: Template, page: number): stri
     ? []
     : pageQuestions
         .filter(q => q.type === 'subjective')
-        .sort((a, b) => a.number - b.number)
+        .sort((a, b) => compareQuestionNumbers(a.number, b.number))
         .map(q => ({
           number: q.number,
           points: q.points,

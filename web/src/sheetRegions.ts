@@ -84,8 +84,8 @@ export function measureNoteHeaderMetrics(numberLabel: string, noteText: string |
     return { firstLine: '', extraLines: [] as string[], groupHeaderHeightMm: 0, subjectiveExtraHeightMm: 0 }
   }
   const usable = Math.max(16, availableWidthMm - 2.5)
-  const numWidthMm = measureTextWidthMm(numberLabel || '', 9)
-  const gapMm = 2.0
+  const numWidthMm = numberLabel ? measureTextWidthMm(numberLabel, 9) : 0
+  const gapMm = numberLabel ? 2.0 : 0
   const firstAvailMm = usable - numWidthMm - gapMm
   let firstLine = ''
   let rest = cleanNote
@@ -165,11 +165,27 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
   return round3(wrappedLines * lineMm + (trimEmpty ? 0.2 : 0.4))
 }
 
-export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'content_html' | 'image_asset_id' | 'image_height' | 'style' | 'lines' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
+export function subjectiveHeaderHeightMm(
+  showNumber: boolean,
+  numberLabel: string,
+  noteText: string | undefined,
+  availableWidthMm: number,
+) {
+  const cleanNote = String(noteText || '').replace(/\s+/g, ' ').trim()
+  if (!showNumber && !cleanNote) {
+    return { headerTopMm: 2.0, extraHeightMm: 0 }
+  }
+  const effectiveLabel = showNumber ? numberLabel : ''
+  const { subjectiveExtraHeightMm } = measureNoteHeaderMetrics(effectiveLabel, cleanNote, availableWidthMm)
+  return { headerTopMm: 6.0, extraHeightMm: subjectiveExtraHeightMm }
+}
+
+export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'style' | 'lines' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
   const fontSize = template.font_size ?? 9
   const leading = template.leading ?? 13
+  const showNumber = question.show_number !== false
   const label = String(question.print_label || question.number || '')
-  const { subjectiveExtraHeightMm } = measureNoteHeaderMetrics(label, question.note, widthMm)
+  const { headerTopMm, extraHeightMm } = subjectiveHeaderHeightMm(showNumber, label, question.note, widthMm)
   const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 3), fontSize, leading, true) : 0
   const imageHeight = question.image_asset_id ? Math.max(0, question.image_height ?? 25) : 0
   const style = question.style || 'line'
@@ -180,7 +196,7 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   } else if (style === 'grid') {
     answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
   }
-  return Math.ceil((8.5 + subjectiveExtraHeightMm + textHeight + imageHeight + answerHeight) * 1000) / 1000
+  return Math.ceil((headerTopMm + 2.5 + extraHeightMm + textHeight + imageHeight + answerHeight) * 1000) / 1000
 }
 
 export function uniformSubjectiveWidths(template: Template): Template {

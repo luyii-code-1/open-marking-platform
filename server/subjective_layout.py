@@ -4,6 +4,7 @@ import math
 from reportlab.lib.units import mm
 from . import sheet_style
 from .omr import dimensions,panels,manual_binding
+from .question_numbers import question_number_str, question_sort_key
 from .richtext import layout
 from .template_errors import TemplateValidationError
 
@@ -26,11 +27,12 @@ def trim_note_html(html):
 
 
 def required_height(question,width,template):
-    from .objective_groups import subjective_note_extra_height
+    from .objective_groups import subjective_header_height
     from .paper import text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
+    show_number = question.get('show_number', True)
     number_label = str(question.get('print_label') or question.get('number') or '')
-    note_extra = subjective_note_extra_height(number_label, question.get('note', ''), width)
+    header_top, note_extra = subjective_header_height(show_number, number_label, question.get('note', ''), width)
     content_html = trim_note_html(question.get('content_html', ''))
     text=layout(content_html,(width-3)*mm,10000*mm,**text_layout_options(template))/mm if content_html else 0
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
@@ -42,7 +44,7 @@ def required_height(question,width,template):
         if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
         answer=(lines-1)*7.2
     elif style=='grid':answer=question.get('cell_size',8)
-    return math.ceil((8.5+note_extra+text+image+answer)*1000)/1000
+    return math.ceil((header_top+2.5+note_extra+text+image+answer)*1000)/1000
 
 
 def note_required_height(note, width, template):
@@ -95,16 +97,16 @@ def reflow(template, *, strict=True):
     for question in movable:
         parts=question.get('parts') or [question]
         for part in parts:
-            regions=[r for r in question.get('regions',[]) if not question.get('parts') or r.get('part_number')==part['number']]
+            regions=[r for r in question.get('regions',[]) if not question.get('parts') or question_number_str(r.get('part_number'))==question_number_str(part['number'])]
             # Existing hand-drawn continuations retain their boundaries and stitch order.
             for region_index,first in enumerate(regions or [None]):
                 minimum=first.get('min_height',first['height']) if first else 22
                 if not isinstance(minimum,(int,float)) or not math.isfinite(minimum) or minimum<=0:
                     if strict:raise ValueError('题区手动高度无效')
                     minimum=22
-                blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(part['number'],region_index),
+                blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(question_sort_key(part['number']),region_index),
                                'slot':slot_for(first) if first else len(slots),'y':first.get('anchor_y',first['y']) if first else 0})
-    blocks.sort(key=lambda block:(block['slot'],block['y'],block['prompt']['number']))
+    blocks.sort(key=lambda block:(block['slot'],block['y'],question_sort_key(block['prompt']['number'])))
     for question in movable:
         question['regions']=[]
     cursor_slot=0;cursor_y=slots[0]['top'];placed=[];by_question={id(q):[] for q in movable}

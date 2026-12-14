@@ -6,6 +6,7 @@ import { Button } from './Button'
 import { newQuestion, request, requestBlob, type ExternalAnchor, type ExternalPage, type ImageBox, type Question, type Row, type Template } from './api'
 import { importCompatibleSubjective } from './compatibleSubjectiveImport'
 import { buildCompatibleAiPrompt, exportCompatibleToAiJson, parseCompatibleAiJson, type ParsedAiLayout } from './compatibleAiJson'
+import { nextQuestionNumber as calcNextQuestionNumber, parseFlexibleQuestionNumber, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
 import { buildCompatibleCornersPrompt, cornerPixels, cornersForWarp, parseCompatibleCornersJson } from './compatibleCorners'
 import { compatibleSourceOptions, StatisticsCandidateSetting } from './TemplateCreationField'
 import { compatibleFaceStatus, compatibleGeometryKey, compatibleTrialBlockers, isAnonymousCompatible } from './templateWorkflow'
@@ -845,7 +846,7 @@ export function CompatibleTemplateEditor({
   const canAutoCorrect = !!(reference?.source || savedArt)
   const hasRectifiedPage = !calibration && !!(work.preview || reference?.image || savedArt)
 
-  const nextQuestionNumber = Math.max(0, ...value.questions.map(q => q.number)) + 1
+  const nextQuestionNumber = calcNextQuestionNumber(value.questions.flatMap(questionAllNumbers))
   const otherSideSubjectiveNumbers = useMemo(() => value.questions
     .filter(q => q.type === 'subjective' && q.regions.some(r => r.page !== page))
     .map(q => q.number), [value.questions, page])
@@ -924,8 +925,8 @@ export function CompatibleTemplateEditor({
       })
     }
     if (importingSubjective) {
-      const numbers = new Set(layout.subjective.map(q => q.number))
-      const conflict = importingChoices && layout.choices.find(q => numbers.has(q.number))
+      const numbers = new Set(layout.subjective.map(q => questionNumberStr(q.number)))
+      const conflict = importingChoices && layout.choices.find(q => numbers.has(questionNumberStr(q.number)))
       if (conflict) throw new Error(`第 ${conflict.number} 题同时出现在客观题和主观题中，请核对 JSON 后重试`)
       const result = importCompatibleSubjective(nextQuestions, layout.subjective, page, aiImportMode, newQuestion)
       nextQuestions = result.questions
@@ -933,9 +934,9 @@ export function CompatibleTemplateEditor({
       if (result.continued.length) extraNotes.push(`第 ${result.continued.join('、')} 题已关联两面作答区`)
       if (result.unconfirmed.length) {
         extraNotes.push(`第 ${result.unconfirmed.join('、')} 题暂按 10 分，发布前请核对`)
-        const pendingSet = new Set(result.unconfirmed)
+        const pendingSet = new Set(result.unconfirmed.map(questionNumberStr))
         for (const q of nextQuestions) {
-          if (q.type === 'subjective' && pendingSet.has(q.number) && !nextUnconfirmedIds.includes(q.id)) {
+          if (q.type === 'subjective' && pendingSet.has(questionNumberStr(q.number)) && !nextUnconfirmedIds.includes(q.id)) {
             nextUnconfirmedIds.push(q.id)
           }
         }
@@ -943,11 +944,15 @@ export function CompatibleTemplateEditor({
       if (result.scoreConflicts.length) extraNotes.push(`第 ${result.scoreConflicts.join('、')} 题保留草稿中的分值，请核对`)
     }
 
-    const usedNumbers = new Set(nextQuestions.flatMap(q => q.parts?.map(part => part.number) ?? [q.number]))
-    const takeNumber = (preferred: number) => {
-      let n = Math.max(1, preferred)
-      while (usedNumbers.has(n)) n++
-      usedNumbers.add(n)
+    const usedNumbers = new Set(nextQuestions.flatMap(questionAllNumbers).map(questionNumberStr))
+    const takeNumber = (preferred: import('./api').QuestionNumber) => {
+      if (!usedNumbers.has(questionNumberStr(preferred))) {
+        usedNumbers.add(questionNumberStr(preferred))
+        return preferred
+      }
+      let n = Math.max(1, questionSortKey(preferred)[0] || 1)
+      while (usedNumbers.has(String(n))) n++
+      usedNumbers.add(String(n))
       return n
     }
 
@@ -1171,9 +1176,14 @@ export function CompatibleTemplateEditor({
     },
   ]
 
-  function handleDuplicateNumberWarning(nextNum: number | null, currentId: string) {
-    if (!nextNum) return
-    if (value.questions.some(other => other.id !== currentId && (other.number === nextNum || other.parts?.some(part => part.number === nextNum)))) {
+  function handleDuplicateNumberWarning(rawInput: string, currentId: string) {
+    const nextNum = parseFlexibleQuestionNumber(rawInput)
+    if (nextNum === null) {
+      message.warning('题号格式无效（支持如 1、1.1 或 26(1)）')
+      return
+    }
+    const key = questionNumberStr(nextNum)
+    if (value.questions.some(other => other.id !== currentId && questionAllNumbers(other).some(n => questionNumberStr(n) === key))) {
       message.warning(`第 ${nextNum} 题已存在，请换一个题号`)
       return
     }
@@ -1613,8 +1623,12 @@ export function CompatibleTemplateEditor({
                     </Space>
                   </div>
                   <div className="compatible-question">
-                    <InputNumber size="small" aria-label={`第 ${q.number} 题题号`} disabled={blocked} min={1} value={q.number}
-                      onChange={number => handleDuplicateNumberWarning(number, q.id)} />
+                    <Input key={`${q.id}-${q.number}`} size="small" aria-label={`第 ${q.number} 题题号`} disabled={blocked} defaultValue={String(q.number)}
+                      style={{ width: 72 }}
+                      onBlur={e => {
+                        if (e.target.value.trim() !== String(q.number)) handleDuplicateNumberWarning(e.target.value, q.id)
+                      }}
+                      onPressEnter={e => (e.target as HTMLInputElement).blur()} />
                     {statistics ? <>
                       <Select size="small" aria-label={`第 ${q.number} 题题型`} disabled={blocked} value={q.type}
                         options={[{ value: 'single', label: '单选' }, { value: 'multiple', label: '多选' }]}

@@ -4,9 +4,9 @@ import type { Question, Row, User } from './api'
 
 export type ReviewRecord = {
   key:string; owner:string; task:Row; template:{id:string;name:string;group_id:string;revision:number;project_id?:string;project_name?:string;subject_name?:string;exam_status?:string}; question:Question
-  image:Blob; sheet?:ReviewSheet; draft:number|null; draftText?:string; draftVersion?:string; status:'draft'|'queued'|'failed'|'conflict'|'confirmed'; updatedAt:number
+  image:Blob; sheet?:ReviewSheet; draft:number|null; draftText?:string; draftSubScores?:Record<string,string>; draftVersion?:string; status:'draft'|'queued'|'failed'|'conflict'|'confirmed'; updatedAt:number
   failures?:number; retryAt?:number
-  operation?:{id:string;score:number;revision:number;protocol:1}; error?:string
+  operation?:{id:string;score:number;sub_scores?:Record<string,number>;revision:number;protocol:1}; error?:string
 }
 export const REVIEW_DB='omp-review'
 export const REVIEW_RETRY_DELAYS=[1000,3000,9000] as const
@@ -111,29 +111,35 @@ export function cacheReview(owner:string,task:Row,template:ReviewRecord['templat
       }
       return {value:old,result:old}
     }
-    const value:ReviewRecord={key:recordKey(owner,task.id),owner,task,template,question,image,sheet,draft:task.regrading||task.status==='completed'?task.score:null,draftVersion:crypto.randomUUID(),status:'draft',updatedAt:Date.now()}
+    const initialSub: Record<string, string> | undefined =
+      (task.regrading || task.status === 'completed') && task.sub_scores && typeof task.sub_scores === 'object'
+        ? Object.fromEntries(Object.entries(task.sub_scores).map(([k, v]) => [k, String(v ?? '')]))
+        : undefined
+    const value:ReviewRecord={key:recordKey(owner,task.id),owner,task,template,question,image,sheet,draft:task.regrading||task.status==='completed'?task.score:null,...(initialSub ? {draftSubScores: initialSub} : {}),draftVersion:crypto.randomUUID(),status:'draft',updatedAt:Date.now()}
     return {value,result:value}
   }),recordKey(owner,task.id))
 }
-export function saveReviewDraft(owner:string,task:string,score:number|null,text?:string,revision?:number){
+export function saveReviewDraft(owner:string,task:string,score:number|null,text?:string,revision?:number,subScoresText?:Record<string,string>){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task),old=>{
     if(!old)throw new ReviewStateError('请先缓存当前作答')
     if(old.status!=='draft')throw new ReviewStateError('这份评分已进入待传或核对状态')
     if(revision!==undefined&&revision!==(old.task.score_revision??0))throw new ReviewStateError('评分版本已更新，请重新打开作答')
-    const value={...old,draft:score,draftText:text,draftVersion:crypto.randomUUID(),updatedAt:Date.now()};return {value,result:value}
+    const value={...old,draft:score,draftText:text,...(subScoresText !== undefined ? {draftSubScores: subScoresText} : {}),draftVersion:crypto.randomUUID(),updatedAt:Date.now()};return {value,result:value}
   }),recordKey(owner,task))
 }
-export function enqueueReview(owner:string,task:string,score:number,revision?:number){
+export function enqueueReview(owner:string,task:string,score:number,revision?:number,subScores?:Record<string,number>){
   if(updateLocked)return Promise.reject(new Error('页面正在准备更新'))
   return tracked(mutate(recordKey(owner,task),old=>{
     if(!old)throw new ReviewStateError('请先缓存当前作答')
     if(revision!==undefined&&revision!==(old.task.score_revision??0))throw new ReviewStateError('评分版本已更新，请重新打开作答')
     if(old.operation){if(old.operation.score!==score)throw new ReviewStateError('请先处理这份待传评分');return {value:old,result:old}}
     if(old.status!=='draft')throw new ReviewStateError('请重新领取或打开历史评分')
-    const issue=scoreInputError(String(score),old.question.points,old.question.step)
+    const points = typeof old.task.pool_points === 'number' ? old.task.pool_points : old.question.points
+    const step = typeof old.task.pool_step === 'number' ? old.task.pool_step : old.question.step
+    const issue=scoreInputError(String(score),points,step)
     if(issue)throw new ReviewStateError(issue)
-    const value:ReviewRecord={...old,draft:score,draftText:undefined,status:'queued',operation:{id:crypto.randomUUID(),score,revision:old.task.score_revision??0,protocol:1},error:undefined,updatedAt:Date.now()}
+    const value:ReviewRecord={...old,draft:score,draftText:undefined,status:'queued',operation:{id:crypto.randomUUID(),score,...(subScores ? {sub_scores: subScores} : {}),revision:old.task.score_revision??0,protocol:1},error:undefined,updatedAt:Date.now()}
     return {value,result:value}
   }),recordKey(owner,task))
 }
@@ -167,8 +173,15 @@ export function retryFailedReview(record:ReviewRecord){
   }),record.key)
 }
 export function hasUnsentReview(record:ReviewRecord){
-  return !!record.operation || (record.status==='draft' && (record.draftText!==undefined
-    ? record.draftText!==String(record.task.score??'') : record.draft!==null && record.draft!==record.task.score))
+  if (record.operation) return true
+  if (record.status !== 'draft') return false
+  if (record.draftSubScores && Object.values(record.draftSubScores).some(v => v.trim() !== '')) {
+    const serverSub = record.task.sub_scores || {}
+    const changed = Object.entries(record.draftSubScores).some(([k, v]) => v.trim() !== String(serverSub[k] ?? ''))
+    if (changed) return true
+  }
+  return record.draftText!==undefined
+    ? record.draftText!==String(record.task.score??'') : record.draft!==null && record.draft!==record.task.score
 }
 export function forgetReview(expected:ReviewRecord){
   const key=recordKey(expected.owner,expected.task.id)

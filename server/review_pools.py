@@ -1,0 +1,376 @@
+"""Multi-question grading pools, flexible split scoring, and score attribution."""
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import json
+import math
+
+from fastapi import HTTPException
+
+from .db import find
+from .merged_questions import label as question_label
+from .question_numbers import format_number_ranges, question_all_numbers
+from .scoring import cents
+
+
+def _half_up_avg(left_cents, right_cents):
+    return int(((Decimal(left_cents) + Decimal(right_cents)) / 2).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+
+def pool_question_ids(assignment):
+    if not isinstance(assignment, dict):
+        return []
+    raw = assignment.get('question_ids')
+    if isinstance(raw, list) and raw:
+        return list(dict.fromkeys(str(q) for q in raw if isinstance(q, str) and q))
+    qid = assignment.get('question_id')
+    return [qid] if isinstance(qid, str) and qid else []
+
+
+def pool_questions(template, assignment):
+    q_map = {q['id']: q for q in (template or {}).get('questions', []) if isinstance(q, dict) and q.get('id')}
+    return [q_map[qid] for qid in pool_question_ids(assignment) if qid in q_map]
+
+
+def pool_label(template, assignment):
+    custom = str((assignment or {}).get('pool_name') or '').strip()
+    if custom:
+        return custom
+    members = pool_questions(template, assignment)
+    if not members:
+        return ''
+    if len(members) == 1:
+        return question_label(members[0])
+    all_nums = [n for q in members for n in question_all_numbers(q)]
+    return format_number_ranges(all_nums, range_sep='～') or '、'.join(question_label(q) for q in members)
+
+
+def pool_effective_config(template, assignment):
+    members = pool_questions(template, assignment)
+    if not members:
+        return None
+    anchor = members[0]
+    total_cents = sum(cents(q.get('points', 0)) for q in members)
+    total_points = round(total_cents / 100, 2)
+    if len(members) == 1:
+        review_mode = anchor.get('review_mode', 'single')
+        threshold = anchor.get('threshold', 0)
+        threshold_inclusive = anchor.get('threshold_inclusive', True)
+        step = anchor.get('step', 0.5)
+    else:
+        review_mode = assignment.get('review_mode') if assignment.get('review_mode') in ('single', 'double') else anchor.get('review_mode', 'single')
+        raw_thresh = assignment.get('threshold') if assignment.get('threshold') is not None else anchor.get('threshold', 2)
+        threshold = min(total_points, float(raw_thresh)) if isinstance(raw_thresh, (int, float)) else min(total_points, 2.0)
+        threshold_inclusive = assignment.get('threshold_inclusive') if type(assignment.get('threshold_inclusive')) is bool else anchor.get('threshold_inclusive', False)
+        step_cents_list = [cents(q.get('step', 0.5)) for q in members if cents(q.get('step', 0.5)) > 0]
+        step_cents = math.gcd(*step_cents_list) if step_cents_list else 50
+        if step_cents <= 0 or total_cents % step_cents != 0:
+            step_cents = 50 if total_cents % 50 == 0 else 100 if total_cents % 100 == 0 else 1
+        step = round(step_cents / 100, 2)
+    scoring_mode = assignment.get('scoring_mode', 'unified')
+    if scoring_mode not in ('unified', 'split'):
+        scoring_mode = 'unified'
+    split_items = list(assignment.get('split_items') or []) if scoring_mode == 'split' else []
+    regions = []
+    for q in members:
+        for r in q.get('regions', []):
+            regions.append({**r, '_source_question_id': q['id']})
+    return {
+        'id': anchor['id'],
+        'anchor_id': anchor['id'],
+        'question_ids': [q['id'] for q in members],
+        'members': members,
+        'label': pool_label(template, assignment),
+        'points': total_points,
+        'points_cents': total_cents,
+        'step': step,
+        'review_mode': review_mode,
+        'threshold': threshold,
+        'threshold_inclusive': threshold_inclusive,
+        'scoring_mode': scoring_mode,
+        'split_items': split_items,
+        'regions': regions,
+    }
+
+
+def assignment_for_question(db, template_id, question_id):
+    """Find the assignment owning `question_id` (either as anchor or packed pool member)."""
+    all_rows = find(db, 'assignments', template_id=template_id)
+    direct = [a for a in all_rows if a.get('question_id') == question_id]
+    if direct:
+        return direct[-1]
+    packed = [a for a in all_rows if question_id in pool_question_ids(a)]
+    return packed[-1] if packed else None
+
+
+def validate_pool_assignment(db, template, assignment):
+    """Validate multi-question pool structure & split items; returns `(pool_cfg, absorbed_assignment_ids)`."""
+    tid = template['id']
+    qids = pool_question_ids(assignment)
+    if not qids:
+        raise HTTPException(422, '请选择至少一道主观题')
+    q_map = {q['id']: q for q in template.get('questions', [])}
+    members = []
+    for qid in qids:
+        q = q_map.get(qid)
+        if q is None:
+            raise HTTPException(422, '题目不存在')
+        if q.get('type') != 'subjective':
+            raise HTTPException(422, '客观题无需分配教师')
+        members.append(q)
+    assignment['question_ids'] = qids
+    assignment['question_id'] = qids[0]
+
+    qset = set(qids)
+    absorbed_ids = []
+    current_id = assignment.get('id')
+    for other in find(db, 'assignments', template_id=tid):
+        if current_id and other['id'] == current_id:
+            continue
+        other_qids = set(pool_question_ids(other))
+        if not (other_qids & qset):
+            continue
+        active_tasks = [
+            t for t in find(db, 'tasks', template_id=tid, question_id=other['question_id'])
+            if t.get('status') in ('claimed', 'completed', 'reported') or t.get('exception_assignment')
+        ]
+        if active_tasks:
+            raise HTTPException(409, '待合并的题目中已有评阅或领卷记录，无法重组分配池')
+        if not other_qids <= qset:
+            raise HTTPException(409, '所选题目已属于其他合并分配池，请先编辑或解散原分配池')
+        absorbed_ids.append(other['id'])
+
+    if 'pool_name' in assignment and assignment['pool_name'] is not None:
+        pname = str(assignment['pool_name']).strip()
+        if len(pname) > 64 or any(ord(c) < 32 for c in pname):
+            raise HTTPException(422, '分配池名称应为 64 字以内的有效文字')
+        assignment['pool_name'] = pname
+
+    scoring_mode = assignment.get('scoring_mode', 'unified')
+    if scoring_mode not in ('unified', 'split'):
+        raise HTTPException(422, '给分方式无效')
+    assignment['scoring_mode'] = scoring_mode
+
+    total_cents = sum(cents(q['points']) for q in members)
+    if scoring_mode == 'split':
+        raw_items = assignment.get('split_items')
+        if not isinstance(raw_items, list) or len(raw_items) < 2 or len(raw_items) > 100:
+            raise HTTPException(422, '独立分项给分至少需要 2 个给分项')
+        seen_ids = set()
+        seen_bound_qids = set()
+        cleaned_items = []
+        sum_cents = 0
+        for idx, raw in enumerate(raw_items, 1):
+            if not isinstance(raw, dict):
+                raise HTTPException(422, '给分项配置无效')
+            sid = str(raw.get('id') or f'part-{idx}').strip()
+            slabel = str(raw.get('label') or '').strip()
+            if not 1 <= len(sid) <= 64 or sid in seen_ids:
+                raise HTTPException(422, f'第 {idx} 个给分项编号无效或重复')
+            if not 1 <= len(slabel) <= 64 or any(ord(c) < 32 for c in slabel):
+                raise HTTPException(422, f'第 {idx} 个给分项名称无效')
+            seen_ids.add(sid)
+            try:
+                max_cents = cents(raw.get('max_points'))
+                if max_cents <= 0:
+                    raise ValueError()
+                step_val = raw.get('step', 0.5)
+                step_cents = cents(step_val)
+                if step_cents <= 0 or max_cents % step_cents != 0:
+                    raise ValueError()
+            except (ValueError, TypeError, InvalidOperation, OverflowError):
+                raise HTTPException(422, f'给分项“{slabel}”满分与步长无效，或满分不能被步长整除') from None
+            item = {
+                'id': sid,
+                'label': slabel,
+                'max_points': round(max_cents / 100, 2),
+                'step': round(step_cents / 100, 2),
+            }
+            if raw.get('question_ids'):
+                bqids = list(dict.fromkeys(str(x) for x in raw['question_ids'] if isinstance(x, str)))
+                if any(qid not in qset for qid in bqids):
+                    raise HTTPException(422, f'给分项“{slabel}”关联的题目不在当前分配池内')
+                if any(qid in seen_bound_qids for qid in bqids):
+                    raise HTTPException(422, f'同一题目不能重复关联到多个给分项')
+                seen_bound_qids.update(bqids)
+                if sum(cents(q_map[qid]['points']) for qid in bqids) != max_cents:
+                    raise HTTPException(422, f'给分项“{slabel}”的分值须与关联题目满分一致')
+                item['question_ids'] = bqids
+            if raw.get('item_numbers'):
+                item['item_numbers'] = list(raw['item_numbers'])
+            cleaned_items.append(item)
+            sum_cents += max_cents
+        if sum_cents != total_cents:
+            raise HTTPException(422, f'各给分项满分之和（{sum_cents / 100:g}）须等于分配池总满分（{total_cents / 100:g}）')
+        assignment['split_items'] = cleaned_items
+    else:
+        assignment.pop('split_items', None)
+
+    cfg = pool_effective_config(template, assignment)
+    if cfg['review_mode'] == 'double':
+        try:
+            th = cents(cfg['threshold'])
+            inc = cfg['threshold_inclusive']
+            if type(inc) is not bool or th < 0 or (not inc and th == 0) or th > total_cents:
+                raise ValueError()
+        except (ValueError, TypeError, InvalidOperation, OverflowError):
+            raise HTTPException(422, '合并池双评最大分差配置无效') from None
+    return cfg, absorbed_ids
+
+
+def validate_sub_scores(pool_cfg, raw_sub_scores, total_amount_cents):
+    """Validate split item scores and ensure their sum equals `total_amount_cents`."""
+    if pool_cfg['scoring_mode'] != 'split':
+        return None
+    items = pool_cfg['split_items']
+    if not isinstance(raw_sub_scores, dict):
+        raise HTTPException(422, '请填写所有分项得分')
+    expected_ids = {it['id'] for it in items}
+    if set(raw_sub_scores.keys()) != expected_ids:
+        raise HTTPException(422, '提交的分项得分与分配池配置不一致')
+    sub_cents = {}
+    for it in items:
+        raw_val = raw_sub_scores.get(it['id'])
+        try:
+            val_cents = cents(raw_val)
+            if Decimal(str(raw_val)) != Decimal(val_cents) / 100:
+                raise ValueError()
+        except (ValueError, TypeError, ArithmeticError, InvalidOperation):
+            raise HTTPException(422, f'分项“{it["label"]}”分值无效') from None
+        max_c = cents(it['max_points'])
+        step_c = cents(it.get('step', 0.5))
+        if not 0 <= val_cents <= max_c:
+            raise HTTPException(422, f'分项“{it["label"]}”超出范围（0～{it["max_points"]}）')
+        if step_c <= 0 or val_cents % step_c != 0:
+            raise HTTPException(422, f'分项“{it["label"]}”分值不符合步长要求')
+        sub_cents[it['id']] = val_cents
+    if sum(sub_cents.values()) != total_amount_cents:
+        raise HTTPException(422, '各分项得分之和与提交总分不一致')
+    return sub_cents
+
+
+def compute_final_pool_scores(pool_cfg, completed_tasks):
+    """Compute `(final_total_cents, final_sub_cents)` judging double-marking strictly by total score (A3)."""
+    ordinary = [t for t in completed_tasks if t.get('review_round') != 3]
+    arbitration = [t for t in completed_tasks if t.get('review_round') == 3]
+    review_mode = pool_cfg.get('review_mode', 'single')
+    is_split = pool_cfg.get('scoring_mode') == 'split'
+    items = pool_cfg.get('split_items', [])
+
+    if review_mode == 'single':
+        if not ordinary:
+            return None, None
+        chosen = ordinary[0]
+        return chosen['score_cents'], (chosen.get('sub_scores_cents') if is_split else None)
+
+    if len(ordinary) < 2:
+        return None, None
+    v0, v1 = ordinary[0]['score_cents'], ordinary[1]['score_cents']
+    limit = cents(pool_cfg.get('threshold', 0))
+    inclusive = pool_cfg.get('threshold_inclusive', True)
+    within = abs(v0 - v1) <= limit if inclusive else abs(v0 - v1) < limit
+    if not within:
+        if arbitration:
+            chosen = arbitration[0]
+            return chosen['score_cents'], (chosen.get('sub_scores_cents') if is_split else None)
+        return None, None
+
+    final_total = _half_up_avg(v0, v1)
+    if not is_split or not items:
+        return final_total, None
+
+    s0 = ordinary[0].get('sub_scores_cents') or {}
+    s1 = ordinary[1].get('sub_scores_cents') or {}
+    if not (s0 and s1):
+        return final_total, None
+
+    final_sub = {}
+    for it in items:
+        iid = it['id']
+        final_sub[iid] = _half_up_avg(int(s0.get(iid, 0)), int(s1.get(iid, 0)))
+
+    # Reconcile 1-cent rounding parity drift so sum(sub) strictly equals final_total.
+    diff = final_total - sum(final_sub.values())
+    if diff != 0:
+        for it in sorted(items, key=lambda x: cents(x['max_points']), reverse=True):
+            iid = it['id']
+            max_c = cents(it['max_points'])
+            cand = final_sub[iid] + diff
+            if 0 <= cand <= max_c:
+                final_sub[iid] = cand
+                break
+    return final_total, final_sub
+
+
+def persist_pool_results(db, submission_id, template, assignment, pool_cfg, final_total, final_sub):
+    """Store final total/split scores and sync 1-to-1 question rows under their authored question IDs (A2)."""
+    anchor_qid = pool_cfg['anchor_id']
+    sub_json = json.dumps(final_sub, ensure_ascii=False) if final_sub is not None else None
+    db.execute(
+        'INSERT INTO review_results(submission_id, question_id, final_cents, sub_scores_json) VALUES(?,?,?,?) '
+        'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents, sub_scores_json=excluded.sub_scores_json',
+        (submission_id, anchor_qid, final_total, sub_json),
+    )
+    if pool_cfg.get('scoring_mode') == 'split' and len(pool_cfg['question_ids']) > 1:
+        for it in pool_cfg['split_items']:
+            bqids = it.get('question_ids') or []
+            if len(bqids) == 1 and bqids[0] != anchor_qid:
+                val = final_sub.get(it['id']) if final_sub is not None else None
+                db.execute(
+                    'INSERT INTO review_results(submission_id, question_id, final_cents, sub_scores_json) VALUES(?,?,?,NULL) '
+                    'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
+                    (submission_id, bqids[0], val),
+                )
+
+
+def result_columns_for_template(template, assignments):
+    """Build score column descriptors aware of multi-question packed pools without double-counting."""
+    assign_by_member = {}
+    for a in assignments or ():
+        if a.get('template_id') != template.get('id'):
+            continue
+        for qid in pool_question_ids(a):
+            assign_by_member[qid] = a
+
+    handled_pools = set()
+    entries = []
+    for q in template.get('questions', []):
+        qid = q['id']
+        a = assign_by_member.get(qid)
+        qids = pool_question_ids(a) if a else [qid]
+        if a is None or len(qids) <= 1:
+            entries.append({'kind': 'question', 'question': q, 'label': question_label(q), 'anchor_id': qid, 'assignment': a})
+            continue
+        if a['id'] in handled_pools:
+            continue
+        handled_pools.add(a['id'])
+        cfg = pool_effective_config(template, a)
+        if not cfg:
+            continue
+        mapped_qids = set()
+        if cfg['scoring_mode'] == 'split':
+            split_entries = []
+            for it in cfg['split_items']:
+                bqids = it.get('question_ids') or []
+                if len(bqids) == 1:
+                    q_obj = next((m for m in cfg['members'] if m['id'] == bqids[0]), None)
+                    if q_obj:
+                        mapped_qids.add(q_obj['id'])
+                        split_entries.append({
+                            'kind': 'split_question',
+                            'question': q_obj,
+                            'label': question_label(q_obj),
+                            'anchor_id': cfg['anchor_id'],
+                            'split_item_id': it['id'],
+                            'points': it['max_points'],
+                        })
+            if len(mapped_qids) == len(cfg['members']):
+                entries.extend(split_entries)
+                continue
+        entries.append({
+            'kind': 'pool',
+            'anchor_id': cfg['anchor_id'],
+            'label': cfg['label'],
+            'points': cfg['points'],
+            'questions': cfg['members'],
+            'assignment': a,
+        })
+    return entries

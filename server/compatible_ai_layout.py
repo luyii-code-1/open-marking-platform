@@ -228,12 +228,14 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
                 raise ValueError('统计题卡仅设置单选或多选题')
             continue
         for question in questions:
-            number = question.get('number') if isinstance(question, dict) else None
-            if type(number) is not int or not 1 <= number <= 999999:
-                raise ValueError('题号须为纸面确认的正整数')
-            if number in seen:
+            from .question_numbers import parse_flexible_question_number, question_number_str
+            number = parse_flexible_question_number(question.get('number')) if isinstance(question, dict) else None
+            if number is None:
+                raise ValueError('题号须为正整数或小数形式（如 1.1）')
+            num_key = question_number_str(number)
+            if num_key in seen:
                 raise ValueError(f'第 {number} 题在同一面重复，请将同一主观题的作答区放在一条记录中')
-            seen.add(number)
+            seen.add(num_key)
             label = f'第 {number} 题'
             row = dict(number=number)
             if not statistics:
@@ -407,7 +409,8 @@ def _assemble_questions(questions, layouts, dimensions, revisable_question_ids, 
     for question in result:
         if 'id' not in question:
             question['id'] = str(uuid4())
-    return sorted(result, key=lambda q: q['number'])
+    from .question_numbers import question_sort_key
+    return sorted(result, key=lambda q: question_sort_key(q['number']))
 
 
 def draft_geometry_warnings(template):

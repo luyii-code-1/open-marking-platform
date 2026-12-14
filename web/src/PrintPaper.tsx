@@ -12,11 +12,12 @@ import {
   forbiddenRegion,
   intersects,
   isOverlayNote,
-  measureNoteHeaderMetrics,
   noteRegion,
   sheetBodyTop,
+  subjectiveHeaderHeightMm,
   subjectiveRegion,
 } from './sheetRegions'
+import { compareQuestionNumbers } from './questionNumbers'
 import { promptForRegion, type TextTarget } from './sheetEditing'
 
 export type { TextTarget } from './sheetEditing'
@@ -127,22 +128,25 @@ export function Paper({
   const prompt = editQ && editing ? promptForRegion(editQ, editing.index) : undefined
   const promptNumberText = prompt?.print_label ?? editQ?.print_label ?? String(editRegion?.part_number ?? editQ?.number ?? '')
   const promptLabel = prompt?.print_label ?? editQ?.print_label ?? `第 ${editRegion?.part_number ?? editQ?.number} 题`
-  const noteExtraHeight =
-    editQ && editRegion && !editNote && (editing?.index ?? 0) === 0
-      ? measureNoteHeaderMetrics(promptNumberText, editQ.note, editRegion.width).subjectiveExtraHeightMm
-      : 0
+  const editShowNumber = editNote ? true : (editing?.index ?? 0) > 0 || (editQ?.show_number !== false)
+  const headerMetrics =
+    editQ && editRegion && !editNote
+      ? (editing?.index ?? 0) === 0
+        ? subjectiveHeaderHeightMm(editShowNumber, promptNumberText, editQ.note, editRegion.width)
+        : { headerTopMm: 6.0, extraHeightMm: 0 }
+      : { headerTopMm: 0, extraHeightMm: 0 }
   const inset = editNote ? 0 : 1.5
   const editorBox =
     editing && editRegion?.page === page && !readOnly
       ? {
           x: editRegion.x + inset,
-          y: editRegion.y + (editNote ? 0 : 6.0 + noteExtraHeight),
+          y: editRegion.y + (editNote ? 0 : headerMetrics.headerTopMm + headerMetrics.extraHeightMm),
           w: editRegion.width - 2 * inset,
           h: Math.max(
             4,
             editRegion.height -
-              (editNote ? 0 : 8.0 + noteExtraHeight) -
-              (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - 8.5 - noteExtraHeight), prompt.image_height ?? 25) : 0),
+              (editNote ? 0 : headerMetrics.headerTopMm + 2.0 + headerMetrics.extraHeightMm) -
+              (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm), prompt.image_height ?? 25) : 0),
           ),
         }
       : null
@@ -291,7 +295,7 @@ export function Paper({
     if (answerMode && selected) svg.current?.querySelector(`[data-question-id="${selected}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selected, page, answerMode])
 
-  const objective = value.questions.filter(q => q.type !== 'subjective').sort((a, b) => a.number - b.number)
+  const objective = value.questions.filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
   function answerKey(event: React.KeyboardEvent) {
     if (!answerMode || readOnly || event.ctrlKey || event.metaKey || event.altKey) return
     const index = Math.max(0, objective.findIndex(q => q.id === selected))
@@ -437,7 +441,7 @@ export function Paper({
       } else areas[s.index] = next
       onForbidden?.(areas)
     } else if (next.width > 2 && next.height > 2) {
-      const rounded = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, Math.round(v * 1000) / 1000])) as Region
+      const rounded = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 1000) / 1000 : v])) as Region
       onRegion(s.qid, rounded, s.index)
     }
   }
@@ -1083,6 +1087,7 @@ export function Paper({
             >
               <div className="paper-text-editor" style={{ width: (editorBox.w * 96) / 25.4, height: (editorBox.h * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}>
                 <RichEditor
+                  question={editQ}
                   textStyle={editorTextStyle}
                   availableWidthMm={editorBox.w}
                   availableHeightMm={editorBox.h}
@@ -1160,6 +1165,7 @@ export function Paper({
                 </div>
                 <RichEditor
                   key={`expanded-${editing.kind}-${editing.id}-${editing.index}`}
+                  question={editQ}
                   textStyle={editorTextStyle}
                   availableWidthMm={editorBox.w}
                   availableHeightMm={editorBox.h}

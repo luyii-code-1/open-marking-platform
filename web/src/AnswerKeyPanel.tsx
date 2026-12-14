@@ -5,7 +5,8 @@ import { AnswerEntry } from './AnswerEntry'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ScoringChanges } from './ScoringChanges'
-import { send, type Question, type Template } from './api'
+import { send, type Question, type QuestionNumber, type Template } from './api'
+import { compareQuestionNumbers } from './questionNumbers'
 
 type ScoringTemplate = Template & { scoring_revision?: number }
 
@@ -142,7 +143,7 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
   const { message } = App.useApp()
   const meta = answerStatusMeta(template)
   const objective = useMemo(
-    () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => a.number - b.number),
+    () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [template.questions],
   )
 
@@ -212,7 +213,7 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
         pagination={objective.length > 40 ? { defaultPageSize: 40, size: 'small' } : false}
         dataSource={objective}
         columns={[
-          { title: '题号', dataIndex: 'number', width: 68, render: (n: number) => `第 ${n} 题` },
+          { title: '题号', dataIndex: 'number', width: 68, render: (n: QuestionNumber) => `第 ${n} 题` },
           { title: '题型', dataIndex: 'type', width: 64, render: (t: string) => (t === 'single' ? '单选' : '多选') },
           { title: '分值', dataIndex: 'points', width: 64, render: (p: number) => `${p} 分` },
           {
@@ -247,7 +248,7 @@ function ServerAnswerPanel({
   const { message } = App.useApp()
 
   const objectiveQuestions = useMemo(
-    () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => a.number - b.number),
+    () => (template.questions || []).filter(q => q.type !== 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [template.questions],
   )
 

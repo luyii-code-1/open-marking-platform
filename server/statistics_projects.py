@@ -195,7 +195,8 @@ def confirm(db, batch, template, page_sets, actor):
 
 
 def aggregate(template, responses):
-    questions = sorted((template or {}).get('questions', []), key=lambda q: q['number'])
+    from .question_numbers import question_sort_key
+    questions = sorted((template or {}).get('questions', []), key=lambda q: question_sort_key(q['number']))
     total = len(responses)
     rows = []
     for q in questions:
@@ -336,7 +337,7 @@ def _filter_detailed(items, template, class_ids=None, class_tags=None, q='', que
     term = (q or '').strip().casefold()
     target_q = None
     if question_number is not None and template:
-        target_q = next((item for item in template.get('questions', []) if item['number'] == question_number), None)
+        target_q = next((item for item in template.get('questions', []) if str(item['number']) == str(question_number)), None)
     wanted_opt = (option or '').strip()
     filtered = []
     for item in items:
@@ -372,7 +373,8 @@ def results(db, identifier, group_id=None, class_ids=None, class_tags=None, q=''
     filtered_items = _filter_detailed(grade_items, template, class_ids, class_tags, q, question_number, option)
     summary = aggregate(template, filtered_items)
 
-    questions = sorted((template or {}).get('questions', []), key=lambda item: item['number'])
+    from .question_numbers import question_sort_key
+    questions = sorted((template or {}).get('questions', []), key=lambda item: question_sort_key(item['number']))
     class_options_map = {}
     all_tags = set()
     for item in grade_items:
@@ -520,7 +522,7 @@ def statistics_results(
     class_ids: str | None = None,
     class_tags: str | None = None,
     q: str = '',
-    question_number: int | None = None,
+    question_number: str | None = None,
     option: str | None = None,
     grade_ids: str | None = None,
     grade_id: str | None = None,
@@ -583,7 +585,7 @@ def statistics_export(
     class_ids: str | None = None,
     class_tags: str | None = None,
     q: str = '',
-    question_number: int | None = None,
+    question_number: str | None = None,
     option: str | None = None,
     grade_ids: str | None = None,
     grade_id: str | None = None,

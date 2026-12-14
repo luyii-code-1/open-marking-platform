@@ -2,12 +2,13 @@ import {useEffect,useRef,useState} from 'react'
 import {Alert,App,Collapse,Empty,Input,Select,Space,Typography} from 'antd'
 import {LeftOutlined,RightOutlined} from '@ant-design/icons'
 import {Button} from './Button'
-import type {Question} from './api'
+import type {Question, QuestionNumber} from './api'
+import {compareQuestionNumbers} from './questionNumbers'
 import {applyAnswers,answerLetters} from './objectiveLayout'
 import {answerEntryKey,chooseAnswer} from './answerEntryLogic'
 
 export function AnswerEntry({questions,onChange,readOnly=false,active=true}:{questions:Question[];onChange:(questions:Question[])=>void;readOnly?:boolean;active?:boolean}){
-  const rows=questions.filter(question=>question.type!=='subjective').sort((a,b)=>a.number-b.number)
+  const rows=questions.filter(question=>question.type!=='subjective').sort((a,b)=>compareQuestionNumbers(a.number, b.number))
   const [index,setIndex]=useState(0),[pasted,setPasted]=useState(''),[error,setError]=useState('')
   const keys=useRef<HTMLDivElement>(null),{message}=App.useApp()
   const current=rows[Math.min(index,rows.length-1)]
