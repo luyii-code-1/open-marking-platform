@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -25,6 +25,7 @@ from .objective_groups import ensure_objective_groups
 from .school import grade_by_name
 from .subject_sections import normalize_subject_sections
 from .tags import GRADE_DEFAULT_COLORS, _meta_map as _tag_meta_map
+from .template_snapshots import create_snapshot, get_snapshot, list_snapshots
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter()
@@ -48,6 +49,7 @@ def _default_definition(name: str, *, creation_mode: str = 'native', compatible_
         'uniform_subjective': creation_mode != 'compatible',
         'auto_subjective_layout': creation_mode != 'compatible',
         'print_style': 'standard-v2',
+        'auto_split_across_pages': True,
         'objective_groups': [],
         'forbidden_regions': [],
         'candidate_length': 9,
@@ -91,6 +93,7 @@ def _clean_definition(definition: dict, fallback_name: str, *, previous: dict | 
         clean.setdefault('notice_template', 'standard-v1')
         clean.setdefault('uniform_subjective', True)
         clean.setdefault('auto_subjective_layout', True)
+        clean.setdefault('auto_split_across_pages', True)
     clean.setdefault('notice_layout', 2)
     clean.setdefault('column_frame', True)
     clean.setdefault('print_style', 'standard-v2')
@@ -747,8 +750,20 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
             if row['status'] == 'submitted':
                 _check_submission(db, updated, current)
                 updated.update(submitted_at=time.time(), submission_count=row.get('submission_count', 1) + 1)
-        if updated != row or joined:
+        changed = updated != row
+        if changed or joined:
             row = _save(db, updated, current, **joined)
+        if changed:
+            create_snapshot(
+                db,
+                scope='teacher',
+                target_id=row['id'],
+                definition=row.get('definition') or {},
+                meta=_teacher_meta_snapshot(row),
+                trigger='save',
+                actor=current,
+                dedupe=True,
+            )
         return _serialize(row, current, db=db)
 
 
@@ -956,6 +971,17 @@ def submit_teacher_template(identifier: str, body: dict, current=Depends(user)):
         saved = _save(db, row, current, status='submitted', submitted_at=time.time(),
                       submission_count=row.get('submission_count', int(bool(row.get('submitted_at')))) + 1,
                       review_note='')
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=saved['id'],
+            definition=saved.get('definition') or {},
+            meta=_teacher_meta_snapshot(saved),
+            trigger='submit',
+            label='推送审核',
+            actor=current,
+            dedupe=False,
+        )
         return _serialize(saved, current, db=db)
 
 
@@ -976,6 +1002,17 @@ def approve_teacher_template(identifier: str, body: dict, current=Depends(admin)
             reviewed_at=time.time(),
             reviewed_by=current['id'],
             review_note='',
+        )
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=saved['id'],
+            definition=saved.get('definition') or {},
+            meta=_teacher_meta_snapshot(saved),
+            trigger='approve',
+            label='审核通过',
+            actor=current,
+            dedupe=False,
         )
         return _serialize(saved, current, db=db)
 
@@ -1192,6 +1229,29 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             reviewed_by=entry.get('reviewed_by') or current['id'],
             review_note='',
         )
+        adopt_target_label = f"{project['name']} · {group.get('name', '')}" if project else group.get('name', '')
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=saved_entry['id'],
+            definition=saved_entry.get('definition') or {},
+            meta=_teacher_meta_snapshot(saved_entry),
+            trigger='adopt',
+            label=f"采用到考试：{adopt_target_label}".strip('：'),
+            actor=current,
+            dedupe=False,
+        )
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=saved_template['id'],
+            group_id=group['id'],
+            definition=saved_template,
+            trigger='adopt',
+            label=f"从教师题卡「{saved_entry.get('name', '')}」采用生成",
+            actor=current,
+            dedupe=False,
+        )
         return {
             'template': saved_template,
             'teacher_template': _serialize(saved_entry, current, db=db),
@@ -1370,8 +1430,96 @@ def teacher_paper_layout(identifier: str, body: dict, current=Depends(user)):
         return {'teacher_template': _serialize(saved, current, db=db), 'warnings': warnings}
 
 
+def _teacher_meta_snapshot(row: dict) -> dict:
+    return {
+        'name': row.get('name', ''),
+        'subject_name': row.get('subject_name', ''),
+        'grade_name': row.get('grade_name', ''),
+        'tags': list(row.get('tags') or []),
+        'description': row.get('description', ''),
+        'target_project_id': row.get('target_project_id'),
+        'target_project_name': row.get('target_project_name', ''),
+    }
+
+
+@router.get('/teacher-templates/{identifier}/snapshots')
+def teacher_template_snapshots(identifier: str, current=Depends(user)):
+    with connect() as db:
+        row = require(db, identifier, 'teacher-templates')
+        _check_read_access(row, current)
+        return list_snapshots(db, scope='teacher', target_id=identifier)
+
+
+@router.post('/teacher-templates/{identifier}/snapshots', status_code=201)
+def create_teacher_template_snapshot(identifier: str, body: dict | None = None, current=Depends(user)):
+    payload = body or {}
+    label = str(payload.get('label') or payload.get('note') or '').strip()
+    if len(label) > 80:
+        raise HTTPException(422, '版本备注不能超过80字')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        _check_read_access(row, current)
+        if current['role'] != 'admin' and current['id'] not in _members(row):
+            raise HTTPException(403, '无权为该题卡创建版本快照')
+        snap = create_snapshot(
+            db,
+            scope='teacher',
+            target_id=identifier,
+            definition=row.get('definition') or {},
+            meta=_teacher_meta_snapshot(row),
+            trigger='manual',
+            label=label or '手动快照',
+            actor=current,
+            dedupe=False,
+        )
+        return {k: v for k, v in snap.items() if k != 'definition'}
+
+
+@router.post('/teacher-templates/{identifier}/snapshots/{snapshot_id}/restore')
+def restore_teacher_template_snapshot(identifier: str, snapshot_id: str, body: dict | None = None, current=Depends(user)):
+    payload = body or {}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        _check_read_access(row, current)
+        if not _can_edit(row, current):
+            raise HTTPException(409, '当前题卡状态已锁定，不可直接恢复，请先发起修订或复制副本')
+        if payload.get('expected_version') is not None or payload.get('expected_updated_at') is not None:
+            _check_version(row, payload)
+        snap = get_snapshot(db, snapshot_id, scope='teacher', target_id=identifier)
+        snap_def = deepcopy(snap.get('definition') or {})
+        restored_name = str(snap_def.get('name') or row.get('name') or '未命名题卡').strip()[:100] or '未命名题卡'
+        restored_def = _clean_definition(snap_def, restored_name, previous=row.get('definition') or {})
+        try:
+            authorized_assets(db, asset_ids(restored_def), current, for_template=True)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HTTPException(422, str(err))
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=identifier,
+            definition=row.get('definition') or {},
+            meta=_teacher_meta_snapshot(row),
+            trigger='restore_backup',
+            label=f"恢复到 v{snap.get('version_number', '?')} 前自动备份",
+            actor=current,
+            dedupe=True,
+        )
+        saved = _save(
+            db,
+            row,
+            current,
+            definition=restored_def,
+            name=restored_def['name'],
+            confirmed_ids=[],
+            **_participation(row, current),
+        )
+        return _serialize(saved, current, db=db)
+
+
 @router.get('/teacher-templates/{identifier}/pdf')
-def print_teacher_template(identifier: str, current=Depends(user)):
+def print_teacher_template(identifier: str, inline: bool = False, current=Depends(user)):
     with connect() as db:
         entry = require(db, identifier, 'teacher-templates')
         _check_read_access(entry, current)
@@ -1382,4 +1530,16 @@ def print_teacher_template(identifier: str, current=Depends(user)):
         content = paper.pdf(definition)
     except ValueError as error:
         raise HTTPException(422, str(error))
-    return Response(content, media_type='application/pdf', headers={'Content-Disposition': 'attachment; filename=teacher-sheet.pdf', 'Cache-Control': 'private, no-store'})
+    is_admin = current['role'] == 'admin'
+    use_inline = inline or not is_admin
+    disposition = 'inline' if use_inline else 'attachment'
+    raw_name = re.sub(r'[\\/:*?"<>|]+', '_', str(entry.get('name') or 'teacher-sheet')).strip() or 'teacher-sheet'
+    encoded_name = quote(f'{raw_name}.pdf')
+    return Response(
+        content,
+        media_type='application/pdf',
+        headers={
+            'Content-Disposition': f"{disposition}; filename=teacher-sheet.pdf; filename*=UTF-8''{encoded_name}",
+            'Cache-Control': 'private, no-store',
+        },
+    )

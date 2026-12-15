@@ -297,8 +297,11 @@ def validate(template):
             from .subjective_layout import REGION_CONFIG_KEYS, required_height, resolve_region_config
             q_prefix = f"第{question.get('print_label') or question.get('number')}题："
             try:
-                rcfg0 = resolve_region_config(question, q_regions[0], 0)
-                req_h = required_height({**question, **{k: rcfg0[k] for k in REGION_CONFIG_KEYS}}, q_regions[0]['width'], template, for_validation=True)
+                if any(r.get('split_content') for r in q_regions):
+                    req_h = required_height(question, q_regions[0]['width'], template, for_validation=True)
+                else:
+                    rcfg0 = resolve_region_config(question, q_regions[0], 0)
+                    req_h = required_height({**question, **{k: rcfg0[k] for k in REGION_CONFIG_KEYS}}, q_regions[0]['width'], template, for_validation=True)
             except TemplateValidationError as error:
                 raise _prefix_validation_error(q_prefix, error) from error
             if sum(r['height'] for r in q_regions) + .001 < req_h:
@@ -712,7 +715,7 @@ def pdf(template, only_page=None, *, strict=True, warnings=None):
                     from .subjective_layout import trim_note_html
                     c.setStrokeColorRGB(.7,.7,.7)
                     style = rcfg['style'] if rcfg is not None else question.get('style','none' if background_id else 'line')
-                    trimmed_html = '' if is_auto_cont else trim_note_html(rcfg['content_html'] if rcfg is not None else question.get('content_html', ''))
+                    trimmed_html = trim_note_html(rcfg['content_html'] if rcfg is not None else ('' if is_auto_cont else question.get('content_html', '')))
                     rich_failed = False
                     if trimmed_html:
                         try:
@@ -756,14 +759,15 @@ def pdf(template, only_page=None, *, strict=True, warnings=None):
                     elif style=='line' and area_top<body_bottom:
                         region_lines=rcfg['lines'] if rcfg is not None else region.get('lines')
                         lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/8.5))))
-                        if strict and not 1<=lines<=100:raise ValueError('横线行数应为1至100')
-                        lines=max(1,min(100,lines))
-                        step=(body_bottom-area_top)/lines
-                        c.setLineWidth(0.5)
-                        for idx in range(1,lines+1):
-                            ly=area_top+step*idx
-                            c.line((x+inset_x)*mm,(h-ly)*mm,(x+rw-inset_x)*mm,(h-ly)*mm)
-                        c.setLineWidth(1)
+                        if strict and not 0<=lines<=100:raise ValueError('横线行数应为0至100')
+                        lines=max(0,min(100,lines))
+                        if lines > 0:
+                            step=(body_bottom-area_top)/lines
+                            c.setLineWidth(0.5)
+                            for idx in range(1,lines+1):
+                                ly=area_top+step*idx
+                                c.line((x+inset_x)*mm,(h-ly)*mm,(x+rw-inset_x)*mm,(h-ly)*mm)
+                            c.setLineWidth(1)
                     elif style=='grid':
                         cell=float(rcfg['cell_size'] if rcfg is not None else question.get('cell_size',8))
                         if strict and not 4<=cell<=20:raise ValueError('作文格大小应为4至20毫米')

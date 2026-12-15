@@ -208,6 +208,132 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
   return round3(wrappedLines * lineMm + 0.4)
 }
 
+export function splitRichHtmlBlocks(html: string): string[] {
+  const clean = trimNoteHtml(html)
+  if (!clean) return []
+  const blockTagRe = /^<(p|div|h[1-6]|ul|ol|table|blockquote|pre|hr)\b/i
+  const voidTags = new Set(['br', 'hr', 'img', 'meta', 'input', 'link'])
+  const blockNames = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'table', 'blockquote', 'pre', 'hr'])
+  type Token = { type: 'open' | 'close' | 'void' | 'text'; tag?: string; raw: string }
+  const tokens: Token[] = []
+  let i = 0
+  while (i < clean.length) {
+    if (clean[i] === '<') {
+      const end = clean.indexOf('>', i)
+      if (end >= 0) {
+        const raw = clean.slice(i, end + 1)
+        const mClose = /^<\/([a-z0-9]+)/i.exec(raw)
+        if (mClose) {
+          tokens.push({ type: 'close', tag: mClose[1].toLowerCase(), raw })
+        } else {
+          const mOpen = /^<([a-z0-9]+)/i.exec(raw)
+          if (mOpen) {
+            const tag = mOpen[1].toLowerCase()
+            const selfClose = /\/>$/.test(raw) || voidTags.has(tag)
+            tokens.push({ type: selfClose ? 'void' : 'open', tag, raw })
+          } else {
+            tokens.push({ type: 'text', raw })
+          }
+        }
+        i = end + 1
+        continue
+      }
+    }
+    const nextLt = clean.indexOf('<', i)
+    const raw = nextLt >= 0 ? clean.slice(i, nextLt) : clean.slice(i)
+    tokens.push({ type: 'text', raw })
+    i = nextLt >= 0 ? nextLt : clean.length
+  }
+
+  const hasVisible = (chunk: string) => {
+    if (/<(img|table|hr)\b/i.test(chunk)) return true
+    const stripped = chunk.replace(/<[^>]+>/g, '').replace(/&nbsp;|\u00a0|\s+/g, '')
+    return stripped.length > 0
+  }
+
+  const splitTopWrapperOnBr = (blockHtml: string): string[] => {
+    const m = /^<(p|div)\b([^>]*)>([\s\S]*)<\/\1>$/i.exec(blockHtml.trim())
+    if (!m) return [blockHtml]
+    const [, tag, attrs, inner] = m
+    if (!/<br\s*\/?>/i.test(inner)) return [blockHtml]
+    // Split on <br> at inner depth 0
+    const parts: string[] = []
+    let depth = 0
+    let pos = 0
+    let segStart = 0
+    const reTag = /<\/?([a-z0-9]+)\b[^>]*>/gi
+    let match: RegExpExecArray | null
+    while ((match = reTag.exec(inner)) !== null) {
+      const rawTag = match[0]
+      const tName = match[1].toLowerCase()
+      if (tName === 'br' && depth === 0) {
+        parts.push(inner.slice(segStart, match.index))
+        segStart = reTag.lastIndex
+      } else if (rawTag.startsWith('</')) {
+        depth = Math.max(0, depth - 1)
+      } else if (!/\/>$/.test(rawTag) && !voidTags.has(tName)) {
+        depth++
+      }
+      pos = reTag.lastIndex
+    }
+    if (pos >= 0) parts.push(inner.slice(segStart))
+    const out = parts
+      .filter(p => hasVisible(p))
+      .map(p => `<${tag}${attrs}>${p}</${tag}>`)
+    return out.length ? out : [blockHtml]
+  }
+
+  const out: string[] = []
+  let depth = 0
+  let curBlockStart = -1
+  let curRootTag = ''
+  let inlineAcc = ''
+  const flushInline = () => {
+    if (!inlineAcc) return
+    if (hasVisible(inlineAcc)) out.push(`<p>${inlineAcc}</p>`)
+    inlineAcc = ''
+  }
+
+  for (const tok of tokens) {
+    if (depth === 0) {
+      if (tok.type === 'open' && tok.tag && blockNames.has(tok.tag)) {
+        flushInline()
+        curRootTag = tok.tag
+        depth = 1
+        curBlockStart = out.length
+        out.push(tok.raw)
+      } else if (tok.type === 'void' && tok.tag === 'hr') {
+        flushInline()
+        out.push(tok.raw)
+      } else if (tok.type === 'void' && tok.tag === 'br') {
+        flushInline()
+      } else {
+        inlineAcc += tok.raw
+      }
+    } else {
+      out[curBlockStart] += tok.raw
+      if (tok.type === 'open') depth++
+      else if (tok.type === 'close') {
+        depth--
+        if (depth === 0 && tok.tag === curRootTag) {
+          const completed = out.pop()!
+          if (hasVisible(completed)) {
+            for (const sub of splitTopWrapperOnBr(completed)) out.push(sub)
+          }
+          curBlockStart = -1
+          curRootTag = ''
+        }
+      }
+    }
+  }
+  if (depth > 0 && curBlockStart >= 0) {
+    const partial = out.pop()!
+    if (hasVisible(partial)) out.push(partial)
+  }
+  flushInline()
+  return out.filter(b => b.trim().length > 0 && (blockTagRe.test(b) || hasVisible(b)))
+}
+
 export function subjectiveHeaderHeightMm(
   showNumber: boolean,
   numberLabel: string,
@@ -223,7 +349,101 @@ export function subjectiveHeaderHeightMm(
   return { headerTopMm: 6.0, extraHeightMm: subjectiveExtraHeightMm }
 }
 
-export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'image_box' | 'style' | 'lines' | 'line_spacing' | 'line_fill' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
+export function resolveSubjectiveRegionConfig(
+  question: Question,
+  region: Region,
+  regionIndex: number,
+  hasBackground = false,
+): Question {
+  const regions = question.regions || []
+  const isAutoCont = question.type === 'subjective' && regionIndex > 0 && !!region.auto_split
+  if (isAutoCont) {
+    const first = regions[0] || ({} as Region)
+    const firstHasStyle = first.style !== undefined && first.style !== null
+    const style = firstHasStyle ? first.style : question.style || (hasBackground ? 'none' : 'line')
+    const line_fill = first.line_fill !== undefined && first.line_fill !== null
+      ? !!first.line_fill
+      : firstHasStyle
+        ? style === 'line'
+        : question.line_fill === true
+    const line_spacing = first.line_spacing !== undefined && first.line_spacing !== null
+      ? first.line_spacing
+      : firstHasStyle
+        ? 8.5
+        : question.line_spacing
+    const lines =
+      region.split_content && region.lines !== undefined && region.lines !== null
+        ? region.lines
+        : first.lines !== undefined && first.lines !== null
+          ? first.lines
+          : firstHasStyle
+            ? 5
+            : question.lines
+    const cell_size = first.cell_size !== undefined && first.cell_size !== null ? first.cell_size : firstHasStyle ? 8 : question.cell_size
+    const content_html = region.content_html !== undefined && region.content_html !== null ? String(region.content_html) : ''
+    return {
+      ...question,
+      style,
+      line_fill,
+      line_spacing,
+      lines,
+      cell_size,
+      show_number: false,
+      note: '',
+      content_html,
+      image_asset_id: undefined,
+      image_height: 0,
+      image_box: undefined,
+    }
+  }
+
+  const hasOwnStyle = region.style !== undefined && region.style !== null
+  const style = hasOwnStyle ? region.style : question.style || (hasBackground ? 'none' : 'line')
+  const line_fill = region.line_fill !== undefined && region.line_fill !== null
+    ? !!region.line_fill
+    : hasOwnStyle
+      ? style === 'line'
+      : question.line_fill === true
+  const line_spacing = region.line_spacing !== undefined && region.line_spacing !== null
+    ? region.line_spacing
+    : hasOwnStyle
+      ? 8.5
+      : question.line_spacing
+  const lines = region.lines !== undefined && region.lines !== null ? region.lines : hasOwnStyle ? 5 : question.lines
+  const cell_size = region.cell_size !== undefined && region.cell_size !== null ? region.cell_size : hasOwnStyle ? 8 : question.cell_size
+  const show_number = region.show_number !== undefined && region.show_number !== null
+    ? !!region.show_number
+    : regionIndex > 0
+      ? false
+      : question.show_number
+  const note = region.note !== undefined && region.note !== null ? region.note : regionIndex > 0 ? '' : question.note
+  const content_html = region.content_html !== undefined && region.content_html !== null ? region.content_html : regionIndex > 0 ? '' : question.content_html
+  const image_asset_id = 'image_asset_id' in region ? region.image_asset_id || undefined : regionIndex > 0 ? undefined : question.image_asset_id
+  const image_height = region.image_height !== undefined && region.image_height !== null ? region.image_height : regionIndex > 0 ? 25 : question.image_height
+  const image_box = 'image_box' in region ? region.image_box : regionIndex > 0 ? undefined : question.image_box
+  return {
+    ...question,
+    style,
+    line_fill,
+    line_spacing,
+    lines,
+    cell_size,
+    show_number,
+    note,
+    content_html,
+    image_asset_id,
+    image_height,
+    image_box,
+  }
+}
+
+export function subjectiveRequiredHeightMm(
+  template: Template,
+  question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'image_box' | 'style' | 'lines' | 'line_spacing' | 'line_fill' | 'cell_size'>,
+  widthMm: number,
+  overrideLines?: number,
+  forValidation = false,
+): number {
   const fontSize = templateFontSizePt(template, 'subjective')
   const leading = template.leading ?? Math.max(fontSize, 18)
   const insetX = subjectiveInsetXMm(template)
@@ -233,26 +453,27 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   const { headerTopMm, extraHeightMm } = subjectiveHeaderHeightMm(showNumber, label, question.note, widthMm)
   const trimmedHtml = trimNoteHtml(question.content_html || '')
   const textHeight = trimmedHtml ? measureHtmlHeightMm(trimmedHtml, Math.max(6, widthMm - 2 * insetX), fontSize, leading, true, fontCss) : 0
-  const topPad = trimmedHtml ? subjectiveRichTopPadMm(trimmedHtml, fontSize, leading) : 0
+  const topPad = forValidation || !trimmedHtml ? 0 : subjectiveRichTopPadMm(trimmedHtml, fontSize, leading)
   const hasImage = !!question.image_asset_id
   const customBox = hasImage && question.image_box && typeof question.image_box.y === 'number' && typeof question.image_box.height === 'number' ? question.image_box : null
   const imageHeight = hasImage && !customBox ? Math.max(0, question.image_height ?? 25) : 0
   let baseHeight = headerTopMm + 2.5 + extraHeightMm + topPad + textHeight + imageHeight
   if (customBox) baseHeight = Math.max(baseHeight, customBox.y + customBox.height + 1.5)
   const style = question.style || 'line'
-  let answerHeight = 0
   if (style === 'line') {
     if (question.line_fill) {
       const spacing = typeof question.line_spacing === 'number' && Number.isFinite(question.line_spacing) ? clamp(question.line_spacing, 5, 20) : 8.5
+      if (forValidation) {
+        return Math.ceil((baseHeight + spacing) * 1000) / 1000
+      }
       const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-      answerHeight = lines * spacing
-    } else {
-      const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-      answerHeight = lines * 8.5
+      return Math.ceil(Math.max(baseHeight + spacing, headerTopMm + 2.5 + extraHeightMm + lines * spacing) * 1000) / 1000
     }
-  } else if (style === 'grid') {
-    answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
+    const lines = Math.max(0, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
+    const answerHeight = lines === 0 ? 0 : forValidation ? Math.max(0, lines - 1) * 7.2 : lines * 8.5
+    return Math.ceil((baseHeight + answerHeight) * 1000) / 1000
   }
+  const answerHeight = style === 'grid' ? Math.max(4, Math.min(20, question.cell_size ?? 8)) : 0
   return Math.ceil((baseHeight + answerHeight) * 1000) / 1000
 }
 
@@ -357,11 +578,14 @@ export function resolveRegionConfig(question: Question, region: Region | undefin
       style,
       line_fill,
       line_spacing: first.line_spacing ?? (firstHasStyle ? 8.5 : (question.line_spacing ?? 8.5)),
-      lines: first.lines ?? (firstHasStyle ? 5 : (question.lines ?? 5)),
+      lines:
+        r.split_content && r.lines !== undefined && r.lines !== null
+          ? r.lines
+          : (first.lines ?? (firstHasStyle ? 5 : (question.lines ?? 5))),
       cell_size: first.cell_size ?? (firstHasStyle ? 8 : (question.cell_size ?? 8)),
       show_number: false,
       note: '',
-      content_html: '',
+      content_html: r.content_html !== undefined && r.content_html !== null ? String(r.content_html) : '',
       image_asset_id: undefined,
       image_height: 0,
       image_box: undefined,

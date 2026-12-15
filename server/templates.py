@@ -22,6 +22,7 @@ from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
 from .question_numbers import normalize_definition_numbers
 from .subject_sections import normalize_subject_sections
+from .template_snapshots import create_snapshot, get_snapshot, list_snapshots
 
 router=APIRouter()
 _LOGGER = logging.getLogger(__name__)
@@ -116,7 +117,139 @@ def save_draft_in_db(db,group_id,identifier,body,current):
     draft = put(db,'templates',value,current['id'])
     if statistics and not group.get('statistics_external_draft_id'):
         put(db,'groups',{**group,'statistics_external_draft_id':identifier},current['id'])
+    create_snapshot(
+        db,
+        scope='template',
+        target_id=draft['id'],
+        group_id=group_id,
+        definition=draft,
+        trigger='save',
+        actor=current,
+        dedupe=True,
+    )
     return draft
+
+
+@router.get('/templates/{identifier}/snapshots')
+def list_template_snapshots(identifier: str, current=Depends(admin)):
+    with connect() as db:
+        require(db, identifier, 'templates')
+        return list_snapshots(db, scope='template', target_id=identifier)
+
+
+@router.post('/templates/{identifier}/snapshots', status_code=201)
+def create_template_snapshot(identifier: str, body: dict | None = None, current=Depends(admin)):
+    payload = body or {}
+    label = str(payload.get('label') or '').strip()
+    if len(label) > 80:
+        raise HTTPException(422, '快照说明不能超过 80 字')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        template = require(db, identifier, 'templates')
+        return create_snapshot(
+            db,
+            scope='template',
+            target_id=identifier,
+            group_id=template.get('group_id'),
+            definition=template,
+            trigger='manual',
+            label=label,
+            actor=current,
+            dedupe=False,
+        )
+
+
+@router.post('/templates/{identifier}/snapshots/{snapshot_id}/restore')
+def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | None = None, current=Depends(admin)):
+    payload = body or {}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        template = require(db, identifier, 'templates')
+        group = require(db, template['group_id'], 'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        snap = get_snapshot(db, snapshot_id, scope='template', target_id=identifier)
+        snap_def = deepcopy(snap.get('definition') or {})
+        mode = payload.get('mode') or ('as_new_draft' if template.get('status') in ('published', 'superseded') else 'in_place')
+        if mode not in ('in_place', 'as_new_draft'):
+            raise HTTPException(422, '恢复模式无效')
+
+        restored_def = {k: deepcopy(snap_def[k]) for k in DEFINITION_FIELDS if k in snap_def}
+        restored_def.setdefault('name', template.get('name') or '未命名题卡')
+        restored_def.setdefault('paper', template.get('paper', 'A4'))
+        restored_def.setdefault('sides', template.get('sides', 2))
+        restored_def.setdefault('questions', [])
+        from .sheet_style import defaults
+        defaults(restored_def)
+        normalize_definition_numbers(restored_def)
+        prepare_questions(restored_def)
+        from .objective_groups import ensure_objective_groups
+        ensure_objective_groups(restored_def, repack=False)
+        try:
+            authorized_assets(db, asset_ids(restored_def), current, for_template=True)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HTTPException(422, str(err))
+
+        if mode == 'as_new_draft' or template.get('status') in ('published', 'superseded'):
+            if group.get('statistics_group'):
+                raise HTTPException(409, '统计项目请先复制外部兼容草稿')
+            new_id = str(uuid4())
+            restored_def.update(
+                id=new_id,
+                group_id=group['id'],
+                status='draft',
+                revision=0,
+                draft_version=1,
+            )
+            if 'external_sheet' in restored_def:
+                restored_def.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
+                                    external_trials=deepcopy(snap_def.get('external_trials') or {}))
+            restored_def.setdefault('notice_template', 'standard-v1')
+            from .statistics_projects import set_template_mode
+            set_template_mode(db, group, restored_def)
+            created = put(db, 'templates', restored_def, current['id'])
+            create_snapshot(
+                db,
+                scope='template',
+                target_id=new_id,
+                group_id=group['id'],
+                definition=created,
+                trigger='restore_backup',
+                label=f"由 v{snap.get('version_number', '?')} 恢复为新草稿",
+                actor=current,
+                dedupe=False,
+            )
+            return {'mode': 'as_new_draft', 'template': created}
+
+        base_version = payload.get('base_version')
+        if base_version is not None and base_version != template.get('draft_version', 0):
+            raise HTTPException(409, '草稿已更新，请重新载入后再恢复历史版本')
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=identifier,
+            group_id=group['id'],
+            definition=template,
+            trigger='restore_backup',
+            label=f"恢复到 v{snap.get('version_number', '?')} 前自动备份",
+            actor=current,
+            dedupe=True,
+        )
+        restored_def.update(
+            id=identifier,
+            group_id=group['id'],
+            status='draft',
+            revision=template.get('revision', 0),
+            draft_version=template.get('draft_version', 0) + 1,
+        )
+        if 'external_sheet' in restored_def:
+            restored_def.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
+                                external_trials=deepcopy(template.get('external_trials') or {}))
+        restored_def.setdefault('notice_template', 'standard-v1')
+        from .statistics_projects import set_template_mode
+        set_template_mode(db, group, restored_def, previous=template)
+        saved = put(db, 'templates', restored_def, current['id'])
+        return {'mode': 'in_place', 'template': saved}
 
 
 def require_replaceable(db,group_id):

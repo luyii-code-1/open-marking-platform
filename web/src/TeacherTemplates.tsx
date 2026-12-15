@@ -6,7 +6,7 @@ import {
   templateExamName,
   type TeacherTemplateRow,
 } from './teacherTemplate'
-import { AnswerStatusTag } from './AnswerKeyPanel'
+import { AnswerStatusTag, answerStatusMeta } from './AnswerKeyPanel'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
 import { TeacherTemplateMetaModal } from './TeacherTemplateMetaModal'
@@ -708,7 +708,6 @@ export function TeacherTemplates({
                 {tag}
               </Tag>
             ))}
-            <AnswerStatusTag template={row.definition} compact />
           </div>
           {!management && isShared(row) && (
             <Text type="secondary" style={{ fontSize: 12 }}>协作成员：{authors(row)}</Text>
@@ -821,6 +820,20 @@ export function TeacherTemplates({
             )}
           </div>
         )
+      },
+    },
+    {
+      title: '设答案状态',
+      render: (_: unknown, row: TeacherTemplateRow) => {
+        const def = row.definition
+        if (!def || def.statistics_mode || def.statistics_sheet) {
+          return <Text type="secondary">—</Text>
+        }
+        const ans = answerStatusMeta(def)
+        if (!ans.hasObjective) {
+          return <Text type="secondary">无客观题</Text>
+        }
+        return <AnswerStatusTag template={def} compact />
       },
     },
     {

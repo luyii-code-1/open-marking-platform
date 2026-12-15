@@ -43,6 +43,90 @@ REGION_CONFIG_KEYS = (
 )
 
 
+def _attrs_to_str(attrs):
+    parts = []
+    for k, v in (attrs or {}).items():
+        if v is None:
+            parts.append(k)
+        else:
+            esc = str(v).replace('&', '&amp;').replace('"', '&quot;')
+            parts.append(f'{k}="{esc}"')
+    return (' ' + ' '.join(parts)) if parts else ''
+
+
+def _serialize_node(node):
+    if isinstance(node, str):
+        return node.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    tag, attrs, children = node
+    void_tags = {'br', 'hr', 'img', 'meta', 'input', 'link'}
+    attr_s = _attrs_to_str(attrs)
+    if tag in void_tags:
+        return f'<{tag}{attr_s}/>'
+    inner = ''.join(_serialize_node(c) for c in children)
+    return f'<{tag}{attr_s}>{inner}</{tag}>'
+
+
+def _node_has_visible_content(node):
+    if isinstance(node, str):
+        return bool(node.replace('\xa0', '').strip())
+    tag, _, children = node
+    if tag in ('hr', 'img', 'table'):
+        return True
+    if tag == 'br':
+        return False
+    return any(_node_has_visible_content(c) for c in children)
+
+
+def split_rich_html_blocks(html):
+    """Split rich HTML into atomic top-level block strings (splitting <p>/<div> on top-level <br>)."""
+    clean = trim_note_html(html)
+    if not clean:
+        return []
+    from .richtext import Parser
+    parser = Parser()
+    parser.feed(clean)
+    parser.close()
+    raw_blocks = []
+    inline_buf = []
+
+    def _flush_inline():
+        nonlocal inline_buf
+        if not inline_buf:
+            return
+        if any(_node_has_visible_content(n) for n in inline_buf):
+            raw_blocks.append('<p>' + ''.join(_serialize_node(n) for n in inline_buf) + '</p>')
+        inline_buf = []
+
+    block_tags = {'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'table', 'blockquote', 'pre', 'hr'}
+    for child in parser.root[2]:
+        if isinstance(child, str) or child[0] not in block_tags:
+            if isinstance(child, list) and child[0] == 'br':
+                _flush_inline()
+            else:
+                inline_buf.append(child)
+            continue
+        _flush_inline()
+        tag, attrs, sub = child
+        if tag in ('p', 'div') and any(isinstance(sc, list) and sc[0] == 'br' for sc in sub):
+            chunk = []
+            for sc in sub:
+                if isinstance(sc, list) and sc[0] == 'br':
+                    if chunk:
+                        inner_s = ''.join(_serialize_node(c) for c in chunk)
+                        if any(_node_has_visible_content(c) for c in chunk):
+                            raw_blocks.append(f'<{tag}{_attrs_to_str(attrs)}>{inner_s}</{tag}>')
+                        chunk = []
+                else:
+                    chunk.append(sc)
+            if chunk and any(_node_has_visible_content(c) for c in chunk):
+                inner_s = ''.join(_serialize_node(c) for c in chunk)
+                raw_blocks.append(f'<{tag}{_attrs_to_str(attrs)}>{inner_s}</{tag}>')
+        else:
+            raw_blocks.append(_serialize_node(child))
+    _flush_inline()
+    return [b for b in raw_blocks if b and b.strip()]
+
+
 def resolve_region_config(question, region, region_index, *, background_id=None):
     """Resolve independent styling, prompt content, and media for one subjective region."""
     q = question if isinstance(question, dict) else {}
@@ -68,16 +152,20 @@ def resolve_region_config(question, region, region_index, *, background_id=None)
             if 'line_spacing' in first and first.get('line_spacing') is not None
             else (8.5 if first_has_style else q.get('line_spacing', 8.5))
         )
-        lines = (
-            first['lines']
-            if 'lines' in first and first.get('lines') is not None
-            else (5 if first_has_style else q.get('lines', 5))
-        )
+        if r.get('split_content') and 'lines' in r and r.get('lines') is not None:
+            lines = r['lines']
+        else:
+            lines = (
+                first['lines']
+                if 'lines' in first and first.get('lines') is not None
+                else (5 if first_has_style else q.get('lines', 5))
+            )
         cell_size = (
             first['cell_size']
             if 'cell_size' in first and first.get('cell_size') is not None
             else (8 if first_has_style else q.get('cell_size', 8))
         )
+        cont_html = str(r.get('content_html') or '') if (r.get('split_content') or r.get('content_html')) else ''
         return {
             'is_auto_cont': True,
             'style': style,
@@ -87,7 +175,7 @@ def resolve_region_config(question, region, region_index, *, background_id=None)
             'cell_size': cell_size,
             'show_number': False,
             'note': '',
-            'content_html': '',
+            'content_html': cont_html,
             'image_asset_id': None,
             'image_height': 0,
             'image_box': None,
@@ -215,8 +303,11 @@ def required_height(question,width,template,*,for_validation=False,has_region=Tr
                 answer = lines * spacing
         else:
             lines=question.get('lines',5)
-            if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
-            answer=(lines-1)*7.2 if for_validation else lines*8.5
+            if type(lines) is not int or not 0<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
+            if lines == 0:
+                answer = 0
+            else:
+                answer=(lines-1)*7.2 if for_validation else lines*8.5
     elif style=='grid':answer=question.get('cell_size',8)
     return math.ceil((base_h+answer)*1000)/1000
 
@@ -373,7 +464,7 @@ def reflow(template, *, strict=True):
     ]
     manual_forbidden = [r for r in (value.get('forbidden_regions') or []) if isinstance(r, dict) and not r.get('auto')]
     obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not is_overlay_note(n)]+manual_forbidden
-    auto_split_enabled = bool(value.get('auto_split_across_pages'))
+    auto_split_enabled = value.get('auto_split_across_pages') is not False
     blocks=[]
     for question in movable:
         parts=question.get('parts') or [question]
@@ -386,12 +477,23 @@ def reflow(template, *, strict=True):
                 and all(bool(r.get('auto_split')) for r in regions)
             )
             if can_merge_auto_split:
-                first = regions[0]
+                first = deepcopy(regions[0])
+                has_split_content = any(r.get('split_content') for r in regions)
+                if has_split_content:
+                    joined_html = ''.join(str(r.get('content_html') or '') for r in regions if r.get('content_html'))
+                    if joined_html and not trim_note_html(question.get('content_html') or ''):
+                        question['content_html'] = joined_html
+                    first.pop('content_html', None)
+                    first.pop('split_content', None)
+                    if 'lines' in first and first.get('lines') == 0 and question.get('lines') is not None:
+                        first['lines'] = question.get('lines')
                 raw_total = first.get('total_height')
-                if isinstance(raw_total, (int, float)) and math.isfinite(raw_total) and raw_total > 0:
+                if isinstance(raw_total, (int, float)) and math.isfinite(raw_total) and raw_total > 0 and not has_split_content:
                     minimum = float(raw_total)
                 else:
-                    minimum = sum(float(r.get('min_height', r.get('height', 22)) or 22) for r in regions)
+                    rcfg_merged = resolve_region_config(question, first, 0)
+                    prompt_merged = {**question, **{k: rcfg_merged[k] for k in REGION_CONFIG_KEYS}}
+                    minimum = required_height(prompt_merged, float(first.get('width') or panel_width), value, has_region=True)
                 blocks.append({'owner':question,'prompt':part,'first':first,'region_index':0,'minimum':minimum,'source_order':(question_sort_key(part['number']),0),
                                'slot':slot_for(first),'y':first.get('anchor_y',first['y'])})
                 continue
@@ -470,6 +572,180 @@ def reflow(template, *, strict=True):
 
         # Try cross-column / cross-page auto split when enabled for non-merged subjective questions.
         if auto_split_enabled and not block['owner'].get('parts'):
+            first_cfg = block['first'] or {}
+            html_blocks = split_rich_html_blocks(prompt_for_req.get('content_html') or '')
+            if len(html_blocks) >= 2:
+                from .objective_groups import subjective_header_height
+                from .paper import resolve_typography, subjective_rich_top_pad_mm, text_layout_options
+                typo = resolve_typography(value)
+                inset_x = typo['subjective_padding_x']
+                subj_opts = text_layout_options(value, 'subjective')
+                show_num = prompt_for_req.get('show_number', True)
+                num_label = str(prompt_for_req.get('print_label') or prompt_for_req.get('number') or '')
+                header_top, note_extra = subjective_header_height(
+                    show_num,
+                    num_label,
+                    prompt_for_req.get('note', ''),
+                    slots[0]['width'],
+                    typo['subjective_number_size'],
+                    typo['subjective_number_font'],
+                    typo['subjective_font'],
+                )
+                has_img = bool(prompt_for_req.get('image_asset_id'))
+                custom_bottom = _custom_image_bottom_mm(prompt_for_req) if has_img else None
+                img_h = 0.0 if (not has_img or custom_bottom is not None) else max(0.0, float(prompt_for_req.get('image_height', 25) or 0))
+                is_fill = prompt_for_req.get('style', 'line') == 'line' and bool(prompt_for_req.get('line_fill'))
+                trailing_prompt = {
+                    **prompt_for_req,
+                    'content_html': '',
+                    'show_number': False,
+                    'note': '',
+                    'image_asset_id': None,
+                    'image_height': 0,
+                    'image_box': None,
+                }
+                base_empty_prompt = {**trailing_prompt, 'style': 'none'}
+                trailing_answer_h = max(0.0, required_height(trailing_prompt, slots[0]['width'], value, has_region=True) - required_height(base_empty_prompt, slots[0]['width'], value, has_region=True))
+                first_block_prompt = {
+                    **prompt_for_req,
+                    'content_html': html_blocks[0],
+                    **({'style': 'none'} if not is_fill else {}),
+                }
+                min_first_rich_h = max(18.0, required_height(first_block_prompt, slots[0]['width'], value, has_region=True))
+
+                def _measure_slice(blocks_slice, slot_w):
+                    cand = ''.join(blocks_slice)
+                    h_mm = layout(cand, max(1.0, slot_w - 2 * inset_x) * mm, 10000 * mm, **subj_opts) / mm
+                    top_p = subjective_rich_top_pad_mm(cand, subj_opts['font_size'], subj_opts['leading'])
+                    return h_mm + top_p
+
+                pos = 0
+                split_segments = []
+                search_idx = start
+                placed_h_total = 0.0
+                while pos < len(html_blocks) and search_idx < len(slots):
+                    slot = slots[search_idx]
+                    base_y = max(slot['top'], cursor_y if search_idx == cursor_slot else slot['top'], block['y'] if search_idx == preferred and block['first'] else slot['top'])
+                    need_min = min_first_rich_h if not split_segments else 14.0
+                    seg_y, avail = _first_available_band(slot, base_y, need_min)
+                    if avail + 0.001 < need_min:
+                        search_idx += 1
+                        continue
+                    overhead = (header_top + 2.5 + note_extra + img_h) if not split_segments else 4.5
+                    if not split_segments and custom_bottom is not None:
+                        overhead = max(overhead, custom_bottom + 1.5 - 0.0)
+                    budget = max(0.0, avail - overhead)
+                    rem_blocks = html_blocks[pos:]
+                    lo, hi, best_k = 1, len(rem_blocks), 0
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        if _measure_slice(rem_blocks[:mid], slot['width']) <= budget + 0.001:
+                            best_k = mid
+                            lo = mid + 1
+                        else:
+                            hi = mid - 1
+                    if best_k == 0:
+                        if search_idx < len(slots) - 1:
+                            search_idx += 1
+                            continue
+                        best_k = len(rem_blocks)
+                    seg_blocks = rem_blocks[:best_k]
+                    seg_html = ''.join(seg_blocks)
+                    seg_text_h = _measure_slice(seg_blocks, slot['width'])
+                    pos += best_k
+                    is_last_text_seg = (pos >= len(html_blocks))
+                    if not is_last_text_seg:
+                        seg_h = round(avail, 3)
+                        split_segments.append((search_idx, slot, seg_y, seg_h, seg_html, False))
+                        placed_h_total += seg_h
+                        search_idx += 1
+                    else:
+                        min_last_h = math.ceil((overhead + seg_text_h + trailing_answer_h) * 1000) / 1000
+                        desired_last_h = max(min_last_h, round(height - placed_h_total, 3))
+                        if desired_last_h <= avail + 0.001:
+                            seg_h = round(desired_last_h, 3)
+                            split_segments.append((search_idx, slot, seg_y, seg_h, seg_html, True))
+                            placed_h_total += seg_h
+                            remaining_h = 0.0
+                        elif len(split_segments) == 0 and desired_last_h > avail + 0.001:
+                            # Fits all rich text here; spill trailing blank answer space to next slot.
+                            seg_h = round(avail, 3)
+                            split_segments.append((search_idx, slot, seg_y, seg_h, seg_html, False))
+                            placed_h_total += seg_h
+                            remaining_h = round(max(12.0, desired_last_h - seg_h), 3)
+                            search_idx += 1
+                            while remaining_h > 0.001 and search_idx < len(slots):
+                                nslot = slots[search_idx]
+                                nbase_y = max(nslot['top'], cursor_y if search_idx == cursor_slot else nslot['top'])
+                                n_y, n_avail = _first_available_band(nslot, nbase_y, min(12.0, remaining_h))
+                                if n_avail + 0.001 < min(12.0, remaining_h):
+                                    search_idx += 1
+                                    continue
+                                n_h = round(min(remaining_h, n_avail), 3)
+                                split_segments.append((search_idx, nslot, n_y, n_h, '', True))
+                                placed_h_total += n_h
+                                remaining_h = round(remaining_h - n_h, 3)
+                                search_idx += 1
+                        else:
+                            # Leave trailing answer space inside this last segment or spill remainder
+                            fill_h = round(avail, 3)
+                            rem_after = round(max(0.0, desired_last_h - fill_h), 3)
+                            if rem_after > 0.001 and search_idx < len(slots) - 1:
+                                split_segments.append((search_idx, slot, seg_y, fill_h, seg_html, False))
+                                placed_h_total += fill_h
+                                remaining_h = max(12.0, rem_after)
+                                search_idx += 1
+                                while remaining_h > 0.001 and search_idx < len(slots):
+                                    nslot = slots[search_idx]
+                                    nbase_y = max(nslot['top'], cursor_y if search_idx == cursor_slot else nslot['top'])
+                                    n_y, n_avail = _first_available_band(nslot, nbase_y, min(12.0, remaining_h))
+                                    if n_avail + 0.001 < min(12.0, remaining_h):
+                                        search_idx += 1
+                                        continue
+                                    n_h = round(min(remaining_h, n_avail), 3)
+                                    split_segments.append((search_idx, nslot, n_y, n_h, '', True))
+                                    placed_h_total += n_h
+                                    remaining_h = round(remaining_h - n_h, 3)
+                                    search_idx += 1
+                            else:
+                                split_segments.append((search_idx, slot, seg_y, round(avail if search_idx < len(slots) - 1 else desired_last_h, 3), seg_html, True))
+                                placed_h_total += split_segments[-1][3]
+                                remaining_h = 0.0
+                        break
+                else:
+                    remaining_h = 1.0
+                if pos >= len(html_blocks) and split_segments and remaining_h <= 0.001:
+                    is_multi = len(split_segments) > 1
+                    total_h_val = round(sum(seg[3] for seg in split_segments), 3)
+                    for seg_order, (seg_slot_idx, slot, seg_y, seg_h, seg_html, is_trailing_answer) in enumerate(split_segments):
+                        region = {
+                            'page': slot['page'],
+                            'x': slot['x'],
+                            'y': round(seg_y, 3),
+                            'width': slot['width'],
+                            'height': seg_h,
+                            'min_height': seg_h,
+                            'anchor_page': first_cfg.get('anchor_page', slot['page']) if seg_order == 0 else slot['page'],
+                            'anchor_x': first_cfg.get('anchor_x', slot['x']) if seg_order == 0 else slot['x'],
+                            'anchor_y': first_cfg.get('anchor_y', round(seg_y, 3)) if seg_order == 0 else round(seg_y, 3),
+                        }
+                        if seg_order == 0:
+                            for rkey in REGION_CONFIG_KEYS:
+                                if rkey in first_cfg and first_cfg[rkey] is not None:
+                                    region[rkey] = deepcopy(first_cfg[rkey])
+                        if is_multi:
+                            region['auto_split'] = True
+                            region['split_content'] = True
+                            region['total_height'] = total_h_val
+                            region['content_html'] = seg_html
+                            if not is_trailing_answer and not is_fill:
+                                region['lines'] = 0
+                        by_question[id(block['owner'])].append(((block['source_order'][0], seg_order), region))
+                        placed.append({'number': block['prompt']['number'], **region})
+                        cursor_slot = seg_slot_idx
+                        cursor_y = round(seg_y + seg_h + 1.0, 3)
+                    continue
+
             min_first_h = max(18.0, min(height, content_min_height(prompt_for_req, slots[0]['width'], value)))
             split_segments = []
             remaining_h = height

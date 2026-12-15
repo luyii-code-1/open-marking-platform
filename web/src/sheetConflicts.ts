@@ -6,6 +6,7 @@ import {
   intersectionRect,
   isOverlayNote,
   measureHtmlHeightMm,
+  resolveSubjectiveRegionConfig,
   subjectiveRequiredHeightMm,
   templateFontSizePt,
   templateFontStack,
@@ -125,14 +126,17 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
         message: `第${q.number}题尚未设置答题区域`,
       })
     }
+    const isAutoSplitQ = q.regions.length > 1 && q.regions.some((r, idx) => idx > 0 && r.auto_split)
     for (let i = 0; i < q.regions.length; i++) {
       const r = q.regions[i]
       const label = q.print_label || `第${r.part_number ?? q.number}题`
       const ref: ConflictTargetRef = { kind: 'question', id: q.id, index: i, page: r.page }
       boxes.push({ label, rect: r, ref })
-      if (!q.parts && !q.print_parts) {
-        const needed = subjectiveRequiredHeightMm(template, q, r.width, r.lines)
-        if (needed > r.height + 0.5) {
+      if (!q.parts && !q.print_parts && !isAutoSplitQ) {
+        const hasBg = !!template.background_assets?.[String(r.page)]
+        const resolved = resolveSubjectiveRegionConfig(q, r, i, hasBg)
+        const needed = subjectiveRequiredHeightMm(template, resolved, r.width, resolved.lines, true)
+        if (needed > r.height + 1.0) {
           addConflict({
             id: `subj-overflow-${q.id}-${i}`,
             kind: 'overflow',
@@ -143,6 +147,47 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
             message: `${label} 内容或横线超出框高（需 ${Math.ceil(needed)}mm / 当前 ${Math.floor(r.height)}mm）`,
           })
         }
+      }
+    }
+    if (isAutoSplitQ && !q.parts && !q.print_parts && q.regions.length > 0) {
+      const hasSplitContent = q.regions.some(reg => reg.split_content)
+      if (hasSplitContent) {
+        q.regions.forEach((reg, idx) => {
+          const segLabel = q.print_label || `第${reg.part_number ?? q.number}题`
+          const hasBg = !!template.background_assets?.[String(reg.page)]
+          const resolvedSeg = resolveSubjectiveRegionConfig(q, reg, idx, hasBg)
+          const neededSeg = subjectiveRequiredHeightMm(template, resolvedSeg, reg.width, resolvedSeg.lines, true)
+          if (neededSeg > reg.height + 1.0) {
+            addConflict({
+              id: `subj-overflow-${q.id}-${idx}`,
+              kind: 'overflow',
+              severity: 'error',
+              page: reg.page,
+              rect: reg,
+              targets: [{ kind: 'question', id: q.id, index: idx, page: reg.page }],
+              message: `${segLabel} 分段内容超出当前框高（需 ${Math.ceil(neededSeg)}mm / 当前 ${Math.floor(reg.height)}mm）`,
+            })
+          }
+        })
+      }
+      const first = q.regions[0]
+      const label = q.print_label || `第${first.part_number ?? q.number}题`
+      const hasBg0 = !!template.background_assets?.[String(first.page)]
+      const totalCheckPrompt = hasSplitContent
+        ? q
+        : resolveSubjectiveRegionConfig(q, first, 0, hasBg0)
+      const needed = subjectiveRequiredHeightMm(template, totalCheckPrompt, first.width, totalCheckPrompt.lines, true)
+      const totalH = q.regions.reduce((sum, reg) => sum + (reg.height || 0), 0)
+      if (needed > totalH + 1.0) {
+        addConflict({
+          id: `subj-overflow-${q.id}-0`,
+          kind: 'overflow',
+          severity: 'error',
+          page: first.page,
+          rect: first,
+          targets: [{ kind: 'question', id: q.id, index: 0, page: first.page }],
+          message: `${label} 跨段总高不足以容纳内容或横线（需 ${Math.ceil(needed)}mm / 当前合计 ${Math.floor(totalH)}mm）`,
+        })
       }
     }
   }

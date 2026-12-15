@@ -15,7 +15,12 @@ export type QuestionMetaPatch = {
 
 export function updateRegionConfig(q: Question, regionIndex: number, patch: Partial<Region>): Question {
   const nextRegions = q.regions.map((r, idx) => (idx === regionIndex ? { ...r, ...patch } : r))
+  const hasSplitContent = nextRegions.some(r => r.split_content)
   if (regionIndex !== 0) {
+    if (hasSplitContent && 'content_html' in patch) {
+      const mergedHtml = nextRegions.map(r => r.content_html || '').filter(Boolean).join('')
+      return { ...q, content_html: mergedHtml, regions: nextRegions }
+    }
     return { ...q, regions: nextRegions }
   }
   const syncTop: Partial<Question> = {}
@@ -26,7 +31,11 @@ export function updateRegionConfig(q: Question, regionIndex: number, patch: Part
   if ('cell_size' in patch) syncTop.cell_size = patch.cell_size
   if ('show_number' in patch) syncTop.show_number = patch.show_number
   if ('note' in patch) syncTop.note = patch.note
-  if ('content_html' in patch) syncTop.content_html = patch.content_html
+  if ('content_html' in patch) {
+    syncTop.content_html = hasSplitContent
+      ? nextRegions.map(r => r.content_html || '').filter(Boolean).join('')
+      : patch.content_html
+  }
   if ('image_asset_id' in patch) syncTop.image_asset_id = patch.image_asset_id
   if ('image_height' in patch) syncTop.image_height = patch.image_height
   if ('image_box' in patch) syncTop.image_box = patch.image_box

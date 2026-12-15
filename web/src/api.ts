@@ -23,6 +23,7 @@ export type Region = {
   anchor_x?: number
   anchor_y?: number
   auto_split?: boolean
+  split_content?: boolean
   total_height?: number
   auto?: boolean
   style?: 'line' | 'rich' | 'grid' | 'none' | string

@@ -798,7 +798,7 @@ export function Paper({
         !q.print_parts &&
         s.index !== undefined &&
         !!onQuestionRegions &&
-        (q.regions.some(r => r.auto_split) || !!value.auto_split_across_pages)
+        (q.regions.some(r => r.auto_split) || value.auto_split_across_pages !== false)
       if (shouldLinkSplit && q && s.index !== undefined) {
         const linked = moveLinkedSplitRegions(value, q, s.index, rounded, !!s.resize)
         const samePageSeg = linked.find(r => r.page === page) || linked[0]

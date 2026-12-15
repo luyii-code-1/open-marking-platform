@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Alert, App, Card, Drawer, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Button } from './Button'
-import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ExpandAltOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ExpandAltOutlined, HistoryOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
 import { ApiError, announceChanges, request, download, send, useResource, type Question, type Row, type Template } from './api'
 import { ErrorNotice } from './EntityTable'
 import { canExportTemplatePdf, versionStatusMeta, workbenchBanner } from './templateWorkflow'
@@ -36,12 +36,13 @@ import { columnBounds, createFreshSubjectiveRegion, initialNoteRegion, isOverlay
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import {subjectiveLayoutKey} from './subjectiveLayout'
 import { TemplateLayoutPanel } from './TemplateLayoutPanel'
+import { TemplateVersionHistoryDrawer } from './TemplateVersionHistoryDrawer'
 import { SubjectSpecialSettings } from './SubjectSpecialSettings'
 import { defaultRecommendedTypography } from './templateTypography'
 import { analyzeSubjectSections, isTechnologySubject } from './subjectSections'
 
 const { Text } = Typography
-const emptyTemplate = (groupId = '', statistics = false, candidateEnabled = true): Template => ({ ...(statistics ? { statistics_mode: true, statistics_layout: 1, candidate_enabled: candidateEnabled } : {}), id: crypto.randomUUID(), name: '新答题卡', font_size:8, leading:24, typography: defaultRecommendedTypography(13, 8), group_id: groupId, paper: 'A4', sides: 2, layout_version: 3, sheet_columns: 1, notice_template:statistics?'none':'standard-v1', notice_layout:2, column_frame:true, uniform_subjective:!statistics, auto_subjective_layout:!statistics, print_style:'standard-v2', objective_groups:[], forbidden_regions:[], candidate_length: 9, revision: 0, questions: [] })
+const emptyTemplate = (groupId = '', statistics = false, candidateEnabled = true): Template => ({ ...(statistics ? { statistics_mode: true, statistics_layout: 1, candidate_enabled: candidateEnabled } : {}), id: crypto.randomUUID(), name: '新答题卡', font_size:8, leading:24, typography: defaultRecommendedTypography(13, 8), group_id: groupId, paper: 'A4', sides: 2, layout_version: 3, sheet_columns: 1, notice_template:statistics?'none':'standard-v1', notice_layout:2, column_frame:true, uniform_subjective:!statistics, auto_subjective_layout:!statistics, auto_split_across_pages:!statistics, print_style:'standard-v2', objective_groups:[], forbidden_regions:[], candidate_length: 9, revision: 0, questions: [] })
 const externalTemplate = (groupId: string, mode: ExternalMode, name?: string, statistics = false): Template => ({
   ...emptyTemplate(groupId, statistics), name: name || '新兼容题卡', sides: 1, notice_template: 'none',
   auto_subjective_layout: false, uniform_subjective: false, external_sheet: { version: 1, mode, pages: {} },
@@ -72,6 +73,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
   const [forbiddenMode,setForbiddenMode]=useState(false)
   const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
   const [specialDrawerOpen, setSpecialDrawerOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [mergeIds,setMergeIds]=useState<string[]>([])
   const [hasVersion, setHasVersion] = useState(!groupId)
   const [versionView, setVersionView] = useState<TemplateVersionView>({ keyword: '', status: 'all', page: 1 })
@@ -169,12 +171,6 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       return next
     }finally{if(sequence===layoutSequence.current)setLayoutBusy(false)}
   }
-  useEffect(()=>{
-    if(editDisabled||!value.auto_subjective_layout||!value.questions.some(q=>q.type==='subjective')||layoutKey===lastLayout.current){setLayoutBusy(false);return}
-    const controller=new AbortController()
-    const timer=setTimeout(()=>{void arrange(saver.value,controller.signal).catch(error=>{if(!controller.signal.aborted)setLayoutError((error as Error).message)})},500)
-    return()=>{clearTimeout(timer);controller.abort()}
-  },[layoutKey,value.id,editDisabled])
   useUnsavedChanges(dirty || calibrationPending)
   useEffect(() => {
     if (!groupId || !templates.loaded || !groups.loaded || templates.error || groups.error || saver.saving) return
@@ -253,9 +249,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       message.warning('题号重复，已在画布高亮标注')
     }
     const updated = value.questions.map(q => q.id === question.id ? { ...q, ...patch } : q)
-    const heightRelevant = 'lines' in patch || 'line_spacing' in patch || 'line_fill' in patch || 'note' in patch || 'style' in patch || 'cell_size' in patch || 'image_asset_id' in patch || 'image_height' in patch || 'content_html' in patch
-    const nextTemplate = heightRelevant ? syncSubjectiveQuestionHeights({ ...value, questions: updated }, new Set([question.id])) : { ...value, questions: updated }
-    change({ questions: nextTemplate.questions })
+    change({ questions: updated })
     if (patch.type) setPane(patch.type === 'subjective' ? 'subjective' : 'objective')
   }
   function showVersion(template: Template, normalize = true) {
@@ -306,10 +300,6 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
   }
   async function flushDraft(ensureSaved = false) {
     const current = saver.value
-    if (!saver.saving && current.auto_subjective_layout && current.questions.some(q => q.type === 'subjective')
-      && subjectiveLayoutKey(current) !== lastLayout.current) {
-      try { await arrange(current) } catch { /* allow saving drafts with layout conflicts */ }
-    }
     if (saver.value.id !== current.id) throw new Error('版式已切换')
     if (ensureSaved && !saver.value.draft_version && !saver.dirty && !saved.some(item => item.id === current.id)) saver.edit(saver.value)
     return flushWithLatest()
@@ -702,6 +692,11 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
           {aiEditEnabled && <DraftAiActions key={value.id} path={aiPath} templateId={value.id} ai={editAi}
             persistDraft={persistAiDraft} disabled={saving || !!draftConflict} />}
           {!readOnly && <>
+            {!value.external_sheet && value.questions.some(q => q.type === 'subjective') && (
+              <Button disabled={saving || layoutBusy} loading={layoutBusy} onClick={() => void arrange(saver.value).then(() => message.success('已按内容完成重排')).catch(error => { setLayoutError((error as Error).message); message.error((error as Error).message) })}>
+                按内容重排
+              </Button>
+            )}
             <Button icon={<SaveOutlined />} aria-keyshortcuts="Control+S Meta+S" disabled={saving || !!draftConflict} loading={saveAction === 'save'} onClick={() => save()}>保存草稿</Button>
             <Button type="primary" icon={<CheckCircleOutlined />} disabled={saving || templateLocked || calibrationPending || !!draftConflict} loading={saveAction === 'publish'}
               onClick={() => modal.confirm({
@@ -710,6 +705,11 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
                 onOk: () => save(true),
               })}>审查发布</Button>
           </>}
+          {(saved.some(t => t.id === value.id) || (value.draft_version ?? 0) > 0 || value.status === 'published') && (
+            <Button icon={<HistoryOutlined />} disabled={switchBusy || saving} onClick={() => setHistoryOpen(true)}>
+              版本历史
+            </Button>
+          )}
           {value.external_sheet && isTech && (
             <Button onClick={() => setSpecialDrawerOpen(true)}>
               技术分科
@@ -938,6 +938,27 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
     )}
     <AddSubjectiveModal open={addSubOpen} template={value} page={page} onCancel={() => setAddSubOpen(false)} onConfirm={handleCreateSubjective} />
     <QuestionSettings template={value} onText={()=>{if(!question?.regions.length)return;const index=Math.max(0,question.regions.findIndex(r=>r.page===page));setPage(question.regions[index].page);editText({kind:'question',id:question.id,index})}} onSplit={()=>{if(!question?.parts && !question?.group_items?.length)return;change({questions:value.questions.flatMap(q=>q.id===question.id?splitQuestions(q):[q])});setSettingsOpen(false);setMergeIds([])}} question={question} open={settingsOpen} readOnly={editDisabled} onClose={() => setSettingsOpen(false)} onChange={patchQuestion} onDraw={() => { setForbiddenMode(false); setDraw(true); setSettingsOpen(false) }} onDelete={() => { if (!question) return; change({ questions: value.questions.filter(q => q.id !== question.id) }); setQuestionId(''); setSettingsOpen(false) }} />
+    <TemplateVersionHistoryDrawer
+      open={historyOpen}
+      onClose={() => setHistoryOpen(false)}
+      scope="exam"
+      identifier={saved.some(t => t.id === value.id) || (value.draft_version ?? 0) > 0 || value.status === 'published' ? value.id : undefined}
+      canCreateSnapshot={!group?.frozen && (saved.some(t => t.id === value.id) || (value.draft_version ?? 0) > 0 || value.status === 'published')}
+      canRestoreInPlace={!readOnly && !group?.frozen && (value.status ?? 'draft') === 'draft'}
+      canRestoreAsNewDraft={!group?.frozen && (value.status === 'published' || value.status === 'superseded')}
+      baseVersion={value.draft_version ?? 0}
+      dirty={!readOnly && dirty}
+      onRestored={async res => {
+        const result = res as { mode?: string; template?: Template }
+        if (result?.template) {
+          showVersion(result.template, false)
+          if (result.mode === 'as_new_draft') {
+            onVersionChange?.(result.template.id, false)
+          }
+        }
+        await Promise.all([templates.reload(), groups.reload()])
+      }}
+    />
     </>}
   </div>
 }

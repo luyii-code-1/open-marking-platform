@@ -180,7 +180,7 @@ export function SubjectiveEditor({
                 size="small"
                 aria-label="自动截断跨页"
                 disabled={readOnly}
-                checked={!!template.auto_split_across_pages}
+                checked={template.auto_split_across_pages !== false}
                 onChange={auto_split_across_pages => onChangeTemplate({ auto_split_across_pages })}
               />
               <Text style={{ fontSize: 12 }}>自动截断跨页</Text>

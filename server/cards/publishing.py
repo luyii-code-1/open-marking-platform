@@ -6,6 +6,7 @@ from ..db import connect, find, put
 from ..dependencies import admin, require
 from ..identifiers import prepare_questions
 from ..lifecycle import RESULTS_REVIEW_GUIDE
+from ..template_snapshots import create_snapshot
 
 
 router = APIRouter()
@@ -30,7 +31,9 @@ def edit_template(identifier:str,body:dict,current=Depends(admin)):
         from ..statistics_projects import set_template_mode
         group=require(db,old['group_id'],'groups')
         set_template_mode(db,group,body,previous=old)
-        return put(db,'templates',body,current['id'])
+        saved = put(db,'templates',body,current['id'])
+        create_snapshot(db,scope='template',target_id=identifier,group_id=old['group_id'],definition=saved,trigger='save',actor=current,dedupe=True)
+        return saved
 
 
 @router.post('/templates/{identifier}/publish')
@@ -75,6 +78,17 @@ def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
             if group.get('statistics_group'):
                 group.update(statistics_external_draft_id=None,statistics_draft=None)
             put(db,'groups',group,current['id'])
+            create_snapshot(
+                db,
+                scope='template',
+                target_id=identifier,
+                group_id=group['id'],
+                definition=template,
+                trigger='publish',
+                label=f"第 {template['revision']} 版正式发布",
+                actor=current,
+                dedupe=True,
+            )
         return template
 
 

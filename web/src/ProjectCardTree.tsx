@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { DownOutlined, PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
-import { App, Card, Drawer, Empty, Form, Input, Modal, Radio, Select, Tag, Typography } from 'antd'
+import { Alert, App, Card, Drawer, Empty, Form, Input, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { CardConversionFields, ScopeConversionPanel } from './ConversionWorkspace'
 import { useHierarchyDelete } from './HierarchyDelete'
@@ -14,7 +14,65 @@ import { cardName, groupGradeIds, groupInGrade, subjectGrades, unassignedGrade, 
 import { rowNavigation } from './rowNavigation'
 import { useReviewWorkspace } from './ReviewWorkspace'
 
-type CardStatusFilter = 'all' | 'draft_template' | 'unpublished' | 'published'
+type CardStatusFilter = 'all' | 'draft_template' | 'missing_answers' | 'has_exceptions' | 'marking' | 'unpublished' | 'published'
+
+type CardOverviewStatus = {
+  group_id: string
+  subject_id: string
+  subject_name: string
+  grade_id: string
+  grade_name: string
+  card_name: string
+  template_status: 'published' | 'draft' | 'missing'
+  objective_total: number
+  missing_answers: number
+  answers_deferred: boolean
+  answers_status: 'complete' | 'incomplete' | 'deferred' | 'none'
+  scanned_count: number
+  open_exceptions: number
+  marking_status: 'no_subjective' | 'not_started' | 'in_progress' | 'completed'
+  marking_done: number
+  marking_total: number
+  marking_percent: number
+  result_status: 'published' | 'in_review' | 'unpublished'
+}
+
+type ExamTodoItem = {
+  key: string
+  severity: 'high' | 'medium' | 'low'
+  category: string
+  title: string
+  detail: string
+  subject_id: string
+  grade_id: string
+  group_id: string
+  section: string
+  action_label: string
+}
+
+type ExamStatusOverview = {
+  project_id: string
+  summary: {
+    total_cards: number
+    published_cards: number
+    draft_only_cards: number
+    missing_template_cards: number
+    incomplete_answer_cards: number
+    total_scanned: number
+    total_open_exceptions: number
+    marking_completed_cards: number
+    marking_in_progress_cards: number
+    published_result_cards: number
+  }
+  cards: Record<string, CardOverviewStatus>
+  todos: ExamTodoItem[]
+}
+
+const TODO_SEVERITY_META: Record<string, { label: string; color: string }> = {
+  high: { label: '优先处理', color: 'red' },
+  medium: { label: '待完善', color: 'orange' },
+  low: { label: '待发布', color: 'blue' },
+}
 
 export type ConversionTarget = {
   subjectId: string
@@ -157,6 +215,9 @@ export function ProjectCardTree({
   const [cardForm] = Form.useForm()
   const [gradeForm] = Form.useForm()
   const subjectTags = useResource<Row[]>('/subject-tags', [])
+  const statusOverview = useResource<ExamStatusOverview | null>(`/projects/${project.id}/status-overview`, null)
+  const [overviewCollapsed, setOverviewCollapsed] = useState(false)
+  const [showAllTodos, setShowAllTodos] = useState(false)
   const subjectPresets = [...new Set([...subjectTags.data.map(t => String(t.name)), ...SUBJECT_PRESETS].filter(Boolean))]
   const availableGrades = grades.filter(g => !g.archived)
 
@@ -213,8 +274,16 @@ export function ProjectCardTree({
     ).values(),
   ]
 
+  const overviewCards = statusOverview.data?.cards || {}
+  const overviewSummary = statusOverview.data?.summary
+  const overviewTodos = statusOverview.data?.todos || []
+
   function cardMatchesFilter(card: Row): boolean {
-    if (cardStatusFilter === 'draft_template') return !card.template_id
+    const info = overviewCards[card.id]
+    if (cardStatusFilter === 'draft_template') return info ? info.template_status !== 'published' : !card.template_id
+    if (cardStatusFilter === 'missing_answers') return !!info && (info.answers_status === 'incomplete' || info.answers_status === 'deferred')
+    if (cardStatusFilter === 'has_exceptions') return !!info && info.open_exceptions > 0
+    if (cardStatusFilter === 'marking') return !!info && info.marking_status === 'in_progress'
     if (cardStatusFilter === 'unpublished') return !card.frozen
     if (cardStatusFilter === 'published') return !!card.frozen
     return true
@@ -375,6 +444,8 @@ export function ProjectCardTree({
             gradeId,
             groupId: row.id,
           }
+          const info = overviewCards[row.id]
+          const tplStatus = info ? info.template_status : row.template_id ? 'published' : 'missing'
           const rosterText =
             row.roster_mode === 'selected'
               ? '指定名单'
@@ -383,26 +454,13 @@ export function ProjectCardTree({
                 : row.grade_id
                   ? '年级全体'
                   : '开放扫入'
-          const statusTone = row.frozen
-            ? 'is-done'
-            : statistics || (row.reopened_at && row.published_at)
-              ? 'is-active'
-              : 'is-muted'
-          const statusLabel = statistics
-            ? row.frozen
-              ? '收集已结束'
-              : '收集中'
+          const resultStatus = info
+            ? info.result_status
             : row.frozen
-              ? '成绩已发布'
+              ? 'published'
               : row.reopened_at && row.published_at
-                ? '复核中'
-                : '成绩未发布'
-          const details = [
-            row.template_id ? '版式已发布' : '版式待设计',
-            rosterText,
-            ...(statistics ? [statisticsGradeLabel(row, grades)] : []),
-            ...(!statistics && row.conversion_id && row.conversion_mode !== 'none' ? ['已赋分'] : []),
-          ].filter(Boolean)
+                ? 'in_review'
+                : 'unpublished'
 
           return (
             <div
@@ -413,16 +471,63 @@ export function ProjectCardTree({
                 {cardName(row, subject)}
               </span>
               <div className="exam-tree-card-meta">
-                <span className={`exam-tree-status ${statusTone}`}>
-                  <span className="exam-tree-status-dot" aria-hidden="true" />
-                  {statusLabel}
-                </span>
-                {details.map((text, idx) => (
-                  <span key={`${idx}:${text}`} className="exam-tree-meta-item">
-                    <span className="exam-tree-meta-sep" aria-hidden="true">·</span>
-                    {text}
+                <div className="exam-tree-card-tags">
+                  {tplStatus === 'published' ? (
+                    <Tag color="green" style={{ marginInlineEnd: 0 }}>题卡已发布</Tag>
+                  ) : tplStatus === 'draft' ? (
+                    <Tag color="orange" style={{ marginInlineEnd: 0 }}>草稿待发布</Tag>
+                  ) : (
+                    <Tag color="red" style={{ marginInlineEnd: 0 }}>未发布题卡</Tag>
+                  )}
+
+                  {!statistics && info && info.answers_status !== 'none' && (
+                    info.answers_status === 'complete' ? (
+                      <Tag color="green" style={{ marginInlineEnd: 0 }}>答案已设全</Tag>
+                    ) : info.answers_status === 'deferred' ? (
+                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>暂不设答（缺 {info.missing_answers}）</Tag>
+                    ) : (
+                      <Tag color="gold" style={{ marginInlineEnd: 0 }}>待设 {info.missing_answers} 题答案</Tag>
+                    )
+                  )}
+
+                  {info && info.scanned_count > 0 && (
+                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>已扫 {info.scanned_count} 份</Tag>
+                  )}
+
+                  {info && info.open_exceptions > 0 && (
+                    <Tag color="red" style={{ marginInlineEnd: 0 }}>异常 {info.open_exceptions} 份</Tag>
+                  )}
+
+                  {!statistics && info && tplStatus === 'published' && info.marking_status !== 'no_subjective' && (
+                    info.marking_status === 'completed' ? (
+                      <Tag color="green" style={{ marginInlineEnd: 0 }}>阅卷已完成</Tag>
+                    ) : info.marking_status === 'in_progress' ? (
+                      <Tag color="processing" style={{ marginInlineEnd: 0 }}>阅卷中 {info.marking_percent}%</Tag>
+                    ) : (
+                      <Tag style={{ marginInlineEnd: 0 }}>未开始阅卷</Tag>
+                    )
+                  )}
+
+                  {statistics ? (
+                    <Tag color={row.frozen ? 'green' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                      {row.frozen ? '收集已结束' : '收集中'}
+                    </Tag>
+                  ) : resultStatus === 'published' ? (
+                    <Tag color="green" style={{ marginInlineEnd: 0 }}>成绩已发布</Tag>
+                  ) : resultStatus === 'in_review' ? (
+                    <Tag color="gold" style={{ marginInlineEnd: 0 }}>复核中</Tag>
+                  ) : (
+                    <Tag style={{ marginInlineEnd: 0 }}>成绩未发布</Tag>
+                  )}
+
+                  {!statistics && row.conversion_id && row.conversion_mode !== 'none' && (
+                    <Tag color="purple" style={{ marginInlineEnd: 0 }}>已赋分</Tag>
+                  )}
+                  <span className="exam-tree-meta-item" style={{ marginInlineStart: 2 }}>
+                    {rosterText}
+                    {statistics && statisticsGradeLabel(row, grades) ? ` · ${statisticsGradeLabel(row, grades)}` : ''}
                   </span>
-                ))}
+                </div>
               </div>
               <ListActionGroup className="exam-tree-card-actions">
                 <ListActionButton onClick={() => go({ ...cardLoc, section: 'template' })}>
@@ -469,8 +574,116 @@ export function ProjectCardTree({
     )
   }
 
+  const visibleTodos = showAllTodos ? overviewTodos : overviewTodos.slice(0, 6)
+
   return (
     <div className="exam-tree-root">
+      {overviewSummary && overviewSummary.total_cards > 0 && (
+        <Card size="small" className="exam-overview-card">
+          <div className="exam-overview-header">
+            <div className="exam-overview-kpis">
+              <Typography.Text strong style={{ fontSize: 14 }}>考试状态总览</Typography.Text>
+              <Tag color={overviewSummary.published_cards === overviewSummary.total_cards ? 'green' : 'orange'} style={{ marginInlineEnd: 0 }}>
+                题卡已发布 {overviewSummary.published_cards}/{overviewSummary.total_cards}
+              </Tag>
+              {!statistics && overviewSummary.incomplete_answer_cards > 0 && (
+                <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                  待设答案 {overviewSummary.incomplete_answer_cards} 科
+                </Tag>
+              )}
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                已扫答卷 {overviewSummary.total_scanned} 份
+              </Tag>
+              {overviewSummary.total_open_exceptions > 0 && (
+                <Tag color="red" style={{ marginInlineEnd: 0 }}>
+                  异常待处理 {overviewSummary.total_open_exceptions} 份
+                </Tag>
+              )}
+              {!statistics && (
+                <Tag color={overviewSummary.marking_in_progress_cards > 0 ? 'processing' : 'default'} style={{ marginInlineEnd: 0 }}>
+                  {overviewSummary.marking_in_progress_cards > 0
+                    ? `阅卷中 ${overviewSummary.marking_in_progress_cards} 科 · 已完成 ${overviewSummary.marking_completed_cards}`
+                    : `阅卷已完成 ${overviewSummary.marking_completed_cards}`}
+                </Tag>
+              )}
+              <Tag color={overviewSummary.published_result_cards === overviewSummary.total_cards ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                {statistics
+                  ? `收集已结束 ${overviewSummary.published_result_cards}/${overviewSummary.total_cards}`
+                  : `成绩已发布 ${overviewSummary.published_result_cards}/${overviewSummary.total_cards}`}
+              </Tag>
+            </div>
+            <Space size={6}>
+              <Button size="small" type="text" onClick={() => void statusOverview.reload()} loading={statusOverview.loading}>
+                刷新状态
+              </Button>
+              <Button size="small" type="text" onClick={() => setOverviewCollapsed(c => !c)}>
+                {overviewCollapsed ? `展开待办 (${overviewTodos.length})` : '收起待办'}
+              </Button>
+            </Space>
+          </div>
+          {!overviewCollapsed && (
+            overviewTodos.length === 0 ? (
+              <Alert
+                type="success"
+                showIcon
+                style={{ marginTop: 10 }}
+                message="当前考试各题卡状态就绪，暂无待办事项"
+              />
+            ) : (
+              <div className="exam-todo-list">
+                {visibleTodos.map(todo => {
+                  const sMeta = TODO_SEVERITY_META[todo.severity] || { label: '待处理', color: 'default' }
+                  return (
+                    <div
+                      key={todo.key}
+                      className="exam-todo-item"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        go({
+                          projectId: project.id,
+                          subjectId: todo.subject_id,
+                          gradeId: todo.grade_id || unassignedGrade,
+                          groupId: todo.group_id,
+                          section: todo.section as ExamLocation['section'],
+                        })
+                      }
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          go({
+                            projectId: project.id,
+                            subjectId: todo.subject_id,
+                            gradeId: todo.grade_id || unassignedGrade,
+                            groupId: todo.group_id,
+                            section: todo.section as ExamLocation['section'],
+                          })
+                        }
+                      }}
+                    >
+                      <div className="exam-todo-main">
+                        <Tag color={sMeta.color} style={{ marginInlineEnd: 0 }}>{sMeta.label}</Tag>
+                        <Typography.Text strong style={{ fontSize: 13 }}>{todo.title}</Typography.Text>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{todo.detail}</Typography.Text>
+                      </div>
+                      <Button size="small" type="link" style={{ paddingInline: 4 }}>
+                        {todo.action_label}
+                      </Button>
+                    </div>
+                  )
+                })}
+                {overviewTodos.length > 6 && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <Button size="small" type="link" onClick={() => setShowAllTodos(v => !v)}>
+                      {showAllTodos ? '收起部分待办' : `查看全部 ${overviewTodos.length} 项待办`}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+        </Card>
+      )}
       <div className="exam-tree-toolbar">
         <div className="exam-tree-filters">
           <Input
@@ -499,7 +712,14 @@ export function ProjectCardTree({
             onChange={setCardStatusFilter}
             options={[
               { value: 'all', label: '全部题卡状态' },
-              { value: 'draft_template', label: '版式待设计' },
+              { value: 'draft_template', label: '未发布题卡' },
+              ...(!statistics
+                ? [
+                    { value: 'missing_answers' as const, label: '待设答案' },
+                    { value: 'has_exceptions' as const, label: '有异常卷' },
+                    { value: 'marking' as const, label: '阅卷中' },
+                  ]
+                : []),
               { value: 'unpublished', label: statistics ? '收集中' : '成绩未发布' },
               { value: 'published', label: statistics ? '收集已结束' : '成绩已发布' },
             ]}

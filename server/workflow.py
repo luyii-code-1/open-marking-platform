@@ -217,9 +217,368 @@ def overview(db,group,current):
     return state
 
 
+WORKFLOW_CACHE_DOMAINS = (
+    'groups', 'subjects', 'projects', 'grades', 'templates', 'rosters', 'students',
+    'classes', 'scan-batches', 'pages', 'submissions', 'exceptions', 'room-tags',
+    'tasks', 'review_results', 'regrade_queue', 'statistics-responses', 'assignments',
+)
+
+
+def _batched_objects_by_field(db, kind: str, json_path: str, values: list[str]) -> list[dict]:
+    if not values:
+        return []
+    out: list[dict] = []
+    uniq = list(dict.fromkeys(values))
+    for offset in range(0, len(uniq), 400):
+        chunk = uniq[offset:offset + 400]
+        placeholders = ','.join('?' for _ in chunk)
+        rows = db.execute(
+            f"SELECT body FROM objects WHERE kind=? AND deleted=0 AND json_extract(body, ?) IN ({placeholders})",
+            (kind, json_path, *chunk),
+        ).fetchall()
+        for (raw,) in rows:
+            out.append(json.loads(raw))
+    return out
+
+
+def compute_project_status_overview(db, identifier: str) -> dict:
+    from .room_tags import exception_source
+    from .review_pools import result_columns_for_template
+
+    project = require(db, identifier, 'projects')
+    is_statistics = project.get('category') == 'statistics'
+    subjects = find(db, 'subjects', project_id=identifier)
+    subject_map = {s['id']: s for s in subjects}
+    grades = {g['id']: g for g in objects(db, 'grades')}
+    groups = [g for g in objects(db, 'groups') if g.get('subject_id') in subject_map]
+
+    empty_summary = {
+        'total_cards': 0,
+        'published_cards': 0,
+        'draft_only_cards': 0,
+        'missing_template_cards': 0,
+        'incomplete_answer_cards': 0,
+        'total_scanned': 0,
+        'total_open_exceptions': 0,
+        'marking_completed_cards': 0,
+        'marking_in_progress_cards': 0,
+        'published_result_cards': 0,
+    }
+    if not groups:
+        return {'project_id': identifier, 'summary': empty_summary, 'cards': {}, 'todos': []}
+
+    group_ids = [g['id'] for g in groups]
+    group_id_set = set(group_ids)
+
+    # Batch templates
+    all_templates = _batched_objects_by_field(db, 'templates', '$.group_id', group_ids)
+    tpl_by_id: dict[str, dict] = {t['id']: t for t in all_templates if t.get('id')}
+    published_by_group: dict[str, dict] = {}
+    draft_by_group: dict[str, dict] = {}
+    for t in all_templates:
+        gid = t.get('group_id')
+        if gid not in group_id_set:
+            continue
+        status = t.get('status')
+        if status == 'published':
+            prev = published_by_group.get(gid)
+            if not prev or (t.get('revision', 0) >= prev.get('revision', 0)):
+                published_by_group[gid] = t
+        elif status == 'draft':
+            prev = draft_by_group.get(gid)
+            if not prev or (t.get('draft_version', 0) >= prev.get('draft_version', 0)):
+                draft_by_group[gid] = t
+
+    # Batch submissions or statistics responses
+    submissions_by_group: dict[str, list[dict]] = {gid: [] for gid in group_ids}
+    all_submissions = _batched_objects_by_field(db, 'submissions', '$.group_id', group_ids)
+    used_template_ids: set[str] = {t['id'] for t in all_templates if t.get('id')}
+    active_sub_ids: list[str] = []
+    for sub in all_submissions:
+        gid = sub.get('group_id')
+        if gid in submissions_by_group:
+            submissions_by_group[gid].append(sub)
+            if sub.get('template_id'):
+                used_template_ids.add(sub['template_id'])
+            if sub.get('status') != 'absent' and sub.get('id'):
+                active_sub_ids.append(sub['id'])
+
+    # Load any legacy templates referenced by submissions if outside above list
+    missing_tids = [tid for tid in used_template_ids if tid not in tpl_by_id]
+    if missing_tids:
+        for t in _batched_objects_by_field(db, 'templates', '$.id', missing_tids):
+            if t.get('id'):
+                tpl_by_id[t['id']] = t
+
+    stats_resp_by_group: dict[str, int] = {}
+    if is_statistics:
+        for resp in _batched_objects_by_field(db, 'statistics-responses', '$.group_id', group_ids):
+            gid = resp.get('group_id')
+            if gid in group_id_set:
+                stats_resp_by_group[gid] = stats_resp_by_group.get(gid, 0) + 1
+
+    # Batch assignments & review_results for subjective marking progress
+    assignments_by_tid: dict[str, list[dict]] = {}
+    if not is_statistics and used_template_ids:
+        for a in _batched_objects_by_field(db, 'assignments', '$.template_id', list(used_template_ids)):
+            tid = a.get('template_id')
+            if tid:
+                assignments_by_tid.setdefault(tid, []).append(a)
+
+    resolved_pairs: set[tuple[str, str]] = set()
+    if not is_statistics and active_sub_ids:
+        for offset in range(0, len(active_sub_ids), 400):
+            chunk = active_sub_ids[offset:offset + 400]
+            placeholders = ','.join('?' for _ in chunk)
+            for sid, qid in db.execute(
+                f"SELECT submission_id, question_id FROM review_results WHERE final_cents IS NOT NULL AND submission_id IN ({placeholders})",
+                chunk,
+            ):
+                resolved_pairs.add((sid, qid))
+
+    # Batch open exceptions
+    exc_by_group: dict[str, int] = {gid: 0 for gid in group_ids}
+    page_cache: dict[str, dict] = {}
+    open_exc_rows = db.execute(
+        "SELECT body FROM objects WHERE kind='exceptions' AND deleted=0 AND json_extract(body,'$.status')='open'"
+    ).fetchall()
+    for (raw,) in open_exc_rows:
+        exc = json.loads(raw)
+        if exc.get('kind') == 'excellent':
+            continue
+        gid = exc.get('group_id')
+        if not gid:
+            pid = exc.get('page_id')
+            if pid and pid not in page_cache:
+                page_cache[pid] = exception_source(db, exc) or {}
+            gid = (page_cache.get(pid) or {}).get('group_id') if pid else exception_source(db, exc).get('group_id')
+        if gid in exc_by_group:
+            exc_by_group[gid] += 1
+
+    subj_anchors_cache: dict[str, list[str]] = {}
+
+    def _subjective_anchors(tid: str) -> list[str]:
+        if tid not in subj_anchors_cache:
+            tpl = tpl_by_id.get(tid) or {}
+            cols = result_columns_for_template(tpl, assignments_by_tid.get(tid, []))
+            anchors: list[str] = []
+            seen_a: set[str] = set()
+            for col in cols:
+                if col['kind'] == 'pool' or col['question']['type'] == 'subjective':
+                    anchor = col.get('anchor_id')
+                    if anchor and anchor not in seen_a:
+                        seen_a.add(anchor)
+                        anchors.append(anchor)
+            subj_anchors_cache[tid] = anchors
+        return subj_anchors_cache[tid]
+
+    cards: dict[str, dict] = {}
+    todos: list[dict] = []
+    summary = dict(empty_summary)
+    summary['total_cards'] = len(groups)
+
+    for g in groups:
+        gid = g['id']
+        subj = subject_map.get(g.get('subject_id')) or {}
+        grade_obj = grades.get(g.get('grade_id')) or {}
+        subject_name = subj.get('name', '')
+        grade_name = grade_obj.get('name') or g.get('grade_name') or ''
+        c_name = f"{subject_name}题卡" if (g.get('is_default') or g.get('name') == 'Default') else (g.get('name') or '未命名题卡')
+
+        pub_tpl = (tpl_by_id.get(g['template_id']) if g.get('template_id') else None) or published_by_group.get(gid)
+        draft_tpl = draft_by_group.get(gid)
+        active_tpl = pub_tpl or draft_tpl or {}
+
+        if g.get('template_id') or pub_tpl:
+            template_status = 'published'
+            summary['published_cards'] += 1
+        elif draft_tpl:
+            template_status = 'draft'
+            summary['draft_only_cards'] += 1
+        else:
+            template_status = 'missing'
+            summary['missing_template_cards'] += 1
+
+        questions = active_tpl.get('questions') or []
+        objective_qs = [q for q in questions if q.get('type') != 'subjective']
+        objective_total = len(objective_qs)
+        missing_answers = sum(1 for q in objective_qs if not q.get('answer'))
+        answers_deferred = bool(active_tpl.get('answers_deferred') and missing_answers > 0)
+        if is_statistics or active_tpl.get('statistics_mode') or objective_total == 0:
+            answers_status = 'none'
+        elif missing_answers == 0:
+            answers_status = 'complete'
+        elif answers_deferred:
+            answers_status = 'deferred'
+            summary['incomplete_answer_cards'] += 1
+        else:
+            answers_status = 'incomplete'
+            summary['incomplete_answer_cards'] += 1
+
+        subs = submissions_by_group.get(gid, [])
+        non_absent_subs = [s for s in subs if s.get('status') != 'absent']
+        if is_statistics:
+            anonymous = active_tpl and not uses_candidate_number(active_tpl)
+            scanned_count = stats_resp_by_group.get(gid, 0) if anonymous else len(non_absent_subs)
+        else:
+            scanned_count = len(non_absent_subs)
+        open_exceptions = exc_by_group.get(gid, 0)
+        summary['total_scanned'] += scanned_count
+        summary['total_open_exceptions'] += open_exceptions
+
+        has_subjective = any(q.get('type') == 'subjective' for q in questions)
+        marking_done = 0
+        marking_total = 0
+        if not is_statistics:
+            for sub in non_absent_subs:
+                tid = sub.get('template_id') or g.get('template_id')
+                if not tid:
+                    continue
+                anchors = _subjective_anchors(tid)
+                marking_total += len(anchors)
+                sid = sub.get('id')
+                if sid:
+                    marking_done += sum(1 for aid in anchors if (sid, aid) in resolved_pairs)
+        marking_percent = int(round(marking_done * 100 / marking_total)) if marking_total > 0 else 0
+        if is_statistics or (template_status != 'missing' and not has_subjective and marking_total == 0):
+            marking_status = 'no_subjective'
+        elif scanned_count == 0 or marking_total == 0:
+            marking_status = 'not_started'
+        elif marking_done >= marking_total:
+            marking_status = 'completed'
+            summary['marking_completed_cards'] += 1
+        elif marking_done > 0:
+            marking_status = 'in_progress'
+            summary['marking_in_progress_cards'] += 1
+        else:
+            marking_status = 'not_started'
+
+        if g.get('frozen'):
+            result_status = 'published'
+            summary['published_result_cards'] += 1
+        elif g.get('reopened_at') and g.get('published_at'):
+            result_status = 'in_review'
+        else:
+            result_status = 'unpublished'
+
+        cards[gid] = {
+            'group_id': gid,
+            'subject_id': subj.get('id', ''),
+            'subject_name': subject_name,
+            'grade_id': g.get('grade_id') or '',
+            'grade_name': grade_name,
+            'card_name': c_name,
+            'template_status': template_status,
+            'objective_total': objective_total,
+            'missing_answers': missing_answers,
+            'answers_deferred': answers_deferred,
+            'answers_status': answers_status,
+            'scanned_count': scanned_count,
+            'open_exceptions': open_exceptions,
+            'marking_status': marking_status,
+            'marking_done': marking_done,
+            'marking_total': marking_total,
+            'marking_percent': marking_percent,
+            'result_status': result_status,
+        }
+
+        scope_label = ' · '.join(v for v in (subject_name, grade_name, c_name) if v)
+        base_todo = {
+            'subject_id': subj.get('id', ''),
+            'subject_name': subject_name,
+            'grade_id': g.get('grade_id') or '',
+            'grade_name': grade_name,
+            'group_id': gid,
+            'card_name': c_name,
+        }
+        if template_status != 'published':
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:template',
+                'severity': 'high',
+                'category': 'template',
+                'title': f"{scope_label} {'草稿待发布' if template_status == 'draft' else '未发布题卡'}",
+                'detail': '已有草稿，审查后即可发布' if template_status == 'draft' else '尚未创建或发布题卡版式',
+                'section': 'template',
+                'action_label': '去制版',
+            })
+        if open_exceptions > 0:
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:exceptions',
+                'severity': 'high',
+                'category': 'exceptions',
+                'title': f"{scope_label} 有 {open_exceptions} 份异常卷待处理",
+                'detail': '需先处理扫描或识读异常，避免影响成绩发布',
+                'section': 'exceptions',
+                'action_label': '处理异常',
+            })
+        if not is_statistics and missing_answers > 0:
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:answers',
+                'severity': 'medium',
+                'category': 'answers',
+                'title': f"{scope_label} 待设 {missing_answers} 题答案",
+                'detail': '已设暂不设置，可随时补设答案' if answers_deferred else f'共 {objective_total} 道客观题，尚有 {missing_answers} 题未设答案',
+                'section': 'answers',
+                'action_label': '设答案',
+            })
+        if not is_statistics and marking_status == 'in_progress':
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:marking',
+                'severity': 'medium',
+                'category': 'marking',
+                'title': f"{scope_label} 阅卷中（{marking_percent}%）",
+                'detail': f'已完成 {marking_done}/{marking_total} 题次主观题评分',
+                'section': 'marking',
+                'action_label': '查看阅卷',
+            })
+        if (
+            not is_statistics
+            and scanned_count > 0
+            and open_exceptions == 0
+            and missing_answers == 0
+            and marking_status in ('completed', 'no_subjective')
+            and result_status == 'unpublished'
+        ):
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:scores',
+                'severity': 'low',
+                'category': 'scores',
+                'title': f"{scope_label} 已完成阅卷，可发布成绩",
+                'detail': f'已扫 {scanned_count} 份，全部无异常且答案完整',
+                'section': 'results',
+                'action_label': '发布成绩',
+            })
+
+    severity_rank = {'high': 0, 'medium': 1, 'low': 2}
+    todos.sort(key=lambda t: (severity_rank.get(t['severity'], 9), t['subject_name'], t['grade_name'], t['card_name']))
+    return {'project_id': identifier, 'summary': summary, 'cards': cards, 'todos': todos}
+
+
+@router.get('/projects/{identifier}/status-overview')
+def project_status_overview(identifier: str, current=Depends(grade_admin)):
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            return compute_project_status_overview(db, identifier)
+
+    return cached_json(
+        'project-status-overview',
+        f"{identifier}:{current['id']}:{current['role']}",
+        WORKFLOW_CACHE_DOMAINS,
+        30,
+        _compute,
+        epoch_fn=db_audit_epoch,
+    )
+
+
 @router.get('/groups/{identifier}/workflow')
 def workflow(identifier:str,current=Depends(grade_admin)):
-    domains=('groups','subjects','projects','grades','templates','rosters','students','classes','scan-batches','pages','submissions','exceptions','room-tags','tasks','review_results','regrade_queue','statistics-responses')
+    domains=WORKFLOW_CACHE_DOMAINS
 
     def _compute():
         with connect() as db:

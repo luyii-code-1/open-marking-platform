@@ -1,4 +1,12 @@
 .exam-tree-root{display:grid;gap:12px}
+.exam-overview-card{border-color:var(--border-subtle);background:var(--surface)}
+.exam-overview-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.exam-overview-kpis{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.exam-todo-list{display:grid;gap:6px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-subtle)}
+.exam-todo-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;background:var(--surface-muted);cursor:pointer;transition:background-color .15s ease}
+.exam-todo-item:hover,.exam-todo-item:focus-visible{background:var(--surface-hover);outline:none}
+.exam-todo-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
+.exam-tree-card-tags{display:flex;align-items:center;flex-wrap:wrap;gap:5px 6px;justify-content:flex-end}
 .exam-tree-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
 .exam-tree-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 
@@ -80,6 +88,7 @@
   .card-telemetry-grid{grid-template-columns:1fr}
   .exam-tree-card-row{grid-template-columns:minmax(0,1fr) auto;padding-left:20px}
   .exam-tree-card-meta{grid-column:1/-1;justify-content:flex-start}
+  .exam-tree-card-tags{justify-content:flex-start}
 }
 @media(max-width:640px){
   .card-stage-pipeline{grid-template-columns:1fr}

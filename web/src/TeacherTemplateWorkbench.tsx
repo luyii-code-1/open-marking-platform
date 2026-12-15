@@ -3,7 +3,7 @@ import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Alert, App, Card, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
-import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, FileTextOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined, TagOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, EyeOutlined, FileTextOutlined, HistoryOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined, TagOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import { ObjectiveEditor } from './ObjectiveEditor'
@@ -11,7 +11,7 @@ import { Paper, type TextTarget } from './PrintPaper'
 import { QuestionSettings } from './QuestionSettings'
 import { GradeTag, classTagColor } from './SchoolTags'
 import { MultiTagPicker, TagPicker, type TagOption } from './TagPicker'
-import { ApiError, download, request, send, type Question, type Row, type Template } from './api'
+import { ApiError, download, request, requestBlob, send, type Question, type Row, type Template } from './api'
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
@@ -25,6 +25,7 @@ import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { SubjectSpecialSettings } from './SubjectSpecialSettings'
 import { TemplateLayoutPanel } from './TemplateLayoutPanel'
+import { TemplateVersionHistoryDrawer } from './TemplateVersionHistoryDrawer'
 import { analyzeSubjectSections, isTechnologySubject } from './subjectSections'
 import { useUnsavedChanges } from './useNavigation'
 
@@ -91,6 +92,9 @@ export function TeacherTemplateWorkbench({
   const [noteId, setNoteId] = useState('')
   const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
   const [specialDrawerOpen, setSpecialDrawerOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState('')
+  const [pdfPreviewBusy, setPdfPreviewBusy] = useState(false)
   const [paperOpen, setPaperOpen] = useState(() => incoming.creation_mode === 'paper' && !(incoming.definition?.questions?.length) && incoming.can_edit)
   const [paperJson, setPaperJson] = useState('')
   const [paperBusy, setPaperBusy] = useState(false)
@@ -172,6 +176,36 @@ export function TeacherTemplateWorkbench({
     if (editing?.kind === 'question' && !value.questions.some(q => q.id === editing.id)) setEditing(null)
     if (editing?.kind === 'note' && !value.print_notes?.some(note => note.id === editing.id)) setEditing(null)
   }, [value, page, editing])
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl)
+    }
+  }, [pdfPreviewUrl])
+
+  async function openTeacherPdfPreview() {
+    if (pdfPreviewBusy) return
+    setPdfPreviewBusy(true)
+    try {
+      const blob = await requestBlob(`/teacher-templates/${row.id}/pdf?inline=1`)
+      const url = URL.createObjectURL(blob)
+      setPdfPreviewUrl(prev => {
+        if (prev) URL.revokeObjectURL(prev)
+        return url
+      })
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPdfPreviewBusy(false)
+    }
+  }
+
+  function closeTeacherPdfPreview() {
+    setPdfPreviewUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev)
+      return ''
+    })
+  }
 
   function change(update: Partial<typeof value>) {
     if (readOnly || saving) return
@@ -256,74 +290,6 @@ export function TeacherTemplateWorkbench({
     }
   }
 
-  useEffect(() => {
-    if (readOnly || saving || !dirty || !value.auto_subjective_layout || !value.questions.some(q => q.type === 'subjective') || layoutKey === lastLayout.current) {
-      setLayoutBusy(false)
-      return
-    }
-    const controller = new AbortController()
-    const timer = setTimeout(() => {
-      void arrange(draft.value, controller.signal).catch(error => {
-        if (!controller.signal.aborted) setLayoutError((error as Error).message)
-      })
-    }, 500)
-    const paperPromptText = [
-    '请读取我上传的原卷（PDF/Word/图片），输出可直接用于系统自动排版答题卡的 JSON（仅输出一段合法 JSON，不要附加 Markdown 解释）：',
-    '```json',
-    JSON.stringify({
-      title: value.name || '考试答题卡',
-      paper: 'A4',
-      sides: 2,
-      candidate_length: 9,
-      questions: [
-        { type: 'single', number: 1, options: 4, points: 3 },
-        { type: 'multiple', number: 9, options: 4, points: 6 },
-        { type: 'subjective', number: 11, points: 12, writing: 'lines', lines: 5 },
-        { type: 'subjective', number: 12, points: 14, writing: 'rich', content_html: '<p>12.(1)<span data-answer-line="26" style="width: 26mm">&nbsp;</span></p>' },
-      ],
-    }, null, 2),
-    '```',
-    '说明：',
-    '1. paper 可选 "A4" 或 "A3"（A3 可设 sheet_columns: 2 或 3），sides 为 1 或 2。',
-    '2. 客观题 type 为 "single"（单选）或 "multiple"（多选），填写 number、options（3–7）、points。',
-    '3. 主观大题 type 为 "subjective"，按整道大题合并为一个对象，writing 支持 "lines"（配 lines 1–32）、"blank"（空白区）、"blanks"（短横线，配 blank_widths）、"essay"（作文格，配 characters 与可选 cell_size 4–20）或 "rich"（配 content_html）。',
-  ].join('\n')
-
-  async function applyPaperJson() {
-    if (!paperJson.trim() || paperBusy) return
-    let spec: unknown
-    try {
-      const cleaned = paperJson.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
-      spec = JSON.parse(cleaned)
-    } catch {
-      message.error('JSON 格式无效，请检查后重试')
-      return
-    }
-    setPaperBusy(true)
-    try {
-      const res = await send<{ teacher_template: TeacherTemplateRow; warnings?: string[] }>(
-        `/teacher-templates/${row.id}/paper-layout`,
-        { expected_version: draft.row.version, spec },
-      )
-      draft.receive(res.teacher_template)
-      onUpdated(res.teacher_template)
-      render()
-      setPaperOpen(false)
-      setPaperJson('')
-      message.success(res.warnings?.length ? `已按原卷生成题卡（${res.warnings[0]}）` : '已按原卷生成题卡草稿，请在画布核对')
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setPaperBusy(false)
-    }
-  }
-
-  return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [layoutKey, readOnly, saving, dirty])
-
   async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt' | 'duplicate') {
     if (writing.current || draft.conflicts.length || draft.row.version !== row.version) return
     const quiet = action === 'sync'
@@ -354,9 +320,6 @@ export function TeacherTemplateWorkbench({
       }
       if (draft.dirty) {
         if (!draft.row.can_edit) return
-        if (!quiet && draft.value.auto_subjective_layout && draft.value.questions.some(q => q.type === 'subjective')) {
-          try { await arrange(draft.value) } catch { /* allow saving drafts with layout conflicts */ }
-        }
         const sent = draft.value
         const saved = await send<TeacherTemplateRow>(path, {
           ...teacherChanges(sent), expected_version: draft.row.version,
@@ -502,9 +465,7 @@ export function TeacherTemplateWorkbench({
       message.warning('题号重复，已在画布高亮标注')
     }
     const updated = value.questions.map(q => (q.id === question.id ? { ...q, ...patch } : q))
-    const heightRelevant = 'lines' in patch || 'line_spacing' in patch || 'line_fill' in patch || 'note' in patch || 'style' in patch || 'cell_size' in patch || 'image_asset_id' in patch || 'image_height' in patch || 'content_html' in patch
-    const nextTemplate = heightRelevant ? syncSubjectiveQuestionHeights({ ...value, questions: updated }, new Set([question.id])) : { ...value, questions: updated }
-    change({ questions: nextTemplate.questions })
+    change({ questions: updated })
     if (patch.type) setPane(patch.type === 'subjective' ? 'subjective' : 'objective')
   }
 
@@ -887,6 +848,11 @@ export function TeacherTemplateWorkbench({
                 技术分科
               </Button>
             )}
+            {!readOnly && !value.external_sheet && value.questions.some(q => q.type === 'subjective') && (
+              <Button disabled={busy || layoutBusy} loading={layoutBusy} onClick={() => void arrange(draft.value).then(() => message.success('已按内容完成重排')).catch(error => { setLayoutError((error as Error).message); message.error((error as Error).message) })}>
+                按内容重排
+              </Button>
+            )}
             {!readOnly && !value.external_sheet && (
               <Button icon={<FileTextOutlined />} disabled={busy} onClick={() => setPaperOpen(true)}>
                 原卷制作
@@ -895,12 +861,30 @@ export function TeacherTemplateWorkbench({
             {syncing ? <Tag color="processing">同步中</Tag> : dirty ? <Tag color="orange">未保存修改</Tag>
               : collaborative && row.can_edit && <Tag color="green">已同步</Tag>}
             <Button
-              icon={<DownloadOutlined />}
-              disabled={dirty}
-              onClick={() => void download(`/teacher-templates/${row.id}/pdf`, `${value.name}.pdf`).catch(e => message.error((e as Error).message))}
+              icon={<HistoryOutlined />}
+              disabled={saving || syncing}
+              onClick={() => setHistoryOpen(true)}
             >
-              导出 PDF
+              版本历史
             </Button>
+            {management ? (
+              <Button
+                icon={<DownloadOutlined />}
+                disabled={dirty}
+                onClick={() => void download(`/teacher-templates/${row.id}/pdf`, `${value.name}.pdf`).catch(e => message.error((e as Error).message))}
+              >
+                导出 PDF
+              </Button>
+            ) : (
+              <Button
+                icon={<EyeOutlined />}
+                disabled={dirty || pdfPreviewBusy}
+                loading={pdfPreviewBusy}
+                onClick={() => void openTeacherPdfPreview()}
+              >
+                预览 PDF
+              </Button>
+            )}
             {management && (row.can_edit_meta ?? true) && onEditMeta && (
               <Button
                 icon={<TagOutlined />}
@@ -1479,6 +1463,57 @@ export function TeacherTemplateWorkbench({
           setSettingsOpen(false)
         }}
       />
+      <TemplateVersionHistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        scope="teacher"
+        identifier={row.id}
+        canCreateSnapshot={management || row.can_edit}
+        canRestoreInPlace={!readOnly}
+        expectedVersion={draft.row.version}
+        expectedUpdatedAt={draft.row.updated_at}
+        dirty={dirty}
+        onRestored={res => {
+          const updated = res as TeacherTemplateRow
+          if (updated?.id) {
+            draft.receive(updated)
+            onUpdated(updated)
+            render()
+          }
+        }}
+      />
+      <Modal
+        title={`题卡 PDF 预览 · ${value.name || row.name}`}
+        open={!!pdfPreviewUrl}
+        onCancel={closeTeacherPdfPreview}
+        width={960}
+        footer={
+          <Space>
+            {pdfPreviewUrl && (
+              <Button type="primary" href={pdfPreviewUrl} target="_blank" rel="noopener noreferrer">
+                在新标签页打开预览链接
+              </Button>
+            )}
+            <Button onClick={closeTeacherPdfPreview}>关闭</Button>
+          </Space>
+        }
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type="warning"
+            showIcon
+            message="仅供版面校对预览，建议提交管理员审核并正式发布后再打印"
+            description="当前题卡处于教师制卡阶段，未经管理员审查与考试绑定前直接打印可能导致无法正常扫描或版式变更。请核对无误后推送审核，待管理员审查发布后导出正式打印稿。"
+          />
+          {pdfPreviewUrl && (
+            <iframe
+              src={pdfPreviewUrl}
+              title="教师题卡 PDF 预览"
+              style={{ width: '100%', height: '65vh', border: '1px solid #d9d9d9', borderRadius: 6 }}
+            />
+          )}
+        </Space>
+      </Modal>
     </div>
   )
 }
