@@ -301,21 +301,23 @@ export function SubjectiveEditor({
 
                   <div className="subj-card-head-right" onClick={e => e.stopPropagation()}>
                     <Tooltip title={q.scoring_points?.length ? '总分由得分点汇总' : isGroup ? '总分由题组各题汇总' : '本题总分'}>
-                      <InputNumber
-                        size="small"
-                        aria-label={`第${label}题分值`}
-                        disabled={readOnly || isMergedOrPrinted || isGroup || !!q.scoring_points?.length}
-                        min={0.01}
-                        precision={2}
-                        style={{ width: 72 }}
-                        addonAfter="分"
-                        value={q.points}
-                        onChange={pts => {
-                          if (pts !== null && pts > 0) {
-                            applyQuestionUpdate(q.id, { ...q, points: pts }, false)
-                          }
-                        }}
-                      />
+                      <span className="subj-inline-field is-compact">
+                        <InputNumber
+                          size="small"
+                          aria-label={`第${label}题分值`}
+                          disabled={readOnly || isMergedOrPrinted || isGroup || !!q.scoring_points?.length}
+                          min={0.01}
+                          precision={2}
+                          style={{ width: 64 }}
+                          value={q.points}
+                          onChange={pts => {
+                            if (pts !== null && pts > 0) {
+                              applyQuestionUpdate(q.id, { ...q, points: pts }, false)
+                            }
+                          }}
+                        />
+                        <span className="subj-inline-unit">分</span>
+                      </span>
                     </Tooltip>
                     <Tooltip title="打开完整题目设置抽屉">
                       <Button
@@ -400,7 +402,7 @@ export function SubjectiveEditor({
                           return (
                             <div key={rIdx} className="subj-region-card">
                               <div className="subj-region-head">
-                                <Space size={6} wrap>
+                                <div className="subj-region-head-left">
                                   <Tag color="blue" style={{ marginInlineEnd: 0 }}>区域 {rIdx + 1}</Tag>
                                   {template.sides === 2 && !isMergedOrPrinted && (
                                     <Radio.Group
@@ -428,36 +430,40 @@ export function SubjectiveEditor({
                                       ]}
                                     />
                                   )}
-                                  <InputNumber
-                                    size="small"
-                                    disabled={readOnly}
-                                    min={8}
-                                    max={maxH}
-                                    step={1}
-                                    style={{ width: 92 }}
-                                    addonBefore="高"
-                                    addonAfter="mm"
-                                    aria-label={`区域${rIdx + 1}高度`}
-                                    value={Math.round(reg.height * 10) / 10}
-                                    onChange={v => {
-                                      if (v !== null && v >= 8) {
-                                        patchRegion(q, rIdx, { height: v, min_height: v }, false)
-                                      }
-                                    }}
-                                  />
-                                </Space>
+                                </div>
 
-                                {!readOnly && !isMergedOrPrinted && (
-                                  <Popconfirm
-                                    title={`删除区域 ${rIdx + 1}？`}
-                                    onConfirm={() => {
-                                      const nextRegions = q.regions.filter((_, idx) => idx !== rIdx)
-                                      applyQuestionUpdate(q.id, { ...q, regions: nextRegions }, false)
-                                    }}
-                                  >
-                                    <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`删除区域${rIdx + 1}`} />
-                                  </Popconfirm>
-                                )}
+                                <div className="subj-region-head-right">
+                                  <span className="subj-inline-field">
+                                    <span className="subj-inline-label">高</span>
+                                    <InputNumber
+                                      size="small"
+                                      disabled={readOnly}
+                                      min={8}
+                                      max={maxH}
+                                      step={1}
+                                      style={{ width: 64 }}
+                                      aria-label={`区域${rIdx + 1}高度`}
+                                      value={Math.round(reg.height * 10) / 10}
+                                      onChange={v => {
+                                        if (v !== null && v >= 8) {
+                                          patchRegion(q, rIdx, { height: v, min_height: v }, false)
+                                        }
+                                      }}
+                                    />
+                                    <span className="subj-inline-unit">mm</span>
+                                  </span>
+                                  {!readOnly && !isMergedOrPrinted && (
+                                    <Popconfirm
+                                      title={`删除区域 ${rIdx + 1}？`}
+                                      onConfirm={() => {
+                                        const nextRegions = q.regions.filter((_, idx) => idx !== rIdx)
+                                        applyQuestionUpdate(q.id, { ...q, regions: nextRegions }, false)
+                                      }}
+                                    >
+                                      <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`删除区域${rIdx + 1}`} />
+                                    </Popconfirm>
+                                  )}
+                                </div>
                               </div>
 
                               {!isMergedOrPrinted && (
@@ -507,49 +513,58 @@ export function SubjectiveEditor({
                                         铺满底层横线
                                       </Checkbox>
                                       {rcfg.line_fill ? (
-                                        <InputNumber
-                                          size="small"
-                                          disabled={readOnly}
-                                          min={5}
-                                          max={20}
-                                          step={0.5}
-                                          style={{ width: 112 }}
-                                          addonBefore="行距"
-                                          addonAfter="mm"
-                                          value={rcfg.line_spacing}
-                                          onChange={v => v !== null && patchRegion(q, rIdx, { line_spacing: v })}
-                                        />
+                                        <span className="subj-inline-field">
+                                          <span className="subj-inline-label">行距</span>
+                                          <InputNumber
+                                            size="small"
+                                            disabled={readOnly}
+                                            min={5}
+                                            max={20}
+                                            step={0.5}
+                                            style={{ width: 64 }}
+                                            aria-label={`区域${rIdx + 1}行距`}
+                                            value={rcfg.line_spacing}
+                                            onChange={v => v !== null && patchRegion(q, rIdx, { line_spacing: v })}
+                                          />
+                                          <span className="subj-inline-unit">mm</span>
+                                        </span>
                                       ) : (
-                                        <InputNumber
-                                          size="small"
-                                          disabled={readOnly}
-                                          min={1}
-                                          max={100}
-                                          precision={0}
-                                          style={{ width: 102 }}
-                                          addonBefore="行数"
-                                          addonAfter="行"
-                                          value={rcfg.lines}
-                                          onChange={v => v !== null && patchRegion(q, rIdx, { lines: Math.max(1, Math.round(v)) })}
-                                        />
+                                        <span className="subj-inline-field">
+                                          <span className="subj-inline-label">行数</span>
+                                          <InputNumber
+                                            size="small"
+                                            disabled={readOnly}
+                                            min={1}
+                                            max={100}
+                                            precision={0}
+                                            style={{ width: 60 }}
+                                            aria-label={`区域${rIdx + 1}行数`}
+                                            value={rcfg.lines}
+                                            onChange={v => v !== null && patchRegion(q, rIdx, { lines: Math.max(1, Math.round(v)) })}
+                                          />
+                                          <span className="subj-inline-unit">行</span>
+                                        </span>
                                       )}
                                     </div>
                                   )}
 
                                   {activeStyle === 'grid' && (
                                     <div className="subj-region-params">
-                                      <InputNumber
-                                        size="small"
-                                        disabled={readOnly}
-                                        min={4}
-                                        max={20}
-                                        step={0.5}
-                                        style={{ width: 116 }}
-                                        addonBefore="方格"
-                                        addonAfter="mm"
-                                        value={rcfg.cell_size}
-                                        onChange={v => v !== null && patchRegion(q, rIdx, { cell_size: v })}
-                                      />
+                                      <span className="subj-inline-field">
+                                        <span className="subj-inline-label">方格</span>
+                                        <InputNumber
+                                          size="small"
+                                          disabled={readOnly}
+                                          min={4}
+                                          max={20}
+                                          step={0.5}
+                                          style={{ width: 64 }}
+                                          aria-label={`区域${rIdx + 1}方格大小`}
+                                          value={rcfg.cell_size}
+                                          onChange={v => v !== null && patchRegion(q, rIdx, { cell_size: v })}
+                                        />
+                                        <span className="subj-inline-unit">mm</span>
+                                      </span>
                                     </div>
                                   )}
 
@@ -632,11 +647,8 @@ export function SubjectiveEditor({
                               onChange={checked => {
                                 if (checked) {
                                   const pts = q.points || 10
-                                  const firstPts = Math.round((pts / 2) * 100) / 100
-                                  const secondPts = Math.round((pts - firstPts) * 100) / 100
                                   const initialSp = [
-                                    { id: `sp-${Date.now().toString(36)}-1`, label: '(1)', max_points: Math.max(0.5, firstPts), step: q.step ?? 0.5 },
-                                    { id: `sp-${Date.now().toString(36)}-2`, label: '(2)', max_points: Math.max(0.5, secondPts), step: q.step ?? 0.5 },
+                                    { id: `sp-${Date.now().toString(36)}-1`, label: '(1)', max_points: Math.max(0.5, pts), step: q.step ?? 0.5 },
                                   ]
                                   const summary = summarizeScoringPoints(initialSp, q.step ?? 0.5)
                                   applyQuestionUpdate(q.id, { ...q, scoring_points: initialSp, points: summary.totalPoints, step: summary.step }, false)

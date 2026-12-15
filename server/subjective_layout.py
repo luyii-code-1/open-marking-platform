@@ -9,7 +9,17 @@ from .richtext import layout
 from .template_errors import TemplateValidationError
 
 
-_EMPTY_BLOCK_RE = r'(?:<(?:p|div)\b[^>]*>(?:\s|&nbsp;|\xa0|<br\s*/?>)*</(?:p|div)>|<br\s*/?>)+'
+import re
+
+_EMPTY_INNER_RE = r'(?:[ \t\r\n\f\v\xa0]+|&nbsp;|<br\s*/?>)*'
+_LEADING_EMPTY_BLOCK_RE = re.compile(
+    r'^[ \t\r\n\f\v\xa0]*(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)',
+    re.I,
+)
+_TRAILING_EMPTY_BLOCK_RE = re.compile(
+    r'(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)[ \t\r\n\f\v\xa0]*$',
+    re.I,
+)
 
 
 def is_overlay_note(note):
@@ -17,12 +27,19 @@ def is_overlay_note(note):
 
 
 def trim_note_html(html):
-    import re
     clean = str(html or '').strip()
     if not clean:
         return ''
-    clean = re.sub(r'^(?:' + _EMPTY_BLOCK_RE + r'\s*)+', '', clean, flags=re.I)
-    clean = re.sub(r'(?:\s*' + _EMPTY_BLOCK_RE + r')+$', '', clean, flags=re.I)
+    while True:
+        m = _LEADING_EMPTY_BLOCK_RE.match(clean)
+        if not m or m.end() == 0:
+            break
+        clean = clean[m.end():]
+    while True:
+        m = _TRAILING_EMPTY_BLOCK_RE.search(clean)
+        if not m or m.start() >= len(clean):
+            break
+        clean = clean[:m.start()]
     return clean.strip()
 
 
@@ -125,6 +142,90 @@ def split_rich_html_blocks(html):
             raw_blocks.append(_serialize_node(child))
     _flush_inline()
     return [b for b in raw_blocks if b and b.strip()]
+
+
+def distribute_auto_split_html(question, q_regions, template, *, background_id=None, strict=True):
+    """Distribute multi-block rich HTML across auto_split regions when not pre-split."""
+    if (
+        not isinstance(question, dict)
+        or question.get('type') != 'subjective'
+        or question.get('parts')
+        or not isinstance(q_regions, list)
+        or len(q_regions) < 2
+        or not any(isinstance(r, dict) and r.get('auto_split') for r in q_regions[1:])
+        or any(isinstance(r, dict) and r.get('split_content') for r in q_regions)
+    ):
+        return None
+    first = q_regions[0] if isinstance(q_regions[0], dict) else {}
+    rcfg0 = resolve_region_config(question, first, 0, background_id=background_id)
+    blocks = split_rich_html_blocks(rcfg0.get('content_html') or '')
+    if len(blocks) < 2:
+        return None
+
+    from .objective_groups import subjective_header_height
+    from .paper import _safe_text_layout_options, resolve_typography, text_layout_options
+
+    typo = resolve_typography(template)
+    inset_x = typo['subjective_padding_x']
+    text_options = text_layout_options(template, 'subjective') if strict else _safe_text_layout_options(template, 'subjective')
+
+    show_num0 = bool(rcfg0.get('show_number', True))
+    num_label0 = str(question.get('print_label') or question.get('number') or '') if show_num0 else ''
+    header_top0, note_extra0 = subjective_header_height(
+        show_num0,
+        num_label0,
+        rcfg0.get('note') or '',
+        float(first.get('width') or 186),
+        typo['subjective_number_size'],
+        typo['subjective_number_font'],
+        typo['subjective_font'],
+    )
+    reserved_v0 = header_top0 + 2.5 + note_extra0
+    r_img_box = rcfg0.get('image_box')
+    r_img_id = rcfg0.get('image_asset_id')
+    r_img_h = float(rcfg0.get('image_height') or 25)
+    custom_box = r_img_box if isinstance(r_img_box, dict) else None
+    img_h0 = 0.0 if (custom_box or not r_img_id) else min(max(0.0, float(first.get('height') or 0) - reserved_v0), r_img_h)
+
+    def _measure(slice_blocks, width_mm):
+        cand = ''.join(slice_blocks)
+        try:
+            return layout(cand, max(1.0, float(width_mm) - 2 * inset_x) * mm, 10000 * mm, **text_options, allow_overflow=not strict) / mm
+        except Exception:
+            if strict:
+                raise
+            return 0.0
+
+    # Fast check: if everything already fits in segment 0, no split distribution needed.
+    avail0 = max(0.0, float(first.get('height') or 0) - reserved_v0 - img_h0)
+    if _measure(blocks, float(first.get('width') or 186)) <= avail0 + 0.01:
+        return None
+
+    distributed = [''] * len(q_regions)
+    pos = 0
+    for idx, reg in enumerate(q_regions):
+        if pos >= len(blocks):
+            break
+        if idx == len(q_regions) - 1:
+            distributed[idx] = ''.join(blocks[pos:])
+            pos = len(blocks)
+            break
+        rw = float(reg.get('width') or 186)
+        rh = float(reg.get('height') or 0)
+        avail = avail0 if idx == 0 else max(0.0, rh - 4.5)
+        rem = blocks[pos:]
+        lo, hi, best_k = 1, len(rem), 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if _measure(rem[:mid], rw) <= avail + 0.01:
+                best_k = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best_k > 0:
+            distributed[idx] = ''.join(rem[:best_k])
+            pos += best_k
+    return distributed
 
 
 def resolve_region_config(question, region, region_index, *, background_id=None):

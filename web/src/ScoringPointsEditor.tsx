@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -19,24 +19,6 @@ const STEP_OPTIONS = [
   { label: '0.25分', value: 0.25 },
   { label: '2分', value: 2 },
 ]
-
-type LabelStyle = 'paren' | 'full_paren' | 'circle' | 'blank'
-
-const CIRCLE_CHARS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳']
-
-function makeLabel(index: number, style: LabelStyle): string {
-  switch (style) {
-    case 'full_paren':
-      return `（${index + 1}）`
-    case 'circle':
-      return CIRCLE_CHARS[index] || `(${index + 1})`
-    case 'blank':
-      return `第${index + 1}空`
-    case 'paren':
-    default:
-      return `(${index + 1})`
-  }
-}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100
@@ -138,8 +120,6 @@ export function ScoringPointsEditor({
   disabled?: boolean
   onChange: (next: ScoringPoint[] | undefined) => void
 }) {
-  const [genCount, setGenCount] = useState<number>(3)
-  const [genStyle, setGenStyle] = useState<LabelStyle>('paren')
   const items = value || []
   const sum = round2(items.reduce((s, it) => s + (Number(it.max_points) || 0), 0))
   const issues = useMemo(() => validateScoringPoints(items, defaultStep), [items, defaultStep])
@@ -227,74 +207,24 @@ export function ScoringPointsEditor({
   return (
     <Space direction="vertical" size={8} style={{ width: '100%' }}>
       <div className="sp-toolbar">
-        <Space wrap size={6}>
-          <AntButton size="small" disabled={disabled} icon={<PlusOutlined />} onClick={() => addOneAt()}>
-            添加分点
-          </AntButton>
-          <AntButton size="small" disabled={disabled} onClick={() => onChange(splitEqually(questionPoints, ['(1)', '(2)'], defaultStep))}>
-            (1)(2)
-          </AntButton>
-          <AntButton size="small" disabled={disabled} onClick={() => onChange(splitEqually(questionPoints, ['(1)', '(2)', '(3)'], defaultStep))}>
-            (1)(2)(3)
-          </AntButton>
-          <AntButton size="small" disabled={disabled} onClick={() => onChange(splitEqually(questionPoints, ['(1)', '(2)', '(3)', '(4)'], defaultStep))}>
-            (1)(2)(3)(4)
-          </AntButton>
-          {items.length > 0 && (
+        <AntButton size="small" type="primary" ghost disabled={disabled} icon={<PlusOutlined />} onClick={() => addOneAt()}>
+          添加得分点
+        </AntButton>
+        {items.length > 0 && (
+          <Space size={6}>
             <AntButton size="small" disabled={disabled} onClick={distributeTotalEvenly}>
               均分总分
             </AntButton>
-          )}
-          {items.length > 0 && (
             <AntButton size="small" type="text" danger disabled={disabled} onClick={() => onChange(undefined)}>
               清除全部
             </AntButton>
-          )}
-        </Space>
-
-        <div className="sp-quick-gen">
-          <InputNumber
-            size="small"
-            min={2}
-            max={20}
-            precision={0}
-            disabled={disabled}
-            style={{ width: 64 }}
-            value={genCount}
-            aria-label="快速生成得分点数量"
-            onChange={v => v !== null && setGenCount(v)}
-          />
-          <Select<LabelStyle>
-            size="small"
-            disabled={disabled}
-            style={{ width: 108 }}
-            value={genStyle}
-            onChange={setGenStyle}
-            options={[
-              { value: 'paren', label: '(1)(2)…' },
-              { value: 'full_paren', label: '（1）（2）…' },
-              { value: 'circle', label: '① ② …' },
-              { value: 'blank', label: '第1空…' },
-            ]}
-          />
-          <AntButton
-            size="small"
-            type="primary"
-            ghost
-            disabled={disabled}
-            onClick={() => {
-              const labels = Array.from({ length: Math.max(2, Math.min(20, genCount)) }, (_, i) => makeLabel(i, genStyle))
-              onChange(splitEqually(questionPoints, labels, defaultStep))
-            }}
-          >
-            快速生成
-          </AntButton>
-        </div>
+          </Space>
+        )}
       </div>
 
       {!items.length ? (
         <Text type="secondary" style={{ fontSize: 12 }}>
-          未设置得分点时整题统一给分；设置后阅卷端将显示每个分点给分框（支持如 (1)、(2)、(3)(4) 组合给分）。
+          点击「添加得分点」逐项自定义分点名称、满分与给分步长；未设置时整题统一给分。
         </Text>
       ) : (
         <>
@@ -313,41 +243,45 @@ export function ScoringPointsEditor({
                   key={sp.id}
                   className={`sp-row${labelInvalid || pointsInvalid ? ' is-error' : ''}`}
                 >
-                  <span className="sp-row-idx">#{idx + 1}</span>
-                  <Input
-                    size="small"
-                    style={{ width: 96 }}
-                    disabled={disabled}
-                    status={labelInvalid ? 'error' : undefined}
-                    value={sp.label}
-                    maxLength={32}
-                    aria-label={`第${idx + 1}个得分点名称`}
-                    placeholder="如 (1)"
-                    onChange={e => updateItem(idx, { label: e.target.value })}
-                  />
-                  <InputNumber
-                    size="small"
-                    min={0.01}
-                    precision={2}
-                    step={stepVal}
-                    disabled={disabled}
-                    status={pointsInvalid ? 'error' : undefined}
-                    style={{ width: 96 }}
-                    value={sp.max_points}
-                    addonAfter="分"
-                    aria-label={`得分点${sp.label}满分`}
-                    onChange={v => v !== null && v > 0 && updateItem(idx, { max_points: round2(v) })}
-                  />
-                  <Select
-                    size="small"
-                    disabled={disabled}
-                    style={{ width: 78 }}
-                    value={stepVal}
-                    options={STEP_OPTIONS}
-                    aria-label={`得分点${sp.label}步长`}
-                    onChange={step => updateItem(idx, { step })}
-                  />
-                  <Space size={2} style={{ marginLeft: 'auto' }}>
+                  <div className="sp-row-fields">
+                    <span className="sp-row-idx">#{idx + 1}</span>
+                    <Input
+                      size="small"
+                      style={{ flex: 1, minWidth: 88 }}
+                      disabled={disabled}
+                      status={labelInvalid ? 'error' : undefined}
+                      value={sp.label}
+                      maxLength={32}
+                      aria-label={`第${idx + 1}个得分点名称`}
+                      placeholder="分点名称，如 (1)"
+                      onChange={e => updateItem(idx, { label: e.target.value })}
+                    />
+                    <span className="subj-inline-field is-compact">
+                      <InputNumber
+                        size="small"
+                        min={0.01}
+                        precision={2}
+                        step={stepVal}
+                        disabled={disabled}
+                        status={pointsInvalid ? 'error' : undefined}
+                        style={{ width: 64 }}
+                        value={sp.max_points}
+                        aria-label={`得分点${sp.label}满分`}
+                        onChange={v => v !== null && v > 0 && updateItem(idx, { max_points: round2(v) })}
+                      />
+                      <span className="subj-inline-unit">分</span>
+                    </span>
+                    <Select
+                      size="small"
+                      disabled={disabled}
+                      style={{ width: 76 }}
+                      value={stepVal}
+                      options={STEP_OPTIONS}
+                      aria-label={`得分点${sp.label}步长`}
+                      onChange={step => updateItem(idx, { step })}
+                    />
+                  </div>
+                  <div className="sp-row-ops">
                     <Tooltip title="在此项后插入分点">
                       <AntButton
                         size="small"
@@ -410,7 +344,7 @@ export function ScoringPointsEditor({
                         }}
                       />
                     </Tooltip>
-                  </Space>
+                  </div>
                 </div>
               )
             })}

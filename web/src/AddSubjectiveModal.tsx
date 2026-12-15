@@ -395,45 +395,51 @@ export function AddSubjectiveModal({
                       铺满底层横线
                     </Checkbox>
                     {dr.lineFill && (
+                      <span className="subj-inline-field">
+                        <span className="subj-inline-label">行距</span>
+                        <InputNumber
+                          size="small"
+                          min={5}
+                          max={20}
+                          step={0.5}
+                          style={{ width: 64 }}
+                          value={dr.lineSpacing}
+                          onChange={v => v !== null && updateDraftRegion(idx, { lineSpacing: v })}
+                        />
+                        <span className="subj-inline-unit">mm</span>
+                      </span>
+                    )}
+                    <span className="subj-inline-field">
+                      <span className="subj-inline-label">{dr.lineFill ? '参考' : '行数'}</span>
                       <InputNumber
                         size="small"
-                        min={5}
-                        max={20}
-                        step={0.5}
-                        style={{ width: 116 }}
-                        addonBefore="行距"
-                        addonAfter="mm"
-                        value={dr.lineSpacing}
-                        onChange={v => v !== null && updateDraftRegion(idx, { lineSpacing: v })}
+                        min={1}
+                        max={100}
+                        precision={0}
+                        style={{ width: 60 }}
+                        value={dr.lines}
+                        onChange={v => v !== null && updateDraftRegion(idx, { lines: Math.max(1, Math.round(v)) })}
                       />
-                    )}
-                    <InputNumber
-                      size="small"
-                      min={1}
-                      max={100}
-                      precision={0}
-                      style={{ width: 108 }}
-                      addonBefore={dr.lineFill ? '参考' : '行数'}
-                      addonAfter="行"
-                      value={dr.lines}
-                      onChange={v => v !== null && updateDraftRegion(idx, { lines: Math.max(1, Math.round(v)) })}
-                    />
+                      <span className="subj-inline-unit">行</span>
+                    </span>
                   </div>
                 )}
 
                 {dr.style === 'grid' && (
                   <div className="subj-region-params">
-                    <InputNumber
-                      size="small"
-                      min={4}
-                      max={20}
-                      step={0.5}
-                      style={{ width: 126 }}
-                      addonBefore="方格"
-                      addonAfter="mm"
-                      value={dr.cellSize}
-                      onChange={v => v !== null && updateDraftRegion(idx, { cellSize: v })}
-                    />
+                    <span className="subj-inline-field">
+                      <span className="subj-inline-label">方格</span>
+                      <InputNumber
+                        size="small"
+                        min={4}
+                        max={20}
+                        step={0.5}
+                        style={{ width: 64 }}
+                        value={dr.cellSize}
+                        onChange={v => v !== null && updateDraftRegion(idx, { cellSize: v })}
+                      />
+                      <span className="subj-inline-unit">mm</span>
+                    </span>
                   </div>
                 )}
 

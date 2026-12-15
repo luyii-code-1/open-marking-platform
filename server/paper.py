@@ -222,8 +222,12 @@ def validate(template):
         is_auto_split_q = (
             question['type'] == 'subjective'
             and len(q_regions) > 1
-            and all(bool(r.get('auto_split')) for r in q_regions)
+            and any(bool(r.get('auto_split')) for r in q_regions[1:])
         )
+        auto_dist_html = None
+        if is_auto_split_q and not question.get('parts'):
+            from .subjective_layout import distribute_auto_split_html
+            auto_dist_html = distribute_auto_split_html(question, q_regions, template, strict=True)
         for region_index, region in enumerate(q_regions):
             if not all(isinstance(region[k],(int,float)) and math.isfinite(region[k]) for k in ('x','y','width','height')): raise TemplateValidationError(q_prefix+'答题区坐标无效')
             if not 1<=int(region['page'])<=template['sides']:
@@ -274,7 +278,11 @@ def validate(template):
                     raise _prefix_validation_error(q_prefix, error) from error
                 if region['height']+.001<req_h:
                     raise TemplateValidationError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
-            check_html = rcfg['content_html'] if rcfg is not None else (question.get('content_html') if not question.get('parts') and region_index == 0 else '')
+            check_html = (
+                auto_dist_html[region_index]
+                if auto_dist_html is not None
+                else (rcfg['content_html'] if rcfg is not None else (question.get('content_html') if not question.get('parts') and region_index == 0 else ''))
+            )
             if check_html and not question.get('parts') and (rcfg is not None or region_index == 0):
                 from .objective_groups import subjective_header_height
                 show_num = rcfg['show_number'] if rcfg is not None else question.get('show_number', True)
@@ -283,7 +291,7 @@ def validate(template):
                     show_num, num_label, rcfg['note'] if rcfg is not None else question.get('note', ''), region['width'],
                     typo['subjective_number_size'], typo['subjective_number_font'], typo['subjective_font'],
                 )
-                reserved_v = header_top + 2.5 + note_extra
+                reserved_v = 4.5 if (rcfg is not None and rcfg.get('is_auto_cont')) else (header_top + 2.5 + note_extra)
                 r_img_box = rcfg['image_box'] if rcfg is not None else question.get('image_box')
                 r_img_id = rcfg['image_asset_id'] if rcfg is not None else question.get('image_asset_id')
                 r_img_h = rcfg['image_height'] if rcfg is not None else question.get('image_height', 25)
@@ -651,7 +659,17 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
         for question in template.get('questions',[]):
             shared_major=question.get('_shared_major_frame')
             in_managed_group=question.get('type')!='subjective' and question.get('choice_group') in group_ids
-            for region_index,region in enumerate(question.get('regions') or []):
+            q_regions = question.get('regions') or []
+            auto_dist_html = None
+            if question.get('type') == 'subjective' and not question.get('parts') and len(q_regions) > 1 and any(isinstance(r, dict) and r.get('auto_split') for r in q_regions[1:]):
+                from .subjective_layout import distribute_auto_split_html
+                try:
+                    auto_dist_html = distribute_auto_split_html(question, q_regions, template, background_id=background_id, strict=strict)
+                except Exception:
+                    if strict:
+                        raise
+                    auto_dist_html = None
+            for region_index,region in enumerate(q_regions):
                 if not isinstance(region,dict) or not all(isinstance(region.get(k),(int,float)) and math.isfinite(region[k]) for k in ('page','x','y','width','height')):
                     if strict:raise TemplateValidationError('答题区坐标无效')
                     continue
@@ -742,7 +760,12 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                     from .subjective_layout import trim_note_html
                     c.setStrokeColorRGB(.7,.7,.7)
                     style = rcfg['style'] if rcfg is not None else question.get('style','none' if background_id else 'line')
-                    trimmed_html = trim_note_html(rcfg['content_html'] if rcfg is not None else ('' if is_auto_cont else question.get('content_html', '')))
+                    raw_seg_html = (
+                        auto_dist_html[region_index]
+                        if auto_dist_html is not None
+                        else (rcfg['content_html'] if rcfg is not None else ('' if is_auto_cont else question.get('content_html', '')))
+                    )
+                    trimmed_html = trim_note_html(raw_seg_html)
                     rich_failed = False
                     if trimmed_html:
                         try:
