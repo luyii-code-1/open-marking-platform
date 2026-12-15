@@ -3,7 +3,7 @@ import { AnswerStatusTag } from './AnswerKeyPanel'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Card, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Steps, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Card, Collapse, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Steps, Tag, Tooltip, Typography } from 'antd'
 import { CopyOutlined, EditOutlined, FileTextOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
@@ -43,6 +43,8 @@ export function TeacherTemplates({
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [subjectFilter, setSubjectFilter] = useState<string>('all')
+  const [viewGroupMode, setViewGroupMode] = useState<'status' | 'subject' | 'list'>('status')
+  const [searchText, setSearchText] = useState('')
   const [editingRow, setEditingRow] = useState<TeacherTemplateRow | null>(null)
   const [openError, setOpenError] = useState('')
   const [openAttempt, setOpenAttempt] = useState(0)
@@ -480,8 +482,15 @@ export function TeacherTemplates({
 
   const visible = list.data.filter(row => row.status !== 'superseded')
   const subjectsInList = [...new Set(visible.map(r => r.subject_name).filter((s): s is string => !!s))]
+  const query = searchText.trim().toLowerCase()
   const rows = visible.filter(
-    r => (statusFilter === 'all' || r.status === statusFilter) && (subjectFilter === 'all' || r.subject_name === subjectFilter),
+    r =>
+      (statusFilter === 'all' || r.status === statusFilter) &&
+      (subjectFilter === 'all' || r.subject_name === subjectFilter) &&
+      (!query ||
+        [r.name, r.subject_name, r.description, r.internal_link, authors(r), r.owner_name, r.owner_username]
+          .filter(Boolean)
+          .some(v => String(v).toLowerCase().includes(query))),
   )
   const countByStatus = (status: string) => visible.filter(r => r.status === status).length
   const statusLabel = (label: string, status: string) => {
@@ -495,12 +504,217 @@ export function TeacherTemplates({
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
+  const columns = [
+    {
+      title: '题卡标题',
+      dataIndex: 'name',
+      render: (v: string, row: TeacherTemplateRow) => (
+        <div className="tpl-cell-stack">
+          <div className="tpl-title-row">
+            <Button type="link" className="table-name-link" onClick={() => openCard(row)}>
+              {v}
+            </Button>
+            {isShared(row) && <Tag color="blue" style={{ marginInlineEnd: 0 }}>协作</Tag>}
+            {row.definition?.external_sheet && <Tag style={{ marginInlineEnd: 0 }}>外部兼容</Tag>}
+            {!row.definition?.external_sheet && row.creation_mode === 'paper' && <Tag color="purple" style={{ marginInlineEnd: 0 }}>原卷制作</Tag>}
+            {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
+            <AnswerStatusTag template={row.definition} compact />
+          </div>
+          {!management && isShared(row) && (
+            <Text type="secondary" style={{ fontSize: 12 }}>协作成员：{authors(row)}</Text>
+          )}
+          {row.description && (
+            <Tooltip title={row.description}>
+              <Text type="secondary" className="tpl-desc-text">{row.description}</Text>
+            </Tooltip>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '学科',
+      dataIndex: 'subject_name',
+      render: (v: string) => (v ? <span className="tpl-subject-pill">{v}</span> : <Text type="secondary">—</Text>),
+    },
+    ...(management
+      ? [
+          {
+            title: '制作教师',
+            dataIndex: 'owner_name',
+            render: (v: string, row: TeacherTemplateRow) => {
+              const display = authors(row) || v || '—'
+              const showUsername = !isShared(row) && row.owner_username && row.owner_username !== display
+              return (
+                <Space size={4}>
+                  <span>{display}</span>
+                  {showUsername && <Text type="secondary">({row.owner_username})</Text>}
+                </Space>
+              )
+            },
+          },
+        ]
+      : []),
+    {
+      title: '状态',
+      dataIndex: 'status',
+      render: (v: string, row: TeacherTemplateRow) => {
+        const meta = statusMeta[v] || { label: v, color: 'default' }
+        return (
+          <div className="tpl-cell-stack">
+            <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+            {isShared(row) && (v === 'draft' || v === 'rejected') && (
+              <Text type="secondary" style={{ fontSize: 12 }}>已确认 {row.confirmed_ids.length}/{row.author_names.length} 人</Text>
+            )}
+            {v === 'rejected' && row.review_note && (
+              <Tooltip title={row.review_note}>
+                <Text type="danger" className="tpl-desc-text" style={{ maxWidth: 180 }}>{row.review_note}</Text>
+              </Tooltip>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      title: '题数 / 总分',
+      render: (_: unknown, row: TeacherTemplateRow) => {
+        const count = row.question_count ?? row.definition?.questions?.length ?? 0
+        const points = row.total_points ?? 0
+        const text = `${count} 题 · ${points} 分`
+        return count === 0 ? <Text type="secondary" className="tpl-metric">{text}</Text> : <span className="tpl-metric">{text}</span>
+      },
+    },
+    {
+      title: '内部链接',
+      dataIndex: 'internal_link',
+      render: (link: string, row: TeacherTemplateRow) => {
+        const display = link ? (link.length > 16 ? `${link.slice(0, 14)}…` : link) : '—'
+        return link ? (
+          <Tooltip title={`点击复制：${link}`}>
+            <button type="button" className="tpl-link-chip" onClick={() => void copyLink(row)}>
+              <span>{display}</span>
+              <CopyOutlined style={{ fontSize: 11 }} />
+            </button>
+          </Tooltip>
+        ) : (
+          <Text type="secondary">—</Text>
+        )
+      },
+    },
+    {
+      title: '更新时间',
+      dataIndex: 'updated_at',
+      render: (v: number) => (
+        <Tooltip title={v ? new Date(v * 1000).toLocaleString() : ''}>
+          <Text type="secondary" className="tpl-time">{formatCompactTime(v)}</Text>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '操作',
+      className: 'row-actions',
+      render: (_: unknown, row: TeacherTemplateRow) => {
+        const canTeacherSubmit = !management && row.can_edit && !isShared(row) && (row.status === 'draft' || row.status === 'rejected')
+        const reviewing = row.status === 'reviewing'
+        return (
+          <ListActionGroup>
+            <ListActionButton type={management && reviewing ? 'primary' : 'default'} onClick={() => openCard(row)}>
+              {management && reviewing ? '审核' : row.can_edit ? '编辑' : '查看'}
+            </ListActionButton>
+            {canTeacherSubmit && (
+              <ListActionButton loading={submittingId === row.id} disabled={!!submittingId} onClick={() => void submitForReview(row)}>
+                推送审核
+              </ListActionButton>
+            )}
+            {management && row.can_adopt && (
+              <ListActionButton onClick={() => openAdopt(row)}>
+                采用到考试
+              </ListActionButton>
+            )}
+            {management && reviewing && <ListActionButton onClick={() => openReject(row)}>退回</ListActionButton>}
+            {row.can_delete && <ListActionButton
+              danger
+              onClick={() =>
+                modal.confirm({
+                  title: `删除题卡「${row.name}」？`,
+                  content: isShared(row) ? '删除后，所有协作教师的制卡中心都会移除这张题卡。' : undefined,
+                  okText: '确认删除',
+                  okButtonProps: { danger: true },
+                  onOk: () => deleteRow(row),
+                })
+              }
+            >
+              删除
+            </ListActionButton>}
+            {!management && isShared(row) && !row.can_delete && row.status === 'draft' && (
+              <Text type="secondary">删除请联系管理员</Text>
+            )}
+          </ListActionGroup>
+        )
+      },
+    },
+  ]
+
+  const STATUS_CATEGORY_ORDER = ['submitted', 'reviewing', 'rejected', 'draft', 'approved'] as const
+  const statusCategories = (() => {
+    const known = new Set<string>(STATUS_CATEGORY_ORDER)
+    const keys = [
+      ...STATUS_CATEGORY_ORDER,
+      ...[...new Set(rows.map(r => r.status))].filter(s => !known.has(s)),
+    ]
+    return keys
+      .map(key => ({
+        key,
+        meta: statusMeta[key] || { label: key, color: 'default' },
+        items: rows.filter(r => r.status === key),
+      }))
+      .filter(g => g.items.length > 0)
+  })()
+
+  const subjectCategories = (() => {
+    const map = new Map<string, TeacherTemplateRow[]>()
+    for (const r of rows) {
+      const key = (r.subject_name || '').trim() || '未分类学科'
+      const arr = map.get(key) || []
+      arr.push(r)
+      map.set(key, arr)
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => (a === '未分类学科' ? 1 : b === '未分类学科' ? -1 : a.localeCompare(b, 'zh-CN')))
+      .map(([subject, items]) => ({ key: subject, subject, items }))
+  })()
+
+  const emptyNode = (
+    <Empty
+      description={
+        management
+          ? '暂无题卡，可创建制卡任务或通过内部链接添加。'
+          : '点击「新建题卡」独立制卡或邀请其他教师协作。'
+      }
+    />
+  )
+
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
       <ErrorNotice error={list.error} retry={list.reload} />
       <Card size="small" className="tpl-toolbar-card">
         <div className="tpl-toolbar">
           <Space wrap size={8}>
+            <Segmented<'status' | 'subject' | 'list'>
+              value={viewGroupMode}
+              onChange={setViewGroupMode}
+              options={[
+                { label: '按状态分类', value: 'status' },
+                { label: '按学科分类', value: 'subject' },
+                { label: '平铺列表', value: 'list' },
+              ]}
+            />
+            <Input.Search
+              allowClear
+              placeholder="搜索标题 / 学科 / 教师 / 链接"
+              value={searchText}
+              onChange={e => setSearchText(e.target.value)}
+              style={{ width: 210 }}
+            />
             <Segmented
               value={statusFilter}
               onChange={v => setStatusFilter(String(v))}
@@ -555,173 +769,83 @@ export function TeacherTemplates({
         </div>
       </Card>
 
-      <Card>
-        <Table<TeacherTemplateRow>
-          rowKey="id"
-          loading={list.loading}
-          dataSource={rows}
-          locale={{
-            emptyText: (
-              <Empty
-                description={
-                  management
-                    ? '暂无题卡，可创建制卡任务或通过内部链接添加。'
-                    : '点击「新建题卡」独立制卡或邀请其他教师协作。'
-                }
-              />
-            ),
-          }}
-          columns={[
-            {
-              title: '题卡标题',
-              dataIndex: 'name',
-              render: (v: string, row) => (
-                <div className="tpl-cell-stack">
-                  <div className="tpl-title-row">
-                    <Button type="link" className="table-name-link" onClick={() => openCard(row)}>
-                      {v}
-                    </Button>
-                    {isShared(row) && <Tag color="blue" style={{ marginInlineEnd: 0 }}>协作</Tag>}
-                    {row.definition?.external_sheet && <Tag style={{ marginInlineEnd: 0 }}>外部兼容</Tag>}
-                    {!row.definition?.external_sheet && row.creation_mode === 'paper' && <Tag color="purple" style={{ marginInlineEnd: 0 }}>原卷制作</Tag>}
-                    {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
-                    <AnswerStatusTag template={row.definition} compact />
-                  </div>
-                  {!management && isShared(row) && (
-                    <Text type="secondary" style={{ fontSize: 12 }}>协作成员：{authors(row)}</Text>
-                  )}
-                  {row.description && (
-                    <Tooltip title={row.description}>
-                      <Text type="secondary" className="tpl-desc-text">{row.description}</Text>
-                    </Tooltip>
-                  )}
-                </div>
+      {viewGroupMode === 'list' ? (
+        <Card>
+          <Table<TeacherTemplateRow>
+            rowKey="id"
+            loading={list.loading}
+            dataSource={rows}
+            locale={{ emptyText: emptyNode }}
+            columns={columns}
+          />
+        </Card>
+      ) : viewGroupMode === 'status' ? (
+        !rows.length ? (
+          <Card>{emptyNode}</Card>
+        ) : (
+          <Collapse
+            key={`status-${statusCategories.map(c => c.key).join(',')}`}
+            defaultActiveKey={
+              statusCategories.some(c => c.key !== 'approved')
+                ? statusCategories.filter(c => c.key !== 'approved').map(c => c.key)
+                : statusCategories.map(c => c.key)
+            }
+            items={statusCategories.map(group => ({
+              key: group.key,
+              label: (
+                <Space size={8}>
+                  <Tag color={group.meta.color} style={{ marginInlineEnd: 0 }}>{group.meta.label}</Tag>
+                  <Badge count={group.items.length} showZero color="#1677ff" />
+                </Space>
               ),
-            },
-            {
-              title: '学科',
-              dataIndex: 'subject_name',
-              render: (v: string) => (v ? <span className="tpl-subject-pill">{v}</span> : <Text type="secondary">—</Text>),
-            },
-            ...(management
-              ? [
-                  {
-                    title: '制作教师',
-                    dataIndex: 'owner_name',
-                    render: (v: string, row: TeacherTemplateRow) => {
-                      const display = authors(row) || v || '—'
-                      const showUsername = !isShared(row) && row.owner_username && row.owner_username !== display
-                      return (
-                        <Space size={4}>
-                          <span>{display}</span>
-                          {showUsername && <Text type="secondary">({row.owner_username})</Text>}
-                        </Space>
-                      )
-                    },
-                  },
-                ]
-              : []),
-            {
-              title: '状态',
-              dataIndex: 'status',
-              render: (v: string, row) => {
-                const meta = statusMeta[v] || { label: v, color: 'default' }
-                return (
-                  <div className="tpl-cell-stack">
-                    <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
-                    {isShared(row) && (v === 'draft' || v === 'rejected') && (
-                      <Text type="secondary" style={{ fontSize: 12 }}>已确认 {row.confirmed_ids.length}/{row.author_names.length} 人</Text>
-                    )}
-                    {v === 'rejected' && row.review_note && (
-                      <Tooltip title={row.review_note}>
-                        <Text type="danger" className="tpl-desc-text" style={{ maxWidth: 180 }}>{row.review_note}</Text>
-                      </Tooltip>
-                    )}
-                  </div>
-                )
-              },
-            },
-            {
-              title: '题数 / 总分',
-              render: (_, row) => {
-                const count = row.question_count ?? row.definition?.questions?.length ?? 0
-                const points = row.total_points ?? 0
-                const text = `${count} 题 · ${points} 分`
-                return count === 0 ? <Text type="secondary" className="tpl-metric">{text}</Text> : <span className="tpl-metric">{text}</span>
-              },
-            },
-            {
-              title: '内部链接',
-              dataIndex: 'internal_link',
-              render: (link: string, row) => {
-                const display = link ? (link.length > 16 ? `${link.slice(0, 14)}…` : link) : '—'
-                return link ? (
-                  <Tooltip title={`点击复制：${link}`}>
-                    <button type="button" className="tpl-link-chip" onClick={() => void copyLink(row)}>
-                      <span>{display}</span>
-                      <CopyOutlined style={{ fontSize: 11 }} />
-                    </button>
-                  </Tooltip>
-                ) : (
-                  <Text type="secondary">—</Text>
-                )
-              },
-            },
-            {
-              title: '更新时间',
-              dataIndex: 'updated_at',
-              render: (v: number) => (
-                <Tooltip title={v ? new Date(v * 1000).toLocaleString() : ''}>
-                  <Text type="secondary" className="tpl-time">{formatCompactTime(v)}</Text>
-                </Tooltip>
+              children: (
+                <Table<TeacherTemplateRow>
+                  rowKey="id"
+                  size="small"
+                  loading={list.loading}
+                  dataSource={group.items}
+                  pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
+                  columns={columns}
+                />
               ),
-            },
-            {
-              title: '操作',
-              className: 'row-actions',
-              render: (_, row) => {
-                const canTeacherSubmit = !management && row.can_edit && !isShared(row) && (row.status === 'draft' || row.status === 'rejected')
-                const reviewing = row.status === 'reviewing'
-                return (
-                  <ListActionGroup>
-                    <ListActionButton type={management && reviewing ? 'primary' : 'default'} onClick={() => openCard(row)}>
-                      {management && reviewing ? '审核' : row.can_edit ? '编辑' : '查看'}
-                    </ListActionButton>
-                    {canTeacherSubmit && (
-                      <ListActionButton loading={submittingId === row.id} disabled={!!submittingId} onClick={() => void submitForReview(row)}>
-                        推送审核
-                      </ListActionButton>
+            }))}
+          />
+        )
+      ) : (
+        !rows.length ? (
+          <Card>{emptyNode}</Card>
+        ) : (
+          <Collapse
+            key={`subject-${subjectCategories.map(c => c.key).join(',')}`}
+            defaultActiveKey={subjectCategories.map(c => c.key)}
+            items={subjectCategories.map(group => {
+              const pendingCount = group.items.filter(r => r.status === 'submitted' || r.status === 'reviewing').length
+              return {
+                key: group.key,
+                label: (
+                  <Space wrap size={8}>
+                    <span className="tpl-subject-pill">{group.subject}</span>
+                    <Badge count={group.items.length} showZero color="#1677ff" />
+                    {pendingCount > 0 && (
+                      <Tag color="orange" style={{ marginInlineEnd: 0 }}>待处理 {pendingCount}</Tag>
                     )}
-                    {management && row.can_adopt && (
-                      <ListActionButton onClick={() => openAdopt(row)}>
-                        采用到考试
-                      </ListActionButton>
-                    )}
-                    {management && reviewing && <ListActionButton onClick={() => openReject(row)}>退回</ListActionButton>}
-                    {row.can_delete && <ListActionButton
-                      danger
-                      onClick={() =>
-                        modal.confirm({
-                          title: `删除题卡「${row.name}」？`,
-                          content: isShared(row) ? '删除后，所有协作教师的制卡中心都会移除这张题卡。' : undefined,
-                          okText: '确认删除',
-                          okButtonProps: { danger: true },
-                          onOk: () => deleteRow(row),
-                        })
-                      }
-                    >
-                      删除
-                    </ListActionButton>}
-                    {!management && isShared(row) && !row.can_delete && row.status === 'draft' && (
-                      <Text type="secondary">删除请联系管理员</Text>
-                    )}
-                  </ListActionGroup>
-                )
-              },
-            },
-          ]}
-        />
-      </Card>
+                  </Space>
+                ),
+                children: (
+                  <Table<TeacherTemplateRow>
+                    rowKey="id"
+                    size="small"
+                    loading={list.loading}
+                    dataSource={group.items}
+                    pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
+                    columns={columns}
+                  />
+                ),
+              }
+            })}
+          />
+        )
+      )}
 
       <Modal
         title="创建任务题卡（分配给教师）"

@@ -39,7 +39,8 @@ import {
 } from './mobileZoom'
 import { ReviewImage } from './ReviewImage'
 import { loadReviewSheet } from './reviewImages'
-import { previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
+import { isExceptionScoreInput, previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
+import { reviewExceptionOptions } from './reviewExceptionCategories'
 import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { WorkspaceNotificationButton } from './WorkspaceNotifications'
@@ -97,6 +98,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const [progressOpen, setProgressOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [reportTaskId, setReportTaskId] = useState('')
+  const [reportQuickTrigger, setReportQuickTrigger] = useState(false)
   const [wide, setWide] = useState(() => isMobileWideLayout(window.innerWidth, window.innerHeight))
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -128,8 +130,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
   const [activeSplitId, setActiveSplitId] = useState<string>('')
-  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 2 ? task.split_items : []
-  const isSplit = splitItems.length >= 2
+  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 1 ? task.split_items : []
+  const isSplit = splitItems.length >= 1
   const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
   const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim() !== '' && Number.isFinite(Number(scoreText)) ? Number(scoreText) : null)
   const [reportedRecord, setReportedRecord] = useState<ReviewRecord | null>(null)
@@ -263,7 +265,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setTask(row.task)
     setReportedRecord(null)
     const items: SplitItem[] = row.task.scoring_mode === 'split' && Array.isArray(row.task.split_items) ? row.task.split_items : []
-    if (items.length >= 2) {
+    if (items.length >= 1) {
       const nextSub: Record<string, string> = {}
       const serverSub = row.task.sub_scores && typeof row.task.sub_scores === 'object' ? row.task.sub_scores : {}
       for (const it of items) {
@@ -428,9 +430,13 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setSkipWarn(false)
     setFeedback('')
     setSaveState('正在保存本地草稿')
-    setScoreError(raw && question ? scoreInputError(text, effectivePoints, effectiveStep) : '')
+    if (isExceptionScoreInput(text)) {
+      setScoreError('已输入 -1：按 Enter 或提交将弹出异常报告挂起整道题')
+    } else {
+      setScoreError(raw && question ? scoreInputError(text, effectivePoints, effectiveStep) : '')
+    }
     const version = ++saveVersion.current
-    void saveReviewDraft(workspace.user.id, task.id, score, text, task.score_revision ?? 0)
+    void saveReviewDraft(workspace.user.id, task.id, isExceptionScoreInput(text) ? null : score, text, task.score_revision ?? 0)
       .then(saved => {
         if (version !== saveVersion.current) return
         displayedDraft.current = saved
@@ -469,12 +475,27 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       })
   }
 
+  function triggerExceptionModalFromInput() {
+    if (!task) return
+    if (workspace.offline) {
+      setError('离线模式下暂不支持上报异常卷，请恢复联网后再试')
+      return
+    }
+    if (!reportable) return
+    setReportQuickTrigger(true)
+    setReportTaskId(task.id)
+  }
+
   async function submit() {
     if (!task || !editable || savingDraft || submitted.current || !question) return
     let finalValue = value
     let numericSub: Record<string, number> | undefined
     if (isSplit) {
       const check = validateSplitScores(splitItems, subScoresText)
+      if (check.exceptionTriggered) {
+        triggerExceptionModalFromInput()
+        return
+      }
       if (!check.valid || check.total === null || !check.numeric) {
         setScoreError(check.summaryError)
         return
@@ -482,6 +503,10 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       finalValue = check.total
       numericSub = check.numeric
     } else {
+      if (isExceptionScoreInput(scoreText)) {
+        triggerExceptionModalFromInput()
+        return
+      }
       const issue = scoreInputError(scoreText, effectivePoints, effectiveStep)
       if (issue || finalValue === null) {
         setScoreError(issue)
@@ -533,6 +558,10 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     const draft = displayedDraft.current
     if (draft?.task.id === id) void forgetReview(draft).catch(e => setError((e as Error).message))
     void progress.reload()
+    if (automatic && !workspace.offline && !published) {
+      setOsd({ text: '已挂起异常卷' })
+      void advance(id)
+    }
   }
 
   async function skip() {
@@ -772,7 +801,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const presetPts = activeSplitItem ? activeSplitItem.max_points : effectivePoints
   const presetStep = activeSplitItem ? (activeSplitItem.step ?? 0.5) : effectiveStep
   const presets = question ? scorePresets(presetPts, Math.max(step, presetStep)).filter(n => !scoreInputError(String(n), presetPts, presetStep)) : []
-  const canSubmit = !!task && editable && !savingDraft && (isSplit ? !!splitValidation?.valid : (value !== null && !scoreError)) && !submitted.current
+  const exceptionPending = isSplit ? !!splitValidation?.exceptionTriggered : isExceptionScoreInput(scoreText)
+  const canSubmit = !!task && editable && !savingDraft && (exceptionPending || (isSplit ? !!splitValidation?.valid : (value !== null && !scoreError))) && !submitted.current
   const queueStatus = record?.status === 'queued' ? '评分已保存，等待服务器确认'
     : record?.status === 'conflict' ? record.error || '评分需要核对'
     : record?.status === 'failed' ? '评分待上传，请重试' : ''
@@ -796,7 +826,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     { key: 'settings', text: '阅卷设置', onClick: () => setSettingsOpen(true) },
     ...(workspace.pendingCount > 0 ? [{ key: 'queue', text: `本地待传记录（${workspace.pendingCount}）`, onClick: workspace.openQueueModal }] : []),
     ...(task && question && reportable && !workspace.offline ? [
-      { key: 'exception', text: '报告异常卷', onClick: () => setReportTaskId(task.id) },
+      { key: 'exception', text: '报告异常卷', onClick: () => { setReportQuickTrigger(false); setReportTaskId(task.id) } },
     ] : []),
     { key: 'desktop', text: '切换到桌面版阅卷台', onClick: onSwitchDesktop },
   ]
@@ -943,6 +973,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                       >
                         <span style={{ fontSize: 11, fontWeight: 600, marginRight: 4 }}>{item.label}</span>
                         <input
+                          id={`m-marking-split-${item.id}`}
                           inputMode="decimal"
                           type="text"
                           autoComplete="off"
@@ -951,6 +982,23 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                           aria-label={`${item.label} 给分，满分 ${item.max_points} 分`}
                           onFocus={() => setActiveSplitId(item.id)}
                           onChange={e => editSplitScore(item.id, e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
+                              e.preventDefault()
+                              if (isExceptionScoreInput(subScoresText[item.id] ?? '') || splitValidation?.exceptionTriggered) {
+                                triggerExceptionModalFromInput()
+                                return
+                              }
+                              const curIdx = splitItems.findIndex(it => it.id === item.id)
+                              const nextItem = splitItems[curIdx + 1]
+                              if (nextItem) {
+                                setActiveSplitId(nextItem.id)
+                                document.getElementById(`m-marking-split-${nextItem.id}`)?.focus()
+                              } else {
+                                void submit()
+                              }
+                            }
+                          }}
                         />
                         <span>/{item.max_points}</span>
                       </label>
@@ -986,7 +1034,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 loading={action.pending === 'score'}
                 onClick={() => void submit()}
               >
-                {automatic ? '提交并下一份' : '提交评分'}
+                {exceptionPending ? '确认异常报告' : automatic ? '提交并下一份' : '提交评分'}
               </Button>}
             </div>
 
@@ -1049,7 +1097,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         actions={moreActions}
         onClose={() => setMoreOpen(false)}
       />
-      <MarkingExceptionReport taskId={reportTaskId} onClose={() => setReportTaskId('')} onReported={showReported}
+      <MarkingExceptionReport taskId={reportTaskId} defaultCategory={reportQuickTrigger ? reviewExceptionOptions[0]?.value : undefined} quickSubmit={reportQuickTrigger} onClose={() => { setReportTaskId(''); setReportQuickTrigger(false) }} onReported={showReported}
         beforeReport={() => settleReviewWrites(workspace.user.id)} />
 
       <Popup

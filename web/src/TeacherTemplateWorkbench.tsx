@@ -11,15 +11,16 @@ import { ObjectiveEditor } from './ObjectiveEditor'
 import { Paper, type TextTarget } from './PrintPaper'
 import { QuestionSettings } from './QuestionSettings'
 import { TagPicker } from './TagPicker'
-import { ApiError, download, newQuestion, request, send, type Question, type Row, type Template } from './api'
+import { ApiError, download, request, send, type Question, type Row, type Template } from './api'
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
-import { compareQuestionNumbers, nextQuestionNumber, questionNumberStr } from './questionNumbers'
+import { compareQuestionNumbers, isMajorQuestionNumber, questionNumberStr } from './questionNumbers'
+import { AddSubjectiveModal } from './AddSubjectiveModal'
 import { SubjectiveGroupBar } from './SubjectiveGroupModal'
 import { moveObjectiveGroup } from './objectiveLayout'
 import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, type QuestionMetaPatch } from './sheetEditing'
-import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
+import { initialNoteRegion, isOverlayNote, syncAutoForbiddenRegions, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { SubjectSpecialSettings } from './SubjectSpecialSettings'
@@ -75,6 +76,7 @@ export function TeacherTemplateWorkbench({
   const [draw, setDraw] = useState(false)
   const [forbiddenMode, setForbiddenMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [addSubOpen, setAddSubOpen] = useState(false)
   const [subBatchPoints, setSubBatchPoints] = useState<number | null>(10)
   const [mergeIds, setMergeIds] = useState<string[]>([])
   const [editing, setEditing] = useState<TextTarget | null>(null)
@@ -165,6 +167,17 @@ export function TeacherTemplateWorkbench({
 
   function change(update: Partial<typeof value>) {
     if (readOnly || saving) return
+    let next = { ...draft.value, ...update }
+    if (!next.external_sheet) {
+      const shouldSyncForbidden =
+        'auto_forbidden_regions' in update ||
+        (!!next.auto_forbidden_regions && !('forbidden_regions' in update) && (
+          'questions' in update || 'objective_groups' in update || 'print_notes' in update || 'paper' in update || 'sides' in update || 'sheet_columns' in update
+        ))
+      if (shouldSyncForbidden) {
+        update = { ...update, forbidden_regions: syncAutoForbiddenRegions(next) }
+      }
+    }
     draft.edit(update)
     setSyncError('')
     render()
@@ -211,14 +224,17 @@ export function TeacherTemplateWorkbench({
       })
       if (signal?.aborted || seq !== layoutSeq.current || subjectiveLayoutKey(draft.value) !== key) return draft.value
       const arranged = new Map(result.value.questions.map(q => [q.id, q.regions]))
-      const next = uniformSubjectiveWidths({
+      let next = uniformSubjectiveWidths({
         ...draft.value,
         questions: draft.value.questions.map(q => ({ ...q, regions: arranged.get(q.id) ?? q.regions })),
       })
+      if (next.auto_forbidden_regions || (next.forbidden_regions || []).some(r => r.auto)) {
+        next = { ...next, forbidden_regions: syncAutoForbiddenRegions(next) }
+      }
       lastLayout.current = subjectiveLayoutKey(next)
       setLayoutError('')
-      if (JSON.stringify(next.questions) !== JSON.stringify(draft.value.questions) || JSON.stringify(next.print_notes) !== JSON.stringify(draft.value.print_notes)) {
-        draft.edit({ questions: next.questions, print_notes: next.print_notes })
+      if (JSON.stringify(next.questions) !== JSON.stringify(draft.value.questions) || JSON.stringify(next.print_notes) !== JSON.stringify(draft.value.print_notes) || JSON.stringify(next.forbidden_regions) !== JSON.stringify(draft.value.forbidden_regions)) {
+        draft.edit({ questions: next.questions, print_notes: next.print_notes, forbidden_regions: next.forbidden_regions })
         render()
       }
       const target = editingRef.current
@@ -464,7 +480,7 @@ export function TeacherTemplateWorkbench({
       message.warning('题号重复，已在画布高亮标注')
     }
     const updated = value.questions.map(q => (q.id === question.id ? { ...q, ...patch } : q))
-    const heightRelevant = 'lines' in patch || 'note' in patch || 'style' in patch || 'cell_size' in patch || 'image_asset_id' in patch || 'image_height' in patch || 'content_html' in patch
+    const heightRelevant = 'lines' in patch || 'line_spacing' in patch || 'line_fill' in patch || 'note' in patch || 'style' in patch || 'cell_size' in patch || 'image_asset_id' in patch || 'image_height' in patch || 'content_html' in patch
     const nextTemplate = heightRelevant ? syncSubjectiveQuestionHeights({ ...value, questions: updated }, new Set([question.id])) : { ...value, questions: updated }
     change({ questions: nextTemplate.questions })
     if (patch.type) setPane(patch.type === 'subjective' ? 'subjective' : 'objective')
@@ -499,23 +515,29 @@ export function TeacherTemplateWorkbench({
     }
   }
 
-  function addSubjective() {
-    const num = nextQuestionNumber(value.questions.flatMap(questionNumbers))
-    const starter = initialSubjectiveRegion(value, page)
-    const q = { ...newQuestion(num), regions: starter ? [starter] : [] }
-    change({ questions: [...value.questions, q] })
+  function handleCreateSubjective(q: Question) {
+    const nextList = [...value.questions, q]
+    const synced = syncSubjectiveQuestionHeights({ ...value, questions: nextList }, new Set([q.id]))
+    change({ questions: synced.questions })
+    setAddSubOpen(false)
     setEditing(null)
     setQuestionId(q.id)
     setDraw(false)
     setForbiddenMode(false)
+    const created = synced.questions.find(item => item.id === q.id)
+    if (created?.regions[0]) setPage(created.regions[0].page)
   }
 
   const question = value.questions.find(q => q.id === questionId)
   const subjective = value.questions.filter(q => q.type === 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
   const validSubIds = mergeIds.filter(id => subjective.some(q => q.id === id))
-  const mergeableIds = validSubIds.filter(id => {
+  const scoreableIds = validSubIds.filter(id => {
     const item = subjective.find(q => q.id === id)
-    return item && !item.parts && !item.print_parts && !item.group_items?.length
+    return item && !item.parts && !item.group_items?.length && !item.scoring_points?.length
+  })
+  const mergeableIds = scoreableIds.filter(id => {
+    const item = subjective.find(q => q.id === id)
+    return item && !item.print_parts && isMajorQuestionNumber(item.number)
   })
   const notes = value.print_notes || []
   const note = notes.find(n => n.id === noteId && n.page === page)
@@ -938,10 +960,26 @@ export function TeacherTemplateWorkbench({
                         onChange={auto_subjective_layout => change({ auto_subjective_layout })}
                       />
                       <Text style={{ fontSize: 12 }}>自动排版</Text>
+                      <Switch
+                        size="small"
+                        aria-label="自动截断跨页"
+                        disabled={readOnly || saving || !!value.external_sheet}
+                        checked={!!value.auto_split_across_pages}
+                        onChange={auto_split_across_pages => change({ auto_split_across_pages })}
+                      />
+                      <Text style={{ fontSize: 12 }}>自动截断跨页</Text>
+                      <Button
+                        size="small"
+                        type={value.auto_forbidden_regions ? 'primary' : 'default'}
+                        disabled={readOnly || saving || !!value.external_sheet}
+                        onClick={() => change({ auto_forbidden_regions: !value.auto_forbidden_regions })}
+                      >
+                        {value.auto_forbidden_regions ? '自动禁答区：开' : '自动添加禁答区'}
+                      </Button>
                       <Button size="small" disabled={readOnly || saving || layoutBusy || !!value.external_sheet} loading={layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
                         按内容排版
                       </Button>
-                      <Button size="small" type="primary" icon={<PlusOutlined />} disabled={readOnly || saving} onClick={addSubjective}>
+                      <Button size="small" type="primary" icon={<PlusOutlined />} disabled={readOnly || saving} onClick={() => setAddSubOpen(true)}>
                         {value.sides === 2 ? `添加主观题（${page === 2 ? '背面' : '正面'}）` : '添加主观题'}
                       </Button>
                       <SubjectiveGroupBar
@@ -992,7 +1030,7 @@ export function TeacherTemplateWorkbench({
                             size="small"
                             onClick={() => {
                               if (subBatchPoints == null || subBatchPoints <= 0) return
-                              const ids = new Set(mergeableIds)
+                              const ids = new Set(scoreableIds)
                               change({ questions: value.questions.map(q => (ids.has(q.id) ? { ...q, points: subBatchPoints } : q)) })
                               message.success('已批量更新分值')
                             }}
@@ -1038,12 +1076,15 @@ export function TeacherTemplateWorkbench({
                       columns={[
                         {
                           title: '题号',
-                          width: 102,
+                          width: 108,
                           render: (_, q) => (
                             <Space size={4}>
                               <span>{questionLabel(q)}</span>
                               {!!q.group_items?.length && (
                                 <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>题组</Tag>
+                              )}
+                              {!!q.scoring_points?.length && (
+                                <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>{q.scoring_points.length}分点</Tag>
                               )}
                               {q.regions.length ? (
                                 <Tag style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>
@@ -1062,7 +1103,7 @@ export function TeacherTemplateWorkbench({
                             <InputNumber
                               size="small"
                               aria-label={'第' + q.number + '题分值'}
-                              disabled={readOnly || saving || !!q.parts || !!q.group_items?.length}
+                              disabled={readOnly || saving || !!q.parts || !!q.group_items?.length || !!q.scoring_points?.length}
                               min={0.01}
                               precision={2}
                               value={q.points}
@@ -1317,6 +1358,11 @@ export function TeacherTemplateWorkbench({
                 ),
               })
             }
+            onQuestionRegions={(id, regions) =>
+              change({
+                questions: value.questions.map(q => (q.id === id ? { ...q, regions } : q)),
+              })
+            }
             onBatchRegions={updates => {
               const byId = new Map<string, Map<number, typeof updates[number]['region']>>()
               for (const u of updates) {
@@ -1395,6 +1441,13 @@ export function TeacherTemplateWorkbench({
         </Space>
       </Modal>
 
+      <AddSubjectiveModal
+        open={addSubOpen}
+        template={value}
+        page={page}
+        onCancel={() => setAddSubOpen(false)}
+        onConfirm={handleCreateSubjective}
+      />
       <QuestionSettings
         template={value}
         onText={() => {

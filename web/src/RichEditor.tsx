@@ -17,7 +17,7 @@ import {
 } from '@ant-design/icons'
 import type { Question, QuestionNumber } from './api'
 import { FillBlankGeneratorModal, type DetectedBlankNumbers } from './FillBlankGeneratorModal'
-import { formatQuestionRanges, questionNumberStr } from './questionNumbers'
+import { formatQuestionRanges, isMajorQuestionNumber, questionNumberStr } from './questionNumbers'
 import type { QuestionMetaPatch } from './sheetEditing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -2153,15 +2153,12 @@ export function RichEditor({
               message.success('已插入填空格式')
             }
             if (onApplyMeta && question && !question.parts && !question.print_parts && detected) {
-              const candSub = detected.numbers
-              const candMajor = detected.majorNumbers
-              const hasEnough = candSub.length >= 2 || candMajor.length >= 2
-              if (hasEnough) {
+              const candMajor = detected.majorNumbers.filter(isMajorQuestionNumber)
+              if (candMajor.length >= 2) {
                 const existingKey = (question.group_items || []).map(it => questionNumberStr(it.number)).join(',')
-                const nextKey = (candSub.length >= 2 ? candSub : candMajor).map(questionNumberStr).join(',')
+                const nextKey = candMajor.map(questionNumberStr).join(',')
                 if (existingKey !== nextKey) {
-                  const defaultGranularity: 'sub' | 'major' = candSub.length >= 2 ? 'sub' : 'major'
-                  const activeCount = (defaultGranularity === 'sub' ? candSub : candMajor).length
+                  const activeCount = candMajor.length
                   const evenHalf =
                     question.points > 0 && activeCount > 0
                       ? Math.round((question.points / activeCount) * 2) / 2
@@ -2173,9 +2170,9 @@ export function RichEditor({
                         ? 1.5
                         : 2
                   setGroupPrompt({
-                    numbers: candSub,
+                    numbers: candMajor,
                     majorNumbers: candMajor,
-                    granularity: defaultGranularity,
+                    granularity: 'major',
                     perPoints: defaultPerPoints,
                   })
                 }

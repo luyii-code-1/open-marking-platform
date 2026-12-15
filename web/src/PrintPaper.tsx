@@ -12,6 +12,7 @@ import {
   forbiddenRegion,
   intersects,
   isOverlayNote,
+  moveLinkedSplitRegions,
   noteRegion,
   sheetBodyTop,
   subjectiveHeaderHeightMm,
@@ -73,6 +74,8 @@ function buildVisualPreviewPayload(t: Template): string {
     column_frame: t.column_frame,
     uniform_subjective: t.uniform_subjective,
     auto_subjective_layout: t.auto_subjective_layout,
+    auto_split_across_pages: t.auto_split_across_pages,
+    auto_forbidden_regions: t.auto_forbidden_regions,
     objective_groups: t.objective_groups,
     print_notes: t.print_notes,
     forbidden_regions: t.forbidden_regions,
@@ -99,7 +102,10 @@ function buildVisualPreviewPayload(t: Template): string {
       note: q.note,
       style: q.style,
       lines: q.lines,
+      line_fill: q.line_fill,
+      line_spacing: q.line_spacing,
       cell_size: q.cell_size,
+      scoring_points: q.scoring_points,
       content_html: q.content_html,
       image_asset_id: q.image_asset_id,
       image_height: q.image_height,
@@ -233,6 +239,7 @@ export function Paper({
   onSelectGroup,
   onMoveObjectiveGroup,
   onRegion,
+  onQuestionRegions,
   onBatchRegions,
   onAnswer,
   onForbidden,
@@ -262,6 +269,7 @@ export function Paper({
   onSelectGroup?: (id: string, page?: number) => void
   onMoveObjectiveGroup?: (id: string, target: { page: number; x: number; y: number }) => void
   onRegion: (id: string, region: Region, index?: number) => void
+  onQuestionRegions?: (id: string, regions: Region[]) => void
   onBatchRegions?: (updates: RegionUpdate[]) => void
   onAnswer?: (id: string, letter: string) => void
   onForbidden?: (regions: Region[]) => void
@@ -568,7 +576,15 @@ export function Paper({
         const reg = q.regions[idx]
         const bounds = columnBounds(value, page, reg.x)
         const nextY = Math.round(Math.max(bounds.top, Math.min(Math.max(bounds.top, bounds.bottom - reg.height), reg.y + delta)) * 1000) / 1000
-        if (nextY !== reg.y) onRegion(q.id, { ...reg, y: nextY, anchor_y: nextY }, idx)
+        if (nextY !== reg.y) {
+          const moved = { ...reg, y: nextY, anchor_y: nextY }
+          const isLinked = onQuestionRegions && !q.parts && !q.print_parts && (q.regions.some(r => r.auto_split) || (q.regions.length > 1 && value.auto_split_across_pages))
+          if (isLinked) {
+            onQuestionRegions(q.id, moveLinkedSplitRegions(value, q, idx, moved, false))
+          } else {
+            onRegion(q.id, moved, idx)
+          }
+        }
         return
       }
     }
@@ -774,10 +790,28 @@ export function Paper({
       onForbidden?.(areas)
     } else if (next.width > 2 && next.height > 2) {
       const rounded = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 1000) / 1000 : v])) as Region
-      if (s.region) {
-        setOptimisticCover({ origin: s.region, target: rounded, label: `第${value.questions.find(q => q.id === s.qid)?.number ?? ''}题`, key })
+      const q = value.questions.find(item => item.id === s.qid)
+      const shouldLinkSplit =
+        !!q &&
+        q.type === 'subjective' &&
+        !q.parts &&
+        !q.print_parts &&
+        s.index !== undefined &&
+        !!onQuestionRegions &&
+        (q.regions.some(r => r.auto_split) || !!value.auto_split_across_pages)
+      if (shouldLinkSplit && q && s.index !== undefined) {
+        const linked = moveLinkedSplitRegions(value, q, s.index, rounded, !!s.resize)
+        const samePageSeg = linked.find(r => r.page === page) || linked[0]
+        if (s.region && samePageSeg) {
+          setOptimisticCover({ origin: s.region, target: samePageSeg, label: `第${q.number}题`, key })
+        }
+        onQuestionRegions(q.id, linked)
+      } else {
+        if (s.region) {
+          setOptimisticCover({ origin: s.region, target: rounded, label: `第${q?.number ?? ''}题`, key })
+        }
+        onRegion(s.qid, rounded, s.index)
       }
-      onRegion(s.qid, rounded, s.index)
     }
   }
 

@@ -43,6 +43,38 @@ function makeSplitFromQuestions(members: Question[]): SplitItem[] {
   }))
 }
 
+function makeSplitFromScoringPoints(members: Question[]): SplitItem[] {
+  const multi = members.length > 1
+  const out: SplitItem[] = []
+  for (const q of members) {
+    if (q.scoring_points?.length) {
+      const qLbl = questionLabel(q)
+      for (const sp of q.scoring_points) {
+        const displayLabel = multi
+          ? (sp.label.startsWith('(') || sp.label.startsWith('（') ? `${qLbl}${sp.label}` : `${qLbl}·${sp.label}`)
+          : sp.label
+        out.push({
+          id: multi ? `${q.id}:sp:${sp.id}` : sp.id,
+          label: displayLabel,
+          max_points: sp.max_points,
+          step: sp.step ?? q.step ?? 0.5,
+          question_ids: [q.id],
+          scoring_point_id: sp.id,
+        })
+      }
+    } else {
+      out.push({
+        id: `q-${q.id}`,
+        label: questionLabel(q),
+        max_points: q.points,
+        step: q.step ?? 0.5,
+        question_ids: [q.id],
+      })
+    }
+  }
+  return out
+}
+
 function makeSplitFromGroupItems(members: Question[]): SplitItem[] {
   const out: SplitItem[] = []
   for (const q of members) {
@@ -130,6 +162,15 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
       const allNums = members.flatMap(questionNumbers)
       const label = a.pool_name || (members.length === 1 ? questionLabel(members[0]) : formatQuestionRanges(allNums, '～'))
       const points = Math.round(members.reduce((sum, m) => sum + Math.round(m.points * 100), 0)) / 100
+      const autoScoringSplit = members.some(m => !!m.scoring_points?.length)
+      const effectiveScoringMode: 'unified' | 'split' =
+        a.scoring_mode === 'split' || (a.scoring_mode !== 'split' && autoScoringSplit) ? 'split' : 'unified'
+      const effectiveSplitItems: SplitItem[] =
+        a.scoring_mode === 'split' && Array.isArray(a.split_items) && a.split_items.length >= 1
+          ? a.split_items
+          : autoScoringSplit
+            ? makeSplitFromScoringPoints(members)
+            : []
       rows.push({
         id: a.question_id,
         questions: members,
@@ -137,20 +178,21 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         label,
         points,
         review_mode: (members.length > 1 && (a.review_mode === 'double' || a.review_mode === 'single')) ? a.review_mode : members[0].review_mode,
-        scoring_mode: a.scoring_mode === 'split' ? 'split' : 'unified',
-        split_items: Array.isArray(a.split_items) ? a.split_items : [],
+        scoring_mode: effectiveScoringMode,
+        split_items: effectiveSplitItems,
       })
     }
     for (const q of questions) {
       if (covered.has(q.id)) continue
+      const hasSp = !!q.scoring_points?.length
       rows.push({
         id: q.id,
         questions: [q],
         label: questionLabel(q),
         points: q.points,
         review_mode: q.review_mode,
-        scoring_mode: 'unified',
-        split_items: [],
+        scoring_mode: hasSp ? 'split' : 'unified',
+        split_items: hasSp ? makeSplitFromScoringPoints([q]) : [],
       })
     }
     return rows.sort((a, b) => compareQuestionNumbers(a.questions[0].number, b.questions[0].number))
@@ -193,17 +235,20 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     const mode: 'single' | 'double' = (ordered.length > 1 && (existing?.review_mode === 'double' || existing?.review_mode === 'single'))
       ? existing.review_mode
       : ordered[0].review_mode
-    const scoringMode: 'unified' | 'split' = existing?.scoring_mode === 'split' ? 'split' : 'unified'
-    const existingSplit: SplitItem[] = Array.isArray(existing?.split_items) && existing.split_items.length >= 2
+    const hasSp = ordered.some(q => !!q.scoring_points?.length)
+    const scoringMode: 'unified' | 'split' = existing?.scoring_mode === 'split' || hasSp ? 'split' : 'unified'
+    const existingSplit: SplitItem[] = Array.isArray(existing?.split_items) && existing.split_items.length >= 1
       ? existing.split_items.map((it: SplitItem) => ({ ...it }))
-      : ordered.length > 1
-        ? makeSplitFromQuestions(ordered)
-        : ordered[0].group_items?.length
-          ? makeSplitFromGroupItems(ordered)
-          : [
-              { id: 'part-1', label: `${questionLabel(ordered[0])}(1)`, max_points: Math.round((points / 2) * 100) / 100, step: ordered[0].step ?? 0.5 },
-              { id: 'part-2', label: `${questionLabel(ordered[0])}(2)`, max_points: Math.round((points - Math.round((points / 2) * 100) / 100) * 100) / 100, step: ordered[0].step ?? 0.5 },
-            ]
+      : hasSp
+        ? makeSplitFromScoringPoints(ordered)
+        : ordered.length > 1
+          ? makeSplitFromQuestions(ordered)
+          : ordered[0].group_items?.length
+            ? makeSplitFromGroupItems(ordered)
+            : [
+                { id: 'part-1', label: `${questionLabel(ordered[0])}(1)`, max_points: Math.round((points / 2) * 100) / 100, step: ordered[0].step ?? 0.5 },
+                { id: 'part-2', label: `${questionLabel(ordered[0])}(2)`, max_points: Math.round((points - Math.round((points / 2) * 100) / 100) * 100) / 100, step: ordered[0].step ?? 0.5 },
+              ]
 
     setPool(null)
     form.resetFields()
@@ -251,8 +296,10 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     const v = await form.validateFields()
     if (!editingRow || !modalMembers.length) return
     if (modalScoringMode === 'split') {
-      if (modalSplitItems.length < 2) {
-        message.warning('独立分项给分至少需要 2 个给分项')
+      const hasSp = modalSplitItems.some(it => !!it.scoring_point_id)
+      const minItems = hasSp ? 1 : 2
+      if (modalSplitItems.length < minItems) {
+        message.warning(`独立分项给分至少需要 ${minItems} 个给分项`)
         return
       }
       if (splitSumMismatch) {
@@ -594,6 +641,9 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
               <Space wrap style={{ justifyContent: 'space-between', width: '100%', marginBottom: 10 }}>
                 <Space wrap size={6}>
                   <Typography.Text strong>给分项配置</Typography.Text>
+                  {modalMembers.some(q => !!q.scoring_points?.length) && (
+                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromScoringPoints(modalMembers))}>按题卡得分点生成</Button>
+                  )}
                   {modalMembers.length > 1 && (
                     <Button size="small" onClick={() => setModalSplitItems(makeSplitFromQuestions(modalMembers))}>按所选题逐题生成</Button>
                   )}
@@ -642,7 +692,10 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                       value={item.step ?? 0.5}
                       onChange={v => v !== null && setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, step: v } : it))}
                     />
-                    {modalMembers.length > 1 && (
+                    {modalMembers.some(q => !!q.scoring_points?.length) && (
+                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromScoringPoints(modalMembers))}>按题卡得分点生成</Button>
+                  )}
+                  {modalMembers.length > 1 && (
                       <Select
                         size="small"
                         mode="multiple"
@@ -659,7 +712,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                         }}
                       />
                     )}
-                    {modalSplitItems.length > 2 && (
+                    {modalSplitItems.length > (modalSplitItems.some(it => !!it.scoring_point_id) ? 1 : 2) && (
                       <Button
                         size="small"
                         type="text"

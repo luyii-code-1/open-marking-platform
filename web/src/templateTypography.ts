@@ -24,7 +24,7 @@ function normalizeNumber(value: unknown, fallback: number, min: number, max: num
 
 export function resolveTypography(template: Pick<Template, 'font_size' | 'leading' | 'typography'>): ResolvedTypography {
   const raw = template.typography || {}
-  const baseSize = normalizeNumber(raw.subjective_size, typeof template.font_size === 'number' && Number.isFinite(template.font_size) ? template.font_size : 9, 6, 36)
+  const baseSize = normalizeNumber(raw.subjective_size, typeof template.font_size === 'number' && Number.isFinite(template.font_size) ? template.font_size : 8, 6, 36)
   const leading = normalizeNumber(template.leading, Math.max(baseSize, 18), baseSize, 72)
   const objNumFont = normalizeFont(raw.objective_number_font, 'Times New Roman')
   const objNumSize = normalizeNumber(raw.objective_number_size, 8, 6, 14)
@@ -34,7 +34,7 @@ export function resolveTypography(template: Pick<Template, 'font_size' | 'leadin
     subtitle_font: normalizeFont(raw.subtitle_font, 'OMP Sans'),
     subtitle_size: normalizeNumber(raw.subtitle_size, 10, 7, 20),
     note_font: normalizeFont(raw.note_font, 'Times New Roman'),
-    note_size: normalizeNumber(raw.note_size, baseSize, 6, 36),
+    note_size: normalizeNumber(raw.note_size, raw.subjective_size === undefined && template.font_size === undefined ? 13 : baseSize, 6, 36),
     objective_number_font: objNumFont,
     objective_number_size: objNumSize,
     subjective_number_font: normalizeFont(raw.subjective_number_font, objNumFont),
@@ -46,20 +46,20 @@ export function resolveTypography(template: Pick<Template, 'font_size' | 'leadin
   }
 }
 
-export function defaultRecommendedTypography(baseSize = 13): TemplateTypography {
+export function defaultRecommendedTypography(noteSize = 13, subjectiveSize = 8): TemplateTypography {
   return {
     title_font: 'OMP Sans',
     title_size: 16,
     subtitle_font: 'OMP Sans',
     subtitle_size: 10,
     note_font: 'Times New Roman',
-    note_size: baseSize,
+    note_size: noteSize,
     objective_number_font: 'Times New Roman',
     objective_number_size: 8,
     subjective_number_font: 'Times New Roman',
     subjective_number_size: 8,
     subjective_font: 'Times New Roman',
-    subjective_size: baseSize,
+    subjective_size: subjectiveSize,
     subjective_padding_x: DEFAULT_SUBJECTIVE_INSET_X,
   }
 }

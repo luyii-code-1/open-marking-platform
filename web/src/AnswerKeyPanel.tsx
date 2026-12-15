@@ -186,16 +186,29 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
               多选规则
             </Button>
           )}
-          {!readOnly && meta.missing > 0 && !meta.deferred && (
-            <Button
-              size="small"
-              onClick={() => {
-                onChangeTemplate({ answers_deferred: true })
-                message.success('已标记暂不设置，可直接发布并扫描')
-              }}
-            >
-              暂不设置
-            </Button>
+          {!readOnly && meta.missing > 0 && (
+            meta.deferred ? (
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => {
+                  onChangeTemplate({ answers_deferred: false })
+                  message.success('已切换为设置答案，可直接录入标准答案')
+                }}
+              >
+                继续设置答案
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                onClick={() => {
+                  onChangeTemplate({ answers_deferred: true })
+                  message.success('已标记暂不设置，可直接发布并扫描')
+                }}
+              >
+                暂不设置
+              </Button>
+            )
           )}
         </Space>
       </div>
@@ -207,8 +220,22 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
           meta.missing === 0
             ? '全部客观题已设标准答案，发布扫描后将自动批阅'
             : meta.deferred
-              ? '已选「暂不设置」：扫描无需检查答案，后续可随时回到本页补设并开启自动批阅'
+              ? '已选「暂不设置」：扫描无需检查答案，可点击「继续设置答案」或在下方直接录入'
               : '扫描无需先设答案；客观题自动批阅将在设置答案后开始'
+        }
+        action={
+          !readOnly && meta.missing > 0 && meta.deferred ? (
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => {
+                onChangeTemplate({ answers_deferred: false })
+                message.success('已切换为设置答案')
+              }}
+            >
+              继续设置答案
+            </Button>
+          ) : undefined
         }
       />
 
@@ -436,6 +463,28 @@ function ServerAnswerPanel({
     }
   }
 
+  async function undeferAnswers() {
+    if (busy) return
+    setBusy(true)
+    setConflictMessage('')
+    try {
+      const versionGuard = isDraft
+        ? { expected_draft_version: template.draft_version ?? 0 }
+        : { expected_scoring_revision: template.scoring_revision ?? 1 }
+      await send(`/templates/${template.id}/answer-key`, { defer: false, ...versionGuard }, 'PUT')
+      await onSaved()
+      message.success('已切换为设置答案，可在下方录入并保存客观题答案')
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        setConflictMessage(e.message || '草稿或答案已在其他窗口更新，请重新载入最新版本后再保存')
+      } else {
+        message.error((e as Error).message)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveDraftRules(nextRule: ObjectiveRule) {
     if (!ruleModalTarget || ruleSaving) return
     setRuleSaving(true)
@@ -537,10 +586,16 @@ function ServerAnswerPanel({
                 多选规则
               </Button>
             )}
-            {editableMode && savedMissing.length > 0 && !meta.deferred && (
-              <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
-                暂不设置
-              </Button>
+            {editableMode && savedMissing.length > 0 && (
+              meta.deferred ? (
+                <Button size={compact ? 'small' : 'middle'} type="primary" disabled={busy} onClick={() => void undeferAnswers()}>
+                  继续设置答案
+                </Button>
+              ) : (
+                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
+                  暂不设置
+                </Button>
+              )
             )}
             {onOpenScans && (
               <Button size={compact ? 'small' : 'middle'} onClick={onOpenScans}>
@@ -574,7 +629,14 @@ function ServerAnswerPanel({
               type="info"
               showIcon
               message="当前已选择「暂不设置」客观题答案"
-              description="扫描与入库无需检查答案，可直接进行扫描。客观题自动批阅将在下方录入并保存答案后自动开始。"
+              description="扫描与入库无需检查答案，可直接进行扫描。点击「继续设置答案」或在下方录入并保存答案即可启用自动批阅。"
+              action={
+                editableMode ? (
+                  <Button size="small" type="primary" disabled={busy} onClick={() => void undeferAnswers()}>
+                    继续设置答案
+                  </Button>
+                ) : undefined
+              }
             />
           )}
 
@@ -614,7 +676,11 @@ function ServerAnswerPanel({
           title={isDraft ? '录入或修改客观题答案' : `后续补设客观题答案（${editableQuestions.length} 题）`}
           extra={
             <Space wrap size={8}>
-              {!meta.deferred && (
+              {meta.deferred ? (
+                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void undeferAnswers()}>
+                  继续设置答案
+                </Button>
+              ) : (
                 <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
                   暂不设置
                 </Button>

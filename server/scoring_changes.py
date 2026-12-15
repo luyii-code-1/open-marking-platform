@@ -72,12 +72,13 @@ def preview(db,identifier,body):
 
 @router.put('/templates/{identifier}/answer-key')
 def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
-    defer = bool(body.get('defer'))
+    defer = body.get('defer') is True
+    explicit_undefer = 'defer' in body and body.get('defer') is False
     answers = body.get('answers')
     rules = body.get('rules')
     has_answers = isinstance(answers,dict) and bool(answers)
     has_rules = isinstance(rules,dict) and bool(rules)
-    if not defer and not has_answers and not has_rules:
+    if not defer and not explicit_undefer and not has_answers and not has_rules:
         raise HTTPException(422,'请填写客观题答案或选择暂不设置')
     if rules is not None and not isinstance(rules,dict):
         raise HTTPException(422,'评分规则参数无效')
@@ -129,7 +130,10 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
                     updated_rules[qid] = rule_val
         missing = [q['number'] for q in template['questions'] if q['type']!='subjective' and not q.get('answer')]
         prev_deferred = bool(template.get('answers_deferred'))
-        next_deferred = bool(defer and missing) if defer else (False if (added or updated_existing or not missing) else prev_deferred)
+        next_deferred = (
+            bool(defer and missing) if defer
+            else (False if (explicit_undefer or added or updated_existing or not missing) else prev_deferred)
+        )
         changed = bool(added or updated_existing or updated_rules or next_deferred != prev_deferred)
         graded_submissions = 0
         if changed:

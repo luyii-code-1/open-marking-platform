@@ -5,6 +5,11 @@ export type SplitItem = {
   step?: number
   question_ids?: string[]
   item_numbers?: (number | string)[]
+  scoring_point_id?: string
+}
+
+export function isExceptionScoreInput(raw: string): boolean {
+  return raw.trim() === '-1'
 }
 
 export function focusScoreInput(container: Pick<HTMLElement, 'querySelector'> | null) {
@@ -42,15 +47,22 @@ export function validateSplitScores(
   itemErrors: Record<string, string>
   summaryError: string
   numeric: Record<string, number> | null
+  exceptionTriggered: boolean
+  exceptionItemId?: string
 } {
   const itemErrors: Record<string, string> = {}
   const numeric: Record<string, number> = {}
   let totalCents = 0
   let missingAny = false
+  let exceptionItemId: string | undefined
   for (const item of items) {
     const raw = (drafts[item.id] ?? '').trim()
     if (!raw) {
       missingAny = true
+      continue
+    }
+    if (isExceptionScoreInput(raw)) {
+      if (!exceptionItemId) exceptionItemId = item.id
       continue
     }
     const err = scoreInputError(raw, item.max_points, item.step ?? 0.5)
@@ -62,14 +74,26 @@ export function validateSplitScores(
       totalCents += Math.round(val * 100)
     }
   }
+  if (exceptionItemId) {
+    return {
+      valid: false,
+      total: null,
+      itemErrors,
+      summaryError: '已输入 -1，按 Enter 或提交将弹出异常报告挂起整道题',
+      numeric: null,
+      exceptionTriggered: true,
+      exceptionItemId,
+    }
+  }
   const hasErr = Object.keys(itemErrors).length > 0
   if (missingAny || hasErr) {
     return {
       valid: false,
       total: Object.keys(numeric).length ? Math.round(totalCents) / 100 : null,
       itemErrors,
-      summaryError: hasErr ? Object.values(itemErrors)[0] : '请填写所有分项分数',
+      summaryError: hasErr ? Object.values(itemErrors)[0] : '请填写所有得分点分数',
       numeric: null,
+      exceptionTriggered: false,
     }
   }
   return {
@@ -78,6 +102,7 @@ export function validateSplitScores(
     itemErrors: {},
     summaryError: '',
     numeric,
+    exceptionTriggered: false,
   }
 }
 

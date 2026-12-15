@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})
@@ -45,4 +45,57 @@ assert.equal(subjectiveInsetXMm({}), 3.5)
 assert.equal(subjectiveInsetXMm({typography:{subjective_padding_x:5}}), 5)
 const topPadBlank=subjectiveRichTopPadMm('<p data-line-leading="30">1.<span data-answer-line="26">&nbsp;</span></p>', 9, 30)
 assert.ok(topPadBlank >= 2.8 && topPadBlank <= 7.5, `Expected top pad in [2.8,7.5], got ${topPadBlank}`)
-console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize and overlap handling')
+
+// Auto forbidden regions (> 4 lines / > 34mm) toggle preserves manual regions
+const a4Tpl = {
+  paper: 'A4',
+  sides: 2,
+  layout_version: 3,
+  auto_forbidden_regions: true,
+  questions: [{ id: 'q1', number: 17, type: 'subjective', regions: [{ page: 1, x: 12, y: 100, width: 186, height: 100 }] }],
+  forbidden_regions: [{ page: 2, x: 12, y: 35, width: 186, height: 15 }],
+}
+const autoRegs = computeAutoForbiddenRegions(a4Tpl)
+assert.ok(autoRegs.some(r => r.page === 1 && r.auto && r.y > 200), 'Gap > 34mm on page 1 gets auto forbidden region')
+assert.ok(autoRegs.some(r => r.page === 2 && r.auto && r.y > 50), 'Gap > 34mm on page 2 gets auto forbidden region')
+const syncedOn = syncAutoForbiddenRegions(a4Tpl)
+assert.ok(syncedOn.some(r => !r.auto && r.page === 2 && r.height === 15), 'Manual forbidden region is kept')
+assert.ok(syncedOn.some(r => r.auto), 'Auto forbidden regions added when enabled')
+const syncedOff = syncAutoForbiddenRegions({ ...a4Tpl, auto_forbidden_regions: false, forbidden_regions: syncedOn })
+assert.equal(syncedOff.length, 1)
+assert.equal(syncedOff[0].auto, undefined)
+
+// Auto-split linked drag preserves total height across segments when dragging either side
+const splitTpl = {
+  paper: 'A4',
+  sides: 2,
+  layout_version: 3,
+  auto_split_across_pages: true,
+  questions: [{
+    id: 'q17',
+    number: 17,
+    type: 'subjective',
+    style: 'line',
+    line_fill: true,
+    line_spacing: 8.5,
+    regions: [
+      { page: 1, x: 12, y: 200, width: 186, height: 82, auto_split: true, total_height: 120 },
+      { page: 2, x: 12, y: 35, width: 186, height: 38, auto_split: true, total_height: 120 },
+    ],
+  }],
+  forbidden_regions: [],
+}
+const q17 = splitTpl.questions[0]
+// Dragging continuation down by 10mm moves first segment down by 10mm (shrinking seg0 to 72, growing seg1 to 48, total still 120)
+const draggedCont = moveLinkedSplitRegions(splitTpl, q17, 1, { ...q17.regions[1], y: 45 }, false)
+assert.equal(draggedCont.length, 2)
+assert.equal(Math.round((draggedCont[0].height + draggedCont[1].height) * 100) / 100, 120)
+assert.equal(draggedCont[0].y, 210)
+assert.equal(draggedCont[1].height, 48)
+// Dragging first segment high enough merges back into single region seamlessly
+const mergedBack = moveLinkedSplitRegions(splitTpl, q17, 0, { ...q17.regions[0], y: 120 }, false)
+assert.equal(mergedBack.length, 1)
+assert.equal(mergedBack[0].height, 120)
+assert.equal(mergedBack[0].auto_split, undefined)
+
+console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize, auto forbidden, and linked split drag')

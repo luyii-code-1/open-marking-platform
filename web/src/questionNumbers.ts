@@ -60,6 +60,12 @@ export function isValidQuestionNumber(raw: unknown): boolean {
   return false
 }
 
+export function isMajorQuestionNumber(raw: unknown): boolean {
+  if (typeof raw === 'boolean' || raw == null) return false
+  const norm = normalizeQuestionNumber(raw)
+  return typeof norm === 'number' && Number.isInteger(norm) && norm >= 1 && norm <= 999999
+}
+
 export function questionNumberStr(value: QuestionNumber | undefined | null): string {
   return value == null ? '' : String(value)
 }

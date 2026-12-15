@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation
 import math
 from . import paper
-from .question_numbers import is_valid_question_number, question_number_str, question_sort_key
+from .question_numbers import is_major_question_number, is_valid_question_number, question_number_str, question_sort_key
 from .scoring import cents
 from .review_layout import frame_errors
 from .subject_sections import validate_subject_sections
@@ -41,6 +41,12 @@ def issues(template,complete=False,*,require_answers=True):
     if template.get('notice_layout',1) not in (1,2):errors.append('须知排版无效')
     if template.get('print_style') not in (None,'standard-v2'):errors.append('印刷版式无效')
     if type(template.get('column_frame',False)) is not bool:errors.append('分栏底版设置无效')
+    for bool_key, bool_label in (
+        ('auto_split_across_pages', '自动截断跨页设置无效'),
+        ('auto_forbidden_regions', '自动添加禁答区设置无效'),
+    ):
+        if bool_key in template and template[bool_key] is not None and type(template[bool_key]) is not bool:
+            errors.append(bool_label)
     if 'typography' in template and template['typography'] is not None:
         try:
             paper.validate_typography(template['typography'])
@@ -123,6 +129,9 @@ def issues(template,complete=False,*,require_answers=True):
                         valid_gitems = False
                         break
                 if valid_gitems:
+                    is_draft = template.get('status', 'draft') == 'draft'
+                    if is_draft and any(not is_major_question_number(n) for n in gnums):
+                        errors.append(label+'主观题组仅用于大题间合组给分（请使用正整数题号）；大题内小问请配置「得分点」')
                     gkeys = [question_number_str(n) for n in gnums]
                     if len(gkeys) != len(set(gkeys)) or gnums != sorted(gnums, key=question_sort_key):
                         errors.append(label+'主观题组的小题号应唯一并按自然顺序排列')
@@ -135,6 +144,49 @@ def issues(template,complete=False,*,require_answers=True):
                             errors.append(label+f'题组内小题号 {gk} 与其他题目重复')
                             break
                         numbers.add(gk)
+        if q.get('scoring_points') is not None:
+            sp_list = q['scoring_points']
+            if q.get('type') != 'subjective' or 'parts' in q or q.get('group_items') is not None:
+                errors.append(label+'仅普通主观大题支持配置得分点')
+            elif not isinstance(sp_list, list) or not 1 <= len(sp_list) <= 50:
+                errors.append(label+'得分点应为 1 至 50 项')
+            else:
+                seen_sp_ids = set()
+                seen_sp_labels = set()
+                sp_sum = 0
+                for sp_idx, sp in enumerate(sp_list, 1):
+                    if not isinstance(sp, dict):
+                        errors.append(label+f'第 {sp_idx} 个得分点配置无效')
+                        break
+                    sp_id = str(sp.get('id') or '').strip()
+                    sp_label = str(sp.get('label') or '').strip()
+                    if not 1 <= len(sp_id) <= 64 or sp_id in seen_sp_ids:
+                        errors.append(label+f'第 {sp_idx} 个得分点编号无效或重复')
+                        break
+                    if not 1 <= len(sp_label) <= 64 or any(ord(c) < 32 for c in sp_label) or sp_label in seen_sp_labels:
+                        errors.append(label+f'得分点名称“{sp_label or sp_idx}”无效或重复')
+                        break
+                    seen_sp_ids.add(sp_id)
+                    seen_sp_labels.add(sp_label)
+                    try:
+                        if not _has_at_most_two_decimals(sp.get('max_points', 0)):
+                            raise ValueError()
+                        sp_pts = cents(sp.get('max_points', 0))
+                        if sp_pts <= 0:
+                            raise ValueError()
+                        sp_step_val = sp.get('step', q.get('step', 0.5))
+                        if not _has_at_most_two_decimals(sp_step_val):
+                            raise ValueError()
+                        sp_step = cents(sp_step_val)
+                        if sp_step <= 0 or sp_pts % sp_step != 0:
+                            raise ValueError()
+                        sp_sum += sp_pts
+                    except (ValueError, TypeError, InvalidOperation, OverflowError):
+                        errors.append(label+f'得分点“{sp_label}”满分或步长无效，或满分不能被步长整除')
+                        break
+                else:
+                    if points is not None and sp_sum != points:
+                        errors.append(label+f'各得分点满分之和（{sp_sum / 100:g}）须等于本题满分（{q.get("points")}）')
         if q.get('type')=='subjective':
             if template.get('paper') in ('A3','A4'):
                 errors.extend(label+error for error in frame_errors(template,q))
@@ -147,7 +199,12 @@ def issues(template,complete=False,*,require_answers=True):
                 except (ValueError,TypeError,InvalidOperation,OverflowError):errors.append(label+'最大分差应大于0且不超过满分；原有含边界规则可设0')
             if q.get('style','line') not in ('line','grid','rich','none'):errors.append(label+'答题区样式无效')
             if q.get('style','line')=='line':
-                if 'lines' in q and (type(q['lines']) is not int or not 1<=q['lines']<=100):errors.append(label+'横线行数应为1至100')
+                if 'lines' in q and q['lines'] is not None and (type(q['lines']) is not int or not 1<=q['lines']<=100):errors.append(label+'横线行数应为1至100')
+                if 'line_fill' in q and q['line_fill'] is not None and type(q['line_fill']) is not bool:errors.append(label+'横线铺满开关无效')
+                if 'line_spacing' in q and q['line_spacing'] is not None:
+                    lsp = q['line_spacing']
+                    if type(lsp) not in (int,float) or not math.isfinite(lsp) or not 5<=lsp<=20:
+                        errors.append(label+'横线行距应为5至20毫米')
                 for r in regions:
                     if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not 1<=r['lines']<=100):
                         errors.append(label+'分区横线行数应为1至100')

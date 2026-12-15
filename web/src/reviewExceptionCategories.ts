@@ -5,7 +5,7 @@ export const reviewExceptionCategory = {
 } as const
 
 export type ReviewExceptionCategory = keyof typeof reviewExceptionCategory
-export const reviewExceptionOptions = Object.entries(reviewExceptionCategory).map(([value, label]) => ({ value, label }))
+export const reviewExceptionOptions = (Object.entries(reviewExceptionCategory) as [ReviewExceptionCategory, string][]).map(([value, label]) => ({ value, label }))
 
 export function reviewExceptionLabel(category?: ReviewExceptionCategory) {
   return category ? reviewExceptionCategory[category] || '未分类' : '未分类'

@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/reviewInteraction.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {focusScoreInput,scorePresets,previousReview,scoreInputError}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {focusScoreInput,scorePresets,previousReview,scoreInputError,isExceptionScoreInput,validateSplitScores}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const calls=[]
 const input={disabled:false,focus(options){calls.push(['focus',options])},select(){calls.push(['select'])}}
 focusScoreInput({querySelector(){return input}})
@@ -23,4 +23,23 @@ assert.equal(previousReview([],undefined),undefined)
 for(const value of ['20','-1','','+','9.999','2e0','3字','.3'])assert.ok(scoreInputError(value,10,.5),value)
 for(const value of ['0','0.5','.5','9.50','10'])assert.equal(scoreInputError(value,10,.5),'',value)
 assert.equal(scoreInputError('0.29',10,.01),'')
-console.log('Review interaction passed: focus/select without scroll, fractional presets, previous review ordering and boundaries')
+assert.equal(isExceptionScoreInput('-1'), true)
+assert.equal(isExceptionScoreInput(' -1 '), true)
+assert.equal(isExceptionScoreInput('1'), false)
+const spItems = [
+  { id: 'sp1', label: '(1)', max_points: 2, step: 0.5 },
+  { id: 'sp2', label: '(2)', max_points: 4, step: 0.5 },
+  { id: 'sp34', label: '(3)(4)', max_points: 6, step: 1 },
+]
+const missingOne = validateSplitScores(spItems, { sp1: '2', sp2: '3', sp34: '' })
+assert.equal(missingOne.valid, false)
+assert.equal(missingOne.exceptionTriggered, false)
+const allGood = validateSplitScores(spItems, { sp1: '2', sp2: '3.5', sp34: '5' })
+assert.equal(allGood.valid, true)
+assert.equal(allGood.total, 10.5)
+assert.deepEqual(allGood.numeric, { sp1: 2, sp2: 3.5, sp34: 5 })
+const exMiddle = validateSplitScores(spItems, { sp1: '2', sp2: '-1', sp34: '' })
+assert.equal(exMiddle.valid, false)
+assert.equal(exMiddle.exceptionTriggered, true)
+assert.equal(exMiddle.exceptionItemId, 'sp2')
+console.log('Review interaction passed: focus/select without scroll, fractional presets, previous review ordering, split scoring points and -1 exception trigger')

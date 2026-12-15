@@ -21,7 +21,7 @@ export function templateFontStack(template: Pick<Template, 'typography'>, kind: 
 export function templateFontSizePt(template: Pick<Template, 'font_size' | 'typography'>, kind: 'note' | 'subjective' = 'subjective'): number {
   const raw = kind === 'note' ? template.typography?.note_size : template.typography?.subjective_size
   if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(6, Math.min(36, raw))
-  const fallback = template.font_size ?? 9
+  const fallback = template.font_size ?? (kind === 'note' ? 13 : 8)
   return Math.max(6, Math.min(36, fallback))
 }
 
@@ -223,7 +223,7 @@ export function subjectiveHeaderHeightMm(
   return { headerTopMm: 6.0, extraHeightMm: subjectiveExtraHeightMm }
 }
 
-export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'style' | 'lines' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
+export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'image_box' | 'style' | 'lines' | 'line_spacing' | 'line_fill' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
   const fontSize = templateFontSizePt(template, 'subjective')
   const leading = template.leading ?? Math.max(fontSize, 18)
   const insetX = subjectiveInsetXMm(template)
@@ -234,16 +234,26 @@ export function subjectiveRequiredHeightMm(template: Template, question: Pick<Qu
   const trimmedHtml = trimNoteHtml(question.content_html || '')
   const textHeight = trimmedHtml ? measureHtmlHeightMm(trimmedHtml, Math.max(6, widthMm - 2 * insetX), fontSize, leading, true, fontCss) : 0
   const topPad = trimmedHtml ? subjectiveRichTopPadMm(trimmedHtml, fontSize, leading) : 0
-  const imageHeight = question.image_asset_id ? Math.max(0, question.image_height ?? 25) : 0
+  const hasImage = !!question.image_asset_id
+  const customBox = hasImage && question.image_box && typeof question.image_box.y === 'number' && typeof question.image_box.height === 'number' ? question.image_box : null
+  const imageHeight = hasImage && !customBox ? Math.max(0, question.image_height ?? 25) : 0
+  let baseHeight = headerTopMm + 2.5 + extraHeightMm + topPad + textHeight + imageHeight
+  if (customBox) baseHeight = Math.max(baseHeight, customBox.y + customBox.height + 1.5)
   const style = question.style || 'line'
   let answerHeight = 0
   if (style === 'line') {
-    const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-    answerHeight = lines * 8.5
+    if (question.line_fill) {
+      const spacing = typeof question.line_spacing === 'number' && Number.isFinite(question.line_spacing) ? clamp(question.line_spacing, 5, 20) : 8.5
+      const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
+      answerHeight = lines * spacing
+    } else {
+      const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
+      answerHeight = lines * 8.5
+    }
   } else if (style === 'grid') {
     answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
   }
-  return Math.ceil((headerTopMm + 2.5 + extraHeightMm + topPad + textHeight + imageHeight + answerHeight) * 1000) / 1000
+  return Math.ceil((baseHeight + answerHeight) * 1000) / 1000
 }
 
 export function uniformSubjectiveWidths(template: Template): Template {
@@ -450,4 +460,203 @@ export function initialNoteRegion(template: Template, currentPage: number, id = 
     html: '',
     overlay: true,
   }
+}
+
+export const AUTO_FORBIDDEN_MIN_GAP_MM = 34.0 // > 4 lines at 8.5mm/line
+
+export function computeAutoForbiddenRegions(template: Template): Region[] {
+  const sides = Math.max(1, template.sides || 1)
+  const fixed: Region[] = [
+    ...(template.questions || []).flatMap(q => q.regions || []),
+    ...(template.objective_groups || []).map(g => ({ page: g.page, x: g.x, y: g.y, width: g.width, height: g.height })),
+    ...(template.print_notes || []).filter(n => !isOverlayNote(n)).map(n => ({ page: n.page, x: n.x, y: n.y, width: n.width, height: n.height })),
+    ...(template.forbidden_regions || []).filter(r => !r.auto),
+  ]
+  const autoRegions: Region[] = []
+  for (let page = 1; page <= sides; page++) {
+    const cols = allColumnBounds(template, page)
+    for (const col of cols) {
+      const spans: [number, number][] = []
+      for (const item of fixed) {
+        if (item.page !== page) continue
+        if (item.width <= 0 || item.height <= 0 || item.x >= col.right - 0.05 || item.x + item.width <= col.left + 0.05) continue
+        const y0 = Math.max(col.top, item.y)
+        const y1 = Math.min(col.bottom, item.y + item.height)
+        if (y1 > y0) spans.push([y0, y1])
+      }
+      spans.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      const merged: [number, number][] = []
+      for (const [y0, y1] of spans) {
+        const last = merged[merged.length - 1]
+        if (last && y0 <= last[1] + 0.5) last[1] = Math.max(last[1], y1)
+        else merged.push([y0, y1])
+      }
+      let cursor = col.top
+      const gaps: [number, number][] = []
+      for (const [y0, y1] of merged) {
+        if (y0 > cursor) gaps.push([cursor, y0])
+        cursor = Math.max(cursor, y1)
+      }
+      if (col.bottom > cursor) gaps.push([cursor, col.bottom])
+      for (const [g0, g1] of gaps) {
+        if (g1 - g0 > AUTO_FORBIDDEN_MIN_GAP_MM) {
+          const padTop = g0 <= col.top + 0.05 ? 1.0 : 1.5
+          const padBot = g1 >= col.bottom - 0.05 ? 1.0 : 1.5
+          const fy = round3(g0 + padTop)
+          const fh = round3(g1 - padBot - fy)
+          if (fh >= 8 && col.width >= 10) {
+            autoRegions.push({ page, x: col.left, y: fy, width: col.width, height: fh, auto: true })
+          }
+        }
+      }
+    }
+  }
+  return autoRegions
+}
+
+export function syncAutoForbiddenRegions(template: Template): Region[] {
+  const manual = (template.forbidden_regions || []).filter(r => !r.auto)
+  if (!template.auto_forbidden_regions) return manual
+  return [...manual, ...computeAutoForbiddenRegions({ ...template, forbidden_regions: manual })]
+}
+
+type ColumnSlot = ReturnType<typeof columnBounds> & { page: number }
+
+function allSlots(template: Template): ColumnSlot[] {
+  const sides = Math.max(1, template.sides || 1)
+  const out: ColumnSlot[] = []
+  for (let p = 1; p <= sides; p++) {
+    for (const col of allColumnBounds(template, p)) {
+      out.push({ ...col, page: p })
+    }
+  }
+  return out
+}
+
+function slotIndexFor(slots: ColumnSlot[], page: number, x: number): number {
+  let best = 0
+  let bestDist = Infinity
+  for (let i = 0; i < slots.length; i++) {
+    if (slots[i].page !== page) continue
+    const dist = Math.abs(slots[i].left - x)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = i
+    }
+  }
+  return best
+}
+
+function slotObstacles(template: Template, qid: string, slot: ColumnSlot): { y0: number; y1: number }[] {
+  const items: Region[] = [
+    ...(template.questions || []).filter(q => q.id !== qid).flatMap(q => q.regions || []),
+    ...(template.objective_groups || []).map(g => ({ page: g.page, x: g.x, y: g.y, width: g.width, height: g.height })),
+    ...(template.print_notes || []).filter(n => !isOverlayNote(n)).map(n => ({ page: n.page, x: n.x, y: n.y, width: n.width, height: n.height })),
+    ...(template.forbidden_regions || []).filter(r => !r.auto),
+  ]
+  return items
+    .filter(r => r.page === slot.page && r.x < slot.right - 0.05 && r.x + r.width > slot.left + 0.05)
+    .map(r => ({ y0: r.y, y1: r.y + r.height }))
+    .sort((a, b) => a.y0 - b.y0)
+}
+
+function splitAcrossSlotsFromAnchor(
+  template: Template,
+  qid: string,
+  startSlotIdx: number,
+  startY: number,
+  totalHeight: number,
+  minFirstH: number,
+): Region[] {
+  const slots = allSlots(template)
+  if (!slots.length) return []
+  const targetTotal = Math.max(12, round3(totalHeight))
+  let remaining = targetTotal
+  const result: Region[] = []
+  for (let idx = Math.max(0, startSlotIdx); idx < slots.length && remaining > 0.005; idx++) {
+    const slot = slots[idx]
+    const obs = slotObstacles(template, qid, slot)
+    let y = clamp(idx === startSlotIdx ? startY : slot.top, slot.top, Math.max(slot.top, slot.bottom - 12))
+    const needMin = result.length === 0 ? Math.min(targetTotal, minFirstH) : Math.min(12, remaining)
+    for (const o of obs) {
+      if (o.y0 < y + needMin && o.y1 > y) y = o.y1 + 1.0
+    }
+    let nextTop = slot.bottom
+    for (const o of obs) {
+      if (o.y0 >= y) {
+        nextTop = Math.min(nextTop, o.y0 - 1.0)
+        break
+      }
+    }
+    const avail = Math.max(0, nextTop - y)
+    if (avail + 0.005 < needMin && idx < slots.length - 1) continue
+    let segH = round3(Math.min(remaining, idx === slots.length - 1 ? Math.max(avail, remaining) : avail))
+    if (remaining - segH > 0.005 && remaining - segH < 12 && segH - (12 - (remaining - segH)) >= needMin) {
+      segH = round3(remaining - 12)
+    }
+    segH = Math.max(8, segH)
+    result.push({
+      page: slot.page,
+      x: slot.left,
+      y: round3(y),
+      width: slot.width,
+      height: segH,
+      min_height: segH,
+      anchor_page: slot.page,
+      anchor_x: slot.left,
+      anchor_y: round3(y),
+    })
+    remaining = round3(remaining - segH)
+  }
+  if (result.length > 1) {
+    const finalTotal = round3(result.reduce((s, r) => s + r.height, 0))
+    return result.map(r => ({ ...r, auto_split: true, total_height: finalTotal }))
+  }
+  return result
+}
+
+export function moveLinkedSplitRegions(
+  template: Template,
+  question: Question,
+  regionIndex: number,
+  targetRect: Region,
+  resize: boolean,
+): Region[] {
+  const existing = question.regions || []
+  const oldSeg = existing[regionIndex]
+  if (!oldSeg) return existing
+  const slots = allSlots(template)
+  if (!slots.length) return existing
+  const minFirstH = Math.max(18, Math.min(24, subjectiveRequiredHeightMm(template, { ...question, lines: 1, line_fill: true }, slots[0].width)))
+  const currentTotal =
+    existing.length > 1 && typeof existing[0].total_height === 'number' && existing[0].total_height > 0
+      ? existing[0].total_height
+      : existing.reduce((s, r) => s + r.height, 0)
+
+  if (resize) {
+    const deltaH = targetRect.height - oldSeg.height
+    const nextTotal = Math.max(minFirstH, round3(currentTotal + deltaH))
+    const anchor = existing[0]
+    const anchorIdx = slotIndexFor(slots, anchor.page, anchor.x)
+    const split = splitAcrossSlotsFromAnchor(template, question.id, anchorIdx, anchor.y, nextTotal, minFirstH)
+    return split.length ? split : existing
+  }
+
+  if (regionIndex === 0) {
+    const targetIdx = slotIndexFor(slots, targetRect.page, targetRect.x)
+    const split = splitAcrossSlotsFromAnchor(template, question.id, targetIdx, targetRect.y, currentTotal, minFirstH)
+    return split.length ? split : existing
+  }
+
+  // Dragging a continuation segment shifts the anchor proportionally so both ends move in sync while total height stays constant.
+  const oldIdx = slotIndexFor(slots, oldSeg.page, oldSeg.x)
+  const newIdx = slotIndexFor(slots, targetRect.page, targetRect.x)
+  const dy = targetRect.y - oldSeg.y
+  const anchor = existing[0]
+  const anchorIdx = slotIndexFor(slots, anchor.page, anchor.x)
+  const shiftedAnchorIdx = clamp(anchorIdx + (newIdx - oldIdx), 0, slots.length - 1)
+  const shiftedSlot = slots[shiftedAnchorIdx]
+  const nextAnchorY = clamp(anchor.y + dy, shiftedSlot.top, Math.max(shiftedSlot.top, shiftedSlot.bottom - minFirstH))
+  const split = splitAcrossSlotsFromAnchor(template, question.id, shiftedAnchorIdx, nextAnchorY, currentTotal, minFirstH)
+  return split.length ? split : existing
 }

@@ -5,7 +5,7 @@ import { Button } from './Button'
 import { newQuestion, type Question, type SubjectiveGroupItem, type Template } from './api'
 import { buildContinuousGroupHtml } from './fillBlankFormat'
 import { mergeToSubjectiveGroup } from './mergeQuestions'
-import { compareQuestionNumbers, majorQuestionGroup, nextQuestionNumber, parseQuestionNumbers, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
+import { compareQuestionNumbers, isMajorQuestionNumber, nextQuestionNumber, parseQuestionNumbers, questionAllNumbers, questionNumberStr } from './questionNumbers'
 import { initialSubjectiveRegion, syncSubjectiveQuestionHeights } from './sheetRegions'
 
 const { Text } = Typography
@@ -49,28 +49,19 @@ export function SubjectiveGroupBar({
   const eligibleExisting = useMemo(
     () =>
       template.questions
-        .filter(q => q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length)
+        .filter(q => q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length && isMajorQuestionNumber(q.number))
         .sort((a, b) => compareQuestionNumbers(a.number, b.number)),
     [template.questions],
   )
-
-  const autoGroups = useMemo(() => {
-    const byMajor = new Map<number, { major: number; label: string; items: Question[] }>()
-    for (const q of eligibleExisting) {
-      const grp = majorQuestionGroup(q)
-      if (!grp.isSub || grp.major === null) continue
-      const entry = byMajor.get(grp.major) || { major: grp.major, label: grp.label, items: [] }
-      entry.items.push(q)
-      byMajor.set(grp.major, entry)
-    }
-    return [...byMajor.values()].filter(g => g.items.length >= 2).sort((a, b) => a.major - b.major)
-  }, [eligibleExisting])
 
   const parsedPreview = useMemo(() => {
     if (!numbersText.trim()) return { numbers: [] as (number | string)[], error: '' }
     try {
       const numbers = parseQuestionNumbers(numbersText)
-      if (numbers.length < 2) return { numbers, error: '主观题组至少包含 2 个小题' }
+      if (numbers.length < 2) return { numbers, error: '主观题组至少包含 2 道大题' }
+      if (numbers.some(n => !isMajorQuestionNumber(n))) {
+        return { numbers, error: '主观题组仅用于大题间合组给分（请使用正整数题号，如 1-3 或 17,18）；大题内小问请在题目设置中配置「得分点」' }
+      }
       const existing = new Set(template.questions.flatMap(questionAllNumbers).map(questionNumberStr))
       const dup = numbers.filter(n => existing.has(questionNumberStr(n)))
       if (dup.length) return { numbers, error: `题号重复：${dup.join('、')}` }
@@ -179,22 +170,6 @@ export function SubjectiveGroupBar({
     message.success(`已创建主观题组 ${items[0].number}–${items[items.length - 1].number}，双击框内可用填空生成器微调排版`)
   }
 
-  function mergeAutoGroup(items: Question[]) {
-    try {
-      const merged = mergeToSubjectiveGroup(template.questions, items.map(i => i.id))
-      const ids = new Set(items.map(i => i.id))
-      const filtered = template.questions.filter(q => !ids.has(q.id))
-      const insertAt = template.questions.findIndex(q => ids.has(q.id))
-      filtered.splice(Math.max(0, insertAt), 0, merged)
-      const synced = syncSubjectiveQuestionHeights({ ...template, questions: filtered }, new Set([merged.id]))
-      onApplyQuestions(synced.questions, merged.id, merged.regions[0]?.page)
-      onSelectQuestion(merged.id, merged.regions[0]?.page)
-      message.success(`已将 ${items.map(i => i.number).join('、')} 合并为单框主观题组`)
-    } catch (err) {
-      message.warning((err as Error).message)
-    }
-  }
-
   const okDisabled =
     createMode === 'range'
       ? !!parsedPreview.error || parsedPreview.numbers.length < 2
@@ -205,18 +180,6 @@ export function SubjectiveGroupBar({
       <Button size="small" icon={<PlusOutlined />} disabled={disabled} onClick={openCreate}>
         新建主观题组
       </Button>
-      {!disabled && autoGroups.length > 0 && (
-        <div className="question-batch-bar" style={{ width: '100%' }}>
-          <Space wrap size={6}>
-            <Text style={{ fontSize: 12 }}>按大题号识别到可扩展题组：</Text>
-            {autoGroups.map(g => (
-              <Button key={g.major} size="small" type="link" style={{ paddingInline: 4 }} onClick={() => mergeAutoGroup(g.items)}>
-                合并 {g.label}（{g.items.sort((a, b) => questionSortKey(a.number)[0] - questionSortKey(b.number)[0] || (questionSortKey(a.number)[1] ?? 0) - (questionSortKey(b.number)[1] ?? 0)).map(i => i.number).join('、')}）
-              </Button>
-            ))}
-          </Space>
-        </div>
-      )}
       <Modal
         title="新建单框主观题组"
         open={open}
@@ -240,20 +203,20 @@ export function SubjectiveGroupBar({
           <Alert
             type="info"
             showIcon
-            message="适合英语填空（如 56–65）或连续小问：整块在同一框内编辑、整框拖动，阅卷时可在分配池自由拆合给分。"
+            message="仅用于大题间合组给分（如 1、2、3 题或 56–65 题）：整块在同一框内编辑与拖动，在分配池自由拆合给分；大题内小问请使用题目设置中的「得分点」。"
           />
 
           {createMode === 'range' ? (
             <Form layout="vertical">
               <Form.Item
-                label="题号范围或列表"
+                label="大题号范围或列表"
                 validateStatus={parsedPreview.error ? 'error' : undefined}
-                help={parsedPreview.error || `支持 56-65、26.1-26.4、1.1,1.2；已识别 ${parsedPreview.numbers.length} 空`}
+                help={parsedPreview.error || `支持 1-3、17,18、56-65；已识别 ${parsedPreview.numbers.length} 题`}
               >
                 <Input
                   value={numbersText}
                   onChange={e => setNumbersText(e.target.value)}
-                  placeholder="如 56-65 或 26.1-26.3"
+                  placeholder="如 17-19 或 56-65"
                 />
               </Form.Item>
               <Space wrap size={16}>

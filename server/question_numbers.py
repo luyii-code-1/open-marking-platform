@@ -63,6 +63,14 @@ def is_valid_question_number(value):
     return False
 
 
+def is_major_question_number(value):
+    """Return True if value represents a positive integer major question number (no decimal parts)."""
+    if isinstance(value, bool):
+        return False
+    norm = normalize_question_number(value)
+    return type(norm) is int and 1 <= norm <= 999999
+
+
 def question_number_str(value):
     return '' if value is None else str(value)
 

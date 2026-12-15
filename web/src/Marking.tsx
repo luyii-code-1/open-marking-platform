@@ -8,7 +8,8 @@ import { useAction } from './useAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Progress, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
-import { focusScoreInput, previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
+import { focusScoreInput, isExceptionScoreInput, previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
+import { reviewExceptionOptions } from './reviewExceptionCategories'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { cacheReview, enqueueReview, forgetReview, getReview, hasUnsentReview, listReviews, ReviewStateError, saveReviewDraft, settleReviewWrites, type ReviewRecord } from './reviewStore'
 import { useUnsavedChanges } from './useNavigation'
@@ -27,8 +28,8 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const [scoreText,setScoreText]=useState(''),[scoreError,setScoreError]=useState('')
   const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
   const [activeSplitId, setActiveSplitId] = useState<string>('')
-  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 2 ? task.split_items : []
-  const isSplit = splitItems.length >= 2
+  const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 1 ? task.split_items : []
+  const isSplit = splitItems.length >= 1
   const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
   const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim()!==''&&Number.isFinite(Number(scoreText))?Number(scoreText):null)
   const [step, setStep] = useState(.5), [error, setError] = useState(''), [skipWarn, setSkipWarn] = useState(false), [automatic, setAutomatic] = useState(true), [osd, setOsd] = useState<{text:string}|null>(null), [zoom, setZoom] = useState(1), [contrast, setContrast] = useState(1)
@@ -62,6 +63,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const [regradeError, setRegradeError] = useState('')
   const startingRegrade = action.pending === 'regrade'
   const [reportTaskId,setReportTaskId]=useState('')
+  const [reportQuickTrigger, setReportQuickTrigger] = useState(false)
   const overlayOpen=historyOpen||settingsOpen||progressOpen||fullSheetOpen||!!reportTaskId
   function refocusScore(){requestAnimationFrame(()=>{if(!overlayOpen&&!reported)focusScoreInput(scoreRef.current)})}
   useLayoutEffect(()=>{
@@ -78,7 +80,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     ++saveVersion.current;submitted.current=null;started.current=Date.now();setTemplateId(row.template.id);setQuestionId(row.question.id);setTask(row.task)
     setReportedRecord(null)
     const items: SplitItem[] = row.task.scoring_mode === 'split' && Array.isArray(row.task.split_items) ? row.task.split_items : []
-    if (items.length >= 2) {
+    if (items.length >= 1) {
       const nextSub: Record<string, string> = {}
       const serverSub = row.task.sub_scores && typeof row.task.sub_scores === 'object' ? row.task.sub_scores : {}
       for (const it of items) {
@@ -107,6 +109,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     const draft=displayedDraft.current
     if(draft?.task.id===id)void forgetReview(draft).catch(e=>setError((e as Error).message))
     void progress.reload()
+    if (automatic && !workspace.offline && !published) {
+      setOsd({ text: '已挂起异常卷' })
+      void advance(id)
+    }
   }
   useEffect(()=>{if(initialTemplateId||!workspace.ready||restored.current)return;restored.current=true;const drafts=workspace.records.filter(r=>r.status==='draft'&&(!groupId||r.template.group_id===groupId));const row=drafts.find(hasUnsentReview)||drafts.at(-1);if(row)showRecord(row)},[workspace.ready,workspace.records,groupId])
 
@@ -182,9 +188,13 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     if(!task||!editable)return
     const raw=text.trim(),score=raw&&Number.isFinite(Number(raw))?Number(raw):null
     setScoreText(text);setSkipWarn(false);setSaveState('正在保存本地草稿')
-    setScoreError(raw&&question?scoreInputError(text,effectivePoints,effectiveStep):'')
+    if (isExceptionScoreInput(text)) {
+      setScoreError('已输入 -1：按 Enter 或点击评分将触发异常卷挂起确认')
+    } else {
+      setScoreError(raw&&question?scoreInputError(text,effectivePoints,effectiveStep):'')
+    }
     const version=++saveVersion.current
-    void saveReviewDraft(workspace.user.id,task.id,score,text,task.score_revision??0).then(saved=>{
+    void saveReviewDraft(workspace.user.id,task.id,isExceptionScoreInput(text)?null:score,text,task.score_revision??0).then(saved=>{
       if(version===saveVersion.current){displayedDraft.current=saved;setSaveState('本地草稿已保存')}
     }).catch(e=>{
       if(version===saveVersion.current){setSaveState(e instanceof ReviewStateError?'':'本地保存失败');setError((e as Error).message)}
@@ -206,6 +216,16 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       if (version === saveVersion.current) { setSaveState(e instanceof ReviewStateError ? '' : '本地保存失败'); setError((e as Error).message) }
     })
   }
+  function triggerExceptionModalFromInput() {
+    if (!task) return
+    if (workspace.offline) {
+      setError('离线模式下暂不支持上报异常卷，请恢复联网后再试')
+      return
+    }
+    if (!reportable) return
+    setReportQuickTrigger(true)
+    setReportTaskId(task.id)
+  }
   async function submit() {
     if(!task||!editable||submitted.current===task.id)return
     if(!question)return
@@ -213,6 +233,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     let numericSub: Record<string, number> | undefined
     if (isSplit) {
       const check = validateSplitScores(splitItems, subScoresText)
+      if (check.exceptionTriggered) {
+        triggerExceptionModalFromInput()
+        return
+      }
       if (!check.valid || check.total === null || !check.numeric) {
         setScoreError(check.summaryError)
         const bad = splitItems.find(it => check.itemErrors[it.id] || !(subScoresText[it.id] ?? '').trim())
@@ -225,6 +249,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       finalValue = check.total
       numericSub = check.numeric
     } else {
+      if (isExceptionScoreInput(scoreText)) {
+        triggerExceptionModalFromInput()
+        return
+      }
       const issue=scoreInputError(scoreText,effectivePoints,effectiveStep)
       if(issue||finalValue===null){setScoreError(issue);refocusScore();return}
     }
@@ -325,7 +353,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
         <Button icon={<BarChartOutlined/>} disabled={!question} onClick={()=>setProgressOpen(true)}>进度</Button>
         {task&&question&&<Dropdown disabled={!task||workspace.offline} menu={{items:[
           {key:'full-sheet',label:'查看全卷',onClick:()=>setFullSheetOpen(true)},
-          {key:'report-exception',label:'报告异常卷',disabled:!reportable,onClick:()=>setReportTaskId(task.id)},
+          {key:'report-exception',label:'报告异常卷',disabled:!reportable,onClick:()=>{setReportQuickTrigger(false);setReportTaskId(task.id)}},
         ]}}><Button icon={<MoreOutlined/>} disabled={!task||workspace.offline}>更多</Button></Dropdown>}
         <Button icon={<SettingOutlined/>} onClick={()=>setSettingsOpen(true)}>设置</Button>
       </Space>
@@ -394,6 +422,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
                         onPressEnter={e => {
                           e.preventDefault()
                           if (e.nativeEvent.isComposing || e.repeat) return
+                          if (isExceptionScoreInput(subScoresText[item.id] ?? '') || splitValidation?.exceptionTriggered) {
+                            triggerExceptionModalFromInput()
+                            return
+                          }
                           const nextItem = splitItems[idx + 1]
                           if (nextItem) {
                             setActiveSplitId(nextItem.id)
@@ -514,7 +546,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <Space direction="vertical" size={20} style={{width:'100%'}}><label>评分步进 <InputNumber aria-label="评分步进" min={.01} max={10} value={step} onChange={n=>setStep(n||.5)}/></label><Typography.Text type="secondary">预设分值只填入给分框，按 Enter 或“评分”后提交。</Typography.Text>
       {admin&&group&&subject&&project&&<Button href={examPath({projectId:project.id,subjectId:subject.id,gradeId:group.grade_id,groupId:group.id,section:'marking'})}>阅卷分配</Button>}</Space>
     </Drawer>
-    <MarkingExceptionReport taskId={reportTaskId} onClose={()=>setReportTaskId('')} onReported={showReported}
+    <MarkingExceptionReport taskId={reportTaskId} defaultCategory={reportQuickTrigger ? reviewExceptionOptions[0]?.value : undefined} quickSubmit={reportQuickTrigger} onClose={()=>{setReportTaskId('');setReportQuickTrigger(false)}} onReported={showReported}
       beforeReport={()=>settleReviewWrites(workspace.user.id)} afterClose={refocusScore}/>
     <FullSheetViewer taskId={task?.id||''} open={fullSheetOpen} onClose={()=>setFullSheetOpen(false)} afterClose={refocusScore}/>
   </div>

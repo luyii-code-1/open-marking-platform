@@ -40,10 +40,10 @@ export function TemplateLayoutPanel({
           icon={<ReloadOutlined />}
           disabled={disabled}
           onClick={() => {
-            const baseSize = value.font_size ?? 13
             onChange({
-              typography: defaultRecommendedTypography(baseSize),
-              leading: Math.max(baseSize, 26),
+              font_size: 8,
+              typography: defaultRecommendedTypography(13, 8),
+              leading: 24,
             })
           }}
         >

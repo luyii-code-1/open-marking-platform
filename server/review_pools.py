@@ -43,6 +43,54 @@ def pool_label(template, assignment):
     return format_number_ranges(all_nums, range_sep='～') or '、'.join(question_label(q) for q in members)
 
 
+def question_scoring_point_items(question, *, include_question_prefix=False):
+    """Expand `question['scoring_points']` into normalized `split_items` entries."""
+    raw = question.get('scoring_points') if isinstance(question, dict) else None
+    if not isinstance(raw, list) or not raw:
+        return []
+    qlabel = question_label(question)
+    default_step = question.get('step', 0.5)
+    out = []
+    for idx, sp in enumerate(raw, 1):
+        if not isinstance(sp, dict):
+            continue
+        sp_id = str(sp.get('id') or f'sp-{idx}').strip()
+        sp_label = str(sp.get('label') or f'得分点{idx}').strip()
+        if include_question_prefix and qlabel:
+            display_label = f'{qlabel}{sp_label}' if sp_label.startswith(('(', '（')) else f'{qlabel}·{sp_label}'
+        else:
+            display_label = sp_label
+        out.append({
+            'id': f"{question['id']}:sp:{sp_id}" if include_question_prefix else sp_id,
+            'label': display_label,
+            'max_points': float(sp.get('max_points', 0)),
+            'step': float(sp.get('step', default_step)),
+            'question_ids': [question['id']],
+            'scoring_point_id': sp_id,
+        })
+    return out
+
+
+def _auto_split_items_for_members(members):
+    if not any(isinstance(q.get('scoring_points'), list) and q['scoring_points'] for q in members):
+        return []
+    multi = len(members) > 1
+    out = []
+    for q in members:
+        sp_items = question_scoring_point_items(q, include_question_prefix=multi)
+        if sp_items:
+            out.extend(sp_items)
+        else:
+            out.append({
+                'id': f"q-{q['id']}",
+                'label': question_label(q),
+                'max_points': float(q.get('points', 0)),
+                'step': float(q.get('step', 0.5)),
+                'question_ids': [q['id']],
+            })
+    return out
+
+
 def pool_effective_config(template, assignment):
     members = pool_questions(template, assignment)
     if not members:
@@ -69,6 +117,16 @@ def pool_effective_config(template, assignment):
     if scoring_mode not in ('unified', 'split'):
         scoring_mode = 'unified'
     split_items = list(assignment.get('split_items') or []) if scoring_mode == 'split' else []
+    if scoring_mode == 'unified' or not split_items:
+        auto_items = _auto_split_items_for_members(members)
+        if auto_items:
+            scoring_mode = 'split'
+            split_items = auto_items
+            sp_steps = [cents(it.get('step', 0.5)) for it in split_items if cents(it.get('step', 0.5)) > 0]
+            if sp_steps:
+                g = math.gcd(*sp_steps)
+                if g > 0 and total_cents % g == 0:
+                    step = round(g / 100, 2)
     regions = []
     for q in members:
         for r in q.get('regions', []):
@@ -192,9 +250,13 @@ def validate_pool_assignment(db, template, assignment):
     total_cents = sum(cents(q['points']) for q in members)
     if scoring_mode == 'split':
         raw_items = assignment.get('split_items')
-        if not isinstance(raw_items, list) or len(raw_items) < 2 or len(raw_items) > 100:
-            raise HTTPException(422, '独立分项给分至少需要 2 个给分项')
+        has_sp_source = any(isinstance(raw, dict) and raw.get('scoring_point_id') for raw in (raw_items or ()))
+        min_items = 1 if has_sp_source else 2
+        if not isinstance(raw_items, list) or len(raw_items) < min_items or len(raw_items) > 100:
+            raise HTTPException(422, f'独立分项给分至少需要 {min_items} 个给分项')
         seen_ids = set()
+        seen_whole_qids = set()
+        sp_cents_by_qid = {}
         seen_bound_qids = set()
         cleaned_items = []
         sum_cents = 0
@@ -224,20 +286,36 @@ def validate_pool_assignment(db, template, assignment):
                 'max_points': round(max_cents / 100, 2),
                 'step': round(step_cents / 100, 2),
             }
+            sp_id = str(raw.get('scoring_point_id') or '').strip()
+            if sp_id:
+                item['scoring_point_id'] = sp_id
             if raw.get('question_ids'):
                 bqids = list(dict.fromkeys(str(x) for x in raw['question_ids'] if isinstance(x, str)))
                 if any(qid not in qset for qid in bqids):
                     raise HTTPException(422, f'给分项“{slabel}”关联的题目不在当前分配池内')
-                if any(qid in seen_bound_qids for qid in bqids):
-                    raise HTTPException(422, f'同一题目不能重复关联到多个给分项')
-                seen_bound_qids.update(bqids)
-                if sum(cents(q_map[qid]['points']) for qid in bqids) != max_cents:
-                    raise HTTPException(422, f'给分项“{slabel}”的分值须与关联题目满分一致')
+                if sp_id:
+                    if len(bqids) != 1:
+                        raise HTTPException(422, f'得分点“{slabel}”须关联单个所属大题')
+                    target_qid = bqids[0]
+                    if target_qid in seen_whole_qids:
+                        raise HTTPException(422, '同一题目不能既整题关联又拆分为得分点')
+                    sp_cents_by_qid[target_qid] = sp_cents_by_qid.get(target_qid, 0) + max_cents
+                    seen_bound_qids.add(target_qid)
+                else:
+                    if any(qid in seen_bound_qids or qid in sp_cents_by_qid for qid in bqids):
+                        raise HTTPException(422, '同一题目不能重复关联到多个给分项')
+                    seen_whole_qids.update(bqids)
+                    seen_bound_qids.update(bqids)
+                    if sum(cents(q_map[qid]['points']) for qid in bqids) != max_cents:
+                        raise HTTPException(422, f'给分项“{slabel}”的分值须与关联题目满分一致')
                 item['question_ids'] = bqids
             if raw.get('item_numbers'):
                 item['item_numbers'] = list(raw['item_numbers'])
             cleaned_items.append(item)
             sum_cents += max_cents
+        for target_qid, sp_sum in sp_cents_by_qid.items():
+            if sp_sum != cents(q_map[target_qid]['points']):
+                raise HTTPException(422, f'第 {q_map[target_qid].get("number")} 题各得分点满分之和须等于该题满分')
         if sum_cents != total_cents:
             raise HTTPException(422, f'各给分项满分之和（{sum_cents / 100:g}）须等于分配池总满分（{total_cents / 100:g}）')
         if crosses_sections:
@@ -384,15 +462,23 @@ def persist_pool_results(db, submission_id, template, assignment, pool_cfg, fina
         (submission_id, anchor_qid, final_total, sub_json),
     )
     if pool_cfg.get('scoring_mode') == 'split' and len(pool_cfg['question_ids']) > 1:
+        member_totals = {}
+        member_has_parts = {}
         for it in pool_cfg['split_items']:
             bqids = it.get('question_ids') or []
             if len(bqids) == 1 and bqids[0] != anchor_qid:
-                val = final_sub.get(it['id']) if final_sub is not None else None
-                db.execute(
-                    'INSERT INTO review_results(submission_id, question_id, final_cents, sub_scores_json) VALUES(?,?,?,NULL) '
-                    'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
-                    (submission_id, bqids[0], val),
-                )
+                qid = bqids[0]
+                if final_sub is not None and it['id'] in final_sub:
+                    member_totals[qid] = member_totals.get(qid, 0) + int(final_sub[it['id']])
+                    member_has_parts[qid] = True
+                elif final_sub is None:
+                    member_totals.setdefault(qid, None)
+        for qid, val in member_totals.items():
+            db.execute(
+                'INSERT INTO review_results(submission_id, question_id, final_cents, sub_scores_json) VALUES(?,?,?,NULL) '
+                'ON CONFLICT(submission_id,question_id) DO UPDATE SET final_cents=excluded.final_cents',
+                (submission_id, qid, val if (member_has_parts.get(qid) or final_sub is None) else None),
+            )
 
 
 def _split_unit_label(cfg, it, idx, used_labels):
@@ -401,6 +487,8 @@ def _split_unit_label(cfg, it, idx, used_labels):
     is_explicit_num = bool(raw_lbl) and raw_lbl[0].isdigit() and not any(w in raw_lbl for w in ('问', '空', '步', '项'))
     if is_explicit_num and (not pool_lbl or raw_lbl == pool_lbl or pool_lbl in raw_lbl or raw_lbl not in used_labels):
         candidate = raw_lbl
+    elif raw_lbl and raw_lbl.startswith(('(', '（')) and pool_lbl and not raw_lbl.startswith(pool_lbl):
+        candidate = f'{pool_lbl}{raw_lbl}'
     elif raw_lbl:
         candidate = f'{pool_lbl}·{raw_lbl}' if pool_lbl and raw_lbl != pool_lbl else raw_lbl
     else:
@@ -430,6 +518,32 @@ def result_columns_for_template(template, assignments):
         qid = q['id']
         a = assign_by_member.get(qid)
         if a is None:
+            sp_items = question_scoring_point_items(q, include_question_prefix=False)
+            if sp_items:
+                fake_cfg = {'anchor_id': qid, 'label': question_label(q)}
+                for idx, it in enumerate(sp_items, 1):
+                    col_id = f"{qid}:split:{it['id']}"
+                    col_label = _split_unit_label(fake_cfg, it, idx, used_labels)
+                    q_obj = {
+                        **q,
+                        'id': col_id,
+                        'points': it['max_points'],
+                        '_pool_label': col_label,
+                        '_pool_note': '得分点',
+                        '_split_item_id': it['id'],
+                        '_split_index': idx,
+                    }
+                    entries.append({
+                        'kind': 'split_question',
+                        'question': q_obj,
+                        'label': col_label,
+                        'anchor_id': qid,
+                        'split_item_id': it['id'],
+                        'member_ids': [qid],
+                        'points': it['max_points'],
+                        'assignment': None,
+                    })
+                continue
             lbl = question_label(q)
             used_labels.add(lbl)
             entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': None})
@@ -440,13 +554,14 @@ def result_columns_for_template(template, assignments):
         cfg = pool_effective_config(template, a)
         if not cfg:
             continue
-        if cfg['scoring_mode'] == 'split' and len(cfg['split_items']) >= 2:
+        if cfg['scoring_mode'] == 'split' and len(cfg['split_items']) >= 1:
             for idx, it in enumerate(cfg['split_items'], 1):
                 bqids = it.get('question_ids') or []
                 member_ids = bqids if bqids else list(cfg['question_ids'])
                 base_q = next((m for m in cfg['members'] if m['id'] == member_ids[0]), cfg['members'][0])
                 is_direct_single = (
                     len(bqids) == 1
+                    and not it.get('scoring_point_id')
                     and not base_q.get('group_items')
                     and question_label(base_q) not in used_labels
                 )

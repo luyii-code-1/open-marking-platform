@@ -1,5 +1,5 @@
 import type {Question, QuestionNumber, QuestionPart, Region, SubjectiveGroupItem} from './api'
-import { compareQuestionNumbers, formatQuestionRanges, questionNumberStr } from './questionNumbers'
+import { compareQuestionNumbers, formatQuestionRanges, isMajorQuestionNumber, questionNumberStr } from './questionNumbers'
 
 export function questionNumbers(q: Pick<Question,'parts'|'group_items'|'number'>): QuestionNumber[] {
   if (q.group_items?.length) return q.group_items.map(i => i.number)
@@ -28,6 +28,9 @@ export function mergeToSubjectiveGroup(rows:Question[], ids:string[]): Question 
   const selected = rows.filter(q => ids.includes(q.id)).sort((a, b) => compareQuestionNumbers(a.number, b.number))
   if (selected.length < 2 || selected.some(q => q.type !== 'subjective' || q.parts || q.print_parts || q.group_items?.length)) {
     throw Error('请选择至少两道独立主观题')
+  }
+  if (selected.some(q => !isMajorQuestionNumber(q.number))) {
+    throw Error('主观题组仅用于大题间合组给分（请使用正整数题号）；大题内小问请在题目设置中配置「得分点」')
   }
   const first = selected[0]
   const group_items: SubjectiveGroupItem[] = selected.map(q => ({

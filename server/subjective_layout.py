@@ -26,7 +26,24 @@ def trim_note_html(html):
     return clean.strip()
 
 
-def required_height(question,width,template,*,for_validation=False):
+AUTO_FORBIDDEN_MIN_GAP_MM = 34.0  # > 4 lines at 8.5mm/line
+
+
+def _line_spacing_mm(question):
+    raw = question.get('line_spacing', 8.5)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+        return max(5.0, min(20.0, float(raw)))
+    return 8.5
+
+
+def _custom_image_bottom_mm(question):
+    box = question.get('image_box')
+    if isinstance(box, dict) and all(isinstance(box.get(k), (int, float)) and math.isfinite(box[k]) for k in ('x', 'y', 'width', 'height')):
+        return max(0.0, float(box['y']) + float(box['height']))
+    return None
+
+
+def required_height(question,width,template,*,for_validation=False,has_region=True):
     from .objective_groups import subjective_header_height
     from .paper import resolve_typography, subjective_rich_top_pad_mm, text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
@@ -47,16 +64,136 @@ def required_height(question,width,template,*,for_validation=False):
     subj_opts = text_layout_options(template, 'subjective')
     text=layout(content_html,max(1.0,width-2*inset_x)*mm,10000*mm,**subj_opts)/mm if content_html else 0
     top_pad = 0.0 if for_validation else subjective_rich_top_pad_mm(content_html, subj_opts['font_size'], subj_opts['leading'])
-    image=question.get('image_height',25) if question.get('image_asset_id') else 0
+    has_image = bool(question.get('image_asset_id'))
+    custom_bottom = _custom_image_bottom_mm(question) if has_image else None
+    image=0 if (not has_image or custom_bottom is not None) else question.get('image_height',25)
     if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
+    base_h = header_top + 2.5 + note_extra + top_pad + text + image
+    if custom_bottom is not None:
+        base_h = max(base_h, custom_bottom + 1.5)
     style=question.get('style','line')
     answer=0
     if style=='line':
-        lines=question.get('lines',5)
-        if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
-        answer=(lines-1)*7.2 if for_validation else lines*8.5
+        if question.get('line_fill') is True:
+            spacing = _line_spacing_mm(question)
+            if for_validation or has_region:
+                answer = spacing
+            else:
+                lines = question.get('lines', 5)
+                if type(lines) is not int or not 1 <= lines <= 100:
+                    lines = 5
+                answer = lines * spacing
+        else:
+            lines=question.get('lines',5)
+            if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
+            answer=(lines-1)*7.2 if for_validation else lines*8.5
     elif style=='grid':answer=question.get('cell_size',8)
-    return math.ceil((header_top+2.5+note_extra+top_pad+text+image+answer)*1000)/1000
+    return math.ceil((base_h+answer)*1000)/1000
+
+
+def content_min_height(question, width, template):
+    """Minimum height of the first segment so rich prompt text and illustrations are never bisected."""
+    from .objective_groups import subjective_header_height
+    from .paper import resolve_typography, subjective_rich_top_pad_mm, text_layout_options
+    typo = resolve_typography(template)
+    inset_x = typo['subjective_padding_x']
+    show_number = question.get('show_number', True)
+    number_label = str(question.get('print_label') or question.get('number') or '')
+    header_top, note_extra = subjective_header_height(
+        show_number,
+        number_label,
+        question.get('note', ''),
+        width,
+        typo['subjective_number_size'],
+        typo['subjective_number_font'],
+        typo['subjective_font'],
+    )
+    content_html = trim_note_html(question.get('content_html', ''))
+    subj_opts = text_layout_options(template, 'subjective')
+    text = layout(content_html, max(1.0, width - 2 * inset_x) * mm, 10000 * mm, **subj_opts) / mm if content_html else 0
+    top_pad = subjective_rich_top_pad_mm(content_html, subj_opts['font_size'], subj_opts['leading'])
+    has_image = bool(question.get('image_asset_id'))
+    custom_bottom = _custom_image_bottom_mm(question) if has_image else None
+    image = 0 if (not has_image or custom_bottom is not None) else max(0.0, float(question.get('image_height', 25) or 0))
+    base_h = header_top + 2.5 + note_extra + top_pad + text + image
+    if custom_bottom is not None:
+        base_h = max(base_h, custom_bottom + 1.5)
+    min_answer = _line_spacing_mm(question) if question.get('style', 'line') == 'line' else (float(question.get('cell_size', 8) or 8) if question.get('style') == 'grid' else 6.0)
+    return max(18.0, math.ceil((base_h + min_answer) * 1000) / 1000)
+
+
+def compute_auto_forbidden_regions(template):
+    """Generate auto forbidden regions in column gaps taller than 4 lines (> 34mm)."""
+    width, _ = dimensions(template)
+    count = panels(template)
+    sides = int(template.get('sides') or 1)
+    panel_width = (width - 24 - (count - 1) * 8) / count
+    slots = [
+        {
+            'page': page,
+            'x': math.ceil((12 + column * (panel_width + 8) - 1e-8) * 1000) / 1000,
+            'top': 100 if not manual_binding(template) or (page == 1 and column == 0) else 35,
+            'width': math.floor((panel_width + 1e-8) * 10) / 10,
+            'bottom': sheet_style.BODY_BOTTOM,
+        }
+        for page in range(1, sides + 1)
+        for column in range(count)
+    ]
+    questions = template.get('questions') or []
+    fixed = (
+        [r for q in questions for r in (q.get('regions') or []) if isinstance(r, dict)]
+        + [g for g in (template.get('objective_groups') or []) if isinstance(g, dict)]
+        + [n for n in (template.get('print_notes') or []) if isinstance(n, dict) and not is_overlay_note(n)]
+        + [r for r in (template.get('forbidden_regions') or []) if isinstance(r, dict) and not r.get('auto')]
+    )
+    auto_regions = []
+    for slot in slots:
+        s_left, s_right, s_top, s_bot = slot['x'], slot['x'] + slot['width'], slot['top'], slot['bottom']
+        spans = []
+        for item in fixed:
+            if int(item.get('page', 0) or 0) != slot['page']:
+                continue
+            ix = float(item.get('x', 0) or 0)
+            iw = float(item.get('width', 0) or 0)
+            iy = float(item.get('y', 0) or 0)
+            ih = float(item.get('height', 0) or 0)
+            if iw <= 0 or ih <= 0 or ix >= s_right - 0.05 or ix + iw <= s_left + 0.05:
+                continue
+            y0 = max(s_top, iy)
+            y1 = min(s_bot, iy + ih)
+            if y1 > y0:
+                spans.append((y0, y1))
+        spans.sort()
+        merged = []
+        for y0, y1 in spans:
+            if merged and y0 <= merged[-1][1] + 0.5:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], y1))
+            else:
+                merged.append((y0, y1))
+        cursor = s_top
+        gaps = []
+        for y0, y1 in merged:
+            if y0 > cursor:
+                gaps.append((cursor, y0))
+            cursor = max(cursor, y1)
+        if s_bot > cursor:
+            gaps.append((cursor, s_bot))
+        for g0, g1 in gaps:
+            if g1 - g0 > AUTO_FORBIDDEN_MIN_GAP_MM:
+                pad_top = 1.0 if g0 <= s_top + 0.05 else 1.5
+                pad_bot = 1.0 if g1 >= s_bot - 0.05 else 1.5
+                fy = round(g0 + pad_top, 3)
+                fh = round(g1 - pad_bot - fy, 3)
+                if fh >= 8.0 and slot['width'] >= 10.0:
+                    auto_regions.append({
+                        'page': slot['page'],
+                        'x': slot['x'],
+                        'y': fy,
+                        'width': slot['width'],
+                        'height': fh,
+                        'auto': True,
+                    })
+    return auto_regions
 
 
 def note_required_height(note, width, template):
@@ -104,12 +241,30 @@ def reflow(template, *, strict=True):
         {'page':g['page'],'x':g['x'],'y':g['y'],'width':g['width'],'height':g['height']}
         for g in value.get('objective_groups',[]) if isinstance(g,dict)
     ]
-    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not is_overlay_note(n)]+value.get('forbidden_regions',[])
+    manual_forbidden = [r for r in (value.get('forbidden_regions') or []) if isinstance(r, dict) and not r.get('auto')]
+    obstacles=group_obstacles+[r for q in questions if q['type']!='subjective' or q.get('print_parts') for r in q.get('regions',[])]+[n for n in value.get('print_notes',[]) if not is_overlay_note(n)]+manual_forbidden
+    auto_split_enabled = bool(value.get('auto_split_across_pages'))
     blocks=[]
     for question in movable:
         parts=question.get('parts') or [question]
         for part in parts:
             regions=[r for r in question.get('regions',[]) if not question.get('parts') or question_number_str(r.get('part_number'))==question_number_str(part['number'])]
+            can_merge_auto_split = (
+                auto_split_enabled
+                and not question.get('parts')
+                and len(regions) > 1
+                and all(bool(r.get('auto_split')) for r in regions)
+            )
+            if can_merge_auto_split:
+                first = regions[0]
+                raw_total = first.get('total_height')
+                if isinstance(raw_total, (int, float)) and math.isfinite(raw_total) and raw_total > 0:
+                    minimum = float(raw_total)
+                else:
+                    minimum = sum(float(r.get('min_height', r.get('height', 22)) or 22) for r in regions)
+                blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(question_sort_key(part['number']),0),
+                               'slot':slot_for(first),'y':first.get('anchor_y',first['y'])})
+                continue
             # Existing hand-drawn continuations retain their boundaries and stitch order.
             for region_index,first in enumerate(regions or [None]):
                 minimum=first.get('min_height',first['height']) if first else 22
@@ -123,39 +278,127 @@ def reflow(template, *, strict=True):
         question['regions']=[]
     cursor_slot=0;cursor_y=slots[0]['top'];placed=[];by_question={id(q):[] for q in movable}
     overflow_errors=[]
+
+    def _slot_obstacles(slot):
+        return sorted(
+            [r for r in obstacles if r['page'] == slot['page'] and r['x'] < slot['x'] + slot['width'] and r['x'] + r['width'] > slot['x']],
+            key=lambda r: r['y'],
+        )
+
+    def _first_available_band(slot, start_y, min_h):
+        y = max(slot['top'], start_y)
+        obs = _slot_obstacles(slot)
+        for obstacle in obs:
+            if obstacle['y'] < y + min_h and obstacle['y'] + obstacle['height'] > y:
+                y = obstacle['y'] + obstacle['height'] + 1.0
+        next_obs_top = slot['bottom']
+        for obstacle in obs:
+            if obstacle['y'] >= y:
+                next_obs_top = min(next_obs_top, obstacle['y'] - 1.0)
+                break
+        avail = next_obs_top - y
+        return y, avail
+
     for block in blocks:
         preferred=min(block['slot'],len(slots)-1) if block['first'] else cursor_slot
         start=max(cursor_slot,preferred)
-        height=required_height({**block['prompt'],**({'lines':block['first']['lines']} if block['first'] and isinstance(block['first'].get('lines'),int) and 1<=block['first']['lines']<=100 else {})},slots[0]['width'],value)
+        prompt_for_req = {**block['prompt'],**({'lines':block['first']['lines']} if block['first'] and isinstance(block['first'].get('lines'),int) and 1<=block['first']['lines']<=100 else {})}
+        height=required_height(prompt_for_req, slots[0]['width'], value, has_region=bool(block['first']))
         height=max(height,block['minimum'])
         found=None
-        for index in range(start,len(slots)):
-            slot=slots[index]
-            y=max(slot['top'],cursor_y if index==cursor_slot else slot['top'],block['y'] if index==preferred and block['first'] else slot['top'])
-            for obstacle in sorted([r for r in obstacles if r['page']==slot['page'] and r['x']<slot['x']+slot['width'] and r['x']+r['width']>slot['x']],key=lambda r:r['y']):
+        if not (auto_split_enabled and not block['owner'].get('parts')):
+            for index in range(start,len(slots)):
+                slot=slots[index]
+                y=max(slot['top'],cursor_y if index==cursor_slot else slot['top'],block['y'] if index==preferred and block['first'] else slot['top'])
+                for obstacle in _slot_obstacles(slot):
+                    if obstacle['y']<y+height and obstacle['y']+obstacle['height']>y:y=obstacle['y']+obstacle['height']+1.0
+                if y+height<=slot['bottom']+.0001:
+                    found=(index,slot,y);break
+        else:
+            slot=slots[start]
+            y=max(slot['top'],cursor_y if start==cursor_slot else slot['top'],block['y'] if start==preferred and block['first'] else slot['top'])
+            for obstacle in _slot_obstacles(slot):
                 if obstacle['y']<y+height and obstacle['y']+obstacle['height']>y:y=obstacle['y']+obstacle['height']+1.0
             if y+height<=slot['bottom']+.0001:
-                found=(index,slot,y);break
-        if found is None:
-            msg = f"第{block['prompt']['number']}题没有足够的完整栏空间，请减少内容或行数、缩小手动高度，或增加面数/分栏"
-            if strict:
-                raise ValueError(msg)
-            overflow_errors.append(msg)
-            last_slot_idx = max(start, min(preferred, len(slots) - 1)) if block['first'] else min(cursor_slot, len(slots) - 1)
-            slot = slots[last_slot_idx]
-            y = max(slot['top'], cursor_y if last_slot_idx == cursor_slot else slot['top'])
-            found = (last_slot_idx, slot, y)
-        index,slot,y=found;first=block['first'] or {}
-        region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':block['minimum'],
+                found=(start,slot,y)
+        if found is not None:
+            index,slot,y=found;first=block['first'] or {}
+            region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':round(block['minimum'],3),
+                    'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
+                    'anchor_x':first.get('anchor_x',first.get('x',slot['x'])),'anchor_y':first.get('anchor_y',first.get('y',y))}
+            if isinstance(first.get('lines'), int) and 1 <= first['lines'] <= 100:
+                region['lines'] = first['lines']
+            if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
+            by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
+            cursor_slot=index;cursor_y=round(y+height+1.0,3)
+            continue
+
+        # Try cross-column / cross-page auto split when enabled for non-merged subjective questions.
+        if auto_split_enabled and not block['owner'].get('parts'):
+            min_first_h = max(18.0, min(height, content_min_height(block['prompt'], slots[0]['width'], value)))
+            split_segments = []
+            remaining_h = height
+            search_idx = start
+            first_cfg = block['first'] or {}
+            while remaining_h > 0.001 and search_idx < len(slots):
+                slot = slots[search_idx]
+                base_y = max(slot['top'], cursor_y if search_idx == cursor_slot else slot['top'], block['y'] if search_idx == preferred and block['first'] else slot['top'])
+                need_min = min_first_h if not split_segments else min(12.0, remaining_h)
+                seg_y, avail = _first_available_band(slot, base_y, need_min)
+                if avail + 0.001 < need_min:
+                    search_idx += 1
+                    continue
+                seg_h = round(min(remaining_h, avail), 3)
+                # Avoid leaving a tiny sliver (< 12mm) for the next slot unless this is the final segment.
+                if remaining_h - seg_h > 0.001 and remaining_h - seg_h < 12.0 and seg_h - (12.0 - (remaining_h - seg_h)) >= need_min:
+                    seg_h = round(remaining_h - 12.0, 3)
+                split_segments.append((search_idx, slot, seg_y, seg_h))
+                remaining_h = round(remaining_h - seg_h, 3)
+                search_idx += 1
+            if remaining_h <= 0.001 and len(split_segments) >= 1:
+                total_h_val = round(height, 3)
+                is_multi = len(split_segments) > 1
+                for seg_order, (seg_slot_idx, slot, seg_y, seg_h) in enumerate(split_segments):
+                    region = {
+                        'page': slot['page'],
+                        'x': slot['x'],
+                        'y': round(seg_y, 3),
+                        'width': slot['width'],
+                        'height': seg_h,
+                        'min_height': seg_h,
+                        'anchor_page': first_cfg.get('anchor_page', slot['page']) if seg_order == 0 else slot['page'],
+                        'anchor_x': first_cfg.get('anchor_x', slot['x']) if seg_order == 0 else slot['x'],
+                        'anchor_y': first_cfg.get('anchor_y', round(seg_y, 3)) if seg_order == 0 else round(seg_y, 3),
+                        **({'auto_split': True, 'total_height': total_h_val} if is_multi else {}),
+                    }
+                    by_question[id(block['owner'])].append(((block['source_order'][0], seg_order), region))
+                    placed.append({'number': block['prompt']['number'], **region})
+                    cursor_slot = seg_slot_idx
+                    cursor_y = round(seg_y + seg_h + 1.0, 3)
+                continue
+
+        msg = f"第{block['prompt']['number']}题没有足够的完整栏空间，请减少内容或行数、缩小手动高度，或增加面数/分栏"
+        if strict:
+            raise ValueError(msg)
+        overflow_errors.append(msg)
+        last_slot_idx = max(start, min(preferred, len(slots) - 1)) if block['first'] else min(cursor_slot, len(slots) - 1)
+        slot = slots[last_slot_idx]
+        y = max(slot['top'], cursor_y if last_slot_idx == cursor_slot else slot['top'])
+        first=block['first'] or {}
+        region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':round(block['minimum'],3),
                 'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
                 'anchor_x':first.get('anchor_x',first.get('x',slot['x'])),'anchor_y':first.get('anchor_y',first.get('y',y))}
         if isinstance(first.get('lines'), int) and 1 <= first['lines'] <= 100:
             region['lines'] = first['lines']
         if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
         by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
-        cursor_slot=index;cursor_y=round(y+height+1.0,3)
+        cursor_slot=last_slot_idx;cursor_y=round(y+height+1.0,3)
     for question in movable:
         question['regions']=[area for _,area in sorted(by_question[id(question)],key=lambda item:item[0])]
+    if value.get('auto_forbidden_regions'):
+        value['forbidden_regions'] = manual_forbidden + compute_auto_forbidden_regions(value)
+    else:
+        value['forbidden_regions'] = manual_forbidden
     if strict:
         from .template_checks import issues
         errors=issues(value,require_answers=False)
