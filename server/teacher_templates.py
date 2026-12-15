@@ -1556,7 +1556,7 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
         entry = require(db, identifier, 'teacher-templates')
         _check_read_access(entry, current)
         authorized_assets(db,asset_ids(entry.get('definition') or {}),current,for_template=True)
-        from .template_version_settings import commit_export_stamp_for_pdf, prepare_export_stamp_for_pdf
+        from .template_version_settings import finalize_export_stamp_for_pdf, prepare_export_stamp_for_pdf
         status_map = {
             'draft': '教师草稿(未发布)',
             'submitted': '待审稿(未发布)',
@@ -1585,7 +1585,15 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
     if not prepared.get('reused') and prepared.get('record_snapshot'):
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            stamp_info = commit_export_stamp_for_pdf(db, prepared, current)
+            final_stamp_text, stamp_info, needs_rerender = finalize_export_stamp_for_pdf(db, prepared, current)
+        if needs_rerender:
+            try:
+                content = paper.pdf(
+                    definition,
+                    export_stamp={'text': final_stamp_text, 'code': stamp_info['code']} if final_stamp_text else None,
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error))
     is_admin = current['role'] == 'admin'
     use_inline = inline or not is_admin
     disposition = 'inline' if use_inline else 'attachment'

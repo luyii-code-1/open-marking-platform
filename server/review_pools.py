@@ -482,6 +482,28 @@ def persist_pool_results(db, submission_id, template, assignment, pool_cfg, fina
             )
 
 
+def _legacy_split_unit_label(cfg, it, idx, used_labels):
+    """Reproduce pre-64327eb split column label generation for legacy frozen snapshot compatibility."""
+    raw_lbl = str(it.get('label') or '').strip()
+    pool_lbl = str(cfg.get('label') or '').strip()
+    is_explicit_num = bool(raw_lbl) and raw_lbl[0].isdigit() and not any(w in raw_lbl for w in ('问', '空', '步', '项'))
+    if is_explicit_num and (not pool_lbl or raw_lbl == pool_lbl or pool_lbl in raw_lbl or raw_lbl not in used_labels):
+        candidate = raw_lbl
+    elif raw_lbl and raw_lbl.startswith(('(', '（')) and pool_lbl and not raw_lbl.startswith(pool_lbl):
+        candidate = f'{pool_lbl}{raw_lbl}'
+    elif raw_lbl:
+        candidate = f'{pool_lbl}·{raw_lbl}' if pool_lbl and raw_lbl != pool_lbl else raw_lbl
+    else:
+        candidate = f'{pool_lbl}·第{idx}项' if pool_lbl else f'评分单元{idx}'
+    if candidate in used_labels:
+        suffix = 2
+        while f'{candidate}({suffix})' in used_labels:
+            suffix += 1
+        candidate = f'{candidate}({suffix})'
+    used_labels.add(candidate)
+    return candidate
+
+
 def _split_unit_label(cfg, it, idx, used_labels, reserved_labels=frozenset()):
     raw_lbl = str(it.get('label') or '').strip()
     pool_lbl = str(cfg.get('label') or '').strip()
@@ -524,6 +546,58 @@ def _split_unit_label(cfg, it, idx, used_labels, reserved_labels=frozenset()):
     return candidate
 
 
+def row_score_for_column(row, col_or_q):
+    """Read a score column from `row['scores']` using its disambiguated key with safe legacy fallback."""
+    scores = (row or {}).get('scores') or {}
+    key = col_or_q.get('_score_key') or col_or_q.get('_pool_label') or col_or_q.get('label') or question_label(col_or_q)
+    if key in scores:
+        return scores.get(key)
+    for legacy_key in col_or_q.get('_legacy_score_keys') or col_or_q.get('legacy_labels') or ():
+        if legacy_key in scores:
+            return scores.get(legacy_key)
+    return None
+
+
+def snapshot_column_descriptors(cols):
+    """Compact serializable column metadata stored alongside frozen result snapshots."""
+    out = []
+    for c in cols or ():
+        mids = c.get('member_ids') or (
+            [q['id'] for q in c.get('questions') or ()]
+            if c.get('kind') == 'pool'
+            else ([c['question']['id']] if c.get('question') else [])
+        )
+        out.append({
+            'unit_id': c.get('unit_id') or (c['question']['id'] if c.get('question') else c.get('anchor_id')),
+            'kind': c.get('kind'),
+            'label': c.get('label'),
+            'anchor_id': c.get('anchor_id'),
+            'split_item_id': c.get('split_item_id'),
+            'member_ids': list(mids),
+            'points': c.get('points') if c.get('points') is not None else (c.get('question') or {}).get('points'),
+        })
+    return out
+
+
+def bind_snapshot_score_members(row, cols):
+    """Adapt `_score_members` keys for legacy frozen rows whose stored score keys used older labels."""
+    scores = (row or {}).get('scores') or {}
+    members = {}
+    for c in cols or ():
+        mids = c.get('member_ids') or (
+            [q['id'] for q in c.get('questions') or ()]
+            if c.get('kind') == 'pool'
+            else ([c['question']['id']] if c.get('question') else [])
+        )
+        lbl = c['label']
+        if lbl in scores:
+            members[lbl] = mids
+            continue
+        matched = next((old for old in (c.get('legacy_labels') or ()) if old in scores), None)
+        members[matched or lbl] = mids
+    return members
+
+
 def result_columns_for_template(template, assignments):
     """Build score column descriptors by scoring unit (single question, unified pool, or split item)."""
     assign_by_member = {}
@@ -535,6 +609,7 @@ def result_columns_for_template(template, assignments):
 
     handled_pools = set()
     used_labels = set()
+    legacy_used_labels = set()
     reserved_question_labels = {question_label(q) for q in template.get('questions', [])}
     entries = []
     for q in template.get('questions', []):
@@ -547,19 +622,23 @@ def result_columns_for_template(template, assignments):
                 for idx, it in enumerate(sp_items, 1):
                     col_id = f"{qid}:split:{it['id']}"
                     col_label = _split_unit_label(fake_cfg, it, idx, used_labels, reserved_question_labels)
+                    legacy_label = _legacy_split_unit_label(fake_cfg, it, idx, legacy_used_labels)
                     q_obj = {
                         **q,
                         'id': col_id,
                         'points': it['max_points'],
                         '_pool_label': col_label,
+                        '_score_key': col_label,
                         '_pool_note': '得分点',
                         '_split_item_id': it['id'],
                         '_split_index': idx,
                     }
                     entries.append({
                         'kind': 'split_question',
+                        'unit_id': col_id,
                         'question': q_obj,
                         'label': col_label,
+                        '_raw_legacy_label': legacy_label,
                         'anchor_id': qid,
                         'split_item_id': it['id'],
                         'member_ids': [qid],
@@ -568,13 +647,23 @@ def result_columns_for_template(template, assignments):
                     })
                 continue
             lbl = question_label(q)
+            legacy_lbl = lbl
+            legacy_used_labels.add(legacy_lbl)
             if lbl in used_labels:
                 suffix = 2
                 while f'{lbl}({suffix})' in used_labels:
                     suffix += 1
                 lbl = f'{lbl}({suffix})'
             used_labels.add(lbl)
-            entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': None})
+            entries.append({
+                'kind': 'question',
+                'unit_id': qid,
+                'question': q,
+                'label': lbl,
+                '_raw_legacy_label': legacy_lbl,
+                'anchor_id': qid,
+                'assignment': None,
+            })
             continue
         if a['id'] in handled_pools:
             continue
@@ -596,24 +685,30 @@ def result_columns_for_template(template, assignments):
                 if is_direct_single:
                     col_id = base_q['id']
                     col_label = question_label(base_q)
+                    legacy_label = col_label
                     used_labels.add(col_label)
-                    q_obj = {**base_q, 'points': it['max_points'], '_split_index': idx}
+                    legacy_used_labels.add(legacy_label)
+                    q_obj = {**base_q, 'points': it['max_points'], '_score_key': col_label, '_split_index': idx}
                 else:
                     col_id = f"{cfg['anchor_id']}:split:{it['id']}"
                     col_label = _split_unit_label(cfg, it, idx, used_labels, reserved_question_labels)
+                    legacy_label = _legacy_split_unit_label(cfg, it, idx, legacy_used_labels)
                     q_obj = {
                         **base_q,
                         'id': col_id,
                         'points': it['max_points'],
                         '_pool_label': col_label,
+                        '_score_key': col_label,
                         '_pool_note': '评分单元',
                         '_split_item_id': it['id'],
                         '_split_index': idx,
                     }
                 entries.append({
                     'kind': 'split_question',
+                    'unit_id': col_id,
                     'question': q_obj,
                     'label': col_label,
+                    '_raw_legacy_label': legacy_label,
                     'anchor_id': cfg['anchor_id'],
                     'split_item_id': it['id'],
                     'member_ids': member_ids,
@@ -623,27 +718,60 @@ def result_columns_for_template(template, assignments):
             continue
         if len(cfg['question_ids']) <= 1:
             lbl = question_label(q)
+            legacy_lbl = lbl
+            legacy_used_labels.add(legacy_lbl)
             if lbl in used_labels:
                 suffix = 2
                 while f'{lbl}({suffix})' in used_labels:
                     suffix += 1
                 lbl = f'{lbl}({suffix})'
             used_labels.add(lbl)
-            entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': a})
+            entries.append({
+                'kind': 'question',
+                'unit_id': qid,
+                'question': q,
+                'label': lbl,
+                '_raw_legacy_label': legacy_lbl,
+                'anchor_id': qid,
+                'assignment': a,
+            })
             continue
         pool_lbl = cfg['label']
-        if pool_lbl in used_labels:
+        legacy_pool_lbl = pool_lbl
+        legacy_used_labels.add(legacy_pool_lbl)
+        own_member_labels = {question_label(m) for m in cfg['members']}
+        other_reserved = reserved_question_labels - own_member_labels
+        if pool_lbl in used_labels or pool_lbl in other_reserved:
             suffix = 2
-            while f'{pool_lbl}({suffix})' in used_labels:
+            while f'{pool_lbl}({suffix})' in used_labels or f'{pool_lbl}({suffix})' in other_reserved:
                 suffix += 1
             pool_lbl = f'{pool_lbl}({suffix})'
         used_labels.add(pool_lbl)
         entries.append({
             'kind': 'pool',
+            'unit_id': f"pool:{cfg['anchor_id']}",
             'anchor_id': cfg['anchor_id'],
             'label': pool_lbl,
+            '_raw_legacy_label': legacy_pool_lbl,
             'points': cfg['points'],
             'questions': cfg['members'],
             'assignment': a,
         })
+
+    # Attach only unambiguous legacy keys that do not collide with any active column label
+    # or another column's legacy alias.
+    all_labels = {e['label'] for e in entries}
+    legacy_counts = {}
+    for e in entries:
+        raw_old = e.get('_raw_legacy_label')
+        if raw_old and raw_old != e['label'] and raw_old not in all_labels:
+            legacy_counts[raw_old] = legacy_counts.get(raw_old, 0) + 1
+    for e in entries:
+        raw_old = e.pop('_raw_legacy_label', None)
+        if raw_old and raw_old != e['label'] and raw_old not in all_labels and legacy_counts.get(raw_old) == 1:
+            e['legacy_labels'] = [raw_old]
+            if isinstance(e.get('question'), dict):
+                e['question'] = {**e['question'], '_legacy_score_keys': [raw_old]}
+        else:
+            e['legacy_labels'] = []
     return entries

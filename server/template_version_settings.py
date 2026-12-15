@@ -456,11 +456,22 @@ def prepare_export_stamp_for_pdf(
     return stamp_text, prepared
 
 
-def commit_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> dict:
-    """Commit the prepared export_pdf snapshot once PDF rendering has succeeded."""
+def finalize_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> tuple[str | None, dict, bool]:
+    """Commit the prepared export_pdf snapshot and signal whether PDF must be re-rendered with updated stamp."""
     from .template_snapshots import commit_pdf_export_snapshot
 
-    return commit_pdf_export_snapshot(db, prepared, actor)
+    committed = commit_pdf_export_snapshot(db, prepared, actor)
+    changed = bool(committed.pop('_changed', False))
+    settings = read_settings(db)
+    stamp_enabled = bool(settings.get('pdf_stamp_enabled', True))
+    stamp_text = build_export_stamp_text(settings, committed) if stamp_enabled else None
+    return stamp_text, committed, bool(changed and stamp_enabled)
+
+
+def commit_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> dict:
+    """Commit the prepared export_pdf snapshot once PDF rendering has succeeded."""
+    _, committed, _ = finalize_export_stamp_for_pdf(db, prepared, actor)
+    return committed
 
 
 def export_stamp_for_pdf(

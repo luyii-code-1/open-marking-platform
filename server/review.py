@@ -1164,18 +1164,24 @@ def results_for(db,group_id,current,convert_scores=True):
     if is_statistics_group(db,group):raise HTTPException(404,'请选择考试项目查看成绩')
     allowed_classes=result_class_scope(db,group,current)
     rows=card_result_rows(db,group,convert_scores)
-    from .review_pools import result_columns_for_template
+    from .review_pools import bind_snapshot_score_members, result_columns_for_template
     enriched=[]
     projection_cache={}
+    cols_cache={}
     from .subject_sections import score_projection
     for row in rows:
+        sub=get(db,row.get('submission_id'),'submissions') if row.get('submission_id') else None
+        tid=(sub or {}).get('template_id') or group.get('template_id')
+        if tid not in projection_cache:
+            tpl=get(db,tid,'templates') if tid else None
+            assigns=find(db,'assignments',template_id=tid) if tpl else []
+            cols_cache[tid]=result_columns_for_template(tpl,assigns) if tpl else []
+            projection_cache[tid]=score_projection(tpl,assigns) if tpl else {}
         if '_section_member_ids' not in row:
-            sub=get(db,row.get('submission_id'),'submissions') if row.get('submission_id') else None
-            tid=(sub or {}).get('template_id') or group.get('template_id')
-            if tid not in projection_cache:
-                tpl=get(db,tid,'templates') if tid else None
-                projection_cache[tid]=score_projection(tpl,find(db,'assignments',template_id=tid)) if tpl else {}
-            row={**row, **projection_cache[tid]}
+            proj = dict(projection_cache[tid])
+            if cols_cache[tid] and isinstance(row.get('scores'), dict):
+                proj['_score_members'] = bind_snapshot_score_members(row, cols_cache[tid])
+            row={**row, **proj}
         enriched.append(row)
     rows=enriched
     from .class_memberships import score_rows
@@ -1364,7 +1370,13 @@ def publish_results(body:dict,current=Depends(system_admin)):
         else:
             group.pop('conversion_snapshot', None)
             group.pop('conversion_revision', None)
-        snapshot=put(db,'result-snapshots',{'group_id':group_id,'rows':rows},current['id'])
+        from .review_pools import result_columns_for_template, snapshot_column_descriptors
+        active_tpl = get(db, group.get('template_id'), 'templates') if group.get('template_id') else None
+        snap_cols = (
+            snapshot_column_descriptors(result_columns_for_template(active_tpl, find(db, 'assignments', template_id=active_tpl['id'])))
+            if active_tpl else []
+        )
+        snapshot=put(db,'result-snapshots',{'group_id':group_id,'schema_version':2,'score_columns':snap_cols,'rows':rows},current['id'])
         group.update(frozen=True,published_at=time.time(),published_unscanned_count=len(unscanned),result_snapshot_id=snapshot['id'])
         return put(db,'groups',group,current['id'])
 

@@ -145,15 +145,29 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                 'type': 'subjective',
                 'points': round(sum(float(q.get('points', 0)) for q in members), 2) if section_key and len(members) != len(col['questions']) else col['points'],
                 '_pool_label': col['label'],
+                '_score_key': col['label'],
+                '_legacy_score_keys': list(col.get('legacy_labels') or ()),
                 '_pool_note': '不可拆分' if len({s['key'] for m in col['questions'] for s in question_sections(template,m)}) > 1 else '合并池',
                 '_member_ids': [m['id'] for m in col['questions']],
             })
         elif col['kind'] == 'split_question':
             mids = col.get('member_ids') or [col['question']['id']]
             if all(mid in allowed_qids for mid in mids):
-                questions.append({**col['question'], '_member_ids': mids})
+                questions.append({
+                    **col['question'],
+                    '_score_key': col['label'],
+                    '_legacy_score_keys': list(col.get('legacy_labels') or ()),
+                    '_member_ids': mids,
+                })
         elif col['question']['id'] in allowed_qids:
-            questions.append(col['question'])
+            q_entry = {
+                **col['question'],
+                '_score_key': col['label'],
+                '_legacy_score_keys': list(col.get('legacy_labels') or ()),
+            }
+            if col['label'] != question_label(col['question']):
+                q_entry['_pool_label'] = col['label']
+            questions.append(q_entry)
     questions = sorted(questions, key=lambda q: (question_sort_key(q['number']), q.get('_split_index', 0)))
     subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
     page_cache={};students=[]
@@ -195,19 +209,20 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
 
 
 def score(row, q):
-    key = q.get('_pool_label') or question_label(q)
-    return row['scores'].get(key) if has_answer(row) else None
+    if not has_answer(row):
+        return None
+    from .review_pools import row_score_for_column
+    return row_score_for_column(row, q)
 
 
 def subtotal(row, questions):
-    seen_pools = set()
+    seen_keys = set()
     values = []
     for q in questions:
-        pool_lbl = q.get('_pool_label')
-        if pool_lbl:
-            if pool_lbl in seen_pools:
-                continue
-            seen_pools.add(pool_lbl)
+        dedupe_key = q.get('_score_key') or q.get('_pool_label') or q.get('id')
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
         values.append(score(row, q))
     return round(sum(values),2) if values and all(v is not None for v in values) else None
 
@@ -252,11 +267,19 @@ def tables(data):
         value.update(state=STATUS_NAMES[row['status']],total=row['total'] if has_answer(row) else None,objective=subtotal(row,objective),subjective=subtotal(row,subjective),converted=row.get('converted_score') if has_answer(row) else None)
         for sec in sec_defs:
             value[f"section-{sec['key']}"] = subtotal(row, sec_q_map.get(sec['key'], []))
+        q_by_score_key = {
+            (q.get('_score_key') or q.get('_pool_label') or question_label(q)): q
+            for q in qs
+        }
         for g in multi_groups:
             lbls = g['question_labels']
+            grp_vals = [
+                (score(row, q_by_score_key[lbl]) if lbl in q_by_score_key else (row['scores'].get(lbl) if has_answer(row) else None))
+                for lbl in lbls
+            ]
             value[f"grp-{g.get('major')}"] = (
-                round(sum(row['scores'][lbl] for lbl in lbls), 2)
-                if has_answer(row) and all(row['scores'].get(lbl) is not None for lbl in lbls) else None
+                round(sum(grp_vals), 2)
+                if has_answer(row) and grp_vals and all(v is not None for v in grp_vals) else None
             )
         for q in qs:
             value[q['id']]=score(row,q)

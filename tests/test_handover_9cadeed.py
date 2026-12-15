@@ -14,7 +14,8 @@ def test_pool_projection_and_legacy_cross_pool():
     assert it['total']==11 and it['scored_questions']==2
     it=project_row_to_section(row,[qs[0],qs[2]])
     gt=project_row_to_section(row,[qs[1]])
-    assert it['total']==4 and gt['total'] is None
+    assert it['total'] is None and it['scored_total']==4 and it['status']=='pending' and it['partial'] is True
+    assert gt['total'] is None
     assert it['unsplittable_pools']==gt['unsplittable_pools']==['1～2']
 
 
@@ -93,13 +94,17 @@ def test_pool_reports_reconcile(tmp_path,monkeypatch,mode):
         conn.execute('INSERT INTO review_results(submission_id,question_id,final_cents,sub_scores_json) VALUES(?,?,?,?)',(sub['id'],qs[0]['id'],700,'{"0":300,"1":400}' if mode=='split' else None))
         conn.execute('INSERT INTO review_results(submission_id,question_id,final_cents) VALUES(?,?,?)',(sub['id'],qs[2]['id'],400))
         assert results_for(conn,group['id'],current)[0]['total']==11
-        expected={'same':(7,4),'split':(7,4),'legacy':(4,None)}[mode]
+        expected={'same':(7,4),'split':(7,4),'legacy':(None,None)}[mode]
         table=build_table(conn,current,project['id']);row=table['rows'][0]
         report=prepare(conn,group['id'],current)
         for key,value in zip(['it','gt'],expected):
             assert row[subject['id']+':sec:'+key]==value
             section=analyze(conn,group['id'],current,section=key)
             assert section['students'][0]['total']==value
+            if mode=='legacy' and key=='it':
+                assert section['students'][0]['scored_total']==4
+                assert section['students'][0]['effective_score'] is None
+                assert section['students'][0]['scope_rank'] is None
             assert subtotal(report['students'][0],report['section_question_map'][key])==value
             projected=section['students'][0]
             exported=question_score_table(conn,group,[projected],'Test',section=key)
@@ -117,6 +122,6 @@ def test_grouped_split_item_keeps_section_members():
     qs=[{'id':str(i),'number':i,'type':'subjective','points':5} for i in [1,2,3]]
     tpl={'id':'t','questions':qs,'subject_sections':[{'key':'it','question_numbers':[1,2]},{'key':'gt','question_numbers':[3]}]}
     assignment={'id':'p','template_id':'t','question_ids':['1','2','3'],'scoring_mode':'split','split_items':[{'id':'it','label':'IT组','max_points':10,'question_ids':['1','2']},{'id':'gt','label':'GT组','max_points':5,'question_ids':['3']}]}
-    row={'status':'completed','scores':{'IT组':8,'3':4},**score_projection(tpl,[assignment])}
+    row={'status':'completed','scores':{'1～3·IT组':8,'3':4},**score_projection(tpl,[assignment])}
     assert project_row_to_section(row,qs,'it')['total']==8
     assert project_row_to_section(row,qs,'gt')['total']==4

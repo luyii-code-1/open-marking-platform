@@ -101,6 +101,8 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     def effective_value(row):
         if row.get('status')=='duplicate_subject':
             return None
+        if section_key and row.get('unsplittable_pools'):
+            return None
         if metric=='converted':
             return row.get('converted_score')
         val=row.get('total')
@@ -114,25 +116,53 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         cohort=[r for r in rows if r['class_id']==cid]
         by_class.append({'id':cid,'name':cohort[0]['class_name'],'grade':cohort[0]['grade'],**summarize(cohort)})
     unique_rows=unique_answer_rows(rows)
-    from .review_pools import result_columns_for_template
+    from .review_pools import result_columns_for_template, row_score_for_column
     allowed_ids={q['id'] for q in active_questions}
     score_questions=[]
     for col in result_columns_for_template(template,find(db,'assignments',template_id=template['id'])):
         if col['kind']=='pool':
             if all(q['id'] in allowed_ids for q in col['questions']):
-                score_questions.append({'id':col['anchor_id'],'number':col['questions'][0]['number'],'type':'subjective','points':col['points'],'_pool_label':col['label'],'_source_qids':[q['id'] for q in col['questions']]})
+                score_questions.append({
+                    'id':col['anchor_id'],
+                    'number':col['questions'][0]['number'],
+                    'type':'subjective',
+                    'points':col['points'],
+                    '_pool_label':col['label'],
+                    '_score_key':col['label'],
+                    '_legacy_score_keys':list(col.get('legacy_labels') or ()),
+                    '_source_qids':[q['id'] for q in col['questions']],
+                })
         elif col['kind']=='split_question':
             mids = col.get('member_ids') or [col['question']['id']]
             if all(mid in allowed_ids for mid in mids):
-                score_questions.append({**col['question'],'_source_qids':mids})
+                score_questions.append({
+                    **col['question'],
+                    '_score_key':col['label'],
+                    '_legacy_score_keys':list(col.get('legacy_labels') or ()),
+                    '_source_qids':mids,
+                })
         elif col['question']['id'] in allowed_ids:
-            score_questions.append({**col['question'],'_source_qids':[col['question']['id']]})
+            q_item = {
+                **col['question'],
+                '_score_key':col['label'],
+                '_legacy_score_keys':list(col.get('legacy_labels') or ()),
+                '_source_qids':[col['question']['id']],
+            }
+            if col['label'] != question_label(col['question']):
+                q_item['_pool_label'] = col['label']
+            score_questions.append(q_item)
     active_questions=score_questions
     questions=[]
     for q in active_questions:
-        lbl = question_label(q)
-        values=[r['scores'][lbl] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(lbl) is not None and (include_absent or r['status']!='absent')]
-        questions.append({'id':q['id'],'number':lbl if (q.get('parts') or q.get('group_items') or q.get('_pool_label')) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
+        lbl = q.get('_score_key') or q.get('_pool_label') or question_label(q)
+        values=[
+            v
+            for r in unique_rows
+            if r['status']!='duplicate_subject'
+            and (include_absent or r['status']!='absent')
+            and (v := row_score_for_column(r, q)) is not None
+        ]
+        questions.append({'id':q['id'],'number':lbl if (q.get('parts') or q.get('group_items') or q.get('_pool_label') or lbl != question_label(q)) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
     group_buckets={}
     raw_q_map={q['id']:q for q in template.get('questions',[])}
     for q in active_questions:
@@ -148,15 +178,15 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         item_count = sum(len(question_all_numbers(item)) for item in unique_raw) if unique_raw else sum(len(question_all_numbers(item)) for item in g_qs)
         if item_count < 2 and len(g_qs) < 2:
             continue
-        g_labels = [question_label(item) for item in g_qs]
+        g_labels = [item.get('_score_key') or item.get('_pool_label') or question_label(item) for item in g_qs]
         g_points = round(sum(float(item.get('points', 0)) for item in g_qs), 2)
         g_values = []
         for r in unique_rows:
             if r['status'] == 'duplicate_subject' or (not include_absent and r['status'] == 'absent'):
                 continue
-            r_scores = r.get('scores') or {}
-            if all(r_scores.get(lbl) is not None for lbl in g_labels):
-                g_values.append(round(sum(float(r_scores[lbl]) for lbl in g_labels), 2))
+            item_vals = [row_score_for_column(r, item) for item in g_qs]
+            if item_vals and all(v is not None for v in item_vals):
+                g_values.append(round(sum(float(v) for v in item_vals), 2))
         stats = describe(g_values, g_points, pass_ratio, excellent_ratio)
         question_groups.append({
             'major': bucket['major'],
@@ -210,6 +240,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
                 v
                 for r in sec_rows
                 if r['status'] != 'duplicate_subject'
+                and not r.get('unsplittable_pools')
                 and (include_absent or r['status'] != 'absent')
                 and (v := (r.get('total') if r.get('total') is not None else r.get('scored_total'))) is not None
             ]
@@ -218,6 +249,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
                 'label': sec['label'],
                 'question_count': sec['question_count'],
                 'full_score': sec_full,
+                'has_unsplittable': any(bool(r.get('unsplittable_pools')) for r in sec_rows),
                 **describe(sec_vals, sec_full, pass_ratio, excellent_ratio),
             })
     is_pub=bool(group.get('frozen'))
@@ -687,15 +719,23 @@ def export_overview(scope_ids:str='',project_id:str|None=None,group_id:str|None=
 
 
 def question_score_table(db, group, students, title, *, section=None):
+    from .review_pools import result_columns_for_template, row_score_for_column
     template = get(db, group.get('template_id'), 'templates') or {}
+    col_by_label = {}
     if section:
         qs = questions_for_section(template, section)
         labels = list(dict.fromkeys(label for row in students for label in row['scores'])) or [question_label(q) for q in qs]
     else:
-        from .review_pools import result_columns_for_template
         cols = result_columns_for_template(template, find(db, 'assignments', template_id=template.get('id'))) if template.get('id') else []
         ordered = [c['label'] for c in cols] if cols else [question_label(q) for q in template.get('questions', [])]
-        seen = set(ordered)
+        col_by_label = {c['label']: c for c in cols}
+        covered_legacy = set()
+        for c in cols:
+            if not any(c['label'] in row.get('scores', {}) for row in students):
+                for old_lbl in c.get('legacy_labels') or ():
+                    if any(old_lbl in row.get('scores', {}) for row in students):
+                        covered_legacy.add(old_lbl)
+        seen = set(ordered) | covered_legacy
         extra = []
         for row in students:
             for lbl in row['scores']:
@@ -714,7 +754,11 @@ def question_score_table(db, group, students, title, *, section=None):
         for row in students:
             yield [
                 str(row['candidate_number']), row['name'], row['class_name'], STATUS_NAMES[row['status']],
-                row['total'], row.get('converted_score'), *(row['scores'].get(label) for label in labels),
+                row['total'], row.get('converted_score'),
+                *(
+                    row_score_for_column(row, col_by_label[label]) if label in col_by_label else row['scores'].get(label)
+                    for label in labels
+                ),
                 row.get('grade'), '、'.join(tag.get('label') or tag['name'] for tag in row.get('room_tags', [])),
             ]
 

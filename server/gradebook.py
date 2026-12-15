@@ -292,11 +292,17 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                 student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
-            row['_sec_labels'] = {}
+            row['_sec_proj'] = {}
             if sec_q_labels:
                 for sec in g_secs:
                     col_key = f"{subject['id']}:sec:{sec['key']}"
-                    row['_sec_labels'][col_key] = list(project_row_to_section(row, questions_for_section(tpl, sec['key']), sec['key'])['scores'])
+                    proj = project_row_to_section(row, questions_for_section(tpl, sec['key']), sec['key'])
+                    row['_sec_proj'][col_key] = {
+                        'label': sec['label'],
+                        'total': proj.get('total'),
+                        'scored_total': proj.get('scored_total'),
+                        'unsplittable_pools': list(proj.get('unsplittable_pools') or ()),
+                    }
             for number, score in row['scores'].items():
                 key = g['id']+':'+str(number)
                 question_columns[key] = subject['name']+' / '+g['name']+' / 第'+str(number)+'题'
@@ -339,15 +345,19 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             raw_value = None if is_dup else effective_raw
             value = raw_value if metric == 'raw' else (None if is_dup else (row.get('converted_score') if row.get('total') is not None else None))
             student[sid] = value
-            for col_key, lbls in row.get('_sec_labels', {}).items():
+            for col_key, proj in row.get('_sec_proj', {}).items():
                 if is_dup or row.get('status') in ('duplicate_subject', 'unscanned'):
                     student[col_key] = None
                 elif row.get('status') == 'absent':
                     student[col_key] = 0 if row.get('total') == 0 else None
+                elif proj.get('unsplittable_pools'):
+                    student[col_key] = None
+                    attr = proj.get('scored_total')
+                    student.setdefault('_sec_attributable', {})[col_key] = attr
+                    attr_text = f"（已归属 {attr:g} 分）" if attr is not None else ''
+                    student['note'] += ('；' if student['note'] else '') + f"{proj['label']}含跨分科不可拆分池{attr_text}"
                 else:
-                    r_scores = row.get('scores') or {}
-                    sec_vals = [r_scores.get(lbl) for lbl in lbls if r_scores.get(lbl) is not None]
-                    student[col_key] = round(sum(float(v) for v in sec_vals), 2) if sec_vals else None
+                    student[col_key] = proj['total'] if proj.get('total') is not None else proj.get('scored_total')
             if value is not None:
                 values.append(value)
                 if raw_value is not None:

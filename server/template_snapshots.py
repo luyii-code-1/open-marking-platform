@@ -239,7 +239,8 @@ def prepare_pdf_export_snapshot(
 def commit_pdf_export_snapshot(db, prepared: dict, actor: dict) -> dict:
     """Persist a previously prepared export_pdf snapshot after PDF rendering succeeds."""
     if not prepared or prepared.get('reused') or not prepared.get('record_snapshot') or not prepared.get('pending_record'):
-        return dict((prepared or {}).get('stamp') or {})
+        return {**dict((prepared or {}).get('stamp') or {}), '_changed': False}
+    orig_stamp = prepared.get('stamp') or {}
     record = deepcopy(prepared['pending_record'])
     existing = _all_for_target(db, scope=record['scope'], target_id=record['target_id'])
     if existing:
@@ -250,23 +251,36 @@ def commit_pdf_export_snapshot(db, prepared: dict, actor: dict) -> dict:
             and latest.get('meta_digest', _meta_digest(latest.get('meta'))) == record['meta_digest']
             and latest.get('label') == record['label']
         ):
+            final_code = latest.get('version_code') or version_code_for_id(latest['id'])
+            final_ver = latest.get('version_number')
+            changed = (
+                final_code != orig_stamp.get('code')
+                or final_ver != orig_stamp.get('version_number')
+                or latest['id'] != orig_stamp.get('snapshot_id')
+            )
             return {
-                **prepared['stamp'],
-                'code': latest.get('version_code') or version_code_for_id(latest['id']),
-                'version_number': latest.get('version_number'),
+                **orig_stamp,
+                'code': final_code,
+                'version_number': final_ver,
+                'exported_at': latest.get('created_at') or orig_stamp.get('exported_at'),
                 'snapshot_id': latest['id'],
+                '_changed': changed,
             }
     next_version = max((int(s.get('version_number') or 0) for s in existing), default=0) + 1
-    if next_version > int(record.get('version_number') or 0):
+    version_bumped = next_version > int(record.get('version_number') or 0)
+    if version_bumped:
         record['version_number'] = next_version
     saved = put(db, SNAPSHOT_KIND, record, actor.get('id', ''))
     _prune_auto_saves(db, existing, trigger='export_pdf')
+    final_code = saved.get('version_code') or version_code_for_id(saved['id'])
+    final_ver = saved.get('version_number')
     return {
-        **prepared['stamp'],
-        'code': saved.get('version_code') or version_code_for_id(saved['id']),
-        'version_number': saved.get('version_number'),
-        'exported_at': saved.get('created_at') or prepared['stamp'].get('exported_at'),
+        **orig_stamp,
+        'code': final_code,
+        'version_number': final_ver,
+        'exported_at': saved.get('created_at') or orig_stamp.get('exported_at'),
         'snapshot_id': saved['id'],
+        '_changed': bool(version_bumped or final_code != orig_stamp.get('code') or final_ver != orig_stamp.get('version_number')),
     }
 
 
