@@ -388,7 +388,7 @@
 .template-compact-alert.is-error{border-color:#fecaca;background:#fef2f2;color:#b91c1c}
 .paper-html-measure{min-height:0!important;height:auto!important;border:0!important;padding:0!important;margin:0!important;overflow:visible!important}
 .paper-html-measure p{margin:0 0 3pt}
-.paper-html-measure p:last-child,.paper-html-measure div:last-child{margin-bottom:0!important}
+.paper-html-measure p:last-child,.paper-html-measure div:last-child{margin-bottom:0}
 .paper-edit-bar-note{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
 .paper-edit-bar-note .ant-input-affix-wrapper{flex:1;min-width:180px}
 .note-overlay-box{display:grid;gap:4px;padding:8px 10px;border:1px solid #d3adf7;border-radius:8px;background:#f9f0ff}

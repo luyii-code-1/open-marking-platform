@@ -196,7 +196,7 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
     const rectHeight = measureHost.getBoundingClientRect().height
     const heightPx = Math.max(rectHeight, measureHost.scrollHeight)
     if (heightPx > 0) {
-      return round3(heightPx * 25.4 / 96 + (trimEmpty ? 0.2 : 0.4))
+      return round3(heightPx * 25.4 / 96 + 0.4)
     }
   }
   const blockCount = Math.max(1, (clean.match(/<\/(?:p|div|li|tr|h[1-6])>|<br\s*\/?>/gi) || []).length)
@@ -205,7 +205,7 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
   const textWidthMm = measureTextWidthMm(plainText, fontSizePt)
   const wrappedLines = Math.max(blockCount, Math.ceil(textWidthMm / safeW))
   const lineMm = Math.max(leadingPt, fontSizePt * 1.2) * 25.4 / 72
-  return round3(wrappedLines * lineMm + (trimEmpty ? 0.2 : 0.4))
+  return round3(wrappedLines * lineMm + 0.4)
 }
 
 export function subjectiveHeaderHeightMm(

@@ -95,7 +95,7 @@ def test_font_family_size_colors_and_character_styles():
     assert len(styled.us_lines)==2
     shifts=[f.rise for f in paragraph.frags]
     assert max(shifts)>0 and min(shifts)<0
-    assert layout(html,300,1000)>18
+    assert layout(html,300,1000)>=18-1e-6
 
 
 def test_browser_serialized_print_colors():
@@ -239,3 +239,44 @@ def test_allow_overflow_tolerates_invalid_rich_styles_and_paper_isolates_broken_
     preview_warnings = []
     preview_pdf = paper.pdf(tpl, strict=False, warnings=preview_warnings)
     assert preview_pdf.startswith(b'%PDF')
+
+
+def test_trailing_default_paragraph_spacer_stripped_for_print_notes():
+    from reportlab.lib.units import mm
+    from server import subjective_layout
+
+    html = '<p style="text-align: center;">第二部分 通用技术</p>'
+    assert layout(html, 194 * mm, 7.344 * mm, font_size=13, leading=20, font_family='Times New Roman') == pytest.approx(20.0)
+    # Multi-paragraph content keeps internal 3pt spacing and only strips the trailing default spacer.
+    assert layout('<p>第一段</p><p>第二段</p>', 194 * mm, 1000 * mm, font_size=13, leading=20, font_family='Times New Roman') == pytest.approx(43.0)
+    # Explicit margin-bottom on the trailing paragraph is preserved and enforced.
+    assert layout('<p style="margin-bottom: 9pt">保留段后</p>', 194 * mm, 29.0, font_size=13, leading=20) == pytest.approx(29.0)
+    with pytest.raises(ValueError, match='超过答题区域'):
+        layout('<p style="margin-bottom: 9pt">保留段后</p>', 194 * mm, 28.0, font_size=13, leading=20)
+
+    tpl = {
+        'id': 'tpl-note-p',
+        'revision': 0,
+        'paper': 'A3',
+        'sides': 1,
+        'sheet_columns': 2,
+        'name': '版面文字末尾段落验证',
+        'font_size': 13,
+        'leading': 20,
+        'questions': [],
+        'print_notes': [
+            {
+                'id': 'note-1',
+                'page': 1,
+                'x': 214,
+                'y': 46,
+                'width': 194,
+                'height': 7.344,
+                'html': html,
+                'overlay': True,
+            },
+        ],
+    }
+    assert subjective_layout.note_required_height(tpl['print_notes'][0], 194, tpl) == pytest.approx(7.356, abs=0.01)
+    paper.validate(tpl)
+    assert paper.pdf(tpl, strict=True).startswith(b'%PDF')

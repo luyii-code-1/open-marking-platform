@@ -326,6 +326,13 @@ def list_label(number,kind):
     return (out.upper() if kind in ('A','I') else out)+'.'
 
 
+def _default_spacer(points):
+    """Create a trailing default spacer that layout() strips at the document end."""
+    spacer=Spacer(1,points)
+    spacer._default_after=True
+    return spacer
+
+
 def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_overflow=False):
     if len(html)>100000:
         if not allow_overflow:raise TemplateValidationError('单题富文本过长')
@@ -383,8 +390,10 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
                 cb.image=EnclosedText(text,frag.fontName,frag.fontSize,frag.textColor,getattr(frag,'backColor',None));frag.text='\ufffc'
         before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow)
         tag='' if isinstance(node,str) else node[0]
+        default_after=('margin-bottom' not in own) and (tag in ('p','li','h1','h2','h3','h4','h5','h6'))
         after=_safe_points(own.get('margin-bottom','3' if tag in ('p','li','h1','h2','h3','h4','h5','h6') else '0'),0,72,0,'段后间距',allow_overflow=allow_overflow)
-        return ([Spacer(1,before)] if before else [])+[result]+([Spacer(1,after)] if after else [])
+        tail=[_default_spacer(after) if default_after else Spacer(1,after)] if after else []
+        return ([Spacer(1,before)] if before else [])+[result]+tail
     def inherited_style(attrs,parent):
         combined={**parent,**{key:value for key,value in css(attrs).items() if key in INHERITED_PROPERTIES}}
         if 'data-line-leading' in attrs:combined['data-line-leading']=attrs['data-line-leading']
@@ -418,7 +427,7 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
             cells=[[cell_content(cell) for cell in row]+['']*(columns-len(row)) for row in rows]
             table=Table(cells,colWidths=[available/columns]*columns)
             table.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,'#555555'),('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4)]))
-            return [table,Spacer(1,3)]
+            return [table,_default_spacer(3)]
         if tag in ('ol','ul'):
             marker=attrs.get('type','1')
             start=str(attrs.get('start','1'))
@@ -476,7 +485,10 @@ def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13,font
         height=0
     used=0
     avail_h=10000*mm if allow_overflow else height
-    for flow in flowables(html,width,font_size,leading,font_family,allow_overflow=allow_overflow):
+    flows=flowables(html,width,font_size,leading,font_family,allow_overflow=allow_overflow)
+    while flows and isinstance(flows[-1],Spacer) and getattr(flows[-1],'_default_after',False):
+        flows.pop()
+    for flow in flows:
         _,needed=flow.wrap(width,avail_h if allow_overflow else max(0,height-used))
         if not allow_overflow and used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         if canvas is not None:flow.drawOn(canvas,x,top-used-needed)
