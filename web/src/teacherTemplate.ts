@@ -8,6 +8,7 @@ export type TeacherTemplateRow = Row & {
   name: string
   subject_name?: string
   grade_name?: string
+  tags?: string[]
   target_project_id?: string | null
   target_project_name?: string
   description?: string
@@ -39,6 +40,7 @@ export type TeacherTemplateRow = Row & {
   has_confirmed: boolean
   is_author: boolean
   can_edit: boolean
+  can_edit_meta?: boolean
   can_approve?: boolean
   can_duplicate?: boolean
   can_adopt: boolean

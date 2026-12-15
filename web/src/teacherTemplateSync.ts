@@ -4,7 +4,7 @@ import { syncObjectiveGroups } from './objectiveLayout'
 import { uniformSubjectiveWidths } from './sheetRegions'
 import type { TeacherTemplateRow } from './teacherTemplate'
 
-type Document = Template & { subject_name: string; grade_name: string; target_project_id: string; description: string }
+type Document = Template & { subject_name: string; grade_name: string; tags: string[]; target_project_id: string; description: string }
 
 function documentFor(row: TeacherTemplateRow): Document {
   const def = row.definition
@@ -21,13 +21,14 @@ function documentFor(row: TeacherTemplateRow): Document {
     ...sheet,
     subject_name: row.subject_name || '',
     grade_name: row.grade_name || '',
+    tags: Array.isArray(row.tags) ? [...row.tags] : [],
     target_project_id: row.target_project_id || '',
     description: row.description || '',
   }
 }
 
-export function teacherChanges({ subject_name, grade_name, target_project_id, description, ...definition }: Document) {
-  return { subject_name, grade_name, target_project_id: target_project_id || null, description, definition }
+export function teacherChanges({ subject_name, grade_name, tags, target_project_id, description, ...definition }: Document) {
+  return { subject_name, grade_name, tags, target_project_id: target_project_id || null, description, definition }
 }
 
 // The saved base stays fixed until all conflicts with an incoming revision are resolved.

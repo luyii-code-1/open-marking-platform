@@ -3,14 +3,14 @@ import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Alert, App, Card, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
-import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, FileTextOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, FileTextOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined, TagOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import { ObjectiveEditor } from './ObjectiveEditor'
 import { Paper, type TextTarget } from './PrintPaper'
 import { QuestionSettings } from './QuestionSettings'
-import { GradeTag } from './SchoolTags'
-import { TagPicker, type TagOption } from './TagPicker'
+import { GradeTag, classTagColor } from './SchoolTags'
+import { MultiTagPicker, TagPicker, type TagOption } from './TagPicker'
 import { ApiError, download, request, send, type Question, type Row, type Template } from './api'
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
@@ -36,10 +36,12 @@ export function TeacherTemplateWorkbench({
   subjectOptions,
   gradeOptions,
   examOptions,
+  customTagOptions,
   tagColors,
   onBack,
   onUpdated,
   onOpen,
+  onEditMeta,
   onReview,
   onAdopt,
   onReject,
@@ -49,10 +51,12 @@ export function TeacherTemplateWorkbench({
   subjectOptions: TagOption[]
   gradeOptions: TagOption[]
   examOptions: { label: string; value: string }[]
+  customTagOptions: TagOption[]
   tagColors?: Record<string, string>
   onBack: () => void
   onUpdated: (next: TeacherTemplateRow) => void
   onOpen: (next: TeacherTemplateRow) => void
+  onEditMeta?: (row: TeacherTemplateRow) => void
   onReview: () => void
   onAdopt: (next: TeacherTemplateRow) => void
   onReject: (next: TeacherTemplateRow) => void
@@ -614,6 +618,18 @@ export function TeacherTemplateWorkbench({
               />
             )}
           </Form.Item>
+          <Form.Item label="自定义标签">
+            <MultiTagPicker
+              compact
+              allowCustom
+              maxLength={24}
+              disabled={readOnly || saving}
+              value={value.tags || []}
+              options={customTagOptions}
+              customPlaceholder="输入标签后回车添加"
+              onChange={next => change({ tags: next.map(String) })}
+            />
+          </Form.Item>
           <Form.Item label="制卡说明">
             <Input.TextArea
               rows={2}
@@ -848,6 +864,11 @@ export function TeacherTemplateWorkbench({
               </Tag>
             )}
             <GradeTag name={gradeName} colorMap={tagColors} empty={null} style={{ marginInlineEnd: 0 }} />
+            {(value.tags || row.tags || []).map(tag => (
+              <Tag key={tag} color={classTagColor(tag, tagColors)} style={{ marginInlineEnd: 0 }}>
+                {tag}
+              </Tag>
+            ))}
             {management && row.status === 'draft' && readOnly && <Tag style={{ marginInlineEnd: 0 }}>只读预览</Tag>}
             {management && !collaborative && <Tag icon={<BookOutlined />} style={{ marginInlineEnd: 0 }}>制作教师：{row.owner_name}</Tag>}
           </Space>
@@ -880,6 +901,21 @@ export function TeacherTemplateWorkbench({
             >
               导出 PDF
             </Button>
+            {management && (row.can_edit_meta ?? true) && onEditMeta && (
+              <Button
+                icon={<TagOutlined />}
+                disabled={saving || syncing}
+                onClick={() => {
+                  if (!readOnly && dirty) {
+                    message.info('当前有未保存修改，请先保存或在左侧「基本信息」直接修改')
+                    return
+                  }
+                  onEditMeta(draft.row)
+                }}
+              >
+                编辑属性
+              </Button>
+            )}
             {management && readOnly && row.can_duplicate && (
               <Button type="primary" icon={<CopyOutlined />} loading={saving} disabled={syncing} onClick={() => void perform('duplicate')}>
                 复制副本编辑

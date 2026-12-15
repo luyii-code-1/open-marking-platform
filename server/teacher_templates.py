@@ -251,6 +251,25 @@ def _resolve_target_project(db, raw_id) -> tuple[str | None, str]:
     return project['id'], project.get('name', '')
 
 
+def _clean_tags(raw) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(422, '标签列表格式无效')
+    result: list[str] = []
+    for item in raw:
+        tag = str(item or '').strip()
+        if not tag:
+            continue
+        if len(tag) > 24:
+            raise HTTPException(422, '单个标签长度不能超过 24 字')
+        if tag not in result:
+            result.append(tag)
+    if len(result) > 10:
+        raise HTTPException(422, '每张题卡最多设置 10 个自定义标签')
+    return result
+
+
 def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None) -> dict:
     definition = row.get('definition') or {}
     questions = definition.get('questions') or []
@@ -323,6 +342,7 @@ def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None
         'is_author': current['id'] in _members(row),
         'has_confirmed': current['id'] in row.get('confirmed_ids', []),
         'can_edit': _can_edit(row, current),
+        'can_edit_meta': current['role'] == 'admin' and row.get('status') != 'superseded',
         'can_delete': _can_delete(row, current),
         'can_approve': _can_approve(row, current),
         'can_duplicate': _can_duplicate(row, current),
@@ -330,6 +350,7 @@ def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None
         'can_revise': _can_revise(row, current),
         'adopted': adopted,
         'grade_name': grade_name,
+        'tags': list(row.get('tags') or []),
         'target_project_id': target_project_id,
         'target_project_name': target_project_name,
         'adopted_project_id': adopted_project_id,
@@ -407,6 +428,21 @@ def template_options(current=Depends(user)):
             tag_colors[name] = color
             subject_items.append({'id': st['id'], 'name': name, 'color': color})
 
+        custom_tag_names = set()
+        for t in objects(db, 'tags'):
+            if t.get('category', 'custom') not in ('custom', 'school'):
+                continue
+            tname = str(t.get('name') or '').strip()
+            if tname:
+                custom_tag_names.add(tname)
+                if t.get('color') and tname not in tag_colors:
+                    tag_colors[tname] = t['color']
+        for card in objects(db, 'teacher-templates'):
+            for tname in card.get('tags') or []:
+                cleaned = str(tname or '').strip()
+                if cleaned:
+                    custom_tag_names.add(cleaned)
+
         return {
             'projects': [
                 {'id': p['id'], 'name': p.get('name', ''), 'exam_status': p.get('exam_status'), 'status': p.get('status')}
@@ -414,6 +450,7 @@ def template_options(current=Depends(user)):
             ],
             'grades': grade_items,
             'subjects': subject_items,
+            'custom_tags': sorted(custom_tag_names),
             'tag_colors': tag_colors,
         }
 
@@ -592,6 +629,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
     subject_name = str(body.get('subject_name', '') or '').strip()
     grade_name = str(body.get('grade_name', '') or '').strip()
     description = str(body.get('description', '') or '').strip()
+    tags = _clean_tags(body.get('tags')) if 'tags' in body else []
     creation_mode = body.get('creation_mode') or 'native'
     compatible_mode = body.get('compatible_mode') or 'blank'
     if creation_mode not in ('native', 'compatible', 'paper'):
@@ -625,6 +663,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'name': definition['name'],
             'subject_name': subject_name,
             'grade_name': grade_name,
+            'tags': tags,
             'target_project_id': target_project_id,
             'target_project_name': target_project_name,
             'description': description,
@@ -657,6 +696,8 @@ def _edited_card(db, row, body, current):
         target_project_id, target_project_name = _resolve_target_project(db, body.get('target_project_id'))
         updated['target_project_id'] = target_project_id
         updated['target_project_name'] = target_project_name
+    if 'tags' in body:
+        updated['tags'] = _clean_tags(body.get('tags'))
     if 'description' in body:
         description = str(body.get('description') or '').strip()
         if len(description) > 2000:
@@ -708,6 +749,49 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
                 updated.update(submitted_at=time.time(), submission_count=row.get('submission_count', 1) + 1)
         if updated != row or joined:
             row = _save(db, updated, current, **joined)
+        return _serialize(row, current, db=db)
+
+
+@router.put('/teacher-templates/{identifier}/meta')
+def update_teacher_template_meta(identifier: str, body: dict, current=Depends(admin)):
+    """Allow administrators to edit tag and catalog metadata of any active card without altering review status."""
+    payload = body or {}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        if row.get('status') == 'superseded':
+            raise HTTPException(409, '历史已更新版本不支持编辑属性')
+        _check_version(row, payload)
+        updated = dict(row)
+        if 'name' in payload:
+            name = str(payload.get('name') or '').strip()
+            if not 1 <= len(name) <= 100:
+                raise HTTPException(422, '请填写100字以内的题卡标题')
+            updated['name'] = name
+            updated['definition'] = {**(row.get('definition') or {}), 'name': name}
+        if 'subject_name' in payload:
+            subject_name = str(payload.get('subject_name') or '').strip()
+            if len(subject_name) > 40:
+                raise HTTPException(422, '学科名称过长')
+            updated['subject_name'] = subject_name
+        if 'grade_name' in payload:
+            grade_name = str(payload.get('grade_name') or '').strip()
+            if len(grade_name) > 40:
+                raise HTTPException(422, '年级名称过长')
+            updated['grade_name'] = grade_name
+        if 'target_project_id' in payload:
+            target_project_id, target_project_name = _resolve_target_project(db, payload.get('target_project_id'))
+            updated['target_project_id'] = target_project_id
+            updated['target_project_name'] = target_project_name
+        if 'tags' in payload:
+            updated['tags'] = _clean_tags(payload.get('tags'))
+        if 'description' in payload:
+            description = str(payload.get('description') or '').strip()
+            if len(description) > 2000:
+                raise HTTPException(422, '说明不能超过2000字')
+            updated['description'] = description
+        if updated != row:
+            row = _save(db, updated, current)
         return _serialize(row, current, db=db)
 
 
@@ -788,7 +872,7 @@ def revise_teacher_template(identifier: str, body: dict, current=Depends(user)):
         now = time.time()
         shared_revision = row.get('collaborator_ids') and row['status'] in PENDING
         fields = ('owner_id', 'owner_name', 'owner_username', 'collaborator_ids', 'collaborator_names',
-                  'subject_name', 'grade_name', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
+                  'subject_name', 'grade_name', 'tags', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
                   'target_group_id', 'target_project_id', 'target_project_name', 'target_subject_name',
                   'target_grade_name', 'target_group_name')
         name = row['name'] if shared_revision else row['name'][:95] + '（副本）'
@@ -835,6 +919,7 @@ def duplicate_teacher_template(identifier: str, current=Depends(user)):
             'name': copy_name,
             'subject_name': row.get('subject_name', ''),
             'grade_name': row.get('grade_name') or row.get('adopted_grade_name') or row.get('target_grade_name') or '',
+            'tags': list(row.get('tags') or []),
             'description': row.get('description', ''),
             'copied_from_id': row['id'],
             'copied_from_name': base_name,

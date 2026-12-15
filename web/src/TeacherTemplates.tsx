@@ -9,6 +9,7 @@ import {
 import { AnswerStatusTag } from './AnswerKeyPanel'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
+import { TeacherTemplateMetaModal } from './TeacherTemplateMetaModal'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
@@ -34,8 +35,8 @@ import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
-import { GradeTag, SubjectTag, gradeColor, subjectColor } from './SchoolTags'
-import { GRADE_PRESETS, SUBJECT_PRESETS, TagPicker } from './TagPicker'
+import { GradeTag, SubjectTag, classTagColor, gradeColor, subjectColor } from './SchoolTags'
+import { GRADE_PRESETS, MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { AdoptTargetFields, buildAdoptPayload, createInitialAdoptTarget, type AdoptTargetValue } from './AdoptTargetFields'
 import { compatibleSourceOptions } from './TemplateCreationField'
 import { ApiError, announceChanges, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
@@ -52,6 +53,7 @@ type CardForm = {
   collaborator_ids?: string[]
   subject_name?: string
   grade_name?: string
+  tags?: string[]
   target_project_id?: string
 }
 
@@ -59,6 +61,7 @@ type TemplateOptions = {
   projects: { id: string; name: string; exam_status?: string; status?: string }[]
   grades: { id: string; name: string; color?: string }[]
   subjects: { id: string; name: string; color?: string }[]
+  custom_tags?: string[]
   tag_colors: Record<string, string>
 }
 
@@ -120,11 +123,26 @@ export function TeacherTemplates({
     [templateOptions.data.projects],
   )
 
+  const customTagOptions = useMemo(() => {
+    const names = [
+      ...new Set([
+        ...(templateOptions.data.custom_tags || []),
+        ...list.data.flatMap(r => (Array.isArray(r.tags) ? r.tags : [])),
+      ].filter(Boolean)),
+    ].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    return names.map(name => ({
+      label: name,
+      value: name,
+      color: classTagColor(name, tagColors),
+    }))
+  }, [templateOptions.data.custom_tags, list.data, tagColors])
+
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [adoptionFilter, setAdoptionFilter] = useState<'all' | 'adopted' | 'unadopted'>('all')
   const [examFilter, setExamFilter] = useState<string>('all')
   const [subjectFilter, setSubjectFilter] = useState<string>('all')
   const [gradeFilter, setGradeFilter] = useState<string>('all')
+  const [tagFilter, setTagFilter] = useState<string>('all')
   const [viewGroupMode, setViewGroupMode] = useState<'exam' | 'status' | 'subject' | 'list'>('exam')
   const [searchText, setSearchText] = useState('')
   const [editingRow, setEditingRow] = useState<TeacherTemplateRow | null>(null)
@@ -141,6 +159,7 @@ export function TeacherTemplates({
   const [adoptSpec, setAdoptSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]))
   const [adoptName, setAdoptName] = useState('')
   const [adoptPublish, setAdoptPublish] = useState(false)
+  const [metaTarget, setMetaTarget] = useState<TeacherTemplateRow | null>(null)
   const [rejectTarget, setRejectTarget] = useState<TeacherTemplateRow | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
@@ -230,6 +249,7 @@ export function TeacherTemplates({
         name: values.name,
         subject_name: values.subject_name,
         grade_name: values.grade_name,
+        tags: Array.isArray(values.tags) ? values.tags : [],
         target_project_id: values.target_project_id || null,
         description: values.description,
         collaborator_ids: collaborators(values),
@@ -514,6 +534,27 @@ export function TeacherTemplates({
     </Modal>
   )
 
+  const metaModal = (
+    <TeacherTemplateMetaModal
+      row={metaTarget}
+      onClose={() => setMetaTarget(null)}
+      onSaved={updated => {
+        updateEditor(updated)
+        void list.reload()
+        void templateOptions.reload()
+      }}
+      onConflict={() => {
+        setMetaTarget(null)
+        void list.reload()
+      }}
+      subjectOptions={subjectOptions}
+      gradeOptions={gradeOptions}
+      examOptions={examOptions}
+      customTagOptions={customTagOptions}
+      tagColors={tagColors}
+    />
+  )
+
   if (initialTemplateId) {
     if (editingRow?.id !== initialTemplateId) {
       return (
@@ -532,10 +573,12 @@ export function TeacherTemplates({
           subjectOptions={subjectOptions}
           gradeOptions={gradeOptions}
           examOptions={examOptions}
+          customTagOptions={customTagOptions}
           tagColors={tagColors}
           onBack={backToList}
           onUpdated={updateEditor}
           onOpen={openCard}
+          onEditMeta={setMetaTarget}
           onReview={() => setReviewOpen(true)}
           onAdopt={openAdopt}
           onReject={openReject}
@@ -556,6 +599,7 @@ export function TeacherTemplates({
         </Modal>
         {adoptModal}
         {rejectModal}
+        {metaModal}
       </>
     )
   }
@@ -563,6 +607,7 @@ export function TeacherTemplates({
   const visible = list.data.filter(row => row.status !== 'superseded')
   const subjectsInList = [...new Set(visible.map(r => r.subject_name).filter((s): s is string => !!s))]
   const gradesInList = [...new Set(visible.map(r => r.grade_name).filter((g): g is string => !!g))]
+  const tagsInList = [...new Set(visible.flatMap(r => r.tags || []).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 
   const examsInFilter = (() => {
     const map = new Map<string, string>()
@@ -589,8 +634,19 @@ export function TeacherTemplates({
     if (examFilter !== 'all' && examFilter !== '__unassigned__' && eid !== examFilter) return false
     if (subjectFilter !== 'all' && r.subject_name !== subjectFilter) return false
     if (gradeFilter !== 'all' && r.grade_name !== gradeFilter) return false
+    if (tagFilter !== 'all' && !(r.tags || []).includes(tagFilter)) return false
     if (query) {
-      const hit = [r.name, r.subject_name, r.grade_name, ename, r.description, authors(r), r.owner_name, r.owner_username]
+      const hit = [
+        r.name,
+        r.subject_name,
+        r.grade_name,
+        ename,
+        r.description,
+        authors(r),
+        r.owner_name,
+        r.owner_username,
+        ...(r.tags || []),
+      ]
         .filter(Boolean)
         .some(v => String(v).toLowerCase().includes(query))
       if (!hit) return false
@@ -604,7 +660,8 @@ export function TeacherTemplates({
     adoptionFilter !== 'all' ||
     examFilter !== 'all' ||
     subjectFilter !== 'all' ||
-    gradeFilter !== 'all'
+    gradeFilter !== 'all' ||
+    tagFilter !== 'all'
 
   const resetFilters = () => {
     setSearchText('')
@@ -613,6 +670,7 @@ export function TeacherTemplates({
     setExamFilter('all')
     setSubjectFilter('all')
     setGradeFilter('all')
+    setTagFilter('all')
   }
 
   const countByStatus = (status: string) => visible.filter(r => r.status === status).length
@@ -645,6 +703,11 @@ export function TeacherTemplates({
             {!row.definition?.external_sheet && row.creation_mode === 'paper' && <Tag color="purple" style={{ marginInlineEnd: 0 }}>原卷制作</Tag>}
             {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
             {row.copied_from_id && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>副本</Tag>}
+            {(row.tags || []).map(tag => (
+              <Tag key={tag} color={classTagColor(tag, tagColors)} style={{ marginInlineEnd: 0 }}>
+                {tag}
+              </Tag>
+            ))}
             <AnswerStatusTag template={row.definition} compact />
           </div>
           {!management && isShared(row) && (
@@ -804,6 +867,11 @@ export function TeacherTemplates({
             {management && !row.can_edit && row.can_duplicate && (
               <ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void duplicateRow(row)}>
                 复制副本
+              </ListActionButton>
+            )}
+            {management && (row.can_edit_meta ?? true) && (
+              <ListActionButton onClick={() => setMetaTarget(row)}>
+                编辑属性
               </ListActionButton>
             )}
             {management && row.can_adopt && (
@@ -1027,6 +1095,20 @@ export function TeacherTemplates({
                 ...gradesInList.map(g => ({ label: g, value: g })),
               ]}
             />
+            {tagsInList.length > 0 && (
+              <Select
+                showSearch
+                optionFilterProp="label"
+                aria-label="按自定义标签筛选"
+                value={tagFilter}
+                onChange={setTagFilter}
+                style={{ minWidth: 118 }}
+                options={[
+                  { label: '全部标签', value: 'all' },
+                  ...tagsInList.map(t => ({ label: t, value: t })),
+                ]}
+              />
+            )}
             {hasActiveFilters && (
               <Space size={6}>
                 <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1285,6 +1367,14 @@ export function TeacherTemplates({
                 customPlaceholder="点击上方年级标签快速填充，或输入自定义年级"
               />
             </Form.Item>
+            <Form.Item name="tags" label="自定义标签（选填）">
+              <MultiTagPicker
+                allowCustom
+                maxLength={24}
+                options={customTagOptions}
+                customPlaceholder="输入标签（如 周测、限时训练）后回车添加"
+              />
+            </Form.Item>
             <Form.Item name="description" label="制作说明（选填）">
               <Input.TextArea rows={2} maxLength={2000} placeholder="可备注试卷结构或审核提示" />
             </Form.Item>
@@ -1364,6 +1454,7 @@ export function TeacherTemplates({
 
       {adoptModal}
       {rejectModal}
+      {metaModal}
     </Space>
   )
 }
