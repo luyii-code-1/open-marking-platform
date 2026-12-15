@@ -67,7 +67,7 @@ def _sample_template(paper_size='A3', sides=2):
                 'options': 4,
                 'answer': ['A'],
                 'points': 2,
-                'regions': [{'page': 1, 'x': 12.8, 'y': 100.8, 'width': 26, 'height': 4.8}],
+                'regions': [{'page': 1, 'x': 12.8, 'y': 100.8, 'width': 32, 'height': 4.8}],
             },
             {
                 'id': str(uuid4()),
