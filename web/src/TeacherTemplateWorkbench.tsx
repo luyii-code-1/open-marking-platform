@@ -2,11 +2,10 @@ import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { Alert, App, Card, Checkbox, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
-import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, FileTextOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
-import { Table } from './DataTable'
 import { ObjectiveEditor } from './ObjectiveEditor'
 import { Paper, type TextTarget } from './PrintPaper'
 import { QuestionSettings } from './QuestionSettings'
@@ -15,12 +14,12 @@ import { ApiError, download, request, send, type Question, type Row, type Templa
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
 import { questionLabel, questionNumbers, splitQuestions } from './mergeQuestions'
-import { compareQuestionNumbers, isMajorQuestionNumber, questionNumberStr } from './questionNumbers'
+import { questionNumberStr } from './questionNumbers'
 import { AddSubjectiveModal } from './AddSubjectiveModal'
-import { SubjectiveGroupBar } from './SubjectiveGroupModal'
+import { SubjectiveEditor } from './SubjectiveEditor'
 import { moveObjectiveGroup } from './objectiveLayout'
-import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, type QuestionMetaPatch } from './sheetEditing'
-import { initialNoteRegion, isOverlayNote, syncAutoForbiddenRegions, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
+import { applyQuestionMeta, editSheetText, planSubjectiveGroupMerge, updateRegionConfig, type QuestionMetaPatch } from './sheetEditing'
+import { createFreshSubjectiveRegion, initialNoteRegion, isOverlayNote, syncAutoForbiddenRegions, syncSubjectiveQuestionHeights, uniformSubjectiveWidths } from './sheetRegions'
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { SubjectSpecialSettings } from './SubjectSpecialSettings'
@@ -77,7 +76,7 @@ export function TeacherTemplateWorkbench({
   const [forbiddenMode, setForbiddenMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [addSubOpen, setAddSubOpen] = useState(false)
-  const [subBatchPoints, setSubBatchPoints] = useState<number | null>(10)
+  const [wideConfig, setWideConfig] = useState(false)
   const [mergeIds, setMergeIds] = useState<string[]>([])
   const [editing, setEditing] = useState<TextTarget | null>(null)
   const [noteId, setNoteId] = useState('')
@@ -529,16 +528,7 @@ export function TeacherTemplateWorkbench({
   }
 
   const question = value.questions.find(q => q.id === questionId)
-  const subjective = value.questions.filter(q => q.type === 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number))
-  const validSubIds = mergeIds.filter(id => subjective.some(q => q.id === id))
-  const scoreableIds = validSubIds.filter(id => {
-    const item = subjective.find(q => q.id === id)
-    return item && !item.parts && !item.group_items?.length && !item.scoring_points?.length
-  })
-  const mergeableIds = scoreableIds.filter(id => {
-    const item = subjective.find(q => q.id === id)
-    return item && !item.print_parts && isMajorQuestionNumber(item.number)
-  })
+  const subjective = value.questions.filter(q => q.type === 'subjective')
   const notes = value.print_notes || []
   const note = notes.find(n => n.id === noteId && n.page === page)
   const total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
@@ -762,7 +752,43 @@ export function TeacherTemplateWorkbench({
       <Card className="template-action-bar" size="small">
         <div className="template-actions">
           <Space wrap>
-            <Button icon={<ArrowLeftOutlined />} disabled={saving} onClick={onBack}>返回列表</Button>
+            <Button
+              icon={<ArrowLeftOutlined />}
+              disabled={saving}
+              onClick={() => {
+                if (!readOnly && dirty) {
+                  const confirmModal = modal.confirm({
+                    title: '当前有未保存修改，确定返回列表？',
+                    content: '你可以先保存当前修改再返回，或放弃本次未保存改动。',
+                    okText: '保存并退出',
+                    cancelText: '继续编辑',
+                    footer: (_origin, { OkBtn, CancelBtn }) => (
+                      <Space>
+                        <Button
+                          danger
+                          onClick={() => {
+                            confirmModal.destroy()
+                            onBack()
+                          }}
+                        >
+                          放弃修改并退出
+                        </Button>
+                        <CancelBtn />
+                        <OkBtn />
+                      </Space>
+                    ),
+                    onOk: async () => {
+                      await perform('save')
+                      onBack()
+                    },
+                  })
+                  return
+                }
+                onBack()
+              }}
+            >
+              返回列表
+            </Button>
             <Tag color={meta.color}>{meta.label}</Tag>
             {management && row.status === 'draft' && readOnly && <Tag>只读预览</Tag>}
             {management && !collaborative && <Tag icon={<BookOutlined />}>制作教师：{row.owner_name}</Tag>}
@@ -911,7 +937,7 @@ export function TeacherTemplateWorkbench({
           settings={id => select(id, true)}
         />
       ) : (
-      <div className="template-workbench">
+      <div className={`template-workbench${wideConfig ? ' is-wide-config' : ''}`}>
         <Card className="template-config">
           <Tabs
             tabBarGutter={12}
@@ -922,6 +948,13 @@ export function TeacherTemplateWorkbench({
               setForbiddenMode(false)
               setDraw(false)
               if (key === 'subjective' && question?.type !== 'subjective') setQuestionId(subjective[0]?.id || '')
+            }}
+            tabBarExtraContent={{
+              right: (
+                <Button size="small" type="text" icon={wideConfig ? <ShrinkOutlined /> : <ExpandAltOutlined />} onClick={() => setWideConfig(v => !v)}>
+                  {wideConfig ? '常规栏' : '加宽面板'}
+                </Button>
+              ),
             }}
             items={[
               { key: 'setup', label: '底版', children: setup },
@@ -950,190 +983,38 @@ export function TeacherTemplateWorkbench({
                 key: 'subjective',
                 label: '主观题',
                 children: (
-                  <div className="editor-section">
-                    <Space wrap size={6}>
-                      <Switch
-                        size="small"
-                        aria-label="题区随内容自动调整"
-                        disabled={readOnly || saving || !!value.external_sheet}
-                        checked={!!value.auto_subjective_layout}
-                        onChange={auto_subjective_layout => change({ auto_subjective_layout })}
-                      />
-                      <Text style={{ fontSize: 12 }}>自动排版</Text>
-                      <Switch
-                        size="small"
-                        aria-label="自动截断跨页"
-                        disabled={readOnly || saving || !!value.external_sheet}
-                        checked={!!value.auto_split_across_pages}
-                        onChange={auto_split_across_pages => change({ auto_split_across_pages })}
-                      />
-                      <Text style={{ fontSize: 12 }}>自动截断跨页</Text>
-                      <Button
-                        size="small"
-                        type={value.auto_forbidden_regions ? 'primary' : 'default'}
-                        disabled={readOnly || saving || !!value.external_sheet}
-                        onClick={() => change({ auto_forbidden_regions: !value.auto_forbidden_regions })}
-                      >
-                        {value.auto_forbidden_regions ? '自动禁答区：开' : '自动添加禁答区'}
-                      </Button>
-                      <Button size="small" disabled={readOnly || saving || layoutBusy || !!value.external_sheet} loading={layoutBusy} onClick={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}>
-                        按内容排版
-                      </Button>
-                      <Button size="small" type="primary" icon={<PlusOutlined />} disabled={readOnly || saving} onClick={() => setAddSubOpen(true)}>
-                        {value.sides === 2 ? `添加主观题（${page === 2 ? '背面' : '正面'}）` : '添加主观题'}
-                      </Button>
-                      <SubjectiveGroupBar
-                        template={value}
-                        page={page}
-                        disabled={readOnly || saving}
-                        onApplyQuestions={questions => change({ questions })}
-                        onSelectQuestion={(id, targetPage) => select(id, false, targetPage)}
-                      />
-                    </Space>
-                    {question?.type === 'subjective' && !question.parts && !question.print_parts && (
-                      <div className="subj-note-quick">
-                        <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
-                          <Text style={{ fontSize: 12 }}>第 {question.print_label || questionLabel(question)} 题说明文字</Text>
-                          <Checkbox
-                            disabled={readOnly || saving}
-                            checked={question.show_number !== false}
-                            onChange={e => patchQuestion({ show_number: e.target.checked })}
-                          >
-                            显示系统题号
-                          </Checkbox>
-                        </Space>
-                        <Input
-                          size="small"
-                          allowClear
-                          maxLength={500}
-                          disabled={readOnly || saving}
-                          placeholder="渲染在题框顶部（如：本小题满分12分）"
-                          value={question.note || ''}
-                          onChange={e => patchQuestion({ note: e.target.value })}
-                        />
-                      </div>
-                    )}
-                    {!readOnly && validSubIds.length > 0 && (
-                      <div className="question-batch-bar">
-                        <Space wrap size={6}>
-                          <Text style={{ fontSize: 12 }}>已选 {validSubIds.length} 题</Text>
-                          <InputNumber
-                            size="small"
-                            min={0.01}
-                            precision={2}
-                            value={subBatchPoints}
-                            onChange={setSubBatchPoints}
-                            style={{ width: 64 }}
-                            aria-label="主观题批量分值"
-                          />
-                          <Button
-                            size="small"
-                            onClick={() => {
-                              if (subBatchPoints == null || subBatchPoints <= 0) return
-                              const ids = new Set(scoreableIds)
-                              change({ questions: value.questions.map(q => (ids.has(q.id) ? { ...q, points: subBatchPoints } : q)) })
-                              message.success('已批量更新分值')
-                            }}
-                          >
-                            设分
-                          </Button>
-                          <Button size="small" disabled={saving || mergeableIds.length < 2} onClick={combine}>
-                            合并为题组
-                          </Button>
-                          <Popconfirm
-                            title={`删除选中的 ${validSubIds.length} 道主观题？`}
-                            onConfirm={() => {
-                              const ids = new Set(validSubIds)
-                              change({ questions: value.questions.filter(q => !ids.has(q.id)) })
-                              setMergeIds([])
-                              if (ids.has(questionId)) setQuestionId('')
-                            }}
-                          >
-                            <Button size="small" danger>删除</Button>
-                          </Popconfirm>
-                          <Button size="small" type="text" onClick={() => setMergeIds([])}>取消</Button>
-                        </Space>
-                      </div>
-                    )}
-                    <Table<Question>
-                      columnChooser={false}
-                      exportable={false}
-                      rowSelection={readOnly ? undefined : { columnWidth: 32, selectedRowKeys: validSubIds, onChange: keys => setMergeIds(keys.map(String)) }}
-                      rowClassName={q => (q.id === questionId ? 'selected-question-row' : '')}
-                      onRow={q => ({
-                        onClick: () => {
-                          setEditing(null)
-                          setQuestionId(q.id)
-                          setDraw(false)
-                          if (q.regions.length) setPage(q.regions[0].page)
-                        },
-                      })}
-                      rowKey="id"
-                      size="small"
-                      dataSource={subjective}
-                      pagination={subjective.length > 50 ? { defaultPageSize: 50, size: 'small' } : false}
-                      locale={{ emptyText: <Empty description="点击「添加主观题」在当前面创建答题区" /> }}
-                      columns={[
-                        {
-                          title: '题号',
-                          width: 108,
-                          render: (_, q) => (
-                            <Space size={4}>
-                              <span>{questionLabel(q)}</span>
-                              {!!q.group_items?.length && (
-                                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>题组</Tag>
-                              )}
-                              {!!q.scoring_points?.length && (
-                                <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>{q.scoring_points.length}分点</Tag>
-                              )}
-                              {q.regions.length ? (
-                                <Tag style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>
-                                  {[...new Set(q.regions.map(r => (r.page === 1 ? '正' : '背')))].join('/')}
-                                </Tag>
-                              ) : (
-                                <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4, lineHeight: '16px' }}>待框选</Tag>
-                              )}
-                            </Space>
-                          ),
-                        },
-                        {
-                          title: '分值',
-                          width: 76,
-                          render: (_, q) => (
-                            <InputNumber
-                              size="small"
-                              aria-label={'第' + q.number + '题分值'}
-                              disabled={readOnly || saving || !!q.parts || !!q.group_items?.length || !!q.scoring_points?.length}
-                              min={0.01}
-                              precision={2}
-                              value={q.points}
-                              onClick={e => e.stopPropagation()}
-                              onChange={points => {
-                                if (points !== null) change({ questions: value.questions.map(item => (item.id === q.id ? { ...item, points } : item)) })
-                              }}
-                            />
-                          ),
-                        },
-                        {
-                          title: '',
-                          width: 48,
-                          render: (_, q) => (
-                            <Button
-                              size="small"
-                              type="link"
-                              style={{ paddingInline: 2 }}
-                              onClick={e => {
-                                e.stopPropagation()
-                                select(q.id, true)
-                              }}
-                            >
-                              设置
-                            </Button>
-                          ),
-                        },
-                      ]}
-                    />
-                  </div>
+                  <SubjectiveEditor
+                    template={value}
+                    page={page}
+                    readOnly={readOnly || saving}
+                    saving={saving}
+                    layoutBusy={layoutBusy}
+                    selectedId={questionId}
+                    mergeIds={mergeIds}
+                    onChangeMergeIds={setMergeIds}
+                    onChangeTemplate={change}
+                    onSelectQuestion={(id, targetPage) => {
+                      setEditing(null)
+                      setQuestionId(id)
+                      setDraw(false)
+                      if (targetPage) setPage(targetPage)
+                    }}
+                    onOpenSettings={id => select(id, true)}
+                    onEditRegionText={(qid, rIdx) => {
+                      const targetQ = value.questions.find(item => item.id === qid)
+                      const targetReg = targetQ?.regions[rIdx]
+                      if (targetReg) setPage(targetReg.page)
+                      editText({ kind: 'question', id: qid, index: rIdx })
+                    }}
+                    onOpenAddModal={() => setAddSubOpen(true)}
+                    onCombineGroup={combine}
+                    onArrangeLayout={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}
+                    onDrawRegion={qid => {
+                      setQuestionId(qid)
+                      setForbiddenMode(false)
+                      setDraw(true)
+                    }}
+                  />
                 ),
               },
               ...(isTech ? [{
@@ -1321,7 +1202,17 @@ export function TeacherTemplateWorkbench({
               message.success(res.summary.length ? `已自动处理：${res.summary.join('，')}` : '已同步全部题区尺寸与顺序')
             }}
             onBackgroundBox={(p, box) => change({ background_boxes: { ...value.background_boxes, [String(p)]: box } })}
-            onQuestionImageBox={(id, box) => change({ questions: value.questions.map(q => (q.id === id ? { ...q, image_box: box } : q)) })}
+            onQuestionImageBox={(id, box, regionIndex) =>
+              change({
+                questions: value.questions.map(q =>
+                  q.id === id
+                    ? regionIndex !== undefined && q.regions[regionIndex]
+                      ? updateRegionConfig(q, regionIndex, { image_box: box })
+                      : { ...q, image_box: box }
+                    : q,
+                ),
+              })
+            }
             value={value}
             page={page}
             selected={questionId}
@@ -1354,7 +1245,15 @@ export function TeacherTemplateWorkbench({
             onRegion={(id, region, index) =>
               change({
                 questions: value.questions.map(q =>
-                  q.id === id ? { ...q, regions: index === undefined ? [...q.regions, region] : q.regions.map((r, i) => (i === index ? region : r)) } : q,
+                  q.id === id
+                    ? {
+                        ...q,
+                        regions:
+                          index === undefined
+                            ? [...q.regions, q.type === 'subjective' ? createFreshSubjectiveRegion(region) : region]
+                            : q.regions.map((r, i) => (i === index ? region : r)),
+                      }
+                    : q,
                 ),
               })
             }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Alert, App, Checkbox, Empty, Form, Input, InputNumber, Modal, Radio, Segmented, Space, Tag, Typography } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
@@ -39,7 +39,8 @@ export function SubjectiveGroupBar({
   const [style, setStyle] = useState<'rich' | 'line'>('rich')
   const [selectedExistingIds, setSelectedExistingIds] = useState<string[]>([])
   const [existingContentMode, setExistingContentMode] = useState<ExistingContentMode>('keep')
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
+  const initialSnapRef = useRef('')
 
   const nextNum = useMemo(
     () => nextQuestionNumber(template.questions.flatMap(questionAllNumbers)),
@@ -82,13 +83,46 @@ export function SubjectiveGroupBar({
   )
 
   function openCreate() {
-    setCreateMode(eligibleExisting.length >= 2 ? 'existing' : 'range')
-    setNumbersText(`${nextNum}-${nextNum + 4}`)
+    const mode: CreateMode = eligibleExisting.length >= 2 ? 'existing' : 'range'
+    const numTxt = `${nextNum}-${nextNum + 4}`
+    setCreateMode(mode)
+    setNumbersText(numTxt)
     setPerPoints(1.5)
     setStyle('rich')
     setSelectedExistingIds([])
     setExistingContentMode('keep')
+    initialSnapRef.current = JSON.stringify({
+      createMode: mode,
+      numbersText: numTxt,
+      perPoints: 1.5,
+      style: 'rich',
+      selectedExistingIds: [],
+      existingContentMode: 'keep',
+    })
     setOpen(true)
+  }
+
+  const requestClose = () => {
+    const curSnap = JSON.stringify({
+      createMode,
+      numbersText,
+      perPoints,
+      style,
+      selectedExistingIds,
+      existingContentMode,
+    })
+    if (curSnap === initialSnapRef.current) {
+      setOpen(false)
+      return
+    }
+    modal.confirm({
+      title: '放弃新建主观题组？',
+      content: '当前题组设置尚未创建，确定放弃并关闭吗？',
+      okText: '放弃并关闭',
+      okButtonProps: { danger: true },
+      cancelText: '继续编辑',
+      onOk: () => setOpen(false),
+    })
   }
 
   function handleCreate() {
@@ -184,7 +218,7 @@ export function SubjectiveGroupBar({
         title="新建单框主观题组"
         open={open}
         width={620}
-        onCancel={() => setOpen(false)}
+        onCancel={requestClose}
         onOk={handleCreate}
         okText="创建题组"
         okButtonProps={{ disabled: okDisabled }}

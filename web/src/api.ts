@@ -9,7 +9,33 @@ import type { QuestionNumber } from './questionNumbers'
 export type { QuestionNumber }
 export type Row = Record<string, any> & { id: string }
 export type User = { id: string; username: string; name: string; role: string }
-export type Region = { page: number; x: number; y: number; width: number; height: number; lines?:number; part_number?:QuestionNumber;print_part?:number;min_height?:number;anchor_page?:number;anchor_x?:number;anchor_y?:number;auto_split?:boolean;total_height?:number;auto?:boolean }
+export type Region = {
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+  lines?: number
+  part_number?: QuestionNumber
+  print_part?: number
+  min_height?: number
+  anchor_page?: number
+  anchor_x?: number
+  anchor_y?: number
+  auto_split?: boolean
+  total_height?: number
+  auto?: boolean
+  style?: 'line' | 'rich' | 'grid' | 'none' | string
+  line_fill?: boolean
+  line_spacing?: number
+  cell_size?: number
+  show_number?: boolean
+  note?: string
+  content_html?: string
+  image_asset_id?: string
+  image_height?: number
+  image_box?: ImageBox
+}
 export type ScoringPoint = { id: string; label: string; max_points: number; step?: number }
 export type ImageBox = { x: number; y: number; width: number; height: number }
 export type ExternalMode = 'blank' | 'completed'

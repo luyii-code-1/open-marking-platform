@@ -39,6 +39,7 @@ export type BlankCard = {
   fillEnd?: boolean
   suffixText: string
   customLabel?: string
+  gapAfterMm?: number
 }
 
 export type BlankRow = {
@@ -61,6 +62,7 @@ export type BlankTreeConfig = {
   defaultLengthMm: number
   lineHeightPt: number
   afterPt: number
+  itemGapMm?: number
   fontSizePt?: number
   hangIndent: boolean
   groups: BlankGroup[]
@@ -117,6 +119,12 @@ function answerLineHtml(item: { lengthMm: number; fillEnd?: boolean }): string {
   }
   const len = Math.max(4, Math.min(360, Math.round((Number(item.lengthMm) || 26) * 10) / 10))
   return `<span data-answer-line="${len}" style="width: ${len}mm" contenteditable="false" aria-label="${len}毫米答题线">&nbsp;</span>`
+}
+
+export function inlineGapHtml(gapMm: number): string {
+  const len = Math.max(0, Math.min(200, Math.round((Number(gapMm) || 0) * 10) / 10))
+  if (len <= 0) return ''
+  return `<span data-inline-gap="${len}" style="width: ${len}mm" contenteditable="false" aria-label="${len}毫米元素间距">&nbsp;</span>`
 }
 
 export function buildFillBlankHtml(config: FillBlankConfig, baseFontSizePt = 9): string {
@@ -230,7 +238,9 @@ export function autoPackBlankRows(
         const lineMm = card.fillEnd ? Math.max(24, card.lengthMm || config.defaultLengthMm || 26) : Math.max(4, card.lengthMm || 26)
         cardWidthMm = textWidthMm + lineMm
       }
-      const gapMm = currentCards.length ? 3.5 : 0
+      const prevCard = currentCards[currentCards.length - 1]
+      const rawGap = prevCard ? (prevCard.gapAfterMm ?? config.itemGapMm ?? 4) : 0
+      const gapMm = currentCards.length ? Math.max(0, Math.min(200, Number(rawGap) || 0)) : 0
 
       if (currentCards.length > 0 && usedMm + gapMm + cardWidthMm > usableMm) {
         rows.push({ id: crypto.randomUUID(), cards: currentCards })
@@ -345,6 +355,7 @@ export function createInitialBlankTree(
     defaultLengthMm,
     lineHeightPt: 30,
     afterPt: 4,
+    itemGapMm: 4,
     hangIndent: true,
   }
 
@@ -517,7 +528,15 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
         if (card.suffixText) parts.push(escapeHtml(card.suffixText))
         return parts.join('')
       })
-      return `<p data-line-leading="${leading}" style="${styles.join('; ')}">${chunks.join('  ')}</p>`
+      const bodyParts: string[] = []
+      chunks.forEach((chunk, idx) => {
+        bodyParts.push(chunk)
+        if (idx < chunks.length - 1) {
+          const gapMm = row.cards[idx]?.gapAfterMm ?? config.itemGapMm ?? 4
+          bodyParts.push(inlineGapHtml(gapMm))
+        }
+      })
+      return `<p data-line-leading="${leading}" style="${styles.join('; ')}">${bodyParts.join('')}</p>`
     })
     .join('')
 }

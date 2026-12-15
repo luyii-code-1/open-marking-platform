@@ -1,4 +1,4 @@
-import type { PrintNote, Question, Region, Template } from './api'
+import type { ImageBox, PrintNote, Question, Region, Template } from './api'
 
 export const SHEET_BODY_BOTTOM = 282
 export const HEADER_LINE_STEP = 3.4
@@ -299,14 +299,157 @@ export function uniformSubjectiveWidths(template: Template): Template {
   }
 }
 
+export type ResolvedRegionConfig = {
+  is_auto_cont: boolean
+  style: string
+  line_fill: boolean
+  line_spacing: number
+  lines: number
+  cell_size: number
+  show_number: boolean
+  note: string
+  content_html: string
+  image_asset_id?: string
+  image_height: number
+  image_box?: ImageBox
+}
+
+export function createFreshSubjectiveRegion(base: Region): Region {
+  return {
+    page: base.page,
+    x: base.x,
+    y: base.y,
+    width: base.width,
+    height: base.height,
+    ...(base.min_height !== undefined ? { min_height: base.min_height } : {}),
+    ...(base.anchor_page !== undefined ? { anchor_page: base.anchor_page } : {}),
+    ...(base.anchor_x !== undefined ? { anchor_x: base.anchor_x } : {}),
+    ...(base.anchor_y !== undefined ? { anchor_y: base.anchor_y } : {}),
+    style: 'line',
+    line_fill: true,
+    line_spacing: 8.5,
+    lines: 5,
+    show_number: false,
+    note: '',
+    content_html: '',
+    image_asset_id: undefined,
+    image_height: undefined,
+    image_box: undefined,
+  }
+}
+
+export function resolveRegionConfig(question: Question, region: Region | undefined, regionIndex: number): ResolvedRegionConfig {
+  const regions = question.regions || []
+  const r = region || ({} as Partial<Region>)
+  const isAutoCont = question.type === 'subjective' && regionIndex > 0 && Boolean(r.auto_split)
+  if (isAutoCont) {
+    const first = regions[0] || ({} as Partial<Region>)
+    const firstHasStyle = first.style !== undefined && first.style !== null
+    const style = firstHasStyle ? String(first.style) : (question.style || 'line')
+    const line_fill =
+      first.line_fill !== undefined && first.line_fill !== null
+        ? Boolean(first.line_fill)
+        : firstHasStyle
+          ? style === 'line'
+          : Boolean(question.line_fill)
+    return {
+      is_auto_cont: true,
+      style,
+      line_fill,
+      line_spacing: first.line_spacing ?? (firstHasStyle ? 8.5 : (question.line_spacing ?? 8.5)),
+      lines: first.lines ?? (firstHasStyle ? 5 : (question.lines ?? 5)),
+      cell_size: first.cell_size ?? (firstHasStyle ? 8 : (question.cell_size ?? 8)),
+      show_number: false,
+      note: '',
+      content_html: '',
+      image_asset_id: undefined,
+      image_height: 0,
+      image_box: undefined,
+    }
+  }
+
+  const hasOwnStyle = r.style !== undefined && r.style !== null
+  const style = hasOwnStyle ? String(r.style) : (question.style || 'line')
+  const line_fill =
+    r.line_fill !== undefined && r.line_fill !== null
+      ? Boolean(r.line_fill)
+      : hasOwnStyle
+        ? style === 'line'
+        : Boolean(question.line_fill)
+  return {
+    is_auto_cont: false,
+    style,
+    line_fill,
+    line_spacing: r.line_spacing ?? (hasOwnStyle ? 8.5 : (question.line_spacing ?? 8.5)),
+    lines: r.lines ?? (hasOwnStyle ? 5 : (question.lines ?? 5)),
+    cell_size: r.cell_size ?? (hasOwnStyle ? 8 : (question.cell_size ?? 8)),
+    show_number:
+      r.show_number !== undefined && r.show_number !== null
+        ? Boolean(r.show_number)
+        : regionIndex > 0
+          ? false
+          : question.show_number !== false,
+    note:
+      r.note !== undefined && r.note !== null
+        ? String(r.note)
+        : regionIndex > 0
+          ? ''
+          : (question.note || ''),
+    content_html:
+      r.content_html !== undefined && r.content_html !== null
+        ? String(r.content_html)
+        : regionIndex > 0
+          ? ''
+          : (question.content_html || ''),
+    image_asset_id:
+      'image_asset_id' in r
+        ? r.image_asset_id || undefined
+        : regionIndex > 0
+          ? undefined
+          : question.image_asset_id || undefined,
+    image_height:
+      r.image_height !== undefined && r.image_height !== null
+        ? r.image_height
+        : regionIndex > 0
+          ? 25
+          : (question.image_height ?? 25),
+    image_box:
+      'image_box' in r
+        ? r.image_box
+        : regionIndex > 0
+          ? undefined
+          : question.image_box,
+  }
+}
+
 export function syncSubjectiveQuestionHeights(template: Template, targetIds?: Set<string>): Template {
   const questions = template.questions.map(q => {
     if (q.type !== 'subjective' || (targetIds && !targetIds.has(q.id))) return q
     if (q.parts || q.print_parts) return q
     if (!q.regions.length) return q
-    const nextRegions = q.regions.map(r => {
+    const nextRegions = q.regions.map((r, idx) => {
       const { left, width } = columnBounds(template, r.page, r.x)
-      const req = subjectiveRequiredHeightMm(template, q, width, r.lines)
+      const rcfg = resolveRegionConfig(q, r, idx)
+      const req = subjectiveRequiredHeightMm(
+        template,
+        {
+          number: q.number,
+          print_label: q.print_label,
+          note: rcfg.note,
+          show_number: rcfg.show_number,
+          content_html: rcfg.content_html,
+          image_asset_id: rcfg.image_asset_id,
+          image_height: rcfg.image_height,
+          image_box: rcfg.image_box,
+          style: rcfg.style,
+          lines: rcfg.lines,
+          line_spacing: rcfg.line_spacing,
+          line_fill: rcfg.line_fill,
+          cell_size: rcfg.cell_size,
+        },
+        width,
+        rcfg.lines,
+      )
       const nextHeight = round3(Math.max(12, req))
       return {
         ...r,
@@ -326,7 +469,7 @@ export function subjectiveRegion(template: Template, page: number, start: Point,
   const a = clamp(start.y, top, bottom), b = clamp(end.y, top, bottom)
   const y = existing ? (resize ? existing.y : clamp(existing.y + end.y - start.y, top, Math.max(top, bottom - existing.height))) : Math.min(a, b)
   const height = existing ? (resize ? clamp(end.y - existing.y, 8, bottom - existing.y) : existing.height) : Math.max(12, Math.abs(b - a))
-  return {
+  const next: Region = {
     ...existing,
     page,
     x: left,
@@ -338,6 +481,7 @@ export function subjectiveRegion(template: Template, page: number, start: Point,
     anchor_x: left,
     anchor_y: round3(y),
   }
+  return existing ? next : createFreshSubjectiveRegion(next)
 }
 
 export function noteRegion(template: Template, page: number, start: Point, end: Point, existing?: PrintNote | Region, _resize = false): Region {

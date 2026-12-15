@@ -1,6 +1,6 @@
 import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import { ApiError, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
@@ -14,6 +14,7 @@ import {
   isOverlayNote,
   moveLinkedSplitRegions,
   noteRegion,
+  resolveRegionConfig,
   sheetBodyTop,
   subjectiveHeaderHeightMm,
   subjectiveInsetXMm,
@@ -273,9 +274,10 @@ export function Paper({
   onBatchRegions?: (updates: RegionUpdate[]) => void
   onAnswer?: (id: string, letter: string) => void
   onForbidden?: (regions: Region[]) => void
-  onQuestionImageBox?: (id: string, box: ImageBox) => void
+  onQuestionImageBox?: (id: string, box: ImageBox, regionIndex?: number) => void
   onBackgroundBox?: (page: number, box: ImageBox) => void
 }) {
+  const { modal } = App.useApp()
   const width = value.paper === 'A3' ? 420 : 210
   const height = 297
   const svg = useRef<SVGSVGElement>(null)
@@ -293,12 +295,10 @@ export function Paper({
   const prompt = editQ && editing ? promptForRegion(editQ, editing.index) : undefined
   const promptNumberText = prompt?.print_label ?? editQ?.print_label ?? String(editRegion?.part_number ?? editQ?.number ?? '')
   const promptLabel = prompt?.print_label ?? editQ?.print_label ?? `第 ${editRegion?.part_number ?? editQ?.number} 题`
-  const editShowNumber = editNote ? true : (editing?.index ?? 0) > 0 || (editQ?.show_number !== false)
+  const editShowNumber = editNote ? true : (prompt?.show_number !== false)
   const headerMetrics =
     editQ && editRegion && !editNote
-      ? (editing?.index ?? 0) === 0
-        ? subjectiveHeaderHeightMm(editShowNumber, promptNumberText, editQ.note, editRegion.width)
-        : { headerTopMm: 6.0, extraHeightMm: 0 }
+      ? subjectiveHeaderHeightMm(editShowNumber, promptNumberText, prompt?.note, editRegion.width)
       : { headerTopMm: 0, extraHeightMm: 0 }
   const inset = editNote ? 0 : subjectiveInsetXMm(value)
   const activeFontSize = templateFontSizePt(value, editNote ? 'note' : 'subjective')
@@ -771,7 +771,7 @@ export function Paper({
     }
     if (s.qImage) {
       const r = s.qImage.region
-      onQuestionImageBox?.(s.qid, roundBox(computeImageBox(p, s, r.width, r.height, s.qImage.box)))
+      onQuestionImageBox?.(s.qid, roundBox(computeImageBox(p, s, r.width, r.height, s.qImage.box)), s.index)
       return
     }
     const { rect: next } = computeMoveSnap(p, s, event.altKey)
@@ -851,6 +851,43 @@ export function Paper({
     lineHeight: activeLeading + 'pt',
   }
   const activeHtml = editNote?.html ?? prompt?.content_html ?? ''
+  const editingKey = editing ? `${editing.kind}:${editing.id}:${editing.index}` : ''
+  const editInitialHtmlRef = useRef<{ key: string; html: string }>({ key: '', html: '' })
+  if (editingKey && editInitialHtmlRef.current.key !== editingKey) {
+    editInitialHtmlRef.current = { key: editingKey, html: activeHtml }
+  } else if (!editingKey && editInitialHtmlRef.current.key) {
+    editInitialHtmlRef.current = { key: '', html: '' }
+  }
+  const hasRichEditChanges = !!editingKey && activeHtml !== editInitialHtmlRef.current.html
+  const requestDiscardOrCloseRichEdit = (closeAction: () => void) => {
+    if (!hasRichEditChanges) {
+      closeAction()
+      return
+    }
+    const inst = modal.confirm({
+      title: '内容已修改，确定退出编辑？',
+      content: '你可以保留当前修改退出，或放弃本次文本改动并还原。',
+      okText: '保留修改并退出',
+      cancelText: '继续编辑',
+      footer: (_originNode, { OkBtn, CancelBtn }) => (
+        <Space>
+          <Button
+            danger
+            onClick={() => {
+              if (editing) onTextChange?.(editing, editInitialHtmlRef.current.html)
+              inst.destroy()
+              closeAction()
+            }}
+          >
+            放弃修改并退出
+          </Button>
+          <CancelBtn />
+          <OkBtn />
+        </Space>
+      ),
+      onOk: () => closeAction(),
+    })
+  }
   const editorMetaHandler =
     editing && onApplyMeta && editing.kind === 'question'
       ? (meta: QuestionMetaPatch) => onApplyMeta(editing, meta)
@@ -1002,13 +1039,13 @@ export function Paper({
           )}
           {!editNote && editQ && !editQ.parts && !editQ.print_parts && onApplyMeta && editing && (
             <div className="paper-edit-bar-note">
-              <span className="paper-edit-meta">题号后说明文字</span>
+              <span className="paper-edit-meta">本区说明文字</span>
               <Input
                 size="small"
                 allowClear
                 maxLength={500}
-                placeholder="可选，直接渲染在题号后面（如：本小题满分12分）"
-                value={editQ.note || ''}
+                placeholder="可选，直接渲染在当前答题区顶部（如：本小题满分12分）"
+                value={prompt?.note || ''}
                 onChange={e => onApplyMeta(editing, { note: e.target.value })}
               />
             </div>
@@ -1279,12 +1316,14 @@ export function Paper({
                     </rect>
                   )}
 
-                  {selected === q.id && q.type === 'subjective' && q.image_asset_id && !readOnly && !draw && !answerMode && !editorBox && (() => {
-                    const box = q.image_box || defaultQuestionImageBox(r, q.image_height)
+                  {selected === q.id && q.type === 'subjective' && !readOnly && !draw && !answerMode && !editorBox && (() => {
+                    const rcfg = resolveRegionConfig(q, r, index)
+                    if (!rcfg.image_asset_id || rcfg.is_auto_cont) return null
+                    const box = rcfg.image_box || defaultQuestionImageBox(r, rcfg.image_height)
                     return (
                       <>
                         <rect
-                          aria-label={`移动第${q.number}题插图`}
+                          aria-label={`移动第${q.number}题区域${index + 1}插图`}
                           x={r.x + box.x}
                           y={r.y + box.y}
                           width={box.width}
@@ -1303,7 +1342,7 @@ export function Paper({
                           <title>拖动移动插图位置</title>
                         </rect>
                         <rect
-                          aria-label={`缩放第${q.number}题插图`}
+                          aria-label={`缩放第${q.number}题区域${index + 1}插图`}
                           x={r.x + box.x + box.width - 2.5}
                           y={r.y + box.y + box.height - 2.5}
                           width={5}
@@ -1516,7 +1555,7 @@ export function Paper({
                   value={activeHtml}
                   onChange={html => onTextChange?.(editing, html)}
                   onApplyMeta={editorMetaHandler}
-                  onRequestClose={() => onEdit?.(null)}
+                  onRequestClose={() => requestDiscardOrCloseRichEdit(() => onEdit?.(null))}
                 />
               </div>
             </foreignObject>
@@ -1622,7 +1661,7 @@ export function Paper({
           open
           title={editNote ? '放大编辑版面文字' : `放大编辑 · ${promptLabel}题干`}
           width={Math.min(960, Math.max(680, Math.round((editorBox.w * 96) / 25.4 + 120)))}
-          onCancel={() => setExpandedEditor(false)}
+          onCancel={() => requestDiscardOrCloseRichEdit(() => setExpandedEditor(false))}
           footer={
             <Space>
               <Button onClick={() => setExpandedEditor(false)}>回到画布继续</Button>
@@ -1661,7 +1700,7 @@ export function Paper({
                   value={activeHtml}
                   onChange={html => onTextChange?.(editing, html)}
                   onApplyMeta={editorMetaHandler}
-                  onRequestClose={() => setExpandedEditor(false)}
+                  onRequestClose={() => requestDiscardOrCloseRichEdit(() => setExpandedEditor(false))}
                 />
               </div>
             </div>

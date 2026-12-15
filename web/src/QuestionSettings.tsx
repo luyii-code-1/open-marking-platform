@@ -10,6 +10,8 @@ import { questionLabel } from './mergeQuestions'
 import { answerLetters } from './objectiveLayout'
 import { compareQuestionNumbers, isMajorQuestionNumber, parseFlexibleQuestionNumber, questionAllNumbers, questionNumberStr, questionSortKey } from './questionNumbers'
 import { ScoringPointsEditor, summarizeScoringPoints } from './ScoringPointsEditor'
+import { updateRegionConfig } from './sheetEditing'
+import { createFreshSubjectiveRegion, initialSubjectiveRegion, resolveRegionConfig } from './sheetRegions'
 
 export function QuestionSettings({ template, question: q, open, readOnly, onClose, onChange, onDelete, onDraw, onSplit, onText }: { template: Template; question?: Question; open: boolean; readOnly: boolean; onClose: () => void; onChange: (patch: Partial<Question>) => void; onDelete: () => void; onDraw: () => void; onSplit:()=>void;onText:()=>void }) {
   const [ruleOpen, setRuleOpen] = useState(false), [ruleText, setRuleText] = useState(''), { message } = App.useApp()
@@ -63,7 +65,7 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
     </Drawer>
   )
   const rule = q.rule || { mode: 'exact' }
-  return <Drawer title={q.print_label ? q.print_label + "设置" : `第 ${questionLabel(q)} 题设置`} width={q.type === 'multiple' ? 480 : 420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
+  return <Drawer title={q.print_label ? q.print_label + "设置" : `第 ${questionLabel(q)} 题设置`} width={560} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
     <Form layout="vertical" disabled={readOnly}>
       {q.parts ? (
         <Form.Item label="合并阅卷"><Space>第 {questionLabel(q)} 题，共 {q.points} 分<Button disabled={readOnly} onClick={onSplit}>拆分题目</Button></Space></Form.Item>
@@ -163,6 +165,7 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
           <ScoringPointsEditor
             value={q.scoring_points}
             questionPoints={q.points}
+            questionNumber={q.print_label || questionLabel(q)}
             defaultStep={q.step ?? 0.5}
             disabled={readOnly}
             onChange={next => {
@@ -259,8 +262,90 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
     {q.print_parts&&<Form.Item><Button disabled={readOnly||!q.regions.length} onClick={onText}>在题卡上编辑小题文字</Button></Form.Item>}
     {q.type === 'subjective' ? (
       <>
-        <div className="question-region-section"><Typography.Title level={5}>答题区域</Typography.Title><Typography.Paragraph type="secondary">横向占满所属栏，高度随内容自动调节；也可在移动模式拖动底边调整高度。</Typography.Paragraph><Button disabled={readOnly||!!q.parts||!!q.print_parts} onClick={onDraw}>{q.regions.length ? '继续框选区域' : '在预览中框选'}</Button></div>
-        {!!q.regions.length && <Collapse items={[{ key: 'regions', label: `坐标与顺序 · ${q.regions.length} 个区域`, children: q.regions.map((region, index) => <div className="region-editor" key={index}><Space><Typography.Text>{region.page === 1 ? '正面' : '背面'} · 区域 {index + 1}</Typography.Text><Button disabled={readOnly||!!q.parts||!!q.print_parts} type="text" danger icon={<DeleteOutlined />} aria-label={`删除区域${index + 1}`} onClick={() => onChange({ regions: q.regions.filter((_, i) => i !== index) })} /></Space><div className="region-grid">{(['x', 'y', 'width', 'height'] as const).map(key => <label key={key}>{({ x: 'X', y: 'Y', width: '宽', height: '高' })[key]}<InputNumber disabled={readOnly||(key==='x'||key==='width')} min={0} step={0.5} value={region[key]} onChange={value => onChange({ regions: q.regions.map((r, i) => i === index ? { ...r, [key]: value ?? 0, min_height:key==='height'?value??0:r.min_height??r.height, anchor_page:r.page, anchor_x:r.x, anchor_y:key==='y'?value??0:r.y } : r) })} /></label>)}</div></div>) }]} />}
+        <div className="question-region-section">
+          <Typography.Title level={5}>答题区域</Typography.Title>
+          <Typography.Paragraph type="secondary">每个答题区域独立配置格式与题干；点击「新建独立答题区」默认采用横线铺满且不会复制前一区域格式。</Typography.Paragraph>
+          <Space wrap>
+            <Button
+              disabled={readOnly||!!q.parts||!!q.print_parts}
+              type="primary"
+              ghost
+              icon={<PlusOutlined />}
+              onClick={() => {
+                const starter = initialSubjectiveRegion(template, q.regions[q.regions.length - 1]?.page || 1)
+                const fallback = { page: 1, x: 12, y: 100, width: template.paper === 'A3' ? 194 : 186, height: 28, min_height: 28, anchor_page: 1, anchor_x: 12, anchor_y: 100 }
+                onChange({ regions: [...q.regions, createFreshSubjectiveRegion(starter || fallback)] })
+              }}
+            >
+              新建独立答题区
+            </Button>
+            <Button disabled={readOnly||!!q.parts||!!q.print_parts} onClick={onDraw}>{q.regions.length ? '继续在画布框选' : '在预览中框选'}</Button>
+          </Space>
+        </div>
+        {!!q.regions.length && <Collapse defaultActiveKey={['regions']} items={[{ key: 'regions', label: `各区域独立配置与坐标 · ${q.regions.length} 个区域`, children: q.regions.map((region, index) => {
+          const rcfg = resolveRegionConfig(q, region, index)
+          return (
+            <div className="region-editor" key={index}>
+              <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
+                <Space size={6}>
+                  <Typography.Text strong>{region.page === 1 ? '正面' : '背面'} · 区域 {index + 1}</Typography.Text>
+                  {rcfg.is_auto_cont && <Tag color="geekblue">自动续接段</Tag>}
+                </Space>
+                <Button disabled={readOnly||!!q.parts||!!q.print_parts||rcfg.is_auto_cont} type="text" danger icon={<DeleteOutlined />} aria-label={`删除区域${index + 1}`} onClick={() => onChange({ regions: q.regions.filter((_, i) => i !== index) })} />
+              </Space>
+              {!rcfg.is_auto_cont && !q.parts && !q.print_parts && (
+                <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 6, marginBottom: 6 }}>
+                  <Space wrap size={8}>
+                    <Select
+                      size="small"
+                      disabled={readOnly}
+                      style={{ width: 126 }}
+                      value={rcfg.style || 'line'}
+                      options={[
+                        { label: '横线铺满/按行', value: 'line' },
+                        { label: '富文本填空', value: 'rich' },
+                        { label: '作文方格', value: 'grid' },
+                        { label: '底图或空白', value: 'none' },
+                      ]}
+                      onChange={style => {
+                        const updated = updateRegionConfig(q, index, {
+                          style,
+                          line_fill: style === 'line',
+                          ...(style === 'line' ? { line_spacing: rcfg.line_spacing ?? 8.5, lines: rcfg.lines ?? 5 } : {}),
+                          ...(style === 'grid' ? { cell_size: rcfg.cell_size ?? 8 } : {}),
+                        })
+                        onChange({ regions: updated.regions, ...(index === 0 ? { style: updated.style, line_fill: updated.line_fill, line_spacing: updated.line_spacing, lines: updated.lines, cell_size: updated.cell_size } : {}) })
+                      }}
+                    />
+                    <Checkbox
+                      disabled={readOnly}
+                      checked={rcfg.show_number}
+                      onChange={e => {
+                        const updated = updateRegionConfig(q, index, { show_number: e.target.checked })
+                        onChange({ regions: updated.regions, ...(index === 0 ? { show_number: updated.show_number } : {}) })
+                      }}
+                    >
+                      显示系统题号
+                    </Checkbox>
+                  </Space>
+                  <Input
+                    size="small"
+                    disabled={readOnly}
+                    allowClear
+                    maxLength={500}
+                    placeholder="本区顶部说明（可选）"
+                    value={rcfg.note}
+                    onChange={e => {
+                      const updated = updateRegionConfig(q, index, { note: e.target.value })
+                      onChange({ regions: updated.regions, ...(index === 0 ? { note: updated.note } : {}) })
+                    }}
+                  />
+                </Space>
+              )}
+              <div className="region-grid">{(['x', 'y', 'width', 'height'] as const).map(key => <label key={key}>{({ x: 'X', y: 'Y', width: '宽', height: '高' })[key]}<InputNumber disabled={readOnly||(key==='x'||key==='width')} min={0} step={0.5} value={region[key]} onChange={value => onChange({ regions: q.regions.map((r, i) => i === index ? { ...r, [key]: value ?? 0, min_height:key==='height'?value??0:r.min_height??r.height, anchor_page:r.page, anchor_x:r.x, anchor_y:key==='y'?value??0:r.y } : r) })} /></label>)}</div>
+            </div>
+          )
+        }) }]} />}
       </>
     ) : (
       <div className="question-region-section">

@@ -28,6 +28,136 @@ def trim_note_html(html):
 
 AUTO_FORBIDDEN_MIN_GAP_MM = 34.0  # > 4 lines at 8.5mm/line
 
+REGION_CONFIG_KEYS = (
+    'style',
+    'line_fill',
+    'line_spacing',
+    'lines',
+    'cell_size',
+    'content_html',
+    'note',
+    'show_number',
+    'image_asset_id',
+    'image_height',
+    'image_box',
+)
+
+
+def resolve_region_config(question, region, region_index, *, background_id=None):
+    """Resolve independent styling, prompt content, and media for one subjective region."""
+    q = question if isinstance(question, dict) else {}
+    r = region if isinstance(region, dict) else {}
+    regions = q.get('regions') or []
+    is_auto_cont = (
+        q.get('type', 'subjective') == 'subjective'
+        and region_index > 0
+        and bool(r.get('auto_split'))
+    )
+    if is_auto_cont:
+        first = regions[0] if regions and isinstance(regions[0], dict) else {}
+        first_has_style = 'style' in first and first.get('style') is not None
+        style = first['style'] if first_has_style else q.get('style', 'none' if background_id else 'line')
+        if 'line_fill' in first and first.get('line_fill') is not None:
+            line_fill = bool(first['line_fill'])
+        elif first_has_style:
+            line_fill = style == 'line'
+        else:
+            line_fill = q.get('line_fill') is True
+        line_spacing = (
+            first['line_spacing']
+            if 'line_spacing' in first and first.get('line_spacing') is not None
+            else (8.5 if first_has_style else q.get('line_spacing', 8.5))
+        )
+        lines = (
+            first['lines']
+            if 'lines' in first and first.get('lines') is not None
+            else (5 if first_has_style else q.get('lines', 5))
+        )
+        cell_size = (
+            first['cell_size']
+            if 'cell_size' in first and first.get('cell_size') is not None
+            else (8 if first_has_style else q.get('cell_size', 8))
+        )
+        return {
+            'is_auto_cont': True,
+            'style': style,
+            'line_fill': line_fill,
+            'line_spacing': line_spacing,
+            'lines': lines,
+            'cell_size': cell_size,
+            'show_number': False,
+            'note': '',
+            'content_html': '',
+            'image_asset_id': None,
+            'image_height': 0,
+            'image_box': None,
+        }
+
+    has_own_style = 'style' in r and r.get('style') is not None
+    style = r['style'] if has_own_style else q.get('style', 'none' if background_id else 'line')
+    if 'line_fill' in r and r.get('line_fill') is not None:
+        line_fill = bool(r['line_fill'])
+    elif has_own_style:
+        line_fill = style == 'line'
+    else:
+        line_fill = q.get('line_fill') is True
+    line_spacing = (
+        r['line_spacing']
+        if 'line_spacing' in r and r.get('line_spacing') is not None
+        else (8.5 if has_own_style else q.get('line_spacing', 8.5))
+    )
+    lines = (
+        r['lines']
+        if 'lines' in r and r.get('lines') is not None
+        else (5 if has_own_style else q.get('lines', 5))
+    )
+    cell_size = (
+        r['cell_size']
+        if 'cell_size' in r and r.get('cell_size') is not None
+        else (8 if has_own_style else q.get('cell_size', 8))
+    )
+    show_number = (
+        bool(r['show_number'])
+        if 'show_number' in r and r.get('show_number') is not None
+        else (False if region_index > 0 else q.get('show_number', True))
+    )
+    note = (
+        str(r['note'])
+        if 'note' in r and r.get('note') is not None
+        else ('' if region_index > 0 else str(q.get('note') or ''))
+    )
+    content_html = (
+        str(r['content_html'])
+        if 'content_html' in r and r.get('content_html') is not None
+        else ('' if region_index > 0 else str(q.get('content_html') or ''))
+    )
+    if 'image_asset_id' in r:
+        image_asset_id = r.get('image_asset_id') or None
+    else:
+        image_asset_id = None if region_index > 0 else (q.get('image_asset_id') or None)
+    if 'image_height' in r and r.get('image_height') is not None:
+        image_height = r['image_height']
+    else:
+        image_height = 25 if region_index > 0 else q.get('image_height', 25)
+    if 'image_box' in r:
+        image_box = r.get('image_box')
+    else:
+        image_box = None if region_index > 0 else q.get('image_box')
+    return {
+        'is_auto_cont': False,
+        'style': style,
+        'line_fill': line_fill,
+        'line_spacing': line_spacing,
+        'lines': lines,
+        'cell_size': cell_size,
+        'show_number': show_number,
+        'note': note,
+        'content_html': content_html,
+        'image_asset_id': image_asset_id,
+        'image_height': image_height,
+        'image_box': image_box,
+    }
+
 
 def _line_spacing_mm(question):
     raw = question.get('line_spacing', 8.5)
@@ -262,7 +392,7 @@ def reflow(template, *, strict=True):
                     minimum = float(raw_total)
                 else:
                     minimum = sum(float(r.get('min_height', r.get('height', 22)) or 22) for r in regions)
-                blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(question_sort_key(part['number']),0),
+                blocks.append({'owner':question,'prompt':part,'first':first,'region_index':0,'minimum':minimum,'source_order':(question_sort_key(part['number']),0),
                                'slot':slot_for(first),'y':first.get('anchor_y',first['y'])})
                 continue
             # Existing hand-drawn continuations retain their boundaries and stitch order.
@@ -271,7 +401,7 @@ def reflow(template, *, strict=True):
                 if not isinstance(minimum,(int,float)) or not math.isfinite(minimum) or minimum<=0:
                     if strict:raise ValueError('题区手动高度无效')
                     minimum=22
-                blocks.append({'owner':question,'prompt':part,'first':first,'minimum':minimum,'source_order':(question_sort_key(part['number']),region_index),
+                blocks.append({'owner':question,'prompt':part,'first':first,'region_index':region_index,'minimum':minimum,'source_order':(question_sort_key(part['number']),region_index),
                                'slot':slot_for(first) if first else len(slots),'y':first.get('anchor_y',first['y']) if first else 0})
     blocks.sort(key=lambda block:(block['slot'],block['y'],question_sort_key(block['prompt']['number'])))
     for question in movable:
@@ -302,7 +432,11 @@ def reflow(template, *, strict=True):
     for block in blocks:
         preferred=min(block['slot'],len(slots)-1) if block['first'] else cursor_slot
         start=max(cursor_slot,preferred)
-        prompt_for_req = {**block['prompt'],**({'lines':block['first']['lines']} if block['first'] and isinstance(block['first'].get('lines'),int) and 1<=block['first']['lines']<=100 else {})}
+        rcfg = resolve_region_config(block['prompt'], block['first'], block.get('region_index', 0)) if not block['owner'].get('parts') else {}
+        prompt_for_req = {
+            **block['prompt'],
+            **({k: rcfg[k] for k in REGION_CONFIG_KEYS if k in rcfg} if rcfg else {}),
+        }
         height=required_height(prompt_for_req, slots[0]['width'], value, has_region=bool(block['first']))
         height=max(height,block['minimum'])
         found=None
@@ -326,8 +460,9 @@ def reflow(template, *, strict=True):
             region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':round(block['minimum'],3),
                     'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
                     'anchor_x':first.get('anchor_x',first.get('x',slot['x'])),'anchor_y':first.get('anchor_y',first.get('y',y))}
-            if isinstance(first.get('lines'), int) and 1 <= first['lines'] <= 100:
-                region['lines'] = first['lines']
+            for rkey in REGION_CONFIG_KEYS:
+                if rkey in first and first[rkey] is not None:
+                    region[rkey] = deepcopy(first[rkey])
             if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
             by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
             cursor_slot=index;cursor_y=round(y+height+1.0,3)
@@ -335,7 +470,7 @@ def reflow(template, *, strict=True):
 
         # Try cross-column / cross-page auto split when enabled for non-merged subjective questions.
         if auto_split_enabled and not block['owner'].get('parts'):
-            min_first_h = max(18.0, min(height, content_min_height(block['prompt'], slots[0]['width'], value)))
+            min_first_h = max(18.0, min(height, content_min_height(prompt_for_req, slots[0]['width'], value)))
             split_segments = []
             remaining_h = height
             search_idx = start
@@ -371,6 +506,10 @@ def reflow(template, *, strict=True):
                         'anchor_y': first_cfg.get('anchor_y', round(seg_y, 3)) if seg_order == 0 else round(seg_y, 3),
                         **({'auto_split': True, 'total_height': total_h_val} if is_multi else {}),
                     }
+                    if seg_order == 0:
+                        for rkey in REGION_CONFIG_KEYS:
+                            if rkey in first_cfg and first_cfg[rkey] is not None:
+                                region[rkey] = deepcopy(first_cfg[rkey])
                     by_question[id(block['owner'])].append(((block['source_order'][0], seg_order), region))
                     placed.append({'number': block['prompt']['number'], **region})
                     cursor_slot = seg_slot_idx
@@ -388,8 +527,9 @@ def reflow(template, *, strict=True):
         region={'page':slot['page'],'x':slot['x'],'y':round(y,3),'width':slot['width'],'height':round(height,3),'min_height':round(block['minimum'],3),
                 'anchor_page':first.get('anchor_page',first.get('page',slot['page'])),
                 'anchor_x':first.get('anchor_x',first.get('x',slot['x'])),'anchor_y':first.get('anchor_y',first.get('y',y))}
-        if isinstance(first.get('lines'), int) and 1 <= first['lines'] <= 100:
-            region['lines'] = first['lines']
+        for rkey in REGION_CONFIG_KEYS:
+            if rkey in first and first[rkey] is not None:
+                region[rkey] = deepcopy(first[rkey])
         if block['owner'].get('parts'):region['part_number']=block['prompt']['number']
         by_question[id(block['owner'])].append((block['source_order'],region));placed.append({'number':block['prompt']['number'],**region})
         cursor_slot=last_slot_idx;cursor_y=round(y+height+1.0,3)

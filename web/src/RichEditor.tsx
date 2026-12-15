@@ -61,6 +61,17 @@ function answerLine(doc: Document, mm: number | 'end') {
   return node
 }
 
+function inlineGap(doc: Document, mm: number) {
+  const length = Math.max(0.5, Math.min(200, Math.round(mm * 10) / 10))
+  const node = doc.createElement('span')
+  node.dataset.inlineGap = String(length)
+  node.contentEditable = 'false'
+  node.style.width = length + 'mm'
+  node.setAttribute('aria-label', length + '毫米元素间距')
+  node.textContent = '\u00a0'
+  return node
+}
+
 function enclosedNode(doc: Document, value: string) {
   const text = enclosedText(value),
     node = doc.createElement('span')
@@ -128,6 +139,12 @@ export function cleanHtml(value: string, options: { baseFontSize?: number; conve
       element.replaceWith(answerLine(doc, length))
       continue
     }
+    const gapRaw = element.getAttribute('data-inline-gap')
+    const gapLength = Number(gapRaw)
+    if (element.tagName === 'SPAN' && gapRaw !== null && Number.isFinite(gapLength) && gapLength > 0) {
+      element.replaceWith(inlineGap(doc, gapLength))
+      continue
+    }
     const enclosed = element.getAttribute('data-enclosed-text')
     const style = element.style
     const block = ['P', 'DIV', 'LI', 'TD', 'TH'].includes(element.tagName)
@@ -193,7 +210,7 @@ export function cleanHtml(value: string, options: { baseFontSize?: number; conve
       texts: Text[] = []
     while (walker.nextNode()) texts.push(walker.currentNode as Text)
     for (const text of texts) {
-      if (text.parentElement?.closest('[data-answer-line],[data-enclosed-text]')) continue
+      if (text.parentElement?.closest('[data-answer-line],[data-enclosed-text],[data-inline-gap]')) continue
       const underlined = !!text.parentElement?.closest('u,[style*="underline"]')
       const blank = underlined ? /(_(?:[ \t\u00a0]*_)+|[ \t\u00a0]{2,})/g : /(_(?:[ \t\u00a0]*_)+)/g
       const parts = text.data.split(blank)
@@ -437,27 +454,27 @@ export function RichEditor({
         while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
           sib = sib.previousSibling
         }
-        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText || sib.dataset.inlineGap)) return sib
       }
       if (direction === 'next' && afterText === '') {
         let sib = txt.nextSibling
         while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
           sib = sib.nextSibling
         }
-        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText || sib.dataset.inlineGap)) return sib
       }
       return null
     }
     if (container.nodeType === Node.ELEMENT_NODE) {
       const el = container as Element
-      const atomicHost = el.closest<HTMLElement>('[data-answer-line],[data-enclosed-text]')
+      const atomicHost = el.closest<HTMLElement>('[data-answer-line],[data-enclosed-text],[data-inline-gap]')
       if (atomicHost && root.contains(atomicHost)) return atomicHost
       const idx = direction === 'prev' ? offset - 1 : offset
       let sib = idx >= 0 && idx < el.childNodes.length ? el.childNodes[idx] : null
       while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
         sib = direction === 'prev' ? sib.previousSibling : sib.nextSibling
       }
-      if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+      if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText || sib.dataset.inlineGap)) return sib
     }
     return null
   }
@@ -469,7 +486,7 @@ export function RichEditor({
     const range = selection.getRangeAt(0)
     if (!root.contains(range.commonAncestorContainer)) return
     const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement
-    const insideAtomic = startEl?.closest<HTMLElement>('[data-answer-line],[data-enclosed-text]')
+    const insideAtomic = startEl?.closest<HTMLElement>('[data-answer-line],[data-enclosed-text],[data-inline-gap]')
     if (range.collapsed && insideAtomic && root.contains(insideAtomic) && document.activeElement === root) {
       placeCaretAdjacentToAtomic(insideAtomic, 'after')
       return

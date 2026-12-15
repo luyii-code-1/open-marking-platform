@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions,createFreshSubjectiveRegion,resolveRegionConfig,syncSubjectiveQuestionHeights}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})
@@ -98,4 +98,43 @@ assert.equal(mergedBack.length, 1)
 assert.equal(mergedBack[0].height, 120)
 assert.equal(mergedBack[0].auto_split, undefined)
 
-console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize, auto forbidden, and linked split drag')
+// Independent subjective region config & fresh creation (never copies previous region format/content)
+const fresh = createFreshSubjectiveRegion({ page: 1, x: 12, y: 120, width: 186, height: 30, style: 'grid', content_html: '<p>old</p>', note: 'old note', show_number: true, image_asset_id: 'img-1' })
+assert.equal(fresh.style, 'line')
+assert.equal(fresh.line_fill, true)
+assert.equal(fresh.line_spacing, 8.5)
+assert.equal(fresh.show_number, false)
+assert.equal(fresh.note, '')
+assert.equal(fresh.content_html, '')
+assert.equal(fresh.image_asset_id, undefined)
+
+const multiRegionQ = {
+  id: 'q18',
+  number: 18,
+  type: 'subjective',
+  style: 'rich',
+  show_number: true,
+  note: '满分14分',
+  content_html: '<p>第一区题干</p>',
+  image_asset_id: 'asset-1',
+  regions: [
+    { page: 1, x: 12, y: 100, width: 186, height: 40, style: 'rich', line_fill: false, show_number: true, note: '满分14分', content_html: '<p>第一区题干</p>', image_asset_id: 'asset-1' },
+    createFreshSubjectiveRegion({ page: 1, x: 12, y: 145, width: 186, height: 30 }),
+  ],
+}
+const cfg0 = resolveRegionConfig(multiRegionQ, multiRegionQ.regions[0], 0)
+const cfg1 = resolveRegionConfig(multiRegionQ, multiRegionQ.regions[1], 1)
+assert.equal(cfg0.style, 'rich')
+assert.equal(cfg0.content_html, '<p>第一区题干</p>')
+assert.equal(cfg0.image_asset_id, 'asset-1')
+assert.equal(cfg1.style, 'line')
+assert.equal(cfg1.line_fill, true)
+assert.equal(cfg1.content_html, '')
+assert.equal(cfg1.note, '')
+assert.equal(cfg1.show_number, false)
+assert.equal(cfg1.image_asset_id, undefined)
+
+const syncedMulti = syncSubjectiveQuestionHeights({ paper: 'A4', sides: 1, font_size: 8, leading: 24, questions: [multiRegionQ] }, new Set(['q18']))
+assert.notEqual(syncedMulti.questions[0].regions[0].height, syncedMulti.questions[0].regions[1].height)
+
+console.log('Full-width forbidden regions, independent subjective regions, and linked split drag passed')

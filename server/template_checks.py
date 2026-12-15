@@ -205,13 +205,51 @@ def issues(template,complete=False,*,require_answers=True):
                     lsp = q['line_spacing']
                     if type(lsp) not in (int,float) or not math.isfinite(lsp) or not 5<=lsp<=20:
                         errors.append(label+'横线行距应为5至20毫米')
-                for r in regions:
-                    if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not 1<=r['lines']<=100):
-                        errors.append(label+'分区横线行数应为1至100')
-                        break
             if q.get('style')=='grid':
                 cell=q.get('cell_size',8)
                 if type(cell) not in (int,float) or not math.isfinite(cell) or not 4<=cell<=20:errors.append(label+'作文格大小应为4至20毫米')
+            for r_idx, r in enumerate(regions, 1):
+                if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not 1<=r['lines']<=100):
+                    errors.append(label+f'第 {r_idx} 区域横线行数应为1至100')
+                    break
+                r_style = r.get('style')
+                if r_style is not None and r_style not in ('line', 'grid', 'rich', 'none'):
+                    errors.append(label+f'第 {r_idx} 区域样式无效')
+                    break
+                if 'line_fill' in r and r['line_fill'] is not None and type(r['line_fill']) is not bool:
+                    errors.append(label+f'第 {r_idx} 区域横线铺满开关无效')
+                    break
+                if 'line_spacing' in r and r['line_spacing'] is not None:
+                    rlsp = r['line_spacing']
+                    if type(rlsp) not in (int, float) or not math.isfinite(rlsp) or not 5 <= rlsp <= 20:
+                        errors.append(label+f'第 {r_idx} 区域横线行距应为5至20毫米')
+                        break
+                if 'cell_size' in r and r['cell_size'] is not None:
+                    rcell = r['cell_size']
+                    if type(rcell) not in (int, float) or not math.isfinite(rcell) or not 4 <= rcell <= 20:
+                        errors.append(label+f'第 {r_idx} 区域作文格大小应为4至20毫米')
+                        break
+                if 'show_number' in r and r['show_number'] is not None and type(r['show_number']) is not bool:
+                    errors.append(label+f'第 {r_idx} 区域显示题号设置无效')
+                    break
+                if 'note' in r and r['note'] is not None:
+                    rn = r['note']
+                    if not isinstance(rn, str) or len(rn) > 500 or any(ord(c) < 32 and c not in ('\n', '\r', '\t') for c in rn):
+                        errors.append(label+f'第 {r_idx} 区域说明文字应为500字以内有效文字')
+                        break
+                if 'content_html' in r and r['content_html'] is not None and not isinstance(r['content_html'], str):
+                    errors.append(label+f'第 {r_idx} 区域富文本内容应为文字')
+                    break
+                if r.get('image_asset_id'):
+                    rih = r.get('image_height', 25)
+                    if type(rih) not in (int, float) or not math.isfinite(rih) or rih <= 0:
+                        errors.append(label+f'第 {r_idx} 区域插图高度应为有限正数')
+                        break
+                    if 'image_box' in r and r['image_box'] is not None:
+                        rbox = r['image_box']
+                        if not isinstance(rbox, dict) or any(type(rbox.get(k)) not in (int, float) or not math.isfinite(rbox[k]) for k in ('x', 'y', 'width', 'height')) or rbox['x'] < 0 or rbox['y'] < 0 or rbox['width'] <= 0 or rbox['height'] <= 0:
+                            errors.append(label+f'第 {r_idx} 区域插图位置或尺寸无效')
+                            break
             try:
                 step_val = q.get('step', 0.5)
                 step_cents = cents(step_val)

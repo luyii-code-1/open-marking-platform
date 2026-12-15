@@ -116,6 +116,7 @@ def styled_markup(content,style,*,allow_overflow=False):
 
 # Indivisible inline boxes are painted by PaperCanvas as vectors.
 _RULE_PIXEL=ImageReader(Image.new('RGB',(1,1),'black'))
+_GAP_PIXEL=object()
 
 
 @dataclass
@@ -129,6 +130,8 @@ class EnclosedText:
 
 class PaperCanvas(Canvas):
     def drawImage(self,image,x,y,width=None,height=None,**kwargs):
+        if image is _GAP_PIXEL:
+            return width,height
         if image is not _RULE_PIXEL and not isinstance(image,EnclosedText):
             return super().drawImage(image,x,y,width,height,**kwargs)
         self.saveState()
@@ -150,6 +153,13 @@ class PaperCanvas(Canvas):
 def rule_markup(length,width):
     size=min(width,max(mm,min(400,float(length))*mm))
     return f'<onDraw name="answerLine" label="{size:.4f}"/>'
+
+
+def gap_markup(length,width):
+    size=min(width,max(0.0,min(200.0,float(length))*mm))
+    if size<=0.01:
+        return ''
+    return f'<onDraw name="inlineGap" label="{size:.4f}"/>'
 
 
 def _escape_times_text(text, bold=False, italic=False):
@@ -180,6 +190,19 @@ def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False
                 return rule_markup(min(400.0,max(1.0,float(raw_num.group(0)))) if raw_num else 20.0,width)
             raise TemplateValidationError('答题线长度无效')
         return rule_markup(raw,width)
+    if tag=='span' and 'data-inline-gap' in attrs:
+        raw=str(attrs['data-inline-gap'] or '').strip()
+        if not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',raw):
+            if allow_overflow:
+                raw_num=re.search(r'\d+(?:\.\d+)?',raw)
+                return gap_markup(min(200.0,max(0.0,float(raw_num.group(0)))) if raw_num else 4.0,width)
+            raise TemplateValidationError('元素间距无效')
+        val=float(raw)
+        if not 0.0<=val<=200.0:
+            if allow_overflow:
+                return gap_markup(min(200.0,max(0.0,val)),width)
+            raise TemplateValidationError('元素间距须介于 0 与 200 毫米之间')
+        return gap_markup(val,width)
     if tag=='span' and 'data-enclosed-text' in attrs:
         text=attrs['data-enclosed-text'] or ''
         if not text.strip() or len(text)>8 or any(ord(ch)<32 for ch in text):
@@ -380,6 +403,9 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
                     cb.width=0
                     if i+1==len(result.frags) or not hasattr(result.frags[i+1],'lineBreak'):frag.lineBreak=True
                 else:cb.width=float(cb.label)
+                frag.text='\ufffc'
+            elif getattr(cb,'name',None)=='inlineGap':
+                cb.kind='img';cb.image=_GAP_PIXEL;cb.width=float(cb.label);cb.height=0.01;cb.valign=0
                 frag.text='\ufffc'
             elif getattr(cb,'name',None)=='circledText':
                 text=base64.urlsafe_b64decode(cb.label.encode()).decode()
