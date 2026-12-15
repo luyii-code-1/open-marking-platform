@@ -459,9 +459,32 @@ def _draw_header_note(
     return len(extra_lines) * HEADER_LINE_STEP
 
 
-def pdf(template, only_page=None, *, strict=True, warnings=None):
+def _draw_export_stamp(c, page_w_mm, stamp_text):
+    """Draw a compact export version stamp centered inside the bottom margin outside corner ROIs."""
+    text = str(stamp_text or '').strip()
+    if not text:
+        return
+    max_w_mm = max(60.0, float(page_w_mm) - 96.0)
+    font_size = 6.2
+    measured_mm = measure_text_width(text, 'OMP Sans', font_size) / mm
+    if measured_mm > max_w_mm and measured_mm > 0:
+        font_size = max(4.2, font_size * (max_w_mm / measured_mm))
+    c.saveState()
+    c.setFillGray(0.45)
+    draw_text(c, (float(page_w_mm) / 2.0) * mm, 3.2 * mm, text, 'OMP Sans', font_size, align='center')
+    c.restoreState()
+
+
+def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=None):
     if statistics_sheet.enabled(template) and not compatible_omr.profile(template):
         return statistics_sheet.pdf(template, only_page)
+    stamp_text = ''
+    stamp_code = ''
+    if isinstance(export_stamp, dict):
+        stamp_text = str(export_stamp.get('text') or '').strip()
+        stamp_code = str(export_stamp.get('code') or '').strip()
+    elif isinstance(export_stamp, str):
+        stamp_text = export_stamp.strip()
     try:
         expanded_questions = list(print_questions(template))
     except (TemplateValidationError, ValueError, TypeError, KeyError):
@@ -485,6 +508,10 @@ def pdf(template, only_page=None, *, strict=True, warnings=None):
     output=io.BytesIO()
     w,h=dimensions(template)
     c=PaperCanvas(output,pagesize=(w*mm,h*mm))
+    if stamp_text:
+        c.setSubject(stamp_text)
+    if stamp_code:
+        c.setKeywords(stamp_code)
     pages_to_draw=[only_page] if only_page is not None else range(1,max(1,int(template.get('sides',1) or 1))+1)
     for page in pages_to_draw:
         side='front' if page==1 else 'back'
@@ -912,6 +939,8 @@ def pdf(template, only_page=None, *, strict=True, warnings=None):
                         _record_warning(warnings, f'第{page}面版面文字预览已降级')
                         _draw_preview_fallback(c, h, note['x'], note['y'], note['width'], note['height'], '版面文字预览异常')
             c.restoreState()
+        if stamp_text:
+            _draw_export_stamp(c, w, stamp_text)
         c.showPage()
     c.save()
     return output.getvalue()

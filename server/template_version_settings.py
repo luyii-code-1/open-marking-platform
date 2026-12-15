@@ -1,0 +1,457 @@
+"""System settings and global management endpoints for answer-sheet version snapshots and PDF export stamps."""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+import re
+import time
+from urllib.parse import quote
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import paper
+from .asset_access import authorized_assets
+from .db import connect, get, objects, put
+from .dependencies import require, system_admin
+from .identifiers import prepare_questions
+from .question_numbers import normalize_definition_numbers
+from .template_checks import asset_ids
+from .template_snapshots import (
+    SNAPSHOT_KIND,
+    create_snapshot,
+    snapshot_digest,
+    version_code_for_id,
+)
+
+router = APIRouter(prefix='/api/v1/system/template-versions', tags=['template-version-settings'])
+_ID = 'b5e7c934-8d2a-4c3e-9a1b-4f8c2d6e1097'
+_KIND = 'template-version-settings'
+_HEADERS = {'Cache-Control': 'no-store'}
+_CN_TZ = timezone(timedelta(hours=8))
+
+DEFAULT_SETTINGS = {
+    'pdf_stamp_enabled': True,
+    'record_pdf_export_snapshot': True,
+    'max_auto_snapshots_per_target': 50,
+    'pdf_stamp_prefix': '',
+}
+
+
+class TemplateVersionSettingsBody(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    pdf_stamp_enabled: bool = True
+    record_pdf_export_snapshot: bool = True
+    max_auto_snapshots_per_target: int = Field(default=50, ge=10, le=200)
+    pdf_stamp_prefix: str = Field(default='', max_length=24, pattern=r'^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$')
+
+
+class PruneSnapshotsBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    older_than_days: int = Field(default=30, ge=1, le=3650)
+    include_manual: bool = False
+
+
+def read_settings(db) -> dict:
+    stored = get(db, _ID, _KIND) or {}
+    merged = {**DEFAULT_SETTINGS}
+    if isinstance(stored.get('pdf_stamp_enabled'), bool):
+        merged['pdf_stamp_enabled'] = stored['pdf_stamp_enabled']
+    if isinstance(stored.get('record_pdf_export_snapshot'), bool):
+        merged['record_pdf_export_snapshot'] = stored['record_pdf_export_snapshot']
+    raw_cap = stored.get('max_auto_snapshots_per_target')
+    if type(raw_cap) is int and 10 <= raw_cap <= 200:
+        merged['max_auto_snapshots_per_target'] = raw_cap
+    prefix = stored.get('pdf_stamp_prefix')
+    if isinstance(prefix, str):
+        merged['pdf_stamp_prefix'] = prefix.strip()[:24]
+    return merged
+
+
+def build_export_stamp_text(settings: dict, stamp: dict) -> str:
+    prefix = str((settings or {}).get('pdf_stamp_prefix') or '').strip()
+    status_label = str((stamp or {}).get('status_label') or '').strip()
+    version_number = (stamp or {}).get('version_number')
+    code = str((stamp or {}).get('code') or '').strip().upper()
+    ts = float((stamp or {}).get('exported_at') or time.time())
+    dt_text = datetime.fromtimestamp(ts, tz=_CN_TZ).strftime('%Y-%m-%d %H:%M')
+
+    parts = []
+    if status_label:
+        parts.append(status_label)
+    if version_number is not None:
+        parts.append(f'V{version_number}')
+    if code:
+        parts.append(f'#{code}')
+    parts.append(dt_text)
+    core = '版次标识：' + ' · '.join(parts)
+    return f'{prefix} · {core}' if prefix else core
+
+
+def _snapshot_stats(db) -> dict:
+    rows = objects(db, SNAPSHOT_KIND)
+    by_trigger: dict[str, int] = {}
+    for row in rows:
+        trig = str(row.get('trigger') or 'save')
+        by_trigger[trig] = by_trigger.get(trig, 0) + 1
+    return {
+        'total': len(rows),
+        'export_pdf': by_trigger.get('export_pdf', 0),
+        'publish': by_trigger.get('publish', 0),
+        'manual': by_trigger.get('manual', 0),
+        'save': by_trigger.get('save', 0),
+        'other': sum(v for k, v in by_trigger.items() if k not in ('export_pdf', 'publish', 'manual', 'save')),
+    }
+
+
+def _find_snapshot(db, snapshot_id: str) -> dict:
+    snap = get(db, snapshot_id, SNAPSHOT_KIND)
+    if not snap:
+        raise HTTPException(404, '未找到指定的题卡版本记录')
+    if not snap.get('version_code') and snap.get('id'):
+        snap = {**snap, 'version_code': version_code_for_id(snap['id'])}
+    return snap
+
+
+def _context_maps(db) -> tuple[dict, dict, dict, dict, dict]:
+    projects = {p['id']: p for p in objects(db, 'projects')}
+    subjects = {s['id']: s for s in objects(db, 'subjects')}
+    groups = {g['id']: g for g in objects(db, 'groups')}
+    templates = {t['id']: t for t in objects(db, 'templates')}
+    teachers = {t['id']: t for t in objects(db, 'teacher-templates')}
+    return projects, subjects, groups, templates, teachers
+
+
+def _enrich_summary(snap: dict, projects: dict, subjects: dict, groups: dict, templates: dict, teachers: dict) -> dict:
+    item = {k: v for k, v in snap.items() if k != 'definition'}
+    if not item.get('version_code') and item.get('id'):
+        item['version_code'] = version_code_for_id(item['id'])
+    scope = item.get('scope')
+    target_id = item.get('target_id')
+    project_name = ''
+    subject_name = ''
+    group_name = ''
+    target_status = ''
+    target_exists = False
+    if scope == 'teacher':
+        row = teachers.get(target_id)
+        if row:
+            target_exists = True
+            target_status = str(row.get('status') or '')
+            subject_name = str(row.get('subject_name') or '')
+            project_name = str(row.get('adopted_project_name') or '')
+    else:
+        tpl = templates.get(target_id)
+        if tpl:
+            target_exists = True
+            target_status = str(tpl.get('status') or '')
+        gid = item.get('group_id') or (tpl.get('group_id') if tpl else None)
+        grp = groups.get(gid) if gid else None
+        if grp:
+            group_name = str(grp.get('name') or '')
+            subj = subjects.get(grp.get('subject_id'))
+            if subj:
+                subject_name = str(subj.get('name') or '')
+                proj = projects.get(subj.get('project_id'))
+                if proj:
+                    project_name = str(proj.get('name') or '')
+    item.update({
+        'project_name': project_name,
+        'subject_name': subject_name,
+        'group_name': group_name,
+        'target_status': target_status,
+        'target_exists': target_exists,
+    })
+    return item
+
+
+@router.get('/settings')
+def get_version_settings(current=Depends(system_admin)):
+    with connect() as db:
+        return JSONResponse({'settings': read_settings(db), 'stats': _snapshot_stats(db)}, headers=_HEADERS)
+
+
+@router.put('/settings')
+def save_version_settings(body: TemplateVersionSettingsBody, current=Depends(system_admin)):
+    payload = body.model_dump()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        put(db, _KIND, {'id': _ID, **payload}, current['id'])
+        stats = _snapshot_stats(db)
+    return JSONResponse({'settings': payload, 'stats': stats}, headers=_HEADERS)
+
+
+@router.get('/snapshots')
+def list_all_snapshots(
+    q: str = '',
+    scope: str = '',
+    trigger: str = '',
+    limit: int = 50,
+    offset: int = 0,
+    current=Depends(system_admin),
+):
+    limit = max(1, min(200, int(limit)))
+    offset = max(0, int(offset))
+    clean_q = q.strip().lstrip('#').lower()
+    with connect() as db:
+        projects, subjects, groups, templates, teachers = _context_maps(db)
+        rows = objects(db, SNAPSHOT_KIND)
+        rows.sort(key=lambda s: (float(s.get('created_at') or 0), int(s.get('version_number') or 0)), reverse=True)
+        matched = []
+        for snap in rows:
+            if scope and snap.get('scope') != scope:
+                continue
+            if trigger and snap.get('trigger') != trigger:
+                continue
+            enriched = _enrich_summary(snap, projects, subjects, groups, templates, teachers)
+            if clean_q:
+                haystack = ' '.join([
+                    str(enriched.get('version_code') or ''),
+                    str(enriched.get('id') or ''),
+                    str(enriched.get('target_id') or ''),
+                    str(enriched.get('name') or ''),
+                    str(enriched.get('label') or ''),
+                    str(enriched.get('actor_name') or ''),
+                    str(enriched.get('project_name') or ''),
+                    str(enriched.get('subject_name') or ''),
+                    str(enriched.get('group_name') or ''),
+                ]).lower()
+                if clean_q not in haystack:
+                    continue
+            matched.append(enriched)
+        total = len(matched)
+        return JSONResponse(
+            {'items': matched[offset:offset + limit], 'total': total, 'limit': limit, 'offset': offset},
+            headers=_HEADERS,
+        )
+
+
+@router.get('/snapshots/{snapshot_id}/pdf')
+def download_snapshot_pdf(snapshot_id: str, current=Depends(system_admin)):
+    with connect() as db:
+        snap = _find_snapshot(db, snapshot_id)
+        settings = read_settings(db)
+        definition = deepcopy(snap.get('definition') or {})
+        authorized_assets(db, asset_ids(definition), current, for_template=True)
+    definition.setdefault('id', snap.get('target_id') or snap['id'])
+    definition.setdefault('revision', 0)
+    definition.setdefault('layout_version', 3)
+    code = snap.get('version_code') or version_code_for_id(snap['id'])
+    stamp = {
+        'code': code,
+        'version_number': snap.get('version_number'),
+        'status_label': f"历史快照({snap.get('trigger') or 'save'})",
+        'exported_at': snap.get('created_at') or time.time(),
+        'snapshot_id': snap['id'],
+    }
+    stamp_text = build_export_stamp_text(settings, stamp) if settings.get('pdf_stamp_enabled', True) else None
+    try:
+        content = paper.pdf(definition, strict=False, export_stamp=stamp_text)
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+    raw_name = re.sub(r'[\\/:*?"<>|]+', '_', str(snap.get('name') or 'snapshot-sheet')).strip() or 'snapshot-sheet'
+    encoded_name = quote(f"{raw_name}-v{snap.get('version_number', 1)}-{code}.pdf")
+    return Response(
+        content,
+        media_type='application/pdf',
+        headers={
+            'Content-Disposition': f"attachment; filename=snapshot-sheet.pdf; filename*=UTF-8''{encoded_name}",
+            'Cache-Control': 'private, no-store',
+            'X-OMP-Export-Code': code,
+            'X-OMP-Snapshot-Id': snap['id'],
+        },
+    )
+
+
+@router.post('/snapshots/{snapshot_id}/restore')
+def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admin)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        snap = _find_snapshot(db, snapshot_id)
+        snap_def = deepcopy(snap.get('definition') or {})
+        code = snap.get('version_code') or version_code_for_id(snap['id'])
+        if snap.get('scope') == 'teacher':
+            from .teacher_templates import _clean_definition, _serialize
+            orig = get(db, snap.get('target_id'), 'teacher-templates') or {}
+            base_name = str(snap_def.get('name') or snap.get('name') or orig.get('name') or '未命名题卡').strip()
+            new_name = f"{base_name[:82]}（恢复#{code}）"
+            clean_def = _clean_definition(snap_def, new_name, previous=orig.get('definition') or {})
+            # Preserve exact restored coordinates unless re-layout is explicitly enabled later.
+            clean_def['auto_subjective_layout'] = False
+            authorized_assets(db, asset_ids(clean_def), current, for_template=True)
+            now = time.time()
+            new_id = str(uuid4())
+            record = {
+                'id': new_id,
+                'name': clean_def['name'],
+                'subject_name': str((snap.get('meta') or {}).get('subject_name') or orig.get('subject_name') or ''),
+                'grade_name': str((snap.get('meta') or {}).get('grade_name') or orig.get('grade_name') or ''),
+                'target_project_id': str((snap.get('meta') or {}).get('target_project_id') or orig.get('target_project_id') or ''),
+                'tags': list((snap.get('meta') or {}).get('tags') or orig.get('tags') or []),
+                'description': str((snap.get('meta') or {}).get('description') or orig.get('description') or ''),
+                'status': 'draft',
+                'owner_id': current['id'],
+                'owner_name': current.get('name') or current.get('username') or '',
+                'collaborator_ids': [],
+                'collaborator_names': {},
+                'confirmed_ids': [],
+                'copied_from_id': orig.get('id') or snap.get('target_id'),
+                'version': 1,
+                'created_at': now,
+                'updated_at': now,
+                'definition': clean_def,
+            }
+            saved = put(db, 'teacher-templates', record, current['id'])
+            create_snapshot(
+                db,
+                scope='teacher',
+                target_id=new_id,
+                definition=clean_def,
+                meta={'name': clean_def['name'], 'subject_name': record['subject_name']},
+                trigger='restore_backup',
+                label=f"由版本记录 #{code} (v{snap.get('version_number', '?')}) 恢复",
+                actor=current,
+                dedupe=False,
+            )
+            return {'mode': 'as_new_teacher_copy', 'teacher_template': _serialize(saved, current, db=db)}
+
+        # scope == 'template'
+        from .templates import DEFINITION_FIELDS
+        from .sheet_style import defaults
+        from .objective_groups import ensure_objective_groups
+        from .statistics_projects import set_template_mode
+        from .lifecycle import RESULTS_REVIEW_GUIDE
+
+        gid = snap.get('group_id') or (get(db, snap.get('target_id'), 'templates') or {}).get('group_id')
+        if not gid:
+            raise HTTPException(422, '该历史记录缺少所属题卡组信息')
+        group = require(db, gid, 'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        if group.get('statistics_group'):
+            raise HTTPException(409, '统计项目请在工作台内管理草稿')
+
+        restored_def = {k: deepcopy(snap_def[k]) for k in DEFINITION_FIELDS if k in snap_def}
+        restored_def.setdefault('name', snap.get('name') or '未命名题卡')
+        restored_def.setdefault('paper', snap.get('paper') or 'A4')
+        restored_def.setdefault('sides', snap.get('sides') or 2)
+        restored_def.setdefault('questions', [])
+        for q in restored_def.get('questions') or []:
+            if isinstance(q, dict):
+                q.pop('id', None)
+        defaults(restored_def)
+        normalize_definition_numbers(restored_def)
+        prepare_questions(restored_def)
+        ensure_objective_groups(restored_def, repack=False)
+        authorized_assets(db, asset_ids(restored_def), current, for_template=True)
+
+        new_id = str(uuid4())
+        restored_def.update(
+            id=new_id,
+            group_id=group['id'],
+            status='draft',
+            revision=0,
+            draft_version=1,
+            auto_subjective_layout=False,
+        )
+        if 'external_sheet' in restored_def:
+            restored_def.update(
+                layout_version=3,
+                notice_template='none',
+                auto_subjective_layout=False,
+                external_trials=deepcopy(snap_def.get('external_trials') or {}),
+            )
+        restored_def.setdefault('notice_template', 'standard-v1')
+        set_template_mode(db, group, restored_def)
+        created = put(db, 'templates', restored_def, current['id'])
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=new_id,
+            group_id=group['id'],
+            definition=created,
+            trigger='restore_backup',
+            label=f"由版本记录 #{code} (v{snap.get('version_number', '?')}) 恢复为新草稿",
+            actor=current,
+            dedupe=False,
+        )
+        return {'mode': 'as_new_draft', 'template': created, 'group_id': group['id']}
+
+
+@router.delete('/snapshots/{snapshot_id}')
+def delete_snapshot_from_settings(snapshot_id: str, current=Depends(system_admin)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        snap = _find_snapshot(db, snapshot_id)
+        db.execute(
+            "INSERT INTO audit(id,actor,action,object_id,body) SELECT ?,?,'delete',id,body FROM objects WHERE id=?",
+            (str(uuid4()), current['id'], snapshot_id),
+        )
+        db.execute('UPDATE objects SET deleted=1 WHERE id=?', (snapshot_id,))
+    return {'status': 'deleted', 'id': snap['id']}
+
+
+@router.post('/snapshots/prune')
+def prune_snapshots(body: PruneSnapshotsBody, current=Depends(system_admin)):
+    cutoff = time.time() - body.older_than_days * 86400
+    protected = {'export_pdf', 'publish', 'approve', 'adopt', 'submit', 'restore_backup'}
+    if not body.include_manual:
+        protected.add('manual')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows = objects(db, SNAPSHOT_KIND)
+        to_remove = [
+            s['id']
+            for s in rows
+            if float(s.get('created_at') or 0) < cutoff and str(s.get('trigger') or 'save') not in protected
+        ]
+        if to_remove:
+            placeholders = ','.join('?' for _ in to_remove)
+            db.execute(
+                f"INSERT INTO audit(id,actor,action,object_id,body) SELECT ?,?,'delete',id,body FROM objects WHERE id IN ({placeholders})",
+                [str(uuid4()), current['id'], *to_remove],
+            )
+            db.execute(f'UPDATE objects SET deleted=1 WHERE id IN ({placeholders})', to_remove)
+    return {'deleted': len(to_remove), 'older_than_days': body.older_than_days}
+
+
+def export_stamp_for_pdf(
+    db,
+    *,
+    scope: str,
+    target_id: str,
+    group_id: str | None = None,
+    definition: dict,
+    meta: dict | None = None,
+    status_label: str = '',
+    actor: dict,
+) -> tuple[str | None, dict]:
+    """Read version settings, optionally record an export snapshot, and return (stamp_text, stamp_info)."""
+    from .template_snapshots import record_pdf_export_snapshot
+
+    settings = read_settings(db)
+    should_record = bool(settings.get('record_pdf_export_snapshot', True))
+    stamp_enabled = bool(settings.get('pdf_stamp_enabled', True))
+    if should_record:
+        stamp = record_pdf_export_snapshot(
+            db,
+            scope=scope,
+            target_id=target_id,
+            group_id=group_id,
+            definition=definition,
+            meta=meta,
+            status_label=status_label,
+            actor=actor,
+            record_snapshot=True,
+        )
+    else:
+        stamp = {
+            'code': snapshot_digest(definition)[:8].upper(),
+            'version_number': None,
+            'status_label': status_label,
+            'exported_at': time.time(),
+            'snapshot_id': None,
+        }
+    stamp_text = build_export_stamp_text(settings, stamp) if stamp_enabled else None
+    return stamp_text, stamp

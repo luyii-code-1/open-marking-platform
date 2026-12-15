@@ -130,3 +130,5 @@ def register_domain_routes(app):
     app.include_router(site_domain_settings_router)
     from .site_messages import router as site_messages_router
     app.include_router(site_messages_router)
+    from .template_version_settings import router as template_version_settings_router
+    app.include_router(template_version_settings_router)

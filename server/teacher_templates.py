@@ -1524,10 +1524,30 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
         entry = require(db, identifier, 'teacher-templates')
         _check_read_access(entry, current)
         authorized_assets(db,asset_ids(entry.get('definition') or {}),current,for_template=True)
-    definition = deepcopy(entry.get('definition') or {})
-    definition.update(id=entry['id'], revision=0, layout_version=3)
+        from .template_version_settings import export_stamp_for_pdf
+        status_map = {
+            'draft': '教师草稿(未发布)',
+            'submitted': '待审稿(未发布)',
+            'reviewing': '审核中(未发布)',
+            'approved': '教师已审(未发布)',
+            'rejected': '已退回(未发布)',
+        }
+        status_label = status_map.get(entry.get('status') or 'draft', '教师制卡(未发布)')
+        definition = deepcopy(entry.get('definition') or {})
+        definition.update(id=entry['id'], revision=0, layout_version=3)
+        db.execute('BEGIN IMMEDIATE')
+        stamp_text, stamp_info = export_stamp_for_pdf(
+            db,
+            scope='teacher',
+            target_id=entry['id'],
+            group_id=entry.get('adopted_group_id'),
+            definition=definition,
+            meta=_teacher_meta_snapshot(entry),
+            status_label=status_label,
+            actor=current,
+        )
     try:
-        content = paper.pdf(definition)
+        content = paper.pdf(definition, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:
         raise HTTPException(422, str(error))
     is_admin = current['role'] == 'admin'
@@ -1535,11 +1555,15 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
     disposition = 'inline' if use_inline else 'attachment'
     raw_name = re.sub(r'[\\/:*?"<>|]+', '_', str(entry.get('name') or 'teacher-sheet')).strip() or 'teacher-sheet'
     encoded_name = quote(f'{raw_name}.pdf')
+    headers = {
+        'Content-Disposition': f"{disposition}; filename=teacher-sheet.pdf; filename*=UTF-8''{encoded_name}",
+        'Cache-Control': 'private, no-store',
+        'X-OMP-Export-Code': stamp_info['code'],
+    }
+    if stamp_info.get('snapshot_id'):
+        headers['X-OMP-Snapshot-Id'] = stamp_info['snapshot_id']
     return Response(
         content,
         media_type='application/pdf',
-        headers={
-            'Content-Disposition': f"{disposition}; filename=teacher-sheet.pdf; filename*=UTF-8''{encoded_name}",
-            'Cache-Control': 'private, no-store',
-        },
+        headers=headers,
     )

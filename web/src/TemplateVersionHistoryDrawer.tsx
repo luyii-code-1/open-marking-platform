@@ -8,6 +8,7 @@ const { Text } = Typography
 
 export type TemplateSnapshotItem = {
   id: string
+  version_code?: string
   scope: 'template' | 'teacher'
   target_id: string
   version_number: number
@@ -24,6 +25,7 @@ export type TemplateSnapshotItem = {
 
 const TRIGGER_META: Record<string, { label: string; color: string }> = {
   manual: { label: '手动快照', color: 'blue' },
+  export_pdf: { label: '导出 PDF', color: 'purple' },
   save: { label: '自动保存', color: 'default' },
   publish: { label: '审查发布', color: 'green' },
   submit: { label: '推送审核', color: 'cyan' },
@@ -245,6 +247,9 @@ export function TemplateVersionHistoryDrawer({
                         <Space size={6} wrap>
                           <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
                             v{snap.version_number}
+                          </Tag>
+                          <Tag style={{ marginInlineEnd: 0, fontFamily: 'monospace' }}>
+                            #{snap.version_code || snap.id.replace(/-/g, '').slice(0, 8).toUpperCase()}
                           </Tag>
                           <Tag color={tMeta.color} style={{ marginInlineEnd: 0 }}>
                             {tMeta.label}

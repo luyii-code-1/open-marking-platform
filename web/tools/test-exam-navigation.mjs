@@ -115,6 +115,7 @@ assert.deepEqual(readLocation('#/people/teaching'), {page:'people',section:'teac
 assert.deepEqual(readLocation('#/people'), {page:'people'})
 assert.deepEqual(readLocation('#/people/unknown'), {page:'people'})
 assert.deepEqual(readLocation('#/settings/devices'), {page:'settings',section:'devices'})
+assert.deepEqual(readLocation('#/settings/template-versions'), {page:'settings',section:'template-versions'})
 assert.deepEqual(readLocation(scannerPath()), { page: 'scanner' })
 assert.deepEqual(readLocation(scannerPath('设备 #1')), { page: 'scanner', scannerLogDeviceId: '设备 #1' })
 assert.deepEqual(readLocation('#/scanner/devices/logs'), { page: 'scanner' })

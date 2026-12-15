@@ -10,8 +10,12 @@ from fastapi import HTTPException
 from .db import objects, put
 
 SNAPSHOT_KIND = 'template-snapshots'
-MILESTONE_TRIGGERS = {'manual', 'submit', 'approve', 'adopt', 'publish', 'restore_backup'}
+MILESTONE_TRIGGERS = {'manual', 'submit', 'approve', 'adopt', 'publish', 'restore_backup', 'export_pdf'}
 MAX_SNAPSHOTS_PER_TARGET = 50
+
+
+def version_code_for_id(identifier: str) -> str:
+    return str(identifier or '').replace('-', '')[:8].upper()
 
 
 def snapshot_digest(definition: dict) -> str:
@@ -32,7 +36,19 @@ def _all_for_target(db, *, scope: str, target_id: str) -> list[dict]:
 
 
 def _summary(snap: dict) -> dict:
-    return {k: v for k, v in snap.items() if k != 'definition'}
+    item = {k: v for k, v in snap.items() if k != 'definition'}
+    if not item.get('version_code') and item.get('id'):
+        item['version_code'] = version_code_for_id(item['id'])
+    return item
+
+
+def _auto_save_cap(db) -> int:
+    try:
+        from .template_version_settings import read_settings
+        cap = int(read_settings(db).get('max_auto_snapshots_per_target') or MAX_SNAPSHOTS_PER_TARGET)
+        return max(10, min(200, cap))
+    except Exception:
+        return MAX_SNAPSHOTS_PER_TARGET
 
 
 def create_snapshot(
@@ -56,14 +72,18 @@ def create_snapshot(
     if dedupe and existing:
         latest = existing[0]
         if latest.get('digest') == digest and latest.get('meta_digest', _meta_digest(latest.get('meta'))) == meta_hash:
+            if not latest.get('version_code') and latest.get('id'):
+                latest = {**latest, 'version_code': version_code_for_id(latest['id'])}
             return latest
 
     version_number = max((int(s.get('version_number') or 0) for s in existing), default=0) + 1
     questions = clean_def.get('questions') or []
     snap_id = str(uuid4())
+    version_code = version_code_for_id(snap_id)
     clean_label = str(label or '').strip()[:80]
     record = {
         'id': snap_id,
+        'version_code': version_code,
         'scope': scope,
         'target_id': target_id,
         'group_id': group_id,
@@ -86,15 +106,88 @@ def create_snapshot(
     saved = put(db, SNAPSHOT_KIND, record, actor.get('id', ''))
 
     # Prune oldest automatic 'save' snapshots beyond cap, preserving milestone/manual entries.
-    if len(existing) + 1 > MAX_SNAPSHOTS_PER_TARGET:
-        auto_saves = [s for s in reversed(existing) if s.get('trigger') == 'save']
-        excess = (len(existing) + 1) - MAX_SNAPSHOTS_PER_TARGET
+    cap = _auto_save_cap(db)
+    auto_saves = [s for s in reversed(existing) if s.get('trigger') == 'save']
+    if trigger == 'save':
+        auto_count = len(auto_saves) + 1
+    else:
+        auto_count = len(auto_saves)
+    if auto_count > cap:
+        excess = auto_count - cap
         to_remove = [s['id'] for s in auto_saves[:excess]]
         if to_remove:
             placeholders = ','.join('?' for _ in to_remove)
             db.execute(f'UPDATE objects SET deleted=1 WHERE id IN ({placeholders})', to_remove)
 
     return saved
+
+
+def record_pdf_export_snapshot(
+    db,
+    *,
+    scope: str,
+    target_id: str,
+    group_id: str | None = None,
+    definition: dict,
+    meta: dict | None = None,
+    status_label: str = '',
+    actor: dict,
+    record_snapshot: bool = True,
+) -> dict:
+    """Record or reuse an export_pdf snapshot and return structured export stamp info."""
+    clean_def = deepcopy(definition or {})
+    clean_meta = deepcopy(meta or {})
+    digest = snapshot_digest(clean_def)
+    meta_hash = _meta_digest(clean_meta)
+    clean_status = str(status_label or '').strip()[:40]
+    label = f"导出PDF（{clean_status}）" if clean_status else '导出PDF'
+
+    if not record_snapshot:
+        return {
+            'code': digest[:8].upper(),
+            'version_number': None,
+            'status_label': clean_status,
+            'exported_at': time.time(),
+            'snapshot_id': None,
+        }
+
+    existing = _all_for_target(db, scope=scope, target_id=target_id)
+    if existing:
+        latest = existing[0]
+        if (
+            latest.get('trigger') == 'export_pdf'
+            and latest.get('digest') == digest
+            and latest.get('meta_digest', _meta_digest(latest.get('meta'))) == meta_hash
+            and latest.get('label') == label
+        ):
+            code = latest.get('version_code') or version_code_for_id(latest['id'])
+            return {
+                'code': code,
+                'version_number': latest.get('version_number'),
+                'status_label': clean_status,
+                'exported_at': time.time(),
+                'snapshot_id': latest['id'],
+            }
+
+    saved = create_snapshot(
+        db,
+        scope=scope,
+        target_id=target_id,
+        group_id=group_id,
+        definition=clean_def,
+        meta=clean_meta,
+        trigger='export_pdf',
+        label=label,
+        actor=actor,
+        dedupe=False,
+    )
+    return {
+        'code': saved.get('version_code') or version_code_for_id(saved['id']),
+        'version_number': saved.get('version_number'),
+        'status_label': clean_status,
+        'exported_at': saved.get('created_at') or time.time(),
+        'snapshot_id': saved['id'],
+    }
 
 
 def list_snapshots(db, *, scope: str, target_id: str) -> list[dict]:
@@ -111,4 +204,6 @@ def get_snapshot(db, snapshot_id: str, *, scope: str, target_id: str) -> dict:
     )
     if not snap:
         raise HTTPException(404, '未找到指定的历史版本快照')
+    if not snap.get('version_code') and snap.get('id'):
+        snap = {**snap, 'version_code': version_code_for_id(snap['id'])}
     return snap

@@ -94,16 +94,38 @@ def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
 
 @router.get('/templates/{identifier}/pdf')
 def print_template(identifier:str,current=Depends(admin)):
-    with connect() as db: template=require(db,identifier,'templates')
-    if template['status']=='draft':
-        from ..template_checks import issues
-        from ..templates import check_assets
-        if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后导出')
-        errors=issues(template,complete=True,require_answers=False)
-        if errors:raise HTTPException(422,'；'.join(errors))
-        check_assets(template,current)
-    elif template['status'] not in ('published','superseded'):
-        raise HTTPException(409,'当前版式无法导出')
-    try:content=paper.pdf(template)
+    with connect() as db:
+        template=require(db,identifier,'templates')
+        if template['status']=='draft':
+            from ..template_checks import issues
+            from ..templates import check_assets
+            if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后导出')
+            errors=issues(template,complete=True,require_answers=False)
+            if errors:raise HTTPException(422,'；'.join(errors))
+            check_assets(template,current)
+        elif template['status'] not in ('published','superseded'):
+            raise HTTPException(409,'当前版式无法导出')
+        from ..template_version_settings import export_stamp_for_pdf
+        if template['status'] == 'published':
+            status_label = f"正式版 R{template.get('revision') or 1}"
+        elif template['status'] == 'superseded':
+            status_label = f"历史版 R{template.get('revision') or 0}"
+        else:
+            status_label = '草稿(未发布)'
+        db.execute('BEGIN IMMEDIATE')
+        stamp_text, stamp_info = export_stamp_for_pdf(
+            db,
+            scope='template',
+            target_id=template['id'],
+            group_id=template.get('group_id'),
+            definition=template,
+            status_label=status_label,
+            actor=current,
+        )
+    try:
+        content=paper.pdf(template, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:raise HTTPException(422,str(error))
-    return Response(content,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename=answer-sheet.pdf','Cache-Control':'private, no-store'})
+    headers={'Content-Disposition':'attachment; filename=answer-sheet.pdf','Cache-Control':'private, no-store','X-OMP-Export-Code':stamp_info['code']}
+    if stamp_info.get('snapshot_id'):
+        headers['X-OMP-Snapshot-Id'] = stamp_info['snapshot_id']
+    return Response(content,media_type='application/pdf',headers=headers)
