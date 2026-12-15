@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Space, Tag, Tooltip } from 'antd'
 
 const colors = ['blue', 'green', 'purple', 'cyan', 'geekblue', 'magenta']
@@ -41,17 +41,57 @@ export function classTagColor(tag: string, colorMap?: Record<string, string>) {
   return presetTagColors[tag] || colors[Array.from(tag).reduce((n, c) => n + c.charCodeAt(0), 0) % colors.length]
 }
 
-export function GradeTag({ name, colorMap, onClick }: { name?: string; colorMap?: Record<string, string>; onClick?: (name: string) => void }) {
+export function subjectColor(name: string, colorMap?: Record<string, string>) {
+  return colorMap?.[name] || 'geekblue'
+}
+
+export function SubjectTag({
+  name,
+  colorMap,
+  onClick,
+  empty = '—',
+}: {
+  name?: string
+  colorMap?: Record<string, string>
+  onClick?: (name: string) => void
+  empty?: ReactNode
+}) {
   return name ? (
     <Tag
-      color={gradeColor(name, colorMap)}
-      style={onClick ? { cursor: 'pointer', marginInlineEnd: 0 } : undefined}
+      color={subjectColor(name, colorMap)}
+      style={{ marginInlineEnd: 0, ...(onClick ? { cursor: 'pointer' } : {}) }}
       onClick={onClick ? e => { e.stopPropagation(); onClick(name) } : undefined}
     >
       {name}
     </Tag>
   ) : (
-    <>待设置</>
+    <>{empty}</>
+  )
+}
+
+export function GradeTag({
+  name,
+  colorMap,
+  onClick,
+  empty = '待设置',
+  style,
+}: {
+  name?: string
+  colorMap?: Record<string, string>
+  onClick?: (name: string) => void
+  empty?: ReactNode
+  style?: CSSProperties
+}) {
+  return name ? (
+    <Tag
+      color={gradeColor(name, colorMap)}
+      style={onClick ? { cursor: 'pointer', marginInlineEnd: 0, ...style } : style}
+      onClick={onClick ? e => { e.stopPropagation(); onClick(name) } : undefined}
+    >
+      {name}
+    </Tag>
+  ) : (
+    <>{empty}</>
   )
 }
 

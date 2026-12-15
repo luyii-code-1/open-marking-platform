@@ -217,21 +217,6 @@
   background: #0f172a;
   border-color: var(--border-subtle);
 }
-:root[data-theme='dark'] .tpl-subject-pill {
-  background: var(--surface-elevated);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
-}
-:root[data-theme='dark'] .tpl-link-chip {
-  background: var(--surface-elevated);
-  border-color: var(--border-subtle);
-  color: var(--text-secondary);
-}
-:root[data-theme='dark'] .tpl-link-chip:hover {
-  border-color: #3b82f6;
-  color: #93c5fd;
-}
-
 :root[data-theme='dark'] .marking-score-hint.error {
   color: #f87171;
 }

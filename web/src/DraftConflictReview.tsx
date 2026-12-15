@@ -5,7 +5,7 @@ import type { DraftConflict, DraftConflictChoice, DraftConflictResolution } from
 
 const fields: Readonly<Record<string, string>> = {
   name: '题卡名称', subtitle: '副标题', paper: '纸张', sides: '面数', font_size: '字号', leading: '行距',
-  subject_name: '学科', description: '制卡说明', html: '文字内容',
+  subject_name: '学科', grade_name: '年级', target_project_id: '关联考试', description: '制卡说明', html: '文字内容',
   sheet_columns: '分栏', notice_template: '考生须知', column_frame: '分栏线', uniform_subjective: '主观题宽度统一',
   auto_subjective_layout: '主观题自动排版', candidate_length: '考号位数', candidate_enabled: '考号设置',
   questions: '题目', number: '题号', print_label: '打印题号', title: '标题', note: '说明文字', type: '题型', points: '分值',

@@ -1,15 +1,41 @@
-import { statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow } from './teacherTemplate'
+import {
+  isTemplateAdopted,
+  statusMeta,
+  teacherTemplateReviewPrompt,
+  templateExamId,
+  templateExamName,
+  type TeacherTemplateRow,
+} from './teacherTemplate'
 import { AnswerStatusTag } from './AnswerKeyPanel'
 import { TeacherTemplateWorkbench } from './TeacherTemplateWorkbench'
 import { TeacherCollaborators } from './TeacherCollaborators'
-import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Badge, Card, Collapse, Descriptions, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Steps, Tag, Tooltip, Typography } from 'antd'
-import { CopyOutlined, EditOutlined, FileTextOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Alert,
+  App,
+  Badge,
+  Card,
+  Collapse,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Radio,
+  Segmented,
+  Select,
+  Space,
+  Steps,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd'
+import { EditOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
-import { SUBJECT_PRESETS, TagPicker } from './TagPicker'
+import { GradeTag, SubjectTag, gradeColor, subjectColor } from './SchoolTags'
+import { GRADE_PRESETS, SUBJECT_PRESETS, TagPicker } from './TagPicker'
 import { AdoptTargetFields, buildAdoptPayload, createInitialAdoptTarget, type AdoptTargetValue } from './AdoptTargetFields'
 import { compatibleSourceOptions } from './TemplateCreationField'
 import { ApiError, announceChanges, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
@@ -18,8 +44,25 @@ import { examPath } from './examNavigation'
 const { Text } = Typography
 const isShared = (row: TeacherTemplateRow) => !!row.collaborator_ids?.length
 const authors = (row: TeacherTemplateRow) => row.author_names.join('、')
-type CardForm = { name?: string; description?: string; collaborative?: boolean; collaborator_ids?: string[] }
-const collaborators = (values: CardForm) => values.collaborative ? values.collaborator_ids : []
+
+type CardForm = {
+  name?: string
+  description?: string
+  collaborative?: boolean
+  collaborator_ids?: string[]
+  subject_name?: string
+  grade_name?: string
+  target_project_id?: string
+}
+
+type TemplateOptions = {
+  projects: { id: string; name: string; exam_status?: string; status?: string }[]
+  grades: { id: string; name: string; color?: string }[]
+  subjects: { id: string; name: string; color?: string }[]
+  tag_colors: Record<string, string>
+}
+
+const collaborators = (values: CardForm) => (values.collaborative ? values.collaborator_ids : [])
 
 export function TeacherTemplates({
   management,
@@ -31,19 +74,58 @@ export function TeacherTemplates({
   onNavigate: (hash: string) => void
 }) {
   const list = useResource<TeacherTemplateRow[]>('/teacher-templates', [])
+  const templateOptions = useResource<TemplateOptions>(
+    '/teacher-templates/options',
+    { projects: [], grades: [], subjects: [], tag_colors: {} },
+  )
   const subjectTags = useResource<Row[]>('/subject-tags', [])
-  const subjectOptions = [...new Set([...subjectTags.data.map(t => String(t.name)), ...SUBJECT_PRESETS].filter(Boolean))].map(name => ({
-    label: name,
-    value: name,
-  }))
   const projects = useResource<Row[]>(management ? '/projects' : null, [])
   const subjects = useResource<Row[]>(management ? '/subjects' : null, [])
   const groups = useResource<Row[]>(management ? '/groups' : null, [])
   const grades = useResource<Row[]>(management ? '/grades' : null, [])
 
+  const tagColors = templateOptions.data.tag_colors || {}
+
+  const subjectOptions = useMemo(() => {
+    const names = [
+      ...new Set([
+        ...templateOptions.data.subjects.map(s => s.name),
+        ...subjectTags.data.map(t => String(t.name || '').trim()),
+        ...SUBJECT_PRESETS,
+      ].filter(Boolean)),
+    ]
+    return names.map(name => ({
+      label: name,
+      value: name,
+      color: subjectColor(name, tagColors),
+    }))
+  }, [templateOptions.data.subjects, subjectTags.data, tagColors])
+
+  const gradeOptions = useMemo(() => {
+    const activeNames = templateOptions.data.grades.map(g => g.name).filter(Boolean)
+    const names = [...new Set(activeNames.length ? activeNames : GRADE_PRESETS)]
+    return names.map(name => ({
+      label: name,
+      value: name,
+      color: gradeColor(name, tagColors),
+    }))
+  }, [templateOptions.data.grades, tagColors])
+
+  const examOptions = useMemo(
+    () =>
+      templateOptions.data.projects.map(p => ({
+        value: p.id,
+        label: p.exam_status === 'completed' ? `${p.name}（已结束）` : p.name,
+      })),
+    [templateOptions.data.projects],
+  )
+
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [adoptionFilter, setAdoptionFilter] = useState<'all' | 'adopted' | 'unadopted'>('all')
+  const [examFilter, setExamFilter] = useState<string>('all')
   const [subjectFilter, setSubjectFilter] = useState<string>('all')
-  const [viewGroupMode, setViewGroupMode] = useState<'status' | 'subject' | 'list'>('status')
+  const [gradeFilter, setGradeFilter] = useState<string>('all')
+  const [viewGroupMode, setViewGroupMode] = useState<'exam' | 'status' | 'subject' | 'list'>('exam')
   const [searchText, setSearchText] = useState('')
   const [editingRow, setEditingRow] = useState<TeacherTemplateRow | null>(null)
   const [openError, setOpenError] = useState('')
@@ -55,10 +137,6 @@ export function TeacherTemplates({
   const [createForm] = Form.useForm()
   const [assignOpen, setAssignOpen] = useState(false)
   const [assignForm] = Form.useForm()
-  const [linkOpen, setLinkOpen] = useState(false)
-  const [linkText, setLinkText] = useState('')
-  const [linkMatch, setLinkMatch] = useState<TeacherTemplateRow | null>(null)
-  const [linkBusy, setLinkBusy] = useState(false)
   const [adoptTarget, setAdoptTarget] = useState<TeacherTemplateRow | null>(null)
   const [adoptSpec, setAdoptSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]))
   const [adoptName, setAdoptName] = useState('')
@@ -66,7 +144,7 @@ export function TeacherTemplates({
   const [rejectTarget, setRejectTarget] = useState<TeacherTemplateRow | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
-  const [submittingId, setSubmittingId] = useState('')
+  const [busyCardId, setBusyCardId] = useState('')
   const [reviewOpen, setReviewOpen] = useState(false)
   const [locking, setLocking] = useState(false)
   const reviewRequest = useRef<AbortController | null>(null)
@@ -76,6 +154,7 @@ export function TeacherTemplates({
   function backToList() {
     onNavigate('#/teacher-templates')
     void list.reload()
+    void templateOptions.reload()
   }
 
   // Only confirmed review starts a lock. Live list refreshes update the editor's version.
@@ -95,7 +174,9 @@ export function TeacherTemplates({
           if (row?.id !== initialTemplateId) throw new Error('未找到指定题卡')
           if (signal.aborted || management || !isShared(row)) return row
           return request<TeacherTemplateRow>(`/teacher-templates/${row.id}/view`, {
-            method: 'POST', body: JSON.stringify({ expected_version: row.version }), signal,
+            method: 'POST',
+            body: JSON.stringify({ expected_version: row.version }),
+            signal,
           })
         })
         .then(row => {
@@ -103,13 +184,15 @@ export function TeacherTemplates({
           setEditingRow(row)
           if (management && row.status === 'submitted') setReviewOpen(true)
         })
-        .catch(error => { if (!signal.aborted) setOpenError(error.message) })
+        .catch(error => {
+          if (!signal.aborted) setOpenError(error.message)
+        })
     }
     return () => controller.abort()
   }, [initialTemplateId, management, openAttempt])
 
   function updateEditor(next: TeacherTemplateRow) {
-    setEditingRow(previous => previous?.id === next.id && next.version > previous.version ? next : previous)
+    setEditingRow(previous => (previous?.id === next.id && next.version > previous.version ? next : previous))
   }
   useEffect(() => {
     const live = list.data.find(item => item.id === initialTemplateId)
@@ -139,31 +222,15 @@ export function TeacherTemplates({
     }
   }
 
-  const copyLink = async (row: TeacherTemplateRow) => {
-    const tokenLink = row.internal_link || `omp-tpl:${row.share_token}`
-    try {
-      await navigator.clipboard.writeText(tokenLink)
-      message.success(`已复制内部链接：${tokenLink}`)
-    } catch {
-      modal.info({
-        title: '题卡内部链接',
-        content: (
-          <Space direction="vertical" style={{ width: '100%' }}>
-            <Typography.Text>可将下方内部链接发送给管理员，在考试题卡库或教师制卡审核中导入：</Typography.Text>
-            <Input.TextArea readOnly rows={2} value={tokenLink} />
-          </Space>
-        ),
-      })
-    }
-  }
-
   async function createItem() {
-    const values = createForm.getFieldsValue(true) as CardForm & { subject_name?: string }
+    const values = createForm.getFieldsValue(true) as CardForm
     setActionBusy(true)
     try {
       const created = await send<TeacherTemplateRow>('/teacher-templates', {
         name: values.name,
         subject_name: values.subject_name,
+        grade_name: values.grade_name,
+        target_project_id: values.target_project_id || null,
         description: values.description,
         collaborator_ids: collaborators(values),
         creation_mode: createMode,
@@ -203,23 +270,6 @@ export function TeacherTemplates({
     }
   }
 
-  async function lookupLink() {
-    if (!linkText.trim() || linkBusy) return
-    const signal = reviewRequest.current?.signal
-    setLinkMatch(null)
-    setLinkBusy(true)
-    try {
-      const found = await request<TeacherTemplateRow>(`/teacher-templates/by-link?link=${encodeURIComponent(linkText.trim())}`, { signal })
-      if (!signal?.aborted) setLinkMatch(found)
-    } catch (e) {
-      if (signal?.aborted) return
-      setLinkMatch(null)
-      message.error((e as Error).message)
-    } finally {
-      setLinkBusy(false)
-    }
-  }
-
   function openAdopt(row: TeacherTemplateRow) {
     if (!row.can_adopt) return
     setAdoptTarget(row)
@@ -227,6 +277,8 @@ export function TeacherTemplates({
       createInitialAdoptTarget(projects.data, {
         targetGroupId: row.target_group_id || undefined,
         subjectName: row.subject_name || '',
+        projectId: templateExamId(row) || undefined,
+        gradeName: row.grade_name || '',
       }),
     )
     setAdoptName(row.name || '')
@@ -259,30 +311,24 @@ export function TeacherTemplates({
         subject?: Row
         project?: Row
         published?: boolean
-      }>(
-        `/teacher-templates/${adoptTarget.id}/adopt`,
-        {
-          expected_version: adoptTarget.version,
-          ...built.payload,
-          ...(adoptName.trim() ? { name: adoptName.trim() } : {}),
-          publish: adoptPublish,
-        },
-      )
+      }>(`/teacher-templates/${adoptTarget.id}/adopt`, {
+        expected_version: adoptTarget.version,
+        ...built.payload,
+        ...(adoptName.trim() ? { name: adoptName.trim() } : {}),
+        publish: adoptPublish,
+      })
       setAdoptTarget(null)
-      setLinkOpen(false)
-      setLinkMatch(null)
-      setLinkText('')
-      await Promise.all([list.reload(), projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
+      await Promise.all([list.reload(), templateOptions.reload(), projects.reload(), subjects.reload(), groups.reload(), grades.reload()])
       announceChanges(['/projects', '/subjects', '/groups', '/grades', '/templates', '/teacher-templates'])
       updateEditor(res.teacher_template)
       const targetGroup = res.group || groups.data.find(g => g.id === res.template.group_id)
       const targetSubject = res.subject || subjects.data.find(s => s.id === targetGroup?.subject_id)
       const targetProjectId = res.project?.id || targetSubject?.project_id
       modal.success({
-        title: res.published ? '已采用并发布题卡' : '已采用并归入考试项目',
+        title: res.published ? '已采用并发布题卡' : '已采用并绑定到考试项目',
         content: res.published
-          ? `已将「${res.template.name}」归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}并正式发布，现在即可开始扫描；如有未设答案的客观题，可前往「设答案」页签补设。`
-          : `已将「${res.template.name}」生成为题卡草稿并归入${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}，可在制版工作台中继续微调或审查发布。`,
+          ? `已将「${res.template.name}」绑定到${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}并正式发布，现在即可开始扫描；如有未设答案的客观题，可前往「设答案」页签补设。`
+          : `已将「${res.template.name}」生成为题卡草稿并绑定到${res.project?.name ? `「${res.project.name}」` : '目标考试项目'}，可在制版工作台中继续微调或审查发布。`,
         okText: targetProjectId && targetSubject ? '前往制版工作台' : '完成',
         onOk: () => {
           if (targetProjectId && targetSubject) {
@@ -301,7 +347,6 @@ export function TeacherTemplates({
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         setAdoptTarget(null)
-        setLinkMatch(null)
         void list.reload()
       }
       message.error((e as Error).message)
@@ -311,8 +356,8 @@ export function TeacherTemplates({
   }
 
   async function submitForReview(row: TeacherTemplateRow) {
-    if (submittingId) return
-    setSubmittingId(row.id)
+    if (busyCardId) return
+    setBusyCardId(row.id)
     try {
       await send<TeacherTemplateRow>(`/teacher-templates/${row.id}/submit`, { expected_version: row.version })
       await list.reload()
@@ -321,7 +366,38 @@ export function TeacherTemplates({
       if (e instanceof ApiError && e.status === 409) void list.reload()
       message.error((e as Error).message)
     } finally {
-      setSubmittingId('')
+      setBusyCardId('')
+    }
+  }
+
+  async function approveRow(row: TeacherTemplateRow) {
+    if (busyCardId) return
+    setBusyCardId(row.id)
+    try {
+      const updated = await send<TeacherTemplateRow>(`/teacher-templates/${row.id}/approve`, { expected_version: row.version })
+      await list.reload()
+      updateEditor(updated)
+      message.success('已审核通过（题卡已标记为可用）')
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) void list.reload()
+      message.error((e as Error).message)
+    } finally {
+      setBusyCardId('')
+    }
+  }
+
+  async function duplicateRow(row: TeacherTemplateRow) {
+    if (busyCardId) return
+    setBusyCardId(row.id)
+    try {
+      const copy = await send<TeacherTemplateRow>(`/teacher-templates/${row.id}/duplicate`, {})
+      await list.reload()
+      openCard(copy)
+      message.success('已复制为个人草稿副本，可自由编辑')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setBusyCardId('')
     }
   }
 
@@ -377,7 +453,7 @@ export function TeacherTemplates({
         <Alert
           type="info"
           showIcon
-          message="将为目标考试项目创建独立题卡，完整保留题型、区域、底图、插图及已设答案；可选择保存为草稿或立即发布。"
+          message="将为目标考试项目创建独立题卡并建立关联，完整保留题型、区域、底图、插图及已设答案；可选择保存为草稿或立即发布。"
         />
         <AdoptTargetFields
           value={adoptSpec}
@@ -440,10 +516,12 @@ export function TeacherTemplates({
 
   if (initialTemplateId) {
     if (editingRow?.id !== initialTemplateId) {
-      return <Card loading={!openError}>
-        <ErrorNotice error={openError} retry={() => setOpenAttempt(attempt => attempt + 1)} />
-        <Button onClick={backToList}>返回列表</Button>
-      </Card>
+      return (
+        <Card loading={!openError}>
+          <ErrorNotice error={openError} retry={() => setOpenAttempt(attempt => attempt + 1)} />
+          <Button onClick={backToList}>返回列表</Button>
+        </Card>
+      )
     }
     return (
       <>
@@ -452,10 +530,12 @@ export function TeacherTemplates({
           row={editingRow}
           management={management}
           subjectOptions={subjectOptions}
+          gradeOptions={gradeOptions}
+          examOptions={examOptions}
+          tagColors={tagColors}
           onBack={backToList}
           onUpdated={updateEditor}
           onOpen={openCard}
-          onCopyLink={() => void copyLink(editingRow)}
           onReview={() => setReviewOpen(true)}
           onAdopt={openAdopt}
           onReject={openReject}
@@ -482,21 +562,67 @@ export function TeacherTemplates({
 
   const visible = list.data.filter(row => row.status !== 'superseded')
   const subjectsInList = [...new Set(visible.map(r => r.subject_name).filter((s): s is string => !!s))]
+  const gradesInList = [...new Set(visible.map(r => r.grade_name).filter((g): g is string => !!g))]
+
+  const examsInFilter = (() => {
+    const map = new Map<string, string>()
+    for (const r of visible) {
+      const eid = templateExamId(r)
+      const ename = templateExamName(r)
+      if (eid && ename && !map.has(eid)) map.set(eid, ename)
+    }
+    for (const p of templateOptions.data.projects) {
+      if (p.id && p.name && !map.has(p.id)) map.set(p.id, p.name)
+    }
+    return [...map.entries()].map(([id, name]) => ({ value: id, label: name }))
+  })()
+
   const query = searchText.trim().toLowerCase()
-  const rows = visible.filter(
-    r =>
-      (statusFilter === 'all' || r.status === statusFilter) &&
-      (subjectFilter === 'all' || r.subject_name === subjectFilter) &&
-      (!query ||
-        [r.name, r.subject_name, r.description, r.internal_link, authors(r), r.owner_name, r.owner_username]
-          .filter(Boolean)
-          .some(v => String(v).toLowerCase().includes(query))),
-  )
-  const countByStatus = (status: string) => visible.filter(r => r.status === status).length
-  const statusLabel = (label: string, status: string) => {
-    const count = countByStatus(status)
-    return count > 0 ? `${label} (${count})` : label
+  const rows = visible.filter(r => {
+    const adopted = isTemplateAdopted(r)
+    const eid = templateExamId(r)
+    const ename = templateExamName(r)
+    if (statusFilter !== 'all' && r.status !== statusFilter) return false
+    if (adoptionFilter === 'adopted' && !adopted) return false
+    if (adoptionFilter === 'unadopted' && adopted) return false
+    if (examFilter === '__unassigned__' && eid) return false
+    if (examFilter !== 'all' && examFilter !== '__unassigned__' && eid !== examFilter) return false
+    if (subjectFilter !== 'all' && r.subject_name !== subjectFilter) return false
+    if (gradeFilter !== 'all' && r.grade_name !== gradeFilter) return false
+    if (query) {
+      const hit = [r.name, r.subject_name, r.grade_name, ename, r.description, authors(r), r.owner_name, r.owner_username]
+        .filter(Boolean)
+        .some(v => String(v).toLowerCase().includes(query))
+      if (!hit) return false
+    }
+    return true
+  })
+
+  const hasActiveFilters =
+    !!query ||
+    statusFilter !== 'all' ||
+    adoptionFilter !== 'all' ||
+    examFilter !== 'all' ||
+    subjectFilter !== 'all' ||
+    gradeFilter !== 'all'
+
+  const resetFilters = () => {
+    setSearchText('')
+    setStatusFilter('all')
+    setAdoptionFilter('all')
+    setExamFilter('all')
+    setSubjectFilter('all')
+    setGradeFilter('all')
   }
+
+  const countByStatus = (status: string) => visible.filter(r => r.status === status).length
+  const statusOptionLabel = (label: string, status: string) => {
+    const count = countByStatus(status)
+    return `${label} (${count})`
+  }
+  const adoptedCount = visible.filter(r => isTemplateAdopted(r)).length
+  const unadoptedCount = visible.length - adoptedCount
+
   const formatCompactTime = (ts?: number) => {
     if (!ts) return '—'
     const d = new Date(ts * 1000)
@@ -518,6 +644,7 @@ export function TeacherTemplates({
             {row.definition?.external_sheet && <Tag style={{ marginInlineEnd: 0 }}>外部兼容</Tag>}
             {!row.definition?.external_sheet && row.creation_mode === 'paper' && <Tag color="purple" style={{ marginInlineEnd: 0 }}>原卷制作</Tag>}
             {row.source_id && <Tag style={{ marginInlineEnd: 0 }}>修订版</Tag>}
+            {row.copied_from_id && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>副本</Tag>}
             <AnswerStatusTag template={row.definition} compact />
           </div>
           {!management && isShared(row) && (
@@ -532,9 +659,56 @@ export function TeacherTemplates({
       ),
     },
     {
+      title: '关联考试',
+      render: (_: unknown, row: TeacherTemplateRow) => {
+        const examName = templateExamName(row)
+        const adopted = isTemplateAdopted(row)
+        if (!examName) return <Text type="secondary">未关联</Text>
+        const canOpenExam =
+          management && adopted && row.adopted_project_id && row.adopted_subject_id && row.adopted_group_id
+        return (
+          <Tooltip
+            title={
+              adopted
+                ? canOpenExam
+                  ? '已采用并绑定到该考试项目，点击进入制版工作台'
+                  : '已采用并绑定到该考试项目'
+                : '制卡预关联考试项目（尚未采用绑定）'
+            }
+          >
+            <Tag
+              color={adopted ? 'blue' : 'cyan'}
+              style={{ marginInlineEnd: 0, ...(canOpenExam ? { cursor: 'pointer' } : {}) }}
+              onClick={
+                canOpenExam
+                  ? () =>
+                      onNavigate(
+                        examPath({
+                          projectId: row.adopted_project_id!,
+                          subjectId: row.adopted_subject_id!,
+                          gradeId: row.adopted_grade_id || undefined,
+                          groupId: row.adopted_group_id!,
+                          section: 'template',
+                        }),
+                      )
+                  : undefined
+              }
+            >
+              {examName}
+            </Tag>
+          </Tooltip>
+        )
+      },
+    },
+    {
       title: '学科',
       dataIndex: 'subject_name',
-      render: (v: string) => (v ? <span className="tpl-subject-pill">{v}</span> : <Text type="secondary">—</Text>),
+      render: (v: string) => <SubjectTag name={v} colorMap={tagColors} empty={<Text type="secondary">—</Text>} />,
+    },
+    {
+      title: '年级',
+      dataIndex: 'grade_name',
+      render: (v: string) => <GradeTag name={v} colorMap={tagColors} empty={<Text type="secondary">—</Text>} />,
     },
     ...(management
       ? [
@@ -559,15 +733,27 @@ export function TeacherTemplates({
       dataIndex: 'status',
       render: (v: string, row: TeacherTemplateRow) => {
         const meta = statusMeta[v] || { label: v, color: 'default' }
+        const adopted = isTemplateAdopted(row)
         return (
           <div className="tpl-cell-stack">
-            <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+            <Space size={4} wrap>
+              <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+              {(v === 'approved' || adopted) && (
+                <Tag color={adopted ? 'blue' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                  {adopted ? '已采用' : '待采用'}
+                </Tag>
+              )}
+            </Space>
             {isShared(row) && (v === 'draft' || v === 'rejected') && (
-              <Text type="secondary" style={{ fontSize: 12 }}>已确认 {row.confirmed_ids.length}/{row.author_names.length} 人</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已确认 {row.confirmed_ids.length}/{row.author_names.length} 人
+              </Text>
             )}
             {v === 'rejected' && row.review_note && (
               <Tooltip title={row.review_note}>
-                <Text type="danger" className="tpl-desc-text" style={{ maxWidth: 180 }}>{row.review_note}</Text>
+                <Text type="danger" className="tpl-desc-text" style={{ maxWidth: 180 }}>
+                  {row.review_note}
+                </Text>
               </Tooltip>
             )}
           </div>
@@ -581,23 +767,6 @@ export function TeacherTemplates({
         const points = row.total_points ?? 0
         const text = `${count} 题 · ${points} 分`
         return count === 0 ? <Text type="secondary" className="tpl-metric">{text}</Text> : <span className="tpl-metric">{text}</span>
-      },
-    },
-    {
-      title: '内部链接',
-      dataIndex: 'internal_link',
-      render: (link: string, row: TeacherTemplateRow) => {
-        const display = link ? (link.length > 16 ? `${link.slice(0, 14)}…` : link) : '—'
-        return link ? (
-          <Tooltip title={`点击复制：${link}`}>
-            <button type="button" className="tpl-link-chip" onClick={() => void copyLink(row)}>
-              <span>{display}</span>
-              <CopyOutlined style={{ fontSize: 11 }} />
-            </button>
-          </Tooltip>
-        ) : (
-          <Text type="secondary">—</Text>
-        )
       },
     },
     {
@@ -615,36 +784,50 @@ export function TeacherTemplates({
       render: (_: unknown, row: TeacherTemplateRow) => {
         const canTeacherSubmit = !management && row.can_edit && !isShared(row) && (row.status === 'draft' || row.status === 'rejected')
         const reviewing = row.status === 'reviewing'
+        const adopted = isTemplateAdopted(row)
+        const rowBusy = busyCardId === row.id
         return (
           <ListActionGroup>
             <ListActionButton type={management && reviewing ? 'primary' : 'default'} onClick={() => openCard(row)}>
               {management && reviewing ? '审核' : row.can_edit ? '编辑' : '查看'}
             </ListActionButton>
             {canTeacherSubmit && (
-              <ListActionButton loading={submittingId === row.id} disabled={!!submittingId} onClick={() => void submitForReview(row)}>
+              <ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void submitForReview(row)}>
                 推送审核
+              </ListActionButton>
+            )}
+            {management && reviewing && row.can_approve && (
+              <ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void approveRow(row)}>
+                审核通过
+              </ListActionButton>
+            )}
+            {management && !row.can_edit && row.can_duplicate && (
+              <ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void duplicateRow(row)}>
+                复制副本
               </ListActionButton>
             )}
             {management && row.can_adopt && (
               <ListActionButton onClick={() => openAdopt(row)}>
-                采用到考试
+                {adopted ? '再次采用' : '采用到考试'}
               </ListActionButton>
             )}
             {management && reviewing && <ListActionButton onClick={() => openReject(row)}>退回</ListActionButton>}
-            {row.can_delete && <ListActionButton
-              danger
-              onClick={() =>
-                modal.confirm({
-                  title: `删除题卡「${row.name}」？`,
-                  content: isShared(row) ? '删除后，所有协作教师的制卡中心都会移除这张题卡。' : undefined,
-                  okText: '确认删除',
-                  okButtonProps: { danger: true },
-                  onOk: () => deleteRow(row),
-                })
-              }
-            >
-              删除
-            </ListActionButton>}
+            {row.can_delete && (
+              <ListActionButton
+                danger
+                onClick={() =>
+                  modal.confirm({
+                    title: `删除题卡「${row.name}」？`,
+                    content: isShared(row) ? '删除后，所有协作教师的制卡中心都会移除这张题卡。' : undefined,
+                    okText: '确认删除',
+                    okButtonProps: { danger: true },
+                    onOk: () => deleteRow(row),
+                  })
+                }
+              >
+                删除
+              </ListActionButton>
+            )}
             {!management && isShared(row) && !row.can_delete && row.status === 'draft' && (
               <Text type="secondary">删除请联系管理员</Text>
             )}
@@ -654,21 +837,51 @@ export function TeacherTemplates({
     },
   ]
 
-  const STATUS_CATEGORY_ORDER = ['submitted', 'reviewing', 'rejected', 'draft', 'approved'] as const
-  const statusCategories = (() => {
-    const known = new Set<string>(STATUS_CATEGORY_ORDER)
-    const keys = [
-      ...STATUS_CATEGORY_ORDER,
-      ...[...new Set(rows.map(r => r.status))].filter(s => !known.has(s)),
-    ]
-    return keys
-      .map(key => ({
-        key,
-        meta: statusMeta[key] || { label: key, color: 'default' },
-        items: rows.filter(r => r.status === key),
-      }))
-      .filter(g => g.items.length > 0)
+  const examCategories = (() => {
+    const map = new Map<string, { key: string; name: string; assigned: boolean; items: TeacherTemplateRow[]; latest: number }>()
+    for (const r of rows) {
+      const eid = templateExamId(r)
+      const ename = templateExamName(r)
+      const key = eid || '__unassigned__'
+      const ts = r.updated_at || r.created_at || 0
+      const entry = map.get(key)
+      if (entry) {
+        entry.items.push(r)
+        if (ts > entry.latest) entry.latest = ts
+      } else {
+        map.set(key, {
+          key,
+          name: ename || '未关联考试',
+          assigned: !!eid,
+          items: [r],
+          latest: ts,
+        })
+      }
+    }
+    return [...map.values()].sort((a, b) => {
+      if (a.assigned !== b.assigned) return a.assigned ? -1 : 1
+      return b.latest - a.latest
+    })
   })()
+
+  const statusBuckets = [
+    { key: 'submitted', label: '待审核', color: 'processing', items: rows.filter(r => r.status === 'submitted') },
+    { key: 'reviewing', label: '审核中', color: 'orange', items: rows.filter(r => r.status === 'reviewing') },
+    {
+      key: 'approved_unadopted',
+      label: '已审核 · 待采用',
+      color: 'gold',
+      items: rows.filter(r => r.status === 'approved' && !isTemplateAdopted(r)),
+    },
+    { key: 'rejected', label: '已退回', color: 'error', items: rows.filter(r => r.status === 'rejected') },
+    { key: 'draft', label: '草稿', color: 'default', items: rows.filter(r => r.status === 'draft') },
+    {
+      key: 'approved_adopted',
+      label: '已审核 · 已采用',
+      color: 'blue',
+      items: rows.filter(r => r.status === 'approved' && isTemplateAdopted(r)),
+    },
+  ].filter(b => b.items.length > 0)
 
   const subjectCategories = (() => {
     const map = new Map<string, TeacherTemplateRow[]>()
@@ -686,9 +899,11 @@ export function TeacherTemplates({
   const emptyNode = (
     <Empty
       description={
-        management
-          ? '暂无题卡，可创建制卡任务或通过内部链接添加。'
-          : '点击「新建题卡」独立制卡或邀请其他教师协作。'
+        hasActiveFilters
+          ? '没有符合筛选条件的题卡，可尝试调整或重置筛选条件。'
+          : management
+            ? '暂无题卡，可创建任务题卡或新建题卡。'
+            : '点击「新建题卡」独立制卡或邀请其他教师协作。'
       }
     />
   )
@@ -697,56 +912,23 @@ export function TeacherTemplates({
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
       <ErrorNotice error={list.error} retry={list.reload} />
       <Card size="small" className="tpl-toolbar-card">
-        <div className="tpl-toolbar">
-          <Space wrap size={8}>
-            <Segmented<'status' | 'subject' | 'list'>
+        <div className="tpl-toolbar-stack">
+          <div className="tpl-toolbar-row">
+            <Segmented<'exam' | 'status' | 'subject' | 'list'>
               value={viewGroupMode}
               onChange={setViewGroupMode}
               options={[
+                { label: '按考试分类', value: 'exam' },
                 { label: '按状态分类', value: 'status' },
                 { label: '按学科分类', value: 'subject' },
                 { label: '平铺列表', value: 'list' },
               ]}
             />
-            <Input.Search
-              allowClear
-              placeholder="搜索标题 / 学科 / 教师 / 链接"
-              value={searchText}
-              onChange={e => setSearchText(e.target.value)}
-              style={{ width: 210 }}
-            />
-            <Segmented
-              value={statusFilter}
-              onChange={v => setStatusFilter(String(v))}
-              options={[
-                { label: `全部 (${visible.length})`, value: 'all' },
-                { label: statusLabel('已审核-待采用', 'reviewing'), value: 'reviewing' },
-                { label: statusLabel('已采用', 'approved'), value: 'approved' },
-                { label: statusLabel('待审核', 'submitted'), value: 'submitted' },
-                { label: statusLabel('回退/待修改', 'rejected'), value: 'rejected' },
-                { label: statusLabel('草稿', 'draft'), value: 'draft' },
-              ]}
-            />
-            {subjectsInList.length > 1 && (
-              <Select
-                size="middle"
-                aria-label="按学科筛选"
-                value={subjectFilter}
-                onChange={setSubjectFilter}
-                style={{ minWidth: 112 }}
-                options={[{ label: '全部学科', value: 'all' }, ...subjectsInList.map(s => ({ label: s, value: s }))]}
-              />
-            )}
-          </Space>
-          <Space wrap size={8}>
-            <Button icon={<ReloadOutlined />} loading={list.loading} onClick={() => void list.reload()}>
-              刷新
-            </Button>
-            {management && (
-              <>
-                <Button icon={<PaperClipOutlined />} onClick={() => { setLinkText(''); setLinkMatch(null); setLinkOpen(true) }}>
-                  通过内部链接添加
-                </Button>
+            <Space wrap size={8}>
+              <Button icon={<ReloadOutlined />} loading={list.loading} onClick={() => { void list.reload(); void templateOptions.reload() }}>
+                刷新
+              </Button>
+              {management && (
                 <Button
                   type="primary"
                   icon={<PlusOutlined />}
@@ -760,12 +942,102 @@ export function TeacherTemplates({
                 >
                   创建任务题卡
                 </Button>
-              </>
+              )}
+              <Button
+                type={management ? 'default' : 'primary'}
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  createForm.resetFields()
+                  setCreateStep(0)
+                  setCreateMode('native')
+                  setCreateCompatibleMode('blank')
+                  setCreateOpen(true)
+                  void templateOptions.reload()
+                }}
+              >
+                新建题卡
+              </Button>
+            </Space>
+          </div>
+          <div className="tpl-filter-row">
+            <Input.Search
+              allowClear
+              placeholder="搜索标题 / 考试 / 学科 / 年级 / 教师"
+              value={searchText}
+              onChange={e => setSearchText(e.target.value)}
+              style={{ width: 230 }}
+            />
+            <Select
+              aria-label="按审核状态筛选"
+              value={statusFilter}
+              onChange={setStatusFilter}
+              style={{ minWidth: 138 }}
+              options={[
+                { label: `全部状态 (${visible.length})`, value: 'all' },
+                { label: statusOptionLabel('草稿', 'draft'), value: 'draft' },
+                { label: statusOptionLabel('待审核', 'submitted'), value: 'submitted' },
+                { label: statusOptionLabel('审核中', 'reviewing'), value: 'reviewing' },
+                { label: statusOptionLabel('已审核', 'approved'), value: 'approved' },
+                { label: statusOptionLabel('已退回', 'rejected'), value: 'rejected' },
+              ]}
+            />
+            <Select<'all' | 'adopted' | 'unadopted'>
+              aria-label="按采用状态筛选"
+              value={adoptionFilter}
+              onChange={setAdoptionFilter}
+              style={{ minWidth: 132 }}
+              options={[
+                { label: '全部采用状态', value: 'all' },
+                { label: `已采用 (${adoptedCount})`, value: 'adopted' },
+                { label: `未采用 (${unadoptedCount})`, value: 'unadopted' },
+              ]}
+            />
+            <Select
+              showSearch
+              optionFilterProp="label"
+              aria-label="按关联考试筛选"
+              value={examFilter}
+              onChange={setExamFilter}
+              style={{ minWidth: 165, maxWidth: 260 }}
+              options={[
+                { label: '全部考试', value: 'all' },
+                { label: '未关联考试', value: '__unassigned__' },
+                ...examsInFilter,
+              ]}
+            />
+            <Select
+              showSearch
+              optionFilterProp="label"
+              aria-label="按学科筛选"
+              value={subjectFilter}
+              onChange={setSubjectFilter}
+              style={{ minWidth: 112 }}
+              options={[
+                { label: '全部学科', value: 'all' },
+                ...subjectsInList.map(s => ({ label: s, value: s })),
+              ]}
+            />
+            <Select
+              aria-label="按年级筛选"
+              value={gradeFilter}
+              onChange={setGradeFilter}
+              style={{ minWidth: 112 }}
+              options={[
+                { label: '全部年级', value: 'all' },
+                ...gradesInList.map(g => ({ label: g, value: g })),
+              ]}
+            />
+            {hasActiveFilters && (
+              <Space size={6}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  共 {rows.length} / {visible.length} 份
+                </Text>
+                <Button type="link" size="small" onClick={resetFilters}>
+                  重置筛选
+                </Button>
+              </Space>
             )}
-            <Button type={management ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => { createForm.resetFields(); setCreateStep(0); setCreateMode('native'); setCreateCompatibleMode('blank'); setCreateOpen(true) }}>
-              新建题卡
-            </Button>
-          </Space>
+          </div>
         </div>
       </Card>
 
@@ -775,59 +1047,35 @@ export function TeacherTemplates({
             rowKey="id"
             loading={list.loading}
             dataSource={rows}
+            query={searchText}
+            exportable={{ filename: '教师题卡列表' }}
             locale={{ emptyText: emptyNode }}
             columns={columns}
           />
         </Card>
-      ) : viewGroupMode === 'status' ? (
+      ) : viewGroupMode === 'exam' ? (
         !rows.length ? (
           <Card>{emptyNode}</Card>
         ) : (
           <Collapse
-            key={`status-${statusCategories.map(c => c.key).join(',')}`}
-            defaultActiveKey={
-              statusCategories.some(c => c.key !== 'approved')
-                ? statusCategories.filter(c => c.key !== 'approved').map(c => c.key)
-                : statusCategories.map(c => c.key)
-            }
-            items={statusCategories.map(group => ({
-              key: group.key,
-              label: (
-                <Space size={8}>
-                  <Tag color={group.meta.color} style={{ marginInlineEnd: 0 }}>{group.meta.label}</Tag>
-                  <Badge count={group.items.length} showZero color="#1677ff" />
-                </Space>
-              ),
-              children: (
-                <Table<TeacherTemplateRow>
-                  rowKey="id"
-                  size="small"
-                  loading={list.loading}
-                  dataSource={group.items}
-                  pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
-                  columns={columns}
-                />
-              ),
-            }))}
-          />
-        )
-      ) : (
-        !rows.length ? (
-          <Card>{emptyNode}</Card>
-        ) : (
-          <Collapse
-            key={`subject-${subjectCategories.map(c => c.key).join(',')}`}
-            defaultActiveKey={subjectCategories.map(c => c.key)}
-            items={subjectCategories.map(group => {
-              const pendingCount = group.items.filter(r => r.status === 'submitted' || r.status === 'reviewing').length
+            key={`exam-${examCategories.map(c => c.key).join(',')}`}
+            defaultActiveKey={examCategories.map(c => c.key)}
+            items={examCategories.map(group => {
+              const adoptedInGroup = group.items.filter(r => isTemplateAdopted(r)).length
+              const pendingInGroup = group.items.filter(r => r.status === 'submitted' || r.status === 'reviewing').length
               return {
                 key: group.key,
                 label: (
                   <Space wrap size={8}>
-                    <span className="tpl-subject-pill">{group.subject}</span>
+                    <Tag color={group.assigned ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                      {group.name}
+                    </Tag>
                     <Badge count={group.items.length} showZero color="#1677ff" />
-                    {pendingCount > 0 && (
-                      <Tag color="orange" style={{ marginInlineEnd: 0 }}>待处理 {pendingCount}</Tag>
+                    {adoptedInGroup > 0 && (
+                      <Tag color="green" style={{ marginInlineEnd: 0 }}>已采用 {adoptedInGroup}</Tag>
+                    )}
+                    {pendingInGroup > 0 && (
+                      <Tag color="orange" style={{ marginInlineEnd: 0 }}>待审核 {pendingInGroup}</Tag>
                     )}
                   </Space>
                 ),
@@ -835,6 +1083,9 @@ export function TeacherTemplates({
                   <Table<TeacherTemplateRow>
                     rowKey="id"
                     size="small"
+                    query=""
+                    exportable={false}
+                    columnChooser={false}
                     loading={list.loading}
                     dataSource={group.items}
                     pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
@@ -845,6 +1096,80 @@ export function TeacherTemplates({
             })}
           />
         )
+      ) : viewGroupMode === 'status' ? (
+        !rows.length ? (
+          <Card>{emptyNode}</Card>
+        ) : (
+          <Collapse
+            key={`status-${statusBuckets.map(c => c.key).join(',')}`}
+            defaultActiveKey={
+              statusBuckets.some(c => c.key !== 'approved_adopted')
+                ? statusBuckets.filter(c => c.key !== 'approved_adopted').map(c => c.key)
+                : statusBuckets.map(c => c.key)
+            }
+            items={statusBuckets.map(group => ({
+              key: group.key,
+              label: (
+                <Space size={8}>
+                  <Tag color={group.color} style={{ marginInlineEnd: 0 }}>{group.label}</Tag>
+                  <Badge count={group.items.length} showZero color="#1677ff" />
+                </Space>
+              ),
+              children: (
+                <Table<TeacherTemplateRow>
+                  rowKey="id"
+                  size="small"
+                  query=""
+                  exportable={false}
+                  columnChooser={false}
+                  loading={list.loading}
+                  dataSource={group.items}
+                  pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
+                  columns={columns}
+                />
+              ),
+            }))}
+          />
+        )
+      ) : !rows.length ? (
+        <Card>{emptyNode}</Card>
+      ) : (
+        <Collapse
+          key={`subject-${subjectCategories.map(c => c.key).join(',')}`}
+          defaultActiveKey={subjectCategories.map(c => c.key)}
+          items={subjectCategories.map(group => {
+            const pendingCount = group.items.filter(r => r.status === 'submitted' || r.status === 'reviewing').length
+            return {
+              key: group.key,
+              label: (
+                <Space wrap size={8}>
+                  {group.subject === '未分类学科' ? (
+                    <Tag style={{ marginInlineEnd: 0 }}>{group.subject}</Tag>
+                  ) : (
+                    <SubjectTag name={group.subject} colorMap={tagColors} />
+                  )}
+                  <Badge count={group.items.length} showZero color="#1677ff" />
+                  {pendingCount > 0 && (
+                    <Tag color="orange" style={{ marginInlineEnd: 0 }}>待审核 {pendingCount}</Tag>
+                  )}
+                </Space>
+              ),
+              children: (
+                <Table<TeacherTemplateRow>
+                  rowKey="id"
+                  size="small"
+                  query=""
+                  exportable={false}
+                  columnChooser={false}
+                  loading={list.loading}
+                  dataSource={group.items}
+                  pagination={group.items.length > 20 ? { defaultPageSize: 20, size: 'small' } : false}
+                  columns={columns}
+                />
+              ),
+            }
+          })}
+        />
       )}
 
       <Modal
@@ -904,7 +1229,9 @@ export function TeacherTemplates({
                   try {
                     await createForm.validateFields()
                     setCreateStep(1)
-                  } catch { /* validation displayed */ }
+                  } catch {
+                    /* validation displayed */
+                  }
                 }}
               >
                 下一步：选择制卡方式
@@ -924,15 +1251,21 @@ export function TeacherTemplates({
           <Steps
             size="small"
             current={createStep}
-            items={[
-              { title: '基本信息' },
-              { title: '选择制卡方式' },
-            ]}
+            items={[{ title: '基本信息' }, { title: '选择制卡方式' }]}
           />
           <Form form={createForm} layout="vertical" style={{ display: createStep === 0 ? 'block' : 'none' }}>
             {!management && <TeacherCollaborators />}
             <Form.Item name="name" label="题卡标题" rules={[{ required: true, whitespace: true, message: '请填写题卡标题' }]}>
               <Input maxLength={100} placeholder="例如：高一数学周测答题卡" />
+            </Form.Item>
+            <Form.Item name="target_project_id" label="关联考试（选填）">
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择该题卡对应的考试项目（方便分类检索与采用预填）"
+                options={examOptions}
+              />
             </Form.Item>
             <Form.Item name="subject_name" label="学科（选填）">
               <TagPicker
@@ -943,8 +1276,17 @@ export function TeacherTemplates({
                 customPlaceholder="点击上方学科标签快速填充，或输入自定义学科"
               />
             </Form.Item>
+            <Form.Item name="grade_name" label="年级（选填）">
+              <TagPicker
+                allowCustom
+                allowClear
+                maxLength={40}
+                options={gradeOptions}
+                customPlaceholder="点击上方年级标签快速填充，或输入自定义年级"
+              />
+            </Form.Item>
             <Form.Item name="description" label="制作说明（选填）">
-              <Input.TextArea rows={3} maxLength={2000} placeholder="可备注适用年级、试卷结构或审核提示" />
+              <Input.TextArea rows={2} maxLength={2000} placeholder="可备注试卷结构或审核提示" />
             </Form.Item>
           </Form>
 
@@ -1016,62 +1358,6 @@ export function TeacherTemplates({
                 </Card>
               )}
             </Space>
-          )}
-        </Space>
-      </Modal>
-
-      <Modal
-        title="通过内部链接导入教师题卡"
-        open={linkOpen}
-        onCancel={() => !actionBusy && !linkBusy && setLinkOpen(false)}
-        footer={null}
-        width={620}
-      >
-        <Space direction="vertical" size={14} style={{ width: '100%' }}>
-          <Typography.Text type="secondary">
-            粘贴内部链接或题卡编号。待审核的题卡可在确认锁定后开始审核。
-          </Typography.Text>
-          <Space.Compact style={{ width: '100%' }}>
-            <Input
-              placeholder="粘贴内部链接（omp-tpl:...）"
-              value={linkText}
-              disabled={linkBusy}
-              onChange={e => { setLinkText(e.target.value); setLinkMatch(null) }}
-              onPressEnter={() => void lookupLink()}
-            />
-            <Button type="primary" loading={linkBusy} onClick={() => void lookupLink()}>
-              查找题卡
-            </Button>
-          </Space.Compact>
-          {linkMatch && (
-            <Card size="small">
-              <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                <Descriptions
-                  size="small"
-                  column={2}
-                  items={[
-                    { label: '标题', children: linkMatch.name },
-                    { label: '制作教师', children: authors(linkMatch) },
-                    { label: '状态', children: statusMeta[linkMatch.status]?.label },
-                    { label: '学科', children: linkMatch.subject_name || '—' },
-                    { label: '题数 / 总分', children: `${linkMatch.question_count ?? 0} 题 · ${linkMatch.total_points ?? 0} 分` },
-                  ]}
-                />
-                <Space wrap>
-                  <Button
-                    onClick={() => {
-                      setLinkOpen(false)
-                      openCard(linkMatch)
-                    }}
-                  >
-                    查看题卡
-                  </Button>
-                  {linkMatch.can_adopt && <Button type="primary" onClick={() => void openAdopt(linkMatch)}>
-                    采用到考试题卡
-                  </Button>}
-                </Space>
-              </Space>
-            </Card>
           )}
         </Space>
       </Modal>

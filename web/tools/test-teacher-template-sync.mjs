@@ -13,7 +13,7 @@ const { TeacherDraft, teacherChanges, editSheetText, promptForRegion, planQuesti
   await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
 const first = { id: 'a', number: 1, type: 'single', points: 2, answer: [] }
 const second = { id: 'b', number: 2, type: 'single', points: 2, answer: [] }
-const card = { id: 'shared', version: 1, can_edit: true, status: 'draft',
+const card = { id: 'shared', version: 1, can_edit: true, status: 'draft', grade_name: '高一', target_project_id: 'proj-1',
   definition: { name: '技术', questions: [first, second] } }
 const left = new TeacherDraft(card)
 const right = new TeacherDraft(card)
@@ -24,11 +24,13 @@ function save(draft, version) {
   assert.equal(draft.dirty, false)
   return row
 }
-left.edit({ questions: [{ ...first, points: 4 }, second] })
-right.edit({ questions: [first, { ...second, answer: ['A'] }] })
+left.edit({ questions: [{ ...first, points: 4 }, second], grade_name: '高二' })
+right.edit({ questions: [first, { ...second, answer: ['A'] }], target_project_id: 'proj-2' })
 right.receive(save(left, 2))
 assert.equal(right.dirty, true)
 assert.equal(right.value.questions[0].points, 4)
+assert.equal(right.value.grade_name, '高二')
+assert.equal(right.value.target_project_id, 'proj-2')
 assert.deepEqual(right.value.questions[1].answer, ['A'])
 left.receive(save(right, 3))
 assert.deepEqual(left.value, right.value)
@@ -39,6 +41,8 @@ assert.deepEqual(left.conflicts.map(c => c.path), [['name']])
 assert.equal(left.value.name, '本地标题')
 left.resolve({ [left.conflicts[0].key]: 'server' })
 assert.equal(left.value.subject_name, '技术')
+assert.equal(left.value.grade_name, '高二')
+assert.equal(left.value.target_project_id, 'proj-2')
 assert.equal(left.value.name, '远端标题')
 assert.equal(left.value.description, '说明')
 const sent = left.value

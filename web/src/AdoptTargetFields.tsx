@@ -17,17 +17,18 @@ export type AdoptTargetValue = {
 
 export function createInitialAdoptTarget(
   projects: Row[],
-  options?: { targetGroupId?: string; subjectName?: string },
+  options?: { targetGroupId?: string; subjectName?: string; projectId?: string; gradeName?: string },
 ): AdoptTargetValue {
   const examProjects = projects.filter(p => (p.category || 'exam') === 'exam')
-  const defaultProject = examProjects.find(p => p.exam_status !== 'completed') || examProjects[0]
+  const matchedProject = options?.projectId ? examProjects.find(p => p.id === options.projectId) : undefined
+  const defaultProject = matchedProject || examProjects.find(p => p.exam_status !== 'completed') || examProjects[0]
   return {
     mode: options?.targetGroupId ? 'group' : 'project',
     projectSource: examProjects.length ? 'existing' : 'new',
     projectId: defaultProject?.id || '',
     projectName: '',
     subjectName: options?.subjectName || '',
-    gradeName: '',
+    gradeName: options?.gradeName || '',
     groupId: options?.targetGroupId || '',
   }
 }

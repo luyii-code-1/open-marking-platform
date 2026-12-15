@@ -24,6 +24,7 @@ from .electives import subject_tag
 from .objective_groups import ensure_objective_groups
 from .school import grade_by_name
 from .subject_sections import normalize_subject_sections
+from .tags import GRADE_DEFAULT_COLORS, _meta_map as _tag_meta_map
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter()
@@ -204,6 +205,18 @@ def _can_revise(row, current):
         (row['status'] == 'submitted' and bool(row.get('collaborator_ids'))))
 
 
+def _can_approve(row, current):
+    if current['role'] != 'admin':
+        return False
+    return row['status'] == 'reviewing' or (
+        row['owner_id'] == current['id'] and row['status'] in EDITABLE
+        and not row.get('collaborator_ids') and not row.get('source_id'))
+
+
+def _can_duplicate(row, current):
+    return current['role'] == 'admin' or current['id'] in _members(row)
+
+
 def _can_adopt(row, current):
     if current['role'] != 'admin':
         return False
@@ -219,9 +232,89 @@ def _participation(row, current):
     return {}
 
 
-def _serialize(row: dict, current: dict) -> dict:
+def _load_card_context(db) -> dict:
+    return {
+        'projects': {p['id']: p for p in objects(db, 'projects')},
+        'subjects': {s['id']: s for s in objects(db, 'subjects')},
+        'groups': {g['id']: g for g in objects(db, 'groups')},
+        'grades': {g['id']: g for g in objects(db, 'grades')},
+    }
+
+
+def _resolve_target_project(db, raw_id) -> tuple[str | None, str]:
+    project_id = str(raw_id or '').strip()
+    if not project_id:
+        return None, ''
+    project = get(db, project_id, 'projects')
+    if not project or (project.get('category') or 'exam') != 'exam':
+        raise HTTPException(422, '关联考试无效')
+    return project['id'], project.get('name', '')
+
+
+def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None) -> dict:
     definition = row.get('definition') or {}
     questions = definition.get('questions') or []
+    adopted_group_id = row.get('adopted_group_id') or None
+    adopted_template_id = row.get('adopted_template_id') or None
+    adopted = bool(adopted_group_id or adopted_template_id)
+
+    adopted_group = None
+    adopted_subject = None
+    adopted_project = None
+    adopted_grade = None
+    target_project = None
+
+    if context is not None:
+        if adopted_group_id:
+            adopted_group = context['groups'].get(adopted_group_id)
+            if adopted_group:
+                adopted_subject = context['subjects'].get(adopted_group.get('subject_id'))
+                if adopted_subject:
+                    adopted_project = context['projects'].get(adopted_subject.get('project_id'))
+                if adopted_group.get('grade_id'):
+                    adopted_grade = context['grades'].get(adopted_group.get('grade_id'))
+        if row.get('target_project_id'):
+            target_project = context['projects'].get(row.get('target_project_id'))
+        adopted_pid_raw = row.get('adopted_project_id')
+        if not adopted_project and adopted_pid_raw:
+            adopted_project = context['projects'].get(adopted_pid_raw)
+    elif db is not None:
+        if adopted_group_id:
+            adopted_group = get(db, adopted_group_id, 'groups')
+            if adopted_group:
+                adopted_subject = get(db, adopted_group.get('subject_id'), 'subjects') if adopted_group.get('subject_id') else None
+                if adopted_subject and adopted_subject.get('project_id'):
+                    adopted_project = get(db, adopted_subject['project_id'], 'projects')
+                if adopted_group.get('grade_id'):
+                    adopted_grade = get(db, adopted_group['grade_id'], 'grades')
+        if row.get('target_project_id'):
+            target_project = get(db, row.get('target_project_id'), 'projects')
+        if not adopted_project and row.get('adopted_project_id'):
+            adopted_project = get(db, row.get('adopted_project_id'), 'projects')
+
+    adopted_project_id = row.get('adopted_project_id') or (adopted_project['id'] if adopted_project else None)
+    adopted_project_name = (
+        (adopted_project.get('name') if adopted_project else '')
+        or row.get('adopted_project_name')
+        or ''
+    )
+    adopted_subject_id = adopted_subject['id'] if adopted_subject else row.get('adopted_subject_id')
+    adopted_grade_id = (adopted_group.get('grade_id') if adopted_group else None) or row.get('adopted_grade_id')
+    adopted_grade_name = (
+        (adopted_grade.get('name') if adopted_grade else '')
+        or row.get('adopted_grade_name')
+        or ''
+    )
+    target_project_id = row.get('target_project_id') or None
+    target_project_name = (
+        (target_project.get('name') if target_project else '')
+        or row.get('target_project_name')
+        or ''
+    )
+    grade_name = row.get('grade_name') or adopted_grade_name or row.get('target_grade_name') or ''
+    exam_project_id = adopted_project_id or target_project_id or None
+    exam_project_name = adopted_project_name or target_project_name or ''
+
     return {
         **row,
         'version': row.get('version', 1),
@@ -231,8 +324,21 @@ def _serialize(row: dict, current: dict) -> dict:
         'has_confirmed': current['id'] in row.get('confirmed_ids', []),
         'can_edit': _can_edit(row, current),
         'can_delete': _can_delete(row, current),
+        'can_approve': _can_approve(row, current),
+        'can_duplicate': _can_duplicate(row, current),
         'can_adopt': _can_adopt(row, current),
         'can_revise': _can_revise(row, current),
+        'adopted': adopted,
+        'grade_name': grade_name,
+        'target_project_id': target_project_id,
+        'target_project_name': target_project_name,
+        'adopted_project_id': adopted_project_id,
+        'adopted_project_name': adopted_project_name,
+        'adopted_subject_id': adopted_subject_id,
+        'adopted_grade_id': adopted_grade_id,
+        'adopted_grade_name': adopted_grade_name,
+        'exam_project_id': exam_project_id,
+        'exam_project_name': exam_project_name,
         'internal_link': f"omp-tpl:{row['share_token']}",
         'question_count': len(questions),
         'total_points': round(sum(float(q.get('points') or 0) for q in questions), 2),
@@ -264,7 +370,52 @@ def list_teacher_templates(status: str = '', current=Depends(user)):
         if status and status != 'all':
             rows = [r for r in rows if r.get('status') == status]
         rows.sort(key=lambda r: r.get('updated_at') or r.get('created_at') or 0, reverse=True)
-        return [_serialize(r, current) for r in rows]
+        context = _load_card_context(db)
+        return [_serialize(r, current, context=context) for r in rows]
+
+
+@router.get('/teacher-templates/options')
+def template_options(current=Depends(user)):
+    with connect() as db:
+        meta = _tag_meta_map(db)
+        projects = [p for p in objects(db, 'projects') if (p.get('category') or 'exam') == 'exam']
+        projects.sort(key=lambda p: (
+            0 if p.get('exam_status') != 'completed' else 1,
+            -(float(p.get('created_at') or 0)),
+        ))
+        grades = [g for g in objects(db, 'grades') if not g.get('archived')]
+        subject_tags = sorted(objects(db, 'subject-tags'), key=lambda t: t.get('name', ''))
+
+        tag_colors = {}
+        grade_items = []
+        for g in grades:
+            name = str(g.get('name') or '').strip()
+            if not name:
+                continue
+            color = meta.get(f"grade:{g['id']}", {}).get('color') or GRADE_DEFAULT_COLORS.get(name, 'blue')
+            tag_colors[name] = color
+            grade_items.append({'id': g['id'], 'name': name, 'color': color})
+
+        subject_items = []
+        seen_subjects = set()
+        for st in subject_tags:
+            name = str(st.get('name') or '').strip()
+            if not name or name in seen_subjects:
+                continue
+            seen_subjects.add(name)
+            color = meta.get(f"elective:{st['id']}", {}).get('color') or 'geekblue'
+            tag_colors[name] = color
+            subject_items.append({'id': st['id'], 'name': name, 'color': color})
+
+        return {
+            'projects': [
+                {'id': p['id'], 'name': p.get('name', ''), 'exam_status': p.get('exam_status'), 'status': p.get('status')}
+                for p in projects
+            ],
+            'grades': grade_items,
+            'subjects': subject_items,
+            'tag_colors': tag_colors,
+        }
 
 
 @router.get('/teacher-templates/teachers')
@@ -382,6 +533,7 @@ def assign_teacher_template(body: dict, current=Depends(admin)):
             'target_group_name': card_label,
             'name': definition['name'],
             'subject_name': subject['name'],
+            'grade_name': grade_name,
             'description': description,
             'status': 'draft',
             'share_token': secrets.token_urlsafe(12),
@@ -393,7 +545,7 @@ def assign_teacher_template(body: dict, current=Depends(admin)):
             'adopted_group_id': None,
             'definition': definition,
         }
-        return _serialize(put(db, 'teacher-templates', record, current['id']), current)
+        return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
 
 
 @router.get('/teacher-templates/by-link')
@@ -406,7 +558,7 @@ def lookup_by_link(link: str = Query(..., min_length=1, max_length=500), current
         match = next((r for r in rows if r.get('share_token') == token or r.get('id') == token), None)
         if not match:
             raise HTTPException(404, '未找到对应的教师独立题卡，请核对内部链接是否正确')
-        return _serialize(match, current)
+        return _serialize(match, current, db=db)
 
 
 @router.get('/teacher-templates/{identifier}')
@@ -414,7 +566,7 @@ def get_teacher_template(identifier: str, current=Depends(user)):
     with connect() as db:
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
-        return _serialize(row, current)
+        return _serialize(row, current, db=db)
 
 
 @router.post('/teacher-templates/{identifier}/view')
@@ -431,13 +583,14 @@ def view_teacher_template(identifier: str, body: dict, current=Depends(user)):
             row = _save(db, row, current, status='reviewing', opened_at=time.time(), opened_by=current['id'])
         elif joined := _participation(row, current):
             row = _save(db, row, current, **joined)
-        return _serialize(row, current)
+        return _serialize(row, current, db=db)
 
 
 @router.post('/teacher-templates', status_code=201)
 def create_teacher_template(body: dict, current=Depends(user)):
     name = str(body.get('name', '未命名题卡') or '未命名题卡').strip()
     subject_name = str(body.get('subject_name', '') or '').strip()
+    grade_name = str(body.get('grade_name', '') or '').strip()
     description = str(body.get('description', '') or '').strip()
     creation_mode = body.get('creation_mode') or 'native'
     compatible_mode = body.get('compatible_mode') or 'blank'
@@ -445,7 +598,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
         raise HTTPException(422, '制卡方式无效')
     if compatible_mode not in ('blank', 'completed'):
         raise HTTPException(422, '兼容题卡样张来源无效')
-    if not 1 <= len(name) <= 100 or len(subject_name) > 40 or len(description) > 2000:
+    if not 1 <= len(name) <= 100 or len(subject_name) > 40 or len(grade_name) > 40 or len(description) > 2000:
         raise HTTPException(422, '请填写100字以内的题卡标题与有效说明')
     raw_def = body.get('definition')
     definition = (
@@ -456,6 +609,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
     now = time.time()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        target_project_id, target_project_name = _resolve_target_project(db, body.get('target_project_id'))
         try:
             authorized_assets(db,asset_ids(definition),current,for_template=True)
         except (ValueError, KeyError, TypeError) as err:
@@ -470,6 +624,9 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'creation_mode': creation_mode,
             'name': definition['name'],
             'subject_name': subject_name,
+            'grade_name': grade_name,
+            'target_project_id': target_project_id,
+            'target_project_name': target_project_name,
             'description': description,
             'status': 'draft',
             'share_token': secrets.token_urlsafe(12),
@@ -481,7 +638,7 @@ def create_teacher_template(body: dict, current=Depends(user)):
             'adopted_group_id': None,
             'definition': definition,
         }
-        return _serialize(put(db, 'teacher-templates', record, current['id']), current)
+        return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
 
 
 def _edited_card(db, row, body, current):
@@ -491,6 +648,15 @@ def _edited_card(db, row, body, current):
         if len(subject_name) > 40:
             raise HTTPException(422, '学科名称过长')
         updated['subject_name'] = subject_name
+    if 'grade_name' in body:
+        grade_name = str(body.get('grade_name') or '').strip()
+        if len(grade_name) > 40:
+            raise HTTPException(422, '年级名称过长')
+        updated['grade_name'] = grade_name
+    if 'target_project_id' in body:
+        target_project_id, target_project_name = _resolve_target_project(db, body.get('target_project_id'))
+        updated['target_project_id'] = target_project_id
+        updated['target_project_name'] = target_project_name
     if 'description' in body:
         description = str(body.get('description') or '').strip()
         if len(description) > 2000:
@@ -542,7 +708,7 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
                 updated.update(submitted_at=time.time(), submission_count=row.get('submission_count', 1) + 1)
         if updated != row or joined:
             row = _save(db, updated, current, **joined)
-        return _serialize(row, current)
+        return _serialize(row, current, db=db)
 
 
 @router.delete('/teacher-templates/{identifier}')
@@ -592,7 +758,7 @@ def confirm_teacher_template(identifier: str, body: dict, current=Depends(user))
         confirmed = row.get('confirmed_ids', [])
         if current['id'] not in confirmed:
             row = _save(db, row, current, confirmed_ids=[*confirmed, current['id']], **_participation(row, current))
-        return _serialize(row, current)
+        return _serialize(row, current, db=db)
 
 
 def _active_revision(db, identifier, version=None):
@@ -616,13 +782,13 @@ def revise_teacher_template(identifier: str, body: dict, current=Depends(user)):
                 raise HTTPException(409, '已有修订草稿，请先核对并保留本地修改')
             if joined := _participation(existing, current):
                 existing = _save(db, existing, current, **joined)
-            return _serialize(existing, current)
+            return _serialize(existing, current, db=db)
         if isinstance(body.get('pending'), dict):
             row = _edited_card(db, row, body['pending'], current)
         now = time.time()
         shared_revision = row.get('collaborator_ids') and row['status'] in PENDING
         fields = ('owner_id', 'owner_name', 'owner_username', 'collaborator_ids', 'collaborator_names',
-                  'subject_name', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
+                  'subject_name', 'grade_name', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
                   'target_group_id', 'target_project_id', 'target_project_name', 'target_subject_name',
                   'target_grade_name', 'target_group_name')
         name = row['name'] if shared_revision else row['name'][:95] + '（副本）'
@@ -634,7 +800,57 @@ def revise_teacher_template(identifier: str, body: dict, current=Depends(user)):
             'share_token': secrets.token_urlsafe(12), 'submitted_at': None,
             'created_at': now, 'updated_at': now, 'adopted_template_id': None, 'adopted_group_id': None,
         }
-        return _serialize(put(db, 'teacher-templates', draft, current['id']), current)
+        return _serialize(put(db, 'teacher-templates', draft, current['id']), current, db=db)
+
+
+@router.post('/teacher-templates/{identifier}/duplicate', status_code=201)
+def duplicate_teacher_template(identifier: str, current=Depends(user)):
+    """Create an independent editable draft copy owned by the caller."""
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        if not _can_duplicate(row, current):
+            raise HTTPException(403, '无权复制此题卡')
+        base_name = str(row.get('name') or '未命名题卡').strip()
+        copy_name = (base_name if base_name.endswith('（副本）') else base_name[:95] + '（副本）')[:100]
+        raw_def = deepcopy(row.get('definition') or _default_definition(copy_name))
+        raw_def['id'] = str(uuid4())
+        raw_def['name'] = copy_name
+        definition = _clean_definition(raw_def, copy_name, previous=row.get('definition') or {})
+        try:
+            authorized_assets(db, asset_ids(definition), current, for_template=True)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HTTPException(422, str(err))
+        now = time.time()
+        record = {
+            'id': str(uuid4()),
+            'owner_id': current['id'],
+            'owner_name': current['name'],
+            'owner_username': current['username'],
+            'collaborator_ids': [],
+            'collaborator_names': [],
+            'confirmed_ids': [],
+            'version': 1,
+            'creation_mode': row.get('creation_mode') or ('compatible' if definition.get('external_sheet') else 'native'),
+            'name': copy_name,
+            'subject_name': row.get('subject_name', ''),
+            'grade_name': row.get('grade_name') or row.get('adopted_grade_name') or row.get('target_grade_name') or '',
+            'description': row.get('description', ''),
+            'copied_from_id': row['id'],
+            'copied_from_name': base_name,
+            **({'target_project_id': row['target_project_id'], 'target_project_name': row.get('target_project_name', '')}
+               if row.get('target_project_id') else {}),
+            'status': 'draft',
+            'share_token': secrets.token_urlsafe(12),
+            'review_note': '',
+            'submitted_at': None,
+            'created_at': now,
+            'updated_at': now,
+            'adopted_template_id': None,
+            'adopted_group_id': None,
+            'definition': definition,
+        }
+        return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
 
 
 @router.post('/teacher-templates/{identifier}/submit')
@@ -655,7 +871,28 @@ def submit_teacher_template(identifier: str, body: dict, current=Depends(user)):
         saved = _save(db, row, current, status='submitted', submitted_at=time.time(),
                       submission_count=row.get('submission_count', int(bool(row.get('submitted_at')))) + 1,
                       review_note='')
-        return _serialize(saved, current)
+        return _serialize(saved, current, db=db)
+
+
+@router.post('/teacher-templates/{identifier}/approve')
+def approve_teacher_template(identifier: str, body: dict, current=Depends(admin)):
+    """Mark a card as approved (usable) without binding it to an exam project yet."""
+    payload = body or {}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = require(db, identifier, 'teacher-templates')
+        _check_version(row, payload)
+        if not _can_approve(row, current):
+            raise HTTPException(409, '请先锁定题卡后再执行审核通过')
+        _check_submission(db, row, current)
+        saved = _save(
+            db, row, current,
+            status='approved',
+            reviewed_at=time.time(),
+            reviewed_by=current['id'],
+            review_note='',
+        )
+        return _serialize(saved, current, db=db)
 
 
 @router.post('/teacher-templates/{identifier}/reject')
@@ -677,7 +914,7 @@ def reject_teacher_template(identifier: str, body: dict, current=Depends(admin))
             saved = _save(db, row, current, status='superseded', superseded_by=revision['id'])
         else:
             saved = _save(db, row, current, **changes)
-        return _serialize(saved, current)
+        return _serialize(saved, current, db=db)
 
 
 def _resolve_adopt_group(db, body: dict, entry: dict, card_name: str, actor: str):
@@ -846,14 +1083,33 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
         if publish_now:
             group = put(db, 'groups', {**group, 'template_id': saved_template['id']}, current['id'])
 
-        saved_entry = entry
-        if entry['status'] != 'approved':
-            saved_entry = _save(db, entry, current, status='approved', adopted_template_id=saved_template['id'],
-                                adopted_group_id=group['id'], reviewed_at=time.time(), reviewed_by=current['id'],
-                                review_note='')
+        adopted_grade = get(db, group.get('grade_id'), 'grades') if group.get('grade_id') else None
+        adopt_grade_name = (
+            (adopted_grade.get('name') if adopted_grade else '')
+            or str(payload.get('grade_name') or '').strip()
+            or entry.get('grade_name')
+            or ''
+        )
+        adopt_subject_name = (subject.get('name') if subject else '') or entry.get('subject_name') or ''
+        saved_entry = _save(
+            db, entry, current,
+            status='approved',
+            adopted_template_id=saved_template['id'],
+            adopted_group_id=group['id'],
+            adopted_group_name=group.get('name', ''),
+            adopted_project_id=project['id'] if project else None,
+            adopted_project_name=project.get('name', '') if project else '',
+            adopted_subject_name=adopt_subject_name,
+            adopted_grade_name=adopt_grade_name,
+            grade_name=entry.get('grade_name') or adopt_grade_name,
+            subject_name=entry.get('subject_name') or adopt_subject_name,
+            reviewed_at=entry.get('reviewed_at') or time.time(),
+            reviewed_by=entry.get('reviewed_by') or current['id'],
+            review_note='',
+        )
         return {
             'template': saved_template,
-            'teacher_template': _serialize(saved_entry, current),
+            'teacher_template': _serialize(saved_entry, current, db=db),
             'group': group,
             'subject': subject,
             'project': project,
@@ -995,7 +1251,7 @@ def teacher_compatible_trial(
         'candidate': candidate,
         'selections': selections,
         'absent': missing,
-        'teacher_template': _serialize(saved, current),
+        'teacher_template': _serialize(saved, current, db=db),
     }, headers={'Cache-Control': 'private, no-store'})
 
 
@@ -1026,7 +1282,7 @@ def teacher_paper_layout(identifier: str, body: dict, current=Depends(user)):
             name=clean['name'],
             **_participation(row, current),
         )
-        return {'teacher_template': _serialize(saved, current), 'warnings': warnings}
+        return {'teacher_template': _serialize(saved, current, db=db), 'warnings': warnings}
 
 
 @router.get('/teacher-templates/{identifier}/pdf')

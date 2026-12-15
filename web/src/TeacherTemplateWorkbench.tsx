@@ -1,4 +1,4 @@
-import { statusMeta, type TeacherTemplateRow } from './teacherTemplate'
+import { isTemplateAdopted, statusMeta, templateExamName, type TeacherTemplateRow } from './teacherTemplate'
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -9,7 +9,8 @@ import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
 import { ObjectiveEditor } from './ObjectiveEditor'
 import { Paper, type TextTarget } from './PrintPaper'
 import { QuestionSettings } from './QuestionSettings'
-import { TagPicker } from './TagPicker'
+import { GradeTag } from './SchoolTags'
+import { TagPicker, type TagOption } from './TagPicker'
 import { ApiError, download, request, send, type Question, type Row, type Template } from './api'
 import { TeacherDraft, teacherChanges } from './teacherTemplateSync'
 import { DraftConflictReview } from './DraftConflictReview'
@@ -33,9 +34,11 @@ export function TeacherTemplateWorkbench({
   row: incoming,
   management,
   subjectOptions,
+  gradeOptions,
+  examOptions,
+  tagColors,
   onBack,
   onUpdated,
-  onCopyLink,
   onOpen,
   onReview,
   onAdopt,
@@ -43,10 +46,12 @@ export function TeacherTemplateWorkbench({
 }: {
   row: TeacherTemplateRow
   management: boolean
-  subjectOptions: { label: string; value: string }[]
+  subjectOptions: TagOption[]
+  gradeOptions: TagOption[]
+  examOptions: { label: string; value: string }[]
+  tagColors?: Record<string, string>
   onBack: () => void
   onUpdated: (next: TeacherTemplateRow) => void
-  onCopyLink: () => void
   onOpen: (next: TeacherTemplateRow) => void
   onReview: () => void
   onAdopt: (next: TeacherTemplateRow) => void
@@ -315,7 +320,7 @@ export function TeacherTemplateWorkbench({
     }
   }, [layoutKey, readOnly, saving, dirty])
 
-  async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'adopt') {
+  async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt' | 'duplicate') {
     if (writing.current || draft.conflicts.length || draft.row.version !== row.version) return
     const quiet = action === 'sync'
     writing.current = true
@@ -323,6 +328,14 @@ export function TeacherTemplateWorkbench({
     else setSaving(true)
     setSyncError('')
     try {
+      if (action === 'duplicate') {
+        const copy = await send<TeacherTemplateRow>(path + '/duplicate', {})
+        if (mounted.current) {
+          onOpen(copy)
+          message.success('已复制为个人草稿副本，可自由编辑')
+        }
+        return
+      }
       if (action === 'revise') {
         const revision = await send<TeacherTemplateRow>(path + '/revise', {
           expected_version: row.version,
@@ -361,7 +374,13 @@ export function TeacherTemplateWorkbench({
         draft.receive(latest)
         onUpdated(latest)
         render()
-        message.success(action === 'confirm' ? '已确认当前版本' : '已推送，等待管理员查看')
+        message.success(
+          action === 'confirm'
+            ? '已确认当前版本'
+            : action === 'approve'
+              ? '已审核通过（题卡已标记为可用）'
+              : '已推送，等待管理员查看',
+        )
       }
     } catch (error) {
       if (!mounted.current) return
@@ -533,6 +552,9 @@ export function TeacherTemplateWorkbench({
   const note = notes.find(n => n.id === noteId && n.page === page)
   const total = value.questions.reduce((sum, q) => sum + Number(q.points || 0), 0)
   const meta = statusMeta[row.status] || { label: row.status, color: 'default' }
+  const adopted = isTemplateAdopted(row)
+  const examName = templateExamName(row)
+  const gradeName = value.grade_name || row.grade_name || ''
   const isTech = ([value.subject_name, row.subject_name, row.target_subject_name].some(isTechnologySubject) || Boolean(value.subject_sections?.length))
   const techAnalysis = useMemo(() => analyzeSubjectSections(value), [value])
 
@@ -559,13 +581,38 @@ export function TeacherTemplateWorkbench({
               }}
             />
           </Form.Item>
-          <Form.Item label="内部链接">
-            <Space.Compact style={{ width: '100%' }}>
-              <Input readOnly value={row.internal_link} />
-              <Button icon={<CopyOutlined />} onClick={onCopyLink}>
-                复制
-              </Button>
-            </Space.Compact>
+          <Form.Item label="年级">
+            <TagPicker
+              compact
+              allowCustom
+              allowClear
+              disabled={readOnly || saving}
+              value={value.grade_name}
+              maxLength={40}
+              options={gradeOptions}
+              customPlaceholder="点击年级标签快速填充或自定义输入"
+              onChange={v => {
+                change({ grade_name: v || '' })
+              }}
+            />
+          </Form.Item>
+          <Form.Item label="关联考试">
+            {adopted && row.adopted_project_name ? (
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                {row.adopted_project_name}（已采用绑定）
+              </Tag>
+            ) : (
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                disabled={readOnly || saving}
+                placeholder="选择关联考试项目（选填）"
+                value={value.target_project_id || undefined}
+                options={examOptions}
+                onChange={v => change({ target_project_id: v || '' })}
+              />
+            )}
           </Form.Item>
           <Form.Item label="制卡说明">
             <Input.TextArea
@@ -789,9 +836,20 @@ export function TeacherTemplateWorkbench({
             >
               返回列表
             </Button>
-            <Tag color={meta.color}>{meta.label}</Tag>
-            {management && row.status === 'draft' && readOnly && <Tag>只读预览</Tag>}
-            {management && !collaborative && <Tag icon={<BookOutlined />}>制作教师：{row.owner_name}</Tag>}
+            <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+            {(row.status === 'approved' || adopted) && (
+              <Tag color={adopted ? 'blue' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                {adopted ? '已采用' : '待采用'}
+              </Tag>
+            )}
+            {examName && (
+              <Tag color={adopted ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+                {examName}
+              </Tag>
+            )}
+            <GradeTag name={gradeName} colorMap={tagColors} empty={null} style={{ marginInlineEnd: 0 }} />
+            {management && row.status === 'draft' && readOnly && <Tag style={{ marginInlineEnd: 0 }}>只读预览</Tag>}
+            {management && !collaborative && <Tag icon={<BookOutlined />} style={{ marginInlineEnd: 0 }}>制作教师：{row.owner_name}</Tag>}
           </Space>
           <Space wrap>
             <Text type="secondary">{value.questions.length} 题 · {total} 分</Text>
@@ -815,9 +873,6 @@ export function TeacherTemplateWorkbench({
             )}
             {syncing ? <Tag color="processing">同步中</Tag> : dirty ? <Tag color="orange">未保存修改</Tag>
               : collaborative && row.can_edit && <Tag color="green">已同步</Tag>}
-            <Button icon={<CopyOutlined />} onClick={onCopyLink}>
-              复制内部链接
-            </Button>
             <Button
               icon={<DownloadOutlined />}
               disabled={dirty}
@@ -825,6 +880,11 @@ export function TeacherTemplateWorkbench({
             >
               导出 PDF
             </Button>
+            {management && readOnly && row.can_duplicate && (
+              <Button type="primary" icon={<CopyOutlined />} loading={saving} disabled={syncing} onClick={() => void perform('duplicate')}>
+                复制副本编辑
+              </Button>
+            )}
             {!readOnly && (
               <Button icon={<SaveOutlined />} disabled={syncing} loading={saving} onClick={() => void perform('save')}>
                 {row.status === 'submitted' ? '保存并更新推送' : '保存'}
@@ -846,9 +906,14 @@ export function TeacherTemplateWorkbench({
             {management && row.status === 'reviewing' && (
               <Button disabled={busy || dirty} onClick={() => onReject(row)}>退回修改</Button>
             )}
+            {management && row.status === 'reviewing' && row.can_approve && (
+              <Button disabled={busy || layoutBusy} onClick={() => void perform('approve')}>
+                审核通过
+              </Button>
+            )}
             {management && row.can_adopt && (
               <Button type="primary" icon={<CheckCircleOutlined />} disabled={busy || layoutBusy} onClick={() => void perform('adopt')}>
-                采用到考试题卡
+                {adopted ? '再次采用到考试' : '采用到考试'}
               </Button>
             )}
           </Space>
@@ -880,7 +945,7 @@ export function TeacherTemplateWorkbench({
       }} />}
       {syncError && <Alert type="error" showIcon message="修改尚未同步" description={syncError}
         action={<Button disabled={readOnly || busy} onClick={() => void perform('sync')}>重试</Button>} />}
-      {row.target_project_name && (
+      {row.assigned_by && row.target_project_name && (
         <Alert type="info" showIcon
           message={`管理员 ${row.assigned_by_name || ''} 下发的制卡任务：${[row.target_project_name, row.target_grade_name, row.target_subject_name, row.target_group_name].filter(Boolean).join(' · ')}`}
           description={row.description || undefined}
@@ -897,7 +962,7 @@ export function TeacherTemplateWorkbench({
       )}
       {!management && row.can_revise && <Alert type={dirty ? 'warning' : 'info'} showIcon
         message={isRevision ? '已推送，当前版本已锁定。发起修订后可继续共同编辑。'
-          : `当前题卡${row.status === 'approved' ? '已采用' : '已审核-待采用'}，请创建副本修改后重新推送。`}
+          : `当前题卡${row.status === 'approved' ? (adopted ? '已审核并已采用' : '已审核（待采用）') : '正在审核中'}，请创建副本修改后重新推送。`}
         description={dirty ? '本地还有未保存的修改，可带入新草稿。' : undefined}
         action={dirty && <Button disabled={busy} onClick={() => modal.confirm({
           title: '放弃本地修改并查看服务器版本？', onOk: () => { draft.discard(); render() },
