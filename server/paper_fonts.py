@@ -22,6 +22,115 @@ def font_name(family):
     value=str(family or '').strip().strip('\"\'').split(',')[0].strip().strip('\"\'').lower()
     return FAMILIES['OMP Serif'] if value in ('omp serif','serif','times new roman','times','simsun','宋体','仿宋') else FONT
 
+
+def normalize_font_family(family, default='OMP Sans'):
+    value=str(family or '').strip().strip('\"\'').split(',')[0].strip().strip('\"\'').lower()
+    if not value:
+        return default
+    if value in ('times new roman','times'):
+        return 'Times New Roman'
+    if value in ('omp serif','serif','simsun','宋体','仿宋'):
+        return 'OMP Serif'
+    if value in ('omp sans','sans','arial','helvetica','simhei','黑体'):
+        return 'OMP Sans'
+    return default
+
+
+def is_times_family(family):
+    value=str(family or '').strip().strip('\"\'').split(',')[0].strip().strip('\"\'').lower()
+    return value in ('times new roman','times')
+
+
+def times_face(bold=False, italic=False):
+    if bold and italic:
+        return 'Times-BoldItalic'
+    if bold:
+        return 'Times-Bold'
+    if italic:
+        return 'Times-Italic'
+    return 'Times-Roman'
+
+
+def split_latin_cjk(text):
+    value=str(text or '')
+    if not value:
+        return []
+    parts=[]
+    cur=[]
+    cur_latin=None
+    for ch in value:
+        is_latin=0x20<=ord(ch)<=0x7E
+        if cur_latin is None or is_latin==cur_latin:
+            cur.append(ch)
+            cur_latin=is_latin
+        else:
+            parts.append((''.join(cur), cur_latin))
+            cur=[ch]
+            cur_latin=is_latin
+    if cur:
+        parts.append((''.join(cur), bool(cur_latin)))
+    return parts
+
+
+def _face_for_family(family, bold=False, italic=False, *, latin=False):
+    if is_times_family(family) and latin:
+        return times_face(bold, italic)
+    base=font_name(family)
+    if bold and italic:
+        return base+'-BoldItalic'
+    if bold:
+        return base+'-Bold'
+    if italic:
+        return base+'-Italic'
+    return base
+
+
+def measure_text_width(text, family='OMP Sans', size=9.0, bold=False, italic=False):
+    value=str(text or '')
+    if not value:
+        return 0.0
+    if is_times_family(family):
+        total=0.0
+        for chunk, is_latin in split_latin_cjk(value):
+            face=_face_for_family(family, bold, italic, latin=is_latin)
+            total+=pdfmetrics.stringWidth(chunk, face, size)
+        return total
+    return pdfmetrics.stringWidth(value, _face_for_family(family, bold, italic), size)
+
+
+def draw_text(canvas, x, y, text, family='OMP Sans', size=9.0, align='left', bold=False, italic=False):
+    value=str(text or '')
+    if not value:
+        return
+    if not is_times_family(family):
+        face=_face_for_family(family, bold, italic)
+        canvas.setFont(face, size)
+        if align=='center':
+            canvas.drawCentredString(x, y, value)
+        elif align=='right':
+            canvas.drawRightString(x, y, value)
+        else:
+            canvas.drawString(x, y, value)
+        return
+    chunks=split_latin_cjk(value)
+    if len(chunks)==1:
+        face=_face_for_family(family, bold, italic, latin=chunks[0][1])
+        canvas.setFont(face, size)
+        if align=='center':
+            canvas.drawCentredString(x, y, value)
+        elif align=='right':
+            canvas.drawRightString(x, y, value)
+        else:
+            canvas.drawString(x, y, value)
+        return
+    total_w=sum(pdfmetrics.stringWidth(chunk, _face_for_family(family, bold, italic, latin=is_latin), size) for chunk, is_latin in chunks)
+    cursor=x-total_w/2 if align=='center' else x-total_w if align=='right' else x
+    for chunk, is_latin in chunks:
+        face=_face_for_family(family, bold, italic, latin=is_latin)
+        canvas.setFont(face, size)
+        canvas.drawString(cursor, y, chunk)
+        cursor+=pdfmetrics.stringWidth(chunk, face, size)
+
 router=APIRouter(prefix='/api/v1/paper-fonts')
 @router.get('/{family}/{weight}')
 def paper_font(family:str,weight:int,italic:bool=False):

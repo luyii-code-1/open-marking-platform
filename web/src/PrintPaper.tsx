@@ -15,7 +15,11 @@ import {
   noteRegion,
   sheetBodyTop,
   subjectiveHeaderHeightMm,
+  subjectiveInsetXMm,
   subjectiveRegion,
+  subjectiveRichTopPadMm,
+  templateFontSizePt,
+  templateFontStack,
 } from './sheetRegions'
 import { compareQuestionNumbers, questionAllNumbers, questionNumberStr } from './questionNumbers'
 import { promptForRegion, type QuestionMetaPatch, type TextTarget } from './sheetEditing'
@@ -51,6 +55,142 @@ const roundBox = (b: ImageBox): ImageBox => ({
   width: Math.round(b.width * 100) / 100,
   height: Math.round(b.height * 100) / 100,
 })
+
+function buildVisualPreviewPayload(t: Template): string {
+  return JSON.stringify({
+    name: t.name,
+    subtitle: t.subtitle,
+    font_size: t.font_size,
+    leading: t.leading,
+    typography: t.typography,
+    paper: t.paper,
+    sides: t.sides,
+    sheet_columns: t.sheet_columns,
+    layout_version: t.layout_version,
+    notice_template: t.notice_template,
+    notice_layout: t.notice_layout,
+    print_style: t.print_style,
+    column_frame: t.column_frame,
+    uniform_subjective: t.uniform_subjective,
+    auto_subjective_layout: t.auto_subjective_layout,
+    objective_groups: t.objective_groups,
+    print_notes: t.print_notes,
+    forbidden_regions: t.forbidden_regions,
+    background_assets: t.background_assets,
+    background_boxes: t.background_boxes,
+    external_sheet: t.external_sheet,
+    candidate_length: t.candidate_length,
+    candidate_enabled: t.candidate_enabled,
+    statistics_sheet: t.statistics_sheet,
+    statistics_mode: t.statistics_mode,
+    statistics_layout: t.statistics_layout,
+    questions: t.questions.map(q => ({
+      id: q.id,
+      number: q.number,
+      type: q.type,
+      options: q.options,
+      answer: [],
+      regions: q.regions,
+      choice_group: q.choice_group,
+      choice_style: q.choice_style,
+      shared_choice_frame: q.shared_choice_frame,
+      show_number: q.show_number,
+      print_label: q.print_label,
+      note: q.note,
+      style: q.style,
+      lines: q.lines,
+      cell_size: q.cell_size,
+      content_html: q.content_html,
+      image_asset_id: q.image_asset_id,
+      image_height: q.image_height,
+      image_box: q.image_box,
+      parts: q.parts,
+      print_parts: q.print_parts,
+      group_mode: q.group_mode,
+      group_items: q.group_items,
+    })),
+  })
+}
+
+type SnapGuide = { y: number; x: number; width: number; label: string }
+type DragObstacle = { label: string; rect: Region }
+
+function collectObstacles(
+  value: Template,
+  page: number,
+  exclude: { qid?: string; rIndex?: number; objGroupId?: string; noteId?: string; forbiddenIdx?: number },
+): DragObstacle[] {
+  const list: DragObstacle[] = []
+  for (const grp of value.objective_groups || []) {
+    if (grp.page === page && grp.id !== exclude.objGroupId) {
+      list.push({ label: '选择题组', rect: { page, x: grp.x, y: grp.y, width: grp.width, height: grp.height } })
+    }
+  }
+  const groupIds = new Set((value.objective_groups || []).map(g => g.id))
+  for (const q of value.questions) {
+    if (q.type !== 'subjective' && q.choice_group && groupIds.has(q.choice_group)) continue
+    q.regions.forEach((r, idx) => {
+      if (r.page !== page) return
+      if (exclude.qid === q.id && (exclude.rIndex === undefined || exclude.rIndex === idx)) return
+      list.push({ label: `第${q.number}题`, rect: r })
+    })
+  }
+  for (const n of value.print_notes || []) {
+    if (n.page === page && !isOverlayNote(n) && n.id !== exclude.noteId) {
+      list.push({ label: '版面文字', rect: n })
+    }
+  }
+  ;(value.forbidden_regions || []).forEach((r, idx) => {
+    if (r.page === page && idx !== exclude.forbiddenIdx) {
+      list.push({ label: `禁答区${idx + 1}`, rect: r })
+    }
+  })
+  return list
+}
+
+function snapVerticalPosition(
+  template: Template,
+  candidate: Region,
+  obstacles: DragObstacle[],
+  disableSnap: boolean,
+): { rect: Region; guides: SnapGuide[]; collisionLabel: string } {
+  const bounds = columnBounds(template, candidate.page, candidate.x)
+  const sameCol = obstacles.filter(o => o.rect.x < bounds.right - 0.1 && o.rect.x + o.rect.width > bounds.left + 0.1)
+  let bestY = candidate.y
+  const guides: SnapGuide[] = []
+  if (!disableSnap) {
+    const threshold = 2.5
+    const gap = 1.5
+    const targets: { targetY: number; guideY: number; label: string }[] = [
+      { targetY: bounds.top, guideY: bounds.top, label: '对齐栏顶' },
+      { targetY: bounds.bottom - candidate.height, guideY: bounds.bottom, label: '对齐栏底' },
+    ]
+    for (const o of sameCol) {
+      targets.push(
+        { targetY: o.rect.y + o.rect.height + gap, guideY: o.rect.y + o.rect.height + gap, label: `距${o.label} 1.5mm` },
+        { targetY: o.rect.y - gap - candidate.height, guideY: o.rect.y - gap, label: `距${o.label} 1.5mm` },
+        { targetY: o.rect.y, guideY: o.rect.y, label: `齐${o.label}顶` },
+      )
+    }
+    let bestDist = threshold
+    let picked: (typeof targets)[number] | null = null
+    for (const t of targets) {
+      if (t.targetY < bounds.top - 0.01 || t.targetY + candidate.height > bounds.bottom + 0.01) continue
+      const dist = Math.abs(candidate.y - t.targetY)
+      if (dist < bestDist) {
+        bestDist = dist
+        picked = t
+      }
+    }
+    if (picked) {
+      bestY = Math.round(picked.targetY * 1000) / 1000
+      guides.push({ y: picked.guideY, x: bounds.left, width: bounds.width, label: picked.label })
+    }
+  }
+  const snappedRect: Region = { ...candidate, y: bestY }
+  const hit = sameCol.find(o => intersects(o.rect, snappedRect))
+  return { rect: snappedRect, guides, collisionLabel: hit ? `与${hit.label}重叠` : '' }
+}
 
 export function Paper({
   value,
@@ -135,17 +275,23 @@ export function Paper({
         ? subjectiveHeaderHeightMm(editShowNumber, promptNumberText, editQ.note, editRegion.width)
         : { headerTopMm: 6.0, extraHeightMm: 0 }
       : { headerTopMm: 0, extraHeightMm: 0 }
-  const inset = editNote ? 0 : 1.5
+  const inset = editNote ? 0 : subjectiveInsetXMm(value)
+  const activeFontSize = templateFontSizePt(value, editNote ? 'note' : 'subjective')
+  const activeLeading = value.leading ?? Math.max(activeFontSize, editNote ? 13 : 18)
+  const richTopPadMm =
+    !editNote && editQ
+      ? subjectiveRichTopPadMm(prompt?.content_html, activeFontSize, activeLeading)
+      : 0
   const editorBox =
     editing && editRegion?.page === page && !readOnly
       ? {
           x: editRegion.x + inset,
-          y: editRegion.y + (editNote ? 0 : headerMetrics.headerTopMm + headerMetrics.extraHeightMm),
-          w: editRegion.width - 2 * inset,
+          y: editRegion.y + (editNote ? 0 : headerMetrics.headerTopMm + headerMetrics.extraHeightMm + richTopPadMm),
+          w: Math.max(4, editRegion.width - 2 * inset),
           h: Math.max(
             4,
             editRegion.height -
-              (editNote ? 0 : headerMetrics.headerTopMm + 2.0 + headerMetrics.extraHeightMm) -
+              (editNote ? 0 : headerMetrics.headerTopMm + 2.0 + headerMetrics.extraHeightMm + richTopPadMm) -
               (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm), prompt.image_height ?? 25) : 0),
           ),
         }
@@ -232,11 +378,16 @@ export function Paper({
   const [multiIds, setMultiIds] = useState<string[]>([])
   const [groupOffset, setGroupOffset] = useState<{ dx: number; dy: number } | null>(null)
   const [draft, setDraft] = useState<Region | null>(null)
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([])
+  const [dragCollision, setDragCollision] = useState('')
+  const [dragOrigin, setDragOrigin] = useState<Region | null>(null)
+  const [optimisticCover, setOptimisticCover] = useState<{ origin: Region; target: Region; label: string; key: string } | null>(null)
+  const moveRaf = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ url: string; paper: string; page: number; key: string } | null>(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const previewCache = useRef<Map<string, string>>(new Map())
-  const payload = JSON.stringify({ ...value, questions: value.questions.map(q => ({ ...q, answer: [] })) })
+  const payload = useMemo(() => buildVisualPreviewPayload(value), [value])
   const key = `${page}:${payload}`
 
   useEffect(() => {
@@ -246,12 +397,14 @@ export function Paper({
       previewCache.current.set(key, cached)
       setError('')
       setPreview({ url: cached, paper: value.paper, page, key })
+      setOptimisticCover(null)
       return
     }
     const abort = new AbortController()
     let cancelled = false
     setError('')
-    const delay = preview && preview.paper === value.paper && preview.page === page ? 220 : 30
+    const sameContext = preview && preview.paper === value.paper && preview.page === page
+    const delay = sameContext ? (optimisticCover ? 80 : 180) : 25
     const timer = setTimeout(async () => {
       try {
         const blob = await requestBlob(`/templates/preview?page=${page}`, { method: 'POST', body: payload, signal: abort.signal })
@@ -259,7 +412,7 @@ export function Paper({
         const url = URL.createObjectURL(blob)
         const map = previewCache.current
         map.set(key, url)
-        while (map.size > 20) {
+        while (map.size > 24) {
           const oldest = map.keys().next().value
           if (!oldest) break
           const oldUrl = map.get(oldest)
@@ -267,8 +420,12 @@ export function Paper({
           if (oldUrl && oldUrl !== url) URL.revokeObjectURL(oldUrl)
         }
         setPreview({ url, paper: value.paper, page, key })
+        setOptimisticCover(null)
       } catch (e) {
-        if (!cancelled) setError((e as Error).message)
+        if (!cancelled) {
+          setOptimisticCover(null)
+          setError((e as Error).message)
+        }
       }
     }, delay)
     return () => {
@@ -278,7 +435,39 @@ export function Paper({
     }
   }, [payload, page, key, retry, value.paper])
 
+  // Silently prefetch the opposite side when idle on 2-sided sheets for instant page flips
+  useEffect(() => {
+    if (value.sides !== 2 || !preview || preview.key !== key) return
+    const otherPage = page === 1 ? 2 : 1
+    const otherKey = `${otherPage}:${payload}`
+    if (previewCache.current.has(otherKey)) return
+    const abort = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const blob = await requestBlob(`/templates/preview?page=${otherPage}`, { method: 'POST', body: payload, signal: abort.signal })
+        if (abort.signal.aborted) return
+        const url = URL.createObjectURL(blob)
+        const map = previewCache.current
+        map.set(otherKey, url)
+        while (map.size > 24) {
+          const oldest = map.keys().next().value
+          if (!oldest) break
+          const oldUrl = map.get(oldest)
+          map.delete(oldest)
+          if (oldUrl && oldUrl !== url) URL.revokeObjectURL(oldUrl)
+        }
+      } catch {
+        // Silent best-effort prefetch
+      }
+    }, 350)
+    return () => {
+      clearTimeout(timer)
+      abort.abort()
+    }
+  }, [value.sides, page, payload, key, preview])
+
   useEffect(() => () => {
+    if (moveRaf.current !== null) cancelAnimationFrame(moveRaf.current)
     for (const url of previewCache.current.values()) URL.revokeObjectURL(url)
     previewCache.current.clear()
   }, [])
@@ -289,7 +478,58 @@ export function Paper({
     setGroupOffset(null)
     setMultiIds([])
     setSelectedForbidden(null)
+    setSnapGuides([])
+    setDragCollision('')
+    setDragOrigin(null)
+    setOptimisticCover(null)
   }, [page, value.id, forbiddenMode, noteMode, draw, answerMode, readOnly])
+
+  function handleCanvasKeyDown(event: React.KeyboardEvent) {
+    if (editorBox) return
+    if (answerMode) {
+      answerKey(event)
+      return
+    }
+    if (readOnly || draw || forbiddenMode || event.ctrlKey || event.metaKey || event.altKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const delta = (event.key === 'ArrowUp' ? -1 : 1) * (event.shiftKey ? 5 : 1)
+    if (selectedGroupIdSafe(selectedGroup)) {
+      const grp = (value.objective_groups || []).find(g => g.id === selectedGroup && g.page === page)
+      if (!grp) return
+      event.preventDefault()
+      const bounds = columnBounds(value, page, grp.x)
+      const nextY = Math.round(Math.max(bounds.top, Math.min(Math.max(bounds.top, bounds.bottom - grp.height), grp.y + delta)) * 1000) / 1000
+      if (nextY !== grp.y) onMoveObjectiveGroup?.(grp.id, { page, x: grp.x, y: nextY })
+      return
+    }
+    if (selected) {
+      const q = value.questions.find(item => item.id === selected && item.type === 'subjective')
+      const idx = q?.regions.findIndex(r => r.page === page) ?? -1
+      if (q && idx >= 0) {
+        event.preventDefault()
+        const reg = q.regions[idx]
+        const bounds = columnBounds(value, page, reg.x)
+        const nextY = Math.round(Math.max(bounds.top, Math.min(Math.max(bounds.top, bounds.bottom - reg.height), reg.y + delta)) * 1000) / 1000
+        if (nextY !== reg.y) onRegion(q.id, { ...reg, y: nextY, anchor_y: nextY }, idx)
+        return
+      }
+    }
+    if (selectedNote) {
+      const note = (value.print_notes || []).find(n => n.id === selectedNote && n.page === page)
+      if (note) {
+        event.preventDefault()
+        const bounds = columnBounds(value, page, note.x)
+        const overlay = isOverlayNote(note)
+        const minY = overlay ? 0 : bounds.top
+        const maxY = Math.max(minY, (overlay ? 297 : bounds.bottom) - note.height)
+        const nextY = Math.round(Math.max(minY, Math.min(maxY, note.y + delta)) * 1000) / 1000
+        if (nextY !== note.y) onNoteRegion?.({ page, x: note.x, y: nextY, width: note.width, height: note.height }, note.id)
+      }
+    }
+  }
+  function selectedGroupIdSafe(gid?: string) {
+    return !!gid && (value.objective_groups || []).some(g => g.id === gid && g.page === page)
+  }
 
   useEffect(() => {
     if (answerMode && selected) svg.current?.querySelector(`[data-question-id="${selected}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -378,11 +618,36 @@ export function Paper({
     return { dx: Math.max(minDx, Math.min(maxDx, dx)), dy: Math.max(minDy, Math.min(maxDy, dy)) }
   }
 
+  function computeMoveSnap(p: { x: number; y: number }, s: Drag, disableSnap: boolean) {
+    const raw = regionAt(p, s)
+    if (s.marquee || s.bgImage || s.qImage || (s.note && (!s.region || !('overlay' in s.region) || isOverlayNote(s.region as PrintNote)))) {
+      return { rect: raw, guides: [] as SnapGuide[], collisionLabel: '' }
+    }
+    if (s.resize) {
+      return { rect: raw, guides: [] as SnapGuide[], collisionLabel: '' }
+    }
+    const obstacles = collectObstacles(value, page, {
+      qid: s.qid || undefined,
+      rIndex: s.index,
+      objGroupId: s.objGroup?.id,
+      noteId: s.note ? s.qid : undefined,
+      forbiddenIdx: s.forbidden ? s.index : undefined,
+    })
+    return snapVerticalPosition(value, raw, obstacles, disableSnap)
+  }
+
   function finish(event: React.PointerEvent) {
+    if (moveRaf.current !== null) {
+      cancelAnimationFrame(moveRaf.current)
+      moveRaf.current = null
+    }
     const s = start.current
     start.current = null
     setDraft(null)
     setGroupOffset(null)
+    setSnapGuides([])
+    setDragCollision('')
+    setDragOrigin(null)
     if (!s || readOnly) return
     const p = point(event)
     if (s.marquee) {
@@ -399,7 +664,13 @@ export function Paper({
     }
     if (s.objGroup) {
       if (Math.abs(p.x - s.x) + Math.abs(p.y - s.y) < 0.5) return
-      const next = objGroupDraftRegion(p, s)
+      const { rect: next } = computeMoveSnap(p, s, event.altKey)
+      setOptimisticCover({
+        origin: { page, x: s.objGroup.x, y: s.objGroup.y, width: s.objGroup.width, height: s.objGroup.height },
+        target: next,
+        label: '选择题组',
+        key,
+      })
       onMoveObjectiveGroup?.(s.objGroup.id, { page, x: next.x, y: next.y })
       return
     }
@@ -429,8 +700,11 @@ export function Paper({
       onQuestionImageBox?.(s.qid, roundBox(computeImageBox(p, s, r.width, r.height, s.qImage.box)))
       return
     }
-    const next = regionAt(p, s)
+    const { rect: next } = computeMoveSnap(p, s, event.altKey)
     if (s.note) {
+      if (s.region) {
+        setOptimisticCover({ origin: s.region, target: next, label: '版面文字', key })
+      }
       onNoteRegion?.(next, s.region ? s.qid : undefined)
     } else if (s.forbidden) {
       if (next.width < 10 || next.height < 8) return
@@ -442,6 +716,9 @@ export function Paper({
       onForbidden?.(areas)
     } else if (next.width > 2 && next.height > 2) {
       const rounded = Object.fromEntries(Object.entries(next).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 1000) / 1000 : v])) as Region
+      if (s.region) {
+        setOptimisticCover({ origin: s.region, target: rounded, label: `第${value.questions.find(q => q.id === s.qid)?.number ?? ''}题`, key })
+      }
       onRegion(s.qid, rounded, s.index)
     }
   }
@@ -454,6 +731,7 @@ export function Paper({
       onEdit?.(null)
       return
     }
+    setDragOrigin(note)
     start.current = { ...point(e), qid: note.id, note: true, region: note }
     svg.current!.setPointerCapture(e.pointerId)
   }
@@ -475,7 +753,11 @@ export function Paper({
   }
 
   const managedGroupIds = new Set((value.objective_groups || []).map(g => g.id))
-  const editorTextStyle = { fontFamily: 'OMP Sans', fontSize: (value.font_size ?? 9) + 'pt', lineHeight: (value.leading ?? 13) + 'pt' }
+  const editorTextStyle = {
+    fontFamily: templateFontStack(value, editNote ? 'note' : 'subjective'),
+    fontSize: activeFontSize + 'pt',
+    lineHeight: activeLeading + 'pt',
+  }
   const activeHtml = editNote?.html ?? prompt?.content_html ?? ''
   const editorMetaHandler =
     editing && onApplyMeta && editing.kind === 'question'
@@ -650,14 +932,12 @@ export function Paper({
         </Space>
       )}
 
-      <div ref={scroll} className="paper-scroll">
+      <div ref={scroll} className={`paper-scroll${pending ? ' is-syncing' : ''}`}>
         <svg
           ref={svg}
-          tabIndex={answerMode ? 0 : undefined}
+          tabIndex={0}
           onDoubleClick={editAt}
-          onKeyDown={e => {
-            if (!editorBox) answerKey(e)
-          }}
+          onKeyDown={handleCanvasKeyDown}
           style={{ width: `${scale}%`, minWidth: 0, marginInline: 'auto' }}
           className={`paper-svg ${draw || forbiddenMode || noteMode ? 'drawing' : ''}`}
           viewBox={`0 0 ${width} ${height}`}
@@ -673,33 +953,59 @@ export function Paper({
               start.current = { ...point(e), qid: '', marquee: true, shift: e.shiftKey }
               setDraft(null)
               setGroupOffset(null)
+              setSnapGuides([])
+              setDragCollision('')
+              setDragOrigin(null)
               e.currentTarget.setPointerCapture(e.pointerId)
               return
             }
             if (!noteMode && !forbiddenMode && (!draw || !selected)) return
             start.current = { ...point(e), qid: selected || '', forbidden: forbiddenMode, note: noteMode }
             setDraft(null)
+            setSnapGuides([])
+            setDragCollision('')
+            setDragOrigin(null)
             e.currentTarget.setPointerCapture(e.pointerId)
           }}
           onPointerMove={e => {
             const s = start.current
             if (!s) return
             const p = point(e)
-            if (s.marquee) {
-              setDraft({ page, x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), width: Math.abs(p.x - s.x), height: Math.abs(p.y - s.y) })
-              return
-            }
-            if (s.group) {
-              setGroupOffset(clampGroupDelta(s.group, p.x - s.x, p.y - s.y))
-              return
-            }
-            setDraft(regionAt(p, s))
+            const alt = e.altKey
+            if (moveRaf.current !== null) cancelAnimationFrame(moveRaf.current)
+            moveRaf.current = requestAnimationFrame(() => {
+              moveRaf.current = null
+              if (!start.current) return
+              if (s.marquee) {
+                setDraft({ page, x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), width: Math.abs(p.x - s.x), height: Math.abs(p.y - s.y) })
+                setSnapGuides([])
+                setDragCollision('')
+                return
+              }
+              if (s.group) {
+                setGroupOffset(clampGroupDelta(s.group, p.x - s.x, p.y - s.y))
+                setSnapGuides([])
+                setDragCollision('')
+                return
+              }
+              const { rect, guides, collisionLabel } = computeMoveSnap(p, s, alt)
+              setDraft(rect)
+              setSnapGuides(guides)
+              setDragCollision(collisionLabel)
+            })
           }}
           onPointerUp={finish}
           onPointerCancel={() => {
+            if (moveRaf.current !== null) {
+              cancelAnimationFrame(moveRaf.current)
+              moveRaf.current = null
+            }
             start.current = null
             setDraft(null)
             setGroupOffset(null)
+            setSnapGuides([])
+            setDragCollision('')
+            setDragOrigin(null)
           }}
         >
           <rect width={width} height={height} fill="white" />
@@ -769,11 +1075,13 @@ export function Paper({
                   strokeWidth={hasConflict || isSelected ? 0.55 : 0.35}
                   strokeDasharray={hasConflict ? '2.5 1.2' : undefined}
                   style={!readOnly && !draw && !answerMode && !editorBox ? { cursor: 'move' } : undefined}
+                  className={!readOnly && !draw && !answerMode && !editorBox ? 'paper-draggable-box' : undefined}
                   onPointerDown={e => {
                     e.stopPropagation()
                     svg.current?.focus()
                     onSelectGroup?.(grp.id, page)
                     if (!editorBox && !readOnly && !draw && !answerMode) {
+                      setDragOrigin({ page, x: grp.x, y: grp.y, width: grp.width, height: grp.height })
                       start.current = { ...point(e), qid: '', objGroup: grp }
                       svg.current!.setPointerCapture(e.pointerId)
                     }
@@ -808,6 +1116,7 @@ export function Paper({
                       strokeWidth={hasConflict || multiIds.includes(q.id) ? 0.55 : 0.4}
                       strokeDasharray={hasConflict ? '2.5 1.2' : undefined}
                       style={!readOnly && !draw && !answerMode && !editorBox ? { cursor: 'move' } : undefined}
+                      className={!readOnly && !draw && !answerMode && !editorBox ? 'paper-draggable-box' : undefined}
                       onPointerDown={e => {
                         e.stopPropagation()
                         svg.current?.focus()
@@ -833,6 +1142,7 @@ export function Paper({
                           }
                           setMultiIds([])
                           onSelect(q.id)
+                          setDragOrigin(r)
                           start.current = { ...point(e), qid: q.id, index, region: r }
                           svg.current!.setPointerCapture(e.pointerId)
                           return
@@ -1126,12 +1436,78 @@ export function Paper({
                 pointerEvents="none"
               />
             ))}
+          {dragOrigin && draft && (
+            <rect
+              x={dragOrigin.x}
+              y={dragOrigin.y}
+              width={dragOrigin.width}
+              height={dragOrigin.height}
+              fill="rgba(255,255,255,0.72)"
+              stroke="#94a3b8"
+              strokeWidth={0.4}
+              strokeDasharray="1.5 1.5"
+              pointerEvents="none"
+            />
+          )}
+          {!draft && optimisticCover && optimisticCover.origin.page === page && (
+            <g pointerEvents="none">
+              <rect
+                x={optimisticCover.origin.x}
+                y={optimisticCover.origin.y}
+                width={optimisticCover.origin.width}
+                height={optimisticCover.origin.height}
+                fill="rgba(255,255,255,0.78)"
+                stroke="#cbd5e1"
+                strokeWidth={0.35}
+                strokeDasharray="1.5 1.5"
+              />
+              <rect
+                x={optimisticCover.target.x}
+                y={optimisticCover.target.y}
+                width={optimisticCover.target.width}
+                height={optimisticCover.target.height}
+                fill="#0866ff16"
+                stroke="#0866ff"
+                strokeWidth={0.55}
+              />
+              {optimisticCover.target.width >= 18 && optimisticCover.target.height >= 4 && (
+                <text x={optimisticCover.target.x + 1.5} y={optimisticCover.target.y + 3.6} fontSize={2.6} fontWeight={600} fill="#0866ff">
+                  {optimisticCover.label} · 预览刷新中…
+                </text>
+              )}
+            </g>
+          )}
+          {snapGuides.map((g, idx) => (
+            <g key={`snap-${idx}`} pointerEvents="none">
+              <line
+                x1={g.x}
+                y1={g.y}
+                x2={g.x + g.width}
+                y2={g.y}
+                stroke="#0866ff"
+                strokeWidth={0.45}
+                strokeDasharray="2 1"
+              />
+              <text x={g.x + g.width - 1} y={Math.max(4, g.y - 0.8)} textAnchor="end" fontSize={2.3} fontWeight={600} fill="#0866ff">
+                {g.label}
+              </text>
+            </g>
+          ))}
           {draft && (
             <g pointerEvents="none">
-              <rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#0866ff" fill="#0866ff20" strokeDasharray="2 1" strokeWidth={0.65} />
+              <rect
+                x={draft.x}
+                y={draft.y}
+                width={draft.width}
+                height={draft.height}
+                stroke={dragCollision ? '#cf1322' : '#0866ff'}
+                fill={dragCollision ? '#ff4d4f28' : '#0866ff20'}
+                strokeDasharray="2 1"
+                strokeWidth={0.65}
+              />
               {draft.width >= 16 && draft.height >= 4 && !start.current?.marquee && (
-                <text x={draft.x + 1.5} y={Math.max(4, draft.y + 3.4)} fontSize={2.6} fontWeight={600} fill="#0866ff">
-                  Y:{Math.round(draft.y * 10) / 10}mm · 高:{Math.round(draft.height * 10) / 10}mm
+                <text x={draft.x + 1.5} y={Math.max(4, draft.y + 3.4)} fontSize={2.6} fontWeight={600} fill={dragCollision ? '#cf1322' : '#0866ff'}>
+                  {dragCollision ? `${dragCollision} · ` : ''}Y:{Math.round(draft.y * 10) / 10}mm · 高:{Math.round(draft.height * 10) / 10}mm
                 </text>
               )}
             </g>

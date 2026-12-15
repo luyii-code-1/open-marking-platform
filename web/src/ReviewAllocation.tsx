@@ -435,7 +435,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                     {secKeys.length > 1 && <Tag color="orange" style={{ marginInlineEnd: 0 }}>跨分科</Tag>}
                     <Tag>{row.points} 分</Tag>
                     {row.questions.length > 1 && <Tag color="purple">合并 {row.questions.length} 题</Tag>}
-                    {row.scoring_mode === 'split' && <Tag color="cyan">分项给分（{row.split_items.length} 项）</Tag>}
+                    {row.scoring_mode === 'split' && <Tag color="cyan">分项给分（{row.split_items.length} 个评分单元）</Tag>}
                   </Space>
                 )
               },

@@ -35,7 +35,7 @@ def _default_definition(name: str, *, creation_mode: str = 'native', compatible_
         'name': name,
         'subtitle': '',
         'font_size': 13,
-        'leading': 20,
+        'leading': 26,
         'paper': 'A4',
         'sides': 1 if creation_mode == 'compatible' else 2,
         'layout_version': 3,

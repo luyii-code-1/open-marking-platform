@@ -1,13 +1,24 @@
-export const paperFonts=[{value:'OMP Sans',label:'黑体'},{value:'OMP Serif',label:'宋体'}]
+export const paperFonts=[
+  {value:'Times New Roman',label:'Times New Roman（宋体混排）'},
+  {value:'OMP Serif',label:'宋体'},
+  {value:'OMP Sans',label:'黑体'},
+]
 export const fontSizePresets=[9,10,10.5,11,12,13,14,16,18,20,24]
 export const textColorPresets=['#000000','#1F2937','#CF2020','#0866FF','#008000','#D46B08','#722ED1']
 export const highlightColorPresets=['#FFFF00','#FFE58F','#BAE0FF','#D9F7BE','#FFD6E7','#F0F0F0']
 
 export function paperFont(value:string){
   const name=value.replace(/["']/g,'').split(',')[0].trim().toLowerCase()
-  if(/serif|times|simsun|nsimsun|songti|stsong|fangsong|kaiti|source han serif|noto serif|宋|仿宋|楷/.test(name)&&!/sans/.test(name))return 'OMP Serif'
+  if(/^(?:times|times new roman)$/.test(name))return 'Times New Roman'
+  if(/serif|simsun|nsimsun|songti|stsong|fangsong|kaiti|source han serif|noto serif|宋|仿宋|楷/.test(name)&&!/sans/.test(name))return 'OMP Serif'
   if(/sans|arial|helvetica|calibri|courier|mono|yahei|simhei|heiti|dengxian|pingfang|hiragino|source han sans|noto sans|黑|雅黑|等线|苹方/.test(name))return 'OMP Sans'
   return ''
+}
+export function cssFontStack(family?: string){
+  const normalized=paperFont(String(family||''))
+  if(normalized==='Times New Roman')return '"Times New Roman", "OMP Serif", serif'
+  if(normalized==='OMP Serif')return '"OMP Serif", serif'
+  return '"OMP Sans", "Microsoft YaHei", sans-serif'
 }
 export function hexColor(value:string){
   const input=value.trim().toLowerCase()

@@ -395,8 +395,27 @@ def persist_pool_results(db, submission_id, template, assignment, pool_cfg, fina
                 )
 
 
+def _split_unit_label(cfg, it, idx, used_labels):
+    raw_lbl = str(it.get('label') or '').strip()
+    pool_lbl = str(cfg.get('label') or '').strip()
+    is_explicit_num = bool(raw_lbl) and raw_lbl[0].isdigit() and not any(w in raw_lbl for w in ('问', '空', '步', '项'))
+    if is_explicit_num and (not pool_lbl or raw_lbl == pool_lbl or pool_lbl in raw_lbl or raw_lbl not in used_labels):
+        candidate = raw_lbl
+    elif raw_lbl:
+        candidate = f'{pool_lbl}·{raw_lbl}' if pool_lbl and raw_lbl != pool_lbl else raw_lbl
+    else:
+        candidate = f'{pool_lbl}·第{idx}项' if pool_lbl else f'评分单元{idx}'
+    if candidate in used_labels:
+        suffix = 2
+        while f'{candidate}({suffix})' in used_labels:
+            suffix += 1
+        candidate = f'{candidate}({suffix})'
+    used_labels.add(candidate)
+    return candidate
+
+
 def result_columns_for_template(template, assignments):
-    """Build score column descriptors aware of multi-question packed pools without double-counting."""
+    """Build score column descriptors by scoring unit (single question, unified pool, or split item)."""
     assign_by_member = {}
     for a in assignments or ():
         if a.get('template_id') != template.get('id'):
@@ -405,13 +424,15 @@ def result_columns_for_template(template, assignments):
             assign_by_member[qid] = a
 
     handled_pools = set()
+    used_labels = set()
     entries = []
     for q in template.get('questions', []):
         qid = q['id']
         a = assign_by_member.get(qid)
-        qids = pool_question_ids(a) if a else [qid]
-        if a is None or len(qids) <= 1:
-            entries.append({'kind': 'question', 'question': q, 'label': question_label(q), 'anchor_id': qid, 'assignment': a})
+        if a is None:
+            lbl = question_label(q)
+            used_labels.add(lbl)
+            entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': None})
             continue
         if a['id'] in handled_pools:
             continue
@@ -419,28 +440,50 @@ def result_columns_for_template(template, assignments):
         cfg = pool_effective_config(template, a)
         if not cfg:
             continue
-        mapped_qids = set()
-        if cfg['scoring_mode'] == 'split':
-            split_entries = []
-            for it in cfg['split_items']:
+        if cfg['scoring_mode'] == 'split' and len(cfg['split_items']) >= 2:
+            for idx, it in enumerate(cfg['split_items'], 1):
                 bqids = it.get('question_ids') or []
-                if bqids:
-                    q_obj = next((m for m in cfg['members'] if m['id'] == bqids[0]), None)
-                    if q_obj:
-                        mapped_qids.update(bqids)
-                        q_obj = {**q_obj, 'points':it['max_points'], **({'_pool_label':it['label']} if len(bqids)>1 else {})}
-                        split_entries.append({
-                            'kind': 'split_question',
-                            'question': q_obj,
-                            'label': question_label(q_obj),
-                            'anchor_id': cfg['anchor_id'],
-                            'split_item_id': it['id'],
-                            'member_ids': bqids,
-                            'points': it['max_points'],
-                        })
-            if len(mapped_qids) == len(cfg['members']):
-                entries.extend(split_entries)
-                continue
+                member_ids = bqids if bqids else list(cfg['question_ids'])
+                base_q = next((m for m in cfg['members'] if m['id'] == member_ids[0]), cfg['members'][0])
+                is_direct_single = (
+                    len(bqids) == 1
+                    and not base_q.get('group_items')
+                    and question_label(base_q) not in used_labels
+                )
+                if is_direct_single:
+                    col_id = base_q['id']
+                    col_label = question_label(base_q)
+                    used_labels.add(col_label)
+                    q_obj = {**base_q, 'points': it['max_points'], '_split_index': idx}
+                else:
+                    col_id = f"{cfg['anchor_id']}:split:{it['id']}"
+                    col_label = _split_unit_label(cfg, it, idx, used_labels)
+                    q_obj = {
+                        **base_q,
+                        'id': col_id,
+                        'points': it['max_points'],
+                        '_pool_label': col_label,
+                        '_pool_note': '评分单元',
+                        '_split_item_id': it['id'],
+                        '_split_index': idx,
+                    }
+                entries.append({
+                    'kind': 'split_question',
+                    'question': q_obj,
+                    'label': col_label,
+                    'anchor_id': cfg['anchor_id'],
+                    'split_item_id': it['id'],
+                    'member_ids': member_ids,
+                    'points': it['max_points'],
+                    'assignment': a,
+                })
+            continue
+        if len(cfg['question_ids']) <= 1:
+            lbl = question_label(q)
+            used_labels.add(lbl)
+            entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': a})
+            continue
+        used_labels.add(cfg['label'])
         entries.append({
             'kind': 'pool',
             'anchor_id': cfg['anchor_id'],

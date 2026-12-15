@@ -24,6 +24,8 @@ const {
   formatSubLabel,
   formatContLabel,
   makeBlankCard,
+  makeTextCard,
+  makePureLineCard,
   createInitialBlankTree,
   computeTreeLabels,
   buildTreeFillBlankHtml,
@@ -131,5 +133,24 @@ const tree34 = {
 const html34 = buildTreeFillBlankHtml(tree34, 13)
 assert.match(html34, new RegExp(`margin-left: ${hang34}pt; text-indent: -${hang34}pt`))
 assert.match(html34, new RegExp(`margin-left: ${hang34}pt">\\(3\\)`))
+
+// 6. Text cards & pure line cards do not consume auto-numbering and default lineHeightPt is 30
+const mixedTree = createInitialBlankTree({ number: 5 })
+assert.equal(mixedTree.lineHeightPt, 30)
+mixedTree.groups[0].rows[0].cards.splice(1, 0, makeTextCard('或'), makePureLineCard(20))
+const mixedLabels = computeTreeLabels(mixedTree)
+assert.equal(mixedLabels.get(mixedTree.groups[0].rows[0].cards[0].id), '(1)')
+assert.equal(mixedLabels.get(mixedTree.groups[0].rows[0].cards[1].id), '')
+assert.equal(mixedLabels.get(mixedTree.groups[0].rows[0].cards[2].id), '')
+assert.equal(mixedLabels.get(mixedTree.groups[0].rows[0].cards[3].id), '(2)')
+const mixedHtml = buildTreeFillBlankHtml(mixedTree, 9)
+assert.match(mixedHtml, /5\.\(1\)<span data-answer-line="26"/)
+assert.match(mixedHtml, /或/)
+assert.match(mixedHtml, /<span data-answer-line="20"/)
+assert.match(mixedHtml, /\(2\)<span data-answer-line="26"/)
+assert.deepEqual(extractBlankTreeQuestionNumbers(mixedTree), {
+  numbers: ['5.1', '5.2'],
+  majorNumbers: [5],
+})
 
 console.log('test-fill-blank-tree OK')

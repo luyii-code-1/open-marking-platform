@@ -167,17 +167,28 @@ def overview(db,group,current):
             key=(sid,qid)
             task_counts[key]=task_counts.get(key,0)+1
     arbitration=0
+    seen_arb=set()
     for submission in submissions:
         if submission.get('status')!='ready':continue
         tid=submission['template_id']
         cols=cols_by_tid.get(tid) or []
         scores=by_student.get(submission['student_id'],{}).get('scores',{})
         for col in cols:
+            arb_key=(submission['id'], col['anchor_id'])
+            if arb_key in seen_arb:
+                continue
             if col['kind'] == 'pool':
                 a = col.get('assignment') or {}
                 if a.get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+                    seen_arb.add(arb_key)
+                    arbitration += 1
+            elif col['kind'] == 'split_question':
+                a = col.get('assignment') or {}
+                if a.get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+                    seen_arb.add(arb_key)
                     arbitration += 1
             elif col['question']['type'] == 'subjective' and col['question'].get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+                seen_arb.add(arb_key)
                 arbitration += 1
     exception_submissions={exception_source(db,e).get('id') for e in exceptions if exception_source(db,e).get('id') in {s['id'] for s in submissions}}
     for kind in ('objective','subjective'):

@@ -78,7 +78,7 @@ def test_merged_prompts_keep_part_regions_and_real_pdf_line_coordinates(monkeypa
     monkeypatch.setattr(paper,'PaperCanvas',RecordingCanvas)
     assert paper.pdf(result).startswith(b'%PDF')
     for part,area in zip(q['parts'],result['questions'][0]['regions']):
-        ink=[line for line in lines if abs(line[0]-(area['x']+1.5)*mm)<.001 and abs(line[2]-(area['x']+area['width']-1.5)*mm)<.001 and (297-area['y']-area['height'])*mm<=line[1]<=(297-area['y'])*mm]
+        ink=[line for line in lines if abs(line[0]-(area['x']+paper.DEFAULT_SUBJECTIVE_INSET_X)*mm)<.001 and abs(line[2]-(area['x']+area['width']-paper.DEFAULT_SUBJECTIVE_INSET_X)*mm)<.001 and (297-area['y']-area['height'])*mm<=line[1]<=(297-area['y'])*mm]
         assert len(ink)==part['lines']
 
 
@@ -92,12 +92,12 @@ def test_pdf_labels_continuations_in_stitch_order_for_each_printed_question(monk
                        {**region(2,214,85),'part_number':23}]
     value['questions']=[first,merged]
     labels=[]
-    draw_string=paper.PaperCanvas.drawString
+    orig_draw_text=paper.draw_text
     def record(canvas,x,y,text,*args,**kwargs):
         if text in ('21','续21','22','续22','23','续23'):
             labels.append((canvas.getPageNumber(),text))
-        return draw_string(canvas,x,y,text,*args,**kwargs)
-    monkeypatch.setattr(paper.PaperCanvas,'drawString',record)
+        return orig_draw_text(canvas,x,y,text,*args,**kwargs)
+    monkeypatch.setattr(paper,'draw_text',record)
     paper.pdf(value)
     assert labels==[(1,'21'),(1,'续21'),(1,'续22'),(2,'续21'),(2,'22'),(2,'23')]
 

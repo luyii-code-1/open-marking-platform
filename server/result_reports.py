@@ -146,10 +146,15 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                 'points': round(sum(float(q.get('points', 0)) for q in members), 2) if section_key and len(members) != len(col['questions']) else col['points'],
                 '_pool_label': col['label'],
                 '_pool_note': '不可拆分' if len({s['key'] for m in col['questions'] for s in question_sections(template,m)}) > 1 else '合并池',
+                '_member_ids': [m['id'] for m in col['questions']],
             })
+        elif col['kind'] == 'split_question':
+            mids = col.get('member_ids') or [col['question']['id']]
+            if all(mid in allowed_qids for mid in mids):
+                questions.append({**col['question'], '_member_ids': mids})
         elif col['question']['id'] in allowed_qids:
             questions.append(col['question'])
-    questions = sorted(questions, key=lambda q: question_sort_key(q['number']))
+    questions = sorted(questions, key=lambda q: (question_sort_key(q['number']), q.get('_split_index', 0)))
     subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
     page_cache={};students=[]
     for row in data['students']:
@@ -176,10 +181,9 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
             sec_items = []
             seen_pool_ids = set()
             for q in questions:
-                if q.get('_pool_label'):
-                    col = next((c for c in col_defs if c['kind'] == 'pool' and c['label'] == q['_pool_label']), None)
-                    if col and all(m['id'] in sec_ids for m in col['questions']) and col['anchor_id'] not in seen_pool_ids:
-                        seen_pool_ids.add(col['anchor_id'])
+                mids = q.get('_member_ids')
+                if mids:
+                    if all(mid in sec_ids for mid in mids):
                         sec_items.append(q)
                 elif q['id'] in sec_ids:
                     sec_items.append(q)
@@ -208,7 +212,9 @@ def subtotal(row, questions):
 
 def qtitle(q):
     if q.get('_pool_label'):
-        return f"第{q['_pool_label']}题（{q['points']:g}分，{q.get('_pool_note', '合并池')}）"
+        lbl = str(q['_pool_label'])
+        head = lbl if lbl.startswith('第') else f'第{lbl}题'
+        return f"{head}（{q['points']:g}分，{q.get('_pool_note', '合并池')}）"
     name={'single':'单选','multiple':'多选','subjective':'第'}[q['type']]+question_label(q)
     return f"{name}{'题' if q['type']=='subjective' else ''}（{q['points']:g}分{'，合计' if q.get('parts') else ''}）"
 

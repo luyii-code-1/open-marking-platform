@@ -1273,7 +1273,10 @@ def card_result_rows(db,group,convert_scores=True):
                     rr_anchor=rr_rows.get(col['anchor_id'])
                     if rr_anchor and rr_anchor[1] and col['split_item_id'] in rr_anchor[1]:
                         val=rr_anchor[1][col['split_item_id']]
-                    elif col['question']['id'] != col['anchor_id']:
+                    elif col.get('assignment') and (cfg:=pool_effective_config(versions[tid],col['assignment'])):
+                        sub_map = compute_final_pool_scores(cfg, completed(db, submission['id'], col['anchor_id']))[1]
+                        val=sub_map.get(col['split_item_id']) if isinstance(sub_map, dict) else None
+                    elif col['question']['id'] != col['anchor_id'] and ':split:' not in str(col['question']['id']):
                         rr_direct=rr_rows.get(col['question']['id'])
                         val=rr_direct[0] if rr_direct else None
                     else:

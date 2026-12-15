@@ -1,5 +1,5 @@
 from reportlab.pdfgen.canvas import Canvas
-from .paper_fonts import FONT,font_name
+from .paper_fonts import FONT,font_name,is_times_family,split_latin_cjk,times_face
 import base64
 import math
 import re
@@ -124,10 +124,23 @@ def rule_markup(length,width):
     return f'<onDraw name="answerLine" label="{size:.4f}"/>'
 
 
-def inline(node,width,underlined=False):
+def _escape_times_text(text, bold=False, italic=False):
+    out=[]
+    face=times_face(bold, italic)
+    for chunk, is_latin in split_latin_cjk(text):
+        escaped=escape(chunk)
+        if is_latin and chunk:
+            out.append(f'<font name="{face}">{escaped}</font>')
+        else:
+            out.append(escaped)
+    return ''.join(out)
+
+
+def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False):
     if isinstance(node,str):
         pattern=r'(_(?:[ \t\xa0]*_)+|[ \t\xa0]{2,})' if underlined else r'(_(?:[ \t\xa0]*_)+)'
-        return ''.join(rule_markup(len(part)*(1.42 if '_' in part else .71),width) if i%2 else escape(part)
+        use_times=is_times_family(family)
+        return ''.join(rule_markup(len(part)*(1.42 if '_' in part else .71),width) if i%2 else (_escape_times_text(part, bold, italic) if use_times else escape(part))
                        for i,part in enumerate(re.split(pattern,node)))
     tag,attrs,children=node
     if tag=='span' and 'data-answer-line' in attrs:
@@ -141,8 +154,11 @@ def inline(node,width,underlined=False):
         encoded=base64.urlsafe_b64encode(text.encode()).decode()
         return styled_markup(f'<onDraw name="circledText" label="{encoded}"/>',css(attrs))
     style=css(attrs)
+    next_family=style.get('font-family', family)
+    next_bold=bold or tag in ('b','strong','th') or style.get('font-weight','').lower() in ('bold','bolder','600','700','800','900')
+    next_italic=italic or tag in ('i','em') or style.get('font-style','').lower() in ('italic','oblique')
     underline=tag=='u' or 'underline' in style.get('text-decoration','').lower()
-    content=''.join(inline(child,width,underlined or underline) for child in children)
+    content=''.join(inline(child,width,underlined or underline,next_family,next_bold,next_italic) for child in children)
     if tag=='br':return '<br/>'
     if tag in ('b','strong','th'):content='<b>'+content+'</b>'
     if tag in ('i','em'):content='<i>'+content+'</i>'
@@ -197,17 +213,18 @@ def list_label(number,kind):
     return (out.upper() if kind in ('A','I') else out)+'.'
 
 
-def flowables(html,width,font_size=9,leading=13):
+def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
     if len(html)>100000:raise TemplateValidationError('单题富文本过长')
     if not math.isfinite(width) or width<=0:raise TemplateValidationError('富文本区域宽度无效')
     parser=Parser();parser.feed(html)
-    base=ParagraphStyle('answer',fontName=FONT,fontSize=font_size,leading=leading,wordWrap='CJK',autoLeading='max')
+    base=ParagraphStyle('answer',fontName=font_name(font_family),fontSize=font_size,leading=leading,wordWrap='CJK',autoLeading='max')
     blocks={'p','div','table','ul','ol','li','h1','h2','h3','h4','h5','h6'}
     def paragraph(node,available,inherited=None,bullet=None,indent=0):
         inherited=inherited or {};attrs={} if isinstance(node,str) else node[1];own=css(attrs)
         combined={**inherited,**own}
         size=points(combined['font-size'],6,36,'字号') if 'font-size' in combined else font_size
-        family=font_name(combined.get('font-family'))
+        raw_family=combined.get('font-family') or font_family
+        family=font_name(raw_family)
         left=points(own.get('margin-left','0'),0,144,'左缩进')+indent
         right=points(own.get('margin-right','0'),0,144,'右缩进')
         first=points(combined.get('text-indent','0'),-72,144,'首行缩进')
@@ -220,13 +237,15 @@ def flowables(html,width,font_size=9,leading=13):
         style=ParagraphStyle('row',parent=base,fontName=family,fontSize=size,leading=line_height,autoLeading='' if exact else 'max',
                              alignment={'left':TA_LEFT,'center':TA_CENTER,'right':TA_RIGHT,'justify':TA_JUSTIFY}[align],leftIndent=left,rightIndent=right,firstLineIndent=first,
                              bulletFontName=family,bulletFontSize=size,bulletIndent=max(0,left-indent))
-        content=styled_markup(inline(node,available-left-right,'underline' in inherited.get('text-decoration','')), {key:value for key,value in inherited.items() if key in INLINE_PROPERTIES})
+        inline_bold=combined.get('font-weight','').lower() in ('bold','bolder','600','700','800','900')
+        inline_italic=combined.get('font-style','').lower() in ('italic','oblique')
+        content=styled_markup(inline(node,available-left-right,'underline' in inherited.get('text-decoration',''),raw_family,inline_bold,inline_italic), {key:value for key,value in inherited.items() if key in INLINE_PROPERTIES})
         result=AnswerParagraph(content or ' ',style,bulletText=bullet)
         for i,frag in enumerate(result.frags):
             cb=getattr(frag,'cbDefn',None)
             if not cb:continue
             if getattr(cb,'name',None)=='answerLine':
-                cb.kind='img';cb.image=_RULE_PIXEL;cb.height=.75;cb.valign=-1
+                cb.kind='img';cb.image=_RULE_PIXEL;cb.height=.38;cb.valign=-1
                 if cb.label=='end':
                     cb.width=0
                     if i+1==len(result.frags) or not hasattr(result.frags[i+1],'lineBreak'):frag.lineBreak=True
@@ -312,13 +331,13 @@ def flowables(html,width,font_size=9,leading=13):
     return visit(parser.root)
 
 
-def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13,allow_overflow=False):
+def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13,font_family='OMP Sans',allow_overflow=False):
     if not math.isfinite(height) or height<0:
         if not allow_overflow:raise TemplateValidationError('富文本区域高度无效')
         height=0
     used=0
     avail_h=10000*mm if allow_overflow else height
-    for flow in flowables(html,width,font_size,leading):
+    for flow in flowables(html,width,font_size,leading,font_family):
         _,needed=flow.wrap(width,avail_h if allow_overflow else max(0,height-used))
         if not allow_overflow and used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         if canvas is not None:flow.drawOn(canvas,x,top-used-needed)

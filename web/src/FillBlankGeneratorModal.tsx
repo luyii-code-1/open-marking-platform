@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { DeleteOutlined, HolderOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
-import { Checkbox, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tag, Typography } from 'antd'
+import { DeleteOutlined, FontSizeOutlined, HolderOutlined, LineOutlined, MinusOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Alert, Checkbox, Dropdown, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import type { Question } from './api'
 import {
@@ -12,7 +12,10 @@ import {
   extractBlankTreeQuestionNumbers,
   formatSubLabel,
   makeBlankCard,
+  makePureLineCard,
+  makeTextCard,
   type BlankCard,
+  type BlankCardKind,
   type BlankContStyle,
   type BlankGroup,
   type BlankRow,
@@ -28,6 +31,13 @@ export { buildFillBlankHtml, buildTreeFillBlankHtml, formatSubLabel }
 export type { BlankCard, BlankGroup, BlankRow, BlankTreeConfig, DetectedBlankNumbers, FillBlankConfig, FillBlankItem, SubBlankStyle }
 
 const { Text } = Typography
+
+const LEADING_PRESETS = [
+  { label: '紧凑 24pt', value: 24 },
+  { label: '标准 30pt', value: 30 },
+  { label: '宽松 36pt', value: 36 },
+  { label: '大行距 44pt', value: 44 },
+]
 
 export function FillBlankGeneratorModal({
   open,
@@ -102,8 +112,14 @@ export function FillBlankGeneratorModal({
     })
   }
 
-  function addCardToRow(groupId: string, rowId: string) {
-    const created = makeBlankCard(config.defaultLengthMm)
+  function createCardByKind(kind: BlankCardKind): BlankCard {
+    if (kind === 'text') return makeTextCard('文字说明')
+    if (kind === 'line') return makePureLineCard(config.defaultLengthMm)
+    return makeBlankCard(config.defaultLengthMm)
+  }
+
+  function addCardToRow(groupId: string, rowId: string, kind: BlankCardKind = 'question') {
+    const created = createCardByKind(kind)
     setConfig(prev => ({
       ...prev,
       groups: prev.groups.map(g =>
@@ -115,8 +131,33 @@ export function FillBlankGeneratorModal({
     setSelectedCardId(created.id)
   }
 
-  function addRowToGroup(groupId: string) {
-    const created = makeBlankCard(config.defaultLengthMm)
+  function insertRowAfter(groupId: string, rowId: string, kind: BlankCardKind = 'question') {
+    const created = createCardByKind(kind)
+    setConfig(prev => ({
+      ...prev,
+      groups: prev.groups.map(g => {
+        if (g.id !== groupId) return g
+        const idx = g.rows.findIndex(r => r.id === rowId)
+        const rows = [...g.rows]
+        rows.splice(idx >= 0 ? idx + 1 : rows.length, 0, { id: crypto.randomUUID(), cards: [created] })
+        return { ...g, rows }
+      }),
+    }))
+    setSelectedCardId(created.id)
+  }
+
+  function removeRow(groupId: string, rowId: string) {
+    setConfig(prev => ({
+      ...prev,
+      groups: prev.groups.map(g => {
+        if (g.id !== groupId || g.rows.length <= 1) return g
+        return { ...g, rows: g.rows.filter(r => r.id !== rowId) }
+      }),
+    }))
+  }
+
+  function addRowToGroup(groupId: string, kind: BlankCardKind = 'question') {
+    const created = createCardByKind(kind)
     setConfig(prev => ({
       ...prev,
       groups: prev.groups.map(g =>
@@ -145,8 +186,9 @@ export function FillBlankGeneratorModal({
   }
 
   function addGroup() {
+    const questionCount = allCards.filter(x => (x.card.kind || 'question') === 'question').length
     const nextNum = config.mode === 'continuous'
-      ? config.startNumber + allCards.length
+      ? config.startNumber + questionCount
       : (Number(config.groups[config.groups.length - 1]?.titlePrefix.replace(/[^\d]/g, '')) || config.startNumber) + 1
     const prefix = config.mode === 'dotted' ? String(nextNum) : `${nextNum}.`
     const created = makeBlankCard(config.defaultLengthMm)
@@ -228,16 +270,19 @@ export function FillBlankGeneratorModal({
     window.addEventListener('pointerup', onUp)
   }
 
+  const questionCardsCount = allCards.filter(x => (x.card.kind || 'question') === 'question').length
   const nextGroupNumber = config.mode === 'continuous'
-    ? config.startNumber + allCards.length
+    ? config.startNumber + questionCardsCount
     : (Number(config.groups[config.groups.length - 1]?.titlePrefix.replace(/[^\d]/g, '')) || config.startNumber) + 1
+  const lineHeightMm = Math.round(((config.lineHeightPt * 25.4) / 72) * 10) / 10
 
   return (
     <Modal
-      title="卡片式填空生成器"
+      title="卡片式填空制版器"
       open={open}
       onCancel={onCancel}
-      width={860}
+      width="min(1180px, 94vw)"
+      style={{ top: 20 }}
       destroyOnClose={false}
       footer={
         <Space wrap>
@@ -341,42 +386,68 @@ export function FillBlankGeneratorModal({
               onChange={v => v !== null && setConfig(prev => ({ ...prev, defaultLengthMm: v }))}
             />
           </label>
-          <label className="fill-gen-field">
-            <span>默认行高 / 段距（pt）</span>
-            <Space size={4}>
-              <InputNumber
+          <div className="fill-gen-field" style={{ justifyContent: 'center' }}>
+            <Space size={8}>
+              <Switch
                 size="small"
-                min={12}
-                max={72}
-                style={{ width: 64 }}
-                value={config.lineHeightPt}
-                onChange={v => v !== null && setConfig(prev => ({ ...prev, lineHeightPt: v }))}
+                checked={config.hangIndent}
+                onChange={hangIndent => setConfig(prev => ({ ...prev, hangIndent }))}
               />
-              <InputNumber
-                size="small"
-                min={0}
-                max={36}
-                style={{ width: 58 }}
-                value={config.afterPt}
-                onChange={v => v !== null && setConfig(prev => ({ ...prev, afterPt: v }))}
-              />
+              <Text style={{ fontSize: 12 }}>换行自动悬挂缩进</Text>
             </Space>
-          </label>
+          </div>
         </div>
 
-        <Space wrap style={{ justifyContent: 'space-between' }}>
-          <Space size={10}>
-            <Switch
-              size="small"
-              checked={config.hangIndent}
-              onChange={hangIndent => setConfig(prev => ({ ...prev, hangIndent }))}
-            />
-            <Text style={{ fontSize: 12 }}>换行自动悬挂缩进</Text>
-          </Space>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            提示：拖动卡片可调序或换行，拖动卡片右边竖线可直观拉长/缩短横线，点击末尾 [+] 即时加空。
-          </Text>
-        </Space>
+        <Alert
+          type="info"
+          showIcon
+          className="fill-gen-leading-banner"
+          message={
+            <div className="fill-gen-leading-row">
+              <Space wrap size={8}>
+                <strong>行距与书写空间设置</strong>
+                <InputNumber
+                  size="small"
+                  min={12}
+                  max={72}
+                  style={{ width: 98 }}
+                  addonBefore="行距"
+                  addonAfter="pt"
+                  value={config.lineHeightPt}
+                  onChange={v => v !== null && setConfig(prev => ({ ...prev, lineHeightPt: v }))}
+                />
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>约 {lineHeightMm} mm / 行</Tag>
+                <InputNumber
+                  size="small"
+                  min={0}
+                  max={36}
+                  style={{ width: 98 }}
+                  addonBefore="段距"
+                  addonAfter="pt"
+                  value={config.afterPt}
+                  onChange={v => v !== null && setConfig(prev => ({ ...prev, afterPt: v }))}
+                />
+              </Space>
+              <Space wrap size={4}>
+                {LEADING_PRESETS.map(p => (
+                  <Button
+                    key={p.value}
+                    size="small"
+                    type={config.lineHeightPt === p.value ? 'primary' : 'default'}
+                    onClick={() => setConfig(prev => ({ ...prev, lineHeightPt: p.value }))}
+                  >
+                    {p.label}
+                  </Button>
+                ))}
+              </Space>
+            </div>
+          }
+          description="说明：行距决定每行横线上方的手写空白高度（建议 28–36 pt，默认 30 pt ≈ 10.6 mm）；每行右侧“单行行距”可为当前行单独加高或调窄，段距控制行与行之间的额外空隙。"
+        />
+
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          提示：点击每行末尾 [+] 可选择添加「题目（题号+横线）」「纯文字」或「纯横线」；点击行末「+ 插行」可在该行下方插入新行，拖动卡片可调序/换行。
+        </Text>
 
         <div className="fill-tree-paper" aria-label="树状填空卡片编辑区">
           {config.groups.map((group, gIdx) => (
@@ -397,12 +468,12 @@ export function FillBlankGeneratorModal({
                   )}
                   <Tag style={{ marginInlineEnd: 0 }}>
                     {config.mode === 'continuous'
-                      ? `第 ${gIdx + 1} 组（共 ${group.rows.reduce((s, r) => s + r.cards.length, 0)} 空）`
+                      ? `第 ${gIdx + 1} 组（共 ${group.rows.reduce((s, r) => s + r.cards.filter(c => (c.kind || 'question') === 'question').length, 0)} 题）`
                       : `${group.titlePrefix || gIdx + 1} · ${group.rows.length} 行`}
                   </Tag>
                 </Space>
                 <Space size={4}>
-                  <Button size="small" onClick={() => addRowToGroup(group.id)}>+ 换行</Button>
+                  <Button size="small" onClick={() => addRowToGroup(group.id)}>+ 末尾加行</Button>
                   {config.groups.length > 1 && (
                     <Button
                       size="small"
@@ -438,6 +509,7 @@ export function FillBlankGeneratorModal({
                           : config.hangIndent && <span className="fill-tree-row-indent" title="自动悬挂缩进" />
                       )}
                       {row.cards.map(card => {
+                        const kind = card.kind || 'question'
                         const cardLabel = labels.get(card.id) || ''
                         const isSel = selectedEntry?.card.id === card.id
                         const barPx = Math.max(24, Math.min(220, Math.round((card.lengthMm || 26) * 2.1)))
@@ -445,7 +517,7 @@ export function FillBlankGeneratorModal({
                           <div
                             key={card.id}
                             draggable
-                            className={`fill-blank-card${isSel ? ' is-selected' : ''}`}
+                            className={`fill-blank-card is-kind-${kind}${isSel ? ' is-selected' : ''}`}
                             onClick={() => setSelectedCardId(card.id)}
                             onDragStart={e => {
                               e.stopPropagation()
@@ -463,52 +535,89 @@ export function FillBlankGeneratorModal({
                             }}
                           >
                             <HolderOutlined style={{ fontSize: 11, color: '#94a3b8' }} />
-                            <span className="fill-blank-card-label">
-                              {cardLabel}{card.prefixText}
-                            </span>
-                            <span
-                              className={`fill-blank-card-line${card.fillEnd ? ' is-end' : ''}`}
-                              style={card.fillEnd ? undefined : { width: barPx }}
-                              title={card.fillEnd ? '铺满行末' : `${card.lengthMm} mm`}
-                            />
-                            {card.suffixText && <span className="fill-blank-card-label">{card.suffixText}</span>}
-                            <span
-                              className="fill-blank-card-handle"
-                              title="左右拖动调整横线长度"
-                              onPointerDown={e => startResizeCardWidth(e, card)}
-                            />
+                            {kind === 'text' ? (
+                              <>
+                                <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px' }}>文字</Tag>
+                                <span className="fill-blank-card-label">{card.text || '（空文字）'}</span>
+                              </>
+                            ) : (
+                              <>
+                                {kind === 'line' && (
+                                  <Tag color="default" style={{ marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px' }}>纯横线</Tag>
+                                )}
+                                <span className="fill-blank-card-label">
+                                  {cardLabel}{card.prefixText}
+                                </span>
+                                <span
+                                  className={`fill-blank-card-line${card.fillEnd ? ' is-end' : ''}`}
+                                  style={card.fillEnd ? undefined : { width: barPx }}
+                                  title={card.fillEnd ? '铺满行末' : `${card.lengthMm} mm`}
+                                />
+                                {card.suffixText && <span className="fill-blank-card-label">{card.suffixText}</span>}
+                                <span
+                                  className="fill-blank-card-handle"
+                                  title="左右拖动调整横线长度"
+                                  onPointerDown={e => startResizeCardWidth(e, card)}
+                                />
+                              </>
+                            )}
                           </div>
                         )
                       })}
-                      <button
-                        type="button"
-                        className="fill-tree-add-card"
-                        aria-label="在此处添加填空卡片"
-                        onClick={() => addCardToRow(group.id, row.id)}
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{
+                          items: [
+                            { key: 'question', icon: <LineOutlined />, label: '题目（题号 + 横线）' },
+                            { key: 'text', icon: <FontSizeOutlined />, label: '纯文字' },
+                            { key: 'line', icon: <MinusOutlined />, label: '纯横线（不占题号）' },
+                          ],
+                          onClick: ({ key }) => addCardToRow(group.id, row.id, key as BlankCardKind),
+                        }}
                       >
-                        <PlusOutlined />
-                      </button>
+                        <button
+                          type="button"
+                          className="fill-tree-add-card"
+                          aria-label="在此行添加题目、文字或纯横线"
+                        >
+                          <PlusOutlined />
+                        </button>
+                      </Dropdown>
                     </div>
                     <Space size={4}>
-                      <InputNumber
-                        size="small"
-                        min={12}
-                        max={72}
-                        style={{ width: 64 }}
-                        aria-label="本行行高"
-                        value={row.lineHeightPt ?? config.lineHeightPt}
-                        onChange={v => {
-                          if (v === null) return
-                          setConfig(prev => ({
-                            ...prev,
-                            groups: prev.groups.map(g =>
-                              g.id === group.id
-                                ? { ...g, rows: g.rows.map(r => (r.id === row.id ? { ...r, lineHeightPt: v } : r)) }
-                                : g,
-                            ),
-                          }))
-                        }}
-                      />
+                      <Tooltip title="单独调整这一行的行高（pt），默认跟随全局行距">
+                        <InputNumber
+                          size="small"
+                          min={12}
+                          max={72}
+                          style={{ width: 98 }}
+                          addonBefore="行距"
+                          addonAfter="pt"
+                          aria-label="本行行高"
+                          value={row.lineHeightPt ?? config.lineHeightPt}
+                          onChange={v => {
+                            if (v === null) return
+                            setConfig(prev => ({
+                              ...prev,
+                              groups: prev.groups.map(g =>
+                                g.id === group.id
+                                  ? { ...g, rows: g.rows.map(r => (r.id === row.id ? { ...r, lineHeightPt: v } : r)) }
+                                  : g,
+                              ),
+                            }))
+                          }}
+                        />
+                      </Tooltip>
+                      <Tooltip title="在此行正下方插入新行">
+                        <Button size="small" onClick={() => insertRowAfter(group.id, row.id)}>
+                          + 插行
+                        </Button>
+                      </Tooltip>
+                      {group.rows.length > 1 && (
+                        <Tooltip title="删除本行">
+                          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeRow(group.id, row.id)} />
+                        </Tooltip>
+                      )}
                     </Space>
                   </div>
                 )
@@ -540,60 +649,89 @@ export function FillBlankGeneratorModal({
           </div>
         </div>
 
-        {selectedEntry && (
-          <div className="fill-card-inspector">
-            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-              当前选中：{labels.get(selectedEntry.card.id) || '无标号'}
-            </Tag>
-            <Input
-              size="small"
-              style={{ width: 92 }}
-              placeholder="自定义标号"
-              value={selectedEntry.card.customLabel ?? ''}
-              onChange={e => updateCard(selectedEntry.card.id, { customLabel: e.target.value })}
-            />
-            <Input
-              size="small"
-              style={{ width: 88 }}
-              placeholder="空前文字"
-              value={selectedEntry.card.prefixText}
-              onChange={e => updateCard(selectedEntry.card.id, { prefixText: e.target.value })}
-            />
-            <InputNumber
-              size="small"
-              min={6}
-              max={160}
-              disabled={!!selectedEntry.card.fillEnd}
-              style={{ width: 86 }}
-              addonAfter="mm"
-              value={selectedEntry.card.lengthMm}
-              onChange={v => v !== null && updateCard(selectedEntry.card.id, { lengthMm: v })}
-            />
-            <Checkbox
-              checked={!!selectedEntry.card.fillEnd}
-              onChange={e => updateCard(selectedEntry.card.id, { fillEnd: e.target.checked })}
-            >
-              铺满行末
-            </Checkbox>
-            <Input
-              size="small"
-              style={{ width: 88 }}
-              placeholder="空后文字"
-              value={selectedEntry.card.suffixText}
-              onChange={e => updateCard(selectedEntry.card.id, { suffixText: e.target.value })}
-            />
-            {allCards.length > 1 && (
-              <Button
+        {selectedEntry && (() => {
+          const kind = selectedEntry.card.kind || 'question'
+          return (
+            <div className="fill-card-inspector">
+              <Tag color={kind === 'text' ? 'geekblue' : kind === 'line' ? 'default' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                {kind === 'text' ? '当前选中：纯文字' : kind === 'line' ? '当前选中：纯横线' : `当前选中：${labels.get(selectedEntry.card.id) || '无标号'}`}
+              </Tag>
+              <Select<BlankCardKind>
                 size="small"
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => removeCard(selectedEntry.card.id)}
-              >
-                删除此空
-              </Button>
-            )}
-          </div>
-        )}
+                style={{ width: 132 }}
+                value={kind}
+                onChange={nextKind => updateCard(selectedEntry.card.id, {
+                  kind: nextKind,
+                  ...(nextKind === 'text' ? { text: selectedEntry.card.text || '文字说明' } : { lengthMm: selectedEntry.card.lengthMm || config.defaultLengthMm }),
+                })}
+                options={[
+                  { value: 'question', label: '题目（题号+横线）' },
+                  { value: 'text', label: '纯文字' },
+                  { value: 'line', label: '纯横线' },
+                ]}
+              />
+              {kind === 'text' ? (
+                <Input
+                  size="small"
+                  style={{ width: 280 }}
+                  placeholder="输入插入到该位置的文字"
+                  value={selectedEntry.card.text ?? ''}
+                  onChange={e => updateCard(selectedEntry.card.id, { text: e.target.value })}
+                />
+              ) : (
+                <>
+                  <Input
+                    size="small"
+                    style={{ width: 92 }}
+                    placeholder={kind === 'line' ? '可选前置标号' : '自定义标号'}
+                    value={selectedEntry.card.customLabel ?? ''}
+                    onChange={e => updateCard(selectedEntry.card.id, { customLabel: e.target.value })}
+                  />
+                  <Input
+                    size="small"
+                    style={{ width: 96 }}
+                    placeholder="空前文字"
+                    value={selectedEntry.card.prefixText}
+                    onChange={e => updateCard(selectedEntry.card.id, { prefixText: e.target.value })}
+                  />
+                  <InputNumber
+                    size="small"
+                    min={6}
+                    max={160}
+                    disabled={!!selectedEntry.card.fillEnd}
+                    style={{ width: 88 }}
+                    addonAfter="mm"
+                    value={selectedEntry.card.lengthMm}
+                    onChange={v => v !== null && updateCard(selectedEntry.card.id, { lengthMm: v })}
+                  />
+                  <Checkbox
+                    checked={!!selectedEntry.card.fillEnd}
+                    onChange={e => updateCard(selectedEntry.card.id, { fillEnd: e.target.checked })}
+                  >
+                    铺满行末
+                  </Checkbox>
+                  <Input
+                    size="small"
+                    style={{ width: 96 }}
+                    placeholder="空后文字"
+                    value={selectedEntry.card.suffixText}
+                    onChange={e => updateCard(selectedEntry.card.id, { suffixText: e.target.value })}
+                  />
+                </>
+              )}
+              {allCards.length > 1 && (
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  onClick={() => removeCard(selectedEntry.card.id)}
+                >
+                  删除此项
+                </Button>
+              )}
+            </div>
+          )
+        })()}
 
         <div className="fill-gen-preview-wrap">
           <div className="fill-gen-preview-head">
@@ -602,7 +740,7 @@ export function FillBlankGeneratorModal({
           </div>
           <div
             className="fill-gen-preview-sheet rich-editor"
-            style={{ width: Math.min(780, Math.round((availableWidthMm * 96) / 25.4)), maxWidth: '100%', fontSize: `${baseFontSize}pt` }}
+            style={{ width: Math.min(1040, Math.round((availableWidthMm * 96) / 25.4)), maxWidth: '100%', fontSize: `${baseFontSize}pt` }}
             dangerouslySetInnerHTML={{ __html: html || '<p style="color:#94a3b8">请添加填空卡片</p>' }}
           />
         </div>

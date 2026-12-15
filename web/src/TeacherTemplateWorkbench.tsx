@@ -23,6 +23,7 @@ import { initialNoteRegion, initialSubjectiveRegion, isOverlayNote, syncSubjecti
 import { autoResolveTemplateIssues } from './sheetAutoFix'
 import { subjectiveLayoutKey } from './subjectiveLayout'
 import { SubjectSpecialSettings } from './SubjectSpecialSettings'
+import { TemplateLayoutPanel } from './TemplateLayoutPanel'
 import { analyzeSubjectSections, isTechnologySubject } from './subjectSections'
 import { useUnsavedChanges } from './useNavigation'
 
@@ -607,28 +608,6 @@ export function TeacherTemplateWorkbench({
               />
             </Form.Item>
           )}
-          <div className="editor-form-grid">
-            <Form.Item label="正文字号（磅）" tooltip="题干与自定义文字字号">
-              <InputNumber
-                min={6}
-                max={36}
-                value={value.font_size ?? 9}
-                onChange={size => {
-                  if (size != null) change({ font_size: size, leading: Math.max(size, value.leading ?? 13) })
-                }}
-              />
-            </Form.Item>
-            <Form.Item label="文字行距（磅）">
-              <InputNumber
-                min={value.font_size ?? 9}
-                max={72}
-                value={value.leading ?? 13}
-                onChange={leading => {
-                  if (leading != null) change({ leading })
-                }}
-              />
-            </Form.Item>
-          </div>
           <Form.Item label="分栏底版">
             <Select
               value={value.column_frame ? 'framed' : 'classic'}
@@ -636,6 +615,7 @@ export function TeacherTemplateWorkbench({
               onChange={v => change({ column_frame: v === 'framed' })}
             />
           </Form.Item>
+          <Text type="secondary" style={{ fontSize: 12 }}>标题、版面文字、题号、主观题字体大小与安全留白请在「版面」选项卡统一设置。</Text>
         </div>
         <div className="editor-group">
           <div className="editor-group-title">考号、须知与底图</div>
@@ -923,6 +903,7 @@ export function TeacherTemplateWorkbench({
             }}
             items={[
               { key: 'setup', label: '底版', children: setup },
+              { key: 'layout', label: '版面', children: <TemplateLayoutPanel value={value} disabled={readOnly || saving} onChange={patch => change(patch)} /> },
               {
                 key: 'objective',
                 label: '选择题',
@@ -1239,7 +1220,7 @@ export function TeacherTemplateWorkbench({
                 }}
                 options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))}
               />
-              {!readOnly && pane !== 'notes' && pane !== 'objective' && pane !== 'answers' && pane !== 'special' && (
+              {!readOnly && pane !== 'notes' && pane !== 'objective' && pane !== 'answers' && pane !== 'special' && pane !== 'layout' && (
                 <Radio.Group
                   size="small"
                   value={forbiddenMode ? 'forbidden' : draw ? 'draw' : 'move'}

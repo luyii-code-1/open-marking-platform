@@ -2,6 +2,49 @@ import type { PrintNote, Question, Region, Template } from './api'
 
 export const SHEET_BODY_BOTTOM = 282
 export const HEADER_LINE_STEP = 3.4
+export const DEFAULT_SUBJECTIVE_INSET_X = 3.5
+
+export function subjectiveInsetXMm(template: Pick<Template, 'typography'>): number {
+  const raw = template.typography?.subjective_padding_x
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(1.5, Math.min(12, raw))
+  return DEFAULT_SUBJECTIVE_INSET_X
+}
+
+export function templateFontStack(template: Pick<Template, 'typography'>, kind: 'note' | 'subjective' = 'subjective'): string {
+  const raw = kind === 'note' ? template.typography?.note_font : template.typography?.subjective_font
+  const name = String(raw || 'Times New Roman').toLowerCase()
+  if (name.includes('times')) return '"Times New Roman", "OMP Serif", serif'
+  if (name.includes('serif') || name.includes('宋') || name.includes('仿宋')) return '"OMP Serif", serif'
+  return '"OMP Sans", "Microsoft YaHei", sans-serif'
+}
+
+export function templateFontSizePt(template: Pick<Template, 'font_size' | 'typography'>, kind: 'note' | 'subjective' = 'subjective'): number {
+  const raw = kind === 'note' ? template.typography?.note_size : template.typography?.subjective_size
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(6, Math.min(36, raw))
+  const fallback = template.font_size ?? 9
+  return Math.max(6, Math.min(36, fallback))
+}
+
+export function subjectiveRichTopPadMm(contentHtml: string | undefined, fontSizePt = 9, leadingPt = 13): number {
+  const html = String(contentHtml || '').trim()
+  if (!html) return 0
+  let firstLeading = leadingPt
+  const mAttr = /data-line-leading=["'](\d+(?:\.\d+)?)["']/i.exec(html)
+  if (mAttr) {
+    firstLeading = Math.max(fontSizePt, Number(mAttr[1]))
+  } else {
+    const mCss = /line-height\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)?/i.exec(html)
+    if (mCss) {
+      const val = Number(mCss[1]) * ((mCss[2] || '').toLowerCase() === 'px' ? 0.75 : 1)
+      firstLeading = Math.max(fontSizePt, val)
+    }
+  }
+  const hasBlank = html.includes('data-answer-line') || /_{2,}/.test(html)
+  const padPt = Math.max(0, (firstLeading - fontSizePt) * 0.65)
+  const padMm = padPt * 25.4 / 72
+  if (hasBlank) return Math.round(Math.max(2.8, Math.min(7.5, padMm)) * 1000) / 1000
+  return Math.round(Math.max(0, Math.min(5.5, padMm)) * 1000) / 1000
+}
 
 export function sheetBodyTop(template: Template, page: number, panel: number) {
   if ((template.layout_version || 2) >= 3 && (page !== 1 || panel !== 0)) return 35
@@ -116,7 +159,7 @@ export function trimNoteHtml(html: string): string {
 }
 
 let measureHost: HTMLDivElement | null = null
-export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 9, leadingPt = 13, trimEmpty = false): number {
+export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 9, leadingPt = 13, trimEmpty = false, fontFamilyCss = '"Times New Roman", "OMP Serif", serif'): number {
   const clean = trimEmpty ? trimNoteHtml(html) : String(html || '').trim()
   if (!clean) return 0
   const safeW = Math.max(12, widthMm)
@@ -146,7 +189,7 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
     const widthPx = safeW * 96 / 25.4
     measureHost.className = 'rich-editor paper-html-measure'
     measureHost.style.width = `${widthPx}px`
-    measureHost.style.fontFamily = '"OMP Sans", "Microsoft YaHei", sans-serif'
+    measureHost.style.fontFamily = fontFamilyCss
     measureHost.style.fontSize = `${fontSizePt}pt`
     measureHost.style.lineHeight = `${leadingPt}pt`
     measureHost.innerHTML = clean
@@ -181,25 +224,31 @@ export function subjectiveHeaderHeightMm(
 }
 
 export function subjectiveRequiredHeightMm(template: Template, question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'style' | 'lines' | 'cell_size'>, widthMm: number, overrideLines?: number): number {
-  const fontSize = template.font_size ?? 9
-  const leading = template.leading ?? 13
+  const fontSize = templateFontSizePt(template, 'subjective')
+  const leading = template.leading ?? Math.max(fontSize, 18)
+  const insetX = subjectiveInsetXMm(template)
+  const fontCss = templateFontStack(template, 'subjective')
   const showNumber = question.show_number !== false
   const label = String(question.print_label || question.number || '')
   const { headerTopMm, extraHeightMm } = subjectiveHeaderHeightMm(showNumber, label, question.note, widthMm)
-  const textHeight = question.content_html ? measureHtmlHeightMm(question.content_html, Math.max(6, widthMm - 3), fontSize, leading, true) : 0
+  const trimmedHtml = trimNoteHtml(question.content_html || '')
+  const textHeight = trimmedHtml ? measureHtmlHeightMm(trimmedHtml, Math.max(6, widthMm - 2 * insetX), fontSize, leading, true, fontCss) : 0
+  const topPad = trimmedHtml ? subjectiveRichTopPadMm(trimmedHtml, fontSize, leading) : 0
   const imageHeight = question.image_asset_id ? Math.max(0, question.image_height ?? 25) : 0
   const style = question.style || 'line'
   let answerHeight = 0
   if (style === 'line') {
     const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)))
-    answerHeight = lines * 7.2
+    answerHeight = lines * 8.5
   } else if (style === 'grid') {
     answerHeight = Math.max(4, Math.min(20, question.cell_size ?? 8))
   }
-  return Math.ceil((headerTopMm + 2.5 + extraHeightMm + textHeight + imageHeight + answerHeight) * 1000) / 1000
+  return Math.ceil((headerTopMm + 2.5 + extraHeightMm + topPad + textHeight + imageHeight + answerHeight) * 1000) / 1000
 }
 
 export function uniformSubjectiveWidths(template: Template): Template {
+  const noteSize = templateFontSizePt(template, 'note')
+  const noteFontCss = templateFontStack(template, 'note')
   const questions = (template.questions || []).map(q => q.type !== 'subjective' ? q : {
     ...q,
     regions: (q.regions || []).map(r => {
@@ -209,7 +258,7 @@ export function uniformSubjectiveWidths(template: Template): Template {
   })
   const print_notes = template.print_notes?.map(n => {
     const { left, width, top } = columnBounds(template, n.page, n.x)
-    const measured = Math.max(5.5, measureHtmlHeightMm(n.html, width, template.font_size ?? 9, template.leading ?? 13, true))
+    const measured = Math.max(5.5, measureHtmlHeightMm(n.html, width, noteSize, template.leading ?? 13, true, noteFontCss))
     const overlay = isOverlayNote(n)
     const y = overlay
       ? clamp(n.y, 0, Math.max(0, 297 - measured))

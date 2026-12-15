@@ -41,6 +41,11 @@ def issues(template,complete=False,*,require_answers=True):
     if template.get('notice_layout',1) not in (1,2):errors.append('须知排版无效')
     if template.get('print_style') not in (None,'standard-v2'):errors.append('印刷版式无效')
     if type(template.get('column_frame',False)) is not bool:errors.append('分栏底版设置无效')
+    if 'typography' in template and template['typography'] is not None:
+        try:
+            paper.validate_typography(template['typography'])
+        except TemplateValidationError as error:
+            errors.append(error.public_message)
     questions=template.get('questions',[])
     if not isinstance(questions,list) or any(not isinstance(q,dict) for q in questions):return errors+['题目应为对象列表']
     if complete and not questions:errors.append('至少创建一道题')

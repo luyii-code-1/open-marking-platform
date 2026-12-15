@@ -7,6 +7,8 @@ import {
   isOverlayNote,
   measureHtmlHeightMm,
   subjectiveRequiredHeightMm,
+  templateFontSizePt,
+  templateFontStack,
 } from './sheetRegions'
 
 export type ConflictTargetRef = {
@@ -174,7 +176,7 @@ export function analyzeTemplateConflicts(template: Template): TemplateConflictSu
     } else {
       boxes.push({ label: '版面文字', rect, ref })
     }
-    const needed = measureHtmlHeightMm(note.html, note.width, template.font_size ?? 9, template.leading ?? 13, true)
+    const needed = measureHtmlHeightMm(note.html, note.width, templateFontSizePt(template, 'note'), template.leading ?? 13, true, templateFontStack(template, 'note'))
     if (needed > note.height + 0.8) {
       addConflict({
         id: `note-overflow-${note.id}`,

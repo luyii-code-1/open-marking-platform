@@ -28,8 +28,12 @@ export type FillBlankConfig = {
   items: FillBlankItem[]
 }
 
+export type BlankCardKind = 'question' | 'text' | 'line'
+
 export type BlankCard = {
   id: string
+  kind?: BlankCardKind
+  text?: string
   prefixText: string
   lengthMm: number
   fillEnd?: boolean
@@ -171,10 +175,28 @@ export function buildFillBlankHtml(config: FillBlankConfig, baseFontSizePt = 9):
 
 export const makeBlankCard = (lengthMm = 26, customLabel?: string): BlankCard => ({
   id: crypto.randomUUID(),
+  kind: 'question',
   prefixText: '',
   lengthMm,
   suffixText: '',
   ...(customLabel !== undefined ? { customLabel } : {}),
+})
+
+export const makeTextCard = (text = '文字内容'): BlankCard => ({
+  id: crypto.randomUUID(),
+  kind: 'text',
+  text,
+  prefixText: '',
+  lengthMm: 0,
+  suffixText: '',
+})
+
+export const makePureLineCard = (lengthMm = 26): BlankCard => ({
+  id: crypto.randomUUID(),
+  kind: 'line',
+  prefixText: '',
+  lengthMm,
+  suffixText: '',
 })
 
 export function autoPackBlankRows(
@@ -191,17 +213,23 @@ export function autoPackBlankRows(
     if (!cards.length) return group
     const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
     const hangMm = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize, 0) * ptToMm : 0
-    const usableMm = Math.max(40, availableWidthMm - 6 - hangMm)
+    const usableMm = Math.max(40, availableWidthMm - 7 - hangMm)
     const rows: BlankRow[] = []
     let currentCards: BlankCard[] = []
     let usedMm = 0
 
     cards.forEach((card, idx) => {
+      const kind = card.kind || 'question'
       const label = labels.get(card.id) || ''
       const firstPrefix = idx === 0 && prefix ? prefix : ''
-      const textWidthMm = estimatePrefixWidthPt(`${firstPrefix}${label}${card.prefixText || ''}${card.suffixText || ''}`, fontSize) * ptToMm
-      const lineMm = card.fillEnd ? Math.max(24, card.lengthMm || config.defaultLengthMm || 26) : Math.max(4, card.lengthMm || 26)
-      const cardWidthMm = textWidthMm + lineMm
+      let cardWidthMm = 0
+      if (kind === 'text') {
+        cardWidthMm = estimatePrefixWidthPt(`${firstPrefix}${card.text || ''}`, fontSize) * ptToMm
+      } else {
+        const textWidthMm = estimatePrefixWidthPt(`${firstPrefix}${label}${card.prefixText || ''}${card.suffixText || ''}`, fontSize) * ptToMm
+        const lineMm = card.fillEnd ? Math.max(24, card.lengthMm || config.defaultLengthMm || 26) : Math.max(4, card.lengthMm || 26)
+        cardWidthMm = textWidthMm + lineMm
+      }
       const gapMm = currentCards.length ? 3.5 : 0
 
       if (currentCards.length > 0 && usedMm + gapMm + cardWidthMm > usableMm) {
@@ -213,7 +241,7 @@ export function autoPackBlankRows(
         usedMm += gapMm + cardWidthMm
       }
 
-      if (card.fillEnd) {
+      if (kind !== 'text' && card.fillEnd) {
         rows.push({ id: crypto.randomUUID(), cards: currentCards })
         currentCards = []
         usedMm = 0
@@ -244,7 +272,7 @@ export function buildContinuousGroupHtml(
     contStyle: 'dot',
     subStyle: 'half_paren',
     defaultLengthMm: lengthMm,
-    lineHeightPt: 26,
+    lineHeightPt: 30,
     afterPt: 4,
     fontSizePt: baseFontSizePt,
     hangIndent: true,
@@ -277,6 +305,14 @@ export function extractBlankTreeQuestionNumbers(config: BlankTreeConfig): Detect
     let subIdx = 0
     for (const row of group.rows) {
       for (const card of row.cards) {
+        const kind = card.kind || 'question'
+        if (kind === 'text') continue
+        if (kind === 'line') {
+          const customRaw = (card.customLabel || '').replace(/[.。．、:：\s\u00a0]+$/g, '').trim()
+          const customParsed = customRaw ? parseFlexibleQuestionNumber(customRaw) : null
+          if (customParsed !== null) pushNum(numMap, customParsed)
+          continue
+        }
         const customRaw = (card.customLabel || '').replace(/[.。．、:：\s\u00a0]+$/g, '').trim()
         const customParsed = customRaw ? parseFlexibleQuestionNumber(customRaw) : null
         if (customParsed !== null) {
@@ -307,7 +343,7 @@ export function createInitialBlankTree(
     contStyle: 'dot' as BlankContStyle,
     subStyle: 'half_paren' as SubBlankStyle,
     defaultLengthMm,
-    lineHeightPt: 26,
+    lineHeightPt: 30,
     afterPt: 4,
     hangIndent: true,
   }
@@ -409,6 +445,15 @@ export function computeTreeLabels(config: BlankTreeConfig): Map<string, string> 
     let subIdx = 0
     for (const row of group.rows) {
       for (const card of row.cards) {
+        const kind = card.kind || 'question'
+        if (kind === 'text') {
+          map.set(card.id, '')
+          continue
+        }
+        if (kind === 'line') {
+          map.set(card.id, card.customLabel?.trim() || '')
+          continue
+        }
         if (card.customLabel !== undefined && card.customLabel.trim() !== '') {
           map.set(card.id, card.customLabel.trim())
         } else if (config.mode === 'continuous') {
@@ -441,7 +486,7 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
 
   return flatRows
     .map(({ group, row, rowIdxInGroup }, flatIdx) => {
-      const leading = Math.max(fontSize, Math.min(72, Math.round(row.lineHeightPt ?? config.lineHeightPt ?? 26)))
+      const leading = Math.max(fontSize, Math.min(72, Math.round(row.lineHeightPt ?? config.lineHeightPt ?? 30)))
       const prefix = config.mode === 'hierarchical' ? group.titlePrefix.trim() : ''
       const hangPt = prefix && config.hangIndent ? estimatePrefixWidthPt(prefix, fontSize, 0) : 0
 
@@ -456,11 +501,16 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
       }
 
       const chunks = row.cards.map((card, cardIdx) => {
-        const sub = labels.get(card.id) || ''
+        const kind = card.kind || 'question'
         const parts: string[] = []
         if (config.mode === 'hierarchical' && rowIdxInGroup === 0 && cardIdx === 0 && prefix) {
           parts.push(escapeHtml(prefix))
         }
+        if (kind === 'text') {
+          if (card.text) parts.push(escapeHtml(card.text))
+          return parts.join('')
+        }
+        const sub = labels.get(card.id) || ''
         if (sub) parts.push(escapeHtml(sub))
         if (card.prefixText) parts.push(escapeHtml(card.prefixText))
         parts.push(answerLineHtml(card))

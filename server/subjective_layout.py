@@ -28,13 +28,25 @@ def trim_note_html(html):
 
 def required_height(question,width,template,*,for_validation=False):
     from .objective_groups import subjective_header_height
-    from .paper import text_layout_options
+    from .paper import resolve_typography, subjective_rich_top_pad_mm, text_layout_options
     if width<=6:raise TemplateValidationError('主观题区域过窄')
+    typo = resolve_typography(template)
+    inset_x = typo['subjective_padding_x']
     show_number = question.get('show_number', True)
     number_label = str(question.get('print_label') or question.get('number') or '')
-    header_top, note_extra = subjective_header_height(show_number, number_label, question.get('note', ''), width)
+    header_top, note_extra = subjective_header_height(
+        show_number,
+        number_label,
+        question.get('note', ''),
+        width,
+        typo['subjective_number_size'],
+        typo['subjective_number_font'],
+        typo['subjective_font'],
+    )
     content_html = trim_note_html(question.get('content_html', ''))
-    text=layout(content_html,(width-3)*mm,10000*mm,**text_layout_options(template))/mm if content_html else 0
+    subj_opts = text_layout_options(template, 'subjective')
+    text=layout(content_html,max(1.0,width-2*inset_x)*mm,10000*mm,**subj_opts)/mm if content_html else 0
+    top_pad = 0.0 if for_validation else subjective_rich_top_pad_mm(content_html, subj_opts['font_size'], subj_opts['leading'])
     image=question.get('image_height',25) if question.get('image_asset_id') else 0
     if not isinstance(image,(int,float)) or not math.isfinite(image) or image<0:raise TemplateValidationError('插图高度无效')
     style=question.get('style','line')
@@ -42,9 +54,9 @@ def required_height(question,width,template,*,for_validation=False):
     if style=='line':
         lines=question.get('lines',5)
         if type(lines) is not int or not 1<=lines<=100:raise TemplateValidationError('横线行数应为1至100')
-        answer=(lines-1)*7.2 if for_validation else lines*7.2
+        answer=(lines-1)*7.2 if for_validation else lines*8.5
     elif style=='grid':answer=question.get('cell_size',8)
-    return math.ceil((header_top+2.5+note_extra+text+image+answer)*1000)/1000
+    return math.ceil((header_top+2.5+note_extra+top_pad+text+image+answer)*1000)/1000
 
 
 def note_required_height(note, width, template):
@@ -53,7 +65,7 @@ def note_required_height(note, width, template):
     html = trim_note_html(raw)
     if not html:
         return 5.5
-    measured = layout(html, max(6.0, float(width)) * mm, 10000 * mm, **text_layout_options(template)) / mm
+    measured = layout(html, max(6.0, float(width)) * mm, 10000 * mm, **text_layout_options(template, 'note')) / mm
     return round(max(5.5, measured + 0.3), 3)
 
 

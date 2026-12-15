@@ -21,7 +21,7 @@ import { formatQuestionRanges, questionNumberStr } from './questionNumbers'
 import type { QuestionMetaPatch } from './sheetEditing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Alert, App, Badge, Divider, Input, InputNumber, Modal, Popover, Radio, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Badge, Checkbox, Divider, Input, InputNumber, Modal, Popover, Radio, Segmented, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import {
   EditorHistory,
@@ -307,10 +307,14 @@ export function RichEditor({
   const lastHtml = useRef('')
   const composing = useRef(false)
   const editingEnclosureRef = useRef<HTMLElement | null>(null)
+  const editingLineRef = useRef<HTMLElement | null>(null)
   const history = useRef(new EditorHistory<Snapshot>())
 
-  const [length, setLength] = useState(30)
+  const [length, setLength] = useState(20)
   const [lineCount, setLineCount] = useState(1)
+  const [lineInsertMode, setLineInsertMode] = useState<'inline' | 'lines'>('inline')
+  const [lineFillEnd, setLineFillEnd] = useState(false)
+  const [editingLine, setEditingLine] = useState(false)
   const [lineNumber, setLineNumber] = useState('none')
   const [numberStart, setNumberStart] = useState(1)
   const [font, setFont] = useState('')
@@ -382,12 +386,94 @@ export function RichEditor({
     }
   }, [])
 
+  function placeCaretAdjacentToAtomic(token: HTMLElement, side: 'before' | 'after', commit = false) {
+    const root = editor.current
+    if (!root || !root.contains(token) || !token.parentNode) return
+    let textNode: Text | null = null
+    let offset = 0
+    if (side === 'before') {
+      const prev = token.previousSibling
+      if (prev && prev.nodeType === Node.TEXT_NODE) {
+        textNode = prev as Text
+        offset = textNode.length
+      } else {
+        textNode = document.createTextNode('\u200b')
+        token.parentNode.insertBefore(textNode, token)
+        offset = 0
+      }
+    } else {
+      const next = token.nextSibling
+      if (next && next.nodeType === Node.TEXT_NODE) {
+        textNode = next as Text
+        offset = textNode.data === '\u200b' ? 1 : 0
+      } else {
+        textNode = document.createTextNode('\u200b')
+        token.parentNode.insertBefore(textNode, token.nextSibling)
+        offset = 1
+      }
+    }
+    const range = document.createRange()
+    range.setStart(textNode, Math.min(offset, textNode.length))
+    range.collapse(true)
+    root.focus({ preventScroll: true })
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    lastRange.current = range.cloneRange()
+    if (commit) changed()
+  }
+
+  function adjacentAtomic(range: Range, direction: 'prev' | 'next'): HTMLElement | null {
+    const root = editor.current
+    if (!root || !range.collapsed) return null
+    const container = range.startContainer
+    const offset = range.startOffset
+    if (container.nodeType === Node.TEXT_NODE) {
+      const txt = container as Text
+      const beforeText = txt.data.slice(0, offset).replace(/[\u200b\ufeff]/g, '')
+      const afterText = txt.data.slice(offset).replace(/[\u200b\ufeff]/g, '')
+      if (direction === 'prev' && beforeText === '') {
+        let sib = txt.previousSibling
+        while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
+          sib = sib.previousSibling
+        }
+        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+      }
+      if (direction === 'next' && afterText === '') {
+        let sib = txt.nextSibling
+        while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
+          sib = sib.nextSibling
+        }
+        if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+      }
+      return null
+    }
+    if (container.nodeType === Node.ELEMENT_NODE) {
+      const el = container as Element
+      const atomicHost = el.closest<HTMLElement>('[data-answer-line],[data-enclosed-text]')
+      if (atomicHost && root.contains(atomicHost)) return atomicHost
+      const idx = direction === 'prev' ? offset - 1 : offset
+      let sib = idx >= 0 && idx < el.childNodes.length ? el.childNodes[idx] : null
+      while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.textContent || '').replace(/[\u200b\ufeff]/g, '')) {
+        sib = direction === 'prev' ? sib.previousSibling : sib.nextSibling
+      }
+      if (sib instanceof HTMLElement && (sib.dataset.answerLine || sib.dataset.enclosedText)) return sib
+    }
+    return null
+  }
+
   function remember() {
     const root = editor.current
     const selection = window.getSelection()
     if (!root || !selection?.rangeCount) return
     const range = selection.getRangeAt(0)
     if (!root.contains(range.commonAncestorContainer)) return
+    const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE ? (range.startContainer as Element) : range.startContainer.parentElement
+    const insideAtomic = startEl?.closest<HTMLElement>('[data-answer-line],[data-enclosed-text]')
+    if (range.collapsed && insideAtomic && root.contains(insideAtomic) && document.activeElement === root) {
+      placeCaretAdjacentToAtomic(insideAtomic, 'after')
+      return
+    }
     lastRange.current = range.cloneRange()
     let anchor: Node = range.startContainer
     if (anchor.nodeType === Node.ELEMENT_NODE && anchor.childNodes[range.startOffset]) {
@@ -596,16 +682,22 @@ export function RichEditor({
     if (targetCell) {
       range.selectNodeContents(targetCell)
       range.collapse(true)
-    } else if (last) {
-      if (last instanceof HTMLElement && ['P', 'DIV'].includes(last.tagName)) {
-        range.selectNodeContents(last)
-        range.collapse(false)
-      } else {
-        range.setStartAfter(last)
-        range.collapse(true)
+      select(range)
+    } else if (last instanceof HTMLElement && (last.dataset.answerLine || last.dataset.enclosedText)) {
+      changed()
+      placeCaretAdjacentToAtomic(last, 'after')
+    } else {
+      if (last) {
+        if (last instanceof HTMLElement && ['P', 'DIV'].includes(last.tagName)) {
+          range.selectNodeContents(last)
+          range.collapse(false)
+        } else {
+          range.setStartAfter(last)
+          range.collapse(true)
+        }
       }
+      select(range)
     }
-    select(range)
   }
 
   function insertText(text: string) {
@@ -921,7 +1013,56 @@ export function RichEditor({
     setOpenPopover(null)
   }
 
-  function insertLines() {
+  function insertInlineLine(len: number | 'end') {
+    insert(answerLine(document, len).outerHTML)
+    setOpenPopover(null)
+  }
+
+  function applyLineAction() {
+    const root = editor.current
+    const target = editingLineRef.current
+    if (editingLine && target && root?.contains(target)) {
+      const next = answerLine(document, lineFillEnd ? 'end' : length)
+      target.replaceWith(next)
+      editingLineRef.current = null
+      setEditingLine(false)
+      setOpenPopover(null)
+      changed()
+      placeCaretAdjacentToAtomic(next, 'after')
+      fitLines(root)
+      return
+    }
+    if (lineInsertMode === 'inline') {
+      insertInlineLine(lineFillEnd ? 'end' : length)
+      return
+    }
+    insertLines(lineFillEnd)
+  }
+
+  function removeEditingLine() {
+    const root = editor.current
+    const target = editingLineRef.current
+    if (!target || !root?.contains(target)) return
+    const prev = target.previousSibling
+    const next = target.nextSibling
+    target.remove()
+    editingLineRef.current = null
+    setEditingLine(false)
+    setOpenPopover(null)
+    const range = document.createRange()
+    if (next && next.nodeType === Node.TEXT_NODE) {
+      range.setStart(next, 0)
+    } else if (prev && prev.nodeType === Node.TEXT_NODE) {
+      range.setStart(prev, (prev as Text).length)
+    } else {
+      range.selectNodeContents(root)
+      range.collapse(false)
+    }
+    range.collapse(true)
+    select(range)
+  }
+
+  function insertLines(fillEnd = false) {
     const fragment = document.createElement('div'),
       count = Math.max(1, Math.min(100, Math.trunc(lineCount || 1)))
     for (let index = 0; index < count; index++) {
@@ -930,7 +1071,7 @@ export function RichEditor({
         const number = numberStart + index
         line.append(lineNumber === 'circle' && number >= 1 && number <= 20 ? String.fromCodePoint(0x2460 + number - 1) : lineNumber === 'dot' ? number + '. ' : `（${number}）`)
       }
-      line.append(answerLine(document, length))
+      line.append(answerLine(document, fillEnd ? 'end' : length))
       fragment.append(line)
     }
     insert(fragment.innerHTML)
@@ -1246,38 +1387,87 @@ export function RichEditor({
   )
 
   const linePanel = (
-    <Space direction="vertical" className="rich-tool-panel">
-      <Space wrap>
-        <label>
-          长度（毫米）
-          <InputNumber size="small" min={1} max={400} value={length} onChange={value => { if (value !== null) setLength(value) }} />
-        </label>
-        <label>
-          行数
-          <InputNumber size="small" min={1} max={100} precision={0} value={lineCount} onChange={value => { if (value !== null) setLineCount(value) }} />
-        </label>
-      </Space>
-      <Space wrap>
-        <Select
+    <Space direction="vertical" size={8} className="rich-tool-panel" style={{ minWidth: 300 }}>
+      {editingLine ? (
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>正在编辑选中的横线（双击可随时修改）</Tag>
+      ) : (
+        <div>
+          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+            一键插入行内短横线（光标处不换行）
+          </Typography.Text>
+          <Space wrap size={4}>
+            {[12, 20, 30, 45].map(mm => (
+              <Button key={mm} size="small" onMouseDown={preserve} onClick={() => insertInlineLine(mm)}>
+                短线 {mm}mm
+              </Button>
+            ))}
+            <Button size="small" onMouseDown={preserve} onClick={() => insertInlineLine('end')}>
+              铺满行末
+            </Button>
+          </Space>
+        </div>
+      )}
+      <Divider style={{ margin: '2px 0' }} />
+      {!editingLine && (
+        <Segmented<'inline' | 'lines'>
           size="small"
-          aria-label="答题线编号样式"
-          value={lineNumber}
+          value={lineInsertMode}
+          onChange={setLineInsertMode}
           options={[
-            { value: 'none', label: '无编号' },
-            { value: 'paren', label: '（1）' },
-            { value: 'circle', label: '①' },
-            { value: 'dot', label: '1.' },
+            { value: 'inline', label: '行内短横线' },
+            { value: 'lines', label: '换行铺设多行' },
           ]}
-          onChange={setLineNumber}
         />
+      )}
+      <Space wrap align="center">
         <label>
-          起始序号
-          <InputNumber size="small" min={1} max={9999} precision={0} value={numberStart} onChange={value => { if (value !== null) setNumberStart(value) }} />
+          长度（mm）
+          <InputNumber size="small" min={4} max={400} disabled={lineFillEnd} value={length} onChange={value => { if (value !== null) setLength(value) }} />
         </label>
+        <Checkbox checked={lineFillEnd} onChange={e => setLineFillEnd(e.target.checked)}>
+          铺满行末
+        </Checkbox>
+        {!editingLine && lineInsertMode === 'lines' && (
+          <label>
+            行数
+            <InputNumber size="small" min={1} max={100} precision={0} value={lineCount} onChange={value => { if (value !== null) setLineCount(value) }} />
+          </label>
+        )}
       </Space>
-      <Space>
-        <Button size="small" type="primary" onMouseDown={preserve} onClick={insertLines}>插入横线</Button>
-        <Button size="small" onMouseDown={preserve} onClick={() => { insert(answerLine(document, 'end').outerHTML); setOpenPopover(null) }}>当前行铺满</Button>
+      {!editingLine && lineInsertMode === 'lines' && (
+        <Space wrap>
+          <Select
+            size="small"
+            aria-label="答题线编号样式"
+            value={lineNumber}
+            options={[
+              { value: 'none', label: '无编号' },
+              { value: 'paren', label: '（1）' },
+              { value: 'circle', label: '①' },
+              { value: 'dot', label: '1.' },
+            ]}
+            onChange={setLineNumber}
+          />
+          <label>
+            起始序号
+            <InputNumber size="small" min={1} max={9999} precision={0} value={numberStart} onChange={value => { if (value !== null) setNumberStart(value) }} />
+          </label>
+        </Space>
+      )}
+      <Space wrap>
+        <Button size="small" type="primary" onMouseDown={preserve} onClick={applyLineAction}>
+          {editingLine ? '更新横线' : lineInsertMode === 'inline' ? '插入短横线' : `插入 ${lineCount} 行横线`}
+        </Button>
+        {!editingLine && (
+          <Button size="small" onMouseDown={preserve} onClick={() => insertLines(true)}>
+            铺满多行（{lineCount} 行）
+          </Button>
+        )}
+        {editingLine && (
+          <Button size="small" danger onMouseDown={preserve} onClick={removeEditingLine}>
+            删除此横线
+          </Button>
+        )}
       </Space>
     </Space>
   )
@@ -1705,6 +1895,23 @@ export function RichEditor({
       <span className="rich-tools-group">
         <Popover
           trigger="click"
+          title={editingLine ? '修改答题横线' : '插入短横线 / 铺设多行'}
+          open={openPopover === 'line'}
+          onOpenChange={open => {
+            if (!open) {
+              editingLineRef.current = null
+              setEditingLine(false)
+            }
+            setOpenPopover(open ? 'line' : null)
+          }}
+          content={linePanel}
+        >
+          <Button size="small" disabled={readOnly} onMouseDown={preserve}>
+            横线 ▾
+          </Button>
+        </Popover>
+        <Popover
+          trigger="click"
           title="插入内容"
           open={openPopover === 'insert' || openPopover === 'enclosure'}
           onOpenChange={open => setOpenPopover(open ? 'insert' : null)}
@@ -1767,6 +1974,15 @@ export function RichEditor({
             if (hasRawUnderscore) changed('blur', true)
           }
         }}
+        onPointerDown={event => {
+          if (readOnly) return
+          const line = (event.target as Element).closest<HTMLElement>('[data-answer-line]')
+          if (line && editor.current?.contains(line)) {
+            event.preventDefault()
+            const rect = line.getBoundingClientRect()
+            placeCaretAdjacentToAtomic(line, event.clientX < rect.left + rect.width / 2 ? 'before' : 'after')
+          }
+        }}
         onPointerUp={() => {
           history.current.breakGroup()
           remember()
@@ -1812,10 +2028,60 @@ export function RichEditor({
           if (event.key === 'Tab') {
             if (handleTabKey(event)) return
           }
+          if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            const sel = window.getSelection()
+            if (sel?.rangeCount && sel.getRangeAt(0).collapsed) {
+              const dir = event.key === 'ArrowLeft' ? 'prev' : 'next'
+              const hit = adjacentAtomic(sel.getRangeAt(0), dir)
+              if (hit) {
+                event.preventDefault()
+                placeCaretAdjacentToAtomic(hit, dir === 'prev' ? 'before' : 'after')
+                return
+              }
+            }
+          }
+          if (event.key === 'Delete' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            const sel = window.getSelection()
+            if (sel?.rangeCount && sel.getRangeAt(0).collapsed) {
+              const hit = adjacentAtomic(sel.getRangeAt(0), 'next')
+              if (hit) {
+                event.preventDefault()
+                const prev = hit.previousSibling
+                hit.remove()
+                if (prev && prev.nodeType === Node.TEXT_NODE) {
+                  const r = document.createRange()
+                  r.setStart(prev, (prev as Text).length)
+                  r.collapse(true)
+                  select(r)
+                } else {
+                  changed()
+                }
+                return
+              }
+            }
+          }
           if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
             if (handleSmartEnter(event)) return
           }
           if (event.key === 'Backspace' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            const sel = window.getSelection()
+            if (sel?.rangeCount && sel.getRangeAt(0).collapsed) {
+              const hit = adjacentAtomic(sel.getRangeAt(0), 'prev')
+              if (hit) {
+                event.preventDefault()
+                const next = hit.nextSibling
+                hit.remove()
+                if (next && next.nodeType === Node.TEXT_NODE) {
+                  const r = document.createRange()
+                  r.setStart(next, 0)
+                  r.collapse(true)
+                  select(r)
+                } else {
+                  changed()
+                }
+                return
+              }
+            }
             if (handleSmartBackspace(event)) return
           }
           if ((event.ctrlKey || event.metaKey) && !event.altKey) {
@@ -1833,6 +2099,21 @@ export function RichEditor({
           }
         }}
         onDoubleClick={event => {
+          const line = (event.target as Element).closest<HTMLElement>('[data-answer-line]')
+          if (line && editor.current?.contains(line) && !readOnly) {
+            editingLineRef.current = line
+            setEditingLine(true)
+            const raw = line.dataset.answerLine || ''
+            if (raw === 'end') {
+              setLineFillEnd(true)
+            } else {
+              setLineFillEnd(false)
+              const parsed = Number(raw)
+              if (Number.isFinite(parsed) && parsed > 0) setLength(parsed)
+            }
+            setOpenPopover('line')
+            return
+          }
           const token = (event.target as Element).closest<HTMLElement>('[data-enclosed-text]')
           if (token && editor.current?.contains(token) && !readOnly) {
             const range = document.createRange()

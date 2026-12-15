@@ -6,7 +6,8 @@ from reportlab.graphics.barcode import qr
 from reportlab.graphics.shapes import Drawing
 from reportlab.graphics import renderPDF
 from reportlab.pdfbase import pdfmetrics
-from .paper_fonts import FONT
+from .paper_fonts import FONT, draw_text, measure_text_width, normalize_font_family
+import re
 from reportlab.lib.utils import ImageReader
 from . import db as database
 from .richtext import PaperCanvas,layout as rich_layout
@@ -21,18 +22,139 @@ from .omr import ABSENT_X, ABSENT_Y, dimensions, code, bubbles, decode, align, m
 
 
 
-def text_layout_options(template):
-    size = template.get('font_size', 9)
-    leading = template.get('leading', 13)
-    if not all(type(v) in (int, float) for v in (size, leading)) or not (6 <= size <= 36 and size <= leading <= 72):
-        raise TemplateValidationError('字号须为 6 至 36 磅，行距须介于字号与 72 磅之间')
-    return dict(font_size=size, leading=leading)
+DEFAULT_SUBJECTIVE_INSET_X = 3.5
+_ALLOWED_TYPO_FONTS = ('Times New Roman', 'OMP Serif', 'OMP Sans')
+
+
+def _validate_typo_font(raw, field_label):
+    if raw is None:
+        return None
+    val = normalize_font_family(raw, default='__invalid__')
+    if val not in _ALLOWED_TYPO_FONTS:
+        raise TemplateValidationError(f'{field_label}无效')
+    return val
+
+
+def _validate_typo_num(raw, minimum, maximum, field_label):
+    if raw is None:
+        return None
+    if type(raw) not in (int, float) or not math.isfinite(raw) or not minimum <= float(raw) <= maximum:
+        raise TemplateValidationError(f'{field_label}须介于 {minimum:g} 与 {maximum:g} 之间')
+    return float(raw)
+
+
+def validate_typography(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TemplateValidationError('版面排版配置无效')
+    rules = {
+        'title_font': ('font', '标题字体'),
+        'title_size': ('num', 10, 28, '标题字号'),
+        'subtitle_font': ('font', '副标题字体'),
+        'subtitle_size': ('num', 7, 20, '副标题字号'),
+        'note_font': ('font', '版面文字字体'),
+        'note_size': ('num', 6, 36, '版面文字字号'),
+        'objective_number_font': ('font', '客观题题号字体'),
+        'objective_number_size': ('num', 6, 14, '客观题题号字号'),
+        'subjective_number_font': ('font', '主观题题号字体'),
+        'subjective_number_size': ('num', 6, 14, '主观题题号字号'),
+        'subjective_font': ('font', '主观题文字字体'),
+        'subjective_size': ('num', 6, 36, '主观题文字字号'),
+        'subjective_padding_x': ('num', 1.5, 12.0, '主观题左右留白'),
+    }
+    cleaned = {}
+    for key, spec in rules.items():
+        if key not in raw or raw[key] is None:
+            continue
+        if spec[0] == 'font':
+            cleaned[key] = _validate_typo_font(raw[key], spec[1])
+        else:
+            cleaned[key] = _validate_typo_num(raw[key], spec[1], spec[2], spec[3])
+    return cleaned
+
+
+def resolve_typography(template):
+    raw = template.get('typography') if isinstance(template.get('typography'), dict) else {}
+    def _num(key, default, minimum, maximum):
+        v = raw.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            return max(minimum, min(maximum, float(v)))
+        return float(default)
+    def _font(key, default):
+        v = raw.get(key)
+        if v is None or str(v).strip() == '':
+            return default
+        return normalize_font_family(v, default=default)
+
+    base_size = _num('subjective_size', template.get('font_size', 9) if isinstance(template.get('font_size'), (int, float)) else 9, 6.0, 36.0)
+    obj_num_font = _font('objective_number_font', 'Times New Roman')
+    obj_num_size = _num('objective_number_size', 8.0, 6.0, 14.0)
+    subj_num_font = _font('subjective_number_font', obj_num_font)
+    subj_num_size = _num('subjective_number_size', obj_num_size, 6.0, 14.0)
+    return {
+        'title_font': _font('title_font', 'OMP Sans'),
+        'title_size': _num('title_size', 16.0, 10.0, 28.0),
+        'subtitle_font': _font('subtitle_font', 'OMP Sans'),
+        'subtitle_size': _num('subtitle_size', 10.0, 7.0, 20.0),
+        'note_font': _font('note_font', 'Times New Roman'),
+        'note_size': _num('note_size', base_size, 6.0, 36.0),
+        'objective_number_font': obj_num_font,
+        'objective_number_size': obj_num_size,
+        'subjective_number_font': subj_num_font,
+        'subjective_number_size': subj_num_size,
+        'subjective_font': _font('subjective_font', 'Times New Roman'),
+        'subjective_size': base_size,
+        'subjective_padding_x': _num('subjective_padding_x', DEFAULT_SUBJECTIVE_INSET_X, 1.5, 12.0),
+    }
+
+
+def subjective_rich_top_pad_mm(content_html, font_size=9.0, leading=13.0):
+    html = str(content_html or '').strip()
+    if not html:
+        return 0.0
+    first_leading = float(leading)
+    m_attr = re.search(r'data-line-leading=["\'](\d+(?:\.\d+)?)["\']', html, re.I)
+    if m_attr:
+        first_leading = max(float(font_size), float(m_attr.group(1)))
+    else:
+        m_css = re.search(r'line-height\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)?', html, re.I)
+        if m_css:
+            val = float(m_css.group(1)) * (0.75 if (m_css.group(2) or '').lower() == 'px' else 1.0)
+            first_leading = max(float(font_size), val)
+    has_blank = ('data-answer-line' in html) or bool(re.search(r'_{2,}', html))
+    pad_pt = max(0.0, (first_leading - float(font_size)) * 0.65)
+    pad_mm = pad_pt * 25.4 / 72.0
+    if has_blank:
+        return round(max(2.8, min(7.5, pad_mm)), 3)
+    return round(max(0.0, min(5.5, pad_mm)), 3)
+
+
+def text_layout_options(template, kind='subjective'):
+    typo = resolve_typography(template)
+    size = typo['note_size'] if kind == 'note' else typo['subjective_size']
+    if 'font_size' in template and kind == 'subjective':
+        raw_size = template.get('font_size')
+        if type(raw_size) not in (int, float) or not (6 <= raw_size <= 36):
+            raise TemplateValidationError('字号须为 6 至 36 磅，行距须介于字号与 72 磅之间')
+    raw_leading = template.get('leading')
+    if raw_leading is None:
+        leading = max(float(size), 18.0 if kind == 'subjective' else 13.0)
+    else:
+        if type(raw_leading) not in (int, float) or not (size <= raw_leading <= 72):
+            raise TemplateValidationError('字号须为 6 至 36 磅，行距须介于字号与 72 磅之间')
+        leading = float(raw_leading)
+    font_family = typo['note_font'] if kind == 'note' else typo['subjective_font']
+    return dict(font_size=float(size), leading=float(leading), font_family=font_family)
 
 
 def validate(template):
     if 'external_sheet' in template:
         return compatible_omr.validate(template)
-    text_options = text_layout_options(template)
+    text_options = text_layout_options(template, 'subjective')
+    note_options = text_layout_options(template, 'note')
+    typo = resolve_typography(template)
+    inset_x = typo['subjective_padding_x']
     w,h=dimensions(template)
     compact=any(q.get('choice_style') in ('bracket','compact') for q in template.get('questions',[]))
     columns=panels(template)
@@ -87,10 +209,13 @@ def validate(template):
                 from .objective_groups import subjective_header_height
                 show_num = question.get('show_number', True)
                 num_label = str(question.get('print_label') or question['number']) if show_num else ''
-                header_top, note_extra = subjective_header_height(show_num, num_label, question.get('note', ''), region['width'])
+                header_top, note_extra = subjective_header_height(
+                    show_num, num_label, question.get('note', ''), region['width'],
+                    typo['subjective_number_size'], typo['subjective_number_font'], typo['subjective_font'],
+                )
                 reserved_v = header_top + 2.5 + note_extra
                 image_height=min(max(0.0,region['height']-reserved_v),question.get('image_height',25)) if question.get('image_asset_id') else 0
-                rich_layout(question['content_html'],(region['width']-3)*mm,max(0.0,(region['height']-reserved_v-image_height)*mm),**text_options)
+                rich_layout(question['content_html'],max(1.0,region['width']-2*inset_x)*mm,max(0.0,(region['height']-reserved_v-image_height)*mm),**text_options)
         if question['type']!='subjective':
             count=int(question.get('options',4))
             if template.get('statistics_mode'):
@@ -167,7 +292,7 @@ def validate(template):
                 raise TemplateValidationError('版面文字超出本栏可用范围')
             if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
                 raise TemplateValidationError('版面文字与选择题或禁答区重叠')
-        rich_layout(trim_note_html(note['html']),width*mm,height*mm,**text_options)
+        rich_layout(trim_note_html(note['html']),width*mm,height*mm,**note_options)
 
 
 
@@ -199,33 +324,45 @@ def forbidden_regions(template,page):
     return [r for r in result if r['width']>=30 and r['height']>=12]
 
 
-def _safe_text_layout_options(template):
+def _safe_text_layout_options(template, kind='subjective'):
     try:
-        return text_layout_options(template)
+        return text_layout_options(template, kind)
     except TemplateValidationError:
-        size = template.get('font_size', 9)
-        size = float(size) if isinstance(size, (int, float)) and math.isfinite(size) else 9.0
-        size = max(6.0, min(36.0, size))
-        leading = template.get('leading', 13)
-        leading = float(leading) if isinstance(leading, (int, float)) and math.isfinite(leading) else 13.0
+        typo = resolve_typography(template)
+        size = typo['note_size'] if kind == 'note' else typo['subjective_size']
+        size = max(6.0, min(36.0, float(size)))
+        leading = template.get('leading', 18 if kind == 'subjective' else 13)
+        leading = float(leading) if isinstance(leading, (int, float)) and math.isfinite(leading) else (18.0 if kind == 'subjective' else 13.0)
         leading = max(size, min(72.0, leading))
-        return dict(font_size=size, leading=leading)
+        return dict(font_size=size, leading=leading, font_family=typo['note_font'] if kind == 'note' else typo['subjective_font'])
 
 
-def _draw_header_note(c, page_h, x_mm, baseline_y_mm, number_text, note_text, max_width_mm, number_font_size=9.0, note_font_size=8.5):
+def _draw_header_note(
+    c,
+    page_h,
+    x_mm,
+    baseline_y_mm,
+    number_text,
+    note_text,
+    max_width_mm,
+    number_font_size=8.0,
+    note_font_size=8.5,
+    number_font_family='Times New Roman',
+    note_font_family='Times New Roman',
+):
     from .objective_groups import HEADER_LINE_STEP, wrap_header_note
     if number_text:
-        c.setFont(FONT, number_font_size)
-        c.drawString(x_mm * mm, (page_h - baseline_y_mm) * mm, number_text)
+        draw_text(c, x_mm * mm, (page_h - baseline_y_mm) * mm, number_text, number_font_family, number_font_size)
     clean_note = ' '.join(str(note_text or '').split())
     if not clean_note:
         return 0.0
-    first_line, extra_lines, x_offset = wrap_header_note(number_text, clean_note, max_width_mm, number_font_size, note_font_size)
-    c.setFont(FONT, note_font_size)
+    first_line, extra_lines, x_offset = wrap_header_note(
+        number_text, clean_note, max_width_mm, number_font_size, note_font_size, number_font_family, note_font_family
+    )
     if first_line:
-        c.drawString((x_mm + x_offset) * mm, (page_h - baseline_y_mm) * mm, first_line)
+        draw_text(c, (x_mm + x_offset) * mm, (page_h - baseline_y_mm) * mm, first_line, note_font_family, note_font_size)
     for line_idx, line in enumerate(extra_lines, 1):
-        c.drawString(x_mm * mm, (page_h - (baseline_y_mm + line_idx * HEADER_LINE_STEP)) * mm, line)
+        draw_text(c, x_mm * mm, (page_h - (baseline_y_mm + line_idx * HEADER_LINE_STEP)) * mm, line, note_font_family, note_font_size)
     return len(extra_lines) * HEADER_LINE_STEP
 
 
@@ -233,11 +370,15 @@ def pdf(template, only_page=None, *, strict=True):
     if statistics_sheet.enabled(template) and not compatible_omr.profile(template):
         return statistics_sheet.pdf(template, only_page)
     template={**template,'questions':list(print_questions(template))}
+    typo = resolve_typography(template)
+    inset_x = typo['subjective_padding_x']
     if strict:
         validate(template)
-        text_options = text_layout_options(template)
+        text_options = text_layout_options(template, 'subjective')
+        note_options = text_layout_options(template, 'note')
     else:
-        text_options = _safe_text_layout_options(template)
+        text_options = _safe_text_layout_options(template, 'subjective')
+        note_options = _safe_text_layout_options(template, 'note')
     output=io.BytesIO()
     w,h=dimensions(template)
     c=PaperCanvas(output,pagesize=(w*mm,h*mm))
@@ -276,15 +417,14 @@ def pdf(template, only_page=None, *, strict=True):
                     header_height = sheet_style.body_top(template, 1, 0)
                     c.setFillColorRGB(1,1,1);c.rect(0,(h-header_height)*mm,w*mm,header_height*mm,fill=1,stroke=0);c.setFillColorRGB(0,0,0)
         title_width=(w-24-(panels(template)-1)*8)/panels(template) if manual_binding(template) else w-65
-        title_size=min(16,16*(title_width-6)/max(1,pdfmetrics.stringWidth(template['name'],FONT,16)/mm))
+        base_title_size = typo['title_size']
+        title_size=min(base_title_size,base_title_size*(title_width-6)/max(1,measure_text_width(template['name'],typo['title_font'],base_title_size,bold=True)/mm))
         if page==1 or not manual_binding(template):
-            c.setFont(FONT,title_size)
-            if manual_binding(template):c.drawCentredString((12+title_width/2)*mm,(h-20)*mm,template['name'])
-            else:c.drawString(15*mm,(h-20)*mm,template['name'])
+            if manual_binding(template):draw_text(c,(12+title_width/2)*mm,(h-20)*mm,template['name'],typo['title_font'],title_size,align='center',bold=True)
+            else:draw_text(c,15*mm,(h-20)*mm,template['name'],typo['title_font'],title_size,bold=True)
             if template.get('subtitle'):
-                c.setFont(FONT,10)
-                if manual_binding(template):c.drawCentredString((12+title_width/2)*mm,(h-25)*mm,template['subtitle'])
-                else:c.drawString(15*mm,(h-25)*mm,template['subtitle'])
+                if manual_binding(template):draw_text(c,(12+title_width/2)*mm,(h-25)*mm,template['subtitle'],typo['subtitle_font'],typo['subtitle_size'],align='center')
+                else:draw_text(c,15*mm,(h-25)*mm,template['subtitle'],typo['subtitle_font'],typo['subtitle_size'])
         c.setFont(FONT,9)
         if not manual_binding(template):c.drawString(15*mm,(h-29)*mm,f"第{page}面 · 按实际大小打印，保留定位标记")
         if not manual_binding(template):
@@ -361,7 +501,10 @@ def pdf(template, only_page=None, *, strict=True):
             num_range=format_number_ranges(q.get('number') for q in members) or '选择题组'
             grp_note=' '.join(str(grp.get('note') or '').split())
             if grp_note:
-                _draw_header_note(c,h,gx+1.2,gy+3.9,num_range,grp_note,max(12.0,gw-2.4),9.0,8.5)
+                _draw_header_note(
+                    c,h,gx+1.2,gy+3.9,num_range,grp_note,max(12.0,gw-2.4),
+                    typo['objective_number_size'],8.5,typo['objective_number_font'],typo['note_font']
+                )
             elif not members and not strict:
                 c.setFillGray(.45);c.setFont(FONT,8.5)
                 c.drawCentredString((gx+gw/2)*mm,(h-gy-gh/2-1)*mm,'空选择题组（请在左侧添加选择题）')
@@ -401,20 +544,36 @@ def pdf(template, only_page=None, *, strict=True):
                 if question['type']=='subjective':
                     from .objective_groups import subjective_header_height
                     q_note='' if region_index>0 else question.get('note','')
-                    num_font=9.0
+                    num_font=typo['subjective_number_size']
                     if show_num and question.get('print_label') and not q_note:
-                        label_width=pdfmetrics.stringWidth(number,FONT,9)
-                        num_font=min(9,9*(rw-3)*mm/max(1,label_width))
+                        label_width=measure_text_width(number,typo['subjective_number_font'],num_font)
+                        num_font=min(num_font,num_font*(rw-3)*mm/max(1,label_width))
                     if region_index > 0 or show_num or (q_note and q_note.strip()):
                         if q_note:
-                            _draw_header_note(c,h,x+1.5,y+4.1,number,q_note,max(12.0,rw-3.0),num_font,8.5)
+                            _draw_header_note(
+                                c,h,x+1.5,y+4.1,number,q_note,max(12.0,rw-3.0),
+                                num_font,8.5,typo['subjective_number_font'],typo['subjective_font']
+                            )
                         elif number:
-                            _draw_header_note(c,h,x+1.0,y+4.1,number,'',max(12.0,rw-3.0),num_font,8.5)
-                        header_top, note_extra = subjective_header_height(True if region_index > 0 else show_num, number, q_note, rw)
+                            _draw_header_note(
+                                c,h,x+1.0,y+4.1,number,'',max(12.0,rw-3.0),
+                                num_font,8.5,typo['subjective_number_font'],typo['subjective_font']
+                            )
+                        header_top, note_extra = subjective_header_height(
+                            True if region_index > 0 else show_num, number, q_note, rw,
+                            num_font, typo['subjective_number_font'], typo['subjective_font'],
+                        )
                     else:
                         header_top, note_extra = 2.0, 0.0
                 else:
-                    c.drawString((x+1)*mm,(h-y-(3.2 if tight else 3.8 if bracket else 5))*mm,number)
+                    draw_text(
+                        c,
+                        (x+1)*mm,
+                        (h-y-(3.2 if tight else 3.8 if bracket else 5))*mm,
+                        number,
+                        typo['objective_number_font'],
+                        typo['objective_number_size'],
+                    )
                 if question['type']!='subjective':
                     for label,bx,by in bubbles(question,region):
                         if bracket:
@@ -434,34 +593,43 @@ def pdf(template, only_page=None, *, strict=True):
                             c.rect((bx-2)*mm,(h-by-1.5)*mm,4*mm,3*mm)
                             c.setFont('Helvetica',6); c.drawCentredString(bx*mm,(h-by-.8)*mm,label)
                 else:
+                    from .subjective_layout import trim_note_html
                     c.setStrokeColorRGB(.7,.7,.7)
                     style=question.get('style','none' if background_id else 'line')
-                    if question.get('content_html'):
-                        text_height=rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
-                    else:text_height=0
-                    area_top=y+header_top+note_extra+text_height
+                    trimmed_html = trim_note_html(question.get('content_html', ''))
+                    if trimmed_html:
+                        text_height=rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
+                        desired_top_pad = subjective_rich_top_pad_mm(trimmed_html, text_options['font_size'], text_options['leading'])
+                        avail_rich_h = max(0.0, rh - header_top - 2.5 - note_extra)
+                        rich_top_pad = min(desired_top_pad, max(0.0, avail_rich_h - text_height))
+                    else:
+                        text_height=0
+                        rich_top_pad=0.0
+                    area_top=y+header_top+note_extra+rich_top_pad+text_height
                     body_bottom=y+rh-1.5-(min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
                     if style=='line' and area_top<body_bottom:
                         region_lines=region.get('lines')
-                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/7.2))))
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/8.5))))
                         if strict and not 1<=lines<=100:raise ValueError('横线行数应为1至100')
                         lines=max(1,min(100,lines))
                         step=(body_bottom-area_top)/lines
+                        c.setLineWidth(0.5)
                         for idx in range(1,lines+1):
                             ly=area_top+step*idx
-                            c.line((x+1.5)*mm,(h-ly)*mm,(x+rw-1.5)*mm,(h-ly)*mm)
+                            c.line((x+inset_x)*mm,(h-ly)*mm,(x+rw-inset_x)*mm,(h-ly)*mm)
+                        c.setLineWidth(1)
                     elif style=='grid':
                         cell=float(question.get('cell_size',8))
                         if strict and not 4<=cell<=20:raise ValueError('作文格大小应为4至20毫米')
                         cell=max(4.0,min(20.0,cell))
-                        grid_top=y+header_top+0.5+note_extra+text_height
-                        cols=max(0,int((rw-3)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-header_top-2.0)/cell))
+                        grid_top=y+header_top+0.5+note_extra+rich_top_pad+text_height
+                        cols=max(0,int((rw-2*inset_x)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or question.get('image_asset_id') else int((rh-header_top-2.0)/cell))
                         for row in range(rows):
-                            for col in range(cols):c.rect((x+1.5+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
+                            for col in range(cols):c.rect((x+inset_x+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
                     c.setStrokeColorRGB(0,0,0)
                     custom_img_box=question.get('image_box') if isinstance(question.get('image_box'),dict) and all(isinstance(question['image_box'].get(k),(int,float)) for k in ('x','y','width','height')) else None
                     image_height=0 if custom_img_box else (min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
-                    if question.get('content_html'):rich_layout(question['content_html'],max(1.0,(rw-3))*mm,max(0.0,(rh-header_top-2.5-note_extra-image_height))*mm,c,(x+1.5)*mm,(h-y-header_top-note_extra)*mm,**text_options,allow_overflow=not strict)
+                    if trimmed_html:rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.5-note_extra-rich_top_pad-image_height))*mm,c,(x+inset_x)*mm,(h-y-header_top-note_extra-rich_top_pad)*mm,**text_options,allow_overflow=not strict)
                     if question.get('image_asset_id'):
                         from .storage import materialize
                         asset=None
@@ -508,7 +676,7 @@ def pdf(template, only_page=None, *, strict=True):
             if note['page']==page and not is_overlay_note(note):
                 trimmed = trim_note_html(note['html'])
                 if trimmed:
-                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
+                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
         for area in printed_forbidden:
             x,y,rw,rh=(area[k] for k in ('x','y','width','height'))
             c.saveState();c.setStrokeGray(.7);c.setLineWidth(.15*mm);c.setDash(2,2)
@@ -538,7 +706,7 @@ def pdf(template, only_page=None, *, strict=True):
             for note in overlay_notes:
                 trimmed = trim_note_html(note['html'])
                 if trimmed:
-                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**text_options,allow_overflow=not strict)
+                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
             c.restoreState()
         c.showPage()
     c.save()

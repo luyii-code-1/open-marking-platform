@@ -120,25 +120,33 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     for col in result_columns_for_template(template,find(db,'assignments',template_id=template['id'])):
         if col['kind']=='pool':
             if all(q['id'] in allowed_ids for q in col['questions']):
-                score_questions.append({'id':col['anchor_id'],'number':col['questions'][0]['number'],'type':'subjective','points':col['points'],'_pool_label':col['label']})
+                score_questions.append({'id':col['anchor_id'],'number':col['questions'][0]['number'],'type':'subjective','points':col['points'],'_pool_label':col['label'],'_source_qids':[q['id'] for q in col['questions']]})
+        elif col['kind']=='split_question':
+            mids = col.get('member_ids') or [col['question']['id']]
+            if all(mid in allowed_ids for mid in mids):
+                score_questions.append({**col['question'],'_source_qids':mids})
         elif col['question']['id'] in allowed_ids:
-            score_questions.append(col['question'])
+            score_questions.append({**col['question'],'_source_qids':[col['question']['id']]})
     active_questions=score_questions
     questions=[]
     for q in active_questions:
-        values=[r['scores'][question_label(q)] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(question_label(q)) is not None and (include_absent or r['status']!='absent')]
-        questions.append({'id':q['id'],'number':question_label(q) if (q.get('parts') or q.get('group_items')) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
+        lbl = question_label(q)
+        values=[r['scores'][lbl] for r in unique_rows if r['status']!='duplicate_subject' and r['scores'].get(lbl) is not None and (include_absent or r['status']!='absent')]
+        questions.append({'id':q['id'],'number':lbl if (q.get('parts') or q.get('group_items') or q.get('_pool_label')) else q['number'],'type':q['type'],'points':q['points'],**describe(values,q['points'],pass_ratio,excellent_ratio)})
     group_buckets={}
+    raw_q_map={q['id']:q for q in template.get('questions',[])}
     for q in active_questions:
         major, mlabel = major_question_key(q)
         gkey = major if major is not None else question_label(q)
-        bucket = group_buckets.setdefault(gkey, {'major': major, 'label': f'第 {mlabel} 题' if major is not None else str(mlabel), 'questions': []})
+        bucket = group_buckets.setdefault(gkey, {'major': major, 'label': f'第 {mlabel} 题' if major is not None else str(mlabel), 'questions': [], 'source_qids': set()})
         bucket['questions'].append(q)
+        bucket['source_qids'].update(q.get('_source_qids') or [q['id']])
     question_groups=[]
     for _, bucket in sorted(group_buckets.items(), key=lambda pair: question_sort_key(pair[0])):
-        g_qs = sorted(bucket['questions'], key=lambda item: question_sort_key(item.get('number')))
-        item_count = sum(len(question_all_numbers(item)) for item in g_qs)
-        if item_count < 2:
+        g_qs = sorted(bucket['questions'], key=lambda item: (question_sort_key(item.get('number')), item.get('_split_index', 0)))
+        unique_raw = [raw_q_map[qid] for qid in bucket['source_qids'] if qid in raw_q_map]
+        item_count = sum(len(question_all_numbers(item)) for item in unique_raw) if unique_raw else sum(len(question_all_numbers(item)) for item in g_qs)
+        if item_count < 2 and len(g_qs) < 2:
             continue
         g_labels = [question_label(item) for item in g_qs]
         g_points = round(sum(float(item.get('points', 0)) for item in g_qs), 2)
@@ -684,12 +692,18 @@ def question_score_table(db, group, students, title, *, section=None):
         qs = questions_for_section(template, section)
         labels = list(dict.fromkeys(label for row in students for label in row['scores'])) or [question_label(q) for q in qs]
     else:
-        label_set = {question_label(q) for q in template.get('questions', [])}
+        from .review_pools import result_columns_for_template
+        cols = result_columns_for_template(template, find(db, 'assignments', template_id=template.get('id'))) if template.get('id') else []
+        ordered = [c['label'] for c in cols] if cols else [question_label(q) for q in template.get('questions', [])]
+        seen = set(ordered)
+        extra = []
         for row in students:
-            label_set.update(row['scores'])
-        # Older submissions can refer to a previous template with different printed numbers.
+            for lbl in row['scores']:
+                if lbl not in seen:
+                    seen.add(lbl)
+                    extra.append(lbl)
         from .question_numbers import question_sort_key
-        labels = sorted(label_set, key=question_sort_key)
+        labels = ordered + sorted(extra, key=question_sort_key)
     headings = ['准考证号', '姓名', '班级', '状态', '总分', '赋分']
     for label in labels:
         combined = '～' in label or '、' in label

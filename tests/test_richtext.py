@@ -163,3 +163,12 @@ def test_enclosed_text_is_indivisible_vector_and_keeps_source_text():
 ])
 def test_invalid_word_style_values_are_rejected(html):
     with pytest.raises(ValueError):layout(html,300,1000)
+
+
+def test_halved_answer_line_height_and_times_font_family():
+    html='<p>1.<span data-answer-line="20">&nbsp;</span>说明</p>'
+    paragraph=flowables(html,300,font_size=13,leading=26,font_family='Times New Roman')[0]
+    line_frag=next(f for f in paragraph.frags if getattr(getattr(f,'cbDefn',None),'name',None)=='answerLine')
+    assert line_frag.cbDefn.height == pytest.approx(0.38)
+    assert any(getattr(f,'fontName','') == 'Times-Roman' for f in paragraph.frags if '1.' in getattr(f,'text',''))
+    assert any(getattr(f,'fontName','') == 'OMP-Paper-Serif' for f in paragraph.frags if '说明' in getattr(f,'text',''))

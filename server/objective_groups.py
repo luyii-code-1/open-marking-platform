@@ -10,7 +10,7 @@ from reportlab.pdfbase import pdfmetrics
 
 from . import sheet_style
 from .omr import dimensions, manual_binding, panels
-from .paper_fonts import FONT
+from .paper_fonts import FONT, measure_text_width, normalize_font_family
 from .question_numbers import format_number_ranges as _format_qnum_ranges, question_sort_key
 
 CHOICE_ROW_HEIGHT = 4.4
@@ -49,37 +49,61 @@ def format_number_ranges(numbers):
     return _format_qnum_ranges(numbers, range_sep='–')
 
 
-def wrap_header_note(number_label, note, max_width_mm, number_font_size=9.0, note_font_size=8.5):
+def wrap_header_note(
+    number_label,
+    note,
+    max_width_mm,
+    number_font_size=8.0,
+    note_font_size=8.5,
+    number_font_family='Times New Roman',
+    note_font_family='Times New Roman',
+):
     """Wrap optional note text right after a question/group number label.
 
     Returns ``(first_line_note, extra_lines, note_x_offset_mm)``.
     """
     clean_note = ' '.join(str(note or '').split())
     label_text = str(number_label or '')
-    num_w_mm = pdfmetrics.stringWidth(label_text, FONT, number_font_size) / mm if label_text else 0.0
+    num_w_mm = measure_text_width(label_text, number_font_family, number_font_size) / mm if label_text else 0.0
     gap_mm = 2.2 if label_text else 0.0
     if not clean_note:
         return '', [], num_w_mm + (2.0 if label_text else 0.0)
 
+    note_face = FONT if normalize_font_family(note_font_family) == 'OMP Sans' else 'OMP-Paper-Serif'
     first_avail_mm = max_width_mm - num_w_mm - gap_mm
     if first_avail_mm >= 14.0:
-        first_lines = simpleSplit(clean_note, FONT, note_font_size, first_avail_mm * mm)
+        first_lines = simpleSplit(clean_note, note_face, note_font_size, first_avail_mm * mm)
         first_line = first_lines[0] if first_lines else ''
         rest_text = clean_note[len(first_line):].lstrip() if first_line else clean_note
     else:
         first_line = ''
         rest_text = clean_note
-    extra_lines = simpleSplit(rest_text, FONT, note_font_size, max(12.0, max_width_mm) * mm) if rest_text else []
+    extra_lines = simpleSplit(rest_text, note_face, note_font_size, max(12.0, max_width_mm) * mm) if rest_text else []
     return first_line, extra_lines, num_w_mm + gap_mm
 
 
-def group_header_metrics(number_label, note, group_width_mm):
+def group_header_metrics(
+    number_label,
+    note,
+    group_width_mm,
+    number_font_size=8.0,
+    number_font_family='Times New Roman',
+    note_font_family='Times New Roman',
+):
     """Compute wrapped header layout and vertical height inside an objective group."""
     clean_note = ' '.join(str(note or '').split())
     if not clean_note:
         return {'label': number_label, 'first_line': '', 'extra_lines': [], 'x_offset': 0.0, 'height': 0.0}
     avail = max(16.0, float(group_width_mm) - 2.0)
-    first_line, extra_lines, x_offset = wrap_header_note(number_label, clean_note, avail, 9.0, 8.5)
+    first_line, extra_lines, x_offset = wrap_header_note(
+        number_label,
+        clean_note,
+        avail,
+        number_font_size,
+        8.5,
+        number_font_family,
+        note_font_family,
+    )
     # 0.8 top pad + 3.6 first line + extra_lines * 3.4 + 0.6 gap below header
     height = round(0.8 + 3.6 + len(extra_lines) * HEADER_LINE_STEP + 0.6, 3)
     return {
@@ -91,23 +115,53 @@ def group_header_metrics(number_label, note, group_width_mm):
     }
 
 
-def subjective_note_extra_height(number_label, note, region_width_mm):
+def subjective_note_extra_height(
+    number_label,
+    note,
+    region_width_mm,
+    number_font_size=8.0,
+    number_font_family='Times New Roman',
+    note_font_family='Times New Roman',
+):
     """Return additional vertical space consumed below the single header baseline."""
     clean_note = ' '.join(str(note or '').split())
     if not clean_note:
         return 0.0
     avail = max(16.0, float(region_width_mm) - 3.0)
-    _, extra_lines, _ = wrap_header_note(number_label, clean_note, avail, 9.0, 8.5)
+    _, extra_lines, _ = wrap_header_note(
+        number_label,
+        clean_note,
+        avail,
+        number_font_size,
+        8.5,
+        number_font_family,
+        note_font_family,
+    )
     return round(len(extra_lines) * HEADER_LINE_STEP, 3)
 
 
-def subjective_header_height(show_number, number_label, note, region_width_mm):
+def subjective_header_height(
+    show_number,
+    number_label,
+    note,
+    region_width_mm,
+    number_font_size=8.0,
+    number_font_family='Times New Roman',
+    note_font_family='Times New Roman',
+):
     """Return `(header_top_offset_mm, note_extra_mm)` aligned across PDF and editor layout."""
     clean_note = ' '.join(str(note or '').split())
     if not show_number and not clean_note:
         return 2.0, 0.0
     effective_label = str(number_label or '') if show_number else ''
-    return 6.0, subjective_note_extra_height(effective_label, clean_note, region_width_mm)
+    return 6.0, subjective_note_extra_height(
+        effective_label,
+        clean_note,
+        region_width_mm,
+        number_font_size,
+        number_font_family,
+        note_font_family,
+    )
 
 
 def _choice_min_width(question):

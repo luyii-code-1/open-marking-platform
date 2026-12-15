@@ -16,6 +16,7 @@ async function loadTsModule(relPath, extraExports = {}) {
 const formatUrl = await loadTsModule('../src/richTextFormat.ts')
 const {
   paperFont,
+  cssFontStack,
   hexColor,
   pointLength,
   lineHeightPoints,
@@ -27,7 +28,9 @@ const {
 } = await import(formatUrl)
 
 for (const name of ['OMP Sans', 'Arial', 'Microsoft YaHei', '微软雅黑', '黑体', 'Calibri', 'PingFang SC']) assert.equal(paperFont(name), 'OMP Sans')
-for (const name of ['OMP Serif', 'Times New Roman', '宋体', '仿宋', 'STSong']) assert.equal(paperFont(name), 'OMP Serif')
+assert.equal(paperFont('Times New Roman'), 'Times New Roman')
+assert.equal(cssFontStack('Times New Roman'), '"Times New Roman", "OMP Serif", serif')
+for (const name of ['OMP Serif', '宋体', '仿宋', 'STSong']) assert.equal(paperFont(name), 'OMP Serif')
 assert.equal(paperFont('Uninstalled custom font'), '')
 assert.equal(hexColor('#abc'), '#AABBCC')
 assert.equal(hexColor('rgb(255, 0, 24)'), '#FF0018')

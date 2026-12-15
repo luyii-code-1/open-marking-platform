@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})
@@ -41,4 +41,8 @@ const richSingleHeight=subjectiveRequiredHeightMm({paper:'A4',sides:1,font_size:
 assert.ok(richSingleHeight>8.5 && richSingleHeight<25, `Expected compact height, got ${richSingleHeight}`)
 const blankNoneHeight=subjectiveRequiredHeightMm({paper:'A4',sides:1,font_size:9,leading:13}, {number:56,style:'none',content_html:'<br>'}, 186)
 assert.equal(blankNoneHeight,8.5)
+assert.equal(subjectiveInsetXMm({}), 3.5)
+assert.equal(subjectiveInsetXMm({typography:{subjective_padding_x:5}}), 5)
+const topPadBlank=subjectiveRichTopPadMm('<p data-line-leading="30">1.<span data-answer-line="26">&nbsp;</span></p>', 9, 30)
+assert.ok(topPadBlank >= 2.8 && topPadBlank <= 7.5, `Expected top pad in [2.8,7.5], got ${topPadBlank}`)
 console.log('Full-width forbidden regions and print notes passed: panel bounds, move, resize and overlap handling')
