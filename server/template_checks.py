@@ -209,7 +209,12 @@ def issues(template,complete=False,*,require_answers=True):
                 cell=q.get('cell_size',8)
                 if type(cell) not in (int,float) or not math.isfinite(cell) or not 4<=cell<=20:errors.append(label+'作文格大小应为4至20毫米')
             for r_idx, r in enumerate(regions, 1):
-                if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not 1<=r['lines']<=100):
+                is_auto_zero_line = bool(
+                    r.get('auto_split')
+                    and (r.get('split_content') or r.get('split_content_only'))
+                )
+                min_region_lines = 0 if is_auto_zero_line else 1
+                if 'lines' in r and r['lines'] is not None and (type(r['lines']) is not int or not min_region_lines <= r['lines'] <= 100):
                     errors.append(label+f'第 {r_idx} 区域横线行数应为1至100')
                     break
                 r_style = r.get('style')

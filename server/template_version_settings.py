@@ -272,7 +272,12 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
         snap_def = deepcopy(snap.get('definition') or {})
         code = snap.get('version_code') or version_code_for_id(snap['id'])
         if snap.get('scope') == 'teacher':
-            from .teacher_templates import _clean_definition, _serialize
+            from .teacher_templates import (
+                _clean_definition,
+                _resolve_target_project,
+                _serialize,
+                build_teacher_template_record,
+            )
             orig = get(db, snap.get('target_id'), 'teacher-templates') or {}
             base_name = str(snap_def.get('name') or snap.get('name') or orig.get('name') or '未命名题卡').strip()
             new_name = f"{base_name[:82]}（恢复#{code}）"
@@ -280,28 +285,31 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
             # Preserve exact restored coordinates unless re-layout is explicitly enabled later.
             clean_def['auto_subjective_layout'] = False
             authorized_assets(db, asset_ids(clean_def), current, for_template=True)
+            raw_target_pid = (snap.get('meta') or {}).get('target_project_id') or orig.get('target_project_id') or None
+            target_project_id, target_project_name = (None, '')
+            if raw_target_pid:
+                try:
+                    target_project_id, target_project_name = _resolve_target_project(db, raw_target_pid)
+                except HTTPException:
+                    target_project_id, target_project_name = (None, '')
             now = time.time()
             new_id = str(uuid4())
-            record = {
-                'id': new_id,
-                'name': clean_def['name'],
-                'subject_name': str((snap.get('meta') or {}).get('subject_name') or orig.get('subject_name') or ''),
-                'grade_name': str((snap.get('meta') or {}).get('grade_name') or orig.get('grade_name') or ''),
-                'target_project_id': str((snap.get('meta') or {}).get('target_project_id') or orig.get('target_project_id') or ''),
-                'tags': list((snap.get('meta') or {}).get('tags') or orig.get('tags') or []),
-                'description': str((snap.get('meta') or {}).get('description') or orig.get('description') or ''),
-                'status': 'draft',
-                'owner_id': current['id'],
-                'owner_name': current.get('name') or current.get('username') or '',
-                'collaborator_ids': [],
-                'collaborator_names': {},
-                'confirmed_ids': [],
-                'copied_from_id': orig.get('id') or snap.get('target_id'),
-                'version': 1,
-                'created_at': now,
-                'updated_at': now,
-                'definition': clean_def,
-            }
+            record = build_teacher_template_record(
+                record_id=new_id,
+                name=clean_def['name'],
+                definition=clean_def,
+                current=current,
+                subject_name=str((snap.get('meta') or {}).get('subject_name') or orig.get('subject_name') or ''),
+                grade_name=str((snap.get('meta') or {}).get('grade_name') or orig.get('grade_name') or ''),
+                tags=list((snap.get('meta') or {}).get('tags') or orig.get('tags') or []),
+                target_project_id=target_project_id,
+                target_project_name=target_project_name,
+                description=str((snap.get('meta') or {}).get('description') or orig.get('description') or ''),
+                creation_mode=orig.get('creation_mode') or ('compatible' if clean_def.get('external_sheet') else 'native'),
+                copied_from_id=orig.get('id') or snap.get('target_id'),
+                copied_from_name=base_name,
+                now=now,
+            )
             saved = put(db, 'teacher-templates', record, current['id'])
             create_snapshot(
                 db,
@@ -416,6 +424,45 @@ def prune_snapshots(body: PruneSnapshotsBody, current=Depends(system_admin)):
     return {'deleted': len(to_remove), 'older_than_days': body.older_than_days}
 
 
+def prepare_export_stamp_for_pdf(
+    db,
+    *,
+    scope: str,
+    target_id: str,
+    group_id: str | None = None,
+    definition: dict,
+    meta: dict | None = None,
+    status_label: str = '',
+    actor: dict,
+) -> tuple[str | None, dict]:
+    """Read version settings and pre-compute PDF stamp + pending snapshot without writing to DB."""
+    from .template_snapshots import prepare_pdf_export_snapshot
+
+    settings = read_settings(db)
+    should_record = bool(settings.get('record_pdf_export_snapshot', True))
+    stamp_enabled = bool(settings.get('pdf_stamp_enabled', True))
+    prepared = prepare_pdf_export_snapshot(
+        db,
+        scope=scope,
+        target_id=target_id,
+        group_id=group_id,
+        definition=definition,
+        meta=meta,
+        status_label=status_label,
+        actor=actor,
+        record_snapshot=should_record,
+    )
+    stamp_text = build_export_stamp_text(settings, prepared['stamp']) if stamp_enabled else None
+    return stamp_text, prepared
+
+
+def commit_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> dict:
+    """Commit the prepared export_pdf snapshot once PDF rendering has succeeded."""
+    from .template_snapshots import commit_pdf_export_snapshot
+
+    return commit_pdf_export_snapshot(db, prepared, actor)
+
+
 def export_stamp_for_pdf(
     db,
     *,
@@ -428,30 +475,15 @@ def export_stamp_for_pdf(
     actor: dict,
 ) -> tuple[str | None, dict]:
     """Read version settings, optionally record an export snapshot, and return (stamp_text, stamp_info)."""
-    from .template_snapshots import record_pdf_export_snapshot
-
-    settings = read_settings(db)
-    should_record = bool(settings.get('record_pdf_export_snapshot', True))
-    stamp_enabled = bool(settings.get('pdf_stamp_enabled', True))
-    if should_record:
-        stamp = record_pdf_export_snapshot(
-            db,
-            scope=scope,
-            target_id=target_id,
-            group_id=group_id,
-            definition=definition,
-            meta=meta,
-            status_label=status_label,
-            actor=actor,
-            record_snapshot=True,
-        )
-    else:
-        stamp = {
-            'code': snapshot_digest(definition)[:8].upper(),
-            'version_number': None,
-            'status_label': status_label,
-            'exported_at': time.time(),
-            'snapshot_id': None,
-        }
-    stamp_text = build_export_stamp_text(settings, stamp) if stamp_enabled else None
+    stamp_text, prepared = prepare_export_stamp_for_pdf(
+        db,
+        scope=scope,
+        target_id=target_id,
+        group_id=group_id,
+        definition=definition,
+        meta=meta,
+        status_label=status_label,
+        actor=actor,
+    )
+    stamp = commit_export_stamp_for_pdf(db, prepared, actor)
     return stamp_text, stamp

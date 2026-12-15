@@ -25,6 +25,7 @@ def definition():
 
 def test_content_growth_pushes_prompts_across_columns_and_back_without_overlap():
     value=definition()
+    value['auto_split_across_pages']=False
     value['questions']=[question(1,region(1,12,120),lines=15,content_html='<p>题干文字</p>'),question(2,region(1,12,165)),question(3,region(1,214,180),lines=20)]
     value['print_notes']=[{'id':str(uuid4()),'page':1,'x':214,'y':35,'width':194,'height':18,'html':'版面说明','overlay':False}]
     value['forbidden_regions']=[{'page':1,'x':214,'y':105,'width':194,'height':10}]
@@ -44,12 +45,17 @@ def test_content_growth_pushes_prompts_across_columns_and_back_without_overlap()
 
 
 def test_oversize_prompt_reports_capacity_without_mutating_or_clipping():
-    value=definition();value['questions']=[question(1,lines=100)]
+    value=definition();value['auto_split_across_pages']=False;value['questions']=[question(1,lines=100)]
     original=deepcopy(value)
     with pytest.raises(ValueError,match='完整栏空间'):reflow(value)
     assert value==original
     value['questions'][0].update(lines=1,content_html='<p>文字</p>'*120)
     with pytest.raises(ValueError,match='完整栏空间'):reflow(value)
+    # With auto_split_across_pages enabled, a prompt exceeding the total multi-column capacity still fails cleanly.
+    auto_val=definition();auto_val['sides']=1;auto_val['questions']=[question(1,lines=1,content_html='<p>文字</p>'*200)]
+    auto_orig=deepcopy(auto_val)
+    with pytest.raises(ValueError,match='完整栏空间'):reflow(auto_val)
+    assert auto_val==auto_orig
 
 
 def test_existing_manual_regions_keep_boundaries_minima_and_stitch_order():

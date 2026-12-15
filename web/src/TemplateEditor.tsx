@@ -566,13 +566,19 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
             },
             onCancel: async () => {
               try {
-                await send(`/templates/${published.id}/answer-key`, { defer: true }, 'PUT')
+                await send(
+                  `/templates/${published.id}/answer-key`,
+                  { defer: true, expected_scoring_revision: published.scoring_revision ?? 1 },
+                  'PUT',
+                )
                 const refreshed = await request<Template[]>(versionsPath, { cache: 'no-store' })
                 const latest = refreshed.find(t => t.id === published.id)
                 if (latest) saver.load(latest)
                 await templates.reload()
                 message.info('已选择暂不设置，可直接前往扫描；随时可在「设答案」页签补设答案')
-              } catch { /* ignore */ }
+              } catch (err) {
+                message.error((err as Error).message || '暂不设置保存失败，请前往「设答案」页签操作')
+              }
             },
           })
         }

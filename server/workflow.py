@@ -224,17 +224,30 @@ WORKFLOW_CACHE_DOMAINS = (
 )
 
 
+_BATCH_JSON_FIELDS = frozenset({
+    'group_id',
+    'template_id',
+    'id',
+    'batch_id',
+    'project_id',
+    'submission_id',
+})
+
+
 def _batched_objects_by_field(db, kind: str, json_path: str, values: list[str]) -> list[dict]:
     if not values:
         return []
+    field = json_path[2:] if json_path.startswith('$.') else json_path
+    if field not in _BATCH_JSON_FIELDS:
+        raise ValueError(f'Unsupported JSON filter path: {json_path}')
     out: list[dict] = []
     uniq = list(dict.fromkeys(values))
     for offset in range(0, len(uniq), 400):
         chunk = uniq[offset:offset + 400]
         placeholders = ','.join('?' for _ in chunk)
         rows = db.execute(
-            f"SELECT body FROM objects WHERE kind=? AND deleted=0 AND json_extract(body, ?) IN ({placeholders})",
-            (kind, json_path, *chunk),
+            f"SELECT body FROM objects WHERE kind=? AND deleted=0 AND json_extract(body,'$.{field}') IN ({placeholders})",
+            (kind, *chunk),
         ).fetchall()
         for (raw,) in rows:
             out.append(json.loads(raw))
@@ -355,6 +368,76 @@ def compute_project_status_overview(db, identifier: str) -> dict:
         if gid in exc_by_group:
             exc_by_group[gid] += 1
 
+    # Batch regrade queue, active objective-reprocess jobs, and scan batches so
+    # readiness matches real publication blockers.
+    regrades_by_group: dict[str, int] = {gid: 0 for gid in group_ids}
+    if not is_statistics:
+        for offset in range(0, len(group_ids), 400):
+            chunk = group_ids[offset:offset + 400]
+            placeholders = ','.join('?' for _ in chunk)
+            for gid, cnt in db.execute(
+                "SELECT json_extract(s.body,'$.group_id'), COUNT(*) "
+                "FROM regrade_queue r "
+                "JOIN objects t ON t.id=r.task_id "
+                "JOIN objects s ON s.id=json_extract(t.body,'$.submission_id') "
+                f"WHERE s.deleted=0 AND json_extract(s.body,'$.group_id') IN ({placeholders}) "
+                "GROUP BY json_extract(s.body,'$.group_id')",
+                chunk,
+            ):
+                if gid in regrades_by_group:
+                    regrades_by_group[gid] = int(cnt or 0)
+
+    active_reprocess_groups: set[str] = {
+        (j.get('payload') or {}).get('group_id')
+        for j in find(db, 'jobs', project_id=identifier)
+        if j.get('kind') == 'objective-reprocess'
+        and j.get('status') in ('pending', 'running')
+        and (j.get('payload') or {}).get('group_id') in group_id_set
+    }
+
+    open_batches_by_group: dict[str, int] = {gid: 0 for gid in group_ids}
+    unpaired_pages_by_group: dict[str, int] = {gid: 0 for gid in group_ids}
+    all_batches = _batched_objects_by_field(db, 'scan-batches', '$.group_id', group_ids)
+    if all_batches:
+        batch_ids = [b['id'] for b in all_batches if b.get('id')]
+        pages_by_batch: dict[str, list[dict]] = {bid: [] for bid in batch_ids}
+        linked_pages: set[str] = {
+            pid
+            for sub in all_submissions
+            for pid in (sub.get('pages') or ())
+        }
+        if is_statistics:
+            for resp in _batched_objects_by_field(db, 'statistics-responses', '$.group_id', group_ids):
+                for pid in (resp.get('pages') or ()):
+                    linked_pages.add(pid)
+        for offset in range(0, len(batch_ids), 400):
+            chunk = batch_ids[offset:offset + 400]
+            placeholders = ','.join('?' for _ in chunk)
+            for pid, batch_id, status, excluded, linked_sub in db.execute(
+                "SELECT id, json_extract(body,'$.batch_id'), json_extract(body,'$.status'), "
+                "json_extract(body,'$.excluded'), json_extract(body,'$.linked_submission_id') "
+                f"FROM objects WHERE kind='pages' AND deleted=0 AND json_extract(body,'$.batch_id') IN ({placeholders})",
+                chunk,
+            ):
+                if batch_id in pages_by_batch:
+                    is_excl = excluded in (True, 1, 'true', 'True', '1')
+                    pages_by_batch[batch_id].append({
+                        'id': pid,
+                        'status': status,
+                        'excluded': is_excl,
+                        'linked_submission_id': linked_sub,
+                    })
+        for batch in all_batches:
+            gid = batch.get('group_id')
+            if gid not in group_id_set:
+                continue
+            valid_pages = [p for p in pages_by_batch.get(batch['id'], []) if not p['excluded']]
+            received = len(valid_pages)
+            admitted = sum(1 for p in valid_pages if p['id'] in linked_pages or p.get('linked_submission_id'))
+            if batch.get('status') != 'paired' and received > 0:
+                open_batches_by_group[gid] += 1
+            unpaired_pages_by_group[gid] += max(0, received - admitted)
+
     subj_anchors_cache: dict[str, list[str]] = {}
 
     def _subjective_anchors(tid: str) -> list[str]:
@@ -461,6 +544,23 @@ def compute_project_status_overview(db, identifier: str) -> dict:
         else:
             result_status = 'unpublished'
 
+        regrades = regrades_by_group.get(gid, 0)
+        open_batches = open_batches_by_group.get(gid, 0)
+        unpaired_pages = unpaired_pages_by_group.get(gid, 0)
+        active_objective_reprocess = gid in active_reprocess_groups
+        ready_to_publish = bool(
+            not is_statistics
+            and scanned_count > 0
+            and open_exceptions == 0
+            and missing_answers == 0
+            and marking_status in ('completed', 'no_subjective')
+            and result_status == 'unpublished'
+            and regrades == 0
+            and open_batches == 0
+            and unpaired_pages == 0
+            and not active_objective_reprocess
+        )
+
         cards[gid] = {
             'group_id': gid,
             'subject_id': subj.get('id', ''),
@@ -475,6 +575,11 @@ def compute_project_status_overview(db, identifier: str) -> dict:
             'answers_status': answers_status,
             'scanned_count': scanned_count,
             'open_exceptions': open_exceptions,
+            'regrades': regrades,
+            'open_batches': open_batches,
+            'unpaired_pages': unpaired_pages,
+            'active_objective_reprocess': active_objective_reprocess,
+            'ready_to_publish': ready_to_publish,
             'marking_status': marking_status,
             'marking_done': marking_done,
             'marking_total': marking_total,
@@ -535,14 +640,40 @@ def compute_project_status_overview(db, identifier: str) -> dict:
                 'section': 'marking',
                 'action_label': '查看阅卷',
             })
-        if (
-            not is_statistics
-            and scanned_count > 0
-            and open_exceptions == 0
-            and missing_answers == 0
-            and marking_status in ('completed', 'no_subjective')
-            and result_status == 'unpublished'
-        ):
+        if not is_statistics and regrades > 0:
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:regrades',
+                'severity': 'high',
+                'category': 'marking',
+                'title': f"{scope_label} 有 {regrades} 项重阅任务未完成",
+                'detail': '重阅任务完成后方可发布正式成绩',
+                'section': 'marking',
+                'action_label': '查看阅卷',
+            })
+        if open_batches > 0 or unpaired_pages > 0:
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:batches',
+                'severity': 'high',
+                'category': 'exceptions',
+                'title': f"{scope_label} 存在未完成扫描批次或未入库页",
+                'detail': f'未完成批次 {open_batches} 个，未配对页 {unpaired_pages} 页',
+                'section': 'exceptions',
+                'action_label': '检查扫描',
+            })
+        if active_objective_reprocess:
+            todos.append({
+                **base_todo,
+                'key': f'{gid}:reprocess',
+                'severity': 'medium',
+                'category': 'answers',
+                'title': f"{scope_label} 正在重识别客观题",
+                'detail': '请等待客观题重识别任务完成后再发布成绩',
+                'section': 'results',
+                'action_label': '查看进度',
+            })
+        if ready_to_publish:
             todos.append({
                 **base_todo,
                 'key': f'{gid}:scores',

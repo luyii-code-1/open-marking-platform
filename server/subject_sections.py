@@ -235,7 +235,7 @@ def project_row_to_section(row: dict, section_questions: list[dict], section_key
         **row,
         'converted_score': None,
         'scores': sec_scores,
-        'total_questions': len(labels),
+        'total_questions': len(labels) + len(unsplittable),
         'unsplittable_pools': unsplittable,
     }
     if sec_sub_scores:
@@ -265,7 +265,7 @@ def project_row_to_section(row: dict, section_questions: list[dict], section_key
         return base
 
     present = [raw_scores.get(lbl) for lbl in labels if raw_scores.get(lbl) is not None]
-    if labels and len(present) == len(labels):
+    if labels and len(present) == len(labels) and not unsplittable:
         total = round(sum(float(v) for v in present), 2)
         base.update(
             status='completed',

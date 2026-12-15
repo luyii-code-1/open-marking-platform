@@ -179,15 +179,17 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
             sec_raw = questions_for_section(template, sec['key'])
             sec_ids = {q['id'] for q in sec_raw}
             sec_items = []
-            seen_pool_ids = set()
+            covered_ids = set()
             for q in questions:
                 mids = q.get('_member_ids')
                 if mids:
                     if all(mid in sec_ids for mid in mids):
                         sec_items.append(q)
+                        covered_ids.update(mids)
                 elif q['id'] in sec_ids:
                     sec_items.append(q)
-            section_question_map[sec['key']] = sec_items
+                    covered_ids.add(q['id'])
+            section_question_map[sec['key']] = sec_items if covered_ids == sec_ids else []
     return {**data,'students':students,'question_definitions':questions,'question_groups':data.get('question_groups',[]),'rank_limits':limits,'score_step':score_step,
             'section_question_map':section_question_map,'title':title}
 

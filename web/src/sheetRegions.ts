@@ -255,7 +255,19 @@ export function splitRichHtmlBlocks(html: string): string[] {
 
   const hasVisible = (chunk: string) => {
     if (/<(img|table|hr)\b/i.test(chunk)) return true
-    const stripped = chunk.replace(/<[^>]+>/g, '').replace(/&nbsp;|\u00a0|\s+/g, '')
+    let text = ''
+    let inTag = false
+    for (let idx = 0; idx < chunk.length; idx++) {
+      const ch = chunk[idx]
+      if (ch === '<') {
+        inTag = true
+      } else if (ch === '>' && inTag) {
+        inTag = false
+      } else if (!inTag) {
+        text += ch
+      }
+    }
+    const stripped = text.replace(/&nbsp;|\u00a0|\s+/gi, '')
     return stripped.length > 0
   }
 
@@ -380,7 +392,7 @@ export function resolveSubjectiveRegionConfig(
         ? 8.5
         : question.line_spacing
     const lines =
-      region.split_content && region.lines !== undefined && region.lines !== null
+      region.lines !== undefined && region.lines !== null
         ? region.lines
         : first.lines !== undefined && first.lines !== null
           ? first.lines
@@ -419,9 +431,18 @@ export function resolveSubjectiveRegionConfig(
       : question.line_spacing
   const lines = region.lines !== undefined && region.lines !== null ? region.lines : hasOwnStyle ? 5 : question.lines
   const cell_size = region.cell_size !== undefined && region.cell_size !== null ? region.cell_size : hasOwnStyle ? 8 : question.cell_size
+  const hasOwnRegionConfig = (
+    hasOwnStyle
+    || (region.line_fill !== undefined && region.line_fill !== null)
+    || (region.line_spacing !== undefined && region.line_spacing !== null)
+    || (region.cell_size !== undefined && region.cell_size !== null)
+    || (region.note !== undefined && region.note !== null)
+    || (region.content_html !== undefined && region.content_html !== null)
+    || (region.image_asset_id !== undefined && region.image_asset_id !== null)
+  )
   const show_number = region.show_number !== undefined && region.show_number !== null
     ? !!region.show_number
-    : regionIndex > 0
+    : (regionIndex > 0 && hasOwnRegionConfig)
       ? false
       : question.show_number
   const note = region.note !== undefined && region.note !== null ? region.note : regionIndex > 0 ? '' : question.note

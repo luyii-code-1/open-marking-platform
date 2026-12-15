@@ -122,11 +122,12 @@ def pool_effective_config(template, assignment):
         if auto_items:
             scoring_mode = 'split'
             split_items = auto_items
-            sp_steps = [cents(it.get('step', 0.5)) for it in split_items if cents(it.get('step', 0.5)) > 0]
-            if sp_steps:
-                g = math.gcd(*sp_steps)
-                if g > 0 and total_cents % g == 0:
-                    step = round(g / 100, 2)
+    if scoring_mode == 'split' and split_items:
+        sp_steps = [cents(it.get('step', 0.5)) for it in split_items if cents(it.get('step', 0.5)) > 0]
+        if sp_steps:
+            g = math.gcd(*sp_steps)
+            if g > 0 and total_cents % g == 0:
+                step = round(g / 100, 2)
     regions = []
     for q in members:
         for r in q.get('regions', []):
@@ -481,21 +482,42 @@ def persist_pool_results(db, submission_id, template, assignment, pool_cfg, fina
             )
 
 
-def _split_unit_label(cfg, it, idx, used_labels):
+def _split_unit_label(cfg, it, idx, used_labels, reserved_labels=frozenset()):
     raw_lbl = str(it.get('label') or '').strip()
     pool_lbl = str(cfg.get('label') or '').strip()
-    is_explicit_num = bool(raw_lbl) and raw_lbl[0].isdigit() and not any(w in raw_lbl for w in ('问', '空', '步', '项'))
-    if is_explicit_num and (not pool_lbl or raw_lbl == pool_lbl or pool_lbl in raw_lbl or raw_lbl not in used_labels):
+    is_scoring_point = bool(it.get('scoring_point_id'))
+    is_explicit_num = (
+        not is_scoring_point
+        and bool(raw_lbl)
+        and raw_lbl[0].isdigit()
+        and not any(w in raw_lbl for w in ('问', '空', '步', '项'))
+    )
+    if (
+        is_explicit_num
+        and raw_lbl not in reserved_labels
+        and raw_lbl not in used_labels
+        and (not pool_lbl or raw_lbl == pool_lbl or pool_lbl in raw_lbl)
+    ):
         candidate = raw_lbl
     elif raw_lbl and raw_lbl.startswith(('(', '（')) and pool_lbl and not raw_lbl.startswith(pool_lbl):
         candidate = f'{pool_lbl}{raw_lbl}'
     elif raw_lbl:
-        candidate = f'{pool_lbl}·{raw_lbl}' if pool_lbl and raw_lbl != pool_lbl else raw_lbl
+        if is_scoring_point and pool_lbl:
+            if raw_lbl == pool_lbl or raw_lbl in reserved_labels:
+                candidate = f'{pool_lbl}·{raw_lbl}'
+            elif raw_lbl.startswith((f'{pool_lbl}·', f'{pool_lbl}(', f'{pool_lbl}（')):
+                candidate = raw_lbl
+            else:
+                candidate = f'{pool_lbl}·{raw_lbl}'
+        elif pool_lbl and (raw_lbl != pool_lbl or raw_lbl in reserved_labels):
+            candidate = f'{pool_lbl}·{raw_lbl}'
+        else:
+            candidate = raw_lbl
     else:
         candidate = f'{pool_lbl}·第{idx}项' if pool_lbl else f'评分单元{idx}'
-    if candidate in used_labels:
+    if candidate in used_labels or candidate in reserved_labels:
         suffix = 2
-        while f'{candidate}({suffix})' in used_labels:
+        while f'{candidate}({suffix})' in used_labels or f'{candidate}({suffix})' in reserved_labels:
             suffix += 1
         candidate = f'{candidate}({suffix})'
     used_labels.add(candidate)
@@ -513,6 +535,7 @@ def result_columns_for_template(template, assignments):
 
     handled_pools = set()
     used_labels = set()
+    reserved_question_labels = {question_label(q) for q in template.get('questions', [])}
     entries = []
     for q in template.get('questions', []):
         qid = q['id']
@@ -523,7 +546,7 @@ def result_columns_for_template(template, assignments):
                 fake_cfg = {'anchor_id': qid, 'label': question_label(q)}
                 for idx, it in enumerate(sp_items, 1):
                     col_id = f"{qid}:split:{it['id']}"
-                    col_label = _split_unit_label(fake_cfg, it, idx, used_labels)
+                    col_label = _split_unit_label(fake_cfg, it, idx, used_labels, reserved_question_labels)
                     q_obj = {
                         **q,
                         'id': col_id,
@@ -545,6 +568,11 @@ def result_columns_for_template(template, assignments):
                     })
                 continue
             lbl = question_label(q)
+            if lbl in used_labels:
+                suffix = 2
+                while f'{lbl}({suffix})' in used_labels:
+                    suffix += 1
+                lbl = f'{lbl}({suffix})'
             used_labels.add(lbl)
             entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': None})
             continue
@@ -572,7 +600,7 @@ def result_columns_for_template(template, assignments):
                     q_obj = {**base_q, 'points': it['max_points'], '_split_index': idx}
                 else:
                     col_id = f"{cfg['anchor_id']}:split:{it['id']}"
-                    col_label = _split_unit_label(cfg, it, idx, used_labels)
+                    col_label = _split_unit_label(cfg, it, idx, used_labels, reserved_question_labels)
                     q_obj = {
                         **base_q,
                         'id': col_id,
@@ -595,14 +623,25 @@ def result_columns_for_template(template, assignments):
             continue
         if len(cfg['question_ids']) <= 1:
             lbl = question_label(q)
+            if lbl in used_labels:
+                suffix = 2
+                while f'{lbl}({suffix})' in used_labels:
+                    suffix += 1
+                lbl = f'{lbl}({suffix})'
             used_labels.add(lbl)
             entries.append({'kind': 'question', 'question': q, 'label': lbl, 'anchor_id': qid, 'assignment': a})
             continue
-        used_labels.add(cfg['label'])
+        pool_lbl = cfg['label']
+        if pool_lbl in used_labels:
+            suffix = 2
+            while f'{pool_lbl}({suffix})' in used_labels:
+                suffix += 1
+            pool_lbl = f'{pool_lbl}({suffix})'
+        used_labels.add(pool_lbl)
         entries.append({
             'kind': 'pool',
             'anchor_id': cfg['anchor_id'],
-            'label': cfg['label'],
+            'label': pool_lbl,
             'points': cfg['points'],
             'questions': cfg['members'],
             'assignment': a,

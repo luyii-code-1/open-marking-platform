@@ -105,15 +105,14 @@ def print_template(identifier:str,current=Depends(admin)):
             check_assets(template,current)
         elif template['status'] not in ('published','superseded'):
             raise HTTPException(409,'当前版式无法导出')
-        from ..template_version_settings import export_stamp_for_pdf
+        from ..template_version_settings import commit_export_stamp_for_pdf, prepare_export_stamp_for_pdf
         if template['status'] == 'published':
             status_label = f"正式版 R{template.get('revision') or 1}"
         elif template['status'] == 'superseded':
             status_label = f"历史版 R{template.get('revision') or 0}"
         else:
             status_label = '草稿(未发布)'
-        db.execute('BEGIN IMMEDIATE')
-        stamp_text, stamp_info = export_stamp_for_pdf(
+        stamp_text, prepared = prepare_export_stamp_for_pdf(
             db,
             scope='template',
             target_id=template['id'],
@@ -122,9 +121,14 @@ def print_template(identifier:str,current=Depends(admin)):
             status_label=status_label,
             actor=current,
         )
+    stamp_info = prepared['stamp']
     try:
         content=paper.pdf(template, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:raise HTTPException(422,str(error))
+    if not prepared.get('reused') and prepared.get('record_snapshot'):
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            stamp_info = commit_export_stamp_for_pdf(db, prepared, current)
     headers={'Content-Disposition':'attachment; filename=answer-sheet.pdf','Cache-Control':'private, no-store','X-OMP-Export-Code':stamp_info['code']}
     if stamp_info.get('snapshot_id'):
         headers['X-OMP-Snapshot-Id'] = stamp_info['snapshot_id']

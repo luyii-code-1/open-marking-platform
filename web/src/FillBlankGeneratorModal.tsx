@@ -325,7 +325,7 @@ export function FillBlankGeneratorModal({
             content={
               <div style={{ maxWidth: 320, fontSize: 12.5, lineHeight: 1.65 }}>
                 <div>1. <strong>横线长度</strong>：拖动每张卡片右侧竖线手柄可直观拉长/缩短，或点击选中后在底部输入精确毫米数（或勾选「铺满行末」）。</div>
-                <div>2. <strong>元素间距</strong>：点击同一行两张卡片之间的「↔ 间距胶囊」，可单独扩大或缩小这两个元素间的距离；也可使用上方全局默认间距。</div>
+                <div>2. <strong>元素间距</strong>：点击同一行两张卡片之间的「间距胶囊」，可单独扩大或缩小这两个元素间的距离；也可使用上方全局默认间距。</div>
                 <div>3. <strong>单行行距</strong>：每行右侧可独立调节本行手写留白高度（pt）。</div>
               </div>
             }

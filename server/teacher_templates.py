@@ -655,32 +655,78 @@ def create_teacher_template(body: dict, current=Depends(user)):
             authorized_assets(db,asset_ids(definition),current,for_template=True)
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
-        record = {
-            'id': str(uuid4()),
-            'owner_id': current['id'],
-            'owner_name': current['name'],
-            'owner_username': current['username'],
-            **_collaboration(db, body, current),
-            'version': 1,
-            'creation_mode': creation_mode,
-            'name': definition['name'],
-            'subject_name': subject_name,
-            'grade_name': grade_name,
-            'tags': tags,
-            'target_project_id': target_project_id,
-            'target_project_name': target_project_name,
-            'description': description,
-            'status': 'draft',
-            'share_token': secrets.token_urlsafe(12),
-            'review_note': '',
-            'submitted_at': None,
-            'created_at': now,
-            'updated_at': now,
-            'adopted_template_id': None,
-            'adopted_group_id': None,
-            'definition': definition,
-        }
+        record = build_teacher_template_record(
+            name=definition['name'],
+            definition=definition,
+            current=current,
+            subject_name=subject_name,
+            grade_name=grade_name,
+            tags=tags,
+            target_project_id=target_project_id,
+            target_project_name=target_project_name,
+            description=description,
+            creation_mode=creation_mode,
+            collaboration=_collaboration(db, body, current),
+            now=now,
+        )
         return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
+
+
+def build_teacher_template_record(
+    *,
+    name: str,
+    definition: dict,
+    current: dict,
+    record_id: str | None = None,
+    subject_name: str = '',
+    grade_name: str = '',
+    tags: list[str] | None = None,
+    target_project_id: str | None = None,
+    target_project_name: str = '',
+    description: str = '',
+    creation_mode: str | None = None,
+    collaboration: dict | None = None,
+    copied_from_id: str | None = None,
+    copied_from_name: str | None = None,
+    now: float | None = None,
+) -> dict:
+    """Construct a complete teacher-template draft record shared by create, duplicate, and restore flows."""
+    ts = time.time() if now is None else now
+    collab = collaboration if isinstance(collaboration, dict) else {
+        'collaborator_ids': [],
+        'collaborator_names': [],
+        'confirmed_ids': [],
+    }
+    record = {
+        'id': record_id or str(uuid4()),
+        'owner_id': current['id'],
+        'owner_name': current.get('name') or current.get('username') or '',
+        'owner_username': current.get('username') or '',
+        **collab,
+        'version': 1,
+        'creation_mode': creation_mode or ('compatible' if (definition or {}).get('external_sheet') else 'native'),
+        'name': name,
+        'subject_name': str(subject_name or '').strip(),
+        'grade_name': str(grade_name or '').strip(),
+        'tags': list(tags or []),
+        'target_project_id': target_project_id or None,
+        'target_project_name': str(target_project_name or '').strip() if target_project_id else '',
+        'description': str(description or '').strip(),
+        'status': 'draft',
+        'share_token': secrets.token_urlsafe(12),
+        'review_note': '',
+        'submitted_at': None,
+        'created_at': ts,
+        'updated_at': ts,
+        'adopted_template_id': None,
+        'adopted_group_id': None,
+        'definition': definition,
+    }
+    if copied_from_id:
+        record['copied_from_id'] = copied_from_id
+    if copied_from_name:
+        record['copied_from_name'] = copied_from_name
+    return record
 
 
 def _edited_card(db, row, body, current):
@@ -921,35 +967,21 @@ def duplicate_teacher_template(identifier: str, current=Depends(user)):
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
         now = time.time()
-        record = {
-            'id': str(uuid4()),
-            'owner_id': current['id'],
-            'owner_name': current['name'],
-            'owner_username': current['username'],
-            'collaborator_ids': [],
-            'collaborator_names': [],
-            'confirmed_ids': [],
-            'version': 1,
-            'creation_mode': row.get('creation_mode') or ('compatible' if definition.get('external_sheet') else 'native'),
-            'name': copy_name,
-            'subject_name': row.get('subject_name', ''),
-            'grade_name': row.get('grade_name') or row.get('adopted_grade_name') or row.get('target_grade_name') or '',
-            'tags': list(row.get('tags') or []),
-            'description': row.get('description', ''),
-            'copied_from_id': row['id'],
-            'copied_from_name': base_name,
-            **({'target_project_id': row['target_project_id'], 'target_project_name': row.get('target_project_name', '')}
-               if row.get('target_project_id') else {}),
-            'status': 'draft',
-            'share_token': secrets.token_urlsafe(12),
-            'review_note': '',
-            'submitted_at': None,
-            'created_at': now,
-            'updated_at': now,
-            'adopted_template_id': None,
-            'adopted_group_id': None,
-            'definition': definition,
-        }
+        record = build_teacher_template_record(
+            name=copy_name,
+            definition=definition,
+            current=current,
+            subject_name=row.get('subject_name', ''),
+            grade_name=row.get('grade_name') or row.get('adopted_grade_name') or row.get('target_grade_name') or '',
+            tags=list(row.get('tags') or []),
+            target_project_id=row.get('target_project_id'),
+            target_project_name=row.get('target_project_name', ''),
+            description=row.get('description', ''),
+            creation_mode=row.get('creation_mode') or ('compatible' if definition.get('external_sheet') else 'native'),
+            copied_from_id=row['id'],
+            copied_from_name=base_name,
+            now=now,
+        )
         return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
 
 
@@ -1524,7 +1556,7 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
         entry = require(db, identifier, 'teacher-templates')
         _check_read_access(entry, current)
         authorized_assets(db,asset_ids(entry.get('definition') or {}),current,for_template=True)
-        from .template_version_settings import export_stamp_for_pdf
+        from .template_version_settings import commit_export_stamp_for_pdf, prepare_export_stamp_for_pdf
         status_map = {
             'draft': '教师草稿(未发布)',
             'submitted': '待审稿(未发布)',
@@ -1535,8 +1567,7 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
         status_label = status_map.get(entry.get('status') or 'draft', '教师制卡(未发布)')
         definition = deepcopy(entry.get('definition') or {})
         definition.update(id=entry['id'], revision=0, layout_version=3)
-        db.execute('BEGIN IMMEDIATE')
-        stamp_text, stamp_info = export_stamp_for_pdf(
+        stamp_text, prepared = prepare_export_stamp_for_pdf(
             db,
             scope='teacher',
             target_id=entry['id'],
@@ -1546,10 +1577,15 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
             status_label=status_label,
             actor=current,
         )
+    stamp_info = prepared['stamp']
     try:
         content = paper.pdf(definition, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:
         raise HTTPException(422, str(error))
+    if not prepared.get('reused') and prepared.get('record_snapshot'):
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            stamp_info = commit_export_stamp_for_pdf(db, prepared, current)
     is_admin = current['role'] == 'admin'
     use_inline = inline or not is_admin
     disposition = 'inline' if use_inline else 'attachment'
