@@ -11,7 +11,7 @@ from .template_errors import TemplateValidationError
 
 import re
 
-_EMPTY_INNER_RE = r'(?:[ \t\r\n\f\v\xa0]+|&nbsp;|<br\s*/?>)*'
+_EMPTY_INNER_RE = r'(?:[ \t\r\n\f\v\xa0]|&nbsp;|<br\s*/?>)*'
 _LEADING_EMPTY_BLOCK_RE = re.compile(
     r'^[ \t\r\n\f\v\xa0]*(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)',
     re.I,

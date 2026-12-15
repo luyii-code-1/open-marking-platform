@@ -143,8 +143,8 @@ export function measureNoteHeaderMetrics(numberLabel: string, noteText: string |
   return { firstLine, extraLines, groupHeaderHeightMm, subjectiveExtraHeightMm }
 }
 
-const LEADING_EMPTY_BLOCK_RE = /^[ \t\r\n\f\v\u00a0]*(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]+|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)/i
-const TRAILING_EMPTY_BLOCK_RE = /(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]+|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)[ \t\r\n\f\v\u00a0]*$/i
+const LEADING_EMPTY_BLOCK_RE = /^[ \t\r\n\f\v\u00a0]*(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)/i
+const TRAILING_EMPTY_BLOCK_RE = /(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)[ \t\r\n\f\v\u00a0]*$/i
 
 export function isOverlayNote(note?: Pick<PrintNote, 'overlay'> | null): boolean {
   return note?.overlay !== false

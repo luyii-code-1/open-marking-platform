@@ -58,13 +58,16 @@ def _english_q66_template():
 
 
 def test_trim_note_html_linear_time_no_redos():
-    payload = '<p><br></p><p>' + ('&nbsp; ' * 60) + 'Should We Remove the Nests?</p><p>&nbsp;&nbsp;</p>'
-    t0 = time.perf_counter()
-    cleaned = trim_note_html(payload)
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.05
-    assert 'Should We Remove the Nests?' in cleaned
-    assert not cleaned.endswith('<p>&nbsp;&nbsp;</p>')
+    for payload in (
+        '<p><br></p><p>' + ('&nbsp; ' * 60) + 'Should We Remove the Nests?</p><p>&nbsp;&nbsp;</p>',
+        '<p><br></p><p>' + ('\xa0 ' * 60) + 'Should We Remove the Nests?</p><p>\xa0\xa0</p>',
+    ):
+        t0 = time.perf_counter()
+        cleaned = trim_note_html(payload)
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 0.05
+        assert 'Should We Remove the Nests?' in cleaned
+        assert not cleaned.endswith('</p><p>\xa0\xa0</p>') and not cleaned.endswith('<p>&nbsp;&nbsp;</p>')
 
 
 def test_auto_split_unsplit_rich_text_validates_renders_and_reflows_fast():
