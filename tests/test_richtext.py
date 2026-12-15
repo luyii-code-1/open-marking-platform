@@ -172,3 +172,70 @@ def test_halved_answer_line_height_and_times_font_family():
     assert line_frag.cbDefn.height == pytest.approx(0.38)
     assert any(getattr(f,'fontName','') == 'Times-Roman' for f in paragraph.frags if '1.' in getattr(f,'text',''))
     assert any(getattr(f,'fontName','') == 'OMP-Paper-Serif' for f in paragraph.frags if '说明' in getattr(f,'text',''))
+
+
+def test_cjk_trailing_bracket_rebreaks_cleanly_on_answer_line():
+    from reportlab.lib.units import mm
+    html = '<div>（3）<span data-answer-line="70">&nbsp;</span>&nbsp;<span style="font-size: 10pt;">&nbsp; &nbsp; &nbsp; &nbsp; &nbsp;</span><span data-answer-line="90">&nbsp;</span><span style="font-size: 10pt;">（2分）</span></div>'
+    for avail_mm in (187.0, 190.0):
+        out = io.BytesIO()
+        canvas = PaperCanvas(out)
+        used = layout(html, avail_mm * mm, 50 * mm, canvas, 12 * mm, 280 * mm, font_size=10, leading=22, font_family='Times New Roman')
+        canvas.save()
+        assert used > 0 and out.getvalue().startswith(b'%PDF')
+    fl = flowables(html, 187.0 * mm, font_size=10, leading=22, font_family='Times New Roman')[0]
+    fl.wrap(187.0 * mm, 50 * mm)
+    assert len(fl.blPara.lines) == 2
+    assert all(ln.extraSpace >= -0.1 for ln in fl.blPara.lines)
+    second_line_text = ''.join(getattr(w, 'text', '') for w in fl.blPara.lines[1].words)
+    assert second_line_text == '（2分）'
+
+
+def test_allow_overflow_tolerates_invalid_rich_styles_and_paper_isolates_broken_prompt():
+    from server.template_errors import TemplateValidationError
+    dirty_html = '<p style="text-indent:-20pt;margin-left:5pt"><span style="font-size:99pt;color:red">坏样式</span><span data-answer-line="bad"></span><span data-enclosed-text="太长了一二三四五六七八"></span></p>'
+    with pytest.raises(TemplateValidationError):
+        layout(dirty_html, 200, 100, allow_overflow=False)
+    out = io.BytesIO()
+    c = PaperCanvas(out)
+    assert layout(dirty_html, 200, 30, c, 0, 100, allow_overflow=True) > 0
+    c.save()
+    assert out.getvalue().startswith(b'%PDF')
+
+    tpl = {
+        'id': 't1',
+        'revision': 0,
+        'paper': 'A4',
+        'sides': 1,
+        'name': '预览隔离测试',
+        'font_size': 10,
+        'leading': 22,
+        'questions': [
+            {
+                'id': 'q1',
+                'number': 21,
+                'type': 'subjective',
+                'points': 10,
+                'style': 'rich',
+                'content_html': '<p>正常题目</p>',
+                'regions': [{'page': 1, 'x': 12, 'y': 100, 'width': 186, 'height': 30}],
+            },
+            {
+                'id': 'q2',
+                'number': 22,
+                'type': 'subjective',
+                'points': 10,
+                'style': 'rich',
+                'content_html': dirty_html,
+                'regions': [{'page': 1, 'x': 12, 'y': 135, 'width': 186, 'height': 30}],
+            },
+        ],
+        'print_notes': [
+            {'id': 'n1', 'page': 1, 'x': 12, 'y': 90, 'width': 186, 'height': 8, 'html': '<p style="color:red">异常说明</p>', 'overlay': True},
+        ],
+    }
+    with pytest.raises(TemplateValidationError, match='第22题：'):
+        paper.validate(tpl)
+    preview_warnings = []
+    preview_pdf = paper.pdf(tpl, strict=False, warnings=preview_warnings)
+    assert preview_pdf.startswith(b'%PDF')

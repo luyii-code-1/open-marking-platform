@@ -109,6 +109,53 @@ def resolve_typography(template):
     }
 
 
+def default_recommended_typography(base_size=13.0):
+    size = float(base_size)
+    return {
+        'title_font': 'OMP Sans',
+        'title_size': 16.0,
+        'subtitle_font': 'OMP Sans',
+        'subtitle_size': 10.0,
+        'note_font': 'Times New Roman',
+        'note_size': size,
+        'objective_number_font': 'Times New Roman',
+        'objective_number_size': 8.0,
+        'subjective_number_font': 'Times New Roman',
+        'subjective_number_size': 8.0,
+        'subjective_font': 'Times New Roman',
+        'subjective_size': size,
+        'subjective_padding_x': DEFAULT_SUBJECTIVE_INSET_X,
+    }
+
+
+def _prefix_validation_error(prefix, error):
+    msg = error.public_message
+    if msg.startswith(prefix) or msg.startswith('第'):
+        return error
+    return TemplateValidationError(f'{prefix}{msg}')
+
+
+def _record_warning(warnings, text):
+    if warnings is not None and text and text not in warnings:
+        warnings.append(text)
+
+
+def _draw_preview_fallback(c, h, x, y, rw, rh, label):
+    if rw <= 2 or rh <= 2:
+        return
+    c.saveState()
+    c.setStrokeColorRGB(0.82, 0.25, 0.25)
+    c.setLineWidth(0.25 * mm)
+    c.setDash(2, 2)
+    c.rect((x + 0.6) * mm, (h - y - rh + 0.6) * mm, max(1.0, rw - 1.2) * mm, max(1.0, rh - 1.2) * mm)
+    c.setDash()
+    c.setFillColorRGB(0.75, 0.18, 0.18)
+    font_sz = min(7.5, max(5.5, rh * 0.45))
+    c.setFont(FONT, font_sz)
+    c.drawString((x + 1.5) * mm, (h - y - min(rh - 1.5, 5.5)) * mm, label)
+    c.restoreState()
+
+
 def subjective_rich_top_pad_mm(content_html, font_size=9.0, leading=13.0):
     html = str(content_html or '').strip()
     if not html:
@@ -201,9 +248,14 @@ def validate(template):
                 n = question['note']
                 if not isinstance(n, str) or len(n) > 500 or any(ord(ch) < 32 and ch not in ('\n', '\r', '\t') for ch in n):
                     raise TemplateValidationError('题目说明文字应为500字以内有效文字')
+            q_prefix = f"第{question.get('print_label') or question.get('number')}题："
             if template.get('auto_subjective_layout') and question['type']=='subjective' and not question.get('parts'):
                 from .subjective_layout import required_height
-                if region['height']+.001<required_height(question,region['width'],template,for_validation=True):
+                try:
+                    req_h = required_height(question,region['width'],template,for_validation=True)
+                except TemplateValidationError as error:
+                    raise _prefix_validation_error(q_prefix, error) from error
+                if region['height']+.001<req_h:
                     raise TemplateValidationError(f"第{question['number']}题内容或横线超过题区，请先按内容排版")
             if question.get('content_html') and not question.get('parts'):
                 from .objective_groups import subjective_header_height
@@ -215,7 +267,10 @@ def validate(template):
                 )
                 reserved_v = header_top + 2.5 + note_extra
                 image_height=min(max(0.0,region['height']-reserved_v),question.get('image_height',25)) if question.get('image_asset_id') else 0
-                rich_layout(question['content_html'],max(1.0,region['width']-2*inset_x)*mm,max(0.0,(region['height']-reserved_v-image_height)*mm),**text_options)
+                try:
+                    rich_layout(question['content_html'],max(1.0,region['width']-2*inset_x)*mm,max(0.0,(region['height']-reserved_v-image_height)*mm),**text_options)
+                except TemplateValidationError as error:
+                    raise _prefix_validation_error(q_prefix, error) from error
         if question['type']!='subjective':
             count=int(question.get('options',4))
             if template.get('statistics_mode'):
@@ -292,7 +347,10 @@ def validate(template):
                 raise TemplateValidationError('版面文字超出本栏可用范围')
             if any(r['page']==note['page'] and x<r['x']+r['width'] and r['x']<x+width and y<r['y']+r['height'] and r['y']<y+height for r in protected):
                 raise TemplateValidationError('版面文字与选择题或禁答区重叠')
-        rich_layout(trim_note_html(note['html']),width*mm,height*mm,**note_options)
+        try:
+            rich_layout(trim_note_html(note['html']),width*mm,height*mm,**note_options)
+        except TemplateValidationError as error:
+            raise _prefix_validation_error(f"版面文字（第{note['page']}页）：", error) from error
 
 
 
@@ -366,10 +424,20 @@ def _draw_header_note(
     return len(extra_lines) * HEADER_LINE_STEP
 
 
-def pdf(template, only_page=None, *, strict=True):
+def pdf(template, only_page=None, *, strict=True, warnings=None):
     if statistics_sheet.enabled(template) and not compatible_omr.profile(template):
         return statistics_sheet.pdf(template, only_page)
-    template={**template,'questions':list(print_questions(template))}
+    try:
+        expanded_questions = list(print_questions(template))
+    except (TemplateValidationError, ValueError, TypeError, KeyError):
+        if strict:
+            raise
+        expanded_questions = [q for q in (template.get('questions') or []) if isinstance(q, dict)]
+        _record_warning(warnings, '部分题目合并结构异常，已按原题预览')
+    template={**template,'questions':expanded_questions}
+    if not strict:
+        template.setdefault('id', template.get('id') or 'preview')
+        template.setdefault('revision', 0)
     typo = resolve_typography(template)
     inset_x = typo['subjective_padding_x']
     if strict:
@@ -411,11 +479,19 @@ def pdf(template, only_page=None, *, strict=True):
                     by=max(0.0,min(float(h)-5.0,float(bg_box['y'])))
                     bw=max(5.0,min(float(w)-bx,float(bg_box['width'])))
                     bh=max(5.0,min(float(h)-by,float(bg_box['height'])))
-                    c.drawImage(str(background),bx*mm,(h-by-bh)*mm,width=bw*mm,height=bh*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                    try:
+                        c.drawImage(str(background),bx*mm,(h-by-bh)*mm,width=bw*mm,height=bh*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                    except Exception:
+                        if strict:raise
+                        _record_warning(warnings, f'第{page}面底图加载异常，已跳过')
                 else:
-                    c.drawImage(str(background),0,0,width=w*mm,height=h*mm)
-                    header_height = sheet_style.body_top(template, 1, 0)
-                    c.setFillColorRGB(1,1,1);c.rect(0,(h-header_height)*mm,w*mm,header_height*mm,fill=1,stroke=0);c.setFillColorRGB(0,0,0)
+                    try:
+                        c.drawImage(str(background),0,0,width=w*mm,height=h*mm)
+                        header_height = sheet_style.body_top(template, 1, 0)
+                        c.setFillColorRGB(1,1,1);c.rect(0,(h-header_height)*mm,w*mm,header_height*mm,fill=1,stroke=0);c.setFillColorRGB(0,0,0)
+                    except Exception:
+                        if strict:raise
+                        _record_warning(warnings, f'第{page}面底图加载异常，已跳过')
         title_width=(w-24-(panels(template)-1)*8)/panels(template) if manual_binding(template) else w-65
         base_title_size = typo['title_size']
         title_size=min(base_title_size,base_title_size*(title_width-6)/max(1,measure_text_width(template['name'],typo['title_font'],base_title_size,bold=True)/mm))
@@ -513,7 +589,10 @@ def pdf(template, only_page=None, *, strict=True):
         for question in template.get('questions',[]):
             shared_major=question.get('_shared_major_frame')
             in_managed_group=question.get('type')!='subjective' and question.get('choice_group') in group_ids
-            for region_index,region in enumerate(question['regions']):
+            for region_index,region in enumerate(question.get('regions') or []):
+                if not isinstance(region,dict) or not all(isinstance(region.get(k),(int,float)) and math.isfinite(region[k]) for k in ('page','x','y','width','height')):
+                    if strict:raise TemplateValidationError('答题区坐标无效')
+                    continue
                 if int(region['page'])!=page: continue
                 x,y,rw,rh=(region[k] for k in ('x','y','width','height'))
                 c.setFont(FONT,9)
@@ -597,11 +676,19 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setStrokeColorRGB(.7,.7,.7)
                     style=question.get('style','none' if background_id else 'line')
                     trimmed_html = trim_note_html(question.get('content_html', ''))
+                    rich_failed = False
                     if trimmed_html:
-                        text_height=rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
-                        desired_top_pad = subjective_rich_top_pad_mm(trimmed_html, text_options['font_size'], text_options['leading'])
-                        avail_rich_h = max(0.0, rh - header_top - 2.5 - note_extra)
-                        rich_top_pad = min(desired_top_pad, max(0.0, avail_rich_h - text_height))
+                        try:
+                            text_height=rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.0-note_extra))*mm,**text_options,allow_overflow=not strict)/mm
+                            desired_top_pad = subjective_rich_top_pad_mm(trimmed_html, text_options['font_size'], text_options['leading'])
+                            avail_rich_h = max(0.0, rh - header_top - 2.5 - note_extra)
+                            rich_top_pad = min(desired_top_pad, max(0.0, avail_rich_h - text_height))
+                        except Exception:
+                            if strict:raise
+                            rich_failed = True
+                            text_height = 0
+                            rich_top_pad = 0.0
+                            _record_warning(warnings, f"第{question.get('print_label') or question.get('number')}题富文本预览已降级")
                     else:
                         text_height=0
                         rich_top_pad=0.0
@@ -629,7 +716,16 @@ def pdf(template, only_page=None, *, strict=True):
                     c.setStrokeColorRGB(0,0,0)
                     custom_img_box=question.get('image_box') if isinstance(question.get('image_box'),dict) and all(isinstance(question['image_box'].get(k),(int,float)) for k in ('x','y','width','height')) else None
                     image_height=0 if custom_img_box else (min(max(0.0,rh-header_top-2.5-note_extra),question.get('image_height',25)) if question.get('image_asset_id') else 0)
-                    if trimmed_html:rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.5-note_extra-rich_top_pad-image_height))*mm,c,(x+inset_x)*mm,(h-y-header_top-note_extra-rich_top_pad)*mm,**text_options,allow_overflow=not strict)
+                    if trimmed_html:
+                        if rich_failed:
+                            _draw_preview_fallback(c, h, x, y + header_top + note_extra, rw, max(4.0, rh - header_top - note_extra), '该题富文本预览异常，请检查内容或区宽')
+                        else:
+                            try:
+                                rich_layout(trimmed_html,max(1.0,(rw-2*inset_x))*mm,max(0.0,(rh-header_top-2.5-note_extra-rich_top_pad-image_height))*mm,c,(x+inset_x)*mm,(h-y-header_top-note_extra-rich_top_pad)*mm,**text_options,allow_overflow=not strict)
+                            except Exception:
+                                if strict:raise
+                                _record_warning(warnings, f"第{question.get('print_label') or question.get('number')}题富文本预览已降级")
+                                _draw_preview_fallback(c, h, x, y + header_top + note_extra, rw, max(4.0, rh - header_top - note_extra), '该题富文本预览异常，请检查内容或区宽')
                     if question.get('image_asset_id'):
                         from .storage import materialize
                         asset=None
@@ -637,14 +733,18 @@ def pdf(template, only_page=None, *, strict=True):
                         except FileNotFoundError:
                             if strict:raise ValueError('题卡插图不存在')
                         if asset is not None and asset.exists():
-                            if custom_img_box:
-                                ix=max(0.0,min(float(rw)-4.0,float(custom_img_box['x'])))
-                                iy=max(0.0,min(float(rh)-4.0,float(custom_img_box['y'])))
-                                iw=max(4.0,min(float(rw)-ix,float(custom_img_box['width'])))
-                                ih=max(4.0,min(float(rh)-iy,float(custom_img_box['height'])))
-                                c.drawImage(str(asset),(x+ix)*mm,(h-(y+iy+ih))*mm,width=iw*mm,height=ih*mm,preserveAspectRatio=True,anchor='c',mask='auto')
-                            else:
-                                c.drawImage(str(asset),(x+1.5)*mm,(h-y-rh+1.5)*mm,width=max(1.0,(rw-3))*mm,height=max(1.0,min(max(1.0,rh-header_top-2.5-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                            try:
+                                if custom_img_box:
+                                    ix=max(0.0,min(float(rw)-4.0,float(custom_img_box['x'])))
+                                    iy=max(0.0,min(float(rh)-4.0,float(custom_img_box['y'])))
+                                    iw=max(4.0,min(float(rw)-ix,float(custom_img_box['width'])))
+                                    ih=max(4.0,min(float(rh)-iy,float(custom_img_box['height'])))
+                                    c.drawImage(str(asset),(x+ix)*mm,(h-(y+iy+ih))*mm,width=iw*mm,height=ih*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                                else:
+                                    c.drawImage(str(asset),(x+1.5)*mm,(h-y-rh+1.5)*mm,width=max(1.0,(rw-3))*mm,height=max(1.0,min(max(1.0,rh-header_top-2.5-note_extra),question.get('image_height',25)))*mm,preserveAspectRatio=True,anchor='c',mask='auto')
+                            except Exception:
+                                if strict:raise
+                                _record_warning(warnings, f"第{question.get('print_label') or question.get('number')}题插图异常，已跳过")
         for left,top,right,bottom in major_frames.values():
             c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
         if template.get('column_frame'):
@@ -673,10 +773,15 @@ def pdf(template, only_page=None, *, strict=True):
             c.restoreState()
         from .subjective_layout import is_overlay_note, trim_note_html
         for note in template.get('print_notes',[]):
-            if note['page']==page and not is_overlay_note(note):
-                trimmed = trim_note_html(note['html'])
+            if note.get('page')==page and not is_overlay_note(note):
+                trimmed = trim_note_html(note.get('html', ''))
                 if trimmed:
-                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
+                    try:
+                        rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
+                    except Exception:
+                        if strict:raise
+                        _record_warning(warnings, f'第{page}面版面文字预览已降级')
+                        _draw_preview_fallback(c, h, note['x'], note['y'], note['width'], note['height'], '版面文字预览异常')
         for area in printed_forbidden:
             x,y,rw,rh=(area[k] for k in ('x','y','width','height'))
             c.saveState();c.setStrokeGray(.7);c.setLineWidth(.15*mm);c.setDash(2,2)
@@ -704,9 +809,14 @@ def pdf(template, only_page=None, *, strict=True):
             c.setFillGray(0)
             c.setStrokeGray(0)
             for note in overlay_notes:
-                trimmed = trim_note_html(note['html'])
+                trimmed = trim_note_html(note.get('html', ''))
                 if trimmed:
-                    rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
+                    try:
+                        rich_layout(trimmed,max(1.0,note['width'])*mm,max(0.0,note['height'])*mm,c,note['x']*mm,(h-note['y'])*mm,**note_options,allow_overflow=not strict)
+                    except Exception:
+                        if strict:raise
+                        _record_warning(warnings, f'第{page}面版面文字预览已降级')
+                        _draw_preview_fallback(c, h, note['x'], note['y'], note['width'], note['height'], '版面文字预览异常')
             c.restoreState()
         c.showPage()
     c.save()

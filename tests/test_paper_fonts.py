@@ -45,3 +45,8 @@ def test_times_new_roman_mixed_drawing_and_typography_defaults():
     assert typo['subjective_font'] == 'Times New Roman'
     assert typo['subjective_number_size'] == typo['objective_number_size'] == 8.0
     assert typo['subjective_padding_x'] == 3.5
+
+
+def test_split_latin_cjk_keeps_nbsp_with_latin():
+    from server.paper_fonts import split_latin_cjk
+    assert split_latin_cjk('a\xa0b 中') == [('a\xa0b ', True), ('中', False)]

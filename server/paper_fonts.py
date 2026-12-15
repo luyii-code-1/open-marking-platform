@@ -59,7 +59,7 @@ def split_latin_cjk(text):
     cur=[]
     cur_latin=None
     for ch in value:
-        is_latin=0x20<=ord(ch)<=0x7E
+        is_latin=(0x20<=ord(ch)<=0x7E) or ch=='\xa0'
         if cur_latin is None or is_latin==cur_latin:
             cur.append(ch)
             cur_latin=is_latin

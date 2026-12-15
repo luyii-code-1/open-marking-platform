@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ import threading
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from fastapi import APIRouter,Depends,HTTPException
 from fastapi.responses import Response
@@ -22,10 +24,13 @@ from .question_numbers import normalize_definition_numbers
 from .subject_sections import normalize_subject_sections
 
 router=APIRouter()
+_LOGGER = logging.getLogger(__name__)
 _render_slots=threading.BoundedSemaphore(4)
 _preview_cache_lock=threading.Lock()
-_preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str]]=OrderedDict()
-_PREVIEW_CACHE_MAX=64
+_preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str,tuple[str,...]]]=OrderedDict()
+_PREVIEW_CACHE_MAX=128
+_inflight_lock=threading.Lock()
+_inflight_events:dict[tuple[str,int],threading.Event]={}
 DEFINITION_FIELDS=('name','subtitle','font_size','leading','typography','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','subjective_number_migrated','subject_sections','questions')
 
 
@@ -300,24 +305,67 @@ def preview_template(body:dict,page:int=1,current=Depends(user)):
     return render_preview(template,page,strict=bool(body.get('external_sheet')))
 
 
+def _preview_response(content: bytes, media_type: str, warnings: tuple[str, ...] | list[str]) -> Response:
+    headers = {'Cache-Control': 'private, no-store'}
+    if warnings:
+        headers['X-OMP-Preview-Warnings'] = quote('；'.join(warnings[:3]))
+    return Response(content, media_type=media_type, headers=headers)
+
+
 def render_preview(template, page, *, strict=False):
     cache_payload={k:template.get(k) for k in DEFINITION_FIELDS}
     cache_payload.update({k:template.get(k) for k in ('id','revision','status','statistics_sheet','statistics_mode')})
     cache_payload['__strict'] = strict
-    cache_key=(hashlib.sha256(json.dumps(cache_payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),page)
+    cache_key=(hashlib.sha256(json.dumps(cache_payload,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest(),page)
     with _preview_cache_lock:
         cached=_preview_cache.get(cache_key)
         if cached is not None:
             _preview_cache.move_to_end(cache_key)
-            return Response(cached[0],media_type=cached[1],headers={'Cache-Control':'private, no-store'})
+            return _preview_response(cached[0], cached[1], cached[2])
+    wait_event = None
+    own_event = None
+    with _inflight_lock:
+        existing = _inflight_events.get(cache_key)
+        if existing is not None:
+            wait_event = existing
+        else:
+            own_event = threading.Event()
+            _inflight_events[cache_key] = own_event
+    if wait_event is not None:
+        wait_event.wait(timeout=8.0)
+        with _preview_cache_lock:
+            cached = _preview_cache.get(cache_key)
+            if cached is not None:
+                _preview_cache.move_to_end(cache_key)
+                return _preview_response(cached[0], cached[1], cached[2])
+        with _inflight_lock:
+            if cache_key not in _inflight_events:
+                own_event = threading.Event()
+                _inflight_events[cache_key] = own_event
     renderer=shutil.which('pdftoppm')
-    if not renderer:raise HTTPException(503,'PDF预览需要服务器安装Poppler的pdftoppm')
-    if not _render_slots.acquire(blocking=False):raise HTTPException(503,'预览正在生成，请稍后更新',headers={'Retry-After':'1'})
+    if not renderer:
+        if own_event is not None:
+            with _inflight_lock:
+                _inflight_events.pop(cache_key, None)
+            own_event.set()
+        raise HTTPException(503,'PDF预览需要服务器安装Poppler的pdftoppm')
+    slot_acquired = False
     try:
+        slot_acquired = _render_slots.acquire(timeout=4.0)
+        if not slot_acquired:
+            raise HTTPException(503,'预览正在生成，请稍后更新',headers={'Retry-After':'1'})
         with tempfile.TemporaryDirectory(prefix='omp-preview-') as directory:
             root=Path(directory);source=root/'sheet.pdf'
-            try:source.write_bytes(paper.pdf(template,only_page=page,strict=strict))
-            except (ValueError,TypeError,KeyError,OverflowError) as error:raise HTTPException(422,str(error))
+            preview_warnings: list[str] = []
+            try:
+                source.write_bytes(paper.pdf(template,only_page=page,strict=strict,warnings=preview_warnings))
+            except TemplateValidationError as error:
+                raise HTTPException(422,error.public_message)
+            except (ValueError,TypeError,KeyError,OverflowError) as error:
+                raise HTTPException(422,str(error))
+            except Exception as error:
+                _LOGGER.exception('Unexpected PDF preview error on page %s', page)
+                raise HTTPException(503,'预览渲染暂时异常，请重试',headers={'Retry-After':'1'}) from error
             flags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess,'CREATE_NO_WINDOW') else 0
             try:
                 rendered=subprocess.run([renderer,'-r','140','-f','1','-l','1','-singlefile','-jpeg','-jpegopt','quality=88',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
@@ -332,10 +380,18 @@ def render_preview(template, page, *, strict=False):
                 png_file=root/'preview.png'
                 if rendered.returncode or not png_file.exists():raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
                 content,media_type=png_file.read_bytes(),'image/png'
+            warnings_tuple = tuple(preview_warnings)
             with _preview_cache_lock:
-                _preview_cache[cache_key]=(content,media_type)
+                _preview_cache[cache_key]=(content,media_type,warnings_tuple)
                 _preview_cache.move_to_end(cache_key)
                 while len(_preview_cache)>_PREVIEW_CACHE_MAX:
                     _preview_cache.popitem(last=False)
-            return Response(content,media_type=media_type,headers={'Cache-Control':'private, no-store'})
-    finally:_render_slots.release()
+            return _preview_response(content, media_type, warnings_tuple)
+    finally:
+        if slot_acquired:
+            _render_slots.release()
+        if own_event is not None:
+            with _inflight_lock:
+                if _inflight_events.get(cache_key) is own_event:
+                    _inflight_events.pop(cache_key, None)
+            own_event.set()

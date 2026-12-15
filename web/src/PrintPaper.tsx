@@ -2,7 +2,7 @@ import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, Zoom
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
-import { requestBlob, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
+import { ApiError, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { RichEditor } from './RichEditor'
 import { choiceCenters, compactChoice, formatQuestionRanges } from './objectiveLayout'
 import { analyzeTemplateConflicts, type TemplateConflict } from './sheetConflicts'
@@ -110,6 +110,23 @@ function buildVisualPreviewPayload(t: Template): string {
       group_items: q.group_items,
     })),
   })
+}
+
+type PreviewCacheEntry = { url: string; warnings: string[] }
+
+function parsePreviewWarnings(headers: Headers): string[] {
+  const raw = headers.get('X-OMP-Preview-Warnings')
+  if (!raw) return []
+  try {
+    return decodeURIComponent(raw).split('；').map(s => s.trim()).filter(Boolean)
+  } catch {
+    return raw.split('；').map(s => s.trim()).filter(Boolean)
+  }
+}
+
+function isTransientPreviewError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true
+  return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500
 }
 
 type SnapGuide = { y: number; x: number; width: number; label: string }
@@ -384,11 +401,34 @@ export function Paper({
   const [optimisticCover, setOptimisticCover] = useState<{ origin: Region; target: Region; label: string; key: string } | null>(null)
   const moveRaf = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ url: string; paper: string; page: number; key: string } | null>(null)
+  const [previewWarnings, setPreviewWarnings] = useState<string[]>([])
   const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
   const [retry, setRetry] = useState(0)
-  const previewCache = useRef<Map<string, string>>(new Map())
+  const previewCache = useRef<Map<string, PreviewCacheEntry>>(new Map())
+  const activePreviewUrlRef = useRef('')
+  activePreviewUrlRef.current = preview?.url || ''
   const payload = useMemo(() => buildVisualPreviewPayload(value), [value])
   const key = `${page}:${payload}`
+
+  function storePreviewCache(cacheKey: string, entry: PreviewCacheEntry) {
+    const map = previewCache.current
+    const prev = map.get(cacheKey)
+    if (prev && prev.url !== entry.url && prev.url !== activePreviewUrlRef.current) {
+      URL.revokeObjectURL(prev.url)
+    }
+    map.delete(cacheKey)
+    map.set(cacheKey, entry)
+    while (map.size > 24) {
+      const oldest = map.keys().next().value
+      if (!oldest) break
+      const oldEntry = map.get(oldest)
+      map.delete(oldest)
+      if (oldEntry && oldEntry.url !== entry.url && oldEntry.url !== activePreviewUrlRef.current) {
+        URL.revokeObjectURL(oldEntry.url)
+      }
+    }
+  }
 
   useEffect(() => {
     const cached = previewCache.current.get(key)
@@ -396,79 +436,97 @@ export function Paper({
       previewCache.current.delete(key)
       previewCache.current.set(key, cached)
       setError('')
-      setPreview({ url: cached, paper: value.paper, page, key })
+      setRetrying(false)
+      setPreviewWarnings(cached.warnings)
+      setPreview({ url: cached.url, paper: value.paper, page, key })
       setOptimisticCover(null)
       return
     }
-    const abort = new AbortController()
     let cancelled = false
+    let activeAbort: AbortController | null = null
     setError('')
+    setRetrying(false)
     const sameContext = preview && preview.paper === value.paper && preview.page === page
     const delay = sameContext ? (optimisticCover ? 80 : 180) : 25
-    const timer = setTimeout(async () => {
+    const timers: number[] = []
+
+    const fetchWithRetry = async (attempt: number) => {
+      if (cancelled) return
+      const attemptAbort = new AbortController()
+      activeAbort = attemptAbort
+      const timeoutId = window.setTimeout(() => attemptAbort.abort(), 20000)
+      timers.push(timeoutId)
       try {
-        const blob = await requestBlob(`/templates/preview?page=${page}`, { method: 'POST', body: payload, signal: abort.signal })
+        const { blob, headers } = await requestBlobWithHeaders(`/templates/preview?page=${page}`, {
+          method: 'POST',
+          body: payload,
+          signal: attemptAbort.signal,
+        })
+        window.clearTimeout(timeoutId)
         if (cancelled) return
+        const warnings = parsePreviewWarnings(headers)
         const url = URL.createObjectURL(blob)
-        const map = previewCache.current
-        map.set(key, url)
-        while (map.size > 24) {
-          const oldest = map.keys().next().value
-          if (!oldest) break
-          const oldUrl = map.get(oldest)
-          map.delete(oldest)
-          if (oldUrl && oldUrl !== url) URL.revokeObjectURL(oldUrl)
-        }
+        storePreviewCache(key, { url, warnings })
+        setPreviewWarnings(warnings)
         setPreview({ url, paper: value.paper, page, key })
+        setError('')
+        setRetrying(false)
         setOptimisticCover(null)
       } catch (e) {
-        if (!cancelled) {
-          setOptimisticCover(null)
-          setError((e as Error).message)
+        window.clearTimeout(timeoutId)
+        if (cancelled) return
+        if (attempt < 2 && isTransientPreviewError(e)) {
+          setRetrying(true)
+          const waitTimer = window.setTimeout(() => { void fetchWithRetry(attempt + 1) }, 600 * (attempt + 1))
+          timers.push(waitTimer)
+          return
         }
+        setRetrying(false)
+        setOptimisticCover(null)
+        setError((e as Error)?.message || '预览生成失败，请重试')
       }
-    }, delay)
+    }
+
+    const startTimer = window.setTimeout(() => { void fetchWithRetry(0) }, delay)
+    timers.push(startTimer)
     return () => {
       cancelled = true
-      clearTimeout(timer)
-      abort.abort()
+      for (const id of timers) window.clearTimeout(id)
+      activeAbort?.abort()
     }
   }, [payload, page, key, retry, value.paper])
 
   // Silently prefetch the opposite side when idle on 2-sided sheets for instant page flips
   useEffect(() => {
-    if (value.sides !== 2 || !preview || preview.key !== key) return
+    if (value.sides !== 2 || !preview || preview.key !== key || error || retrying || start.current !== null) return
     const otherPage = page === 1 ? 2 : 1
     const otherKey = `${otherPage}:${payload}`
     if (previewCache.current.has(otherKey)) return
     const abort = new AbortController()
-    const timer = setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
+      if (start.current !== null) return
       try {
-        const blob = await requestBlob(`/templates/preview?page=${otherPage}`, { method: 'POST', body: payload, signal: abort.signal })
+        const { blob, headers } = await requestBlobWithHeaders(`/templates/preview?page=${otherPage}`, {
+          method: 'POST',
+          body: payload,
+          signal: abort.signal,
+        })
         if (abort.signal.aborted) return
         const url = URL.createObjectURL(blob)
-        const map = previewCache.current
-        map.set(otherKey, url)
-        while (map.size > 24) {
-          const oldest = map.keys().next().value
-          if (!oldest) break
-          const oldUrl = map.get(oldest)
-          map.delete(oldest)
-          if (oldUrl && oldUrl !== url) URL.revokeObjectURL(oldUrl)
-        }
+        storePreviewCache(otherKey, { url, warnings: parsePreviewWarnings(headers) })
       } catch {
         // Silent best-effort prefetch
       }
     }, 350)
     return () => {
-      clearTimeout(timer)
+      window.clearTimeout(timer)
       abort.abort()
     }
-  }, [value.sides, page, payload, key, preview])
+  }, [value.sides, page, payload, key, preview, error, retrying])
 
   useEffect(() => () => {
     if (moveRaf.current !== null) cancelAnimationFrame(moveRaf.current)
-    for (const url of previewCache.current.values()) URL.revokeObjectURL(url)
+    for (const entry of previewCache.current.values()) URL.revokeObjectURL(entry.url)
     previewCache.current.clear()
   }, [])
 
@@ -849,14 +907,24 @@ export function Paper({
           )}
         </Space>
         {error ? (
-          <Space size={6}>
+          <Space size={6} wrap>
             <Typography.Text type="danger" style={{ fontSize: 12 }}>预览更新失败：{error}</Typography.Text>
             <Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>
+            {!readOnly && onAutoFix && (
+              <Button size="small" type="primary" onClick={onAutoFix}>一键自动处理</Button>
+            )}
           </Space>
         ) : (
-          <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
-            {pending ? '更新预览中…' : '预览已同步'}
-          </Typography.Text>
+          <Space size={6} wrap>
+            {previewWarnings.length > 0 && (
+              <Tooltip title={previewWarnings.join('；')}>
+                <Tag color="warning" style={{ marginInlineEnd: 0 }}>部分内容已降级预览</Tag>
+              </Tooltip>
+            )}
+            <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
+              {retrying ? '预览重试中…' : pending ? '更新预览中…' : '预览已同步'}
+            </Typography.Text>
+          </Space>
         )}
       </div>
 

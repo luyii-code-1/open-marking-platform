@@ -1,6 +1,7 @@
 from reportlab.pdfgen.canvas import Canvas
 from .paper_fonts import FONT,font_name,is_times_family,split_latin_cjk,times_face
 import base64
+import copy
 import math
 import re
 from dataclasses import dataclass
@@ -69,7 +70,28 @@ INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-we
 INHERITED_PROPERTIES=INLINE_PROPERTIES|{'text-align','text-indent','data-line-leading'}
 
 
-def styled_markup(content,style):
+def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=False):
+    if not allow_overflow:
+        return points(value, minimum, maximum, label)
+    match = re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px)?', str(value).strip(), re.I)
+    if not match:
+        return fallback
+    number = float(match[1]) * (.75 if (match[2] or '').lower() == 'px' else 1)
+    if not math.isfinite(number):
+        return fallback
+    return max(minimum, min(maximum, number))
+
+
+def _safe_hex_color(value, *, allow_overflow=False):
+    if not allow_overflow:
+        return hex_color(value)
+    try:
+        return hex_color(value)
+    except TemplateValidationError:
+        return None
+
+
+def styled_markup(content,style,*,allow_overflow=False):
     weight=style.get('font-weight','').lower()
     if weight in ('bold','bolder','600','700','800','900'):content='<b>'+content+'</b>'
     if style.get('font-style','').lower() in ('italic','oblique'):content='<i>'+content+'</i>'
@@ -80,9 +102,15 @@ def styled_markup(content,style):
     if style.get('vertical-align','').lower()=='sub':content='<sub>'+content+'</sub>'
     attributes=[]
     if 'font-family' in style:attributes.append('name="'+font_name(style['font-family'])+'"')
-    if 'font-size' in style:attributes.append('size="'+str(points(style['font-size'],6,36,'字号'))+'"')
-    if 'color' in style:attributes.append('color="'+hex_color(style['color'])+'"')
-    if 'background-color' in style:attributes.append('backColor="'+hex_color(style['background-color'])+'"')
+    if 'font-size' in style:
+        sz=_safe_points(style['font-size'],6,36,None,'字号',allow_overflow=allow_overflow)
+        if sz is not None:attributes.append('size="'+str(sz)+'"')
+    if 'color' in style:
+        c=_safe_hex_color(style['color'],allow_overflow=allow_overflow)
+        if c:attributes.append('color="'+c+'"')
+    if 'background-color' in style:
+        bg=_safe_hex_color(style['background-color'],allow_overflow=allow_overflow)
+        if bg:attributes.append('backColor="'+bg+'"')
     return '<font '+' '.join(attributes)+'>'+content+'</font>' if attributes else content
 
 
@@ -136,7 +164,7 @@ def _escape_times_text(text, bold=False, italic=False):
     return ''.join(out)
 
 
-def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False):
+def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False,*,allow_overflow=False):
     if isinstance(node,str):
         pattern=r'(_(?:[ \t\xa0]*_)+|[ \t\xa0]{2,})' if underlined else r'(_(?:[ \t\xa0]*_)+)'
         use_times=is_times_family(family)
@@ -146,31 +174,110 @@ def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False
     if tag=='span' and 'data-answer-line' in attrs:
         raw=attrs['data-answer-line'] or ''
         if raw=='end':return '<onDraw name="answerLine" label="end"/>'
-        if not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',raw):raise TemplateValidationError('答题线长度无效')
+        if not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?',raw):
+            if allow_overflow:
+                raw_num=re.search(r'\d+(?:\.\d+)?',raw)
+                return rule_markup(min(400.0,max(1.0,float(raw_num.group(0)))) if raw_num else 20.0,width)
+            raise TemplateValidationError('答题线长度无效')
         return rule_markup(raw,width)
     if tag=='span' and 'data-enclosed-text' in attrs:
         text=attrs['data-enclosed-text'] or ''
-        if not text.strip() or len(text)>8 or any(ord(ch)<32 for ch in text):raise TemplateValidationError('带圈文字须为 1 至 8 个可见字符')
+        if not text.strip() or len(text)>8 or any(ord(ch)<32 for ch in text):
+            if allow_overflow:
+                clean=escape(text.strip()[:8])
+                return styled_markup(clean,css(attrs),allow_overflow=True) if clean else ''
+            raise TemplateValidationError('带圈文字须为 1 至 8 个可见字符')
         encoded=base64.urlsafe_b64encode(text.encode()).decode()
-        return styled_markup(f'<onDraw name="circledText" label="{encoded}"/>',css(attrs))
+        return styled_markup(f'<onDraw name="circledText" label="{encoded}"/>',css(attrs),allow_overflow=allow_overflow)
     style=css(attrs)
     next_family=style.get('font-family', family)
     next_bold=bold or tag in ('b','strong','th') or style.get('font-weight','').lower() in ('bold','bolder','600','700','800','900')
     next_italic=italic or tag in ('i','em') or style.get('font-style','').lower() in ('italic','oblique')
     underline=tag=='u' or 'underline' in style.get('text-decoration','').lower()
-    content=''.join(inline(child,width,underlined or underline,next_family,next_bold,next_italic) for child in children)
+    content=''.join(inline(child,width,underlined or underline,next_family,next_bold,next_italic,allow_overflow=allow_overflow) for child in children)
     if tag=='br':return '<br/>'
     if tag in ('b','strong','th'):content='<b>'+content+'</b>'
     if tag in ('i','em'):content='<i>'+content+'</i>'
     if tag in ('u','sup','sub'):content=f'<{tag}>'+content+f'</{tag}>'
     if tag in ('s','strike','del'):content='<strike>'+content+'</strike>'
-    return styled_markup(content,style)
+    return styled_markup(content,style,allow_overflow=allow_overflow)
+
+
+_OPEN_BRACKETS='（([【《「『“‘'
+
+
+def _word_width(word):
+    cb=getattr(word,'cbDefn',None)
+    if cb is not None:
+        w=getattr(cb,'width',None)
+        if isinstance(w,(int,float)):return float(w)
+    return float(pdfmetrics.stringWidth(getattr(word,'text','') or '',word.fontName,word.fontSize))
+
+
+def _rebreak_overflowing_lines(lines, maxWidths):
+    out=[]
+    for line in lines:
+        words=getattr(line,'words',None) or []
+        if getattr(line,'extraSpace',0)>=-.1 or len(words)<=1:
+            out.append(line)
+            continue
+        remaining=list(words)
+        orig_break=getattr(line,'lineBreak',False)
+        while remaining:
+            line_max=float(maxWidths[0] if not out else (maxWidths[1] if len(maxWidths)>1 else maxWidths[0]))
+            widths=[_word_width(w) for w in remaining]
+            if len(remaining)==1 or sum(widths)<=line_max+.05:
+                chunk=remaining
+                chunk_widths=widths
+                remaining=[]
+            else:
+                k=1
+                acc=widths[0]
+                for idx in range(1,len(remaining)):
+                    if acc+widths[idx]<=line_max+.05:
+                        acc+=widths[idx];k=idx+1
+                    else:
+                        break
+                # Avoid splitting opening bracket or "(2分)" style prefix from its suffix when moving to next line.
+                while k>1:
+                    prev_word=remaining[k-1]
+                    prev_txt=getattr(prev_word,'text','') or ''
+                    if getattr(prev_word,'cbDefn',None) is None and len(prev_txt)==1 and prev_txt in _OPEN_BRACKETS:
+                        if sum(widths[k-1:])<=line_max+.05 or k>2:
+                            k-=1;continue
+                    if k>2 and getattr(prev_word,'cbDefn',None) is None and re.fullmatch(r'[A-Za-z0-9]{1,3}',prev_txt):
+                        opener=remaining[k-2]
+                        opener_txt=getattr(opener,'text','') or ''
+                        if getattr(opener,'cbDefn',None) is None and len(opener_txt)==1 and opener_txt in _OPEN_BRACKETS and sum(widths[k-2:])<=line_max+.05:
+                            k-=2;continue
+                    break
+                chunk=remaining[:k]
+                chunk_widths=widths[:k]
+                remaining=remaining[k:]
+            frag_line=copy.copy(line)
+            frag_line.words=chunk
+            cur_w=sum(chunk_widths)
+            frag_line.currentWidth=cur_w
+            frag_line.maxWidth=line_max
+            frag_line.extraSpace=line_max-cur_w
+            frag_line.wordCount=1
+            frag_line.lineBreak=orig_break if not remaining else False
+            frag_line.fontSize=max((getattr(w,'fontSize',getattr(line,'fontSize',10)) for w in chunk),default=getattr(line,'fontSize',10))
+            frag_line.ascent=max((getattr(w,'ascent',None) if getattr(w,'ascent',None) is not None else pdfmetrics.getAscent(w.fontName,w.fontSize) for w in chunk),default=getattr(line,'ascent',0))
+            frag_line.descent=min((getattr(w,'descent',None) if getattr(w,'descent',None) is not None else pdfmetrics.getDescent(w.fontName,w.fontSize) for w in chunk),default=getattr(line,'descent',0))
+            out.append(frag_line)
+    return out
 
 
 class AnswerParagraph(Paragraph):
+    def __init__(self,*args,allow_overflow=False,**kwargs):
+        self._allow_overflow=allow_overflow
+        super().__init__(*args,**kwargs)
+
     def breakLinesCJK(self,maxWidths):
         result=super().breakLinesCJK(maxWidths)
         if result.kind==1:
+            result.lines=_rebreak_overflowing_lines(result.lines,maxWidths)
             for line in result.lines:
                 for word in line.words:
                     rule=getattr(word,'cbDefn',None)
@@ -180,18 +287,24 @@ class AnswerParagraph(Paragraph):
 
     def wrap(self,availWidth,availHeight):
         result=super().wrap(availWidth,availHeight)
-        for line in self.blPara.lines:
-            extra=line[0] if self.blPara.kind==0 else line.extraSpace
-            if extra<-.1:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
+        if not self._allow_overflow:
+            for line in self.blPara.lines:
+                extra=line[0] if self.blPara.kind==0 else line.extraSpace
+                if extra<-.1:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         return result
 
 
 class InsetBlock(Flowable):
-    def __init__(self,children,left=0,right=0,before=0,after=0):
-        super().__init__();self.children=children;self.left=left;self.right=right;self.before=before;self.after=after
+    def __init__(self,children,left=0,right=0,before=0,after=0,*,allow_overflow=False):
+        super().__init__();self.children=children;self.left=left;self.right=right;self.before=before;self.after=after;self._allow_overflow=allow_overflow
     def wrap(self,availWidth,availHeight):
         width=availWidth-self.left-self.right
-        if width<=0:raise TemplateValidationError('段落缩进超出答题区域')
+        if width<=0:
+            if not self._allow_overflow:raise TemplateValidationError('段落缩进超出答题区域')
+            left=max(0.0,min(self.left,availWidth*0.25))
+            right=max(0.0,min(self.right,availWidth*0.25))
+            self.left,self.right=left,right
+            width=max(1.0,availWidth-left-right)
         self.boxes=[(flow,flow.wrap(width,1000000)[1]) for flow in self.children]
         self.width=availWidth;self.height=self.before+self.after+sum(height for _,height in self.boxes)
         return self.width,self.height
@@ -213,34 +326,44 @@ def list_label(number,kind):
     return (out.upper() if kind in ('A','I') else out)+'.'
 
 
-def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
-    if len(html)>100000:raise TemplateValidationError('单题富文本过长')
-    if not math.isfinite(width) or width<=0:raise TemplateValidationError('富文本区域宽度无效')
+def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_overflow=False):
+    if len(html)>100000:
+        if not allow_overflow:raise TemplateValidationError('单题富文本过长')
+        html=html[:100000]
+    if not math.isfinite(width) or width<=0:
+        if not allow_overflow:raise TemplateValidationError('富文本区域宽度无效')
+        width=max(1.0,width if math.isfinite(width) else 10.0)
     parser=Parser();parser.feed(html)
     base=ParagraphStyle('answer',fontName=font_name(font_family),fontSize=font_size,leading=leading,wordWrap='CJK',autoLeading='max')
     blocks={'p','div','table','ul','ol','li','h1','h2','h3','h4','h5','h6'}
     def paragraph(node,available,inherited=None,bullet=None,indent=0):
         inherited=inherited or {};attrs={} if isinstance(node,str) else node[1];own=css(attrs)
         combined={**inherited,**own}
-        size=points(combined['font-size'],6,36,'字号') if 'font-size' in combined else font_size
+        size=_safe_points(combined['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow) if 'font-size' in combined else font_size
         raw_family=combined.get('font-family') or font_family
         family=font_name(raw_family)
-        left=points(own.get('margin-left','0'),0,144,'左缩进')+indent
-        right=points(own.get('margin-right','0'),0,144,'右缩进')
-        first=points(combined.get('text-indent','0'),-72,144,'首行缩进')
-        if left+first<-.01 or available-left-right<=0 or available-left-right-first<=0:raise TemplateValidationError('段落缩进超出答题区域')
+        left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow)+indent
+        right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow)
+        first=_safe_points(combined.get('text-indent','0'),-72,144,0,'首行缩进',allow_overflow=allow_overflow)
+        if left+first<-.01 or available-left-right<=0 or available-left-right-first<=0:
+            if not allow_overflow:raise TemplateValidationError('段落缩进超出答题区域')
+            left=max(0.0,min(left,max(0.0,available*0.25)))
+            right=max(0.0,min(right,max(0.0,available*0.25)))
+            first=max(-left,min(first,max(0.0,available-left-right-1.0)))
         align=combined.get('text-align','left').lower()
-        if align not in ('left','center','right','justify'):raise TemplateValidationError('段落对齐方式无效')
+        if align not in ('left','center','right','justify'):
+            if not allow_overflow:raise TemplateValidationError('段落对齐方式无效')
+            align='left'
         line_height=attrs.get('data-line-leading',combined.get('data-line-leading'))
         exact=line_height is not None
-        line_height=points(line_height,6,72,'单行行距') if exact else leading
+        line_height=_safe_points(line_height,6,72,leading,'单行行距',allow_overflow=allow_overflow) if exact else leading
         style=ParagraphStyle('row',parent=base,fontName=family,fontSize=size,leading=line_height,autoLeading='' if exact else 'max',
                              alignment={'left':TA_LEFT,'center':TA_CENTER,'right':TA_RIGHT,'justify':TA_JUSTIFY}[align],leftIndent=left,rightIndent=right,firstLineIndent=first,
                              bulletFontName=family,bulletFontSize=size,bulletIndent=max(0,left-indent))
         inline_bold=combined.get('font-weight','').lower() in ('bold','bolder','600','700','800','900')
         inline_italic=combined.get('font-style','').lower() in ('italic','oblique')
-        content=styled_markup(inline(node,available-left-right,'underline' in inherited.get('text-decoration',''),raw_family,inline_bold,inline_italic), {key:value for key,value in inherited.items() if key in INLINE_PROPERTIES})
-        result=AnswerParagraph(content or ' ',style,bulletText=bullet)
+        content=styled_markup(inline(node,available-left-right,'underline' in inherited.get('text-decoration',''),raw_family,inline_bold,inline_italic,allow_overflow=allow_overflow), {key:value for key,value in inherited.items() if key in INLINE_PROPERTIES}, allow_overflow=allow_overflow)
+        result=AnswerParagraph(content or ' ',style,bulletText=bullet,allow_overflow=allow_overflow)
         for i,frag in enumerate(result.frags):
             cb=getattr(frag,'cbDefn',None)
             if not cb:continue
@@ -254,11 +377,13 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
             elif getattr(cb,'name',None)=='circledText':
                 text=base64.urlsafe_b64decode(cb.label.encode()).decode()
                 cb.kind='img';cb.width=max(frag.fontSize*1.3,pdfmetrics.stringWidth(text,frag.fontName,frag.fontSize)+frag.fontSize*.5);cb.height=frag.fontSize*1.5;cb.valign=-frag.fontSize*.25
-                if cb.width>available-left-right+.01:raise TemplateValidationError('带圈文字超过答题区域，请缩短文字或扩大区域')
+                if cb.width>available-left-right+.01:
+                    if not allow_overflow:raise TemplateValidationError('带圈文字超过答题区域，请缩短文字或扩大区域')
+                    cb.width=max(1.0,available-left-right)
                 cb.image=EnclosedText(text,frag.fontName,frag.fontSize,frag.textColor,getattr(frag,'backColor',None));frag.text='\ufffc'
-        before=points(own.get('margin-top','0'),0,72,'段前间距')
+        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow)
         tag='' if isinstance(node,str) else node[0]
-        after=points(own.get('margin-bottom','3' if tag in ('p','li','h1','h2','h3','h4','h5','h6') else '0'),0,72,'段后间距')
+        after=_safe_points(own.get('margin-bottom','3' if tag in ('p','li','h1','h2','h3','h4','h5','h6') else '0'),0,72,0,'段后间距',allow_overflow=allow_overflow)
         return ([Spacer(1,before)] if before else [])+[result]+([Spacer(1,after)] if after else [])
     def inherited_style(attrs,parent):
         combined={**parent,**{key:value for key,value in css(attrs).items() if key in INHERITED_PROPERTIES}}
@@ -278,8 +403,13 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
             collect(node);rows=[row for row in rows if row]
             if not rows:return []
             columns=max(map(len,rows))
-            if columns>30 or len(rows)>100:raise TemplateValidationError('表格过大')
-            if any(cell[1].get('colspan','1')!='1' or cell[1].get('rowspan','1')!='1' for row in rows for cell in row):raise TemplateValidationError('表格仅支持独立等宽单元格')
+            if columns>30 or len(rows)>100:
+                if not allow_overflow:raise TemplateValidationError('表格过大')
+                rows=rows[:100]
+                columns=min(columns,30)
+                rows=[row[:columns] for row in rows]
+            if any(cell[1].get('colspan','1')!='1' or cell[1].get('rowspan','1')!='1' for row in rows for cell in row):
+                if not allow_overflow:raise TemplateValidationError('表格仅支持独立等宽单元格')
             cell_width=max(1,available/columns-8)
             def cell_content(cell):
                 cell_style=inherited_style(cell[1],child_style)
@@ -292,25 +422,34 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
         if tag in ('ol','ul'):
             marker=attrs.get('type','1')
             start=str(attrs.get('start','1'))
-            if tag=='ol' and (marker not in ('1','a','A','i','I') or not re.fullmatch(r'-?\d{1,4}',start)):raise TemplateValidationError('列表编号无效')
+            if tag=='ol' and (marker not in ('1','a','A','i','I') or not re.fullmatch(r'-?\d{1,4}',start)):
+                if not allow_overflow:raise TemplateValidationError('列表编号无效')
+                marker='1';start='1'
             counter=int(start) if tag=='ol' else 1;result=[]
             bullet_type=own.get('list-style-type',attrs.get('type','disc')) if tag=='ul' else ''
-            if tag=='ul' and bullet_type not in ('disc','circle','square'):raise TemplateValidationError('项目符号无效')
+            if tag=='ul' and bullet_type not in ('disc','circle','square'):
+                if not allow_overflow:raise TemplateValidationError('项目符号无效')
+                bullet_type='disc'
             for item in children:
                 if isinstance(item,str) or item[0]!='li':continue
                 label=list_label(counter,marker) if tag=='ol' else {'disc':'•','circle':'○','square':'▪'}[bullet_type]
                 marker_style=inherited_style(item[1],child_style)
-                marker_size=points(marker_style['font-size'],6,36,'字号') if 'font-size' in marker_style else font_size
+                marker_size=_safe_points(marker_style['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow) if 'font-size' in marker_style else font_size
                 marker_width=pdfmetrics.stringWidth(label,font_name(marker_style.get('font-family')),marker_size)
                 result.extend(visit(item,available,child_style,label,max(18,marker_width+6)));counter+=1
             return result
         has_blocks=any(not isinstance(child,str) and child[0] in blocks for child in children)
-        if not has_blocks:return paragraph(node,available,inherited,bullet,indent) if tag in blocks or inline(node,available).strip() else []
-        left=points(own.get('margin-left','0'),0,144,'左缩进')
-        right=points(own.get('margin-right','0'),0,144,'右缩进')
-        before=points(own.get('margin-top','0'),0,72,'段前间距');after=points(own.get('margin-bottom','0'),0,72,'段后间距')
+        if not has_blocks:return paragraph(node,available,inherited,bullet,indent) if tag in blocks or inline(node,available,allow_overflow=allow_overflow).strip() else []
+        left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow)
+        right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow)
+        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow)
+        after=_safe_points(own.get('margin-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow)
         inner=available-left-right
-        if inner<=0:raise TemplateValidationError('段落缩进超出答题区域')
+        if inner<=0:
+            if not allow_overflow:raise TemplateValidationError('段落缩进超出答题区域')
+            left=max(0.0,min(left,max(0.0,available*0.25)))
+            right=max(0.0,min(right,max(0.0,available*0.25)))
+            inner=max(1.0,available-left-right)
         result=[];run=[];first_bullet=bullet
         def flush():
             nonlocal run,first_bullet
@@ -322,12 +461,12 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans'):
                 flush()
                 if tag=='li' and child[0] in ('ul','ol'):
                     if first_bullet is not None:result.extend(paragraph(['div',{},[]],inner,child_style,first_bullet,indent));first_bullet=None
-                    result.append(InsetBlock(visit(child,inner-indent,child_style),left=indent))
+                    result.append(InsetBlock(visit(child,inner-indent,child_style),left=indent,allow_overflow=allow_overflow))
                 else:
                     result.extend(visit(child,inner,child_style,first_bullet,indent));first_bullet=None
             else:run.append(child)
         flush()
-        return [InsetBlock(result,left,right,before,after)] if left or right or before or after else result
+        return [InsetBlock(result,left,right,before,after,allow_overflow=allow_overflow)] if left or right or before or after else result
     return visit(parser.root)
 
 
@@ -337,7 +476,7 @@ def layout(html,width,height,canvas=None,x=0,top=0,*,font_size=9,leading=13,font
         height=0
     used=0
     avail_h=10000*mm if allow_overflow else height
-    for flow in flowables(html,width,font_size,leading,font_family):
+    for flow in flowables(html,width,font_size,leading,font_family,allow_overflow=allow_overflow):
         _,needed=flow.wrap(width,avail_h if allow_overflow else max(0,height-used))
         if not allow_overflow and used+needed>height+.01:raise TemplateValidationError('富文本超过答题区域，请扩大区域或精简内容')
         if canvas is not None:flow.drawOn(canvas,x,top-used-needed)
