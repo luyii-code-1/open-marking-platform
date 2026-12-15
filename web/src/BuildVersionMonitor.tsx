@@ -3,7 +3,7 @@ import { serverBuild, workerBuild, type BuildMetadata } from './buildVersion'
 import { canPreparePwaUpdate, forceReloadClient, requestPwaUpdateNow, watchPwaUpdateState } from './pwaCoordinator'
 import { settleReviewWrites } from './reviewStore'
 
-const AUTO_FORCE_TIMEOUT_SECONDS = 8
+const AUTO_FORCE_TIMEOUT_SECONDS = 5
 
 export function BuildVersionMonitor() {
   const [committing, setCommitting] = useState(false)
@@ -48,7 +48,7 @@ export function BuildVersionMonitor() {
     let lastPrepareAt = 0
 
     async function check() {
-      if (checking || !navigator.onLine || document.visibilityState !== 'visible' || Date.now() - checkedAt < (pending ? 10000 : 60000)) return
+      if (checking || !navigator.onLine || document.visibilityState !== 'visible' || Date.now() - checkedAt < (pending ? 4000 : 20000)) return
       checking = true
       try {
         const remote = await serverBuild()
@@ -88,7 +88,7 @@ export function BuildVersionMonitor() {
         const waiting = registration?.waiting
         if (waiting) {
           const waitingVersion = await workerBuild(waiting).catch(() => undefined)
-          if (!stopped && waitingVersion === remote.shell_version && canPreparePwaUpdate() && Date.now() - lastPrepareAt >= 15000) {
+          if (!stopped && waitingVersion === remote.shell_version && canPreparePwaUpdate() && Date.now() - lastPrepareAt >= 5000) {
             lastPrepareAt = Date.now()
             waiting.postMessage({ type: 'PREPARE_UPDATE' })
             return
@@ -114,19 +114,21 @@ export function BuildVersionMonitor() {
 
     // Every application launch verifies the server build, including uncontrolled tabs.
     void check()
-    const timer = setInterval(check, 5000)
+    const timer = setInterval(check, 4000)
     const offline = () => {
       setReloading(false)
       setApplying(false)
     }
     window.addEventListener('offline', offline)
     window.addEventListener('online', check)
+    window.addEventListener('focus', check)
     document.addEventListener('visibilitychange', check)
     return () => {
       stopped = true
       clearInterval(timer)
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', check)
+      window.removeEventListener('focus', check)
       document.removeEventListener('visibilitychange', check)
     }
   }, [])

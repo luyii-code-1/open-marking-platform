@@ -2,9 +2,10 @@ import {
   ArrowLeftOutlined, DeleteOutlined, EditOutlined, FileImageOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined,
 } from '@ant-design/icons'
 import {
-  ApiOutlined, CheckOutlined, CloudDownloadOutlined, CloudServerOutlined,
+  ApiOutlined, CheckOutlined, ClearOutlined, CloudDownloadOutlined, CloudServerOutlined,
   DesktopOutlined, DisconnectOutlined, GlobalOutlined, HistoryOutlined, InfoCircleOutlined,
-  ReloadOutlined, ScanOutlined, SafetyCertificateOutlined, SettingOutlined, WarningOutlined, WifiOutlined,
+  LogoutOutlined, ReloadOutlined, ScanOutlined, SafetyCertificateOutlined, SettingOutlined,
+  SyncOutlined, WarningOutlined, WifiOutlined,
 } from '@ant-design/icons'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -159,6 +160,8 @@ function Scanner() {
   const [editBatchCount, setEditBatchCount] = useState<number | null>(null)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateRequesting, setUpdateRequesting] = useState(false)
+  const [bypassUpgradeForRecovery, setBypassUpgradeForRecovery] = useState(false)
+  const [autoUpdatingUi, setAutoUpdatingUi] = useState(false)
   const [batchCounts, setBatchCounts] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem('omp-scan-batch-counts') || '{}')
@@ -380,11 +383,62 @@ function Scanner() {
     window.addEventListener('focus',synchronize)
     return () => { active=false; clearInterval(timer); window.removeEventListener('focus',synchronize) }
   },[hostCaps.onlineWorkflow,reload])
-  function updateInterface() {
+  const updateInterface = useCallback(() => {
     if (working || drawerPaperId || newBatchOpen || editBatchOpen) return
     try { sessionStorage.setItem('scanner-update-location',JSON.stringify({server:state.server_url,project:state.project_id,inProject,groupId,batchId,scopeKey})) } catch {}
     void action('onlinePage')
-  }
+  }, [working, drawerPaperId, newBatchOpen, editBatchOpen, state?.server_url, state?.project_id, inProject, groupId, batchId, scopeKey, action])
+
+  useEffect(() => {
+    if (!newInterface || !online) {
+      setAutoUpdatingUi(false)
+      return
+    }
+    if (working || drawerPaperId || newBatchOpen || editBatchOpen || deviceOpen || connection || pendingRows !== null) {
+      setAutoUpdatingUi(false)
+      return
+    }
+    setAutoUpdatingUi(true)
+    const timer = window.setTimeout(() => {
+      updateInterface()
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [newInterface, online, working, drawerPaperId, newBatchOpen, editBatchOpen, deviceOpen, connection, pendingRows, updateInterface])
+
+  const exitOffline = useCallback(async (reconnect: boolean) => {
+    if (working) return
+    if (state?.capabilities?.exit_offline) {
+      const ok = await action('exitOffline', { reconnect })
+      if (ok && !reconnect) {
+        setInProject(false)
+        setGroup('')
+        setBatch('')
+        setScopeKey('')
+        setDrawerPaperId('')
+        setDeviceOpen(false)
+      }
+      return
+    }
+    if (reconnect && state?.server_url) {
+      await action('connect', { server_url: state.server_url }, () => setInProject(false))
+      return
+    }
+    setConnection(true)
+  }, [working, state?.capabilities?.exit_offline, state?.server_url, action])
+
+  const openDownloadPortal = useCallback(async () => {
+    if (state?.capabilities?.mandatory_update || state?.download_page_url) {
+      try {
+        await scannerCall('openDownloadPage')
+        message.info('已在系统浏览器打开管理后台「扫描台」，请下载并安装最新版扫描客户端。')
+        return
+      } catch (e) {
+        message.error((e as Error).message)
+        return
+      }
+    }
+    message.info('请在浏览器中打开管理后台「扫描台」下载最新版安装包。')
+  }, [state?.capabilities?.mandatory_update, state?.download_page_url, message])
   useEffect(() => {
     if (!sessionOpen || !state?.server_url) return
     try {
@@ -849,9 +903,17 @@ function Scanner() {
     : online ? { text: '在线', color: 'success', icon: <WifiOutlined /> }
     : { text: '已断网', color: 'error', icon: <DisconnectOutlined /> }
   const scanColor = state?.scan_settings?.color === 'color' ? '彩色' : state?.scan_settings?.color === 'bw' ? '黑白' : '灰度'
+  const scanQuality = state?.scan_settings?.jpeg_quality
+  const scanProfileText = state?.scan_settings?.active_profile === 'statistics' ? '统计' : '考试'
+  const scanSpecSummary = `${state?.scan_settings?.dpi === 600 ? 600 : 300} DPI ${scanColor}${scanQuality ? ` · Q${scanQuality} ${scanProfileText}` : ''}`
   const deviceLabel = deviceReady
-    ? `${prefs.device.name || device} · ${state.scan_settings?.dpi === 600 ? 600 : 300} DPI ${scanColor}`
-    : device ? '扫描插件不可用' : '未选择扫描仪'
+    ? `${prefs.device.name || device} · ${scanSpecSummary}`
+    : device ? '扫描插件不可用' : `未选择扫描仪 · ${scanSpecSummary}`
+  const mustUpgrade = Boolean(state && (state.update_required === true || (online && updateInfo.kind === 'update_available')))
+
+  useEffect(() => {
+    if (!mustUpgrade) setBypassUpgradeForRecovery(false)
+  }, [mustUpgrade])
 
   if (state && (!state.device_preferences || typeof state.session_open !== 'boolean' || state.local_batch_groups !== true)) {
     return (
@@ -896,21 +958,34 @@ function Scanner() {
         <div className="scanner-header-actions">
           {(state?.capabilities?.recognition_review || localRecovery.length>0) && <Button size="small" icon={<HistoryOutlined />}
             onClick={() => void showPending(false)}>待办批次</Button>}
-          {newInterface && <Button size="small" disabled={working || !!drawerPaperId || newBatchOpen || editBatchOpen} onClick={updateInterface}>更新工作台界面</Button>}
+          {newInterface && (
+            <Button
+              size="small"
+              type="primary"
+              icon={<SyncOutlined spin={autoUpdatingUi} />}
+              disabled={working || !!drawerPaperId || newBatchOpen || editBatchOpen}
+              onClick={updateInterface}
+            >
+              {autoUpdatingUi ? '正在即时更新界面…' : '立即更新界面'}
+            </Button>
+          )}
           {state && <Button size="small" type={deviceOpen ? 'primary' : 'default'} className={deviceReady || deviceOpen ? 'scanner-device' : 'scanner-device is-warning'}
             title={`扫描设置 · ${deviceLabel}`} icon={<ScanOutlined />} onClick={() => setDeviceOpen(v => !v)}>
             <span>{deviceOpen ? '返回扫描台' : `扫描设置 · ${deviceLabel}`}</span>
           </Button>}
           <Tag color={connectionStatus.color} icon={connectionStatus.icon}>{connectionStatus.text}</Tag>
-          {state && <Button size="small" type={updateInfo.showCompactBadge ? 'primary' : 'text'}
+          {state && <Button size="small" type={updateInfo.showCompactBadge ? 'primary' : 'text'} danger={updateInfo.showCompactBadge}
             icon={updateInfo.showCompactBadge ? <CloudDownloadOutlined /> : <InfoCircleOutlined />}
             onClick={() => setUpdateOpen(true)} title="客户端版本与更新">
-            {updateInfo.showCompactBadge ? `发现新版 ${updateInfo.latestVersion}` : updateInfo.localVersion ? `v${updateInfo.localVersion}` : '版本信息'}
+            {updateInfo.showCompactBadge ? `必须更新 v${updateInfo.latestVersion}` : updateInfo.localVersion ? `v${updateInfo.localVersion}` : '版本信息'}
           </Button>}
           {sessionOpen && <Dropdown trigger={['click']} menu={{items: [
             { key: 'connect', icon: <CloudServerOutlined />, label: '切换服务器', disabled: locked, onClick: () => setConnection(true) },
-            { key: 'update', icon: <ReloadOutlined />, label: '检查更新', onClick: () => void checkClientUpdate(true) },
-            { key: 'online', icon: <GlobalOutlined />, label: '打开在线工作台', disabled: !state?.server_url || working || !!drawerPaperId, onClick: updateInterface },
+            { key: 'exit-session', icon: <LogoutOutlined />, label: recoveryOnly ? '退出离线模式' : '断开并返回连接页', disabled: working, onClick: () => void exitOffline(false) },
+            { type: 'divider' as const },
+            { key: 'cleanup', icon: <ClearOutlined />, label: '清理旧数据与缓存', disabled: working, onClick: () => setDeviceOpen(true) },
+            { key: 'update', icon: <ReloadOutlined />, label: '检查客户端更新', onClick: () => void checkClientUpdate(true) },
+            { key: 'online', icon: <GlobalOutlined />, label: '刷新在线工作台', disabled: !state?.server_url || working || !!drawerPaperId, onClick: updateInterface },
             { key: 'local', icon: <DesktopOutlined />, label: '打开随包本地页', disabled: locked, onClick: () => action('offlinePage') },
           ]}}>
             <Button size="small" icon={<SettingOutlined />}>连接设置</Button>
@@ -918,18 +993,57 @@ function Scanner() {
         </div>
       </Layout.Header>
       <Layout.Content className="scanner-content">
+        {newInterface && online && (
+          <Alert
+            type="info"
+            icon={<SyncOutlined spin={autoUpdatingUi} />}
+            showIcon
+            banner
+            message={autoUpdatingUi ? '发现新版工作台界面，正在自动切换至最新版本…' : '发现新版工作台界面，当前操作结束后将自动更新。'}
+            action={
+              !autoUpdatingUi && (
+                <Button size="small" type="primary" disabled={working || !!drawerPaperId} onClick={updateInterface}>
+                  立即更新
+                </Button>
+              )
+            }
+          />
+        )}
         {sessionOpen && hostCaps.needsUpgradeBanner && (
           <Alert type="info" icon={<InfoCircleOutlined />} showIcon banner message={hostCaps.upgradeMessage} />
         )}
         {sessionOpen && revoked && (
-          <Alert type="error" icon={<WarningOutlined />} showIcon banner message="该设备授权已停用或失效，已停止新建批次和采集扫描；请联系管理员核查授权后重新连接。" />
+          <Alert
+            type="error"
+            icon={<WarningOutlined />}
+            showIcon
+            banner
+            message="该设备授权已停用或失效，已停止新建批次和采集扫描；请联系管理员核查授权后重新连接。"
+            action={
+              <Button size="small" danger disabled={working} onClick={() => void exitOffline(false)}>
+                返回连接页
+              </Button>
+            }
+          />
         )}
         {sessionOpen && !revoked && recoveryOnly && (
           <Alert
             type="warning"
             showIcon
             banner
-            message="当前处于本机历史待传恢复模式（不可新建批次或扫描），连接服务器后可恢复核对并上传。"
+            message="当前处于离线恢复模式（仅可核对与上传本机待传历史记录，不可新建扫描）。"
+            action={
+              <Space size={6}>
+                {state?.server_url && (
+                  <Button size="small" type="primary" icon={<WifiOutlined />} disabled={working} onClick={() => void exitOffline(true)}>
+                    重新连接服务器
+                  </Button>
+                )}
+                <Button size="small" icon={<LogoutOutlined />} disabled={working} onClick={() => void exitOffline(false)}>
+                  退出离线模式
+                </Button>
+              </Space>
+            }
           />
         )}
         {sessionOpen && !revoked && !recoveryOnly && !state?.online && (
@@ -937,46 +1051,130 @@ function Scanner() {
             type="warning"
             showIcon
             banner
-            message="已与服务器断开连接：已停止新建批次、开始扫描和文件导入；正在接收的页面已安全落盘，恢复联网后自动重新核对配置。"
+            message="已与服务器断开连接：已停止新建批次和采集；已扫原图均安全保存在本机，可随时重连或退出当前会话。"
+            action={
+              <Space size={6}>
+                {state?.server_url && (
+                  <Button size="small" type="primary" icon={<WifiOutlined />} disabled={working} onClick={() => void exitOffline(true)}>
+                    立即重连
+                  </Button>
+                )}
+                <Button size="small" icon={<LogoutOutlined />} disabled={working} onClick={() => void exitOffline(false)}>
+                  退出会话
+                </Button>
+              </Space>
+            }
+          />
+        )}
+        {mustUpgrade && bypassUpgradeForRecovery && (
+          <Alert
+            type="error"
+            showIcon
+            banner
+            message={`当前客户端版本（v${updateInfo.localVersion}）已过期，服务器最新为 v${updateInfo.latestVersion}。当前仅开放本机待传记录处理，新建与扫描已锁定。`}
+            action={
+              <Space size={6}>
+                <Button size="small" type="primary" danger icon={<CloudDownloadOutlined />} onClick={() => void openDownloadPortal()}>
+                  下载新版
+                </Button>
+                <Button size="small" onClick={() => setBypassUpgradeForRecovery(false)}>
+                  返回更新提示
+                </Button>
+              </Space>
+            }
           />
         )}
         {error && <Alert type="error" message={error} closable onClose={() => setError('')} />}
 
         {!state ? (
           <Card loading />
+        ) : mustUpgrade && !bypassUpgradeForRecovery ? (
+          <div className="scanner-mandatory-update">
+            <Card className="scanner-mandatory-card">
+              <div className="scanner-mandatory-icon">
+                <CloudDownloadOutlined />
+              </div>
+              <Typography.Title level={3} style={{ margin: '0 0 8px' }}>
+                必须更新扫描客户端后才能继续使用
+              </Typography.Title>
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 20 }}>
+                服务器已发布新版扫描程序，为保障扫描识读与数据同步可靠性，请先安装最新版安装包后再重新打开扫描台。
+              </Typography.Paragraph>
+              <div className="scanner-version-compare">
+                <div className="scanner-version-pill">
+                  <span>本机当前版本</span>
+                  <strong>v{updateInfo.localVersion || '未知'}</strong>
+                </div>
+                <div className="scanner-version-divider">升级至</div>
+                <div className="scanner-version-pill is-latest">
+                  <span>服务器最新版本</span>
+                  <strong>v{updateInfo.latestVersion}</strong>
+                </div>
+              </div>
+              <Space direction="vertical" size={10} style={{ width: '100%', marginTop: 24 }}>
+                <Button type="primary" size="large" block icon={<CloudDownloadOutlined />} onClick={() => void openDownloadPortal()}>
+                  在浏览器打开扫描台下载新版安装包
+                </Button>
+                <Space wrap style={{ width: '100%', justifyContent: 'center' }}>
+                  <Button icon={<ReloadOutlined />} loading={updateRequesting || updateInfo.checking} onClick={() => void checkClientUpdate(true)}>
+                    重新检测版本
+                  </Button>
+                  <Button icon={<CloudServerOutlined />} disabled={working} onClick={() => setConnection(true)}>
+                    切换服务器
+                  </Button>
+                  {localRecovery.length > 0 && (
+                    <Button icon={<HistoryOutlined />} onClick={() => setBypassUpgradeForRecovery(true)}>
+                      先处理本机待传记录 ({localRecovery.length})
+                    </Button>
+                  )}
+                </Space>
+              </Space>
+            </Card>
+          </div>
         ) : deviceOpen ? (
           <Card
-            title={<Space><SettingOutlined /><span>扫描与传输设置</span></Space>}
+            className="scanner-settings-shell"
+            title={<Space><SettingOutlined /><span>扫描、场景偏好与本机维护</span></Space>}
             extra={
               <Button type="primary" icon={<ArrowLeftOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
                 返回扫描工作台
               </Button>
             }
           >
-            <div style={{ maxWidth: 820 }}>
-              <ScannerSettings
-                state={state}
-                active={deviceOpen}
-                locked={locked}
-                discovering={busyKey === actionKey('devices')}
-                firstSide={firstSide}
-                estimateContext={
-                  inProject && group
-                    ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
-                    : { paper: 'A4' }
-                }
-                manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
-                onManualSide={setSide}
-                onFirstSide={value => {
-                  setFirstSide(value)
-                  localStorage.setItem('duplex-order-v2', value)
-                }}
-                action={action}
-              />
-              <div style={{ marginTop: 16 }}>
-                <Button type="primary" icon={<CheckOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
-                  完成并返回工作台
-                </Button>
+            <div className="scanner-settings-scroll">
+              <div style={{ maxWidth: 860, margin: '0 auto' }}>
+                <ScannerSettings
+                  state={state}
+                  active={deviceOpen}
+                  locked={locked}
+                  discovering={busyKey === actionKey('devices')}
+                  firstSide={firstSide}
+                  estimateContext={
+                    inProject && group
+                      ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
+                      : { paper: 'A4' }
+                  }
+                  manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
+                  onManualSide={setSide}
+                  onFirstSide={value => {
+                    setFirstSide(value)
+                    localStorage.setItem('duplex-order-v2', value)
+                  }}
+                  onResetDone={() => {
+                    setDeviceOpen(false)
+                    setInProject(false)
+                    setGroup('')
+                    setBatch('')
+                    setScopeKey('')
+                    setDrawerPaperId('')
+                  }}
+                  action={action}
+                />
+                <div style={{ marginTop: 18 }}>
+                  <Button type="primary" icon={<CheckOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
+                    完成并返回工作台
+                  </Button>
+                </div>
               </div>
             </div>
           </Card>
@@ -1207,14 +1405,15 @@ function Scanner() {
               ...(sessionOpen && state?.server_url
                 ? [
                     <Button
-                      key="portal" icon={<GlobalOutlined />}
+                      key="portal" icon={<CloudDownloadOutlined />}
+                      type={updateInfo.kind === 'update_available' ? 'primary' : 'default'}
                       disabled={locked}
                       onClick={() => {
                         setUpdateOpen(false)
-                        void action('onlinePage')
+                        void openDownloadPortal()
                       }}
                     >
-                      打开管理网页
+                      下载最新版安装包
                     </Button>,
                   ]
                 : []),

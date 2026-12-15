@@ -5,9 +5,9 @@ import ts from 'typescript'
 const source=await readFile(new URL('../src/updatePolicy.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
 const {canAutomaticallyUpdate,beginMutation,hasPendingMutations,automaticPwaUpdates}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
-const idle={now:20000,lastActivity:0,editing:false,mutating:false,dirty:false}
+const idle={now:5000,lastActivity:0,editing:false,mutating:false,dirty:false}
 assert.ok(canAutomaticallyUpdate(idle))
-for(const blocked of [{now:14999},{editing:true},{mutating:true},{dirty:true}])assert.equal(canAutomaticallyUpdate({...idle,...blocked}),false)
+for(const blocked of [{now:1999},{editing:true},{mutating:true},{dirty:true}])assert.equal(canAutomaticallyUpdate({...idle,...blocked}),false)
 beginMutation('GET')();assert.equal(hasPendingMutations(),false)
 const first=beginMutation('POST'),second=beginMutation('PUT')
 first();first();assert.equal(hasPendingMutations(),true)
@@ -32,12 +32,12 @@ try{
   ready=true;visible=false;updates.tick();assert.equal(messages.length,0)
   visible=true;updates.tick();assert.deepEqual(messages,[{type:'PREPARE_UPDATE'}])
   updates.tick();assert.equal(messages.length,1,'An unready peer window must not cause a tight activation loop')
-  clock+=30000;updates.tick();assert.equal(messages.length,2)
-  registration.waiting=null;clock+=300000;failCheck=true;updates.tick();await flush()
+  clock+=5000;updates.tick();assert.equal(messages.length,2)
+  registration.waiting=null;clock+=30000;failCheck=true;updates.tick();await flush()
   assert.equal(checks,1)
-  clock+=30000;failCheck=false;updates.tick();await flush();assert.equal(checks,2,'An update check must recover after network failure')
+  clock+=10000;failCheck=false;updates.tick();await flush();assert.equal(checks,2,'An update check must recover after network failure')
 }finally{updates.stop()}
-clock+=300000;updates.tick();assert.equal(checks,2)
+clock+=30000;updates.tick();assert.equal(checks,2)
 console.log('Automatic updates passed: idle/input/write guards, registration recovery, background checks, hidden windows, activation backoff and cleanup')
 
 let verdict
@@ -49,8 +49,8 @@ const guarded=automaticPwaUpdates({register:async()=>verifiedRegistration,ready:
 try{
   await flush();verdict(false);await flush()
   assert.equal(verifiedMessages.length,0,'A stale worker must not activate')
-  clock+=30000;guarded.tick();ready=false;verdict(true);await flush()
+  clock+=5000;guarded.tick();ready=false;verdict(true);await flush()
   assert.equal(verifiedMessages.length,0,'Input resuming during version verification must defer activation')
-  ready=true;clock+=30000;guarded.tick();verdict(true);await flush()
+  ready=true;clock+=5000;guarded.tick();verdict(true);await flush()
   assert.deepEqual(verifiedMessages,[{type:'PREPARE_UPDATE'}])
 }finally{guarded.stop()}

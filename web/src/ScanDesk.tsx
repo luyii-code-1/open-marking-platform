@@ -519,17 +519,27 @@ export function ScanDesk(p: Props) {
           </Space>
         </div>
         <div className="scan-metrics">
-          {metrics.map(metric => (
-            <Button key={metric.key} className="scan-metric" aria-pressed={p.viewingBatch && tab === metric.key}
-              onClick={() => {
-                p.onSelectBatchScope()
-                setSearch('')
-                chooseTab(metric.key)
-              }}>
-              <span>{metric.icon} {metric.label}</span>
-              <strong>{metric.value}</strong>
-            </Button>
-          ))}
+          {metrics.map(metric => {
+            const metricTone =
+              metric.key === 'blocked' && p.counts.blocked > 0
+                ? ' is-alert'
+                : metric.key === 'uploaded' && p.counts.confirmed > 0
+                  ? ' is-success'
+                  : metric.key === 'upload' && (p.counts.pending || 0) > 0
+                    ? ' is-pending'
+                    : ''
+            return (
+              <Button key={metric.key} className={`scan-metric${metricTone}`} aria-pressed={p.viewingBatch && tab === metric.key}
+                onClick={() => {
+                  p.onSelectBatchScope()
+                  setSearch('')
+                  chooseTab(metric.key)
+                }}>
+                <span>{metric.icon} {metric.label}</span>
+                <strong>{metric.value}</strong>
+              </Button>
+            )
+          })}
         </div>
         {!p.groupFrozen && uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
           const enabled = event.target.checked

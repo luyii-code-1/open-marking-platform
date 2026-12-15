@@ -172,4 +172,261 @@ public sealed partial class LocalQueue
         cmd.ExecuteNonQuery();tx.Commit();
     }
 
+    public sealed record StorageSummary(
+        long TotalBytes,
+        long ReclaimableBytes,
+        int CompletedBatchCount,
+        int CompletedPageCount,
+        int OrphanFolderCount,
+        int StaleWorkspaceCount,
+        int ProtectedPendingPages,
+        int ProtectedUnconfirmedPages);
+
+    public sealed record CleanupResult(
+        long FreedBytes,
+        int RemovedBatches,
+        int RemovedOrphanFolders,
+        int RemovedWorkspaces,
+        bool AllFilesRemoved);
+
+    private static long DirectoryBytes(string path)
+    {
+        if (!Directory.Exists(path)) return 0;
+        long total = 0;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                try { total += new FileInfo(file).Length; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return total;
+    }
+
+    private List<BatchRow> CompletedCleanableBatches(string? server = null)
+    {
+        var result = new List<BatchRow>();
+        foreach (var batch in Batches(server, summaries: true))
+        {
+            var pages = Pages(batch.Id);
+            if (pages.Count == 0)
+            {
+                if (batch.Status == "paired") result.Add(batch);
+                continue;
+            }
+            var allDone = pages.All(p =>
+                p.Status == "excluded" ||
+                p.Admitted ||
+                (batch.Status == "paired" && p.Status == "uploaded"));
+            if (allDone) result.Add(batch);
+        }
+        return result;
+    }
+
+    private (List<string> OrphanPagesDirs, List<string> OrphanProcessedDirs) FindOrphanFolders()
+    {
+        var knownBatches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var db = Open())
+        {
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT id FROM batches";
+            using (var r = cmd.ExecuteReader()) while (r.Read()) knownBatches.Add(r.GetString(0));
+            cmd.CommandText = "SELECT capture_id FROM pages";
+            using (var r = cmd.ExecuteReader()) while (r.Read()) knownPages.Add(r.GetString(0));
+        }
+        var orphanPages = new List<string>();
+        var pagesRoot = Path.Combine(Root, "pages");
+        if (Directory.Exists(pagesRoot))
+        {
+            foreach (var dir in Directory.EnumerateDirectories(pagesRoot))
+            {
+                var name = Path.GetFileName(dir);
+                if (!knownBatches.Contains(name)) orphanPages.Add(dir);
+            }
+        }
+        var orphanProcessed = new List<string>();
+        var processedRoot = Path.Combine(Root, "processed");
+        if (Directory.Exists(processedRoot))
+        {
+            foreach (var dir in Directory.EnumerateDirectories(processedRoot))
+            {
+                var name = Path.GetFileName(dir);
+                if (!knownPages.Contains(name)) orphanProcessed.Add(dir);
+            }
+        }
+        return (orphanPages, orphanProcessed);
+    }
+
+    private List<string> FindStaleWorkspaces(string server, string partition, ISet<string>? activeCatalogProjectIds, string? currentProjectId = null)
+    {
+        var stale = new List<string>();
+        if (string.IsNullOrEmpty(server) || activeCatalogProjectIds is null || activeCatalogProjectIds.Count == 0)
+            return stale;
+        var wsRoot = Path.Combine(Root, "workspaces", partition);
+        if (!Directory.Exists(wsRoot)) return stale;
+        var pendingProjects = Batches(server, summaries: true, unfinished: true)
+            .Select(b => b.ProjectId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(wsRoot))
+        {
+            var projectId = Path.GetFileName(dir);
+            if (!Guid.TryParse(projectId, out _)) continue;
+            if (activeCatalogProjectIds.Contains(projectId)) continue;
+            if (pendingProjects.Contains(projectId)) continue;
+            if (!string.IsNullOrEmpty(currentProjectId) && string.Equals(projectId, currentProjectId, StringComparison.OrdinalIgnoreCase)) continue;
+            stale.Add(dir);
+        }
+        return stale;
+    }
+
+    public StorageSummary InspectStorage(string server, string partition, ISet<string>? activeCatalogProjectIds, string? currentProjectId = null)
+    {
+        var completed = CompletedCleanableBatches();
+        var completedPages = completed.SelectMany(b => Pages(b.Id)).ToList();
+        var (orphanPages, orphanProcessed) = FindOrphanFolders();
+        var staleWorkspaces = FindStaleWorkspaces(server, partition, activeCatalogProjectIds, currentProjectId);
+
+        long reclaimable = 0;
+        foreach (var batch in completed)
+            reclaimable += DirectoryBytes(Path.Combine(Root, "pages", batch.Id));
+        foreach (var page in completedPages)
+            reclaimable += DirectoryBytes(Path.Combine(Root, "processed", page.CaptureId));
+        foreach (var dir in orphanPages) reclaimable += DirectoryBytes(dir);
+        foreach (var dir in orphanProcessed) reclaimable += DirectoryBytes(dir);
+        foreach (var dir in staleWorkspaces) reclaimable += DirectoryBytes(dir);
+
+        var totalBytes =
+            DirectoryBytes(Path.Combine(Root, "pages")) +
+            DirectoryBytes(Path.Combine(Root, "processed")) +
+            DirectoryBytes(Path.Combine(Root, "workspaces")) +
+            DirectoryBytes(Path.Combine(Root, "webview"));
+        var dbPath = Path.Combine(Root, "queue.sqlite3");
+        if (File.Exists(dbPath))
+        {
+            try { totalBytes += new FileInfo(dbPath).Length; } catch (IOException) { }
+        }
+        var exitCounts = ExitPageCounts();
+        return new StorageSummary(
+            TotalBytes: totalBytes,
+            ReclaimableBytes: reclaimable,
+            CompletedBatchCount: completed.Count,
+            CompletedPageCount: completedPages.Count,
+            OrphanFolderCount: orphanPages.Count + orphanProcessed.Count,
+            StaleWorkspaceCount: staleWorkspaces.Count,
+            ProtectedPendingPages: exitCounts.Unuploaded,
+            ProtectedUnconfirmedPages: exitCounts.Unconfirmed);
+    }
+
+    public CleanupResult CleanupStaleData(string server, string partition, ISet<string>? activeCatalogProjectIds, string? currentProjectId = null)
+    {
+        var completed = CompletedCleanableBatches();
+        long freed = 0;
+        foreach (var batch in completed)
+        {
+            freed += DirectoryBytes(Path.Combine(Root, "pages", batch.Id));
+            foreach (var page in Pages(batch.Id))
+                freed += DirectoryBytes(Path.Combine(Root, "processed", page.CaptureId));
+        }
+
+        var allRemoved = true;
+        if (completed.Count > 0)
+            allRemoved = ClearLocalSheets(completed.ToArray());
+
+        var (orphanPages, orphanProcessed) = FindOrphanFolders();
+        var removedOrphans = 0;
+        foreach (var dir in orphanPages.Concat(orphanProcessed))
+        {
+            var bytes = DirectoryBytes(dir);
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+                freed += bytes;
+                removedOrphans++;
+            }
+            catch (IOException) { allRemoved = false; }
+            catch (UnauthorizedAccessException) { allRemoved = false; }
+        }
+
+        var staleWorkspaces = FindStaleWorkspaces(server, partition, activeCatalogProjectIds, currentProjectId);
+        var removedWorkspaces = 0;
+        foreach (var dir in staleWorkspaces)
+        {
+            var bytes = DirectoryBytes(dir);
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+                freed += bytes;
+                removedWorkspaces++;
+            }
+            catch (IOException) { allRemoved = false; }
+            catch (UnauthorizedAccessException) { allRemoved = false; }
+        }
+
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "DELETE FROM batch_templates WHERE digest NOT IN (SELECT DISTINCT template_key FROM batches WHERE template_key IS NOT NULL); VACUUM;";
+            cmd.ExecuteNonQuery();
+        }
+        catch (SqliteException) { }
+
+        return new CleanupResult(freed, completed.Count, removedOrphans, removedWorkspaces, allRemoved);
+    }
+
+    public bool FactoryResetAllData(bool keepDeviceAuth)
+    {
+        var allRemoved = true;
+        using (var db = Open())
+        {
+            using (var tx = db.BeginTransaction())
+            {
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    DELETE FROM pages;
+                    DELETE FROM batches;
+                    DELETE FROM batch_templates;
+                    DELETE FROM pending_file_removals;
+                    """;
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            }
+            try
+            {
+                using var vacuum = db.CreateCommand();
+                vacuum.CommandText = "VACUUM;";
+                vacuum.ExecuteNonQuery();
+            }
+            catch (SqliteException) { }
+        }
+
+        var folders = new List<string> { "pages", "processed", "workspaces", "diagnostics" };
+        if (!keepDeviceAuth) folders.Add("devices");
+        foreach (var folder in folders)
+        {
+            var path = Path.Combine(Root, folder);
+            if (!Directory.Exists(path)) continue;
+            try { Directory.Delete(path, recursive: true); }
+            catch (IOException) { allRemoved = false; }
+            catch (UnauthorizedAccessException) { allRemoved = false; }
+        }
+
+        foreach (var file in new[] { "desktop-settings.json", "scan-capture-settings.json", "device-plugins.json", "quality-options.json" })
+        {
+            var path = Path.Combine(Root, file);
+            if (!File.Exists(path)) continue;
+            try { File.Delete(path); }
+            catch (IOException) { allRemoved = false; }
+            catch (UnauthorizedAccessException) { allRemoved = false; }
+        }
+        return allRemoved;
+    }
+
 }

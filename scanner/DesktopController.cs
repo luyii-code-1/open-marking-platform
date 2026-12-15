@@ -79,7 +79,7 @@ public sealed class DesktopController : IDisposable
     private sealed record CaptureIssue(string GroupId,string ScopeKey,string Message);
     private volatile CaptureIssue? _captureIssue;
     private bool _online,_tickRunning,_revoked,_disposed,_connecting,_recoveryOnly;
-    private long _projectEpoch,_lastOnlineProbeAt;
+    private long _projectEpoch,_lastOnlineProbeAt,_lastUpdateCheckAt;
     private readonly ConcurrentDictionary<string,RemoteGroupSnapshot> _remoteGroups=new();
     private readonly ConcurrentDictionary<string,byte> _deletedServerBatches=new();
     private readonly object _batchJobLock=new();
@@ -252,7 +252,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true},client_update=SnapshotUpdateState(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -290,16 +290,122 @@ public sealed class DesktopController : IDisposable
             })};
     }
 
+    private string ActiveProfile(BatchRow? batch = null)
+    {
+        if (batch is not null) return batch.StatisticsSheet ? "statistics" : "exam";
+        if (_project.Length > 0 && _packages.TryGetValue(_project, out var pkg) &&
+            pkg.TryGetProperty("project", out var proj) &&
+            string.Equals(Text(proj, "category"), "statistics", StringComparison.OrdinalIgnoreCase))
+            return "statistics";
+        return "exam";
+    }
+
+    private ScanCaptureSettings EffectiveSettings(BatchRow? batch = null) =>
+        ScanSettings.ResolveForProfile(ActiveProfile(batch));
+
+    public bool UpdateRequired
+    {
+        get
+        {
+            lock (_updateLock)
+                return !_selfTest && _online && _updateState.Status == "checked" && _updateState.Comparison == "update_available";
+        }
+    }
+
+    private void RequireClientUpToDate()
+    {
+        if (!UpdateRequired) return;
+        var latest = SnapshotUpdateState().LatestVersion;
+        throw new InvalidOperationException(string.IsNullOrWhiteSpace(latest)
+            ? "检测到扫描客户端新版本，必须更新至最新版本后才能继续使用。"
+            : $"检测到扫描客户端新版本 v{latest}，必须更新至最新版本后才能继续使用。");
+    }
+
+    public string DownloadPageUrl()
+    {
+        if (_server.Length == 0) return "";
+        try { return new Uri(new Uri(_server), "../../#/scanner").AbsoluteUri; }
+        catch (UriFormatException) { return ""; }
+    }
+
+    private HashSet<string> ActiveCatalogProjectIds()
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_server.Length == 0) return ids;
+        var catalogPath = Path.Combine(_queue.Root, "workspaces", Partition, "catalog.json");
+        if (!File.Exists(catalogPath)) return ids;
+        try
+        {
+            var catalogJson = Json(File.ReadAllText(catalogPath));
+            if (catalogJson.ValueKind == JsonValueKind.Object &&
+                catalogJson.TryGetProperty("projects", out var catProjects) &&
+                catProjects.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var cp in catProjects.EnumerateArray())
+                {
+                    var id = Text(cp, "id");
+                    if (id.Length > 0) ids.Add(id);
+                }
+            }
+        }
+        catch (Exception) { }
+        return ids;
+    }
+
+    private void PruneStaleCatalogWorkspaces(JsonElement catalog)
+    {
+        if (_server.Length == 0 || catalog.ValueKind != JsonValueKind.Object ||
+            !catalog.TryGetProperty("projects", out var projectsEl) || projectsEl.ValueKind != JsonValueKind.Array)
+            return;
+        var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cp in projectsEl.EnumerateArray())
+        {
+            var id = Text(cp, "id");
+            if (id.Length > 0) activeIds.Add(id);
+        }
+        var wsRoot = Path.Combine(_queue.Root, "workspaces", Partition);
+        if (!Directory.Exists(wsRoot)) return;
+        var pendingProjects = _queue.Batches(_server, summaries: true, unfinished: true)
+            .Select(b => b.ProjectId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(wsRoot))
+        {
+            var projectId = Path.GetFileName(dir);
+            if (!Guid.TryParse(projectId, out _)) continue;
+            if (activeIds.Contains(projectId) || pendingProjects.Contains(projectId)) continue;
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                _packages.TryRemove(projectId, out _);
+                if (string.Equals(_project, projectId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _project = "";
+                    SaveSettings();
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private object CaptureSettingsView()
     {
         var memLoad = ScanCaptureSettings.GetMemoryLoadPercent();
         var recTarget = ScanSettings.ResolveRecognitionTarget(memLoad);
         _worker.SetConcurrency(recTarget);
+        var profile = ActiveProfile();
+        var effective = ScanSettings.ResolveForProfile(profile);
+        var exam = ScanSettings.EffectiveExamPreset;
+        var stats = ScanSettings.EffectiveStatisticsPreset;
         return new
         {
-            dpi = ScanSettings.Dpi,
-            color = ScanSettings.Color,
-            jpeg_quality = ScanSettings.JpegQuality,
+            active_profile = profile,
+            dpi = effective.Dpi,
+            color = effective.Color,
+            jpeg_quality = effective.JpegQuality,
+            exam_preset = new { dpi = exam.Dpi, color = exam.Color, jpeg_quality = exam.JpegQuality },
+            statistics_preset = new { dpi = stats.Dpi, color = stats.Color, jpeg_quality = stats.JpegQuality },
             thread_mode = ScanSettings.ThreadMode,
             upload_threads = ScanSettings.UploadThreads,
             recognition_threads = ScanSettings.RecognitionThreads,
@@ -347,6 +453,7 @@ public sealed class DesktopController : IDisposable
         switch(method)
         {
             case "scanSettings":
+                var resetPresets = args.TryGetProperty("reset_presets", out var resetEl) && resetEl.ValueKind == JsonValueKind.True;
                 var hasDpi = args.TryGetProperty("dpi", out var dpi);
                 var hasQuality = args.TryGetProperty("jpeg_quality", out var jpegQuality);
                 var hasColor = args.TryGetProperty("color", out _);
@@ -354,22 +461,53 @@ public sealed class DesktopController : IDisposable
                 var hasUploadThreads = args.TryGetProperty("upload_threads", out var upThreadsEl);
                 var hasRecThreads = args.TryGetProperty("recognition_threads", out var recThreadsEl);
                 var hasDirectRos = args.TryGetProperty("direct_ros_upload", out var directRosEl);
-                if (hasDpi || hasQuality || hasColor || hasMode || hasUploadThreads || hasRecThreads || hasDirectRos)
+                var hasExamPreset = args.TryGetProperty("exam_preset", out var examPresetEl) && examPresetEl.ValueKind == JsonValueKind.Object;
+                var hasStatsPreset = args.TryGetProperty("statistics_preset", out var statsPresetEl) && statsPresetEl.ValueKind == JsonValueKind.Object;
+                if (resetPresets || hasDpi || hasQuality || hasColor || hasMode || hasUploadThreads || hasRecThreads || hasDirectRos || hasExamPreset || hasStatsPreset)
                 {
-                    if ((hasDpi || hasQuality || hasColor) && Capturing)
+                    if ((resetPresets || hasDpi || hasQuality || hasColor || hasExamPreset || hasStatsPreset) && Capturing)
                         throw new InvalidOperationException("请先停止采集");
-                    var settings = new ScanCaptureSettings(
-                        hasDpi ? dpi.GetInt32() : ScanSettings.Dpi,
-                        Text(args, "color", ScanSettings.Color),
-                        hasQuality ? jpegQuality.GetInt32() : ScanSettings.JpegQuality,
-                        hasMode ? Text(args, "thread_mode", ScanSettings.ThreadMode) : ScanSettings.ThreadMode,
-                        hasUploadThreads ? upThreadsEl.GetInt32() : ScanSettings.UploadThreads,
-                        hasRecThreads ? recThreadsEl.GetInt32() : ScanSettings.RecognitionThreads,
-                        hasDirectRos ? directRosEl.ValueKind == JsonValueKind.True : ScanSettings.DirectRosUpload
-                    ).Validate();
-                    Save(Path.Combine(_queue.Root, "scan-capture-settings.json"), JsonSerializer.Serialize(settings));
-                    ScanSettings = settings;
+                    var updated = resetPresets ? ScanSettings.ResetProfilePresets() : ScanSettings;
+                    if (hasExamPreset)
+                    {
+                        var curExam = updated.EffectiveExamPreset;
+                        updated = updated.WithProfilePreset("exam", new ScanProfilePreset(
+                            examPresetEl.TryGetProperty("dpi", out var ed) ? ed.GetInt32() : curExam.Dpi,
+                            Text(examPresetEl, "color", curExam.Color),
+                            examPresetEl.TryGetProperty("jpeg_quality", out var eq) ? eq.GetInt32() : curExam.JpegQuality
+                        ));
+                    }
+                    if (hasStatsPreset)
+                    {
+                        var curStats = updated.EffectiveStatisticsPreset;
+                        updated = updated.WithProfilePreset("statistics", new ScanProfilePreset(
+                            statsPresetEl.TryGetProperty("dpi", out var sd) ? sd.GetInt32() : curStats.Dpi,
+                            Text(statsPresetEl, "color", curStats.Color),
+                            statsPresetEl.TryGetProperty("jpeg_quality", out var sq) ? sq.GetInt32() : curStats.JpegQuality
+                        ));
+                    }
+                    if (hasDpi || hasQuality || hasColor)
+                    {
+                        var targetProfile = Text(args, "profile", ActiveProfile());
+                        var basePreset = updated.PresetFor(targetProfile);
+                        var nextPreset = new ScanProfilePreset(
+                            hasDpi ? dpi.GetInt32() : basePreset.Dpi,
+                            hasColor ? Text(args, "color", basePreset.Color) : basePreset.Color,
+                            hasQuality ? jpegQuality.GetInt32() : basePreset.JpegQuality
+                        );
+                        updated = updated.WithProfilePreset(targetProfile, nextPreset);
+                    }
+                    updated = (updated with
+                    {
+                        ThreadMode = hasMode ? Text(args, "thread_mode", updated.ThreadMode) : updated.ThreadMode,
+                        UploadThreads = hasUploadThreads ? upThreadsEl.GetInt32() : updated.UploadThreads,
+                        RecognitionThreads = hasRecThreads ? recThreadsEl.GetInt32() : updated.RecognitionThreads,
+                        DirectRosUpload = hasDirectRos ? directRosEl.ValueKind == JsonValueKind.True : updated.DirectRosUpload,
+                    }).Validate();
+                    Save(Path.Combine(_queue.Root, "scan-capture-settings.json"), JsonSerializer.Serialize(updated));
+                    ScanSettings = updated;
                     _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
+                    Notify();
                 }
                 return CaptureSettingsView();
             case "jpegEstimate": return await JpegEstimate(args);
@@ -421,6 +559,83 @@ public sealed class DesktopController : IDisposable
                     _server=recServer.ServerUrl;_online=false;_api?.Dispose();_api=null;_diagnostics.Select(_server);LoadPackages();SaveSettings();
                 }
                 _recoveryOnly=true;_sessionOpen=true;ResumeRecognition();return State(args);
+            case "exitOffline":
+                if(Capturing||Processing||_tickRunning||_uploadGate.CurrentCount==0)
+                    throw new InvalidOperationException("正在采集、识读或上传，请完成后再退出离线模式。");
+                var wantReconnect = args.TryGetProperty("reconnect", out var reconEl) && reconEl.ValueKind == JsonValueKind.True;
+                if (wantReconnect && _server.Length > 0)
+                {
+                    var connectArgs = JsonSerializer.SerializeToElement(new { server_url = _server });
+                    return await InvokeCore("connect", connectArgs);
+                }
+                _ = CancelUpdateTask();
+                ResetOnlineSessionState(resetRecovery: true);
+                _api?.Dispose(); _api = null;
+                _online = false; _revoked = false; _recoveryOnly = false; _sessionOpen = false; _project = "";
+                Notify("已退出离线模式，请重新连接服务器。");
+                return State(args);
+            case "storageSummary":
+                var activeIds = ActiveCatalogProjectIds();
+                var summary = _queue.InspectStorage(_server, _server.Length > 0 ? Partition : "", activeIds, _project);
+                return new
+                {
+                    total_bytes = summary.TotalBytes,
+                    reclaimable_bytes = summary.ReclaimableBytes,
+                    completed_batches = summary.CompletedBatchCount,
+                    completed_pages = summary.CompletedPageCount,
+                    orphan_folders = summary.OrphanFolderCount,
+                    stale_workspaces = summary.StaleWorkspaceCount,
+                    protected_pending_pages = summary.ProtectedPendingPages,
+                    protected_unconfirmed_pages = summary.ProtectedUnconfirmedPages,
+                };
+            case "cleanupStaleData":
+                if (Capturing || Processing || _tickRunning || _uploadGate.CurrentCount == 0 || _batchJobTask is { IsCompleted: false })
+                    throw new InvalidOperationException("正在采集、识读或上传，请完成后再清理本机旧数据。");
+                var cleanupIds = ActiveCatalogProjectIds();
+                var cleaned = _queue.CleanupStaleData(_server, _server.Length > 0 ? Partition : "", cleanupIds, _project);
+                _remoteGroups.Clear();
+                _deletedServerBatches.Clear();
+                if (_server.Length > 0) LoadPackages();
+                Notify(cleaned.AllFilesRemoved
+                    ? $"已安全清理 {cleaned.RemovedBatches} 个已完成批次、{cleaned.RemovedWorkspaces} 个过期项目缓存，待上传队列完整保留。"
+                    : "已清理记录，部分被占用文件将在下次启动时自动删除。");
+                return new
+                {
+                    freed_bytes = cleaned.FreedBytes,
+                    removed_batches = cleaned.RemovedBatches,
+                    removed_orphan_folders = cleaned.RemovedOrphanFolders,
+                    removed_workspaces = cleaned.RemovedWorkspaces,
+                    all_files_removed = cleaned.AllFilesRemoved,
+                    clear_browser_cache = true,
+                };
+            case "factoryReset":
+                if (Capturing || Processing || _tickRunning || _uploadGate.CurrentCount == 0 || _batchJobTask is { IsCompleted: false })
+                    throw new InvalidOperationException("正在采集、识读或上传，请完成后再执行完全重置。");
+                if (!args.TryGetProperty("confirm", out var confirmReset) || confirmReset.ValueKind != JsonValueKind.True)
+                    throw new InvalidOperationException("请先确认完全重置操作。");
+                var keepAuth = args.TryGetProperty("keep_device_auth", out var keepAuthEl) && keepAuthEl.ValueKind == JsonValueKind.True;
+                _ = CancelUpdateTask();
+                ResetOnlineSessionState(resetRecovery: true);
+                _api?.Dispose(); _api = null;
+                var resetFilesRemoved = _queue.FactoryResetAllData(keepAuth);
+                _server = ""; _defaultServer = ""; _project = ""; _message = "";
+                _servers.Clear();
+                _packages.Clear();
+                _remoteGroups.Clear();
+                _deletedServerBatches.Clear();
+                _devices = [];
+                _driver = "Twain";
+                _prefs = new("Twain", null, [], null);
+                ScanSettings = new ScanCaptureSettings().Validate();
+                _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
+                _online = false; _revoked = false; _recoveryOnly = false; _sessionOpen = false;
+                lock (_updateLock) { _updateState = ClientUpdate.Initial(_clientVariant, _clientVersion); }
+                Notify(keepAuth ? "已完成客户端重置（已保留本机设备授权），请重新选择服务器连接。" : "已完成客户端完全重置，请重新连接并配对服务器。");
+                return new { reset = true, all_files_removed = resetFilesRemoved, clear_browser_cache = true };
+            case "openDownloadPage":
+                var targetUrl = DownloadPageUrl();
+                if (targetUrl.Length == 0) throw new InvalidOperationException("当前尚未连接服务器，请先配置服务器地址。");
+                return new { external_url = targetUrl };
             case "connect":
                 if(_connecting)throw new InvalidOperationException("正在连接服务器，请稍后重试。");
                 _connecting=true;
@@ -447,6 +662,7 @@ public sealed class DesktopController : IDisposable
                         else await _api.ConnectDevice(timeout.Token);
                         _diagnostics.Select(_server,_api.RegisteredDeviceId);
                         var catalog=await _api.Get("scanner/catalog",timeout.Token);Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),catalog.GetRawText());
+                        PruneStaleCatalogWorkspaces(catalog);
                     }
                     catch(Exception error)when(error is not OutOfMemoryException)
                     {
@@ -465,6 +681,7 @@ public sealed class DesktopController : IDisposable
                 {
                     var refreshed=await _api.Get("scanner/catalog",_lifetime.Token);
                     Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),refreshed.GetRawText());
+                    PruneStaleCatalogWorkspaces(refreshed);
                     _lastOnlineProbeAt=Environment.TickCount64;
                     Notify("项目目录已更新。");return State(args);
                 }
@@ -473,6 +690,7 @@ public sealed class DesktopController : IDisposable
             case "downloadProject":
             case "openProject":
                 if(Capturing)throw new InvalidOperationException("请先停止扫描再切换项目。");
+                if(!_recoveryOnly)RequireClientUpToDate();
                 var targetProjectId=Guid.Parse(Text(args,"project_id")).ToString();
                 if(_recoveryOnly&&!_selfTest)
                 {
@@ -494,6 +712,7 @@ public sealed class DesktopController : IDisposable
                 if(initialGroup.Length>0)await SyncGroupAsync(initialGroup,force:true,targetScopeKey:initialScope.Length>0?initialScope:null);
                 Notify("已读取服务器最新项目配置。");return State(args);
             case "syncGroup":
+                RequireClientUpToDate();
                 var syncGroupId=Text(args,"group_id");
                 if(syncGroupId.Length==0)throw new ArgumentException("请指定题卡组编号。");
                 var forceSync=args.TryGetProperty("force",out var forceEl)&&forceEl.ValueKind==JsonValueKind.True;
@@ -512,6 +731,7 @@ public sealed class DesktopController : IDisposable
                 await SyncGroupAsync(syncGroupId,forceSync,reqScopeKey.Length>0?reqScopeKey:null);
                 return State(args);
             case "createBatch":
+                RequireClientUpToDate();
                 if(_revoked)throw new InvalidOperationException("设备授权已失效，请重新连接并核查授权。");
                 var targetGroupId=Text(args,"group_id");
                 await EnsureGroupWritableOnlineAsync(targetGroupId);
@@ -621,6 +841,7 @@ public sealed class DesktopController : IDisposable
                 PersistDevices();
                 return _devices;
             case "start":
+                RequireClientUpToDate();
                 if(Capturing)throw new InvalidOperationException("扫描正在进行。");
                 var scanBatch=Batch(Text(args,"batch_id"));
                 var opensFreshUnit=CheckCapture(scanBatch,resumeInScope:true);
@@ -637,7 +858,8 @@ public sealed class DesktopController : IDisposable
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
                 var scanCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _captureCancel=scanCancel;
-                _capture=Capture(scanBatch,receive=>DevicePlugin.Acquire(Executable(),_driver,deviceId,scanBatch.Paper,scanBatch.CaptureMode=="duplex",ScanSettings,receive,scanCancel.Token),side,resumeInScope:true);
+                var effectiveCapture = EffectiveSettings(scanBatch);
+                _capture=Capture(scanBatch,receive=>DevicePlugin.Acquire(Executable(),_driver,deviceId,scanBatch.Paper,scanBatch.CaptureMode=="duplex",effectiveCapture,receive,scanCancel.Token),side,resumeInScope:true);
                 Notify();return new{started=true,batch_id=scanBatch.Id,scope_key=OnlineWorkspace.ScopeKeyForLocal(scanBatch)};
             case "stop":
                 var stopping = Capturing ? _capture : null;
@@ -651,6 +873,7 @@ public sealed class DesktopController : IDisposable
                 }
                 return new { stopping = true };
             case "import":
+                RequireClientUpToDate();
                 if(Capturing)throw new InvalidOperationException("请先停止扫描。");
                 var importBatch=Batch(Text(args,"batch_id"));CheckCapture(importBatch);
                 await EnsureGroupWritableOnlineAsync(importBatch.GroupId,importBatch);
@@ -1008,7 +1231,8 @@ public sealed class DesktopController : IDisposable
                     _queue.AddBatch(session);_queue.SaveDesktopBatch(session);
                     freshUnit=false;
                 }
-                var page=_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:ScanSettings.JpegQuality);
+                var effectiveSettings = EffectiveSettings(session);
+                var page=_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:effectiveSettings.JpegQuality);
                 collected++;
                 count++;
                 if(count%25==0)_diagnostics.Record(diagnosticScope,"capture_progress",pages:count);
@@ -1240,7 +1464,10 @@ public sealed class DesktopController : IDisposable
                 {
                     var probeCatalog=await _api.Get("scanner/catalog",probeTimeout.Token);
                     Save(Path.Combine(_queue.Root,"workspaces",Partition,"catalog.json"),probeCatalog.GetRawText());
+                    PruneStaleCatalogWorkspaces(probeCatalog);
                     _lastOnlineProbeAt=Environment.TickCount64;
+                    if (Environment.TickCount64 - _lastUpdateCheckAt >= 60_000)
+                        TriggerUpdateCheck();
                 }
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:"server_rejected");return;}
                 catch(Exception error)when(!_lifetime.IsCancellationRequested){_online=false;_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:ScannerDiagnostics.NetworkFailure(error,"offline"));return;}
@@ -1519,6 +1746,7 @@ public sealed class DesktopController : IDisposable
                 return new { started = false, coalesced = true, offline = false };
 
             var epoch = ++_updateEpoch;
+            _lastUpdateCheckAt = Environment.TickCount64;
             var server = _server;
             _updateCts?.Dispose();
             _updateCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -2375,6 +2603,11 @@ public sealed class DesktopController : IDisposable
                         {
                             diagnosticFailure ??= "server_rejected";
                             itemStatus = "failed"; itemReason = "服务端正在识别该卷，请稍后重试：" + error.Message;
+                        }
+                        catch (DirectStorageException error)
+                        {
+                            diagnosticFailure ??= "storage_error";
+                            itemStatus = "failed"; itemReason = "对象存储写入失败（未影响其他页面）：" + error.Message;
                         }
                         catch (HttpRequestException error)
                         {

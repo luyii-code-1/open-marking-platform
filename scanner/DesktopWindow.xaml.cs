@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -103,12 +104,32 @@ public partial class DesktopWindow : Window
                 Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=new{}}));Browser.CoreWebView2.Navigate(LocalPage);return;
             }
             var result=await _controller.Invoke(method,body);
-            if((method!="connect"&&!Allowed(args.Source))||Browser.Source?.GetLeftPart(UriPartial.Path)!=new Uri(args.Source).GetLeftPart(UriPartial.Path))return;
-            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=method=="connect"?new{connected=true}:result}));
-            if((method is "connect" or "onlinePage")&&result is not null)
+            if((method is not ("connect" or "exitOffline" or "factoryReset") && !Allowed(args.Source))||Browser.Source?.GetLeftPart(UriPartial.Path)!=new Uri(args.Source).GetLeftPart(UriPartial.Path))return;
+            var responsePayload = method == "connect" ? new { connected = true } : result;
+            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=responsePayload}));
+            if(result is not null)
             {
-                var navigation=JsonSerializer.SerializeToElement(result);
-                if(navigation.TryGetProperty("page_url",out var address)&&Allowed(address.GetString()??""))_ = Dispatcher.BeginInvoke(()=>Browser.CoreWebView2.Navigate(address.GetString()));
+                var payload = JsonSerializer.SerializeToElement(result);
+                if (method == "openDownloadPage" && payload.TryGetProperty("external_url", out var extEl))
+                {
+                    var extUrl = extEl.GetString() ?? "";
+                    if (extUrl.Length > 0 && extUrl == _controller.DownloadPageUrl())
+                    {
+                        Process.Start(new ProcessStartInfo(extUrl) { UseShellExecute = true });
+                    }
+                }
+                if (payload.TryGetProperty("clear_browser_cache", out var clearEl) && clearEl.ValueKind == JsonValueKind.True)
+                {
+                    var kinds = method == "factoryReset"
+                        ? CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage | CoreWebView2BrowsingDataKinds.LocalStorage | CoreWebView2BrowsingDataKinds.IndexedDb
+                        : CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage;
+                    _ = ClearBrowserDataAndReloadAsync(kinds, navigateToLocal: method == "factoryReset");
+                }
+                else if ((method is "connect" or "onlinePage" or "exitOffline") && payload.TryGetProperty("page_url", out var address) && Allowed(address.GetString() ?? ""))
+                {
+                    var nextUrl = address.GetString()!;
+                    _ = NavigateFreshOnlineAsync(nextUrl);
+                }
             }
         }
         catch(Exception error)when(error is not OutOfMemoryException)
@@ -116,6 +137,30 @@ public partial class DesktopWindow : Window
             if(requestId is not null&&Allowed(Browser.Source?.AbsoluteUri??""))Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=false,error=error.Message}));
         }
     }
+    private async Task ClearBrowserDataAndReloadAsync(CoreWebView2BrowsingDataKinds kinds, bool navigateToLocal)
+    {
+        try
+        {
+            if (!_closing && Browser.CoreWebView2?.Profile is { } profile)
+                await profile.ClearBrowsingDataAsync(kinds);
+        }
+        catch { }
+        if (!_closing && navigateToLocal)
+            _ = Dispatcher.BeginInvoke(() => Browser.CoreWebView2?.Navigate(LocalPage));
+    }
+
+    private async Task NavigateFreshOnlineAsync(string url)
+    {
+        try
+        {
+            if (!_closing && Browser.CoreWebView2?.Profile is { } profile)
+                await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
+        }
+        catch { }
+        if (!_closing && Allowed(url))
+            _ = Dispatcher.BeginInvoke(() => Browser.CoreWebView2?.Navigate(url));
+    }
+
     private async void ClosingWindow(object? sender,CancelEventArgs args)
     {
         if (_ready) return;

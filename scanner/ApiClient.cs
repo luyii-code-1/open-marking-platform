@@ -41,9 +41,19 @@ public sealed partial class ApiClient : IDisposable
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         try
         {
-            if (body.GetProperty("user").GetProperty("role").GetString() is not ("admin" or "manager")) throw new InvalidOperationException("设备注册需要管理账号。");
+            var role = body.GetProperty("user").GetProperty("role").GetString();
+            if (role != "admin")
+                throw new InvalidOperationException("设备首次登记需要系统管理员权限。请使用系统管理员账号，或由系统管理员在管理后台「扫描台」生成一次性配对码连接。");
             _identity?.Dispose(); _identity = new DeviceIdentity(ServerUrl, _deviceRoot, selfTest: _selfTest);
-            var device = await PostCore("scanner/devices", new { label = Environment.MachineName, public_key = _identity.PublicKey, password, protocol = DeviceIdentity.WebView2Protocol }, cancel);
+            JsonElement device;
+            try
+            {
+                device = await PostCore("scanner/devices", new { label = Environment.MachineName, public_key = _identity.PublicKey, password, protocol = DeviceIdentity.WebView2Protocol }, cancel);
+            }
+            catch (ApiException ex) when (ex.StatusCode == 403)
+            {
+                throw new InvalidOperationException("设备首次登记需要系统管理员权限（服务器拒绝登记）。请使用系统管理员账号或通过管理后台「扫描台」配对码连接。", ex);
+            }
             _identity.SetDevice(device.GetProperty("id").GetString()!);
             var batches = adoptBatches?.Distinct().ToArray() ?? Array.Empty<string>();
             if (batches.Length > 0) await PostCore($"scanner/devices/{_identity.DeviceId}/adopt-batches", new { batch_ids = batches }, cancel);

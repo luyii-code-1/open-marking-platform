@@ -9,9 +9,11 @@ using System.Text.Json.Nodes;
 
 namespace OMP.Scanner;
 
+public sealed class DirectStorageException(string message, Exception? inner = null) : Exception(message, inner);
+
 public sealed partial class ApiClient
 {
-    private static readonly HttpClient DirectRosHttp = new() { Timeout = TimeSpan.FromMinutes(3) };
+    private static readonly HttpClient DirectRosHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
 
     public Task<JsonElement> RegisterBatch(BatchRow batch, CancellationToken cancel = default)
     {
@@ -106,23 +108,90 @@ public sealed partial class ApiClient
             var uploadUrl = urlEl.GetString();
             if (!string.IsNullOrWhiteSpace(uploadUrl))
             {
-                using var putReq = new HttpRequestMessage(HttpMethod.Put, uploadUrl);
-                var content = new ByteArrayContent(jpegBytes);
-                content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
-                putReq.Content = content;
-                using var putResp = await DirectRosHttp.SendAsync(putReq, cancel);
-                if (!putResp.IsSuccessStatusCode)
-                    throw new HttpRequestException($"直传对象存储失败（HTTP {(int)putResp.StatusCode}）。", null, putResp.StatusCode);
-
-                var registrationId = reg.TryGetProperty("registration_id", out var regIdEl) ? regIdEl.GetString() : null;
-                return await PostCore($"scanner/batches/{page.BatchId}/pages/commit", new
+                Exception? directFailure = null;
+                for (var attempt = 0; attempt < 2; attempt++)
                 {
-                    capture_id = page.CaptureId,
-                    side = page.Side,
-                    sequence = page.Sequence,
-                    registration_id = registrationId,
-                    manifest = JsonSerializer.Deserialize<JsonElement>(uploadManifest.ToJsonString()),
-                }, cancel);
+                    try
+                    {
+                        using var putReq = new HttpRequestMessage(HttpMethod.Put, uploadUrl);
+                        var content = new ByteArrayContent(jpegBytes);
+                        content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+                        putReq.Content = content;
+                        using var putResp = await DirectRosHttp.SendAsync(putReq, cancel);
+                        if (putResp.IsSuccessStatusCode)
+                        {
+                            directFailure = null;
+                            break;
+                        }
+                        var code = (int)putResp.StatusCode;
+                        directFailure = new DirectStorageException($"对象存储直传被拒绝（HTTP {code}）。");
+                        // Only retry transient 429/5xx responses; 403/400 fall back immediately.
+                        if (attempt == 0 && (code == 429 || code >= 500))
+                        {
+                            await Task.Delay(500, cancel);
+                            continue;
+                        }
+                        break;
+                    }
+                    catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                    {
+                        directFailure = new DirectStorageException("对象存储直传连接异常或超时：" + ex.Message, ex);
+                        if (attempt == 0)
+                        {
+                            await Task.Delay(500, cancel);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+
+                if (directFailure is null)
+                {
+                    var registrationId = reg.TryGetProperty("registration_id", out var regIdEl) ? regIdEl.GetString() : null;
+                    return await PostCore($"scanner/batches/{page.BatchId}/pages/commit", new
+                    {
+                        capture_id = page.CaptureId,
+                        side = page.Side,
+                        sequence = page.Sequence,
+                        registration_id = registrationId,
+                        manifest = JsonSerializer.Deserialize<JsonElement>(uploadManifest.ToJsonString()),
+                    }, cancel);
+                }
+
+                // Direct storage failed while OMP API may still be healthy.
+                // Re-check idempotently on OMP server first, then safely fall back to server relay
+                // using the exact same capture_id and normalized_sha256.
+                try
+                {
+                    var recheck = await PostCore($"scanner/batches/{page.BatchId}/pages/register", new
+                    {
+                        capture_id = page.CaptureId,
+                        side = page.Side,
+                        sequence = page.Sequence,
+                        sha256 = jpegHash,
+                        size = jpegBytes.Length,
+                        content_type = "image/jpeg",
+                        upload_format = "jpeg-sheet-1",
+                        manifest = manifestPayload,
+                    }, cancel);
+                    if (recheck.TryGetProperty("mode", out var recheckMode) &&
+                        recheckMode.GetString() == "already_uploaded" &&
+                        recheck.TryGetProperty("page", out var recheckPage))
+                    {
+                        VerifyExistingPageMatchesManifest(recheckPage, uploadManifest);
+                        return recheckPage.Clone();
+                    }
+                }
+                catch (ApiException ex) when (ex.StatusCode is 404 or 405)
+                {
+                    // Proceed to server relay.
+                }
+
+                return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
             }
         }
 

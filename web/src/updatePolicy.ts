@@ -1,7 +1,7 @@
 type Activity = { now:number; lastActivity:number; editing:boolean; mutating:boolean; dirty:boolean }
 
 export function canAutomaticallyUpdate(value:Activity){
-  return !value.editing&&!value.mutating&&!value.dirty&&value.now-value.lastActivity>=15000
+  return !value.editing&&!value.mutating&&!value.dirty&&value.now-value.lastActivity>=2000
 }
 
 let mutations=0
@@ -46,11 +46,11 @@ export function automaticPwaUpdates(options:{
   function tick(){
     if(stopped)return
     if(!registration){void connect();return}
-    if(!checking&&options.online()&&now()-lastCheck>=300000){
+    if(!checking&&options.online()&&now()-lastCheck>=30000){
       checking=true;lastCheck=now()
-      void registration.update().catch(()=>{lastCheck=now()-270000}).finally(()=>{checking=false})
+      void registration.update().catch(()=>{lastCheck=now()-20000}).finally(()=>{checking=false})
     }
-    if(registration.waiting&&!verifying&&options.online()&&options.visible()&&options.ready()&&now()-lastAttempt>=30000){
+    if(registration.waiting&&!verifying&&options.online()&&options.visible()&&options.ready()&&now()-lastAttempt>=5000){
       lastAttempt=now()
       const worker=registration.waiting
       if(!options.verify)worker.postMessage({type:'PREPARE_UPDATE'})
@@ -62,7 +62,7 @@ export function automaticPwaUpdates(options:{
       }
     }
   }
-  const timer=setInterval(tick,5000)
+  const timer=setInterval(tick,3000)
   void connect()
   return {tick,stop(){stopped=true;clearInterval(timer);registration?.removeEventListener('updatefound',found);for(const [worker,changed] of observed)worker.removeEventListener('statechange',changed)}}
 }

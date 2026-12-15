@@ -14,7 +14,8 @@ internal static class DevicePlugin
     public const string Protocol="omp-device-1";
     private const string ContinueScan = "{\"continue\":true}";
     private const string StopScan = "{\"continue\":false}";
-    private static readonly TimeSpan ScanOutputTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan FirstPageTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan InterPageTimeout = TimeSpan.FromSeconds(60);
 
     internal static async Task<ScanDevice> ResolveCaptureDevice(Driver driver, string? id, Func<Driver, Task<List<ScanDevice>>> findDevices)
     {
@@ -91,7 +92,7 @@ internal static class DevicePlugin
     }
 
     public static async Task Run(string? executable,object request,Func<JsonElement,Task> handle,CancellationToken cancel,
-        bool gracefulStop = false, string? executableArgument = null, TimeSpan? outputTimeout = null)
+        bool gracefulStop = false, string? executableArgument = null, TimeSpan? outputTimeout = null, TimeSpan? firstPageTimeout = null)
     {
         var marketPackage = executable?.EndsWith(".b64", StringComparison.OrdinalIgnoreCase) == true;
         var info=new ProcessStartInfo(marketPackage ? Environment.ProcessPath! : executable??Environment.ProcessPath!){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,
@@ -133,16 +134,21 @@ internal static class DevicePlugin
                 throw new IOException("扫描设备进程未退出，请用扫描仪上的停止键停止进纸。");
             return false;
         }
+        var receivedAnyPage = false;
         async Task<string?> ReadDeviceMessage()
         {
-            if (outputTimeout is not TimeSpan timeout)
+            var effectiveTimeout = receivedAnyPage ? outputTimeout : (firstPageTimeout ?? outputTimeout);
+            if (effectiveTimeout is not TimeSpan timeout)
                 return await process.StandardOutput.ReadLineAsync(cancel).ConfigureAwait(false);
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             waiting.CancelAfter(timeout);
             try { return await process.StandardOutput.ReadLineAsync(waiting.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
             {
-                throw new IOException("长时间未收到新扫描页，已结束本次采集并保留已收页面。请核对扫描仪，若仍在走纸请按设备停止键，再回到原批次续扫。");
+                var detail = receivedAnyPage
+                    ? "页间长时间未收到新扫描页，已结束本次采集并完整保留已落盘页面。请检查扫描仪是否停纸或卡纸，处理后回到原批次续扫。"
+                    : "等待扫描仪首张出图超时，已安全结束本次采集。请确认扫描仪已就绪并放好纸张（若使用 600 DPI 较慢可改用 300 DPI 灰度后重试）。";
+                throw new IOException(detail);
             }
         }
         var shutdown = new Lazy<Task<bool>>(() => Task.Run(StopProcess));
@@ -167,7 +173,7 @@ internal static class DevicePlugin
                 if(type is not ("devices" or "page"))throw new IOException("插件消息无效");
                 cancel.ThrowIfCancellationRequested();
                 await handle(msg).ConfigureAwait(false);
-                if(type=="page")await Send(ContinueScan, cancel).ConfigureAwait(false);
+                if(type=="page"){receivedAnyPage=true;await Send(ContinueScan, cancel).ConfigureAwait(false);}
             }
             cancel.ThrowIfCancellationRequested();throw new IOException("设备插件意外退出");
         }
@@ -200,7 +206,7 @@ internal static class DevicePlugin
                 var path=Path.Combine(directory.FullName,file);
                 using(var image=Image.FromFile(path)){image.Tag=new ScannerImageFile(path);await receive(image);}
                 File.Delete(path);
-            },cancel,gracefulStop:exe is null,outputTimeout:ScanOutputTimeout);
+            },cancel,gracefulStop:exe is null,outputTimeout:InterPageTimeout,firstPageTimeout:FirstPageTimeout);
         }
         catch (Exception error) when (error is not OutOfMemoryException && directory.EnumerateFileSystemInfos().Any())
         {
