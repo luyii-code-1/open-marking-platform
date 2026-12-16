@@ -104,7 +104,7 @@ public sealed class DesktopController : IDisposable
             if(saved.RootElement.TryGetProperty("servers",out var servers))_servers.AddRange(servers.EnumerateArray().Select(v=>v.GetString()!).Where(v=>!string.IsNullOrEmpty(v)));
         }
         var settings=Path.Combine(_queue.Root,"scan-capture-settings.json");
-        if(File.Exists(settings))ScanSettings=(JsonSerializer.Deserialize<ScanCaptureSettings>(File.ReadAllText(settings))??new()).Validate();
+        if(File.Exists(settings))ScanSettings=ScanCaptureSettings.DeserializeOrMigrate(File.ReadAllText(settings));
         _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
         var preferences=Path.Combine(_queue.Root,"device-plugins.json");
         if(File.Exists(preferences)){
@@ -252,7 +252,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -630,8 +630,13 @@ public sealed class DesktopController : IDisposable
                 _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
                 _online = false; _revoked = false; _recoveryOnly = false; _sessionOpen = false;
                 lock (_updateLock) { _updateState = ClientUpdate.Initial(_clientVariant, _clientVersion); }
-                Notify(keepAuth ? "已完成客户端重置（已保留本机设备授权），请重新选择服务器连接。" : "已完成客户端完全重置，请重新连接并配对服务器。");
-                return new { reset = true, all_files_removed = resetFilesRemoved, clear_browser_cache = true };
+                var resetWarning = resetFilesRemoved
+                    ? ""
+                    : "核心队列与配置已重置，但部分本地文件因系统占用未能立即删除；请关闭占用后重启扫描端或核查本地目录。";
+                Notify(resetFilesRemoved
+                    ? (keepAuth ? "已完成客户端重置（已保留本机设备授权），请重新选择服务器连接。" : "已完成客户端完全重置，请重新连接并配对服务器。")
+                    : resetWarning);
+                return new { reset = true, all_files_removed = resetFilesRemoved, warning = resetWarning, clear_browser_cache = true };
             case "openDownloadPage":
                 var targetUrl = DownloadPageUrl();
                 if (targetUrl.Length == 0) throw new InvalidOperationException("当前尚未连接服务器，请先配置服务器地址。");
@@ -699,8 +704,14 @@ public sealed class DesktopController : IDisposable
                 }
                 if(!_online||_api is null||_revoked)
                 {
-                    if(_selfTest&&method=="openProject"&&_packages.ContainsKey(targetProjectId)){_project=targetProjectId;SaveSettings();return State(args);}
-                    throw new InvalidOperationException(_revoked?"设备授权已失效，请核查授权。":"打开项目需要连接服务器以读取最新授权配置。");
+                    if(_revoked)throw new InvalidOperationException("设备授权已失效，请核查授权。");
+                    if(method=="openProject"&&_packages.ContainsKey(targetProjectId))
+                    {
+                        Interlocked.Increment(ref _projectEpoch);_remoteGroups.Clear();_project=targetProjectId;SaveSettings();
+                        Notify("当前离线打开本机已缓存项目配置，可继续扫描落盘；恢复联网后将自动核对最新版本与授权。");
+                        return State(args);
+                    }
+                    throw new InvalidOperationException("本地尚未缓存该项目配置，请先连接服务器读取后再离线使用。");
                 }
                 Interlocked.Increment(ref _projectEpoch);
                 _remoteGroups.Clear();
@@ -1497,6 +1508,10 @@ public sealed class DesktopController : IDisposable
                             Freeze(batch, "同步被服务器拒绝：" + error.Message);
                             throw;
                         }
+                        catch (Exception error) when (error is DirectStorageException or TransientUploadException || (error is ApiException apiErr && (apiErr.StatusCode == 429 || apiErr.StatusCode >= 500)))
+                        {
+                            Notify("部分页面上传暂时失败（已保留本地原图，可稍后重试）：" + error.Message);
+                        }
                     });
                 _diagnostics.Record(uploadScope,"upload_completed",pages:uploadedPages);
             }
@@ -1505,6 +1520,12 @@ public sealed class DesktopController : IDisposable
         catch(OperationCanceledException)when(_lifetime.IsCancellationRequested)
         {
             _diagnostics.Record(uploadScope,"upload_failed","warning",pages:uploadedPages,reason:"cancelled");
+        }
+        catch(Exception error)when(error is DirectStorageException or TransientUploadException || (error is ApiException apiErr && (apiErr.StatusCode == 429 || apiErr.StatusCode >= 500)))
+        {
+            _diagnostics.Record(uploadScope,"upload_failed","warning",pages:uploadedPages,reason:error is DirectStorageException ? "storage_error" : "transient_error");
+            Notify("对象存储或服务端暂时繁忙，在线状态保持正常，本地队列已保留："+error.Message);
+            if(requested is not null)throw;
         }
         catch(Exception error)when(error is not OutOfMemoryException)
         {
@@ -1537,6 +1558,7 @@ public sealed class DesktopController : IDisposable
                     .EnumerateArray().ToDictionary(row => Text(row, "id"));
             }
             var uploadThreads = ScanSettings.ResolveUploadThreads();
+            var transientFailures = new ConcurrentQueue<Exception>();
             await Parallel.ForEachAsync(
                 pendingPages,
                 new ParallelOptions { MaxDegreeOfParallelism = uploadThreads, CancellationToken = cancel },
@@ -1557,11 +1579,19 @@ public sealed class DesktopController : IDisposable
                         uploadedPage();
                         if (!normalOnly) Notify();
                     }
+                    catch (Exception ex) when (ex is DirectStorageException or TransientUploadException || (ex is ApiException apiEx && (apiEx.StatusCode == 429 || apiEx.StatusCode >= 500)))
+                    {
+                        // Keep page in pending retryable state and allow other healthy pages to finish.
+                        transientFailures.Enqueue(ex);
+                    }
                     finally
                     {
                         uploadLimiter?.Release();
                     }
                 });
+
+            if (transientFailures.TryPeek(out var firstTransient))
+                throw firstTransient;
 
             if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
                 return false;
@@ -2033,13 +2063,56 @@ public sealed class DesktopController : IDisposable
 
     private static int IntCount(JsonElement obj,string key)=>obj.ValueKind==JsonValueKind.Object&&obj.TryGetProperty(key,out var val)&&val.ValueKind==JsonValueKind.Number&&val.TryGetInt32(out var n)?n:0;
 
+    private bool HasRegisteredDeviceForCurrentServer()
+    {
+        if (_selfTest) return true;
+        if (_server.Length == 0) return false;
+        try
+        {
+            using var identity = new DeviceIdentity(_server, Path.Combine(_queue.Root, "devices"), create: false, selfTest: _selfTest);
+            return !string.IsNullOrWhiteSpace(identity.DeviceId);
+        }
+        catch (Exception) { return false; }
+    }
+
     private async Task EnsureGroupWritableOnlineAsync(string groupId,BatchRow? existingBatch=null,bool opensFreshUnit=false)
     {
-        if(_selfTest&&(!_online||_recoveryOnly))return;
         if(_revoked)throw new InvalidOperationException("设备授权已失效，请重新连接并核查授权。");
-        if(_recoveryOnly)throw new InvalidOperationException("当前处于历史待传恢复模式，请先连接服务器后再新建批次、扫描或导入。");
-        if(!_online||_api is not {LoggedIn:true})throw new InvalidOperationException("当前已断网，已停止开启新批次、新扫描或导入；已接收页面安全保存在本机。");
-        if(string.IsNullOrEmpty(_project))throw new InvalidOperationException("请先从服务器选择并打开考试项目。");
+        if(string.IsNullOrEmpty(_project))throw new InvalidOperationException("请先选择并打开考试项目。");
+
+        // Offline / recovery capture: allow authorized devices to keep scanning using
+        // the locally cached immutable template package; server checks apply upon reconnect.
+        if(!_online || _recoveryOnly || _api is not {LoggedIn:true})
+        {
+            if(_selfTest)return;
+            if(!HasRegisteredDeviceForCurrentServer())
+                throw new InvalidOperationException("当前设备尚未登记授权，离线模式下不可开始采集；请先联网绑定设备。");
+            if(!_packages.TryGetValue(_project, out var cachedPackage))
+                throw new InvalidOperationException("本地缺少该项目的已缓存题卡配置，请先联网打开一次项目后再离线采集。");
+            var cachedGroup = cachedPackage.TryGetProperty("groups", out var cachedGroups)
+                ? cachedGroups.EnumerateArray().FirstOrDefault(g => Text(g, "id") == groupId)
+                : default;
+            if(cachedGroup.ValueKind == JsonValueKind.Undefined)
+                throw new InvalidOperationException("本地缓存中找不到该题卡组，请联网刷新项目。");
+            if(cachedGroup.TryGetProperty("frozen", out var cachedFrozen) && cachedFrozen.GetBoolean())
+                throw new InvalidOperationException("该题卡成绩已发布锁定，不能继续新建批次、扫描或导入。");
+            var cachedTpl = cachedGroup.TryGetProperty("template", out var ctProp) ? ctProp : default;
+            if(cachedTpl.ValueKind != JsonValueKind.Object || Text(cachedTpl, "id").Length == 0)
+                throw new InvalidOperationException("本地缓存的题卡配置无效，请联网刷新项目。");
+            if(existingBatch is not null)
+            {
+                var cachedTplId = Text(cachedTpl, "id");
+                var cachedTplRev = cachedTpl.GetProperty("revision").GetInt32();
+                var cachedHash = Text(cachedGroup, "config_sha256");
+                if(existingBatch.TemplateId != cachedTplId || existingBatch.TemplateRevision != cachedTplRev ||
+                    (existingBatch.ConfigSha256.Length > 0 && cachedHash.Length > 0 && existingBatch.ConfigSha256 != cachedHash))
+                    throw new InvalidOperationException("本地题卡版本与该批次不一致，不可继续采集，请新建批次。");
+                if(existingBatch.Status == "paired" && !opensFreshUnit)
+                    throw new InvalidOperationException("该批次已在服务器确认配页，请新建批次。");
+                RefreshBatchStatisticsMode(existingBatch, cachedGroup);
+            }
+            return;
+        }
         var packageData=await FetchProjectPackageAsync(_project)??throw new InvalidOperationException("项目已切换，请重新操作。");
         var group=packageData.TryGetProperty("groups",out var groupsEl)?groupsEl.EnumerateArray().FirstOrDefault(g=>Text(g,"id")==groupId):default;
         if(group.ValueKind==JsonValueKind.Undefined)throw new InvalidOperationException("当前题卡组在服务器上不存在或未发布，请返回重选。");
@@ -2607,7 +2680,17 @@ public sealed class DesktopController : IDisposable
                         catch (DirectStorageException error)
                         {
                             diagnosticFailure ??= "storage_error";
-                            itemStatus = "failed"; itemReason = "对象存储写入失败（未影响其他页面）：" + error.Message;
+                            itemStatus = "failed"; itemReason = "对象存储写入失败（未冻结，可重试，未影响其他页面）：" + error.Message;
+                        }
+                        catch (TransientUploadException error)
+                        {
+                            diagnosticFailure ??= "transient_error";
+                            itemStatus = "failed"; itemReason = error.Message;
+                        }
+                        catch (ApiException error) when (error.StatusCode == 429 || error.StatusCode >= 500)
+                        {
+                            diagnosticFailure ??= "transient_error";
+                            itemStatus = "failed"; itemReason = $"服务端暂时繁忙（HTTP {error.StatusCode}，已保留原图待重试）：{error.Message}";
                         }
                         catch (HttpRequestException error)
                         {

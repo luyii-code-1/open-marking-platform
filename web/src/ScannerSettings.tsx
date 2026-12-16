@@ -203,6 +203,14 @@ export function ScannerSettings({
   async function handleFactoryReset() {
     setResetting(true)
     try {
+      const res = await scannerCall<{ reset?: boolean; all_files_removed?: boolean; warning?: string }>('factoryReset', {
+        confirm: true,
+        keep_device_auth: keepAuth,
+      })
+      if (!res?.reset) {
+        message.error('重置未完成，本机数据与偏好保持不变。')
+        return
+      }
       try {
         localStorage.removeItem('omp-auto-upload-normal')
         localStorage.removeItem('duplex-order-v2')
@@ -210,9 +218,15 @@ export function ScannerSettings({
       } catch {
         /* ignore storage errors */
       }
-      await action('factoryReset', { confirm: true, keep_device_auth: keepAuth })
       setResetOpen(false)
+      if (res.all_files_removed === false) {
+        message.warning(res.warning || '核心队列与配置已重置，但部分本地文件因系统占用未能立即删除，请重启后核查。')
+      } else {
+        message.success(keepAuth ? '已完成客户端重置（已保留本机设备授权）。' : '已完成客户端完全重置。')
+      }
       onResetDone?.()
+    } catch (e) {
+      message.error((e as Error).message || '完全重置失败，本机数据与偏好未被清除。')
     } finally {
       setResetting(false)
     }

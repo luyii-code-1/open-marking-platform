@@ -106,6 +106,7 @@ type BatchListProps = {
   grades?: ScannerGrade[]
   batches: Row[]
   online: boolean
+  canCreate?: boolean
   locked: boolean
   upgradeRequired?: boolean
   onCreate: () => void
@@ -114,7 +115,7 @@ type BatchListProps = {
   renderStatus: (value: string) => ReactNode
 }
 
-export function ScanBatchList({ group, subject, statistics, grades = [], batches, online, locked, upgradeRequired, onCreate, onRefresh, onOpen, renderStatus }: BatchListProps) {
+export function ScanBatchList({ group, subject, statistics, grades = [], batches, online, canCreate, locked, upgradeRequired, onCreate, onRefresh, onOpen, renderStatus }: BatchListProps) {
   const [keyword, setKeyword] = useState('')
   const query = keyword.trim().toLowerCase()
   const batchName = (batch: Row) => batch.name || `批次 ${String(batch.id).slice(0, 8)}`
@@ -138,7 +139,7 @@ export function ScanBatchList({ group, subject, statistics, grades = [], batches
               </Space>
             </Flex>
             <Space wrap>
-              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !online || upgradeRequired} onClick={onCreate}>新建扫描批次</Button>
+              <Button type="primary" icon={<PlusOutlined />} disabled={locked || group.frozen || !(canCreate ?? online) || upgradeRequired} onClick={onCreate}>新建扫描批次</Button>
               <Button icon={<ReloadOutlined />} disabled={!online || locked} onClick={onRefresh}>刷新批次状态</Button>
             </Space>
           </div>

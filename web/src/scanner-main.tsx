@@ -318,6 +318,8 @@ function Scanner() {
   const recoveryOnly = state?.recovery_only === true
   const revoked = state?.revoked === true
   const online = state?.online === true && !recoveryOnly && !revoked
+  const canOfflineCapture = state?.capabilities?.offline_capture === true && !!pack && !revoked
+  const canCapture = !revoked && (online || canOfflineCapture)
   const deviceReady = !!device && (driver !== 'external' || prefs?.plugins?.some((p: Row) => p.id === prefs.plugin_id && p.available))
 
   const cachedMap = new Map((state?.projects || []).map((p: Row) => [p.id, p]))
@@ -622,8 +624,8 @@ function Scanner() {
     setScanRun(null)
     setDrawerPaperId('')
     if (!group || !pack) return
-    if (!online) {
-      message.warning('当前未在线连接服务器，无法新建批次。')
+    if (!canCapture) {
+      message.warning('当前未在线连接服务器且无离线采集能力，无法新建批次。')
       return
     }
     if (!gradePolicy.canCreate) {
@@ -704,8 +706,9 @@ function Scanner() {
   }
 
   async function startScan() {
-    if (!online) {
-      message.warning('当前已断网或处于只读恢复模式，无法开始扫描。')
+    const allowOfflineStart = state?.capabilities?.offline_capture === true && typeof pack !== 'undefined' && !!pack && !(typeof revoked !== 'undefined' && revoked)
+    if (!online && !allowOfflineStart) {
+      message.warning('当前无法开始扫描，请先连接服务器并确认设备授权有效。')
       return
     }
     if (!deviceReady) {
@@ -1031,7 +1034,9 @@ function Scanner() {
             type="warning"
             showIcon
             banner
-            message="当前处于离线恢复模式（仅可核对与上传本机待传历史记录，不可新建扫描）。"
+            message={canOfflineCapture
+              ? '当前处于离线模式：可基于本机已缓存题卡继续新建批次并采集落盘；连接服务器后自动核对配置与授权并上传。'
+              : '当前处于离线恢复模式（仅可核对与上传本机待传历史记录，不可新建扫描）。'}
             action={
               <Space size={6}>
                 {state?.server_url && (
@@ -1051,7 +1056,9 @@ function Scanner() {
             type="warning"
             showIcon
             banner
-            message="已与服务器断开连接：已停止新建批次和采集；已扫原图均安全保存在本机，可随时重连或退出当前会话。"
+            message={canOfflineCapture
+              ? '已与服务器断开连接：已缓存题卡仍可继续采集并安全落盘本机；恢复联网后自动核对版本、冻结状态与授权并上传。'
+              : '已与服务器断开连接：已停止新建批次和采集；已扫原图均安全保存在本机，可随时重连或退出当前会话。'}
             action={
               <Space size={6}>
                 {state?.server_url && (
@@ -1217,7 +1224,7 @@ function Scanner() {
           <Card loading aria-label="正在读取批次记录" />
         ) : !(batchId || scopeKey) ? (
           <ScanBatchList key={group.id} group={group} subject={subject} statistics={statistics} grades={statisticsGrades}
-            batches={groupBatchesMerged} online={online} locked={locked} upgradeRequired={gradePolicy.upgradeRequired}
+            batches={groupBatchesMerged} online={online} canCreate={canCapture} locked={locked} upgradeRequired={gradePolicy.upgradeRequired}
             renderStatus={value => <Status value={value} />}
             onCreate={openNewBatch}
             onRefresh={() => hostCaps.onlineWorkflow ? void action('syncGroup', { group_id: group.id, force: true }) : void reload()}
@@ -1275,9 +1282,9 @@ function Scanner() {
                 ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
                     onClick={() => void action('stop')}>停止扫描</Button>
                 : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
-                    disabled={deskLocked || !!group.frozen || !online}
+                    disabled={deskLocked || !!group.frozen || !canCapture}
                     onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
-              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !online || !batch || batch.status !== 'open'}
+              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture || !batch || batch.status !== 'open'}
                 onClick={() => void action('import', { batch_id: batchId, side })}>导入图像</Button>
             </>}
             moreActions={<>
@@ -1288,7 +1295,7 @@ function Scanner() {
               <Dropdown trigger={['click']} menu={{ items: [
                 {
                   key: 'round', label: '新建下一批', icon: <PlusOutlined />,
-                  disabled: deskLocked || state.processing || !!group.frozen || !online || gradePolicy.upgradeRequired,
+                  disabled: deskLocked || state.processing || !!group.frozen || !canCapture || gradePolicy.upgradeRequired,
                   onClick: openNewBatch,
                 },
                 {

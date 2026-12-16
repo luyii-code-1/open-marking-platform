@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace OMP.Scanner;
 
 public sealed record ScanProfilePreset(
@@ -43,7 +45,65 @@ public sealed record ScanCaptureSettings(
         return Math.Clamp(Math.Round(pct, 1), 0, 100);
     }
 
-    public ScanProfilePreset EffectiveExamPreset => (ExamPreset ?? ScanProfilePreset.ExamDefault).Validate();
+    /// <summary>
+    /// Deserializes scan-capture-settings.json while preserving legacy top-level customizations
+    /// (e.g., 600 DPI / color / Q80) when upgrading from versions prior to dual profile presets.
+    /// Legacy untouched defaults (300 DPI / gray / Q80) upgrade smoothly to the new exam default (Q90).
+    /// </summary>
+    public static ScanCaptureSettings DeserializeOrMigrate(string json)
+    {
+        var parsed = JsonSerializer.Deserialize<ScanCaptureSettings>(json) ?? new ScanCaptureSettings();
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var hasExamPreset = root.ValueKind == JsonValueKind.Object &&
+                            root.TryGetProperty(nameof(ExamPreset), out var examEl) &&
+                            examEl.ValueKind == JsonValueKind.Object;
+        var hasStatsPreset = root.ValueKind == JsonValueKind.Object &&
+                             root.TryGetProperty(nameof(StatisticsPreset), out var statsEl) &&
+                             statsEl.ValueKind == JsonValueKind.Object;
+
+        var examPreset = parsed.ExamPreset;
+        if (!hasExamPreset)
+        {
+            var normalizedDpi = parsed.Dpi is 150 or 200 ? 300 : parsed.Dpi;
+            var normalizedColor = string.IsNullOrEmpty(parsed.Color) ? "gray" : parsed.Color;
+            var isLegacyUntouchedDefault =
+                normalizedDpi == 300 &&
+                string.Equals(normalizedColor, "gray", StringComparison.Ordinal) &&
+                parsed.JpegQuality == 80;
+            examPreset = isLegacyUntouchedDefault
+                ? ScanProfilePreset.ExamDefault
+                : new ScanProfilePreset(normalizedDpi, normalizedColor, parsed.JpegQuality);
+        }
+
+        var statsPreset = hasStatsPreset && parsed.StatisticsPreset is not null
+            ? parsed.StatisticsPreset
+            : ScanProfilePreset.StatisticsDefault;
+
+        return (parsed with
+        {
+            Dpi = examPreset!.Dpi,
+            Color = examPreset.Color,
+            JpegQuality = examPreset.JpegQuality,
+            ExamPreset = examPreset,
+            StatisticsPreset = statsPreset,
+        }).Validate();
+    }
+
+    private ScanProfilePreset FallbackExamPreset()
+    {
+        var normalizedDpi = Dpi is 150 or 200 ? 300 : Dpi;
+        var normalizedColor = string.IsNullOrEmpty(Color) ? "gray" : Color;
+        var isCustomTopLevel =
+            normalizedDpi != ScanProfilePreset.ExamDefault.Dpi ||
+            !string.Equals(normalizedColor, ScanProfilePreset.ExamDefault.Color, StringComparison.Ordinal) ||
+            JpegQuality != ScanProfilePreset.ExamDefault.JpegQuality;
+        return isCustomTopLevel
+            ? new ScanProfilePreset(normalizedDpi, normalizedColor, JpegQuality)
+            : ScanProfilePreset.ExamDefault;
+    }
+
+    public ScanProfilePreset EffectiveExamPreset => (ExamPreset ?? FallbackExamPreset()).Validate();
     public ScanProfilePreset EffectiveStatisticsPreset => (StatisticsPreset ?? ScanProfilePreset.StatisticsDefault).Validate();
 
     public ScanProfilePreset PresetFor(string? profile) =>
@@ -121,7 +181,7 @@ public sealed record ScanCaptureSettings(
         if (up < 1 || up > 12) throw new ArgumentException("上传并发线程需在 1 至 12 之间。");
         var rec = RecognitionThreads == 0 ? 4 : RecognitionThreads;
         if (rec < 1 || rec > 24) throw new ArgumentException("识别并发线程需在 1 至 24 之间。");
-        var exam = (ExamPreset ?? ScanProfilePreset.ExamDefault).Validate();
+        var exam = (ExamPreset ?? FallbackExamPreset()).Validate();
         var stats = (StatisticsPreset ?? ScanProfilePreset.StatisticsDefault).Validate();
         return this with
         {

@@ -31,6 +31,24 @@ for (const supported of [true, false]) {
   }
 }
 
+// Offline capture on cached package must be allowed when host advertises offline_capture.
+{
+  const calls = []
+  const context = {
+    online: false, pack: { project: { id: 'p1' } }, revoked: false, deviceReady: true, device: 'device', side: 'front', firstSide: 'front',
+    lastCreatedDuplex: { current: { id: 'old', firstSide: 'front' } },
+    batchId: 'old', scopeKey: 'scope', batch: { local_group_id: 'scope', capture_mode: 'duplex', name: 'batch' },
+    state: { scan_settings: { dpi: 300 }, capabilities: { resume_acquisition: true, duplex_order_at_start: true, offline_capture: true } },
+    activeMergedBatch: undefined, group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [],
+    scannerBatchGradePolicy: () => ({ canCreate: true }), expectedForBatch: () => 1,
+    scannerBatchScope: () => 'scope', setBatch: () => {},
+    action: async (method, args) => { calls.push([method, args]) },
+  }
+  const start = new Function(...Object.keys(context), startJs + '\nreturn startScan()')
+  await start(...Object.values(context))
+  assert.deepEqual(calls.map(([method]) => method), ['start'])
+}
+
 const source = await readFile(new URL('../src/ScanDesk.tsx', import.meta.url), 'utf8')
 // Extract pure helper functions without JSX/React imports
 const helperStart = source.indexOf('export type PaperStageInfo')

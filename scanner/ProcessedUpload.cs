@@ -11,6 +11,11 @@ namespace OMP.Scanner;
 
 public sealed class DirectStorageException(string message, Exception? inner = null) : Exception(message, inner);
 
+public sealed class TransientUploadException(string message, int statusCode = 0, Exception? inner = null) : Exception(message, inner)
+{
+    public int StatusCode { get; } = statusCode;
+}
+
 public sealed partial class ApiClient
 {
     private static readonly HttpClient DirectRosHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
@@ -186,16 +191,45 @@ public sealed partial class ApiClient
                         return recheckPage.Clone();
                     }
                 }
-                catch (ApiException ex) when (ex.StatusCode is 404 or 405)
+                catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 429 || ex.StatusCode >= 500)
                 {
-                    // Proceed to server relay.
+                    // Proceed to server relay with the same capture_id and normalized_sha256.
                 }
 
-                return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
+                try
+                {
+                    return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
+                }
+                catch (ApiException ex) when (ex.StatusCode is 429 || ex.StatusCode >= 500)
+                {
+                    throw new TransientUploadException(
+                        $"{directFailure.Message} 回退服务端中转暂时不可用（HTTP {ex.StatusCode}），本地原图已保留待重试。",
+                        ex.StatusCode,
+                        ex);
+                }
+                catch (HttpRequestException ex)
+                {
+                    throw new DirectStorageException(
+                        $"{directFailure.Message} 回退服务端中转网络异常：{ex.Message}",
+                        ex);
+                }
+                catch (TaskCanceledException ex) when (!cancel.IsCancellationRequested)
+                {
+                    throw new DirectStorageException(
+                        $"{directFailure.Message} 回退服务端中转超时，本地原图已保留待重试。",
+                        ex);
+                }
             }
         }
 
-        return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
+        try
+        {
+            return await PostMultipartPageAsync(page, jpegBytes, uploadManifest, cancel);
+        }
+        catch (ApiException ex) when (ex.StatusCode is 429 || ex.StatusCode >= 500)
+        {
+            throw new TransientUploadException($"服务端暂时繁忙（HTTP {ex.StatusCode}），本地原图已保留待重试。", ex.StatusCode, ex);
+        }
     }
 
     private static void VerifyExistingPageMatchesManifest(JsonElement existingPage, JsonObject uploadManifest)
