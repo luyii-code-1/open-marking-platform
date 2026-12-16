@@ -218,3 +218,46 @@ def test_candidate_number_light_fill_and_eraser_rejection():
 
     cand, _ = omr.recognize_normalized(page, template, 'front', bitonal=False)
     assert cand == target, f'Candidate number mismatch: got {cand}, want {target}'
+
+
+def test_bracket_right_edge_spillover_and_uniform_same_letter_sheet():
+    questions = _compact_questions(10, multi_from=11)
+    template = {'paper': 'A3', 'sides': 2, 'layout_version': 3, 'candidate_length': 0, 'statistics_sheet': True, 'questions': questions}
+
+    # 1. Realistic compact print with left-shifted printed letter + right bracket ']' on rightmost column
+    #    and over-bright calibration strip (paper=253, strip patch1=195 -> would previously push cal>220).
+    page = _make_blank_compact_sheet(questions)
+    page[:, :] = 253
+    w, _ = omr.dimensions(template)
+    for i, val in enumerate((248, 200, 145, 90, 35)):
+        page[25:29, round((w - 43 + i * 5) * 4):round((w - 41 + i * 5) * 4)] = val
+    for q in questions:
+        for _, bx, by in omr.bubbles(q, q['regions'][0]):
+            cx, cy = round(bx * 4), round(by * 4)
+            # Left-shifted printed letter + rightmost bracket '|'
+            page[cy - 2:cy + 3, cx - 4:cx - 2] = 40
+            page[cy - 3:cy + 4, cx + 5:cx + 6] = 45
+
+    expected = {f'q{i}': ['C' if i % 2 == 0 else 'A'] for i in range(1, 11)}
+    for q in questions:
+        opts = dict((lbl, (bx, by)) for lbl, bx, by in omr.bubbles(q, q['regions'][0]))
+        _fill_option(page, *opts[expected[q['id']][0]], 38)
+
+    # On Q4 (answer C), bleed heavily from C leftward into B's right edge (cols cx_b+2..cx_b+6)
+    opts4 = dict((lbl, (bx, by)) for lbl, bx, by in omr.bubbles(questions[3], questions[3]['regions'][0]))
+    cx_b, cy_b = round(opts4['B'][0] * 4), round(opts4['B'][1] * 4)
+    page[cy_b - 2:cy_b + 3, cx_b + 2:cx_b + 6] = 50
+
+    _, sel = omr.recognize_normalized(page, template, 'front', bitonal=False)
+    for qid, want in expected.items():
+        assert sel[qid] == want, f'Bracket spillover {qid}: got {sel[qid]}, want {want}'
+
+    # 2. Extreme uniform-answer sheet (student picked 'C' on EVERY single question) must not break blank template fallback
+    uniform_page = _make_blank_compact_sheet(questions)
+    for q in questions:
+        opts = dict((lbl, (bx, by)) for lbl, bx, by in omr.bubbles(q, q['regions'][0]))
+        _fill_option(uniform_page, *opts['C'], 45)
+    _, uni_sel = omr.recognize_normalized(uniform_page, template, 'front', bitonal=False)
+    for q in questions:
+        assert uni_sel[q['id']] == ['C'], f"Uniform-C {q['id']}: got {uni_sel[q['id']]}"
+
