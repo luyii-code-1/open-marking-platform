@@ -52,9 +52,10 @@ export function PageCorrectionModal({
   }, [page?.id])
 
   const pendingMarks = page?.external_mark_review as { questions: string[]; absent: boolean } | undefined
+  const isDualMismatch = page?.dual_recognition === 'mismatch'
   const editableQuestions =
-    statistics && page?.status === 'recognized'
-      ? markTemplate?.questions.filter(q => q.regions.some(r => r.page === (page.side === 'front' ? 1 : 2))).map(q => q.id) || []
+    (statistics && page?.status === 'recognized') || isDualMismatch
+      ? markTemplate?.questions.filter(q => q.type !== 'subjective' && q.regions.some(r => r.page === (page.side === 'front' ? 1 : 2))).map(q => q.id) || []
       : pendingMarks?.questions || []
 
   async function save() {
@@ -101,6 +102,15 @@ export function PageCorrectionModal({
       onOk={() => void save()}
     >
       <AssetImage src={page?.image_url || ''} />
+      {isDualMismatch && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 12, marginBottom: 8 }}
+          message={page?.exception_reason || '云端二次识读与扫描端结果不一致，请核对原图'}
+          description="请对照原图确认准考证号与客观题选项，保存后将解除异常状态。"
+        />
+      )}
       <Collapse
         items={[
           {
@@ -162,7 +172,7 @@ export function PageCorrectionModal({
                   placeholder="按原图选择"
                   style={{ minWidth: 180 }}
                   disabled={busy}
-                  value={markSelections[id] ?? (statistics && page?.status === 'recognized' ? page?.selections?.[id] : undefined)}
+                  value={markSelections[id] ?? ((statistics && page?.status === 'recognized') || isDualMismatch ? page?.selections?.[id] : undefined)}
                   options={Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, q.options), value => ({ label: value, value }))}
                   onChange={choices => setMarkSelections(previous => ({ ...previous, [id]: choices }))}
                 />
@@ -753,6 +763,35 @@ export function Corrections({
     }
   }
 
+  const [selectedSubIds, setSelectedSubIds] = useState<string[]>([])
+  const deletableSubs = submissions.data.filter(row => !row.has_marks)
+
+  useEffect(() => {
+    const validIds = new Set(deletableSubs.map(row => row.id))
+    setSelectedSubIds(prev => {
+      const next = prev.filter(id => validIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [submissions.data])
+
+  async function batchDeleteSubmissions(ids: string[]) {
+    if (!group || !ids.length || busy || frozen) return
+    setBusy(true)
+    try {
+      const res = await send<{ deleted_count?: number }>(`/groups/${group}/submissions/batch-delete`, {
+        submission_ids: ids,
+        reason: reason.trim() || '管理端批量删除已入库答卷用于重扫',
+      })
+      message.success(`已删除 ${res?.deleted_count ?? ids.length} 份已入库答卷，可重新扫描`)
+      setSelectedSubIds([])
+      await reloadAll()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function pairCurrentBatch() {
     if (!batch || busy) return
     setBusy(true)
@@ -896,12 +935,53 @@ export function Corrections({
         </Card>
       )}
       {group && !anonymous && (
-        <Card title="答卷与补扫">
+        <Card
+          title="答卷与补扫"
+          extra={
+            !frozen && submissions.data.length > 0 && (
+              <Space wrap>
+                <Popconfirm
+                  title={`确认删除已选的 ${selectedSubIds.length} 份已入库答卷？`}
+                  description="仅支持删除尚未发生主观题批阅的答卷。删除后可重新扫描该生题卡，操作将记入审计日志。"
+                  okButtonProps={{ danger: true, loading: busy }}
+                  disabled={!selectedSubIds.length || busy}
+                  onConfirm={() => void batchDeleteSubmissions(selectedSubIds)}
+                >
+                  <Button danger disabled={!selectedSubIds.length || busy}>
+                    批量删除已选{selectedSubIds.length ? ` (${selectedSubIds.length})` : ''}
+                  </Button>
+                </Popconfirm>
+                {deletableSubs.length > 0 && (
+                  <Popconfirm
+                    title={`确认清空本题卡全部 ${deletableSubs.length} 份未批阅已入库答卷？`}
+                    description="已发生主观题批阅的答卷不会被删除。清空后可直接重新扫描整批题卡。"
+                    okButtonProps={{ danger: true, loading: busy }}
+                    disabled={busy}
+                    onConfirm={() => void batchDeleteSubmissions(deletableSubs.map(r => r.id))}
+                  >
+                    <Button danger disabled={busy}>
+                      删除全部未批阅答卷 ({deletableSubs.length})
+                    </Button>
+                  </Popconfirm>
+                )}
+              </Space>
+            )
+          }
+        >
           <Table
             rowKey="id"
             dataSource={submissions.data}
             loading={submissions.loading}
             searchText={row => studentName(row)}
+            rowSelection={
+              frozen
+                ? undefined
+                : {
+                    selectedRowKeys: selectedSubIds,
+                    onChange: keys => setSelectedSubIds(keys.map(String)),
+                    getCheckboxProps: row => ({ disabled: !!row.has_marks || busy }),
+                  }
+            }
             columns={[
               { title: '考号', dataIndex: 'candidate_number' },
               { title: '姓名', render: (_: unknown, row) => studentName(row) || '—' },
@@ -909,6 +989,11 @@ export function Corrections({
                 title: '状态',
                 dataIndex: 'status',
                 render: v => <Tag color={v === 'absent' ? 'orange' : 'green'}>{statistics ? (v === 'absent' ? '待核查' : '已入库') : v === 'absent' ? '缺考' : '实考'}</Tag>,
+              },
+              {
+                title: '主观题批阅',
+                dataIndex: 'has_marks',
+                render: (v, row) => (v ? <Tag color="blue">已批阅 ({row.mark_count || 1})</Tag> : <Tag>未批阅</Tag>),
               },
               {
                 title: '操作',
@@ -933,6 +1018,18 @@ export function Corrections({
                         onConfirm={() => void act(() => send(`/submissions/${row.id}/attendance`, { absent: row.status !== 'absent', reason }, 'PUT'))}
                       >
                         <Button disabled={frozen}>{row.status === 'absent' ? '更正为实考' : '更正为缺考'}</Button>
+                      </Popconfirm>
+                    )}
+                    {!frozen && !row.has_marks && (
+                      <Popconfirm
+                        title={`确认删除 ${row.candidate_number || ''} 的已入库答卷用于重扫？`}
+                        description="删除后可重新扫描该生题卡。"
+                        okButtonProps={{ danger: true, loading: busy }}
+                        onConfirm={() => void batchDeleteSubmissions([row.id])}
+                      >
+                        <Button danger disabled={busy}>
+                          删除重扫
+                        </Button>
                       </Popconfirm>
                     )}
                   </Space>

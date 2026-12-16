@@ -185,6 +185,13 @@ public sealed partial class ApiClient : IDisposable
         return await PostCore(route, value ?? new { }, cancel);
     }
 
+    public async Task<JsonElement> Put(string route, object? value = null, CancellationToken cancel = default)
+    {
+        await EnsureIdentity(cancel);
+        using var response = await _http.PutAsJsonAsync(route, value ?? new { }, cancel);
+        return await Read(response, cancel);
+    }
+
     private async Task<JsonElement> PostCore(string route, object value, CancellationToken cancel, bool updateLoginOnFailure = true)
     {
         using var response = await _http.PostAsJsonAsync(route, value ?? new { }, cancel);

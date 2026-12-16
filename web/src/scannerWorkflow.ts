@@ -10,6 +10,7 @@ export type DeskFace = {
   candidate?: string
   absent?: boolean | null
   excluded?: boolean
+  superseded?: boolean
   exclusion_reason?: string
   linked_submission_id?: string
   admitted?: boolean
@@ -68,6 +69,31 @@ export type DeskPaper = {
   front?: DeskFace | null
   back?: DeskFace | null
   duplicate_candidate?: boolean
+  duplicate_kind?: string
+  duplicate_scored?: boolean
+  can_overwrite?: boolean
+}
+
+export type DuplicateOverwriteCheckItem = {
+  batch_id: string
+  candidate_number: string
+  student_name: string
+  server_status: 'same_group' | 'other_group' | 'none' | string
+  has_marks: boolean
+  mark_count: number
+  other_group_name: string
+  local_duplicate_count: number
+  can_overwrite: boolean
+}
+
+export type DuplicateOverwriteCheck = {
+  group_id: string
+  frozen: boolean
+  online: boolean
+  has_scored: boolean
+  has_other_group_conflict: boolean
+  local_exclude_count: number
+  items: DuplicateOverwriteCheckItem[]
 }
 
 export type DeskFilterTab = 'todo' | 'upload' | 'preparing' | 'received' | 'blocked' | 'uploaded' | 'excluded' | 'all'
@@ -114,6 +140,7 @@ export type HostCapabilityStatus = {
   paperBatchActions: boolean
   serverAuthoritative: boolean
   normalUpload: boolean
+  duplicateOverwrite?: boolean
   needsUpgradeBanner: boolean
   upgradeMessage: string
 }
@@ -167,12 +194,14 @@ export function describeHostCapabilities(state: Record<string, any> | null | und
   const paperBatchActions = caps.paper_batch_actions === true
   const serverAuthoritative = caps.server_authoritative === true
   const normalUpload = caps.normal_upload === true
+  const duplicateOverwrite = caps.duplicate_overwrite === true
   const needsUpgradeBanner = !(onlineWorkflow && paperBatchActions && serverAuthoritative && normalUpload)
   return {
     onlineWorkflow,
     paperBatchActions,
     serverAuthoritative,
     normalUpload,
+    duplicateOverwrite,
     needsUpgradeBanner,
     upgradeMessage: needsUpgradeBanner
       ? '当前本机扫描客户端版本较旧，部分在线核对、正常卷先传与整张纸批量操作需更新安装包；现有扫码与上传可继续使用。'

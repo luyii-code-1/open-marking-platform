@@ -249,60 +249,204 @@ def _weak_choice(crop, printed_letter, *, bridge_gap=False):
     return False
 
 
-def recognize(image,template,side,corners=None):
+def _bubble_metrics(crop, calibrated, paper_level=245.0):
+    """Measure continuous ink darkness, calibrated fill ratio, soft fill, and dark core."""
+    if not crop.size:
+        return 0.0, 0.0, 0.0, 0.0
+    bg = max(180.0, float(paper_level))
+    fill = float(np.mean(crop < calibrated))
+    soft_thresh = max(float(calibrated) + 25.0, min(200.0, bg - 45.0))
+    soft_fill = float(np.mean(crop < soft_thresh))
+    deep_fill = float(np.mean(crop < min(105.0, float(calibrated) - 20.0)))
+    darkness = float(np.mean(np.clip((bg - crop.astype(np.float32)) / bg, 0.0, 1.0)))
+    return fill, darkness, soft_fill, deep_fill
+
+
+def _estimate_paper_level(normalized):
+    step = max(1, min(normalized.shape[:2]) // 300)
+    sample = normalized[::step, ::step]
+    if not sample.size:
+        return 245.0
+    return float(np.clip(np.percentile(sample, 85), 200.0, 255.0))
+
+
+def _resolve_calibrated_threshold(normalized, template):
+    calibrated = 135.0
+    if any(q.get('choice_style') in ('bracket', 'compact') for q in template.get('questions', [])):
+        width, height = dimensions(template)
+        samples = []
+        if manual_binding(template):
+            samples.append([float(np.median(normalized[25:29, round((width - 43 + i * 5) * 4):round((width - 41 + i * 5) * 4)])) for i in range(5)])
+        samples.append([float(np.median(normalized[round((height - 33) * 4):round((height - 30) * 4), round((63 + i * 8) * 4):round((67 + i * 8) * 4)])) for i in range(5)])
+        for levels in samples:
+            if levels[0] - levels[4] > 60 and all(a >= b - 12 for a, b in zip(levels, levels[1:])):
+                # Bitonal scans can preserve the strip's direction while merging its lightest patches.
+                if levels[0] - levels[1] > 20:
+                    calibrated = (levels[0] + levels[1]) / 2.0
+                break
+    return calibrated
+
+
+def _select_contrast_marks(metrics_by_label, *, single, blank_base, filled_mean, bitonal):
+    """Select filled options using relative contrast (eraser rejection) and adaptive mean density."""
+    if not metrics_by_label:
+        return []
+    darknesses = [m[1] for m in metrics_by_label.values()]
+    sorted_d = sorted(darknesses, reverse=True)
+    q_max = sorted_d[0]
+    q_second = sorted_d[1] if len(sorted_d) > 1 else 0.0
+    q_bg = float(np.median(sorted_d[1:])) if len(sorted_d) > 1 else blank_base
+    min_dark_floor = max(0.30, blank_base + 0.14)
+
+    # 1. Primary candidates: clear marks under calibrated fill & darkness floor.
+    selected = []
+    for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items():
+        if fill > 0.45 and (bitonal or darkness >= min_dark_floor):
+            selected.append(label)
+
+    # 2. Adaptive light-fill recovery using sheet-level mean filled density.
+    if not bitonal and filled_mean is not None and filled_mean - blank_base >= 0.16:
+        adaptive_thresh = max(blank_base + 0.15, blank_base + 0.58 * (filled_mean - blank_base))
+        adaptive_thresh = min(adaptive_thresh, 0.46)
+        if not selected:
+            candidates = [
+                (label, darkness)
+                for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items()
+                if darkness >= adaptive_thresh and darkness >= q_bg + 0.13 and soft_fill >= 0.36
+            ]
+            if single and len(candidates) == 1:
+                if candidates[0][1] - q_second >= 0.10:
+                    selected = [candidates[0][0]]
+            elif not single and candidates:
+                selected = [label for label, _ in candidates]
+        elif not single:
+            # Recover an additional light mark on a multiple-choice question if it matches sheet density.
+            for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items():
+                if label in selected:
+                    continue
+                if darkness >= max(adaptive_thresh, filled_mean - 0.14) and darkness >= q_bg + 0.14 and soft_fill >= 0.40:
+                    selected.append(label)
+
+    # 3. Contrast-based eraser-smudge rejection (keep real double-marks intact).
+    if not bitonal and selected:
+        ref_sheet = filled_mean if (filled_mean is not None and filled_mean >= max(0.55, blank_base + 0.32)) else None
+        kept = []
+        for label in selected:
+            fill, darkness, soft_fill, deep_fill = metrics_by_label[label]
+            # Compare against a clearly darker mark in the same question.
+            if q_max >= max(0.50, blank_base + 0.30) and darkness < q_max:
+                q_cut = blank_base + 0.56 * (q_max - blank_base)
+                if (q_max - darkness >= 0.18) and darkness < q_cut and deep_fill < 0.42:
+                    continue
+            # Compare against the sheet's strong filled density (catches erased smudge on blank or alternate option).
+            if ref_sheet is not None and darkness < ref_sheet:
+                s_cut = blank_base + 0.48 * (ref_sheet - blank_base)
+                if (ref_sheet - darkness >= 0.22) and darkness < s_cut and fill < 0.62 and deep_fill < 0.36:
+                    continue
+            kept.append(label)
+        selected = kept
+
+    return sorted(selected)
+
+
+def recognize_normalized(normalized, template, side, *, bitonal=None):
+    """Recognize candidate number and objective selections from an already-aligned 4 px/mm page."""
+    if compatible_omr.profile(template):
+        is_bitonal = _bitonal_image(normalized) if bitonal is None else bool(bitonal)
+        return compatible_omr.read(normalized, template, side, bitonal=is_bitonal)
+    is_bitonal = _bitonal_image(normalized) if bitonal is None else bool(bitonal)
+    calibrated = _resolve_calibrated_threshold(normalized, template)
+    paper_level = _estimate_paper_level(normalized)
+
+    def option_metrics(x, y, style=None):
+        radius = 2.6 if style == 'bracket' else 1.5 if style == 'compact' else 1.1
+        crop = _ink_crop(normalized, x, y, radius)
+        thresh = calibrated if style else 135.0
+        return _bubble_metrics(crop, thresh, paper_level)
+
+    candidate = None
+    if side == 'front' and statistics_sheet.uses_candidate_number(template):
+        cand_cols = []
+        all_cand_d = []
+        for column in range(int(template.get('candidate_length', 8))):
+            col_m = {str(d): option_metrics(18 + column * 6, 57 + d * 3.5) for d in range(10)}
+            cand_cols.append(col_m)
+            all_cand_d.extend(m[1] for m in col_m.values())
+        cand_blank = float(np.clip(np.percentile(all_cand_d, 40), 0.05, 0.26)) if all_cand_d else 0.14
+        cand_peaks = []
+        for col_m in cand_cols:
+            ds = sorted((m[1] for m in col_m.values()), reverse=True)
+            if ds and ds[0] >= max(0.32, cand_blank + 0.16) and (len(ds) == 1 or ds[0] - ds[1] >= 0.12):
+                cand_peaks.append(ds[0])
+        cand_mean = float(np.median(cand_peaks)) if len(cand_peaks) >= 3 else None
+        digits = []
+        for col_m in cand_cols:
+            marked = _select_contrast_marks(col_m, single=True, blank_base=cand_blank, filled_mean=cand_mean, bitonal=is_bitonal)
+            digits.append(marked[0] if len(marked) == 1 else '?')
+        candidate = ''.join(digits)
+
+    statistics_layout = template.get('statistics_mode') or (
+        statistics_sheet.enabled(template) and template.get('candidate_length') == 0
+    )
+    page_number = 1 if side == 'front' else 2
+    choice_entries = []
+    all_choice_darkness = []
+    for question in template.get('questions', []):
+        if question['type'] == 'subjective':
+            continue
+        for region in question['regions']:
+            if int(region['page']) != page_number:
+                continue
+            style = question.get('choice_style')
+            options = bubbles(question, region)
+            metrics = {label: option_metrics(x, y, style) for label, x, y in options}
+            choice_entries.append((question, style, options, metrics))
+            all_choice_darkness.extend(m[1] for m in metrics.values())
+
+    blank_base = float(np.clip(np.percentile(all_choice_darkness, 35), 0.06, 0.25)) if all_choice_darkness else 0.14
+    filled_samples = []
+    for _, _, _, metrics in choice_entries:
+        ds = sorted((m[1] for m in metrics.values()), reverse=True)
+        if not ds:
+            continue
+        q_bg = float(np.median(ds[1:])) if len(ds) > 1 else blank_base
+        if ds[0] >= max(0.32, blank_base + 0.16) and ds[0] - q_bg >= 0.14:
+            filled_samples.append(ds[0])
+    filled_mean = float(np.median(filled_samples)) if len(filled_samples) >= 3 else None
+
+    selections = {}
+    for question, style, options, metrics in choice_entries:
+        selected = _select_contrast_marks(
+            metrics,
+            single=(question['type'] == 'single'),
+            blank_base=blank_base,
+            filled_mean=filled_mean,
+            bitonal=is_bitonal,
+        )
+        if is_bitonal and (question['type'] == 'multiple' or not selected):
+            printed_letter = style != 'statistics' and not (
+                statistics_layout and style in ('compact', 'bracket')
+            )
+            radius = 2.6 if style == 'bracket' else 1.1 if style == 'statistics' else 1.5
+            crops = [(label, _ink_crop(normalized, x, y, radius)) for label, x, y in options if label not in selected]
+            weak = [label for label, crop in crops if _weak_choice(crop, printed_letter)]
+            if question['type'] == 'multiple' and not printed_letter:
+                recovered = [label for label, crop in crops if label not in weak and
+                             _weak_choice(crop, printed_letter, bridge_gap=True)]
+                if selected or len(weak) + len(recovered) >= 2:
+                    weak.extend(recovered)
+            if question['type'] == 'multiple' or len(weak) == 1:
+                selected = sorted(selected + weak)
+        selections[question['id']] = selected
+    return candidate, selections
+
+
+def recognize(image, template, side, corners=None):
     bitonal = _bitonal_image(image)
     if compatible_omr.profile(template):
         normalized = compatible_omr.normalize(image, template, side, corners)
         candidate, selections = compatible_omr.read(normalized, template, side, bitonal=bitonal)
         return normalized, candidate, selections
-    normalized=manual_align(image,template,corners) if corners is not None else normalize_scan(image,template,side)
-    calibrated=135
-    if any(q.get('choice_style') in ('bracket','compact') for q in template.get('questions',[])):
-        width,height=dimensions(template)
-        samples=[]
-        if manual_binding(template):samples.append([float(np.median(normalized[25:29,round((width-43+i*5)*4):round((width-41+i*5)*4)])) for i in range(5)])
-        samples.append([float(np.median(normalized[round((height-33)*4):round((height-30)*4),round((63+i*8)*4):round((67+i*8)*4)])) for i in range(5)])
-        for levels in samples:
-            if levels[0]-levels[4]>60 and all(a>=b-12 for a,b in zip(levels,levels[1:])):
-                # Bitonal scans can preserve the strip's direction while merging its lightest patches.
-                if levels[0]-levels[1]>20:
-                    calibrated=(levels[0]+levels[1])/2
-                break
-    def ink(x,y,style=None):
-        radius=2.6 if style=='bracket' else 1.5 if style=='compact' else 1.1
-        crop=_ink_crop(normalized,x,y,radius)
-        return float(np.mean(crop<(calibrated if style else 135))) if crop.size else 0
-    candidate=None
-    if side=='front' and statistics_sheet.uses_candidate_number(template):
-        digits=[]
-        for column in range(int(template.get('candidate_length',8))):
-            marked=[str(d) for d in range(10) if ink(18+column*6,57+d*3.5)>.45]
-            digits.append(marked[0] if len(marked)==1 else '?')
-        candidate=''.join(digits)
-    statistics_layout = template.get('statistics_mode') or (
-        statistics_sheet.enabled(template) and template.get('candidate_length') == 0
-    )
-    selections={}
-    for question in template.get('questions',[]):
-        if question['type']=='subjective': continue
-        for region in question['regions']:
-            if int(region['page'])==(1 if side=='front' else 2):
-                style = question.get('choice_style')
-                options = bubbles(question, region)
-                selected = [label for label, x, y in options if ink(x, y, style) > .45]
-                if bitonal and (question['type'] == 'multiple' or not selected):
-                    printed_letter = style != 'statistics' and not (
-                        statistics_layout and style in ('compact', 'bracket')
-                    )
-                    radius = 2.6 if style == 'bracket' else 1.1 if style == 'statistics' else 1.5
-                    crops = [(label, _ink_crop(normalized, x, y, radius)) for label, x, y in options if label not in selected]
-                    weak = [label for label, crop in crops if _weak_choice(crop, printed_letter)]
-                    if question['type'] == 'multiple' and not printed_letter:
-                        recovered = [label for label, crop in crops if label not in weak and
-                                     _weak_choice(crop, printed_letter, bridge_gap=True)]
-                        if selected or len(weak) + len(recovered) >= 2:
-                            weak.extend(recovered)
-                    if question['type'] == 'multiple' or len(weak) == 1:
-                        selected = sorted(selected + weak)
-                selections[question['id']] = selected
-    return normalized,candidate,selections
+    normalized = manual_align(image, template, corners) if corners is not None else normalize_scan(image, template, side)
+    candidate, selections = recognize_normalized(normalized, template, side, bitonal=bitonal)
+    return normalized, candidate, selections

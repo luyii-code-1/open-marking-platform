@@ -93,6 +93,65 @@ public sealed partial class LocalQueue
         return batch.LocalPairsJson;
     }
 
+    public string PrepareOverwriteBatch(BatchRow batch, bool markOverwriteExisting)
+    {
+        var pages = Pages(batch.Id).Where(p => p.Status != "excluded").ToList();
+        if (pages.Count == 0) throw new InvalidOperationException("该批次没有可覆盖的有效扫描面。");
+        var updatedRecs = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var page in pages)
+        {
+            if (page.Status == "blocked")
+            {
+                if (!OnlineWorkspace.IsDuplicateBlockError(page.Error))
+                    throw new InvalidOperationException($"页面存在非重号异常，无法覆盖：{page.Error}");
+                page.Status = "pending";
+                page.Error = "";
+            }
+            if (markOverwriteExisting && page.Side == "front" && page.RecognitionJson != "{}")
+            {
+                var node = System.Text.Json.Nodes.JsonNode.Parse(page.RecognitionJson)?.AsObject();
+                if (node is not null && node.ContainsKey("operator_correction") && node["overwrite_existing"]?.GetValue<bool>() != true)
+                {
+                    node["overwrite_existing"] = true;
+                    var serialized = node.ToJsonString();
+                    page.RecognitionJson = serialized;
+                    updatedRecs[page.CaptureId] = serialized;
+                }
+            }
+        }
+        var pairs = BuildPairs(batch, pages);
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        foreach (var page in pages)
+        {
+            cmd.Parameters.Clear();
+            if (updatedRecs.TryGetValue(page.CaptureId, out var recJson))
+            {
+                cmd.CommandText = "UPDATE pages SET recognition_json=$rec, status=CASE WHEN status='blocked' THEN 'pending' ELSE status END, error='' WHERE capture_id=$id AND batch_id=$batch";
+                cmd.Parameters.AddWithValue("$rec", recJson);
+            }
+            else
+            {
+                cmd.CommandText = "UPDATE pages SET status=CASE WHEN status='blocked' THEN 'pending' ELSE status END, error='' WHERE capture_id=$id AND batch_id=$batch";
+            }
+            cmd.Parameters.AddWithValue("$id", page.CaptureId);
+            cmd.Parameters.AddWithValue("$batch", batch.Id);
+            cmd.ExecuteNonQuery();
+        }
+        cmd.Parameters.Clear();
+        cmd.CommandText = "UPDATE batches SET local_pairs_json=$pairs, status='local_paired', error='' WHERE id=$batch";
+        cmd.Parameters.AddWithValue("$pairs", pairs);
+        cmd.Parameters.AddWithValue("$batch", batch.Id);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+        batch.LocalPairsJson = pairs;
+        batch.Status = "local_paired";
+        batch.Error = "";
+        return pairs;
+    }
+
     private static string BuildPairs(BatchRow batch,List<PageRow> pages)
     {
         if(pages.Count==0||pages.Any(p=>p.Status=="blocked"||p.RecognitionJson=="{}"))throw new InvalidOperationException("请先完成本地识读并处理异常页面。");

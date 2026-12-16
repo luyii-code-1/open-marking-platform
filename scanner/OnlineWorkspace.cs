@@ -71,11 +71,23 @@ internal sealed record NormalUploadPlan(
 
 internal sealed record SubjectCandidateIndex(
     HashSet<string> ServerConfirmedCandidates,
-    Dictionary<string, HashSet<string>> LocalUnpairedOccurrences
+    Dictionary<string, HashSet<string>> LocalUnpairedOccurrences,
+    HashSet<string> SameGroupConfirmedCandidates,
+    HashSet<string> SameGroupScoredCandidates,
+    HashSet<string> OtherGroupConfirmedCandidates,
+    Dictionary<string, HashSet<string>> SameGroupLocalUnpaired,
+    Dictionary<string, HashSet<string>> OtherGroupLocalUnpaired
 )
 {
     public HashSet<string> KnownDuplicates { get; } = new(StringComparer.Ordinal);
     public HashSet<string> OtherPending { get; } = new(StringComparer.Ordinal);
+    public bool HasOtherGroupConflict(string number) =>
+        OtherGroupConfirmedCandidates.Contains(number)
+        || (OtherGroupLocalUnpaired.TryGetValue(number, out var other) && other.Count > 0)
+        || OtherPending.Contains(number);
+    public bool HasSameGroupServer(string number) => SameGroupConfirmedCandidates.Contains(number);
+    public bool HasSameGroupLocalDuplicate(string number) =>
+        SameGroupLocalUnpaired.TryGetValue(number, out var occ) && occ.Count > 1;
     public bool Duplicate(string number) => KnownDuplicates.Contains(number) || OtherPending.Contains(number) ||
         LocalUnpairedOccurrences.TryGetValue(number,out var occurrences) && (occurrences.Count > 1 || ServerConfirmedCandidates.Contains(number));
 }
@@ -187,38 +199,70 @@ internal static class OnlineWorkspace
         return result;
     }
 
+    internal static bool IsDuplicateBlockError(string? message) =>
+        !string.IsNullOrWhiteSpace(message) && (
+            message.Contains("已扫描此准考证号", StringComparison.Ordinal) ||
+            message.Contains("重复考号", StringComparison.Ordinal) ||
+            message.Contains("已有相同准考证号", StringComparison.Ordinal));
+
     public static SubjectCandidateIndex BuildSubjectCandidateIndex(
         string subjectId,
         BatchRow[] allServerProjectBatches,
         Func<string, List<PageRow>> getLocalPages,
         JsonElement? activeProjectPackage,
         IReadOnlyDictionary<string, RemoteGroupSnapshot> remoteGroups,
-        HashSet<string> deletedServerBatchIds)
+        HashSet<string> deletedServerBatchIds,
+        string activeGroupId = "")
     {
         var serverConfirmed = new HashSet<string>(StringComparer.Ordinal);
+        var sameGroupConfirmed = new HashSet<string>(StringComparer.Ordinal);
+        var sameGroupScored = new HashSet<string>(StringComparer.Ordinal);
+        var otherGroupConfirmed = new HashSet<string>(StringComparer.Ordinal);
         if (activeProjectPackage is JsonElement pkg && pkg.ValueKind == JsonValueKind.Object && pkg.TryGetProperty("groups", out var pkgGroups) && pkgGroups.ValueKind == JsonValueKind.Array)
         {
             foreach (var g in pkgGroups.EnumerateArray())
             {
                 if (subjectId.Length > 0 && Text(g, "subject_id") != subjectId) continue;
+                var gid = Text(g, "id");
+                var isSameGroup = activeGroupId.Length == 0 || gid == activeGroupId;
                 if (g.TryGetProperty("confirmed_candidates", out var conf) && conf.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var c in conf.EnumerateArray())
                     {
                         var val = c.GetString() ?? "";
-                        if (val.Length > 0) serverConfirmed.Add(val);
+                        if (val.Length > 0)
+                        {
+                            serverConfirmed.Add(val);
+                            if (isSameGroup) sameGroupConfirmed.Add(val);
+                            else otherGroupConfirmed.Add(val);
+                        }
+                    }
+                }
+                if (isSameGroup && g.TryGetProperty("scored_candidates", out var scored) && scored.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var c in scored.EnumerateArray())
+                    {
+                        var val = c.GetString() ?? "";
+                        if (val.Length > 0) sameGroupScored.Add(val);
                     }
                 }
             }
         }
 
         var localUnpaired = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        void AddOccurrence(string candidate, string batchId, string captureId)
+        var sameGroupLocal = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var otherGroupLocal = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        void AddOccurrence(string candidate, string groupId, string batchId, string captureId)
         {
             if (candidate.Length == 0 || candidate.Contains('?')) return;
+            var key = $"{batchId}:{captureId}";
             if (!localUnpaired.TryGetValue(candidate, out var occurrences))
                 localUnpaired[candidate] = occurrences = new(StringComparer.Ordinal);
-            occurrences.Add($"{batchId}:{captureId}");
+            occurrences.Add(key);
+            var target = (activeGroupId.Length == 0 || groupId == activeGroupId) ? sameGroupLocal : otherGroupLocal;
+            if (!target.TryGetValue(candidate, out var scoped))
+                target[candidate] = scoped = new(StringComparer.Ordinal);
+            scoped.Add(key);
         }
         var subjectGroups = allServerProjectBatches.Where(b => b.SubjectId == subjectId).Select(b => b.GroupId).ToHashSet();
         if (activeProjectPackage is JsonElement project && project.ValueKind == JsonValueKind.Object && project.TryGetProperty("groups", out var groups) && groups.ValueKind == JsonValueKind.Array)
@@ -228,14 +272,20 @@ internal static class OnlineWorkspace
             foreach (var (batchId, remote) in snapshot.Batches)
             {
                 if (deletedServerBatchIds.Contains(batchId)) continue;
-                foreach (var page in remote.Pages.Where(p => Text(p, "side") == "front" && !Bool(p, "excluded")))
+                var isSameGroup = activeGroupId.Length == 0 || snapshot.GroupId == activeGroupId;
+                foreach (var page in remote.Pages.Where(p => Text(p, "side") == "front" && !Bool(p, "excluded") && !Bool(p, "superseded")))
                 {
                     var number = Text(page, "candidate_number");
                     if (Bool(page,"admitted") || Text(page, "linked_submission_id").Length > 0 || Text(remote.Batch, "status") == "paired")
                     {
-                        if (number.Length > 0) serverConfirmed.Add(number);
+                        if (number.Length > 0)
+                        {
+                            serverConfirmed.Add(number);
+                            if (isSameGroup) sameGroupConfirmed.Add(number);
+                            else otherGroupConfirmed.Add(number);
+                        }
                     }
-                    else AddOccurrence(number, batchId, Text(page, "id"));
+                    else AddOccurrence(number, snapshot.GroupId, batchId, Text(page, "id"));
                 }
             }
         foreach (var b in allServerProjectBatches)
@@ -247,6 +297,7 @@ internal static class OnlineWorkspace
             snap?.Batches.TryGetValue(b.Id, out remote);
             if (b.Status == "paired" || (remote is not null && Text(remote.Batch, "status") == "paired")) continue;
 
+            var isSameGroup = activeGroupId.Length == 0 || b.GroupId == activeGroupId;
             var remotePageMap = remote?.Pages.ToDictionary(p => Text(p, "id"), StringComparer.Ordinal);
             foreach (var p in getLocalPages(b.Id))
             {
@@ -256,12 +307,24 @@ internal static class OnlineWorkspace
                     continue; // The server snapshot already supplies the current identity for this face.
                 }
                 var cand = Text(ParseJson(p.RecognitionJson), "candidate_number");
-                if(p.Admitted)serverConfirmed.Add(cand);
-                else AddOccurrence(cand, b.Id, p.CaptureId);
+                if (p.Admitted)
+                {
+                    serverConfirmed.Add(cand);
+                    if (isSameGroup) sameGroupConfirmed.Add(cand);
+                    else otherGroupConfirmed.Add(cand);
+                }
+                else AddOccurrence(cand, b.GroupId, b.Id, p.CaptureId);
             }
         }
 
-        var index = new SubjectCandidateIndex(serverConfirmed,localUnpaired);
+        var index = new SubjectCandidateIndex(
+            serverConfirmed,
+            localUnpaired,
+            sameGroupConfirmed,
+            sameGroupScored,
+            otherGroupConfirmed,
+            sameGroupLocal,
+            otherGroupLocal);
         if (activeProjectPackage is JsonElement package && package.ValueKind == JsonValueKind.Object && package.TryGetProperty("subject_candidate_flags",out var perSubject)
             && perSubject.TryGetProperty(subjectId,out var flags))
         {
@@ -464,6 +527,7 @@ internal static class OnlineWorkspace
         string Candidate,
         bool? Absent,
         bool Excluded,
+        bool Superseded,
         string ExclusionReason,
         string LinkedSubmissionId,
         bool Admitted,
@@ -500,7 +564,10 @@ internal static class OnlineWorkspace
         string Source,
         string CreatedAt,
         MergedFace? Front,
-        MergedFace? Back
+        MergedFace? Back,
+        string DuplicateKind = "",
+        bool DuplicateScored = false,
+        bool CanOverwrite = false
     );
 
     public static IReadOnlyList<object> BuildMergedScopePapers(
@@ -597,8 +664,11 @@ internal static class OnlineWorkspace
                     action_hint = p.ActionHint,
                     conflict = p.Conflict,
                     conflict_reason = p.ConflictReason,
-                    duplicate_candidate = subjectIndex is not null && !anonymous && p.Front is { Excluded: false } front
-                        && subjectIndex.Duplicate(front.Candidate),
+                    duplicate_candidate = p.DuplicateKind.Length > 0 || (subjectIndex is not null && !anonymous && p.Front is { Excluded: false, Superseded: false } front
+                        && subjectIndex.Duplicate(front.Candidate)),
+                    duplicate_kind = p.DuplicateKind,
+                    duplicate_scored = p.DuplicateScored,
+                    can_overwrite = p.CanOverwrite,
                     source = p.Source,
                     created_at = p.CreatedAt,
                     front = p.Front is null ? null : FaceDto(p.Front, number),
@@ -623,6 +693,7 @@ internal static class OnlineWorkspace
         candidate = f.Candidate,
         absent = f.Absent,
         excluded = f.Excluded,
+        superseded = f.Superseded,
         exclusion_reason = f.ExclusionReason,
         linked_submission_id = f.LinkedSubmissionId,
         synced = f.Synced,
@@ -693,6 +764,7 @@ internal static class OnlineWorkspace
                 : null;
 
             var excluded = hasRemote ? Bool(rp, "excluded") : (lp?.Status == "excluded");
+            var superseded = hasRemote && Bool(rp, "superseded");
             var exclusionReason = hasRemote ? Text(rp, "exclusion_reason") : (excluded ? (lp?.Error ?? "已排除") : "");
             var serverStatus = hasRemote ? Text(rp, "status") : "";
             var linkedSubId = hasRemote ? Text(rp, "linked_submission_id") : "";
@@ -759,6 +831,7 @@ internal static class OnlineWorkspace
                 Candidate: candidate,
                 Absent: absent,
                 Excluded: excluded,
+                Superseded: superseded,
                 ExclusionReason: exclusionReason,
                 LinkedSubmissionId: linkedSubId,
                 Admitted: admitted,
@@ -841,8 +914,8 @@ internal static class OnlineWorkspace
             var key = $"{batchId}:{primary.CaptureId}";
             var source = faces.All(f => f.Synced) ? "server" : faces.Any(f => f.Synced) ? "mixed" : "local";
 
-            var (stageGroup, stageLabel, stageColor, issueDetail, actionHint) = ClassifyPaper(
-                faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, anonymous, subjectIndex);
+            var (stageGroup, stageLabel, stageColor, issueDetail, actionHint, duplicateKind, duplicateScored, canOverwrite) = ClassifyPaper(
+                faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, groupFrozen, anonymous, local is not null, subjectIndex);
 
             result.Add(new MergedPaperInternal(
                 Key: key,
@@ -859,13 +932,16 @@ internal static class OnlineWorkspace
                 Source: source,
                 CreatedAt: primary.CreatedAt,
                 Front: front,
-                Back: back
+                Back: back,
+                DuplicateKind: duplicateKind,
+                DuplicateScored: duplicateScored,
+                CanOverwrite: canOverwrite
             ));
         }
         return result;
     }
 
-    private static (string Group, string Label, string Color, string IssueDetail, string ActionHint) ClassifyPaper(
+    private static (string Group, string Label, string Color, string IssueDetail, string ActionHint, string DuplicateKind, bool DuplicateScored, bool CanOverwrite) ClassifyPaper(
         List<MergedFace> faces,
         MergedFace? front,
         MergedFace? back,
@@ -874,80 +950,119 @@ internal static class OnlineWorkspace
         string batchError,
         int candidateLength,
         string conflictReason,
+        bool groupFrozen = false,
         bool anonymous = false,
+        bool hasLocalBatch = false,
         SubjectCandidateIndex? subjectIndex = null)
     {
         var active = faces.Where(f => !f.Excluded).ToList();
         if (faces.Count > 0 && active.Count == 0)
         {
             var reason = faces.Select(f => f.ExclusionReason).FirstOrDefault(s => s.Length > 0) ?? "原图已保留，可整张重扫";
-            return ("excluded", "已排除", "default", reason, "原图已保留，不计入配页");
+            return ("excluded", "已排除", "default", reason, "原图已保留，不计入配页", "", false, false);
+        }
+
+        if (active.Count > 0 && active.All(f => f.Superseded))
+        {
+            return ("excluded", "已被新扫覆盖", "default", "该张答卷已由后续重扫覆盖入库", "原图已保留用于历史审计", "", false, false);
         }
 
         if (active.Count > 0 && active.All(f => f.Admitted) && !conflictReason.Contains("不存在"))
-            return ("uploaded", "已入库", "green", "", "可在后台查看结果");
+            return ("uploaded", "已入库", "green", "", "可在后台查看结果", "", false, false);
         if (conflictReason.Length > 0)
         {
-            return ("blocked", "版本/状态冲突", "orange", conflictReason, "不可直接上传，请核对或清理");
+            return ("blocked", "版本/状态冲突", "orange", conflictReason, "不可直接上传，请核对或清理", "", false, false);
         }
 
         if (batchStatus == "paired")
-            return ("blocked", "需核对入库记录", "orange", "云端批次已结束，仍有扫描面缺少入库回执", "请核对该张题卡的正反面");
+            return ("blocked", "需核对入库记录", "orange", "云端批次已结束，仍有扫描面缺少入库回执", "请核对该张题卡的正反面", "", false, false);
 
+        var nonDupBlockedFace = faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error));
+        var nonDupFrozenBatch = batchStatus == "frozen" && !IsDuplicateBlockError(batchError);
         var errors = faces.Select(f => f.Error).Where(s => s.Length > 0).Distinct().ToList();
-        if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
+        if (nonDupBlockedFace || nonDupFrozenBatch)
         {
             var detail = errors.Count > 0 ? string.Join(" · ", errors) : (batchError.Length > 0 ? batchError : "请核对原图与考号");
             if(active.Any(f=>f.CloudReviewPending))
-                return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理");
+                return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理", "", false, false);
             var rejected = detail.StartsWith("同步被服务器拒绝");
-            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫");
+            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫", "", false, false);
         }
 
         if (duplex && (front is null || back is null || front.Excluded != back.Excluded))
         {
-            return ("preparing", front is not null && !front.Excluded ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫");
+            return ("preparing", front is not null && !front.Excluded ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫", "", false, false);
         }
 
         if (active.Any(f => !f.Recognized))
         {
             var serverProc = active.Any(f => f.Synced && f.ServerStatus == "received");
-            return (active.All(f => f.Synced) ? "received" : "preparing", serverProc ? "已上传 · 云端识读中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候");
+            return (active.All(f => f.Synced) ? "received" : "preparing", serverProc ? "已上传 · 云端识读中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候", "", false, false);
         }
 
-        if (active.Any(f=>f.SingleOvermark)) return ("blocked","单选多涂","orange","单选题识别到多个选项","查看识别结果并核对原图");
+        if (active.Any(f=>f.SingleOvermark)) return ("blocked","单选多涂","orange","单选题识别到多个选项","查看识别结果并核对原图", "", false, false);
         var candidate = front?.Candidate ?? "";
         if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
         {
-            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号");
+            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号", "", false, false);
         }
         if (!anonymous && subjectIndex is not null)
         {
-            if (subjectIndex.ServerConfirmedCandidates.Contains(candidate))
+            if (subjectIndex.HasOtherGroupConflict(candidate))
             {
-                return ("blocked", "需人工核对", "orange", "同科服务端已有该考生已确认答卷，按异常卷保留", "请核对是否重复扫描并处理");
+                return ("blocked", "同科跨卡重号", "orange", "同科目其他题卡已有该考生答卷，按异常卷保留", "同科不同题卡不可覆盖，请核对原图或排除", "other_group_server", false, false);
+            }
+            var hasSameServer = subjectIndex.HasSameGroupServer(candidate);
+            var hasSameLocal = subjectIndex.HasSameGroupLocalDuplicate(candidate);
+            var scored = hasSameServer && subjectIndex.SameGroupScoredCandidates.Contains(candidate);
+            var canOverwrite = hasLocalBatch && !groupFrozen && active.All(f => !f.Admitted && !f.Superseded && !f.CloudReviewPending);
+            if (hasSameServer && hasSameLocal)
+            {
+                var label = scored ? "重复考号 · 已有评分" : "重复考号 · 可覆盖";
+                var detail = scored
+                    ? "本题卡已有该考生答卷（已有教师评分）且本机存在重扫，覆盖将作废旧评分并排除其余重扫"
+                    : "本题卡云端及本机队列均有该考生答卷，确认覆盖后将保留当前张并覆盖原卷";
+                return ("blocked", label, "orange", detail, "点击「确认覆盖」核对后执行覆盖", "same_group_both", scored, canOverwrite);
+            }
+            if (hasSameServer)
+            {
+                var label = scored ? "重复考号 · 已有评分" : "重复考号 · 可覆盖";
+                var detail = scored
+                    ? "本题卡服务端已有该考生答卷且已有教师评分，确认覆盖将作废旧评分"
+                    : "本题卡服务端已有该考生答卷，确认后可用本次扫描覆盖原卷";
+                return ("blocked", label, "orange", detail, "点击「确认覆盖」核对后覆盖原答卷", "same_group_server", scored, canOverwrite);
+            }
+            if (hasSameLocal)
+            {
+                return ("blocked", "本批重号 · 可覆盖", "orange", "当前未入库队列中存在多张相同准考证号，确认后可保留当前张并自动排除旧张", "点击「确认覆盖」保留当前张并排除其余重扫", "local_duplicate", false, canOverwrite);
             }
             if (subjectIndex.Duplicate(candidate))
             {
-                return ("blocked", "需人工核对", "orange", "同科或同批存在重复考号，按异常卷保留", "请核对重号原图后更正或排除重扫");
+                return ("blocked", "需人工核对", "orange", "同科或同批存在重复考号，按异常卷保留", "请核对重号原图后更正或排除重扫", "other_group_server", false, false);
             }
+        }
+
+        if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
+        {
+            var detail = errors.Count > 0 ? string.Join(" · ", errors) : (batchError.Length > 0 ? batchError : "请核对原图与考号");
+            return ("blocked", "需人工核对", "orange", detail, "查看原图核对、重识读或排除重扫", "", false, false);
         }
 
         var pendingRosterMatch = !anonymous && !(front?.RosterMatched ?? false);
 
         if (active.All(f => f.Synced))
         {
-            return ("received", "已上传 · 待入库", "blue", "", pendingRosterMatch ? "入库时按全校学生库核对考号" : "云端已收到全部扫描面");
+            return ("received", "已上传 · 待入库", "blue", "", pendingRosterMatch ? "入库时按全校学生库核对考号" : "云端已收到全部扫描面", "", false, false);
         }
 
         if (active.Any(f => f.Synced))
-            return ("pending", "部分已上传", "blue", "", $"已收到 {active.Count(f => f.Synced)}/{active.Count} 面，继续上传剩余面");
+            return ("pending", "部分已上传", "blue", "", $"已收到 {active.Count(f => f.Synced)}/{active.Count} 面，继续上传剩余面", "", false, false);
         if (pendingRosterMatch)
         {
-            return ("pending", "待上传匹配纳入", "blue", "", "确认上传后按全校学生库匹配并纳入本题卡名单");
+            return ("pending", "待上传匹配纳入", "blue", "", "确认上传后按全校学生库匹配并纳入本题卡名单", "", false, false);
         }
 
-        return ("pending", "待上传", "blue", "", "核对无误后点击确认上传");
+        return ("pending", "待上传", "blue", "", "核对无误后点击确认上传", "", false, false);
     }
 
     public static NormalUploadPlan EvaluateNormalUploadScope(
@@ -978,7 +1093,7 @@ internal static class OnlineWorkspace
         var anonymous = tpl.ValueKind == JsonValueKind.Object && Bool(tpl, "statistics_sheet");
         var expectedCandLen = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "candidate_length") : 0;
 
-        var subjectIndex = existingCandidateIndex ?? BuildSubjectCandidateIndex(subjectId, allProjectBatches, getLocalPages, activeProjectPackage, remoteGroups, deletedServerBatchIds);
+        var subjectIndex = existingCandidateIndex ?? BuildSubjectCandidateIndex(subjectId, allProjectBatches, getLocalPages, activeProjectPackage, remoteGroups, deletedServerBatchIds, groupId);
 
         var scopeLocal = allProjectBatches.Where(b => b.GroupId == groupId && ScopeKeyForLocal(b) == scopeKey).ToArray();
         var localById = scopeLocal.ToDictionary(b => b.Id);

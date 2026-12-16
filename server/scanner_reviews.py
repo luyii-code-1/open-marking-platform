@@ -87,7 +87,7 @@ def approved_review(db, receipt, batch, page_id, side, result):
 
 
 @router.post('/recognition-reviews')
-def approve_local_review(body: dict, current=Depends(system_admin)):
+def approve_local_review(body: dict, current=Depends(scan_admin)):
     reason = operation_note(body, limit=500)
     try:
         batch_id, page_id = (str(UUID(body[k])) for k in ('batch_id', 'page_id'))

@@ -48,6 +48,7 @@ import {
   type BatchPreflightItem,
   type DeskFace,
   type DeskPaper,
+  type DuplicateOverwriteCheck,
 } from './scannerWorkflow'
 import { describeScanPaper, indexScannerRoster, resolveSnapshotFace, ScanDesk } from './ScanDesk'
 import { ScanBatchDialog, ScanBatchList, ScanProjectList, ScanProjectTree } from './ScanChoices'
@@ -172,6 +173,7 @@ function Scanner() {
 
   const [drawerPaperId, setDrawerPaperId] = useState('')
   const [drawerListIds, setDrawerListIds] = useState<string[]>([])
+  const [overwriteRequest, setOverwriteRequest] = useState<{ batchIds: string[]; seq: number } | null>(null)
 
   const [scanRun, setScanRun] = useState<(ScanRun & { groupId: string; scopeKey: string }) | null>(null)
   const [scanView, setScanView] = useState<'run' | 'room'>('room')
@@ -1326,6 +1328,20 @@ function Scanner() {
             onOpenPaper={openPaperDrawer}
             onStartBatchOp={startBatchOperation}
             onStartNormalUpload={startNormalUpload}
+            onCheckDuplicateOverwrite={async batchIds =>
+              scannerCall<DuplicateOverwriteCheck>('checkDuplicateOverwrite', { group_id: group.id, scope_key: deskScope, batch_ids: batchIds })
+            }
+            onExecuteDuplicateOverwrite={async (batchIds, confirmInvalidateMarks, reason) => {
+              await scannerCall('overwriteDuplicates', {
+                group_id: group.id,
+                scope_key: deskScope,
+                batch_ids: batchIds,
+                confirm_invalidate_marks: confirmInvalidateMarks,
+                reason,
+              })
+              await reload()
+            }}
+            externalOverwriteRequest={overwriteRequest}
           />
         )}
       </Layout.Content>
@@ -1397,6 +1413,10 @@ function Scanner() {
               excludeFaceOnly={!hostCaps.paperBatchActions && drawerPaper.duplex &&
                 state.batches?.find((row: Row) => row.id === drawerPaper.batch_id)?.capture_mode === 'separate'}
               onExclude={excludeReviewedPaper}
+              onOverwrite={hostCaps.duplicateOverwrite ? paper => {
+                setDrawerPaperId('')
+                setOverwriteRequest({ batchIds: [paper.batch_id], seq: Date.now() })
+              } : undefined}
               locked={locked || !!state.processing || !!state.batch_job?.running || !!group.frozen || recoveryOnly || revoked}
               action={action}
               onSelect={setDrawerPaperId}

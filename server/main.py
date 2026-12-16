@@ -641,25 +641,113 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         group=require(db,batch['group_id'],'groups')
         from .school import enroll_students_in_group
         from .subject_submissions import submitted_students
+        from .scanner_pipeline import submission_mark_stats
         students = resolve_scanned_students(db, group, numbers)
         student_ids = {student['id'] for student in students.values()}
         if len(student_ids) != len(numbers):
             raise HTTPException(409,'多个考号对应同一名学生，请核查后再配页')
-        if submitted_students(db, group, student_ids, include_current=True):
-            raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
+        if submitted_students(db, group, student_ids, include_current=False):
+            raise HTTPException(409,'同一学生在本科目其他题卡已有答卷，按异常卷处理，不可覆盖')
+        existing_in_group = {
+            s['student_id']: s for s in find(db, 'submissions', group_id=group['id'])
+            if s.get('student_id') in student_ids and (s.get('pages') or s.get('status') == 'absent')
+        }
+        overwrite_existing = bool(body and body.get('overwrite_existing') is True)
+        confirm_invalidate_marks = bool(body and body.get('confirm_invalidate_marks') is True)
+        overwrite_reason = str((body or {}).get('overwrite_reason') or '').strip()[:500] or '扫描端重复扫描确认覆盖'
+        overwrite_candidates = None
+        if body and 'overwrite_candidates' in body and body['overwrite_candidates'] is not None:
+            raw_ov = body['overwrite_candidates']
+            if not isinstance(raw_ov, list) or any(not isinstance(v, str) for v in raw_ov):
+                raise HTTPException(422, '待覆盖准考证号列表无效')
+            overwrite_candidates = {v.strip() for v in raw_ov if v.strip()}
+        existing_mark_stats = {}
+        if existing_in_group:
+            if not overwrite_existing:
+                raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
+            if overwrite_candidates is not None:
+                unconfirmed = [
+                    front['candidate_number'] for front in fronts
+                    if students[front['candidate_number']]['id'] in existing_in_group
+                    and front['candidate_number'] not in overwrite_candidates
+                ]
+                if unconfirmed:
+                    raise HTTPException(409, '存在未确认覆盖的重复准考证号，请重新确认：' + '、'.join(unconfirmed[:5]))
+            existing_mark_stats = submission_mark_stats(db, list(existing_in_group.values()))
+            scored_subs = [s for s in existing_in_group.values() if existing_mark_stats.get(s['id'], 0) > 0]
+            if scored_subs and not confirm_invalidate_marks:
+                raise HTTPException(409, '所覆盖答卷已有教师主观题评分，须二次确认作废旧评分后再执行覆盖')
         enroll_students_in_group(db, group, students.values(), current['id'])
+        overwritten_candidates = []
+        now_ts = time.time()
         for index,front in enumerate(fronts):
             student=students[front['candidate_number']]
             from .student_history import snapshot
             student=snapshot(db,student)
             absent=statistics_sheet.uses_absence_mark(template) and front.get('absent_mark')
-            submission=put(db,'submissions',{'group_id':batch['group_id'],'template_id':template['id'],'student_id':student['id'],'student_snapshot':student,'room_tags':batch.get('room_tags',[]),'grade_id':batch.get('grade_id'),'candidate_number':front['candidate_number'],'pages':[front['id']]+([backs[index]['id']] if template['sides']==2 else []),'status':'absent' if absent else 'ready','attendance_source':'scan_mark' if absent else 'scan'},current['id'])
+            new_pages = [front['id']] + ([backs[index]['id']] if template['sides'] == 2 else [])
+            if student['id'] in existing_in_group:
+                old_sub = dict(existing_in_group[student['id']])
+                old_template = get(db, old_sub.get('template_id'), 'templates') or template
+                all_qids = {q['id'] for q in old_template.get('questions', [])} | {q['id'] for q in template.get('questions', [])}
+                from .corrections import invalidate
+                invalidate(db, old_sub, all_qids, current['id'])
+                if old_sub.get('template_id') != template['id']:
+                    db.execute('DELETE FROM review_allocations WHERE submission_id=?', (old_sub['id'],))
+                old_pages = list(old_sub.get('pages') or [])
+                for old_pid in old_pages:
+                    if old_pid in new_pages:
+                        continue
+                    old_page = get(db, old_pid, 'pages')
+                    if old_page:
+                        old_page.pop('linked_submission_id', None)
+                        old_page.update(superseded=True, superseded_at=now_ts, superseded_by_batch_id=batch['id'])
+                        put(db, 'pages', old_page, current['id'])
+                cleared_overrides = dict(old_sub.pop('objective_overrides', None) or {})
+                cleared_region_overrides = dict(old_sub.pop('region_overrides', None) or {})
+                old_sub.pop('attendance_reason', None)
+                history_entry = {
+                    'action': 'scanner_overwrite',
+                    'old_template_id': old_sub.get('template_id'),
+                    'new_template_id': template['id'],
+                    'old_pages': old_pages,
+                    'new_pages': new_pages,
+                    'invalidated_marks': existing_mark_stats.get(old_sub['id'], 0),
+                    'reason': overwrite_reason,
+                    'actor': current['id'],
+                    'device_id': current.get('device_id') or (current['id'] if current.get('role') == 'scanner' else None),
+                    'at': now_ts,
+                    **({'cleared_overrides': cleared_overrides} if cleared_overrides else {}),
+                    **({'cleared_region_overrides': cleared_region_overrides} if cleared_region_overrides else {}),
+                }
+                old_sub.setdefault('page_history', []).append(history_entry)
+                from .room_tags import from_pages
+                room_tags = from_pages(db, new_pages) or batch.get('room_tags', [])
+                old_sub.update({
+                    'template_id': template['id'],
+                    'student_snapshot': student,
+                    'room_tags': room_tags,
+                    'grade_id': batch.get('grade_id'),
+                    'candidate_number': front['candidate_number'],
+                    'pages': new_pages,
+                    'status': 'absent' if absent else 'ready',
+                    'attendance_source': 'scan_mark' if absent else 'scan',
+                    'overwritten_at': now_ts,
+                    'overwritten_by': current['id'],
+                })
+                submission = put(db, 'submissions', old_sub, current['id'])
+                overwritten_candidates.append(front['candidate_number'])
+            else:
+                submission=put(db,'submissions',{'group_id':batch['group_id'],'template_id':template['id'],'student_id':student['id'],'student_snapshot':student,'room_tags':batch.get('room_tags',[]),'grade_id':batch.get('grade_id'),'candidate_number':front['candidate_number'],'pages':new_pages,'status':'absent' if absent else 'ready','attendance_source':'scan_mark' if absent else 'scan'},current['id'])
             from .answer_slices import sync
             submission=sync(db,submission,template,current['id'])
             from .anomalies import check_submission
             check_submission(db,submission,current['id'])
         batch['status']='paired'
-        return receipt(put(db,'scan-batches',batch,current['id']))
+        result_payload = receipt(put(db,'scan-batches',batch,current['id']))
+        if overwritten_candidates:
+            result_payload = {**result_payload, 'overwritten_count': len(overwritten_candidates), 'overwritten_candidates': overwritten_candidates}
+        return result_payload
 
 
 from .api_registry import register_domain_routes

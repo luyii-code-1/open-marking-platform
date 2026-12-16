@@ -19,11 +19,9 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
   const [before, setBefore] = useState<Snapshot>()
   const [draft, setDraft] = useState<Snapshot>()
   const [reason, setReason] = useState('')
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
   const [saving, setSaving] = useState(false)
   const { message } = App.useApp()
-  const close = () => { setBefore(undefined); setDraft(undefined); setPassword(''); setReason('') }
+  const close = () => { setBefore(undefined); setDraft(undefined); setReason('') }
   async function save() {
     if (!draft || !before) return
     const selections: Record<string,string[]> = {}
@@ -39,12 +37,12 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
     setSaving(true)
     try {
       const result = await action('reviewRecognition', {batch_id:face.batch_id, page_id:face.id, group_id:groupId, scope_key:scopeKey,
-        cloud:!!face.synced, before, changes, reason:reason.trim(), username:username.trim(), password})
+        cloud:!!face.synced, before, changes, reason:reason.trim()})
       if (result && typeof result === 'object' && 'saved' in result && result.saved) { close(); message.success('识读更正已保存') }
-    } finally { setSaving(false); setPassword('') }
+    } finally { setSaving(false) }
   }
   return <Card size="small" title="识别结果" extra={face.review_editable && <Button size="small" icon={<EditOutlined />} disabled={!online || locked}
-    onClick={() => { const initial = snapshot(face); setBefore(initial); setDraft(initial) }}>管理员核对</Button>}>
+    onClick={() => { const initial = snapshot(face); setBefore(initial); setDraft(initial) }}>手动更正</Button>}>
     <Space direction="vertical" size={8}>
       {front && !anonymous && <span>准考证号　{face.candidate || '未识读'} {face.student_name}</span>}
       {front && attendance && <span>缺考标记　{face.absent == null ? '待核对' : face.absent ? '缺考' : '未标缺考'}</span>}
@@ -57,8 +55,8 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
       {(face.linked_submission_id || face.batch_status === 'paired') && <Typography.Text type="secondary">已入库，可在管理后台发起成绩复核。</Typography.Text>}
     </Space>
     <Modal title={'核对' + (front ? '正面' : '背面') + '识读结果'} open={!!draft} onCancel={() => { if (!saving) close() }}
-      onOk={() => void save()} okText="验证并保存" confirmLoading={saving} maskClosable={false}
-      okButtonProps={{disabled:locked || !online || !face.review_editable || !username.trim() || !password}}>
+      onOk={() => void save()} okText="保存更正" confirmLoading={saving} maskClosable={false}
+      okButtonProps={{disabled:locked || !online || !face.review_editable}}>
       {draft && <Form layout="vertical" disabled={saving}>
         {front && !anonymous && <Form.Item label="准考证号"><Input aria-label="更正准考证号" inputMode="numeric" value={draft.candidate_number ?? ''}
           onChange={e => setDraft({...draft,candidate_number:e.target.value.trim()})}/></Form.Item>}
@@ -75,8 +73,6 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
               [q.id]:Array.isArray(value) ? [...value].sort() : value ? [value] : []}})}/></Form.Item>
         })}</div>
         <Form.Item label="更正说明（选填）"><Input maxLength={500} value={reason} onChange={e => setReason(e.target.value)}/></Form.Item>
-        <Form.Item label="系统管理员账号" required><Input autoComplete="username" value={username} onChange={e => setUsername(e.target.value)}/></Form.Item>
-        <Form.Item label="密码" required><Input.Password autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/></Form.Item>
         {!face.review_editable && <Alert type="warning" message="页面状态已更新，请关闭后查看最新记录。"/>}
       </Form>}
     </Modal>

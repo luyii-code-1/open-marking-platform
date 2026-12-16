@@ -57,6 +57,39 @@ def scanner_template(template):
     return value
 
 
+def submission_mark_stats(db, submissions):
+    """Return active subjective mark counts per submission ID (review results, completed tasks, or overrides)."""
+    if not submissions:
+        return {}
+    ids = [s['id'] for s in submissions if s.get('id')]
+    if not ids:
+        return {}
+    result_counts = {}
+    for row in db.execute(
+        'SELECT submission_id, COUNT(*) AS cnt FROM review_results WHERE submission_id=ANY(?::text[]) GROUP BY submission_id',
+        (ids,),
+    ):
+        result_counts[row['submission_id']] = int(row['cnt'] or 0)
+    task_counts = {}
+    for row in db.execute(
+        """SELECT json_extract(body,'$.submission_id') AS sid, COUNT(*) AS cnt
+           FROM objects WHERE kind='tasks' AND deleted=0
+             AND json_extract(body,'$.submission_id')=ANY(?::text[])
+             AND json_extract(body,'$.status')='completed'
+           GROUP BY json_extract(body,'$.submission_id')""",
+        (ids,),
+    ):
+        task_counts[row['sid']] = int(row['cnt'] or 0)
+    stats = {}
+    for sub in submissions:
+        sid = sub.get('id')
+        if not sid:
+            continue
+        overrides = len(sub.get('subjective_overrides') or {})
+        stats[sid] = max(result_counts.get(sid, 0), task_counts.get(sid, 0)) + overrides
+    return stats
+
+
 def scanner_grade_metadata(group, grade_names):
     grade_ids = group_grade_ids(group)
     return {'grade_id': group.get('grade_id'), 'grade_name': grade_names.get(group.get('grade_id'), ''),
@@ -126,6 +159,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                 WHERE s.kind='subjects' AND s.deleted=0 AND json_extract(s.body,'$.project_id')=?
                   AND g.kind='groups' AND g.deleted=0 AND b.kind='scan-batches' AND b.deleted=0 AND p.kind='pages' AND p.deleted=0
                   AND json_extract(p.body,'$.side')='front' AND COALESCE(json_extract(p.body,'$.excluded'),'false') <> 'true'
+                  AND COALESCE(json_extract(p.body,'$.superseded'),'false') <> 'true'
                 GROUP BY json_extract(g.body,'$.subject_id'),json_extract(p.body,'$.candidate_number')
             """,(current.get('device_id') or current['id'],identifier))
             for row in rows:
@@ -162,11 +196,13 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                 directory = {**{s['id']: s for s in roster}, **school_directory}
             confirmed=find(db,'submissions',group_id=group['id'])
             valid=[s for s in confirmed if s.get('pages') or s.get('status')=='absent']
+            mark_stats = submission_mark_stats(db, valid)
             packaged.append({'id': group['id'], 'name': group['name'], 'subject_id': group['subject_id'], 'frozen': bool(group.get('frozen')),
                              **scanner_grade_metadata(group, grade_names),
                              'statistics_mode': statistics, 'roster_mode': mode,
                              'template': {**scanner_template(template), 'notice_layout':template.get('notice_layout',1), 'notice_template':template.get('notice_template')}, 'config_sha256': config_hash(template),
                              'confirmed_candidates':sorted({s['candidate_number'] for s in valid}),
+                             'scored_candidates':sorted({s['candidate_number'] for s in valid if mark_stats.get(s['id'], 0) > 0}),
                              'confirmed_students':len({s['student_id'] for s in valid}),
                              'confirmed_sheets':sum(bool(s.get('pages')) for s in valid),
                              'unassigned_sheets':sum(bool(s.get('pages')) and not s.get('room_tags') for s in valid),
@@ -176,9 +212,97 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
         from .room_tags import view,progress
         rooms=[] if statistics else [{**view(db,[t])[0],**progress(db,t)} for t in find(db,'room-tags',project_id=identifier)]
         return {'protocol': 'omp-scanner-4', 'engine_version': ENGINE_VERSION,
-                'room_tags':rooms, 'subject_candidate_flags':candidate_flags, 'recognition_review':True,
+                'room_tags':rooms, 'subject_candidate_flags':candidate_flags, 'recognition_review':True, 'duplicate_overwrite':True,
                 'project': {k: project[k] for k in ('id', 'name', 'status', 'category', 'required_scanner_capability', *STATUS_FIELDS) if k in project},
                 'subjects': [{k: s[k] for k in ('id', 'name', 'default_group_id') if k in s} for s in subjects], 'groups': packaged}
+
+
+@router.post('/groups/{identifier}/overwrite-check')
+def overwrite_check(identifier: str, body: dict, current=Depends(scan_admin)):
+    """Check real-time duplicate submission and subjective mark status for same-card overwrite confirmation."""
+    raw_numbers = body.get('candidate_numbers')
+    if not isinstance(raw_numbers, list) or not 1 <= len(raw_numbers) <= 500 or any(not isinstance(n, str) for n in raw_numbers):
+        raise HTTPException(422, '请提供有效的准考证号列表')
+    numbers = list(dict.fromkeys(n.strip() for n in raw_numbers if n.strip()))
+    if not numbers:
+        raise HTTPException(422, '请提供有效的准考证号列表')
+    with connect() as db:
+        db.execute('BEGIN')
+        group = require(db, identifier, 'groups')
+        writable(db, 'groups', group)
+        frozen = bool(group.get('frozen'))
+        index = scanner_student_index(db, group)
+        group_subs = [s for s in find(db, 'submissions', group_id=group['id']) if s.get('pages') or s.get('status') == 'absent']
+        mark_stats = submission_mark_stats(db, group_subs)
+        sub_by_student = {s['student_id']: s for s in group_subs if s.get('student_id')}
+        sub_by_number = {s['candidate_number']: s for s in group_subs if s.get('candidate_number')}
+
+        other_groups = [
+            g for g in find(db, 'groups', subject_id=group['subject_id'])
+            if g['id'] != group['id']
+        ] if group.get('subject_id') else []
+        other_group_names = {g['id']: g.get('name') or '同科其他题卡' for g in other_groups}
+        matched_sids = list({index[n]['id'] for n in numbers if n in index})
+        other_by_student = {}
+        if other_groups and matched_sids:
+            other_rows = db.execute(
+                """SELECT json_extract(body,'$.student_id') AS sid, json_extract(body,'$.group_id') AS gid
+                   FROM objects WHERE kind='submissions' AND deleted=0
+                     AND json_extract(body,'$.group_id')=ANY(?::text[])
+                     AND json_extract(body,'$.student_id')=ANY(?::text[])""",
+                ([g['id'] for g in other_groups], matched_sids),
+            )
+            for row in other_rows:
+                other_by_student[row['sid']] = other_group_names.get(row['gid'], '同科其他题卡')
+
+        items = []
+        for number in numbers:
+            student = index.get(number)
+            sid = student['id'] if student else None
+            if sid and sid in other_by_student:
+                items.append({
+                    'candidate_number': number,
+                    'status': 'other_group',
+                    'can_overwrite': False,
+                    'submission_id': None,
+                    'student_name': student.get('name', ''),
+                    'existing_status': '',
+                    'existing_template_id': '',
+                    'has_marks': False,
+                    'mark_count': 0,
+                    'other_group_name': other_by_student[sid],
+                })
+                continue
+            existing = (sub_by_student.get(sid) if sid else None) or sub_by_number.get(number)
+            if existing:
+                marks = mark_stats.get(existing['id'], 0)
+                snap_name = (existing.get('student_snapshot') or {}).get('name', '')
+                items.append({
+                    'candidate_number': number,
+                    'status': 'same_group',
+                    'can_overwrite': not frozen,
+                    'submission_id': existing['id'],
+                    'student_name': (student or {}).get('name') or snap_name,
+                    'existing_status': existing.get('status') or '',
+                    'existing_template_id': existing.get('template_id') or '',
+                    'has_marks': marks > 0,
+                    'mark_count': marks,
+                    'other_group_name': '',
+                })
+            else:
+                items.append({
+                    'candidate_number': number,
+                    'status': 'none',
+                    'can_overwrite': False,
+                    'submission_id': None,
+                    'student_name': (student or {}).get('name', ''),
+                    'existing_status': '',
+                    'existing_template_id': '',
+                    'has_marks': False,
+                    'mark_count': 0,
+                    'other_group_name': '',
+                })
+        return {'group_id': group['id'], 'frozen': frozen, 'items': items}
 
 
 def batch_context(db, identifier, current):
@@ -527,7 +651,11 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
             number = result['candidate_number']
             matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
                 missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
-            if any((s.get('pages') or s.get('status') == 'absent') and (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == result['candidate_number']) for s in find(db, 'submissions', group_id=group['id'])):
+            if result.get('overwrite_existing') is True:
+                from .subject_submissions import submitted_students
+                if submitted_students(db, group, {matched_student['id']}, include_current=False):
+                    raise HTTPException(409, '同一学生在本科目其他题卡已有答卷，按异常卷处理，不可覆盖')
+            elif any((s.get('pages') or s.get('status') == 'absent') and (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == result['candidate_number']) for s in find(db, 'submissions', group_id=group['id'])):
                 raise HTTPException(409, '此考生已有答卷')
     if existing:
         _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
@@ -546,17 +674,89 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
             relative = 'pages/' + capture_id + suffix; path = local_path(relative)
             write_atomic(path, content)
             if written is not None: written.append(path)
-    page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': 'recognized',
+    manual_override = bool(correction or review)
+    page_status = 'recognized'
+    dual_meta = {}
+    dual_exception = None
+    verified_abs = result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected)
+    if manual_override:
+        dual_meta = {'dual_recognition': 'local_override'}
+    else:
+        decoded_norm = cv2.imdecode(np.frombuffer(corrected, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if decoded_norm is None:
+            raise HTTPException(422, '校正图无法解码')
+        from .omr import recognize_normalized, absent_mark as omr_absent_mark
+        cloud_candidate, cloud_selections = recognize_normalized(decoded_norm, template, side)
+        cloud_absent = (
+            bool(omr_absent_mark(decoded_norm, side, template))
+            if (side == 'front' and statistics_sheet.uses_absence_mark(template))
+            else False
+        )
+        mismatches = []
+        mismatch_labels = []
+        if side == 'front' and statistics_sheet.uses_candidate_number(template):
+            if (cloud_candidate or '') != (result.get('candidate_number') or ''):
+                mismatches.append({'field': 'candidate_number', 'local': result.get('candidate_number'), 'cloud': cloud_candidate})
+                mismatch_labels.append('准考证号')
+        if side == 'front' and statistics_sheet.uses_absence_mark(template):
+            if bool(cloud_absent) != bool(result.get('absent_mark')):
+                mismatches.append({'field': 'absent_mark', 'local': bool(result.get('absent_mark')), 'cloud': bool(cloud_absent)})
+                mismatch_labels.append('缺考标记')
+        page_num = 1 if side == 'front' else 2
+        q_numbers = {
+            q['id']: str(q.get('number', q['id']))
+            for q in template.get('questions', [])
+            if q.get('type') != 'subjective' and any(int(r['page']) == page_num for r in q.get('regions', []))
+        }
+        local_sel = result.get('selections') or {}
+        for qid, qnum in q_numbers.items():
+            lval = sorted(set(local_sel.get(qid) or []))
+            cval = sorted(set(cloud_selections.get(qid) or []))
+            if lval != cval:
+                mismatches.append({'field': 'selection', 'question_id': qid, 'number': qnum, 'local': lval, 'cloud': cval})
+                mismatch_labels.append(f'第{qnum}题')
+        if mismatches:
+            page_status = 'needs_review'
+            preview = '、'.join(mismatch_labels[:6]) + ('等' if len(mismatch_labels) > 6 else '')
+            reason = f'云端二次识读与扫描端结果不一致（{preview}），请核对原图'
+            dual_meta = {
+                'dual_recognition': 'mismatch',
+                'dual_mismatch_fields': mismatches,
+                'cloud_recognition': {
+                    'candidate_number': cloud_candidate,
+                    'absent_mark': cloud_absent,
+                    'selections': cloud_selections,
+                },
+                'exception_reason': reason,
+            }
+            dual_exception = {
+                'group_id': group['id'],
+                'batch_id': identifier,
+                'page_id': capture_id,
+                'kind': 'recognition',
+                'source': 'dual_recognition',
+                'status': 'open',
+                'reason': reason,
+                'evidence': {'mismatches': mismatches[:20]},
+                'detected_at': time.time(),
+            }
+        else:
+            dual_meta = {'dual_recognition': 'matched'}
+
+    page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': page_status,
                                'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
                                **({'upload_format': 'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts': result['cuts']}),
                                **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
                                'candidate_number': result['candidate_number'], 'selections': result['selections'],
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
                                    'correction_reason': review['reason']} if review else {}),
-                               'absent_mark': result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected),
+                               'absent_mark': verified_abs,
                                'client_absent_mark': bool(result.get('absent_mark')),
                                'recognition_engine': result['engine_version'], 'recognition_source': 'device',
-                               'image_url': f'/api/v1/pages/{capture_id}/image'}, current['id'])
+                               'image_url': f'/api/v1/pages/{capture_id}/image',
+                               **dual_meta}, current['id'])
+    if dual_exception:
+        put(db, 'exceptions', dual_exception, current['id'])
     from .anomalies import check_candidate
     check_candidate(db, page, current['id'])
     number = page.get('candidate_number')

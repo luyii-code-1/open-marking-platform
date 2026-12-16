@@ -14,7 +14,7 @@ from .school import enroll_students_in_group
 from .statistics_sheet import uses_absence_mark, uses_candidate_number
 from . import db as database
 from .db import connect,objects,put,find,get
-from .dependencies import admin,user,require,operation_note,grade_admin,system_admin
+from .dependencies import admin,user,require,operation_note,grade_admin,system_admin,scan_admin
 from .answer_slices import answer_source, sync as sync_answer_slices
 
 router=APIRouter(prefix='/api/v1')
@@ -88,11 +88,14 @@ def invalidate(db,submission,question_ids,actor):
 def submissions(group_id:str,current=Depends(admin)):
     with connect() as db:
         require(db,group_id,'groups')
-        return find(db,'submissions',group_id=group_id)
+        rows = find(db,'submissions',group_id=group_id)
+        from .scanner_pipeline import submission_mark_stats
+        stats = submission_mark_stats(db, rows)
+        return [{**row, 'mark_count': stats.get(row['id'], 0), 'has_marks': stats.get(row['id'], 0) > 0} for row in rows]
 
 
 @router.put('/pages/{identifier}')
-def correct_page(identifier:str,body:dict,current=Depends(admin)):
+def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
     note = operation_note(body)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -109,8 +112,6 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
             raise HTTPException(409,'已入库答卷请走成绩复核')
         if 'review_snapshot' in body:
             from .scanner_reviews import validated_changes, has_single_overmark
-            if current['role'] != 'admin':
-                raise HTTPException(403,'扫描台覆盖识读结果需要系统管理员权限')
             if (body.get('batch_id') != batch['id'] or body.get('group_id') != batch['group_id'] or page.get('excluded')
                     or page.get('status') in ('quarantined','received') or require(db,batch['group_id'],'groups').get('frozen')):
                 raise HTTPException(409,'该页面当前无法在扫描台更正')
@@ -124,6 +125,8 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
                 raise HTTPException(409,'识读结果已更新，请刷新后重新核对')
             changes = validated_changes(template, page['side'], {'changes': {k:body[k] for k in ('selections','candidate_number','absent_mark') if k in body}})
             body = changes
+        elif current['role'] != 'admin':
+            raise HTTPException(403,'需要管理员权限')
         if 'excluded' in body: page['excluded']=bool(body['excluded'])
         if 'sequence' in body:
             number=body['sequence']
@@ -164,10 +167,88 @@ def correct_page(identifier:str,body:dict,current=Depends(admin)):
                 if issue['kind']=='recognition' and issue['status']=='open':
                     issue.update(status='resolved',resolution=note,resolved_at=time.time())
                     put(db,'exceptions',issue,current['id'])
+        elif page.get('dual_recognition') == 'mismatch' and not page.get('excluded'):
+            page['dual_recognition'] = 'reviewed'
+            page.pop('exception_reason', None)
+            page['status'] = 'recognized'
+            for issue in find(db, 'exceptions', page_id=identifier):
+                if issue['kind'] == 'recognition' and issue['status'] == 'open':
+                    issue.update(status='resolved', resolution=note or '人工核对确认', resolved_at=time.time())
+                    put(db, 'exceptions', issue, current['id'])
         page['correction_reason']=note
         from .anomalies import check_candidate
         check_candidate(db,page,current['id'])
         return put(db,'pages',page,current['id'])
+
+
+@router.post('/groups/{identifier}/submissions/batch-delete')
+def batch_delete_submissions(identifier: str, body: dict, current=Depends(admin)):
+    """Batch soft-delete admitted submissions before subjective grading so sheets can be re-scanned."""
+    note = operation_note(body, limit=500)
+    delete_all = bool(body.get('delete_all') is True)
+    raw_ids = body.get('submission_ids')
+    if not delete_all:
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 2000 or any(not isinstance(v, str) or not v.strip() for v in raw_ids):
+            raise HTTPException(422, '请选择需要删除的已入库答卷')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        group = require(db, identifier, 'groups')
+        if group.get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        all_subs = find(db, 'submissions', group_id=group['id'])
+        if delete_all:
+            targets = all_subs
+        else:
+            wanted = set(raw_ids)
+            by_id = {s['id']: s for s in all_subs}
+            missing = [sid for sid in raw_ids if sid not in by_id]
+            if missing:
+                raise HTTPException(404, '部分所选答卷不存在或不属于当前题卡')
+            targets = [by_id[sid] for sid in dict.fromkeys(raw_ids)]
+        if not targets:
+            return {'deleted_count': 0, 'deleted_ids': [], 'candidate_numbers': []}
+        from .scanner_pipeline import submission_mark_stats
+        mark_stats = submission_mark_stats(db, targets)
+        scored = [s for s in targets if mark_stats.get(s['id'], 0) > 0]
+        if scored:
+            sample = '、'.join(str(s.get('candidate_number') or s['id'][:8]) for s in scored[:5])
+            raise HTTPException(409, f'以下答卷已发生主观题批阅，不可删除：{sample}')
+
+        now_ts = time.time()
+        deleted_ids = []
+        deleted_candidates = []
+        target_ids = [s['id'] for s in targets]
+        page_ids = []
+        for sub in targets:
+            deleted_ids.append(sub['id'])
+            if sub.get('candidate_number'):
+                deleted_candidates.append(sub['candidate_number'])
+            page_ids.extend(sub.get('pages') or [])
+            db.execute('DELETE FROM review_allocations WHERE submission_id=?', (sub['id'],))
+            for task in find(db, 'tasks', submission_id=sub['id']):
+                db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))
+                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='tasks'", (task['id'],))
+            for sl in find(db, 'answer-slices', submission_id=sub['id']):
+                db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='answer-slices'", (sl['id'],))
+            for exc in find(db, 'exceptions', submission_id=sub['id']):
+                if exc.get('status') == 'open':
+                    exc.update(status='resolved', resolution=note or '答卷已删除重扫', resolved_at=now_ts)
+                    put(db, 'exceptions', exc, current['id'])
+            db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='submissions'", (sub['id'],))
+
+        for pid in dict.fromkeys(page_ids):
+            page = get(db, pid, 'pages')
+            if page:
+                page.pop('linked_submission_id', None)
+                page.update(excluded=True, superseded=True, exclusion_reason=note or '管理端删除已入库答卷重扫', deleted_for_rescan_at=now_ts)
+                put(db, 'pages', page, current['id'])
+        db.execute(
+            'INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
+            (str(uuid4()), current['id'], 'batch_delete_submissions', group['id'],
+             json.dumps({'group_id': group['id'], 'deleted_count': len(deleted_ids), 'deleted_ids': deleted_ids,
+                         'candidate_numbers': deleted_candidates, 'reason': note}, ensure_ascii=False)),
+        )
+        return {'deleted_count': len(deleted_ids), 'deleted_ids': deleted_ids, 'candidate_numbers': deleted_candidates}
 
 
 @router.post('/scan-batches/{identifier}/resume')

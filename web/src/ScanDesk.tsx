@@ -25,6 +25,8 @@ import {
   type MarkFilter,
   type ScanQuestion,
   type DeskPaper,
+  type DuplicateOverwriteCheck,
+  type DuplicateOverwriteCheckItem,
   type NormalUploadSkippedItem,
   type NormalUploadSummary,
 } from './scannerWorkflow'
@@ -220,6 +222,9 @@ type Props = {
   onOpenPaper: (paper: DeskPaper, list: DeskPaper[]) => void
   onStartBatchOp: (operation: BatchOperationKind, items: BatchPreflightItem[], jobKey: string) => Promise<void>
   onStartNormalUpload?: (batchIds?: string[], automatic?: boolean, intent?: 'upload' | 'confirm') => Promise<void>
+  onCheckDuplicateOverwrite?: (batchIds: string[]) => Promise<DuplicateOverwriteCheck>
+  onExecuteDuplicateOverwrite?: (batchIds: string[], confirmInvalidateMarks: boolean, reason: string) => Promise<void>
+  externalOverwriteRequest?: { batchIds: string[]; seq: number } | null
 }
 
 const opLabels: Record<BatchOperationKind | 'uploadNormal', string> = {
@@ -266,6 +271,11 @@ export function ScanDesk(p: Props) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [normalConfirmation, setNormalConfirmation] = useState<NormalUploadSummary | null>(null)
   const normalConfirmOpen = !!normalConfirmation
+  const [overwriteCheck, setOverwriteCheck] = useState<DuplicateOverwriteCheck | null>(null)
+  const [overwriteLoading, setOverwriteLoading] = useState(false)
+  const [overwriteConfirmMarks, setOverwriteConfirmMarks] = useState(false)
+  const [overwriteReason, setOverwriteReason] = useState('')
+  const overwriteModalOpen = !!overwriteCheck
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [jobModalOpen, setJobModalOpen] = useState(false)
   const [autoUpload, setAutoUpload] = useState(() => {
@@ -279,9 +289,16 @@ export function ScanDesk(p: Props) {
     if (p.capturing) {
       setConfirmOpen(false)
       setNormalConfirmation(null)
+      setOverwriteCheck(null)
       setJobModalOpen(false)
     }
   }, [p.capturing])
+
+  useEffect(() => {
+    if (p.externalOverwriteRequest?.batchIds.length) {
+      void openOverwriteConfirm(p.externalOverwriteRequest.batchIds)
+    }
+  }, [p.externalOverwriteRequest?.seq])
 
   useEffect(() => {
     setSelectedKeys([])
@@ -402,6 +419,40 @@ export function ScanDesk(p: Props) {
     }
   }
 
+  async function openOverwriteConfirm(batchIds: string[]) {
+    if (!p.onCheckDuplicateOverwrite || !batchIds.length || overwriteLoading || submittingBatch) return
+    setOverwriteLoading(true)
+    setOverwriteConfirmMarks(false)
+    setOverwriteReason('')
+    try {
+      const result = await p.onCheckDuplicateOverwrite(batchIds)
+      setOverwriteCheck(result)
+    } catch (err) {
+      message.error((err as Error).message || '核对重复答卷状态失败')
+    } finally {
+      setOverwriteLoading(false)
+    }
+  }
+
+  async function executeOverwriteConfirm() {
+    if (!p.onExecuteDuplicateOverwrite || !overwriteCheck || submittingBatch) return
+    if (overwriteCheck.frozen || overwriteCheck.has_other_group_conflict) return
+    if (overwriteCheck.has_scored && !overwriteConfirmMarks) return
+    const batchIds = overwriteCheck.items.filter(i => i.can_overwrite).map(i => i.batch_id)
+    if (!batchIds.length) return
+    setSubmittingBatch(true)
+    try {
+      await p.onExecuteDuplicateOverwrite(batchIds, overwriteConfirmMarks, overwriteReason.trim() || '扫描端重复扫描确认覆盖')
+      setOverwriteCheck(null)
+      setOverwriteConfirmMarks(false)
+      setOverwriteReason('')
+    } catch (err) {
+      message.error((err as Error).message || '执行覆盖失败')
+    } finally {
+      setSubmittingBatch(false)
+    }
+  }
+
   async function executeNormalUploadConfirm() {
     if (!p.onStartNormalUpload || !normalConfirmation || !useNormalUpload || uploadDisabledReason || submittingBatch) return
     setSubmittingBatch(true)
@@ -428,6 +479,17 @@ export function ScanDesk(p: Props) {
   const pendingReviewCount = preflightBatchOperation(pendingReviewPapers, 'sendForReview', {
     online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
   }).eligibleItems.length
+  const latestOverwritableByCandidate = useMemo(() => {
+    const byCand = new Map<string, DeskPaper>()
+    for (const paper of p.papers) {
+      if (!paper.can_overwrite) continue
+      const cand = paper.front?.candidate || ''
+      if (!cand) continue
+      byCand.set(cand, paper)
+    }
+    return [...byCand.values()]
+  }, [p.papers])
+  const canOverwriteAction = !!p.hostCaps.duplicateOverwrite && !!p.onCheckDuplicateOverwrite && !p.groupFrozen && !p.busy && !p.capturing && !p.processing && !p.syncing && !p.batchJobRunning && !submittingBatch && !overwriteLoading
   async function ignoreStatisticsProblems() {
     if (!canIgnoreProblems) return
     setSubmittingBatch(true)
@@ -501,8 +563,14 @@ export function ScanDesk(p: Props) {
           </Space>
           <Space wrap size={6}>
             {p.captureActions}
+            {latestOverwritableByCandidate.length > 0 && p.hostCaps.duplicateOverwrite && p.onCheckDuplicateOverwrite && (
+              <Button type="primary" icon={<ReloadOutlined />} loading={overwriteLoading} disabled={!canOverwriteAction}
+                onClick={() => void openOverwriteConfirm(latestOverwritableByCandidate.map(item => item.batch_id))}>
+                核对并确认覆盖 ({latestOverwritableByCandidate.length})
+              </Button>
+            )}
             {pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
-              onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>上传云端待处理 ({pendingReviewCount})</Button>}
+              onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>问题卷上传云端后处理 ({pendingReviewCount})</Button>}
             {statisticsProblems.length > 0 && (
               <Tooltip title="将本批可处理的问题题卡移到已排除，保留原图">
                 <Button icon={<CloseCircleOutlined />} disabled={!canIgnoreProblems}
@@ -699,7 +767,7 @@ export function ScanDesk(p: Props) {
                 },
                 {
                   title: '操作',
-                  width: 186,
+                  width: 248,
                   fixed: 'right',
                   className: 'row-actions',
                   render: (_, row) => (
@@ -707,6 +775,16 @@ export function ScanDesk(p: Props) {
                       <ListActionButton icon={<FileSearchOutlined />} onClick={() => p.onOpenPaper(row, view.filtered)}>
                         查看详情
                       </ListActionButton>
+                      {row.can_overwrite && p.hostCaps.duplicateOverwrite && p.onCheckDuplicateOverwrite && (
+                        <ListActionButton
+                          type="primary"
+                          icon={<ReloadOutlined />}
+                          disabled={!canOverwriteAction}
+                          onClick={() => void openOverwriteConfirm([row.batch_id])}
+                        >
+                          确认覆盖
+                        </ListActionButton>
+                      )}
                       {row.stage_group !== 'uploaded' && row.stage_group !== 'excluded' && !paperFaces(row).some(f => f.admitted) && <ListActionButton
                         danger
                         icon={<CloseCircleOutlined />}
@@ -791,6 +869,97 @@ export function ScanDesk(p: Props) {
                   { title: '跳过原因', dataIndex: 'skipReason' },
                 ]}
               />
+            )}
+          </Space>
+        )}
+      </Modal>
+
+      <Modal
+        title="确认覆盖重复准考证答卷"
+        open={overwriteModalOpen}
+        width={680}
+        onCancel={() => !submittingBatch && setOverwriteCheck(null)}
+        onOk={() => void executeOverwriteConfirm()}
+        confirmLoading={submittingBatch}
+        okText={overwriteCheck?.has_scored ? '确认作废旧评分并覆盖' : '确认覆盖入库'}
+        okButtonProps={{
+          type: 'primary',
+          danger: !!overwriteCheck?.has_scored,
+          disabled: !overwriteCheck || overwriteCheck.frozen || overwriteCheck.has_other_group_conflict
+            || !overwriteCheck.items.some(i => i.can_overwrite)
+            || (overwriteCheck.has_scored && !overwriteConfirmMarks)
+            || (overwriteCheck.items.some(i => i.server_status === 'same_group') && !overwriteCheck.online),
+        }}
+        cancelButtonProps={{ disabled: submittingBatch, icon: <CloseOutlined /> }}
+      >
+        {overwriteCheck && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {overwriteCheck.frozen && (
+              <Alert type="error" showIcon message="本题卡成绩已发布锁定" description="须先在管理后台发起成绩复核解冻后，才可覆盖已有答卷。" />
+            )}
+            {overwriteCheck.has_other_group_conflict && (
+              <Alert type="error" showIcon message="存在同科跨题卡重号冲突" description="同一学生在同一科目其他题卡已有答卷，按异常卷拦截，不可跨题卡覆盖。" />
+            )}
+            {!overwriteCheck.online && overwriteCheck.items.some(i => i.server_status === 'same_group') && (
+              <Alert type="warning" showIcon message="当前未连接服务器" description="覆盖云端已有答卷需要在线连接服务器。" />
+            )}
+            {overwriteCheck.has_scored && !overwriteCheck.frozen && !overwriteCheck.has_other_group_conflict && (
+              <Alert
+                type="error"
+                showIcon
+                message="二次警示：所选答卷中已有教师主观题评分！"
+                description="确认覆盖后，旧答卷对应的教师主观题评分将被作废，新扫描答卷会重新进入待阅队列，同时完整保留替换历史记录。"
+              />
+            )}
+            {!overwriteCheck.has_scored && !overwriteCheck.frozen && !overwriteCheck.has_other_group_conflict && (
+              <Alert
+                type="info"
+                showIcon
+                message={`共确认覆盖 ${overwriteCheck.items.filter(i => i.can_overwrite).length} 位考生的答卷`}
+                description={
+                  overwriteCheck.local_exclude_count > 0
+                    ? `确认后将自动排除本机同考号较早的 ${overwriteCheck.local_exclude_count} 张未入库记录，并用本次扫描的正反面覆盖入库（保留替换历史审计）。`
+                    : '确认后将用本次扫描的正反面覆盖云端原答卷并重新切题识读，同时完整保留替换历史审计。'
+                }
+              />
+            )}
+            <Table<DuplicateOverwriteCheckItem>
+              size="small"
+              pagination={{ pageSize: 6 }}
+              rowKey="batch_id"
+              dataSource={overwriteCheck.items}
+              columns={[
+                { title: '准考证号', dataIndex: 'candidate_number', width: 130 },
+                { title: '姓名', dataIndex: 'student_name', width: 90, render: v => v || '—' },
+                {
+                  title: '云端/本机状态',
+                  render: (_, r) => (
+                    <Space size={4} wrap>
+                      {r.server_status === 'same_group' && <Tag color="orange">云端已有答卷</Tag>}
+                      {r.server_status === 'other_group' && <Tag color="red">跨卡冲突 · {r.other_group_name}</Tag>}
+                      {r.server_status === 'none' && <Tag color="blue">仅本机重扫</Tag>}
+                      {r.local_duplicate_count > 0 && <Tag>排除旧重扫 {r.local_duplicate_count} 张</Tag>}
+                    </Space>
+                  ),
+                },
+                {
+                  title: '评分状态',
+                  width: 120,
+                  render: (_, r) => (r.has_marks ? <Tag color="red">已有评分 ({r.mark_count})</Tag> : <Tag color="green">无主观评分</Tag>),
+                },
+              ]}
+            />
+            <Input
+              placeholder="覆盖说明（选填，默认：扫描端重复扫描确认覆盖）"
+              maxLength={200}
+              value={overwriteReason}
+              disabled={submittingBatch}
+              onChange={e => setOverwriteReason(e.target.value)}
+            />
+            {overwriteCheck.has_scored && !overwriteCheck.frozen && !overwriteCheck.has_other_group_conflict && (
+              <Checkbox checked={overwriteConfirmMarks} disabled={submittingBatch} onChange={e => setOverwriteConfirmMarks(e.target.checked)}>
+                我已知晓上述答卷已有教师主观题评分，确认作废旧评分并用本次扫描覆盖原答卷
+              </Checkbox>
             )}
           </Space>
         )}

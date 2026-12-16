@@ -223,7 +223,7 @@ public sealed class DesktopController : IDisposable
         var isGroupAnon=activeGroupPkg is JsonElement agAnonRoot&&agAnonRoot.TryGetProperty("template",out var tAnonRoot)&&tAnonRoot.TryGetProperty("statistics_sheet",out var ssRoot)&&ssRoot.ValueKind==JsonValueKind.True;
         var activePkgNullable=_packages.TryGetValue(_project,out var activePkgVal)?activePkgVal:(JsonElement?)null;
         var subjectIndex=selectedGroupId.Length>0
-            ?OnlineWorkspace.BuildSubjectCandidateIndex(activeSubjectId,batches,ReadPages,activePkgNullable,_remoteGroups,deletedIds)
+            ?OnlineWorkspace.BuildSubjectCandidateIndex(activeSubjectId,batches,ReadPages,activePkgNullable,_remoteGroups,deletedIds,selectedGroupId)
             :null;
         var groupLocalBatches=selectedGroupId.Length>0?batches.Where(b=>b.GroupId==selectedGroupId).ToArray():[];
         var mergedGroupBatches=selectedGroupId.Length>0
@@ -252,7 +252,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{market=_market.View(),driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.Protocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=true,duplicate_overwrite=true,passwordless_review=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -435,7 +435,7 @@ public sealed class DesktopController : IDisposable
     public async Task<object?> Invoke(string method,JsonElement args)
     {
         if (method == "state") return State(args);
-        var uploading = method is "upload" or "uploadNormal" or "sendForReview";
+        var uploading = method is "upload" or "uploadNormal" or "sendForReview" or "overwriteDuplicates";
         Interlocked.Increment(ref _activeRequests);
         if (uploading) Interlocked.Increment(ref _activeUploadRequests);
         try { return await InvokeCore(method,args); }
@@ -448,7 +448,7 @@ public sealed class DesktopController : IDisposable
 
     private async Task<object?> InvokeCore(string method,JsonElement args)
     {
-        if(Processing && (method is "clearRoom" or "correctAnswer" or "retryPage" or "exclude" or "upload" or "sendForReview" or "downloadProject" || method=="uploadNormal" && !AutomaticUpload(args)))
+        if(Processing && (method is "clearRoom" or "correctAnswer" or "retryPage" or "exclude" or "upload" or "sendForReview" or "downloadProject" or "checkDuplicateOverwrite" or "overwriteDuplicates" || method=="uploadNormal" && !AutomaticUpload(args)))
             throw new InvalidOperationException("后台正在识读已采集的页面，请等待识读完成。");
         switch(method)
         {
@@ -903,6 +903,8 @@ public sealed class DesktopController : IDisposable
             case "pair":var pairBatch=Batch(Text(args,"batch_id"));if(Capturing)throw new InvalidOperationException("请先停止采集再确认批次。");_queue.PairLocally(pairBatch);Notify("本地配页完成，等待上传。");return new{paired=true};
             case "correctAnswer":return CorrectAnswer(args);
             case "reviewRecognition":return await ReviewRecognition(args);
+            case "checkDuplicateOverwrite":return await CheckDuplicateOverwriteAsync(args);
+            case "overwriteDuplicates":return await ExecuteDuplicateOverwriteAsync(args);
             case "pageReview":return RoomReview(Batch(Text(args,"batch_id")),single:true);
             case "roomReview":return RoomReview(Batch(Text(args,"batch_id")));
             case "upload":
@@ -1313,7 +1315,8 @@ public sealed class DesktopController : IDisposable
         if (reason.Length > 500) throw new ArgumentException("更正说明最多 500 字。");
         var username = Text(args,"username");
         var password = Text(args,"password");
-        using var reviewer = Api(server);
+        var useCredentials = username.Length > 0 && password.Length > 0;
+        using var reviewer = useCredentials ? Api(server) : null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromMinutes(6));
         if (cloud)
@@ -1326,7 +1329,8 @@ public sealed class DesktopController : IDisposable
             body["review_snapshot"] = expected;
             body["batch_id"] = JsonSerializer.SerializeToElement(batchId);
             body["group_id"] = JsonSerializer.SerializeToElement(groupId);
-            await reviewer.SubmitAdministratorReview(username,password,pageId,body,timeout.Token);
+            if (useCredentials) await reviewer!.SubmitAdministratorReview(username,password,pageId,body,timeout.Token);
+            else await _api!.Put($"pages/{pageId}",body,timeout.Token);
             if (_server == server && _project == project)
                 try { await SyncGroupAsync(groupId,force:true,targetScopeKey:Text(args,"scope_key")); }
                 catch (InvalidOperationException) { Notify("更正已保存，请连接服务器以刷新页面。"); }
@@ -1344,10 +1348,13 @@ public sealed class DesktopController : IDisposable
             var visible = JsonSerializer.SerializeToElement(new { before.candidate_number, absent_mark = known ? before.absent_mark : (JsonElement?)null, before.selections });
             if (!JsonElement.DeepEquals(visible,expected)) throw new InvalidOperationException("识读结果已更新，请重新打开核对。");
             await EnsureGroupWritableOnlineAsync(groupId,batch);
-            var receipt = await reviewer.SubmitAdministratorReview(username,password,null,new {
+            var reviewPayload = new {
                 page_id=pageId,batch_id=batchId,group_id=groupId,template_id=batch.TemplateId,revision=batch.TemplateRevision,
                 sha256=page.Sha256,side=page.Side,previous=Text(data,"recognition_review_id"),before,changes,reason
-            },timeout.Token);
+            };
+            var receipt = useCredentials
+                ? await reviewer!.SubmitAdministratorReview(username,password,null,reviewPayload,timeout.Token)
+                : await _api!.Post("scanner/recognition-reviews",reviewPayload,timeout.Token);
             if (server != _server || project != _project || Capturing || Processing || _revoked || !_uploadGate.Wait(0))
                 throw new InvalidOperationException("当前扫描状态已变化，请重新打开核对。");
             try
@@ -1396,15 +1403,24 @@ public sealed class DesktopController : IDisposable
         if(group.GetProperty("frozen").GetBoolean())throw new InvalidOperationException("题卡成绩已发布，请先发起成绩复核。");
         if(!OnlineWorkspace.ValidCandidateNumber(number,expectedLen))
             throw new InvalidOperationException(expectedLen>0?$"请填写 {expectedLen} 位数字准考证号。":"请核对准考证号的位数和数字。");
-        if(group.GetProperty("confirmed_candidates").EnumerateArray().Any(n=>n.GetString()==number)||
-            _queue.Batches(sheet.ServerUrl,group:sheet.GroupId,summaries:true).Any(b=>_queue.Pages(b.Id).Any(p=>p.Side=="front"&&p.Status!="excluded"&&p.CaptureId!=page.CaptureId&&Text(Json(p.RecognitionJson),"candidate_number")==number)))
-            throw new InvalidOperationException("本题卡已有相同准考证号的答卷。");
+        var isDuplicate = group.GetProperty("confirmed_candidates").EnumerateArray().Any(n=>n.GetString()==number)||
+            _queue.Batches(sheet.ServerUrl,group:sheet.GroupId,summaries:true).Any(b=>_queue.Pages(b.Id).Any(p=>p.Side=="front"&&p.Status!="excluded"&&p.CaptureId!=page.CaptureId&&Text(Json(p.RecognitionJson),"candidate_number")==number));
         var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(page.RecognitionJson)!;
         if(!data.ContainsKey("operator_correction"))data["operator_correction"]=JsonSerializer.SerializeToElement(new{original_number=data["candidate_number"],original_absent=data["absent_mark"]});
         data["candidate_number"]=JsonSerializer.SerializeToElement(number);
         data["absent_mark"]=JsonSerializer.SerializeToElement(args.GetProperty("absent").GetBoolean());
         data["absence_layout_known"]=JsonSerializer.SerializeToElement(true);
-        _queue.SaveCorrection(sheet,page,JsonSerializer.Serialize(data));Notify("更正已保存在本机。");
+        if(isDuplicate)
+        {
+            page.Error="已扫描此准考证号，请核对原图";
+            _queue.SaveCorrection(sheet,page,JsonSerializer.Serialize(data),keepBlocked:true);
+            Freeze(sheet,"已扫描此准考证号，请核对原图");
+            Notify("更正已保存；检测到重复考号，可在队列中确认覆盖。");
+        }
+        else
+        {
+            _queue.SaveCorrection(sheet,page,JsonSerializer.Serialize(data));Notify("更正已保存在本机。");
+        }
         return RoomReview(sheet);
     }
 
@@ -1539,7 +1555,7 @@ public sealed class DesktopController : IDisposable
         }
     }
 
-    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false,SemaphoreSlim? uploadLimiter=null)
+    private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false,SemaphoreSlim? uploadLimiter=null,bool overwriteExisting=false,string[]? overwriteCandidates=null,bool confirmInvalidateMarks=false,string? overwriteReason=null)
     {
         var registered=confirmOnly ? await api.Get($"scan-batches/{batch.Id}",cancel) : await api.RegisterBatch(batch,cancel);
         if(Text(registered,"status")!="paired")
@@ -1595,7 +1611,18 @@ public sealed class DesktopController : IDisposable
 
             if(batch.Status!="local_paired"||_queue.Pages(batch.Id).Any(p=>p.Status is not ("uploaded" or "excluded")))
                 return false;
-            var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",new{local_pairs=Json(batch.LocalPairsJson),normal_only=normalOnly,include_receipts=true},cancel);
+            object pairPayload = overwriteExisting
+                ? new{
+                    local_pairs=Json(batch.LocalPairsJson),
+                    normal_only=false,
+                    include_receipts=true,
+                    overwrite_existing=true,
+                    overwrite_candidates=overwriteCandidates,
+                    confirm_invalidate_marks=confirmInvalidateMarks,
+                    overwrite_reason=string.IsNullOrWhiteSpace(overwriteReason)?"扫描端重复扫描确认覆盖":overwriteReason
+                }
+                : new{local_pairs=Json(batch.LocalPairsJson),normal_only=normalOnly,include_receipts=true};
+            var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",pairPayload,cancel);
             if(Text(confirmed,"status")!="paired")return false;
             if(confirmed.TryGetProperty("admitted_page_ids",out var ids))
                 _queue.ApplyAdmissionReceipt(batch.Id,ids.EnumerateArray().Select(v=>v.GetString()!),
@@ -2828,6 +2855,256 @@ public sealed class DesktopController : IDisposable
                     ?$"正常卷上传完成：成功 {succeeded} 个单元，失败 {failed} 个单元（其余 {finalRemainingPending} 张待核对）"
                     :$"正常卷已上传并确认 {succeeded} 个单元");
             Changed?.Invoke();
+        }
+    }
+
+    private sealed record OverwritePlanItem(
+        string BatchId,
+        BatchRow Batch,
+        string CandidateNumber,
+        string StudentName,
+        string ServerStatus,
+        bool HasMarks,
+        int MarkCount,
+        string OtherGroupName,
+        List<(BatchRow Batch, string[] PageIds)> LocalDuplicatesToExclude,
+        bool CanOverwrite
+    );
+
+    private async Task<(bool Frozen, List<OverwritePlanItem> Items)> BuildDuplicateOverwritePlanAsync(string groupId, string[] requestedBatchIds, CancellationToken cancel)
+    {
+        if (string.IsNullOrWhiteSpace(groupId)) throw new InvalidOperationException("缺少题卡分组标识。");
+        if (requestedBatchIds.Length == 0) throw new InvalidOperationException("请选择需要覆盖的重复答卷。");
+        var allGroupBatches = _queue.Batches(_server, group: groupId).OrderBy(b => b.CreatedAt, StringComparer.Ordinal).ToArray();
+        var byId = allGroupBatches.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        var selectedBatches = new List<(BatchRow Batch, string Candidate, string StudentName)>();
+        var seenCandidates = new HashSet<string>(StringComparer.Ordinal);
+        var rosterNames = new Dictionary<string, OnlineWorkspace.RosterEntry>(StringComparer.Ordinal);
+        if (_packages.TryGetValue(_project, out var pkg) && pkg.TryGetProperty("groups", out var pkgGroups))
+        {
+            var g = pkgGroups.EnumerateArray().FirstOrDefault(x => Text(x, "id") == groupId);
+            if (g.ValueKind == JsonValueKind.Object) rosterNames = OnlineWorkspace.ReadRoster(g);
+        }
+
+        foreach (var bid in requestedBatchIds.Distinct(StringComparer.Ordinal))
+        {
+            if (!byId.TryGetValue(bid, out var batch))
+                throw new InvalidOperationException("所选批次在本机不存在，请刷新后重试。");
+            var pages = _queue.Pages(batch.Id).Where(p => p.Status != "excluded").ToArray();
+            var fronts = pages.Where(p => p.Side == "front").ToArray();
+            if (fronts.Length != 1)
+                throw new InvalidOperationException("覆盖操作仅支持逐张完整答卷，请先核对缺失或拆分页面。");
+            var front = fronts[0];
+            if (front.RecognitionJson == "{}")
+                throw new InvalidOperationException("所选答卷尚未完成识读，请稍候重试。");
+            if (batch.Sides == 2 && pages.Count(p => p.Side == "back") != 1)
+                throw new InvalidOperationException("双面答卷缺面，无法执行覆盖。");
+            var cand = Text(Json(front.RecognitionJson), "candidate_number");
+            var expectedLen = OnlineWorkspace.CandidateLength(batch.TemplateJson);
+            if (!OnlineWorkspace.ValidCandidateNumber(cand, expectedLen))
+                throw new InvalidOperationException("所选答卷准考证号未填清或位数不符，请先更正考号。");
+            if (!seenCandidates.Add(cand))
+                throw new InvalidOperationException($"准考证号 {cand} 重复选择了多张，请只保留一张用于覆盖。");
+            var name = rosterNames.TryGetValue(cand, out var entry) ? entry.Name : "";
+            selectedBatches.Add((batch, cand, name));
+        }
+
+        var selectedIdSet = selectedBatches.Select(x => x.Batch.Id).ToHashSet(StringComparer.Ordinal);
+        var localDupMap = new Dictionary<string, List<(BatchRow Batch, string[] PageIds)>>(StringComparer.Ordinal);
+        foreach (var b in allGroupBatches)
+        {
+            if (selectedIdSet.Contains(b.Id) || b.Status == "paired") continue;
+            var activePages = _queue.Pages(b.Id).Where(p => p.Status != "excluded" && !p.Admitted).ToArray();
+            if (activePages.Length == 0) continue;
+            foreach (var front in activePages.Where(p => p.Side == "front" && p.RecognitionJson != "{}"))
+            {
+                var cand = Text(Json(front.RecognitionJson), "candidate_number");
+                if (!seenCandidates.Contains(cand)) continue;
+                var linkedIds = activePages
+                    .Where(p => b.CaptureMode == "duplex" ? p.Sequence == front.Sequence : p.CaptureId == front.CaptureId)
+                    .Select(p => p.CaptureId)
+                    .ToArray();
+                if (linkedIds.Length == 0) continue;
+                if (!localDupMap.TryGetValue(cand, out var list))
+                    localDupMap[cand] = list = new();
+                list.Add((b, linkedIds));
+            }
+        }
+
+        var serverStatusByCandidate = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var groupFrozen = false;
+        if (_online && !_recoveryOnly && !_revoked && _api is { LoggedIn: true })
+        {
+            var resp = await _api.Post(
+                $"scanner/groups/{groupId}/overwrite-check",
+                new { candidate_numbers = selectedBatches.Select(x => x.Candidate).ToArray() },
+                cancel);
+            groupFrozen = resp.TryGetProperty("frozen", out var fEl) && fEl.ValueKind == JsonValueKind.True;
+            if (resp.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in itemsEl.EnumerateArray())
+                {
+                    var c = Text(item, "candidate_number");
+                    if (c.Length > 0) serverStatusByCandidate[c] = item.Clone();
+                }
+            }
+        }
+
+        var planItems = new List<OverwritePlanItem>(selectedBatches.Count);
+        foreach (var (batch, cand, localName) in selectedBatches)
+        {
+            var status = "none";
+            var hasMarks = false;
+            var markCount = 0;
+            var otherGroupName = "";
+            var stuName = localName;
+            if (serverStatusByCandidate.TryGetValue(cand, out var info))
+            {
+                status = Text(info, "status", "none");
+                hasMarks = info.TryGetProperty("has_marks", out var hm) && hm.ValueKind == JsonValueKind.True;
+                markCount = info.TryGetProperty("mark_count", out var mc) && mc.ValueKind == JsonValueKind.Number ? mc.GetInt32() : 0;
+                otherGroupName = Text(info, "other_group_name");
+                var srvName = Text(info, "student_name");
+                if (srvName.Length > 0) stuName = srvName;
+            }
+            var localDups = localDupMap.GetValueOrDefault(cand) ?? new List<(BatchRow Batch, string[] PageIds)>();
+            var canOverwrite = !groupFrozen && status != "other_group" && (status == "same_group" || localDups.Count > 0);
+            planItems.Add(new OverwritePlanItem(batch.Id, batch, cand, stuName, status, hasMarks, markCount, otherGroupName, localDups, canOverwrite));
+        }
+        return (groupFrozen, planItems);
+    }
+
+    private async Task<object> CheckDuplicateOverwriteAsync(JsonElement args)
+    {
+        if (Capturing || Processing || _revoked)
+            throw new InvalidOperationException("请先停止采集并等待后台识读完成后核对覆盖。");
+        var groupId = Text(args, "group_id");
+        var batchIds = args.TryGetProperty("batch_ids", out var bids) && bids.ValueKind == JsonValueKind.Array
+            ? bids.EnumerateArray().Select(v => v.GetString() ?? "").Where(s => s.Length > 0).ToArray()
+            : Array.Empty<string>();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var (frozen, items) = await BuildDuplicateOverwritePlanAsync(groupId, batchIds, timeout.Token);
+        return new
+        {
+            group_id = groupId,
+            frozen,
+            online = _online && !_recoveryOnly && _api is { LoggedIn: true },
+            has_scored = items.Any(i => i.HasMarks),
+            has_other_group_conflict = items.Any(i => i.ServerStatus == "other_group"),
+            local_exclude_count = items.Sum(i => i.LocalDuplicatesToExclude.Count),
+            items = items.Select(i => new
+            {
+                batch_id = i.BatchId,
+                candidate_number = i.CandidateNumber,
+                student_name = i.StudentName,
+                server_status = i.ServerStatus,
+                has_marks = i.HasMarks,
+                mark_count = i.MarkCount,
+                other_group_name = i.OtherGroupName,
+                local_duplicate_count = i.LocalDuplicatesToExclude.Count,
+                can_overwrite = i.CanOverwrite,
+            }).ToArray(),
+        };
+    }
+
+    private async Task<object> ExecuteDuplicateOverwriteAsync(JsonElement args)
+    {
+        if (Capturing || Processing || _revoked || _batchJobTask is { IsCompleted: false })
+            throw new InvalidOperationException("请等待当前扫描或批量操作完成后再执行覆盖。");
+        var groupId = Text(args, "group_id");
+        var scopeKey = Text(args, "scope_key");
+        var confirmInvalidateMarks = args.TryGetProperty("confirm_invalidate_marks", out var cim) && cim.ValueKind == JsonValueKind.True;
+        var reason = Text(args, "reason").Trim();
+        if (reason.Length == 0) reason = "扫描端重复扫描确认覆盖";
+        var batchIds = args.TryGetProperty("batch_ids", out var bids) && bids.ValueKind == JsonValueKind.Array
+            ? bids.EnumerateArray().Select(v => v.GetString() ?? "").Where(s => s.Length > 0).ToArray()
+            : Array.Empty<string>();
+
+        if (!await _uploadGate.WaitAsync(0, _lifetime.Token))
+            throw new InvalidOperationException("上传通道正忙，请稍后重试。");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            var (frozen, items) = await BuildDuplicateOverwritePlanAsync(groupId, batchIds, timeout.Token);
+            if (frozen)
+                throw new InvalidOperationException("当前题卡成绩已发布，须先在管理后台发起成绩复核后才能覆盖。");
+            var crossConflict = items.FirstOrDefault(i => i.ServerStatus == "other_group");
+            if (crossConflict is not null)
+                throw new InvalidOperationException($"准考证号 {crossConflict.CandidateNumber} 在同科目其他题卡（{crossConflict.OtherGroupName}）已有答卷，按异常卷处理，不可覆盖。");
+            if (items.Any(i => i.HasMarks) && !confirmInvalidateMarks)
+                throw new InvalidOperationException("所选覆盖答卷中已有教师主观题评分，须二次确认作废旧评分后再执行覆盖。");
+            var needsServer = items.Any(i => i.ServerStatus == "same_group");
+            var isOnline = _online && !_recoveryOnly && _api is { LoggedIn: true };
+            if (needsServer && !isOnline)
+                throw new InvalidOperationException("请连接服务器后再覆盖云端已有答卷。");
+
+            var excludedLocalCount = 0;
+            foreach (var item in items)
+            {
+                foreach (var (dupBatch, dupPageIds) in item.LocalDuplicatesToExclude)
+                {
+                    var dupPages = _queue.Pages(dupBatch.Id).Where(p => dupPageIds.Contains(p.CaptureId)).ToArray();
+                    var hasRemote = dupPages.Any(p => p.CloudReceived) || (_remoteGroups.TryGetValue(dupBatch.GroupId, out var snap) && snap.Batches.ContainsKey(dupBatch.Id));
+                    if (hasRemote)
+                    {
+                        if (!isOnline) throw new InvalidOperationException("请连接服务器后排除已上传的旧重复扫描页。");
+                        await _api!.Post($"scanner/batches/{dupBatch.Id}/exclude", new { page_ids = dupPageIds, reason = "重复扫描确认覆盖，自动排除旧扫描记录" }, timeout.Token);
+                    }
+                    _queue.ExcludePages(dupPageIds);
+                    _queue.BatchStatus(dupBatch.Id, "open");
+                    excludedLocalCount++;
+                }
+            }
+
+            var overwrittenCount = 0;
+            var results = new List<object>();
+            foreach (var item in items)
+            {
+                var markOv = item.ServerStatus == "same_group";
+                _queue.PrepareOverwriteBatch(item.Batch, markOv);
+                var refreshed = _queue.FindBatch(item.BatchId, _server, groupId) ?? item.Batch;
+                var pages = _queue.Pages(refreshed.Id);
+                if (isOnline)
+                {
+                    var ok = await UploadReadyBatchAsync(
+                        _api!,
+                        refreshed,
+                        pages,
+                        normalOnly: false,
+                        timeout.Token,
+                        () => { },
+                        confirmOnly: false,
+                        uploadLimiter: null,
+                        overwriteExisting: markOv,
+                        overwriteCandidates: markOv ? new[] { item.CandidateNumber } : null,
+                        confirmInvalidateMarks: confirmInvalidateMarks,
+                        overwriteReason: reason);
+                    if (!ok) throw new InvalidOperationException($"准考证号 {item.CandidateNumber} 覆盖入库未完成，请刷新核对。");
+                    overwrittenCount++;
+                    results.Add(new { batch_id = item.BatchId, candidate_number = item.CandidateNumber, status = "overwritten" });
+                }
+                else
+                {
+                    results.Add(new { batch_id = item.BatchId, candidate_number = item.CandidateNumber, status = "ready_local" });
+                }
+            }
+
+            if (isOnline && _project.Length > 0)
+            {
+                try { await FetchProjectPackageAsync(_project); } catch { }
+                try { await SyncGroupAsync(groupId, force: true, targetScopeKey: scopeKey.Length > 0 ? scopeKey : null); } catch { }
+            }
+            Notify(overwrittenCount > 0
+                ? $"已覆盖入库 {overwrittenCount} 张答卷" + (excludedLocalCount > 0 ? $"（自动排除旧重扫 {excludedLocalCount} 张）" : "") + "。"
+                : $"已保留当前答卷并自动排除 {excludedLocalCount} 张旧重扫记录。");
+            Changed?.Invoke();
+            return new { overwritten_count = overwrittenCount, excluded_local_count = excludedLocalCount, items = results };
+        }
+        finally
+        {
+            _uploadGate.Release();
         }
     }
 }

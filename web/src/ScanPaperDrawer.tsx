@@ -39,6 +39,7 @@ type ReviewProps = {
   locked: boolean
   excludeFaceOnly: boolean
   onExclude: (paper: DeskPaper, face: DeskFace) => Promise<void>
+  onOverwrite?: (paper: DeskPaper) => void
   action: (method: string, args: Record<string, unknown>) => Promise<unknown>
 }
 type DrawerProps = ReviewProps & {
@@ -91,7 +92,7 @@ function CutPreview({ face, group, onClose }: { face: DeskFace; group: Group; on
   </Modal>
 }
 
-function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attendance, online, reviewApi, legacy, locked, action, onExclude, excludeFaceOnly, nextBlocked }: ReviewProps & {
+function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attendance, online, reviewApi, legacy, locked, action, onExclude, onOverwrite, excludeFaceOnly, nextBlocked }: ReviewProps & {
   nextBlocked: () => void
 }) {
   const { message, modal } = App.useApp()
@@ -219,8 +220,10 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
           </Space>
         </Form>
       </Card>}
-      {(canRetry || canSend || canExclude) && <Card size="small" title={<Space><FileSearchOutlined />单张操作</Space>}>
+      {(canRetry || canSend || canExclude || (paper.can_overwrite && onOverwrite)) && <Card size="small" title={<Space><FileSearchOutlined />单张操作</Space>}>
         <Space direction="vertical">
+          {paper.can_overwrite && onOverwrite && <Button type="primary" disabled={locked} icon={<ReloadOutlined />}
+            onClick={() => onOverwrite(paper)}>确认覆盖原答卷</Button>}
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
           {canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
