@@ -1,67 +1,312 @@
-import {useEffect,useState} from 'react'
-import {Alert,Card,Empty,Input,Modal,Space,Tag} from 'antd'
-import {Button} from './Button'
-import {ListActionButton} from './ListActions'
-import {Table} from './DataTable'
-import {MultipleRecordSelect} from './RecordSelect'
-import {useResource,type Row} from './api'
-import {AssetImage} from './components'
-import {ErrorNotice} from './EntityTable'
-import {rowNavigation} from './rowNavigation'
+import { useEffect, useState } from 'react'
+import { DeleteOutlined, EditOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Input, Popconfirm, Space, Tag, Typography } from 'antd'
+import { Button } from './Button'
+import { ListActionButton, ListActionGroup } from './ListActions'
+import { Table } from './DataTable'
+import { MultipleRecordSelect } from './RecordSelect'
+import { announceChanges, send, useResource, type Row } from './api'
+import { ErrorNotice } from './EntityTable'
+import { FullscreenSheetModal, type LazySheetPage } from './LazySheetModal'
+import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
 
-function SheetFaces({sheet}:{sheet:Row}){
-  const [zoom,setZoom]=useState('')
-  const pages:Row[]=sheet.pages||[]
-  const sides=sheet.sides===2||pages.some(p=>p.side==='back')?['front','back']:['front']
-  return <section className="sheet-faces">
-    {zoom&&<Button onClick={()=>setZoom('')}>返回整张答卷</Button>}
-    <div className={'sheet-pair '+(zoom?'zoomed':'')} aria-label="扫描原图">
-      {sides.map(side=>{
-        const faces=pages.filter(p=>(p.side||'front')===side),label=side==='front'?'正面':'背面'
-        if(!faces.length)return !zoom&&<div key={side} className="sheet-missing">{label} · 缺面</div>
-        return faces.map(face=><button key={face.id} type="button" hidden={!!zoom&&zoom!==face.id} aria-label={(zoom?'缩小':'放大')+label} onClick={()=>setZoom(zoom?'':face.id)}>
-          <strong>{label}</strong><AssetImage src={face.image_url}/>
-        </button>)
-      })}
-    </div>
-  </section>
+type Filters = { grades: string[]; classes: string[]; subjects: string[]; groups: string[] }
+type LookupResult = {
+  items: Row[]
+  total: number
+  page: number
+  options: Record<keyof Filters, Row[]>
+  scope?: { project_id: string; group_id: string | null; scans_purged: boolean }
 }
-type Filters={grades:string[];classes:string[];subjects:string[];groups:string[]}
-type LookupResult={items:Row[];total:number;page:number;options:Record<keyof Filters,Row[]>;scope?:{project_id:string;group_id:string|null;scans_purged:boolean}}
-const emptyFilters:Filters={grades:[],classes:[],subjects:[],groups:[]}
-const emptyResult:LookupResult={items:[],total:0,page:1,options:{grades:[],classes:[],subjects:[],groups:[]}}
-const sortFields=['name','candidate_number','grade','class_name','subject','card','image_status'] as const
-type SortField=typeof sortFields[number]
-export function SheetLookup({projectId,groupId,initialQuery=''}:{projectId:string;groupId?:string;initialQuery?:string}){
-  const [term,setTerm]=useState(initialQuery),[input,setInput]=useState(initialQuery),[page,setPage]=useState(1),[sheet,setSheet]=useState<Row|null>(null),[filters,setFilters]=useState<Filters>(emptyFilters)
-  const [sort,setSort]=useState<{field:SortField;order:'ascend'|'descend'|null}>({field:'candidate_number',order:null})
-  useEffect(()=>{setTerm(initialQuery);setInput(initialQuery);setPage(1);setFilters(emptyFilters);setSheet(null);setSort({field:'candidate_number',order:null})},[projectId,groupId,initialQuery])
-  const params=new URLSearchParams({q:term,page:String(page),sort_by:sort.field,sort_order:sort.order==='descend'?'desc':'asc'})
-  if(groupId)params.set('group_id',groupId)
-  for(const [key,name] of [['grades','grade_ids'],['classes','class_ids'],['subjects','subject_ids'],['groups','group_ids']] as const)for(const id of filters[key])params.append(name,id)
-  const result=useResource<LookupResult>(`/projects/${projectId}/scanned-sheets?${params}`,emptyResult)
-  const data=result.data.scope?.project_id===projectId&&(result.data.scope?.group_id||'')===(groupId||'')?result.data:emptyResult
-  function filter(key:keyof Filters,ids:string[]){setFilters(current=>({...current,[key]:ids,...(key==='groups'&&ids.length?{subjects:[]}: {})}));setPage(1);setSheet(null)}
-  const grades=data.options.grades.map(row=>({value:row.id,label:row.name}))
-  const fixed=groupId?data.options.groups.find(row=>row.id===groupId):undefined
-  return <Card title="答题卡查询"><Space direction="vertical" size={12} style={{width:'100%'}}>
-    <Space wrap align="start">
-      <MultipleRecordSelect title="年级" value={filters.grades} onChange={ids=>filter('grades',ids)} records={data.options.grades}/>
-      <MultipleRecordSelect title="班级" value={filters.classes} onChange={ids=>filter('classes',ids)} records={data.options.classes} label={row=>[row.grade,row.name].filter(Boolean).join(' · ')} columns={[{title:'年级',dataIndex:'grade'},{title:'班级',dataIndex:'name'}]} fields={[{key:'grade',label:'年级',options:grades,values:row=>[row.grade_id]}]}/>
-      {!groupId&&<>{!filters.groups.length&&<MultipleRecordSelect title="科目" value={filters.subjects} onChange={ids=>filter('subjects',ids)} records={data.options.subjects}/>}<MultipleRecordSelect title="题卡" value={filters.groups} onChange={ids=>filter('groups',ids)} records={data.options.groups.filter(row=>!filters.subjects.length||filters.subjects.includes(row.subject_id))} label={row=>[row.subject,row.grade,row.name].filter(Boolean).join(' · ')} columns={[{title:'科目',dataIndex:'subject'},{title:'年级',dataIndex:'grade'},{title:'题卡',dataIndex:'name'}]} fields={[{key:'grade',label:'年级',options:grades,values:row=>[row.grade_id]},{key:'subject',label:'科目',options:data.options.subjects.map(row=>({value:row.id,label:row.name})),values:row=>[row.subject_id]}]}/></>}
-      {Object.values(filters).some(ids=>ids.length>0)&&<Button onClick={()=>{setFilters(emptyFilters);setPage(1);setSheet(null)}}>重置范围</Button>}
-    </Space>
-    {fixed&&<Space wrap><Tag>{fixed.subject}</Tag><Tag>{fixed.grade}</Tag><Tag>{fixed.name}</Tag></Space>}
-    <Input.Search className="list-search" value={input} onChange={event=>setInput(event.target.value)} placeholder="输入姓名或准考证号" aria-label="搜索已入库答卷" maxLength={100} allowClear enterButton="查询" onSearch={value=>{setPage(1);setTerm(value.trim());setSheet(null)}}/>
-    <ErrorNotice error={result.error} retry={result.reload}/>
-    {data.scope?.scans_purged&&<Alert type="info" showIcon message="该考试的扫描文件已清理，名单、成绩和统计继续保留。"/>}
-    <Table<Row> serverSort rowKey="id" query="" loading={result.loading} dataSource={data.items} totalRows={data.total}
-      onChange={(_,__,sorting,extra)=>{if(extra.action!=='sort')return;const selected=Array.isArray(sorting)?sorting[0]:sorting,field=String(selected.field||selected.columnKey||'candidate_number');if(!sortFields.includes(field as SortField))return;setSort({field:selected.order?field as SortField:'candidate_number',order:selected.order||null});setPage(1);setSheet(null)}}
-      rowSelection={{type:'radio',selectedRowKeys:sheet?[sheet.id]:[],onSelect:row=>setSheet(row)}} onRow={row=>rowNavigation(()=>setSheet(row),`${row.name}的答卷`)}
-      pagination={{current:page,pageSize:20,total:data.total,showSizeChanger:false,onChange:next=>{setPage(next);setSheet(null)}}} locale={{emptyText:term||Object.values(filters).some(ids=>ids.length)?'未找到匹配的已入库答卷':'暂无已入库答卷'}}
-      columns={[{title:'姓名',dataIndex:'name'},{title:'准考证号',dataIndex:'candidate_number'},{title:'年级',dataIndex:'grade'},{title:'班级',dataIndex:'class_name'},{title:'科目',dataIndex:'subject'},{title:'题卡',dataIndex:'card'},{title:'扫描图像',dataIndex:'image_status',render:(value:string)=><Tag>{value==='purged'?'已清理':value==='available'?'可查看':'暂无图像'}</Tag>},
-      {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=><ListActionButton onClick={()=>setSheet(row)}>查看答卷</ListActionButton>}].map(column=>'dataIndex' in column?{...column,sortOrder:column.dataIndex===sort.field?sort.order:null}:column)}/>
-  </Space><Modal title={sheet&&`${sheet.name} · ${sheet.candidate_number} · ${sheet.subject}`} width={900} open={!!sheet} onCancel={()=>setSheet(null)} footer={null}>
-    {sheet?.image_status==='purged'||data.scope?.scans_purged?<Alert type="info" showIcon message="该考试的扫描文件已清理，无法查看原卷。成绩和统计仍可查询与导出。"/>:sheet?.pages.length?<SheetFaces key={sheet.id} sheet={sheet}/>:<Empty description="暂无扫描图像"/>}
-  </Modal></Card>
+
+const emptyFilters: Filters = { grades: [], classes: [], subjects: [], groups: [] }
+const emptyResult: LookupResult = { items: [], total: 0, page: 1, options: { grades: [], classes: [], subjects: [], groups: [] } }
+const sortFields = ['name', 'candidate_number', 'grade', 'class_name', 'subject', 'card', 'image_status'] as const
+type SortField = typeof sortFields[number]
+
+function buildSheetPages(sheet: Row | null): LazySheetPage[] {
+  if (!sheet || !Array.isArray(sheet.pages)) return []
+  return sheet.pages.map((p: Row, idx: number) => ({
+    key: p.id || String(idx),
+    label: p.side === 'back' ? '背面' : p.side === 'front' ? '正面' : `第 ${idx + 1} 页`,
+    src: p.image_url,
+  }))
+}
+
+export function SheetLookup({
+  projectId,
+  groupId,
+  frozen = false,
+  initialQuery = '',
+  onOpenRescan,
+}: {
+  projectId: string
+  groupId?: string
+  frozen?: boolean
+  initialQuery?: string
+  onOpenRescan?: () => void
+}) {
+  const { message } = App.useApp()
+  const [term, setTerm] = useState(initialQuery)
+  const [input, setInput] = useState(initialQuery)
+  const [page, setPage] = useState(1)
+  const [sheet, setSheet] = useState<Row | null>(null)
+  const [filters, setFilters] = useState<Filters>(emptyFilters)
+  const [sort, setSort] = useState<{ field: SortField; order: 'ascend' | 'descend' | null }>({ field: 'candidate_number', order: null })
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [deleting, setDeleting] = useState(false)
+  const [correctionTarget, setCorrectionTarget] = useState<ExceptionCorrectionTarget | null>(null)
+
+  useEffect(() => {
+    setTerm(initialQuery)
+    setInput(initialQuery)
+    setPage(1)
+    setFilters(emptyFilters)
+    setSheet(null)
+    setSelectedIds([])
+    setSort({ field: 'candidate_number', order: null })
+  }, [projectId, groupId, initialQuery])
+
+  const params = new URLSearchParams({
+    q: term,
+    page: String(page),
+    sort_by: sort.field,
+    sort_order: sort.order === 'descend' ? 'desc' : 'asc',
+  })
+  if (groupId) params.set('group_id', groupId)
+  for (const [key, name] of [
+    ['grades', 'grade_ids'],
+    ['classes', 'class_ids'],
+    ['subjects', 'subject_ids'],
+    ['groups', 'group_ids'],
+  ] as const) {
+    for (const id of filters[key]) params.append(name, id)
+  }
+
+  const result = useResource<LookupResult>(`/projects/${projectId}/scanned-sheets?${params}`, emptyResult)
+  const data = result.data.scope?.project_id === projectId && (result.data.scope?.group_id || '') === (groupId || '')
+    ? result.data
+    : emptyResult
+
+  function filter(key: keyof Filters, ids: string[]) {
+    setFilters(current => ({ ...current, [key]: ids, ...(key === 'groups' && ids.length ? { subjects: [] } : {}) }))
+    setPage(1)
+    setSheet(null)
+    setSelectedIds([])
+  }
+
+  async function deleteSheets(targetGroupId: string, submissionIds: string[]) {
+    if (!targetGroupId || !submissionIds.length || deleting) return
+    setDeleting(true)
+    try {
+      const res = await send<{ deleted_count: number }>(`/groups/${targetGroupId}/submissions/batch-delete`, {
+        submission_ids: submissionIds,
+        reason: '管理端在答题卡查询中删除答卷以便重扫',
+      })
+      setSelectedIds(prev => prev.filter(id => !submissionIds.includes(id)))
+      if (sheet && submissionIds.includes(sheet.id)) setSheet(null)
+      announceChanges(['submissions', 'scan-batches', 'pages', 'exceptions', 'results', 'review-progress'])
+      await result.reload()
+      message.success(`已删除 ${res.deleted_count} 份答题卡，可直接重新扫描`)
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const grades = data.options.grades.map(row => ({ value: row.id, label: row.name }))
+  const fixed = groupId ? data.options.groups.find(row => row.id === groupId) : undefined
+  const purged = Boolean(data.scope?.scans_purged)
+
+  return (
+    <Card
+      title="答题卡查询与管理"
+      extra={
+        <Space wrap size={8}>
+          {onOpenRescan && (
+            <Button size="small" onClick={onOpenRescan}>前往纠正与补扫</Button>
+          )}
+          {groupId && !frozen && selectedIds.length > 0 && (
+            <Popconfirm
+              title={`确认删除所选 ${selectedIds.length} 份答题卡？`}
+              description="仅允许删除尚未产生主观题评分的答题卡，删除后可直接重新扫描。"
+              okText="确认删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void deleteSheets(groupId, selectedIds)}
+            >
+              <Button size="small" danger icon={<DeleteOutlined />} loading={deleting}>
+                批量删除（{selectedIds.length}）
+              </Button>
+            </Popconfirm>
+          )}
+          <Button size="small" icon={<ReloadOutlined />} loading={result.loading} onClick={result.reload}>刷新</Button>
+        </Space>
+      }
+    >
+      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        <Space wrap align="start">
+          <MultipleRecordSelect title="年级" value={filters.grades} onChange={ids => filter('grades', ids)} records={data.options.grades} />
+          <MultipleRecordSelect
+            title="班级"
+            value={filters.classes}
+            onChange={ids => filter('classes', ids)}
+            records={data.options.classes}
+            label={row => [row.grade, row.name].filter(Boolean).join(' · ')}
+            columns={[{ title: '年级', dataIndex: 'grade' }, { title: '班级', dataIndex: 'name' }]}
+            fields={[{ key: 'grade', label: '年级', options: grades, values: row => [row.grade_id] }]}
+          />
+          {!groupId && (
+            <>
+              {!filters.groups.length && (
+                <MultipleRecordSelect title="科目" value={filters.subjects} onChange={ids => filter('subjects', ids)} records={data.options.subjects} />
+              )}
+              <MultipleRecordSelect
+                title="题卡"
+                value={filters.groups}
+                onChange={ids => filter('groups', ids)}
+                records={data.options.groups.filter(row => !filters.subjects.length || filters.subjects.includes(row.subject_id))}
+                label={row => [row.subject, row.grade, row.name].filter(Boolean).join(' · ')}
+                columns={[{ title: '科目', dataIndex: 'subject' }, { title: '年级', dataIndex: 'grade' }, { title: '题卡', dataIndex: 'name' }]}
+                fields={[
+                  { key: 'grade', label: '年级', options: grades, values: row => [row.grade_id] },
+                  { key: 'subject', label: '科目', options: data.options.subjects.map(row => ({ value: row.id, label: row.name })), values: row => [row.subject_id] },
+                ]}
+              />
+            </>
+          )}
+          {Object.values(filters).some(ids => ids.length > 0) && (
+            <Button onClick={() => { setFilters(emptyFilters); setPage(1); setSheet(null); setSelectedIds([]) }}>重置范围</Button>
+          )}
+        </Space>
+
+        {fixed && <Space wrap><Tag>{fixed.subject}</Tag><Tag>{fixed.grade}</Tag><Tag>{fixed.name}</Tag></Space>}
+
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+          <Input.Search
+            className="list-search"
+            value={input}
+            onChange={event => setInput(event.target.value)}
+            placeholder="输入姓名或准考证号查询"
+            aria-label="搜索已入库答卷"
+            maxLength={100}
+            allowClear
+            enterButton="查询"
+            onSearch={value => {
+              setPage(1)
+              setTerm(value.trim())
+              setSheet(null)
+              setSelectedIds([])
+            }}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            原卷默认不自动加载，点击「查看原卷」后弹窗全屏缩放查看。
+          </Typography.Text>
+        </Space>
+
+        <ErrorNotice error={result.error} retry={result.reload} />
+        {purged && <Alert type="info" showIcon message="该考试的扫描文件已清理，名单、成绩和统计继续保留。" />}
+
+        <Table<Row>
+          serverSort
+          rowKey="id"
+          query=""
+          loading={result.loading}
+          dataSource={data.items}
+          totalRows={data.total}
+          rowSelection={groupId && !frozen ? { selectedRowKeys: selectedIds, onChange: keys => setSelectedIds(keys.map(String)) } : undefined}
+          onChange={(_, __, sorting, extra) => {
+            if (extra.action !== 'sort') return
+            const selected = Array.isArray(sorting) ? sorting[0] : sorting
+            const field = String(selected.field || selected.columnKey || 'candidate_number')
+            if (!sortFields.includes(field as SortField)) return
+            setSort({ field: selected.order ? (field as SortField) : 'candidate_number', order: selected.order || null })
+            setPage(1)
+            setSheet(null)
+          }}
+          pagination={{
+            current: page,
+            pageSize: 20,
+            total: data.total,
+            showSizeChanger: false,
+            onChange: next => {
+              setPage(next)
+              setSheet(null)
+            },
+          }}
+          locale={{ emptyText: term || Object.values(filters).some(ids => ids.length) ? '未找到匹配的已入库答卷' : '暂无已入库答卷' }}
+          columns={[
+            { title: '姓名', dataIndex: 'name' },
+            { title: '准考证号', dataIndex: 'candidate_number' },
+            { title: '年级', dataIndex: 'grade' },
+            { title: '班级', dataIndex: 'class_name' },
+            ...(!groupId ? [{ title: '科目', dataIndex: 'subject' }, { title: '题卡', dataIndex: 'card' }] : []),
+            {
+              title: '扫描图像',
+              dataIndex: 'image_status',
+              render: (value: string) => <Tag color={value === 'available' ? 'green' : undefined}>{value === 'purged' ? '已清理' : value === 'available' ? '可查看' : '暂无图像'}</Tag>,
+            },
+            {
+              title: '操作',
+              className: 'row-actions',
+              render: (_: unknown, row: Row) => (
+                <ListActionGroup>
+                  <ListActionButton
+                    icon={<EyeOutlined />}
+                    disabled={purged || row.image_status !== 'available' || !row.pages?.length}
+                    onClick={() => setSheet(row)}
+                  >
+                    查看原卷
+                  </ListActionButton>
+                  {!frozen && !purged && (
+                    <ListActionButton
+                      icon={<EditOutlined />}
+                      onClick={() =>
+                        setCorrectionTarget({
+                          mode: 'submission',
+                          groupId: row.group_id,
+                          submissionId: row.id,
+                          initialReason: '在答题卡查询中修改识读或换页',
+                        })
+                      }
+                    >
+                      修改识读
+                    </ListActionButton>
+                  )}
+                  {!frozen && (
+                    <Popconfirm
+                      title={`确认删除「${row.name || row.candidate_number}」的答题卡？`}
+                      description="仅允许删除尚未产生主观题评分的答卷，删除后可重新扫描。"
+                      okText="确认删除"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void deleteSheets(row.group_id, [row.id])}
+                    >
+                      <ListActionButton danger icon={<DeleteOutlined />} disabled={deleting}>
+                        删除
+                      </ListActionButton>
+                    </Popconfirm>
+                  )}
+                </ListActionGroup>
+              ),
+            },
+          ].map(column => ('dataIndex' in column ? { ...column, sortOrder: column.dataIndex === sort.field ? sort.order : null } : column))}
+        />
+      </Space>
+
+      <FullscreenSheetModal
+        open={!!sheet}
+        title={sheet ? `${sheet.name || '学生'} · ${sheet.candidate_number} · ${sheet.subject}` : '查看原卷'}
+        pages={buildSheetPages(sheet)}
+        onClose={() => setSheet(null)}
+      />
+
+      <ExceptionCorrectionModal
+        target={correctionTarget}
+        onClose={() => setCorrectionTarget(null)}
+        onSaved={async () => {
+          await result.reload()
+        }}
+      />
+    </Card>
+  )
 }

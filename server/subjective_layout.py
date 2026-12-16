@@ -11,13 +11,18 @@ from .template_errors import TemplateValidationError
 
 import re
 
-_EMPTY_INNER_RE = r'(?:[ \t\r\n\f\v\xa0]|&nbsp;|<br\s*/?>)*'
+_EMPTY_INLINE_TAG_RE = r'(?:</?(?:span|font|b|strong|i|em|u|s|strike|del|sub|sup)\b(?![^>]*\bdata-(?:answer-line|inline-gap|enclosed-text)\b)[^>]*>)'
+_EMPTY_INNER_RE = r'(?:[ \t\r\n\f\v\xa0]|&nbsp;|<br\s*/?>|' + _EMPTY_INLINE_TAG_RE + r')*'
 _LEADING_EMPTY_BLOCK_RE = re.compile(
     r'^[ \t\r\n\f\v\xa0]*(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)',
     re.I,
 )
 _TRAILING_EMPTY_BLOCK_RE = re.compile(
     r'(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)[ \t\r\n\f\v\xa0]*$',
+    re.I,
+)
+_TRAILING_BR_BEFORE_CLOSE_RE = re.compile(
+    r'(?:<br\s*/?>[ \t\r\n\f\v\xa0]*)+(?=</(?:p|div)>)',
     re.I,
 )
 
@@ -30,6 +35,8 @@ def trim_note_html(html):
     clean = str(html or '').strip()
     if not clean:
         return ''
+    # Strip browser-inserted trailing <br> right before </p> or </div> so validation matches visual rendering.
+    clean = _TRAILING_BR_BEFORE_CLOSE_RE.sub('', clean)
     while True:
         m = _LEADING_EMPTY_BLOCK_RE.match(clean)
         if not m or m.end() == 0:

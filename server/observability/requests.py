@@ -23,7 +23,11 @@ class Journal:
         try:
             with connect(self.root) as db:
                 db.execute('BEGIN IMMEDIATE')
-                db.executemany('INSERT INTO request_log(id,actor,method,route,object_id,status,duration_ms,peer,created) VALUES(:id,:actor,:method,:route,:object_id,:status,:duration_ms,:peer,:created)',batch)
+                db.executemany(
+                    'INSERT INTO request_log(id,actor,method,route,object_id,status,duration_ms,peer,user_agent,created) '
+                    'VALUES(:id,:actor,:method,:route,:object_id,:status,:duration_ms,:peer,:user_agent,:created)',
+                    batch,
+                )
             return True
         except Exception:
             self.errors+=1;logger.error('HTTP访问日志写入失败',exc_info=True);return False
@@ -96,9 +100,11 @@ class RequestLogMiddleware:
             if peer in ('127.0.0.1','::1') and not request.headers.get('x-forwarded-for'):
                 return
             route=getattr(request.scope.get('route'),'path',None) or '<unmatched>'
+            raw_ua=request.headers.get('user-agent') or ''
+            clean_ua=''.join(ch for ch in raw_ua[:512] if ch.isprintable()).strip()
             value={'id':str(uuid4()),'actor':getattr(request.state,'actor',None),'method':request.method,'route':route,
                 'object_id':target_id(request),'status':status,'duration_ms':round((time.monotonic()-started)*1000,3),
-                'peer':peer,'created':datetime.now(timezone.utc).isoformat(timespec='milliseconds')}
+                'peer':peer,'user_agent':clean_ua,'created':datetime.now(timezone.utc).isoformat(timespec='milliseconds')}
             if not journal.offer(value):
                 await asyncio.to_thread(journal.write,[value])
 

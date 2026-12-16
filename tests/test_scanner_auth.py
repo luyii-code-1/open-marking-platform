@@ -142,18 +142,17 @@ def test_device_scope_ownership_revocation_and_challenge_replay(tmp_path,monkeyp
         assert client.post(f"/api/v1/scan-batches/{batch['id']}/pages",data={'capture_id':str(uuid4()),'side':'front','sequence':'1'},files={'file':('page.png',image.getvalue(),'image/png')},headers=other).status_code==403
         legacy=client.post('/api/v1/scan-batches',json={'group_id':group['id']},headers=admin).json()
         assert client.get(f"/api/v1/scan-batches/{legacy['id']}",headers=headers).status_code==403
-        assert client.post(f"/api/v1/scanner/devices/{device['id']}/adopt-batches",json={'batch_ids':[legacy['id']]},headers=admin).status_code==200
-        assert client.get(f"/api/v1/scan-batches/{legacy['id']}",headers=headers).status_code==200
-        assert client.post(f"/api/v1/scanner/devices/{device2['id']}/adopt-batches",json={'batch_ids':[legacy['id']]},headers=admin).status_code==409
         status=f"/api/v1/scanner/devices/{device['id']}/status"
+        assert client.delete(f"/api/v1/scanner/devices/{device['id']}",headers=admin).status_code==409
         assert client.post(status,json={'enabled':False,'reason':'停用测试'},headers=admin).status_code==200
         assert client.get('/api/v1/projects',headers=headers).status_code==403
-        assert client.post(f"/api/v1/scanner/devices/{device2['id']}/adopt-batches",json={'batch_ids':[legacy['id']],'migrate_revoked':True,'reason':'旧设备停用后迁移'},headers=admin).status_code==200
         assert client.post('/api/v1/scanner/devices',json=registration,headers=admin).status_code==403
         assert client.post(status,json={'enabled':True,'reason':'核对设备','password':'administrator-password'},headers=admin).status_code==200
         assert client.get('/api/v1/projects',headers=headers).status_code==401
         renewed,_=connect(client,key,device)
         assert client.get('/api/v1/projects',headers=renewed).status_code==200
+        assert client.post(f"/api/v1/scanner/devices/{device2['id']}/revoke",json={'reason':'测试删除'},headers=admin).status_code==200
+        assert client.delete(f"/api/v1/scanner/devices/{device2['id']}",headers=admin).status_code==200
         with db.connect() as connection:
             sessions=db.objects(connection,'scanner-sessions')
             assert all('token' not in s and 'token_hash' in s for s in sessions)

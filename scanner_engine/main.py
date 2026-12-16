@@ -35,7 +35,7 @@ def process(root, request):
     if not source.is_relative_to(root): raise ValueError('图像路径无效')
     content = source.read_bytes()
     if len(content) > (160 if suffix == '.png' else 30) * 1024 * 1024 or digest(content) != request['source_sha256']: raise ValueError('本地原图校验失败')
-    image, value = decode(content,template)
+    image, value = decode(content,template,keep_color=True)
     if not manual_binding(template) and value != code(template, side): raise ValueError('二维码与当前题卡版本或扫描面不符')
     normalized, candidate, selections = recognize(image, template, side)
     encoded = cv2.imencode('.png', normalized)[1].tobytes(); entries = []
@@ -92,13 +92,18 @@ def _corrected_image(root, request):
     directory = root / 'processed' / capture_id
     content = (directory / 'normalized.png').read_bytes()
     if digest(content) != request['normalized_sha256']: raise ValueError('本地校正图校验失败')
-    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_GRAYSCALE)
+    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_UNCHANGED)
     if image is None: raise ValueError('本地校正图无法解码')
+    if image.ndim == 3 and image.shape[2] == 4:
+        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
     return directory, image
 
 
 def _jpeg(image, quality):
-    ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality, cv2.IMWRITE_JPEG_OPTIMIZE, 1])
+    params = [cv2.IMWRITE_JPEG_QUALITY, quality, cv2.IMWRITE_JPEG_OPTIMIZE, 1]
+    if image.ndim == 3 and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR') and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR_444'):
+        params.extend([cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+    ok, encoded = cv2.imencode('.jpg', image, params)
     if not ok:
         raise ValueError('无法编码上传 JPEG')
     return encoded.tobytes()

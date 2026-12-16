@@ -51,7 +51,7 @@ def requests(request:Request,before:int|None=Query(None,ge=1),limit:int=Query(50
     clauses,params=filters(actor,object_id)
     if status is not None:clauses.append('a.status=?');params.append(status)
     if q.strip():
-        fields=['u.name', 'a.actor', 'a.object_id', 'a.route', 'a.method', 'a.status', 'a.created', 'a.peer']
+        fields=['u.name', 'a.actor', 'a.object_id', 'a.route', 'a.method', 'a.status', 'a.created', 'a.peer', 'a.user_agent']
         clauses.append('('+' OR '.join("instr(lower(COALESCE(CAST("+field+" AS TEXT),'')),lower(?))>0" for field in fields)+')')
         params.extend([q.strip()]*len(fields))
     where=' WHERE '+' AND '.join(clauses) if clauses else ''

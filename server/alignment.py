@@ -22,7 +22,7 @@ def load(identifier,rotation):
     with connect() as db:
         page=require(db,identifier,'pages');batch=require(db,page['batch_id'],'scan-batches');template=require(db,batch['template_id'],'templates')
     relative=normalized_relative(page) if page.get('upload_format')=='jpeg-sheet-1' else 'pages/'+page['id']+'.image'
-    try:image,value=paper.decode(materialize(relative).read_bytes(),template if profile(template) else None)
+    try:image,value=paper.decode(materialize(relative).read_bytes(),template if profile(template) else None,keep_color=True)
     except (ValueError,FileNotFoundError) as error:raise HTTPException(409,str(error))
     if rotation:image=np.ascontiguousarray(np.rot90(image,-rotation))
     return page,batch,template,image,value
@@ -67,7 +67,12 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
         normalized,candidate,selections=error.image,error.candidate,error.selections
     except (ValueError,KeyError,TypeError) as error:raise HTTPException(422,str(error))
     suffix='.jpg' if page.get('upload_format')=='jpeg-sheet-1' else '.png'
-    content=cv2.imencode(suffix,normalized,[cv2.IMWRITE_JPEG_QUALITY,80,cv2.IMWRITE_JPEG_OPTIMIZE,1] if suffix=='.jpg' else [])[1].tobytes();path=local_path(normalized_relative(page))
+    encode_params = []
+    if suffix == '.jpg':
+        encode_params = [cv2.IMWRITE_JPEG_QUALITY, 90, cv2.IMWRITE_JPEG_OPTIMIZE, 1]
+        if normalized.ndim == 3 and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR') and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR_444'):
+            encode_params.extend([cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+    content=cv2.imencode(suffix,normalized,encode_params)[1].tobytes();path=local_path(normalized_relative(page))
     temporary=path.parent/(uuid4().hex+'.tmp.png')
     old_asset=None;old_content=None;replaced=False
     try:
@@ -86,7 +91,7 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
             if page['status']=='received':raise HTTPException(425,'页面正在识别，请稍后再调整')
             if path.exists():
                 old_content=path.read_bytes();asset_id=str(uuid4());asset_path=local_path('assets/'+asset_id+'.png');asset_path.parent.mkdir(parents=True,exist_ok=True)
-                history_content=cv2.imencode('.png',cv2.imdecode(np.frombuffer(old_content,np.uint8),cv2.IMREAD_GRAYSCALE))[1].tobytes() if suffix=='.jpg' else old_content
+                history_content=cv2.imencode('.png',cv2.imdecode(np.frombuffer(old_content,np.uint8),cv2.IMREAD_UNCHANGED))[1].tobytes() if suffix=='.jpg' else old_content
                 asset_path.write_bytes(history_content)
                 old_asset=put(db,'assets',{'id':asset_id,'width':normalized.shape[1],'height':normalized.shape[0],'sha256':hashlib.sha256(history_content).hexdigest(),'purpose':'alignment_history','image_url':f'/api/v1/assets/{asset_id}'},current['id'])
             temporary.replace(path);replaced=True

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Tabs, Tag, Typography } from 'antd'
-import { ArrowRightOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, ExpandOutlined, EyeOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
+import { FullscreenSheetModal } from './LazySheetModal'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { objectiveReviewPath } from './examNavigation'
@@ -77,6 +78,8 @@ function StudentObjectiveDrawer({
   const [pageIdx, setPageIdx] = useState(0)
   const [activeQid, setActiveQid] = useState('')
   const [loadingImg, setLoadingImg] = useState(false)
+  const [imgRequested, setImgRequested] = useState(false)
+  const [fullscreenOpen, setFullscreenOpen] = useState(false)
   const [imgError, setImgError] = useState('')
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -100,6 +103,9 @@ function StudentObjectiveDrawer({
     setPages([])
     setBoxes({})
     setLoadedSubmissionId('')
+    setImgRequested(false)
+    setFullscreenOpen(false)
+    setLoadingImg(false)
     if (!student) return
     setDraft({ ...(student.selections || {}) })
     setEditedQids([])
@@ -110,9 +116,15 @@ function StudentObjectiveDrawer({
     setPan({ x: 0, y: 0 })
     setPageIdx(0)
     setImgError('')
+  }, [student?.submission_id])
+
+  useEffect(() => {
+    if (!student || !imgRequested) return
     const targetSubmissionId = student.submission_id
+    if (loadedSubmissionId === targetSubmissionId && pages.length > 0) return
     let active = true
     setLoadingImg(true)
+    setImgError('')
     void (async () => {
       try {
         const manifest = await request<SheetImagesManifest>(`/submissions/${targetSubmissionId}/sheet-images`, {
@@ -145,7 +157,7 @@ function StudentObjectiveDrawer({
       }
     })()
     return () => { active = false }
-  }, [student?.submission_id])
+  }, [student?.submission_id, imgRequested])
 
   useEffect(() => {
     return () => {
@@ -289,9 +301,12 @@ function StudentObjectiveDrawer({
                 <Typography.Text strong>原卷扫描图像</Typography.Text>
               )}
               <Space size={4}>
-                <Button size="small" icon={<ZoomOutOutlined />} onClick={() => setZoom(z => Math.max(0.5, z - 0.25))} />
-                <Button size="small" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>{Math.round(zoom * 100)}%</Button>
-                <Button size="small" icon={<ZoomInOutlined />} onClick={() => setZoom(z => Math.min(4, z + 0.25))} />
+                {currentPage && (
+                  <Button size="small" icon={<ExpandOutlined />} onClick={() => setFullscreenOpen(true)}>全屏</Button>
+                )}
+                <Button size="small" icon={<ZoomOutOutlined />} disabled={!currentPage} onClick={() => setZoom(z => Math.max(0.5, z - 0.25))} />
+                <Button size="small" disabled={!currentPage} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>{Math.round(zoom * 100)}%</Button>
+                <Button size="small" icon={<ZoomInOutlined />} disabled={!currentPage} onClick={() => setZoom(z => Math.min(4, z + 0.25))} />
               </Space>
             </div>
             {imgError && <Alert type="error" showIcon message={imgError} />}
@@ -322,8 +337,14 @@ function StudentObjectiveDrawer({
               onPointerUp={() => { drag.current = null }}
               onPointerCancel={() => { drag.current = null }}
             >
-              {loadingImg ? (
-                <Empty description="正在加载原卷图像…" />
+              {!imgRequested ? (
+                <Space direction="vertical" align="center" size={12} style={{ padding: 24, textAlign: 'center' }}>
+                  <Typography.Text strong>原卷默认不自动加载</Typography.Text>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>点击下方按钮后按需加载原卷扫描图，支持定位高亮与全屏缩放。</Typography.Text>
+                  <Button type="primary" icon={<EyeOutlined />} onClick={() => setImgRequested(true)}>点击加载原卷</Button>
+                </Space>
+              ) : loadingImg ? (
+                <Spin tip="正在加载原卷图像…" />
               ) : currentPage ? (
                 <svg
                   viewBox={`0 0 ${currentPage.width} ${currentPage.height}`}
@@ -353,8 +374,19 @@ function StudentObjectiveDrawer({
               )}
             </div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              点击右侧题号可自动切换对应页并在原卷上蓝框高亮定位该题填涂区；可滚轮外按钮缩放或按住拖拽。
+              点击右侧题号可自动切换对应页并在原卷上蓝框高亮定位该题填涂区；点击「全屏」可弹窗全屏缩放查看。
             </Typography.Text>
+            <FullscreenSheetModal
+              open={fullscreenOpen}
+              title={`原卷全屏查看 · ${student.name}（${student.candidate_number}）`}
+              initialIndex={pageIdx}
+              pages={pages.map((p, idx) => ({
+                key: p.key || String(idx),
+                label: p.side === 'back' ? `第 ${idx + 1} 面（背面）` : `第 ${idx + 1} 面（正面）`,
+                src: p.url,
+              }))}
+              onClose={() => setFullscreenOpen(false)}
+            />
           </Space>
 
           <Space direction="vertical" size={10} style={{ width: '100%' }}>

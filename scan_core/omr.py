@@ -38,7 +38,38 @@ def bubbles(question,region):
     return [(chr(65+i),region['x']+12+i*spacing,region['y']+7) for i in range(count)]
 
 
-def decode(data,template=None):
+def _ensure_gray(image):
+    if image is not None and image.ndim == 3:
+        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return image
+
+
+def _is_color_image(image):
+    if image is None or image.ndim != 3 or image.shape[2] < 3:
+        return False
+    step = max(1, min(image.shape[:2]) // 800)
+    sample = image[::step, ::step, :3]
+    return bool(
+        np.any(np.abs(sample[:, :, 0].astype(np.int16) - sample[:, :, 1].astype(np.int16)) > 3)
+        or np.any(np.abs(sample[:, :, 1].astype(np.int16) - sample[:, :, 2].astype(np.int16)) > 3)
+    )
+
+
+def _warp_antialiased(image, transform, dsize, *, bitonal=False):
+    """Perspective warp with proportional anti-aliasing pre-blur when downscaling scans."""
+    out_w, out_h = int(dsize[0]), int(dsize[1])
+    src = image
+    if not bitonal and src.shape[1] > 0 and src.shape[0] > 0 and out_w > 0 and out_h > 0:
+        scale_ratio = min(src.shape[1] / float(out_w), src.shape[0] / float(out_h))
+        if scale_ratio > 1.35:
+            sigma = min(1.8, max(0.35, 0.42 * math.sqrt(scale_ratio * scale_ratio - 1.0)))
+            src = cv2.GaussianBlur(src, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    border = (255, 255, 255) if src.ndim == 3 else 255
+    flags = cv2.INTER_NEAREST if bitonal else cv2.INTER_LINEAR
+    return cv2.warpPerspective(src, transform, (out_w, out_h), flags=flags, borderValue=border)
+
+
+def decode(data,template=None,*,keep_color=False):
     # Keep 600 DPI A3 originals intact on disk and cap the recognition buffer.
     # Inspect dimensions before OpenCV can allocate the decoded source.
     try:
@@ -49,26 +80,39 @@ def decode(data,template=None):
     if pixels > MAX_CAPTURE_PIXELS:
         raise ValueError('图片超过8000万像素')
     array=np.frombuffer(data,dtype=np.uint8)
-    image=cv2.imdecode(array,cv2.IMREAD_GRAYSCALE)
-    if image is None or image.size > MAX_CAPTURE_PIXELS:
+    raw=cv2.imdecode(array,cv2.IMREAD_UNCHANGED if keep_color else cv2.IMREAD_GRAYSCALE)
+    if raw is None or (raw.shape[0] * raw.shape[1]) > MAX_CAPTURE_PIXELS:
         raise ValueError('图片无效或尺寸不受支持')
+    if keep_color and raw.ndim == 3:
+        if raw.shape[2] == 4:
+            raw = cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
+        elif raw.shape[2] > 4:
+            raw = raw[:, :, :3]
+        if not _is_color_image(raw):
+            raw = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+    image = _ensure_gray(raw)
     if image.size > MAX_WORKING_PIXELS:
         scale = math.sqrt(MAX_WORKING_PIXELS / image.size)
-        interpolation = cv2.INTER_NEAREST if _bitonal_image(image) else cv2.INTER_AREA
-        image = cv2.resize(image, (int(image.shape[1] * scale), int(image.shape[0] * scale)), interpolation=interpolation)
+        is_bit = _bitonal_image(image)
+        interpolation = cv2.INTER_NEAREST if is_bit else cv2.INTER_AREA
+        target_size = (int(image.shape[1] * scale), int(image.shape[0] * scale))
+        image = cv2.resize(image, target_size, interpolation=interpolation)
+        raw = cv2.resize(raw, target_size, interpolation=interpolation) if raw.ndim == 3 else image
+    out = raw if keep_color and raw.ndim == 3 else image
     if template and compatible_omr.profile(template):
-        return image, ''
+        return out, ''
     if template and manual_binding(template):
         width,height=dimensions(template)
-        if (image.shape[1]>image.shape[0]) != (width>height):image=cv2.rotate(image,cv2.ROTATE_90_CLOCKWISE)
-        return image,''
+        if (image.shape[1]>image.shape[0]) != (width>height):
+            out=cv2.rotate(out,cv2.ROTATE_90_CLOCKWISE)
+        return out,''
     barcodes=zxingcpp.read_barcodes(image,formats=zxingcpp.BarcodeFormat.QRCode)
     native={b.text:b for b in barcodes if b.text.startswith('OMP1:')}
-    if len(native)>1:return image,'OMP1:AMBIGUOUS'
+    if len(native)>1:return out,'OMP1:AMBIGUOUS'
     if native:
         selected=next(iter(native.values()))
         turns=round(selected.orientation/90)
-        return (np.ascontiguousarray(np.rot90(image,turns)) if turns else image),selected.text
+        return (np.ascontiguousarray(np.rot90(out,turns)) if turns else out),selected.text
     detector=cv2.QRCodeDetector();value,points,_=detector.detectAndDecode(image)
     if not value:
         for scale in (.75,1.5):
@@ -79,62 +123,246 @@ def decode(data,template=None):
     if value and points is not None:
         direction=points[0][1]-points[0][0]
         turns=round(math.atan2(float(direction[1]),float(direction[0]))/(math.pi/2))
-        return (np.ascontiguousarray(np.rot90(image,turns)) if turns else image),value
+        return (np.ascontiguousarray(np.rot90(out,turns)) if turns else out),value
     if barcodes:
         selected=barcodes[0];turns=round(selected.orientation/90)
-        return (np.ascontiguousarray(np.rot90(image,turns)) if turns else image),selected.text
-    return image,''
+        return (np.ascontiguousarray(np.rot90(out,turns)) if turns else out),selected.text
+    return out,''
+
+
+_CORNER_META = (
+    ('TL', '左上', False, False),  # inner_right=True, inner_bottom=True
+    ('TR', '右上', True, False),   # inner_left=True, inner_bottom=True
+    ('BR', '右下', True, True),    # inner_left=True, inner_top=True
+    ('BL', '左下', False, True),   # inner_right=True, inner_top=True
+)
+_MORPH_CLOSE_KERNEL = np.ones((3, 3), np.uint8)
+
+
+def _extract_corner_candidates_pass1(roi, x, y, pixels_per_mm):
+    rh, rw = roi.shape
+    _, _, stats, centres = cv2.connectedComponentsWithStats(np.uint8(roi <= 90))
+    candidates = []
+    for (left, top, w, h, area), centre in zip(stats[1:], centres[1:]):
+        bw, bh = np.array([w, h]) / pixels_per_mm
+        if (left > 0 and top > 0 and left + w < rw and top + h < rh and
+                2.5 <= bw <= 6.5 and 2.5 <= bh <= 6.5 and .6 <= bw / bh <= 1.6 and area >= .7 * w * h):
+            candidates.append((centre + [x, y]) / pixels_per_mm)
+    return candidates
+
+
+def _extract_corner_candidates_pass2(roi, x, y, pixels_per_mm, corner_idx):
+    """On-demand robust fallback for faded/pinholed/slightly outer-edge-shifted fiducials."""
+    rh, rw = roi.shape
+    bg = float(np.percentile(roi, 85)) if roi.size else 255.0
+    t1 = min(130, max(105, int(round(bg - 90.0))))
+    t2 = min(155, max(120, int(round(bg - 65.0))))
+    thresholds = [t1] if t2 <= t1 else [t1, t2]
+    _, _, is_right, is_bottom = _CORNER_META[corner_idx]
+
+    for thr in thresholds:
+        mask = np.uint8(roi <= thr)
+        closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _MORPH_CLOSE_KERNEL)
+        _, _, stats, centres = cv2.connectedComponentsWithStats(closed)
+        candidates = []
+        for (left, top, w, h, area), centre in zip(stats[1:], centres[1:]):
+            # Reject only components touching inner ROI borders; allow slight outer paper-edge shift.
+            touches_inner_x = (left == 0) if is_right else (left + w >= rw)
+            touches_inner_y = (top == 0) if is_bottom else (top + h >= rh)
+            if touches_inner_x or touches_inner_y:
+                continue
+            bw, bh = np.array([w, h]) / pixels_per_mm
+            if not (2.3 <= bw <= 6.8 and 2.3 <= bh <= 6.8 and .55 <= bw / bh <= 1.75):
+                continue
+            if area < .55 * w * h:
+                continue
+            patch = roi[top:top + h, left:left + w]
+            # Require genuine dark ink contrast against local corner paper white.
+            if patch.size == 0 or (bg - float(np.percentile(patch, 25))) < 40.0:
+                continue
+            candidates.append((centre + [x, y]) / pixels_per_mm)
+        if candidates:
+            return candidates, bg
+    return [], bg
+
+
+def _match_quad_candidates(corners, width, height, pixels_per_mm):
+    best_error = second_error = math.inf
+    chosen = None
+    for tl, tr, br, bl in product(*corners):
+        across = ((tr - tl) + (br - bl)) / 2
+        down = ((bl - tl) + (br - tr)) / 2
+        sx, sy = across[0] / (width - 14), down[1] / (height - 14)
+        if not (.76 < sx < 1.12 and .76 < sy < 1.12 and abs(sx - sy) < .1):
+            continue
+        if abs(across[1]) > .15 * across[0] or abs(down[0]) > .15 * down[1]:
+            continue
+        closure = np.linalg.norm(tl + br - tr - bl)
+        if closure > min(width, height) * .025:
+            continue
+        skew = abs(np.dot(across, down)) / (np.linalg.norm(across) * np.linalg.norm(down))
+        if skew > .10:
+            continue
+        error = closure + min(width, height) * (abs(sx - sy) + skew)
+        if error < best_error:
+            chosen = np.float32(np.array([tl, tr, br, bl]) * pixels_per_mm)
+            second_error, best_error = best_error, error
+        elif error < second_error:
+            second_error = error
+    return chosen, best_error, second_error
+
+
+def _refine_missing_fourth_corner(gray, corners, missing_idx, width, height, pixels_per_mm):
+    """When 3 corners have high-confidence matches, predict the 4th by parallelogram and search +/-6mm."""
+    ih, iw = gray.shape
+    other_indices = [i for i in range(4) if i != missing_idx]
+    if any(not corners[i] for i in other_indices):
+        return []
+    win_x = max(8, int(round(6.0 * pixels_per_mm[0])))
+    win_y = max(8, int(round(6.0 * pixels_per_mm[1])))
+    found = []
+    for triple in product(*(corners[i] for i in other_indices)):
+        pts = [None, None, None, None]
+        for idx, pt in zip(other_indices, triple):
+            pts[idx] = pt
+        if missing_idx == 0:
+            pred = pts[1] + pts[3] - pts[2]
+        elif missing_idx == 1:
+            pred = pts[0] + pts[2] - pts[3]
+        elif missing_idx == 2:
+            pred = pts[1] + pts[3] - pts[0]
+        else:
+            pred = pts[0] + pts[2] - pts[1]
+        pts[missing_idx] = pred
+        tl, tr, br, bl = pts
+        across = ((tr - tl) + (br - bl)) / 2
+        down = ((bl - tl) + (br - tr)) / 2
+        sx, sy = across[0] / (width - 14), down[1] / (height - 14)
+        if not (.76 < sx < 1.12 and .76 < sy < 1.12 and abs(sx - sy) < .1):
+            continue
+        if abs(across[1]) > .15 * across[0] or abs(down[0]) > .15 * down[1]:
+            continue
+        skew = abs(np.dot(across, down)) / (np.linalg.norm(across) * np.linalg.norm(down))
+        if skew > .10:
+            continue
+        px, py = pred * pixels_per_mm
+        if not (-2 * pixels_per_mm[0] <= px <= iw + 2 * pixels_per_mm[0] and -2 * pixels_per_mm[1] <= py <= ih + 2 * pixels_per_mm[1]):
+            continue
+        x0 = max(0, int(round(px)) - win_x)
+        x1 = min(iw, int(round(px)) + win_x + 1)
+        y0 = max(0, int(round(py)) - win_y)
+        y1 = min(ih, int(round(py)) + win_y + 1)
+        patch = gray[y0:y1, x0:x1]
+        if patch.size < 25:
+            continue
+        local_bg = float(np.percentile(patch, 85))
+        local_p10 = float(np.percentile(patch, 10))
+        # Enforce real dark-block contrast so genuinely missing/white/cut corners are reliably rejected.
+        if (local_bg - local_p10) < 45.0 or local_p10 > 185.0:
+            continue
+        thr = min(175, max(110, int(round(local_bg - max(35.0, (local_bg - local_p10) * 0.45)))))
+        closed = cv2.morphologyEx(np.uint8(patch <= thr), cv2.MORPH_CLOSE, _MORPH_CLOSE_KERNEL)
+        _, _, stats, centres = cv2.connectedComponentsWithStats(closed)
+        best_pt = None
+        best_dist = math.inf
+        for (left, top, w, h, area), centre in zip(stats[1:], centres[1:]):
+            bw, bh = np.array([w, h]) / pixels_per_mm
+            if not (2.0 <= bw <= 7.2 and 2.0 <= bh <= 7.2 and .50 <= bw / bh <= 1.90):
+                continue
+            if area < .50 * w * h:
+                continue
+            sub = patch[top:top + h, left:left + w]
+            if sub.size == 0 or (local_bg - float(np.mean(sub))) < 35.0:
+                continue
+            cand_mm = (centre + [x0, y0]) / pixels_per_mm
+            dist = float(np.linalg.norm(cand_mm - pred))
+            if dist <= 5.5 and dist < best_dist:
+                best_dist = dist
+                best_pt = cand_mm
+        if best_pt is not None:
+            if not any(float(np.linalg.norm(best_pt - prev)) < 1.0 for prev in found):
+                found.append(best_pt)
+    return found
 
 
 def align(image,template):
+    gray = _ensure_gray(image)
+    bitonal = _bitonal_image(gray)
     width,height=dimensions(template)
-    ih,iw=image.shape
+    ih,iw=gray.shape
     pixels_per_mm=np.array([iw/width,ih/height])
     rw,rh=np.ceil(np.minimum([width*.16,height*.16],40)*pixels_per_mm).astype(int)
+    roi_boxes = ((0,0),(iw-rw,0),(iw-rw,ih-rh),(0,ih-rh))
     corners=[]
-    for x,y in ((0,0),(iw-rw,0),(iw-rw,ih-rh),(0,ih-rh)):
-        roi=image[y:y+rh,x:x+rw]
-        _,_,stats,centres=cv2.connectedComponentsWithStats(np.uint8(roi<=90))
-        candidates=[]
-        for (left,top,w,h,area),centre in zip(stats[1:],centres[1:]):
-            bw,bh=np.array([w,h])/pixels_per_mm
-            if (left>0 and top>0 and left+w<rw and top+h<rh and
-                    2.5<=bw<=6.5 and 2.5<=bh<=6.5 and .6<=bw/bh<=1.6 and area>=.7*w*h):
-                candidates.append((centre+[x,y])/pixels_per_mm)
-        if not candidates:raise ValueError('四角定位标记不完整')
-        if len(candidates)>8:raise ValueError('角区方块过多，请核对原图')
+    diags=[]
+    used_pass2=False
+    for idx, (x, y) in enumerate(roi_boxes):
+        roi=gray[y:y+rh,x:x+rw]
+        p1 = _extract_corner_candidates_pass1(roi, x, y, pixels_per_mm)
+        p2 = []
+        bg = float(np.percentile(roi, 85)) if roi.size else 255.0
+        candidates = p1
+        if not candidates:
+            used_pass2 = True
+            p2, bg = _extract_corner_candidates_pass2(roi, x, y, pixels_per_mm, idx)
+            candidates = p2
+        diags.append({
+            'corner': _CORNER_META[idx][0],
+            'label': _CORNER_META[idx][1],
+            'min_gray': int(roi.min()) if roi.size else 255,
+            'p85': round(bg, 1),
+            'pass1': len(p1),
+            'pass2': len(p2),
+            'candidates': len(candidates),
+        })
+        if len(candidates) > 8:
+            raise ValueError(f'角区方块过多（{_CORNER_META[idx][0]} 候选 {len(candidates)}），请核对原图')
         corners.append(candidates)
 
-    # A reduced print may be offset on the glass. Match the shape of the
-    # entire frame independently of that offset, including opposing edges.
-    best_error=second_error=math.inf
-    chosen=None
-    for tl,tr,br,bl in product(*corners):
-        across=((tr-tl)+(br-bl))/2
-        down=((bl-tl)+(br-tr))/2
-        sx,sy=across[0]/(width-14),down[1]/(height-14)
-        if not (.76<sx<1.12 and .76<sy<1.12 and abs(sx-sy)<.1):continue
-        if abs(across[1])>.15*across[0] or abs(down[0])>.15*down[1]:continue
-        closure=np.linalg.norm(tl+br-tr-bl)
-        if closure>min(width,height)*.025:continue
-        skew=abs(np.dot(across,down))/(np.linalg.norm(across)*np.linalg.norm(down))
-        if skew>.10:continue
-        error=closure+min(width,height)*(abs(sx-sy)+skew)
-        if error<best_error:
-            chosen=np.float32(np.array([tl,tr,br,bl])*pixels_per_mm)
-            second_error,best_error=best_error,error
-        elif error<second_error:
-            second_error=error
-    if chosen is None:raise ValueError('四角标记与题卡定位框不一致，请核对原图')
-    if second_error-best_error<1:raise ValueError('存在多组可能的四角标记，请核对原图')
+    missing_indices = [i for i, c in enumerate(corners) if not c]
+    if len(missing_indices) == 1:
+        miss_idx = missing_indices[0]
+        refined = _refine_missing_fourth_corner(gray, corners, miss_idx, width, height, pixels_per_mm)
+        if refined:
+            corners[miss_idx] = refined
+            diags[miss_idx]['refined'] = len(refined)
+            diags[miss_idx]['candidates'] = len(refined)
+            missing_indices = []
+
+    if missing_indices:
+        detail = '、'.join(f"{diags[i]['corner']}(最小灰度{diags[i]['min_gray']}/候选0)" for i in missing_indices)
+        raise ValueError(f'四角定位标记不完整（缺失：{detail}）')
+
+    chosen, best_error, second_error = _match_quad_candidates(corners, width, height, pixels_per_mm)
+    # If Pass 1 had noise candidates in one corner that broke quad matching, retry Pass 2 for each corner and re-match.
+    if chosen is None and not used_pass2:
+        expanded = []
+        for idx, (x, y) in enumerate(roi_boxes):
+            roi = gray[y:y+rh, x:x+rw]
+            p2, _ = _extract_corner_candidates_pass2(roi, x, y, pixels_per_mm, idx)
+            merged = list(corners[idx])
+            for pt in p2:
+                if not any(float(np.linalg.norm(pt - prev)) < 1.0 for prev in merged):
+                    merged.append(pt)
+            if len(merged) <= 8:
+                expanded.append(merged)
+            else:
+                expanded.append(corners[idx])
+        chosen, best_error, second_error = _match_quad_candidates(expanded, width, height, pixels_per_mm)
+
+    if chosen is None:
+        detail = '、'.join(f"{d['corner']}(min={d['min_gray']},n={d['candidates']})" for d in diags)
+        raise ValueError(f'四角标记与题卡定位框不一致，请核对原图（{detail}）')
+    if second_error - best_error < 1:
+        raise ValueError('存在多组可能的四角标记，请核对原图')
     target=np.float32([[7,7],[width-7,7],[width-7,height-7],[7,height-7]])*4
     transform=cv2.getPerspectiveTransform(chosen,target)
-    return cv2.warpPerspective(image,transform,(width*4,height*4),borderValue=255)
+    return _warp_antialiased(image, transform, (width*4, height*4), bitonal=bitonal)
 
 
 def manual_align(image,template,corners):
     if not isinstance(corners,list) or len(corners)!=4:raise ValueError('请按左上、右上、右下、左下顺序选择四点')
-    ih,iw=image.shape
+    ih,iw=image.shape[:2]
     try:points=np.array([[p['x'],p['y']] for p in corners],dtype=np.float32)
     except (KeyError,TypeError,ValueError):raise ValueError('定位点无效')
     if points.shape!=(4,2) or not np.isfinite(points).all() or (points<0).any() or (points[:,0]>=iw).any() or (points[:,1]>=ih).any():raise ValueError('定位点超出原图')
@@ -144,10 +372,11 @@ def manual_align(image,template,corners):
     target=np.array([[7,7],[width-7,7],[width-7,height-7],[7,height-7]],dtype=np.float32)*4
     transform=cv2.getPerspectiveTransform(points,target)
     if not np.isfinite(transform).all():raise ValueError('无法计算校正位置')
-    return cv2.warpPerspective(image,transform,(width*4,height*4),borderValue=255)
+    return _warp_antialiased(image, transform, (width*4, height*4), bitonal=_bitonal_image(image))
 
 
 def absent_mark(normalized,side,template=None):
+    normalized = _ensure_gray(normalized)
     if template and not statistics_sheet.uses_absence_mark(template):return False
     if template and compatible_omr.profile(template):
         return compatible_omr.absent(normalized, template, side)
@@ -166,15 +395,18 @@ def normalize_scan(image, template, side):
     if (image.shape[1] > image.shape[0]) != (width > height):
         image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
     aligned = align(image, template)
+    aligned_gray = _ensure_gray(aligned)
     def has_strip(page):
         levels = [float(np.median(page[25:29, (width-43+i*5)*4:(width-41+i*5)*4])) for i in range(5)]
         return levels[0]-levels[-1] > 60 and all(a >= b-12 for a,b in zip(levels, levels[1:]))
     # Template coordinates are measured from the paper edges. Rotate about
     # the paper centre so x mm maps to (width-x) mm, even at 4 pixels/mm.
-    h,w=aligned.shape
+    h,w=aligned.shape[:2]
+    border=(255,255,255) if aligned.ndim==3 else 255
     reverse=cv2.warpAffine(aligned,np.float32([[-1,0,w],[0,-1,h]]),(w,h),
-                           flags=cv2.INTER_NEAREST,borderValue=255)
-    upright, inverted = has_strip(aligned), has_strip(reverse)
+                           flags=cv2.INTER_NEAREST,borderValue=border)
+    reverse_gray=_ensure_gray(reverse)
+    upright, inverted = has_strip(aligned_gray), has_strip(reverse_gray)
     if upright != inverted:
         return aligned if upright else reverse
     if side == 'front' and statistics_sheet.uses_candidate_number(template):
@@ -183,7 +415,7 @@ def normalize_scan(image, template, side):
             return sum(np.count_nonzero(page[round((57+d*3.5)*4)-4:round((57+d*3.5)*4)+5,
                        (18+c*6)*4-8:(18+c*6)*4+9] < 150)
                        for c in range(template.get('candidate_length',8)) for d in range(10))
-        a,b = grid_score(aligned),grid_score(reverse)
+        a,b = grid_score(aligned_gray),grid_score(reverse_gray)
         if max(a,b)>100 and max(a,b)>2*min(a,b):
             return aligned if a>b else reverse
     raise ValueError('无法可靠确定纸面方向，请核对原图')
@@ -787,6 +1019,7 @@ def _select_contrast_marks(metrics_by_label, *, single, profile, bitonal, ordere
 
 def recognize_normalized(normalized, template, side, *, bitonal=None):
     """Recognize candidate number and objective selections from an already-aligned 4 px/mm page."""
+    normalized = _ensure_gray(normalized)
     if compatible_omr.profile(template):
         is_bitonal = _bitonal_image(normalized) if bitonal is None else bool(bitonal)
         return compatible_omr.read(normalized, template, side, bitonal=is_bitonal)

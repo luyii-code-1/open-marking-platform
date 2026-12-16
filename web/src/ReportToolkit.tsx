@@ -64,8 +64,10 @@ export function sanitizeExportFilename(raw: string, fallback = '导出表格') {
   const cleaned = raw
     .trim()
     .replace(/\.(xlsx|csv|zip)$/i, '')
-    .replace(/[\\/:*?"<>|]+/g, '－')
+    .replace(/[\\/:*?"<>|]+/g, '-')
     .replace(/\s+/g, ' ')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
     .trim()
   return cleaned || fallback
 }

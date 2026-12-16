@@ -1,4 +1,5 @@
 import { WorkspaceNotificationButton, WorkspaceNotificationsProvider } from './WorkspaceNotifications'
+import { ServerLoadIndicator } from './ServerLoadIndicator'
 import { useState } from 'react'
 import { Alert, App as AntApp, Avatar, ConfigProvider, Dropdown, Layout, Menu, Space, Typography } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -84,7 +85,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       <Menu theme={resolvedTheme} mode="inline" items={items} selectedKeys={[page]} onClick={({ key }) => setPage(key)} />
     </Layout.Sider>
     <Layout>
-      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions"><WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{ items: [
+      <Layout.Header className="topbar"><Space className="topbar-left"><Button type="text" aria-label={collapsed?'展开导航':'收起导航'} icon={collapsed?<MenuUnfoldOutlined />:<MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className="breadcrumb"><span className="breadcrumb-root">{management ? '管理后台' : '教师端'}</span><span className="breadcrumb-sep">/</span><strong className="breadcrumb-current">{title}</strong></span></Space><Space size={8} className="topbar-actions"><ServerLoadIndicator disabled={offlineAccess} /><WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{ items: [
         { key: 'role-info', disabled: true, label: <span>{user.name}（{user.role==='admin'?'系统管理员':user.role==='manager'?'管理教师':'阅卷教师'}）</span> },
         { type: 'divider' as const },
         { key: 'account', icon: <SettingOutlined />, label: '个人账号', onClick: () => setPage('account') },

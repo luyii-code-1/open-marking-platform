@@ -1594,10 +1594,10 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
                 )
             except ValueError as error:
                 raise HTTPException(422, str(error))
-    is_admin = current['role'] == 'admin'
-    use_inline = inline or not is_admin
-    disposition = 'inline' if use_inline else 'attachment'
-    raw_name = re.sub(r'[\\/:*?"<>|]+', '_', str(entry.get('name') or 'teacher-sheet')).strip() or 'teacher-sheet'
+    # Teacher-authored cards are unpublished; always serve as inline preview links
+    # so only administrators export published exam cards (preventing print version drift).
+    disposition = 'inline'
+    raw_name = re.sub(r'[\\/:*?"<>|]+', '-', str(entry.get('name') or 'teacher-sheet')).strip(' -') or 'teacher-sheet'
     encoded_name = quote(f'{raw_name}.pdf')
     headers = {
         'Content-Disposition': f"{disposition}; filename=teacher-sheet.pdf; filename*=UTF-8''{encoded_name}",

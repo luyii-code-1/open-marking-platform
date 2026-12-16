@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import {
-  ArrowRightOutlined, CheckCircleOutlined, ClockCircleOutlined, HistoryOutlined,
+  ArrowRightOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, HistoryOutlined,
   ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Alert, Card, Empty, Flex, Input, List, Segmented, Space, Table, Tag, Typography } from 'antd'
+import { Alert, App, Card, Empty, Flex, Input, List, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import type { Row } from './api'
 
@@ -27,12 +27,18 @@ export function ScanProjectList({
   projects, projectStatus, onStatusChange, localRecovery, orphanedRecovery,
   online, locked, refreshing, onRefresh, onOpen,
 }: ProjectListProps) {
+  const { message } = App.useApp()
   const [keyword, setKeyword] = useState('')
   const query = keyword.trim().toLowerCase()
   const visible = useMemo(() => projects.filter(project =>
     (projectStatus === 'all' || (project.exam_status || 'in_progress') === projectStatus) &&
-    String(project.name || '').toLowerCase().includes(query),
+    (String(project.name || '').toLowerCase().includes(query) || String(project.id || '').toLowerCase().includes(query)),
   ), [projects, projectStatus, query])
+
+  function copyId(e: React.MouseEvent, id: string) {
+    e.stopPropagation()
+    void navigator.clipboard?.writeText(id).then(() => message.success(`已复制项目 ID：${id.slice(0, 8)}`)).catch(() => message.info(`项目 ID：${id}`))
+  }
 
   const localStats = useMemo(() => {
     const map = new Map<string, { pending: number; blocked: number; unconfirmed: number }>()
@@ -62,8 +68,8 @@ export function ScanProjectList({
           <Space wrap>
             <Segmented aria-label="项目状态" size="small" value={projectStatus} onChange={onStatusChange}
               options={[{ value: 'in_progress', label: '进行中' }, { value: 'completed', label: '已完成' }, { value: 'all', label: '全部' }]} />
-            <Input size="small" aria-label="搜索考试项目" placeholder="搜索项目名称" prefix={<SearchOutlined />} allowClear
-              style={{ width: 220 }} value={keyword} onChange={e => setKeyword(e.target.value)} />
+            <Input size="small" aria-label="搜索考试项目" placeholder="搜索项目名称或 ID" prefix={<SearchOutlined />} allowClear
+              style={{ width: 230 }} value={keyword} onChange={e => setKeyword(e.target.value)} />
             <Button size="small" icon={<ReloadOutlined />} loading={refreshing} disabled={locked || !online} onClick={onRefresh}>刷新目录</Button>
           </Space>
         </div>
@@ -82,9 +88,17 @@ export function ScanProjectList({
                 dataIndex: 'name',
                 render: (name: string, project) => {
                   const isStats = project.category === 'statistics'
+                  const shortId = String(project.id || '').replace(/-/g, '').slice(0, 8)
                   return (
                     <Space size={8} wrap>
                       <Typography.Text strong>{name}</Typography.Text>
+                      {shortId && (
+                        <Tooltip title={`项目 ID：${project.id}（点击复制）`}>
+                          <Tag className="scan-id-tag" onClick={e => copyId(e, project.id)}>
+                            #{shortId} <CopyOutlined />
+                          </Tag>
+                        </Tooltip>
+                      )}
                       <Tag color={isStats ? 'purple' : 'geekblue'}>{isStats ? '统计项目' : '考试项目'}</Tag>
                     </Space>
                   )

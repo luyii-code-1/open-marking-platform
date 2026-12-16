@@ -88,26 +88,6 @@ def set_status(identifier:str,body:dict,current=Depends(system_admin)):
         return public(put(db,'scanner-devices',device,current['id']))
 
 
-@router.post('/devices/{identifier}/adopt-batches')
-def adopt(identifier:str,body:dict,current=Depends(system_admin)):
-    ids=body.get('batch_ids',[])
-    note = operation_note(body)
-    if not isinstance(ids,list) or len(ids)>1000 or any(not isinstance(i,str) for i in ids):raise HTTPException(422,'批次列表无效')
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE');active(db,identifier)
-        batches=[require(db,i,'scan-batches') for i in set(ids)]
-        for batch in batches:
-            if batch.get('scanner_device_id') in (None,identifier):continue
-            old=get(db,batch['scanner_device_id'],'scanner-devices')
-            if not old or not old.get('revoked') or body.get('migrate_revoked') is not True:raise HTTPException(409,'批次归属其他设备；迁移需先停用旧设备并由管理员明确确认')
-        for batch in batches:
-            if batch.get('scanner_device_id')!=identifier:
-                batch['scanner_device_id']=identifier
-                if body.get('migrate_revoked'):batch['device_migration_reason']=note
-                put(db,'scan-batches',batch,current['id'])
-    return {'adopted':len(batches)}
-
-
 @router.post('/challenge')
 def challenge(body:dict):
     protocol = body.get('protocol')

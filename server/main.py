@@ -319,9 +319,29 @@ def create_route(kind):
             if kind=='assignments':
                 from .review import assignment_template
                 from .review_pools import validate_pool_assignment
+                from .db import add_audit, mark_db_dirty
                 template=assignment_template(db,value['template_id'])
                 ids=value.get('user_ids',[])
-                if not ids or not isinstance(ids,list) or len(set(ids))!=len(ids): raise HTTPException(422,'请选择不重复的阅卷教师')
+                if not isinstance(ids,list) or len(set(ids))!=len(ids): raise HTTPException(422,'请选择不重复的阅卷教师')
+                anchor_qid=(value.get('question_ids') or [value.get('question_id')])[0]
+                previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==anchor_qid]
+                if not ids:
+                    target = next((a for a in objects(db,'assignments') if value.get('id') and a['id']==value['id']), previous[-1] if previous else None)
+                    if target:
+                        active_tasks = [
+                            t for t in find(db, 'tasks', template_id=target['template_id'], question_id=target['question_id'])
+                            if t.get('status') in ('claimed', 'completed', 'reported') or t.get('exception_assignment')
+                        ]
+                        if active_tasks:
+                            raise HTTPException(409, '该分配池已有评阅或领卷记录，无法退回未分配')
+                        db.execute('UPDATE objects SET deleted=1 WHERE id=?', (target['id'],))
+                        db.execute('DELETE FROM review_allocations WHERE question_id=?', (target['question_id'],))
+                        db.execute('DELETE FROM allocation_state WHERE question_id=?', (target['question_id'],))
+                        db.execute('DELETE FROM regrade_queue WHERE question_id=?', (target['question_id'],))
+                        add_audit(db, current['id'], 'unassign', target['id'], {'template_id': target['template_id'], 'question_id': target['question_id']})
+                        mark_db_dirty(db, 'assignments')
+                        return {'unassigned': True, 'deleted': True, 'id': target['id']}
+                    return {'unassigned': True, 'deleted': False, 'id': None}
                 for identifier in ids:
                     if not db.execute('SELECT 1 FROM users WHERE id=?',(identifier,)).fetchone(): raise HTTPException(422,'教师不存在')
                 weights=value.get('weights',{})
@@ -335,7 +355,6 @@ def create_route(kind):
                 if alloc_mode not in ('equal', 'free'):
                     raise HTTPException(422, '任务分配模式无效')
                 value['allocation_mode'] = alloc_mode
-                previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==(value.get('question_ids') or [value.get('question_id')])[0]]
                 if previous and not value.get('id'): value['id']=previous[-1]['id']
                 pool_cfg, absorbed_ids = validate_pool_assignment(db, template, value)
                 from .allocation import validate as validate_assignment
@@ -400,7 +419,9 @@ def create_route(kind):
                 if absorbed_ids:
                     mark_db_dirty(db, 'assignments')
                 from .allocation import ensure
+                from .review_pools import sync_unscored_claimed_tasks
                 ensure(db,template,pool_cfg,result)
+                sync_unscored_claimed_tasks(db,template['id'],pool_cfg,current['id'])
             if kind=='projects':return project_views(db,[result])[0]
             return result
     return endpoint

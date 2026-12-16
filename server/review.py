@@ -66,15 +66,26 @@ def _attach_pool_meta(value, db, template=None, assignment=None):
         template = get(db, tid, 'templates')
     cfg = pool_effective_config(template, assignment) if template and assignment else None
     if cfg:
-        value.setdefault('question_ids', cfg['question_ids'])
-        value.setdefault('scoring_mode', cfg['scoring_mode'])
-        if cfg['scoring_mode'] == 'split':
-            value.setdefault('split_items', cfg['split_items'])
+        live_sync = value.get('status') != 'completed'
+        value['question_ids'] = cfg['question_ids'] if live_sync else value.get('question_ids', cfg['question_ids'])
+        if live_sync:
+            value['scoring_mode'] = cfg['scoring_mode']
+            if cfg['scoring_mode'] == 'split':
+                value['split_items'] = cfg['split_items']
+            else:
+                value.pop('split_items', None)
+            value['pool_points'] = cfg['points']
+            value['pool_step'] = cfg['step']
+            value['allocation_mode'] = allocation_mode(assignment)
+        else:
+            value.setdefault('scoring_mode', cfg['scoring_mode'])
+            if cfg['scoring_mode'] == 'split':
+                value.setdefault('split_items', cfg['split_items'])
+            value.setdefault('pool_points', cfg['points'])
+            value.setdefault('pool_step', cfg['step'])
+            value.setdefault('allocation_mode', allocation_mode(assignment))
         value.setdefault('pool_label', cfg['label'])
-        value.setdefault('pool_points', cfg['points'])
-        value.setdefault('pool_step', cfg['step'])
         value.setdefault('review_mode', cfg['review_mode'])
-        value.setdefault('allocation_mode', allocation_mode(assignment))
     return value
 
 
@@ -251,6 +262,8 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         return {
             **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_arbitration_pending')},
             'allocation_mode': alloc_mode,
+            'scoring_mode': effective_q.get('scoring_mode', 'unified'),
+            'split_items': effective_q.get('split_items', []),
             **({
                 'pool_total': personal.get('pool_total', 0),
                 'pool_completed': personal.get('pool_completed', 0),
@@ -312,12 +325,14 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
                     'pool_pending': teachers[0].get('pool_pending', 0),
                     'pool_arbitration_pending': teachers[0].get('pool_arbitration_pending', 0),
                 }
+            from .review_pools import pool_has_scores
             rows.append({
                 'assignment_id': assignment['id'],
                 'question_id': cfg['anchor_id'],
                 'question_ids': cfg['question_ids'],
                 'pool_label': cfg['label'],
                 'scoring_mode': cfg['scoring_mode'],
+                'scoring_mode_locked': pool_has_scores(db, template_id, cfg['question_ids']),
                 'split_items': cfg['split_items'],
                 'allocation_mode': alloc_mode,
                 **pool_meta,
@@ -329,13 +344,14 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
 
 class PlannedAssignment(BaseModel):
     question_id: str
-    user_ids: list[str] = Field(min_length=1)
+    user_ids: list[str] = Field(default_factory=list)
     arbitrator_ids: list[str] = Field(default_factory=list)
 
 
 class AssignmentPlan(BaseModel):
     template_id: str
     allocation_mode: str = 'equal'
+    allow_overwrite: bool = True
     assignments: list[PlannedAssignment] = Field(min_length=1)
 
 
@@ -369,32 +385,66 @@ def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
         if len(question_ids) != len(plan.assignments) or not question_ids <= questions.keys():
             raise HTTPException(422, '请选择当前题卡中不重复的主观题')
         existing = find(db, 'assignments', template_id=template['id'])
-        if any(a['question_id'] in question_ids and a.get('user_ids') for a in existing):
+        if not plan.allow_overwrite and any(a['question_id'] in question_ids and a.get('user_ids') for a in existing):
             raise HTTPException(409, '预览中的题目已有分配，请重新生成预览')
-        previous = {a['question_id']: a['id'] for a in existing}
+        previous_by_qid = {a['question_id']: a for a in existing}
 
         teacher_ids = set().union(*(item.user_ids + item.arbitrator_ids for item in plan.assignments))
-        active_ids = {row[0] for row in db.execute('SELECT id FROM users WHERE id=ANY(?::text[])', (list(teacher_ids),))}
-        if teacher_ids != active_ids:
-            raise HTTPException(422, '预览中的教师账号已变更，请重新选择')
+        if teacher_ids:
+            active_ids = {row[0] for row in db.execute('SELECT id FROM users WHERE id=ANY(?::text[])', (list(teacher_ids),))}
+            if teacher_ids != active_ids:
+                raise HTTPException(422, '预览中的教师账号已变更，请重新选择')
 
         if plan.allocation_mode not in ('equal', 'free'):
             raise HTTPException(422, '任务分配模式无效')
+        from .db import add_audit, mark_db_dirty
+        applied_count = 0
+        unassigned_count = 0
         for item in plan.assignments:
             question = questions[item.question_id]
+            prev = previous_by_qid.get(item.question_id)
+            if not item.user_ids:
+                if prev:
+                    active_tasks = [
+                        t for t in find(db, 'tasks', template_id=template['id'], question_id=prev['question_id'])
+                        if t.get('status') in ('claimed', 'completed', 'reported') or t.get('exception_assignment')
+                    ]
+                    if active_tasks:
+                        raise HTTPException(409, f'第 {question.get("number")} 题已有评阅或领卷记录，无法退回未分配')
+                    db.execute('UPDATE objects SET deleted=1 WHERE id=?', (prev['id'],))
+                    db.execute('DELETE FROM review_allocations WHERE question_id=?', (prev['question_id'],))
+                    db.execute('DELETE FROM allocation_state WHERE question_id=?', (prev['question_id'],))
+                    db.execute('DELETE FROM regrade_queue WHERE question_id=?', (prev['question_id'],))
+                    add_audit(db, current['id'], 'unassign', prev['id'], {'template_id': template['id'], 'question_id': prev['question_id']})
+                    mark_db_dirty(db, 'assignments')
+                    unassigned_count += 1
+                continue
             members = item.user_ids + item.arbitrator_ids
             if len(set(members)) != len(members):
                 raise HTTPException(422, '同一题的阅卷与仲裁教师须各自独立')
             if item.arbitrator_ids and question.get('review_mode') != 'double':
                 raise HTTPException(422, '请为双评题指定仲裁教师')
-            value = {**item.model_dump(), 'template_id': template['id'], 'arbitration_mode': 'weighted', 'allocation_mode': plan.allocation_mode}
-            if item.question_id in previous:
-                value['id'] = previous[item.question_id]
-            validate(value, question)
+            preserved = {}
+            if prev:
+                for key in ('question_ids', 'pool_name', 'scoring_mode', 'split_items', 'review_mode', 'threshold', 'threshold_inclusive'):
+                    if key in prev:
+                        preserved[key] = prev[key]
+            value = {
+                **preserved,
+                **item.model_dump(),
+                'template_id': template['id'],
+                'arbitration_mode': 'weighted' if item.arbitrator_ids else ('random' if question.get('review_mode') == 'double' else 'weighted'),
+                'allocation_mode': plan.allocation_mode,
+            }
+            if prev:
+                value['id'] = prev['id']
+            cfg = pool_effective_config(template, value) or question
+            validate(value, cfg)
             assignment = put(db, 'assignments', value, current['id'], audit_details={'source': 'automatic', 'allocation_mode': plan.allocation_mode})
-            ensure(db, template, question, assignment)
+            ensure(db, template, cfg, assignment)
+            applied_count += 1
 
-    return {'count': len(plan.assignments)}
+    return {'count': applied_count, 'unassigned': unassigned_count}
 
 
 @router.post('/assignments/allocation-mode')
@@ -1219,7 +1269,7 @@ def report_exception_in_db(db,task,reason,actor,category=None):
 
 
 @router.get('/tasks/{identifier}/image')
-def image(identifier:str,current=Depends(user)):
+def image(identifier:str,request:Request,current=Depends(user)):
     with connect() as db:
         task=own_task(db,identifier,current)
         submission=require(db,task['submission_id'],'submissions')
@@ -1229,10 +1279,10 @@ def image(identifier:str,current=Depends(user)):
         answer=get(db,task.get('answer_slice_id'),'answer-slices')
         if len(members) > 1:
             answer = None
-    return render_answer_image(submission,template,question,answer,member_questions=members)
+    return render_answer_image(submission,template,question,answer,member_questions=members,accept=request.headers.get('accept',''))
 
 
-def render_answer_image(submission,template,question,answer,*,member_questions=None):
+def render_answer_image(submission,template,question,answer,*,member_questions=None,accept=''):
     from .review_layout import display_sources,pixel_box
     members=member_questions if member_questions else [question]
     override=submission.get('region_overrides',{}).get(question['id'],{}) if len(members)==1 else {}
@@ -1295,8 +1345,13 @@ def render_answer_image(submission,template,question,answer,*,member_questions=N
                                      ceil((x+w-left)*sx),ceil((y+h-upper)*sy)))
         merged.paste(piece,(0,top))
         top+=piece.height+12
-    buffer=io.BytesIO(); merged.save(buffer,format='JPEG',quality=90)
-    return Response(buffer.getvalue(),media_type='image/jpeg',headers={'Cache-Control':'private, no-store'})
+    buffer=io.BytesIO()
+    accept_header = (accept or '').lower()
+    if 'image/webp' in accept_header:
+        merged.save(buffer,format='WEBP',quality=90,method=4)
+        return Response(buffer.getvalue(),media_type='image/webp',headers={'Cache-Control':'private, no-store','Vary':'Accept'})
+    merged.save(buffer,format='JPEG',quality=90,subsampling=0,optimize=True)
+    return Response(buffer.getvalue(),media_type='image/jpeg',headers={'Cache-Control':'private, no-store','Vary':'Accept'})
 
 
 @router.get('/exceptions')
@@ -1395,17 +1450,30 @@ def exception_details(identifier:str,current=Depends(admin)):
         for entry in pages:
             selections = entry.get('selections', {})
             page_views.append({
-                'id': entry['id'], 'side': entry['side'], 'sequence': entry['sequence'],
+                'id': entry['id'], 'batch_id': entry.get('batch_id'), 'side': entry['side'], 'sequence': entry['sequence'],
                 'status': entry['status'], 'image_url': f"/api/v1/pages/{entry['id']}/image",
+                'candidate_number': entry.get('candidate_number'),
+                'absent_mark': bool(entry.get('absent_mark')),
+                'dual_recognition': entry.get('dual_recognition'),
+                'dual_mismatch_fields': entry.get('dual_mismatch_fields') or [],
+                'cloud_recognition': entry.get('cloud_recognition'),
+                'exception_reason': entry.get('exception_reason'),
+                'raw_selections': selections,
                 'selections': {str(q['number']): selections[q['id']] for q in questions
                                if q['type'] != 'subjective' and q['id'] in selections},
             })
-        return {'exception': item, 'context': context, 'pages': page_views,
+        objective_questions = [
+            {'id': q['id'], 'number': q.get('number'), 'type': q.get('type'), 'options': q.get('options', 4),
+             'pages': sorted({int(r.get('page', 1)) for r in (q.get('regions') or [])})}
+            for q in questions if q.get('type') != 'subjective'
+        ]
+        return {'exception': item, 'context': context, 'pages': page_views, 'objective_questions': objective_questions,
+                'candidate_length': (template or {}).get('candidate_length', 8),
                 'answer_image_url': f'/api/v1/exceptions/{identifier}/answer-image' if subjective and submission else None}
 
 
 @router.get('/exceptions/{identifier}/answer-image')
-def exception_answer_image(identifier:str,current=Depends(admin)):
+def exception_answer_image(identifier:str,request:Request,current=Depends(admin)):
     from .reviews.exceptions import target
     with connect() as db:
         db.execute('BEGIN')
@@ -1415,7 +1483,7 @@ def exception_answer_image(identifier:str,current=Depends(admin)):
         if not slice_id and submission.get('answer_slice_ids', {}).get(question['id']):
             raise HTTPException(409, '原阅卷切片已失效，请核对历史记录')
         answer = require(db, slice_id, 'answer-slices') if slice_id else None
-    return render_answer_image(submission,template,question,answer)
+    return render_answer_image(submission,template,question,answer,accept=request.headers.get('accept',''))
 
 
 @router.get('/exceptions/{identifier}/reviewers')

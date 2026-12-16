@@ -27,6 +27,7 @@
 .rich-tool-panel label{display:flex;flex-direction:column;gap:4px}
 .rich-symbol-grid{display:grid;grid-template-columns:repeat(8,minmax(28px,1fr));gap:4px}
 
+.rich-editor{white-space:pre-wrap}
 /* Keep circled text crisp in both normal DOM and scaled SVG foreignObject */
 .rich-editor [data-enclosed-text]{
   display:inline-block;
@@ -87,6 +88,8 @@
 .fill-blank-card{display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:grab;user-select:none;position:relative;transition:border-color .12s ease,box-shadow .12s ease}
 .fill-blank-card.is-kind-text{background:#f0f7ff;border-color:#bfdbfe}
 .fill-blank-card.is-kind-line{background:#fafafa;border-style:dashed}
+.fill-blank-card.is-kind-gap{background:#ecfeff;border:1px dashed #06b6d4;color:#0e7490}
+.fill-blank-card.is-kind-gap .fill-blank-card-gap-bar{display:inline-block;height:10px;border-radius:3px;background:repeating-linear-gradient(90deg,#a5f3fc 0,#a5f3fc 4px,transparent 4px,transparent 8px);border:1px dashed #0891b2;flex-shrink:0}
 .fill-blank-card:hover{border-color:#60a5fa}
 .fill-blank-card.is-selected{border-color:#0866ff;box-shadow:0 0 0 2px #0866ff20;background:#f8fbff}
 .fill-blank-card-label{font-size:12px;font-weight:500;color:#0f172a;white-space:nowrap}

@@ -43,6 +43,7 @@ import { useThemeMode } from './themeMode'
 import { getUiTheme } from './uiTheme'
 import { confirmLeaving, type useNavigation } from './useNavigation'
 import { noticeLabel, WorkspaceNotificationButton, WorkspaceNotificationsProvider, useWorkspaceNotifications } from './WorkspaceNotifications'
+import { ServerLoadIndicator } from './ServerLoadIndicator'
 import { WorkspaceFeedback } from './WorkspaceFeedback'
 import './mobile-teacher.css'
 import './mobile-adm.css'
@@ -496,6 +497,7 @@ function MobileHome({
       <div className="m-adm-header-sticky">
         <NavBar
           back={null}
+          left={!workspace.offline ? <ServerLoadIndicator compact /> : null}
           right={
             <div className="m-adm-nav-right">
               {!workspace.offline && <WorkspaceNotificationButton compact />}

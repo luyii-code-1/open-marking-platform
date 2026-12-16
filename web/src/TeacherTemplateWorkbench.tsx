@@ -2,7 +2,7 @@ import { isTemplateAdopted, statusMeta, templateExamName, type TeacherTemplateRo
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { Alert, App, Card, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Typography, Upload } from 'antd'
+import { Alert, App, Card, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, Upload } from 'antd'
 import { ArrowLeftOutlined, BookOutlined, CheckCircleOutlined, CopyOutlined, DownloadOutlined, ExpandAltOutlined, EyeOutlined, FileTextOutlined, HistoryOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined, TagOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { CompatibleTemplateEditor } from './CompatibleTemplateEditor'
@@ -362,8 +362,23 @@ export function TeacherTemplateWorkbench({
           return
         }
       }
-      if (quiet) setSyncError((error as Error).message)
-      else message.error((error as Error).message)
+      if (quiet) {
+        setSyncError((error as Error).message)
+      } else {
+        const rawMsg = (error as Error).message || '操作失败'
+        const issueLines = rawMsg.split(/[；;\n]+/).map(s => s.trim()).filter(Boolean)
+        if (action === 'submit' || action === 'approve' || issueLines.length > 1 || (error instanceof ApiError && error.status === 422)) {
+          modal.warning({
+            title: action === 'submit' ? '推送审核前请先修正以下问题' : '题卡校验未通过',
+            width: 560,
+            content: issueLines.length > 1
+              ? <ul className="validation-issues">{issueLines.map((line, idx) => <li key={idx}>{line}</li>)}</ul>
+              : rawMsg,
+          })
+        } else {
+          message.error(rawMsg)
+        }
+      }
     } finally {
       writing.current = false
       if (mounted.current) {
@@ -867,24 +882,16 @@ export function TeacherTemplateWorkbench({
             >
               版本历史
             </Button>
-            {management ? (
-              <Button
-                icon={<DownloadOutlined />}
-                disabled={dirty}
-                onClick={() => void download(`/teacher-templates/${row.id}/pdf`, `${value.name}.pdf`).catch(e => message.error((e as Error).message))}
-              >
-                导出 PDF
-              </Button>
-            ) : (
+            <Tooltip title="为避免印刷版本误差，正式题卡仅限管理员在考试发布后导出，此处仅提供链接预览，建议通知管理员操作">
               <Button
                 icon={<EyeOutlined />}
                 disabled={dirty || pdfPreviewBusy}
                 loading={pdfPreviewBusy}
                 onClick={() => void openTeacherPdfPreview()}
               >
-                预览 PDF
+                链接预览 PDF
               </Button>
-            )}
+            </Tooltip>
             {management && (row.can_edit_meta ?? true) && onEditMeta && (
               <Button
                 icon={<TagOutlined />}
@@ -1502,8 +1509,8 @@ export function TeacherTemplateWorkbench({
           <Alert
             type="warning"
             showIcon
-            message="仅供版面校对预览，建议提交管理员审核并正式发布后再打印"
-            description="当前题卡处于教师制卡阶段，未经管理员审查与考试绑定前直接打印可能导致无法正常扫描或版式变更。请核对无误后推送审核，待管理员审查发布后导出正式打印稿。"
+            message="仅供链接预览校对；为避免印刷版本误差，正式题卡仅限管理员在考试发布后导出，建议通知管理员操作"
+            description="当前题卡处于教师制卡阶段，未经管理员审查与考试绑定前直接打印可能导致版式不一致或扫描误差。请核对无误后推送审核，待系统管理员审查发布后导出正式印刷稿。"
           />
           {pdfPreviewUrl && (
             <iframe

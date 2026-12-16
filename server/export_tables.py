@@ -3,6 +3,7 @@ import io
 import re
 from collections.abc import Iterable, Sequence
 from typing import Literal, NamedTuple
+from urllib.parse import quote
 
 from fastapi import HTTPException
 from fastapi.responses import Response
@@ -109,6 +110,20 @@ def excel_cell(sheet, value):
     return WriteOnlyCell(sheet, value=value)
 
 
+def sanitize_export_filename(name: str, fallback: str = 'export') -> str:
+    """Replace path separators and unsafe filename characters with '-' cleanly."""
+    clean = re.sub(r'[\\/:*?"<>|\r\n\t]+', '-', str(name or '')).strip(' .-')
+    clean = re.sub(r'-{2,}', '-', clean)
+    return clean[:120] if clean else fallback
+
+
+def _content_disposition(filename: str, ext: str) -> str:
+    safe_utf8 = sanitize_export_filename(filename, fallback='export')
+    ascii_fallback = re.sub(r'[^A-Za-z0-9._-]+', '-', safe_utf8).strip('-') or 'export'
+    encoded = quote(f'{safe_utf8}.{ext}')
+    return f"attachment; filename=\"{ascii_fallback}.{ext}\"; filename*=UTF-8''{encoded}"
+
+
 def workbook_response(tables, filename):
     book = Workbook(write_only=True)
     used_names = set()
@@ -140,7 +155,7 @@ def workbook_response(tables, filename):
     output = io.BytesIO()
     book.save(output)
     return Response(output.getvalue(), media_type=XLSX_TYPE, headers={
-        'Content-Disposition': f'attachment; filename="{filename}.xlsx"', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': _content_disposition(filename, 'xlsx'), 'Cache-Control': 'private, no-store',
     })
 
 
@@ -153,5 +168,5 @@ def table_response(table: ExportTable, filename: str, file_format: FileFormat):
     writer.writerow([csv_cell(value) for value in table.headers])
     writer.writerows([csv_cell(value) for value in row] for row in table.rows)
     return Response(('\ufeff' + output.getvalue()).encode('utf-8'), media_type='text/csv; charset=utf-8', headers={
-        'Content-Disposition': f'attachment; filename={filename}.csv', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': _content_disposition(filename, 'csv'), 'Cache-Control': 'private, no-store',
     })

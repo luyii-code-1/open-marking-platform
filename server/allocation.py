@@ -112,6 +112,16 @@ def ensure(db, template, question, assignment):
         if (status in ('completed','reported') or (status=='claimed' and task['expires_at']>now)
             or (task.get('exception_assignment') and status in ('assigned','skipped','expired','claimed'))):
             active.setdefault(task['submission_id'], []).append(task)
+    prev_rows = db.execute(
+        'SELECT submission_id, round, user_id FROM review_allocations WHERE question_id=? AND round<3',
+        (qid,),
+    ).fetchall()
+    prev_by_sub: dict[str, dict[int, str]] = {}
+    prev_teachers: set[str] = set()
+    for prow in prev_rows:
+        prev_by_sub.setdefault(prow['submission_id'], {})[int(prow['round'])] = prow['user_id']
+        prev_teachers.add(prow['user_id'])
+
     db.execute('DELETE FROM review_allocations WHERE question_id=?', (qid,))
     counts = {u: 0 for u in ordinary}
     records = []
@@ -121,55 +131,176 @@ def ensure(db, template, question, assignment):
             if task['user_id'] in counts:
                 counts[task['user_id']] += 1
         records.append((sid, pinned))
-    # Balance by current count; retain the original assignment order for ties.
-    # Re-scanning the entire teacher roster for each paper made cold starts
-    # particularly expensive when a large exam opened.
-    ranked = [(counts[u], position, u) for position, u in enumerate(dict.fromkeys(ordinary))]
-    heapq.heapify(ranked)
     arbiter_ids = set(arbiters)
     ordinary_ids = set(ordinary)
+    ordered_ordinary = list(dict.fromkeys(ordinary))
+    new_teachers = [u for u in ordered_ordinary if u not in prev_teachers]
+    existing_active = [u for u in ordered_ordinary if u in prev_teachers]
     retained = False
     allocations = []
-    for sid, pinned in records:
-        chosen = [t['user_id'] for t in pinned]
-        if any(uid not in ordinary_ids for uid in chosen):
-            retained = True
-        while len(chosen) < slots:
-            skipped = []
-            available_arbiters = len(arbiter_ids) - len(arbiter_ids.intersection(chosen))
-            while ranked:
-                count, position, teacher = heapq.heappop(ranked)
-                if teacher not in chosen and (slots == 1 or available_arbiters > int(teacher in arbiter_ids)):
-                    break
-                skipped.append((count, position, teacher))
-            else:
-                raise HTTPException(409, '现有评分与仲裁配置冲突，请调整教师范围')
-            chosen.append(teacher)
-            heapq.heappush(ranked, (count + 1, position, teacher))
-            for entry in skipped:
-                heapq.heappush(ranked, entry)
-        # A retained second reviewer may have claimed before the first. Rebuilding
-        # quotas must preserve their seat and fill only the remaining rounds.
-        seats = {}
-        unseated = chosen.copy()
-        for task in pinned:
-            number = task.get('review_round')
-            if number in range(1, slots + 1) and number not in seats:
-                seats[number] = task['user_id']
-                unseated.remove(task['user_id'])
-        for number in range(1, slots + 1):
-            allocations.append((sid, number, seats[number] if number in seats else unseated.pop(0)))
-        papers=active.get(sid, [])
-        arbitration=next((task for task in papers if task.get('review_round')==3),None)
-        if not arbitration and slots==2 and len(papers)>slots:arbitration=papers[2]
-        if arbitration:
-            uid = arbitration['user_id']
-            if uid not in arbiter_ids:
+
+    if prev_rows and new_teachers and existing_active:
+        # New teacher(s) joined an active equal-mode pool: keep existing teachers'
+        # pinned work and pending seats intact, then share a balanced slice from
+        # every existing teacher's pending pool into the new teacher(s)' pool.
+        weights_map = assignment.get('weights') or {}
+        weight_of = {u: max(1.0, float(weights_map.get(u, 1))) for u in ordered_ordinary}
+        seat_by_sub: dict[str, dict[int, str]] = {}
+        pending_by_teacher: dict[str, list[tuple[str, int]]] = {u: [] for u in ordered_ordinary}
+        unassigned_slots: list[tuple[str, int]] = []
+
+        for sid, pinned in records:
+            seats: dict[int, str] = {}
+            pinned_users = [t['user_id'] for t in pinned]
+            if any(uid not in ordinary_ids for uid in pinned_users):
                 retained = True
-            allocations.append((sid, 3, uid))
-        if len(allocations) >= 2048:
-            save_allocations(db, tid, qid, allocations)
-            allocations.clear()
+            unseated_pinned = list(pinned_users)
+            for task in pinned:
+                number = task.get('review_round')
+                if number in range(1, slots + 1) and number not in seats:
+                    seats[number] = task['user_id']
+                    unseated_pinned.remove(task['user_id'])
+            for number in range(1, slots + 1):
+                if number not in seats and unseated_pinned:
+                    seats[number] = unseated_pinned.pop(0)
+            prev_seats = prev_by_sub.get(sid, {})
+            for number in range(1, slots + 1):
+                if number in seats:
+                    continue
+                old_uid = prev_seats.get(number)
+                used_set = set(seats.values())
+                if old_uid and old_uid in ordinary_ids and old_uid not in used_set:
+                    cand_used = used_set | {old_uid}
+                    if slots == 1 or len(arbiter_ids - cand_used) > 0:
+                        seats[number] = old_uid
+                        pending_by_teacher[old_uid].append((sid, number))
+                        continue
+                unassigned_slots.append((sid, number))
+            seat_by_sub[sid] = seats
+
+        # Fill any brand-new or vacated slots first (naturally prioritizing low-count new teachers).
+        for sid, number in unassigned_slots:
+            seats = seat_by_sub[sid]
+            used_set = set(seats.values())
+            eligible = [
+                u for u in ordered_ordinary
+                if u not in used_set and (slots == 1 or len(arbiter_ids - (used_set | {u})) > 0)
+            ]
+            if not eligible:
+                raise HTTPException(409, '现有评分与仲裁配置冲突，请调整教师范围')
+            chosen_u = min(eligible, key=lambda u: (len(pending_by_teacher[u]) / weight_of[u], len(pending_by_teacher[u]), ordered_ordinary.index(u)))
+            seats[number] = chosen_u
+            pending_by_teacher[chosen_u].append((sid, number))
+
+        # Rebalance pending pools: take one paper per round-robin turn from every
+        # donor teacher who has surplus pending papers and transfer to new teacher(s).
+        total_pending = sum(len(v) for v in pending_by_teacher.values())
+        total_weight = sum(weight_of[u] for u in ordered_ordinary) or 1.0
+        target_pending = {u: total_pending * weight_of[u] / total_weight for u in ordered_ordinary}
+        for receiver in new_teachers:
+            goal = int(target_pending[receiver])
+            if len(pending_by_teacher[receiver]) >= goal:
+                continue
+            donors = [u for u in existing_active if len(pending_by_teacher[u]) > max(0, int(target_pending[u]))]
+            if not donors:
+                donors = [u for u in existing_active if len(pending_by_teacher[u]) > 1]
+            # Sort donors by largest surplus first, then rotate one-by-one so every donor shares a bit.
+            donors.sort(key=lambda u: (-(len(pending_by_teacher[u]) - target_pending[u]), ordered_ordinary.index(u)))
+            while len(pending_by_teacher[receiver]) < goal and donors:
+                progressed = False
+                next_donors = []
+                for donor in donors:
+                    if len(pending_by_teacher[receiver]) >= goal:
+                        next_donors.append(donor)
+                        continue
+                    floor_keep = max(0, int(target_pending[donor]))
+                    if len(pending_by_teacher[donor]) <= floor_keep:
+                        continue
+                    # Pick from the tail of donor's pending queue to minimize churn on papers donor will claim next.
+                    picked_idx = -1
+                    dlist = pending_by_teacher[donor]
+                    for idx in range(len(dlist) - 1, -1, -1):
+                        sid, number = dlist[idx]
+                        other_users = {u for r, u in seat_by_sub[sid].items() if r != number}
+                        if receiver in other_users:
+                            continue
+                        if slots > 1 and len(arbiter_ids - (other_users | {receiver})) == 0:
+                            continue
+                        picked_idx = idx
+                        break
+                    if picked_idx >= 0:
+                        sid, number = dlist.pop(picked_idx)
+                        seat_by_sub[sid][number] = receiver
+                        pending_by_teacher[receiver].append((sid, number))
+                        progressed = True
+                        if len(dlist) > floor_keep:
+                            next_donors.append(donor)
+                donors = next_donors
+                if not progressed:
+                    break
+
+        for sid, _pinned in records:
+            seats = seat_by_sub[sid]
+            for number in range(1, slots + 1):
+                allocations.append((sid, number, seats[number]))
+            papers = active.get(sid, [])
+            arbitration = next((task for task in papers if task.get('review_round') == 3), None)
+            if not arbitration and slots == 2 and len(papers) > slots:
+                arbitration = papers[2]
+            if arbitration:
+                uid = arbitration['user_id']
+                if uid not in arbiter_ids:
+                    retained = True
+                allocations.append((sid, 3, uid))
+            if len(allocations) >= 2048:
+                save_allocations(db, tid, qid, allocations)
+                allocations.clear()
+    else:
+        # Balance by current count; retain the original assignment order for ties.
+        # Re-scanning the entire teacher roster for each paper made cold starts
+        # particularly expensive when a large exam opened.
+        ranked = [(counts[u], position, u) for position, u in enumerate(ordered_ordinary)]
+        heapq.heapify(ranked)
+        for sid, pinned in records:
+            chosen = [t['user_id'] for t in pinned]
+            if any(uid not in ordinary_ids for uid in chosen):
+                retained = True
+            while len(chosen) < slots:
+                skipped = []
+                available_arbiters = len(arbiter_ids) - len(arbiter_ids.intersection(chosen))
+                while ranked:
+                    count, position, teacher = heapq.heappop(ranked)
+                    if teacher not in chosen and (slots == 1 or available_arbiters > int(teacher in arbiter_ids)):
+                        break
+                    skipped.append((count, position, teacher))
+                else:
+                    raise HTTPException(409, '现有评分与仲裁配置冲突，请调整教师范围')
+                chosen.append(teacher)
+                heapq.heappush(ranked, (count + 1, position, teacher))
+                for entry in skipped:
+                    heapq.heappush(ranked, entry)
+            # A retained second reviewer may have claimed before the first. Rebuilding
+            # quotas must preserve their seat and fill only the remaining rounds.
+            seats = {}
+            unseated = chosen.copy()
+            for task in pinned:
+                number = task.get('review_round')
+                if number in range(1, slots + 1) and number not in seats:
+                    seats[number] = task['user_id']
+                    unseated.remove(task['user_id'])
+            for number in range(1, slots + 1):
+                allocations.append((sid, number, seats[number] if number in seats else unseated.pop(0)))
+            papers=active.get(sid, [])
+            arbitration=next((task for task in papers if task.get('review_round')==3),None)
+            if not arbitration and slots==2 and len(papers)>slots:arbitration=papers[2]
+            if arbitration:
+                uid = arbitration['user_id']
+                if uid not in arbiter_ids:
+                    retained = True
+                allocations.append((sid, 3, uid))
+            if len(allocations) >= 2048:
+                save_allocations(db, tid, qid, allocations)
+                allocations.clear()
     if allocations:
         save_allocations(db, tid, qid, allocations)
     if retained:

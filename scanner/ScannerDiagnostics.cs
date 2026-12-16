@@ -15,7 +15,8 @@ internal sealed record ScannerDiagnosticEvent(
     [property: JsonPropertyName("level")] string Level,
     [property: JsonPropertyName("pages"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Pages,
     [property: JsonPropertyName("failed"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Failed,
-    [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason);
+    [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason,
+    [property: JsonPropertyName("detail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail = null);
 
 internal sealed class ScannerDiagnostics
 {
@@ -68,11 +69,12 @@ internal sealed class ScannerDiagnostics
     }
 
     internal void Record(ScannerDiagnosticScope? scope, string name, string level = "info",
-        int? pages = null, int? failed = null, string? reason = null)
+        int? pages = null, int? failed = null, string? reason = null, string? detail = null)
     {
         if (scope is null) return;
+        var cleanDetail = string.IsNullOrWhiteSpace(detail) ? null : (detail.Trim().Length > 240 ? detail.Trim()[..240] : detail.Trim());
         _pending.Writer.TryWrite((scope, new ScannerDiagnosticEvent(Guid.NewGuid(), DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            name, level, Limit(pages), Limit(failed), reason)));
+            name, level, Limit(pages), Limit(failed), reason, cleanDetail)));
     }
 
     private static int? Limit(int? value) => value is int number ? Math.Clamp(number, 0, 100000) : null;
@@ -116,10 +118,17 @@ internal sealed class ScannerDiagnostics
                 CREATE TABLE IF NOT EXISTS events(
                     seq INTEGER PRIMARY KEY, id TEXT NOT NULL, server TEXT NOT NULL, device TEXT NOT NULL,
                     version TEXT NOT NULL, occurred_at INTEGER NOT NULL, event TEXT NOT NULL, level TEXT NOT NULL,
-                    pages INTEGER, failed INTEGER, reason TEXT);
+                    pages INTEGER, failed INTEGER, reason TEXT, detail TEXT);
                 CREATE INDEX IF NOT EXISTS events_scope ON events(server,device,seq);
                 """;
             cmd.ExecuteNonQuery();
+            try
+            {
+                using var alter = db.CreateCommand();
+                alter.CommandText = "ALTER TABLE events ADD COLUMN detail TEXT";
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException) { }
             return db;
         }
         catch { db.Dispose(); throw; }
@@ -154,8 +163,8 @@ internal sealed class ScannerDiagnostics
                     var entry = row.Event;
                     cmd.Parameters.Clear();
                     cmd.CommandText = """
-                        INSERT INTO events(id,server,device,version,occurred_at,event,level,pages,failed,reason)
-                        VALUES($id,$server,$device,$version,$time,$event,$level,$pages,$failed,$reason)
+                        INSERT INTO events(id,server,device,version,occurred_at,event,level,pages,failed,reason,detail)
+                        VALUES($id,$server,$device,$version,$time,$event,$level,$pages,$failed,$reason,$detail)
                         """;
                     cmd.Parameters.AddWithValue("$id", entry.Id.ToString());
                     cmd.Parameters.AddWithValue("$server", row.Scope.Server);
@@ -167,6 +176,7 @@ internal sealed class ScannerDiagnostics
                     cmd.Parameters.AddWithValue("$pages", (object?)entry.Pages ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("$failed", (object?)entry.Failed ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("$reason", (object?)entry.Reason ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$detail", (object?)entry.Detail ?? DBNull.Value);
                     cmd.ExecuteNonQuery();
                 }
             }
@@ -183,7 +193,7 @@ internal sealed class ScannerDiagnostics
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            SELECT id,version,occurred_at,event,level,pages,failed,reason FROM events
+            SELECT id,version,occurred_at,event,level,pages,failed,reason,detail FROM events
             WHERE server=$server AND device=$device AND occurred_at >= $cutoff AND version=(
                 SELECT version FROM events WHERE server=$server AND device=$device AND occurred_at >= $cutoff ORDER BY seq LIMIT 1
             )
@@ -201,7 +211,7 @@ internal sealed class ScannerDiagnostics
             version = reader.GetString(1);
             result.Add(new ScannerDiagnosticEvent(Guid.Parse(reader.GetString(0)), reader.GetInt64(2), reader.GetString(3),
                 reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetInt32(6),
-                reader.IsDBNull(7) ? null : reader.GetString(7)));
+                reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8)));
         }
         return (version, result.ToArray());
     }

@@ -6,7 +6,7 @@ import { ArrowLeftOutlined, ArrowRightOutlined, HistoryOutlined, MoreOutlined, S
 import { Button } from './Button'
 import { useAction } from './useAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Progress, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Progress, Select, Space, Spin, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { focusScoreInput, isExceptionScoreInput, previousReview, scoreInputError, scorePresets, validateSplitScores, type SplitItem } from './reviewInteraction'
 import { reviewExceptionOptions } from './reviewExceptionCategories'
@@ -33,7 +33,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
   const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim()!==''&&Number.isFinite(Number(scoreText))?Number(scoreText):null)
   const [step, setStep] = useState(.5), [error, setError] = useState(''), [skipWarn, setSkipWarn] = useState(false), [automatic, setAutomatic] = useState(true), [osd, setOsd] = useState<{text:string}|null>(null), [zoom, setZoom] = useState(1), [contrast, setContrast] = useState(1)
-  const started = useRef(Date.now()), [count, setCount] = useState(0), [seconds, setSeconds] = useState(0), { message } = App.useApp()
+  const started = useRef(Date.now()), [count, setCount] = useState(0), [seconds, setSeconds] = useState(0), { message, modal } = App.useApp()
   const historyVersion=useRef(0),historyContext=useRef('');historyContext.current=`${templateId}:${questionId}`
   const progress=useResource<Row>(templateId&&questionId?`/review-progress?template_id=${templateId}&question_id=${questionId}`:null,{} as Row)
   useEffect(() => { if(groupId && !templateId) { const published=templates.data.find(t=>t.id===groups.data.find(g=>g.id===groupId)?.template_id); if(published)setTemplateId(published.id) } },[groupId,templateId,templateResource.data,groups.data])
@@ -137,7 +137,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     const held=local.filter(r=>r.operation).map(r=>r.task.id)
     if(from&&!held.includes(from))held.push(from)
     let row:Row|null
-    try{row=await send<Row|null>('/tasks/claim',{template_id:templateId,question_id:questionId,pending_task_ids:held})}
+    try{row=await request<Row|null>('/tasks/claim',{method:'POST',body:JSON.stringify({template_id:templateId,question_id:questionId,pending_task_ids:held}),timeoutMs:12000})}
     catch(error){if(!startRegrade&&cached&&(!(error instanceof ApiError)||error.status===403))return cached;throw error}
     if(!row||held.includes(row.id))return null
     const saved=await cacheTask(row)
@@ -274,7 +274,10 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   async function skip() {
     if(!task||locked||workspace.offline||record?.status!=='draft')return
     if(value===null&&!skipWarn){setSkipWarn(true);refocusScore();return}
-    if(value!==null&&!window.confirm('当前分数尚未提交，确认跳过这份作答？'))return
+    if(value!==null){
+      const ok=await new Promise<boolean>(resolve=>modal.confirm({title:'跳过当前作答',content:'当前分数尚未提交，确认跳过这份作答？',okText:'确认跳过',cancelText:'取消',onOk:()=>resolve(true),onCancel:()=>resolve(false)}))
+      if(!ok)return
+    }
     await action.run('skip',async()=>{try{
       await settleReviewWrites(workspace.user.id)
       const draft=displayedDraft.current
@@ -318,7 +321,41 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     })
   }
   useEffect(()=>watchChanges(roots=>{if(templateId&&questionId&&historyOpen&&(!roots||roots.includes('tasks')))void loadHistory()}),[templateId,questionId,historyOpen])
-  useEffect(()=>watchChanges(roots=>{if(!roots||roots.includes('groups')||roots.includes('results')){void groups.reload();if(templateId&&questionId)void progress.reload()}}),[templateId,questionId])
+  useEffect(()=>watchChanges(roots=>{
+    if(!roots||roots.some(r=>['groups','results','assignments','tasks','review-results','submissions','templates'].includes(r))){
+      if(!roots||roots.includes('groups')||roots.includes('results'))void groups.reload()
+      if(!roots||roots.includes('assignments')){ahead.current=null;void assignments.reload()}
+      if(!roots||roots.includes('templates'))void templateResource.reload()
+      if(templateId&&questionId&&!workspace.offline)void progress.reload()
+    }
+  }),[templateId,questionId,workspace.offline])
+  useEffect(()=>{
+    if(!templateId||!questionId||workspace.offline)return
+    const timer=window.setInterval(()=>{if(!document.hidden&&navigator.onLine)void progress.reload()},15000)
+    return()=>window.clearInterval(timer)
+  },[templateId,questionId,workspace.offline,progress.reload])
+  const syncingModeRef=useRef('')
+  useEffect(()=>{
+    if(!task||task.status!=='claimed'||reported||workspace.offline||published||busy)return
+    const liveMode=progress.data?.scoring_mode
+    if(liveMode!=='unified'&&liveMode!=='split')return
+    const liveItems=Array.isArray(progress.data?.split_items)?progress.data.split_items:[]
+    const curMode=task.scoring_mode==='split'?'split':'unified'
+    const curItems=Array.isArray(task.split_items)?task.split_items:[]
+    const liveSig=JSON.stringify([liveMode,liveItems])
+    const curSig=JSON.stringify([curMode,curItems])
+    if(liveSig===curSig)return
+    const syncKey=`${task.id}:${liveSig}`
+    if(syncingModeRef.current===syncKey)return
+    syncingModeRef.current=syncKey
+    ahead.current=null
+    void request<Row>(`/tasks/${task.id}`,{timeoutMs:10000}).then(async fresh=>{
+      if(!fresh||fresh.id!==task.id)return
+      const refreshed=await cacheTask(fresh)
+      showRecord(refreshed)
+      message.info('后台已更新本题给分模式，已实时同步')
+    }).catch(()=>{syncingModeRef.current=''})
+  },[task?.id,task?.status,task?.scoring_mode,task?.split_items,progress.data?.scoring_mode,progress.data?.split_items,reported,workspace.offline,published,busy])
   async function loadHistory() { const context=historyContext.current,version=++historyVersion.current;try { const rows=(await request<Row[]>(`/tasks/history?template_id=${templateId}&question_id=${questionId}`)).reverse();if(context===historyContext.current&&version===historyVersion.current){setHistory(rows);return rows} } catch (e) { if(context===historyContext.current&&version===historyVersion.current)setError((e as Error).message) } }
   const origin=[project?.name,subject?.name,group?.grade_name,group?.name,template?.name].filter(Boolean).join(' / ')
   const myCompleted=progress.data.my_completed??0,myTotal=progress.data.my_total??0
@@ -330,12 +367,18 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   function openHistory(){setHistoryOpen(true);void loadHistory()}
   async function reviewHistory(row:Row){
     if(published){message.warning('成绩已锁定，不可回评');return}
-    if(!reported&&record?.status==='draft'&&value!==null&&record.task.id!==row.id&&!window.confirm('当前给分尚未提交，确认先回评历史作答？本地草稿会保留。'))return
+    if(!reported&&record?.status==='draft'&&value!==null&&record.task.id!==row.id){
+      const ok=await new Promise<boolean>(resolve=>modal.confirm({title:'回评历史作答',content:'当前给分尚未提交，确认先回评历史作答？本地草稿会保留。',okText:'去回评',cancelText:'取消',onOk:()=>resolve(true),onCancel:()=>resolve(false)}))
+      if(!ok)return
+    }
     await action.run(`history:${row.id}`,async()=>{try{await openTask(await request<Row>(`/tasks/${row.id}`));setHistoryOpen(false)}catch(e){setError((e as Error).message)}})
   }
   async function previous(){
     if(published){message.warning('成绩已锁定，不可回评上一份');return}
-    if(!reported&&record?.status==='draft'&&value!==null&&!window.confirm('当前给分尚未提交，确认回评上一份？本地草稿会保留。'))return
+    if(!reported&&record?.status==='draft'&&value!==null){
+      const ok=await new Promise<boolean>(resolve=>modal.confirm({title:'回评上一份',content:'当前给分尚未提交，确认回评上一份？本地草稿会保留。',okText:'回评上一份',cancelText:'取消',onOk:()=>resolve(true),onCancel:()=>resolve(false)}))
+      if(!ok)return
+    }
     await action.run('previous',async()=>{try{
       const rows=await loadHistory();if(!rows)return
       const row=previousReview(rows,task?.id)
@@ -498,13 +541,13 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
 
         </div>
       </aside>
-    </main>:<div className="marking-empty"><Empty description={published?'成绩已锁定：题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中点击「发起成绩复核」。':reopened?(busy||templateResource.loading?'正在加载作答':'复核中 · 可回评：当前没有待领作答，可通过「复核回评」查看并回评历史作答'):onExit?(busy||templateResource.loading?"正在加载作答":"当前没有可领取的作答"):"选择题目，进入阅卷"}>{onExit&&<Space>{published?<Button disabled={!question||locked||workspace.offline} onClick={openHistory}>查看记录</Button>:<><Button disabled={!question||locked||workspace.offline} onClick={openHistory}>{reopened?'复核回评':'历史与回评'}</Button><Button disabled={!question||locked||workspace.offline} onClick={next}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty></div>}
+    </main>:<div className="marking-empty">{(action.pending==='claim'||(!workspace.ready)||((templateResource.loading||groups.loading)&&!question))&&!error?<Space direction="vertical" align="center" size={14}><Spin size="large"/><Typography.Text type="secondary">正在领取作答并加载答卷图像，请稍候…</Typography.Text></Space>:<Empty description={published?'成绩已锁定：题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中点击「发起成绩复核」。':error?`加载失败：${error}`:reopened?'复核中 · 可回评：当前没有待领作答，可通过「复核回评」查看并回评历史作答':onExit?'当前没有可领取的作答':'选择题目，进入阅卷'}>{onExit&&<Space>{published?<Button disabled={!question||locked||workspace.offline} onClick={openHistory}>查看记录</Button>:<><Button disabled={!question||locked||workspace.offline} onClick={openHistory}>{reopened?'复核回评':'历史与回评'}</Button><Button type="primary" disabled={locked||workspace.offline} onClick={()=>{if(!question){void templateResource.reload();void groups.reload();void progress.reload();entered.current=false}else void next()}}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty>}</div>}
     {osd&&<div className="score-osd" role="status">{osd.text}</div>}
     <footer className="marking-progress-footer">
       <div className="marking-progress-summary">
         {isFreeMode
-          ? <strong>自由模式 · 我已批 <b>{myCompleted}</b> 份（全题 {poolCompleted} / {poolTotal}，余 {poolPending}）</strong>
-          : <strong>我的进度 <b>{myCompleted}</b> / {myTotal} 份</strong>}
+          ? <strong>自由模式 · 总池进度 <b>{poolCompleted}</b> / {poolTotal} 份（我已批 {myCompleted} 份，余 {poolPending}）</strong>
+          : <strong>任务模式 · 个人进度 <b>{myCompleted}</b> / {myTotal} 份</strong>}
         <span>{myProgress}%</span>
       </div>
       <Progress percent={myProgress} showInfo={false} size="small"/>

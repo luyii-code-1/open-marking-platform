@@ -2,7 +2,7 @@ import type { Row, Template } from './api'
 
 export const groupSections = [
   ['overview', '工作台'], ['template', '制版工作台'], ['answers', '答案设置'], ['roster', '应考名单'],
-  ['scans', '扫描与补扫'], ['sheets','答题卡查询'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
+  ['scans', '扫描与答卷'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
 export const examStatuses = {
   pending_review: { label: '待复核', color: 'warning', order: 0 },
@@ -17,7 +17,7 @@ export function defaultTemplateVersion(versions: Template[], publishedId?: strin
     ?? versions.find(version => version.status === 'draft')
 }
 export type GroupSection = typeof groupSections[number][0]
-export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'; correction?:CorrectionTarget; exceptionTab?: 'anomalies' | 'objective'; submissionId?: string }
+export type ExamLocation = { projectId?: string; subjectId?: string; gradeId?:string; groupId?: string; section?: string; versionId?: string; scanTab?:'correct'|'sheets'; correction?:CorrectionTarget; exceptionTab?: 'anomalies' | 'objective'; submissionId?: string }
 export const unassignedGrade='unassigned'
 export const cardName=(group:Row,subject?:Row)=>group.is_default||group.name==='Default'?`${subject?.name||''}题卡`:group.name
 export function groupGradeIds(group: Row): string[] {
@@ -147,7 +147,9 @@ export function examPath(location: ExamLocation = {}) {
   if (groupId && section === 'exceptions' && location.exceptionTab === 'objective') {
     path += '?tab=objective'
   }
-  if (groupId && section==='scans' && location.scanTab==='correct') {
+  if (groupId && section==='scans' && location.scanTab==='sheets') {
+    path += '/sheets'
+  } else if (groupId && section==='scans' && location.scanTab==='correct') {
     path += '/correct'
     const params=new URLSearchParams()
     const target=location.correction
@@ -237,13 +239,23 @@ export function readLocation(hash: string): Location {
       location.gradeId = parts[5]
       if (parts[6] === 'cards' && parts[7]) {
         location.groupId = parts[7]
-        location.section = groupSections.some(([key]) => key === parts[8]) ? parts[8] : 'overview'
+        if (parts[8] === 'sheets') {
+          location.section = 'scans'
+          location.scanTab = 'sheets'
+        } else {
+          location.section = groupSections.some(([key]) => key === parts[8]) ? parts[8] : 'overview'
+        }
       } else if (parts[6] && scopedSections.has(parts[6])) {
         location.section = parts[6]
       }
     } else if (parts[4] === 'groups' && parts[5]) {
       location.groupId = parts[5]
-      location.section = groupSections.some(([key]) => key === parts[6]) ? parts[6] : 'overview'
+      if (parts[6] === 'sheets') {
+        location.section = 'scans'
+        location.scanTab = 'sheets'
+      } else {
+        location.section = groupSections.some(([key]) => key === parts[6]) ? parts[6] : 'overview'
+      }
     } else if (parts[4] && scopedSections.has(parts[4])) {
       location.section = parts[4]
     }
@@ -251,7 +263,9 @@ export function readLocation(hash: string): Location {
     if (location.groupId && location.section === 'template' && parts.length === groupSectionEnd + 1) {
       location.versionId = parts[groupSectionEnd]
     }
-    if (location.groupId && location.section==='scans' && parts[groupSectionEnd]==='correct') {
+    if (location.groupId && location.section==='scans' && parts[groupSectionEnd]==='sheets') {
+      location.scanTab='sheets'
+    } else if (location.groupId && location.section==='scans' && parts[groupSectionEnd]==='correct') {
       location.scanTab='correct'
       const params=new URLSearchParams(query)
       const target:CorrectionTarget={}

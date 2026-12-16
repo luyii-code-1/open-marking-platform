@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { Tabs } from 'antd'
+import { Card, Col, Row as AntRow, Space, Statistic, Tabs, Typography } from 'antd'
 import { readExamContext, rememberExamContext } from './examNavigation'
 import { loadPage } from './loadPage'
+import { useResource } from './api'
 
 const ScanCapture = loadPage(() => import('./ScanCapture').then(module => ({ default: module.ScanCapture })))
 const Corrections = loadPage(() => import('./Corrections').then(module => ({ default: module.Corrections })))
+const SheetLookup = loadPage(() => import('./SheetLookup').then(module => ({ default: module.SheetLookup })))
 const ScannerDevices = loadPage(() => import('./ScannerDevices').then(module => ({ default: module.ScannerDevices })))
 const AuditLog = loadPage(() => import('./AuditLog').then(module => ({ default: module.AuditLog })))
 const LogSettings = loadPage(() => import('./LogSettings'))
@@ -19,22 +21,126 @@ const DomainSettings = loadPage(() => import('./DomainSettings'))
 const FeedbackSettings = loadPage(() => import('./FeedbackSettings'))
 const SiteMessagesSettings = loadPage(() => import('./SiteMessagesSettings'))
 
-export function Scans({groupId,tab,onTab}:{groupId?:string;tab?:string;onTab?:(key:string)=>void}) {
-  const [activeTab,setActiveTab]=useState(tab||'capture')
-  const [selectedGroup,setSelectedGroup]=useState(()=>groupId||readExamContext().groupId)
-  const [selectedBatch,setSelectedBatch]=useState('')
-  const currentTab=tab??activeTab
-  const group=groupId||selectedGroup
-  function changeTab(next:string){setActiveTab(next);onTab?.(next)}
-  function changeGroup(next:string){
+export function Scans({
+  groupId,
+  projectId,
+  anonymous = false,
+  frozen = false,
+  tab,
+  onTab,
+}: {
+  groupId?: string
+  projectId?: string
+  anonymous?: boolean
+  frozen?: boolean
+  tab?: string
+  onTab?: (key: string) => void
+}) {
+  const showSheets = Boolean(projectId && !anonymous)
+  const [activeTab, setActiveTab] = useState(tab || (showSheets ? 'sheets' : 'capture'))
+  const [selectedGroup, setSelectedGroup] = useState(() => groupId || readExamContext().groupId)
+  const [selectedBatch, setSelectedBatch] = useState('')
+  const currentTab = tab || activeTab
+  const group = groupId || selectedGroup
+  const overview = useResource<{
+    scanned_pages_24h: number
+    scanned_sheets_24h: number
+    exceptions_24h: number
+    resolved_24h: number
+    pending_exceptions: number
+  }>(
+    group ? `/scanner/overview-24h?group_id=${encodeURIComponent(group)}` : '/scanner/overview-24h',
+    { scanned_pages_24h: 0, scanned_sheets_24h: 0, exceptions_24h: 0, resolved_24h: 0, pending_exceptions: 0 },
+  )
+  function changeTab(next: string) {
+    setActiveTab(next)
+    onTab?.(next)
+  }
+  function changeGroup(next: string) {
     setSelectedGroup(next)
     setSelectedBatch('')
-    if(next)rememberExamContext({groupId:next})
+    if (next) rememberExamContext({ groupId: next })
   }
-  return <Tabs activeKey={currentTab} onChange={changeTab} items={[
-    {key:'capture',label:'扫描记录',children:<ScanCapture groupId={groupId} selectedGroup={group} onGroupChange={changeGroup} selectedBatch={selectedBatch} onBatchChange={setSelectedBatch} onOpenCorrection={batchId=>{if(batchId)setSelectedBatch(batchId);changeTab('correct')}}/>},
-    {key:'correct',label:'纠正与补扫',children:<Corrections groupId={groupId} selectedGroup={group} onGroupChange={changeGroup} selectedBatch={selectedBatch} onBatchChange={setSelectedBatch} onOpenCapture={batchId=>{if(batchId)setSelectedBatch(batchId);changeTab('capture')}}/>},
-  ]}/>
+  const ov = overview.data
+  const items = [
+    ...(showSheets
+      ? [
+          {
+            key: 'sheets',
+            label: '答题卡查询与管理',
+            children: (
+              <SheetLookup
+                key={`${projectId}:${groupId || ''}`}
+                projectId={projectId!}
+                groupId={groupId}
+                frozen={frozen}
+                onOpenRescan={() => changeTab('correct')}
+              />
+            ),
+          },
+        ]
+      : []),
+    {
+      key: 'capture',
+      label: '扫描记录',
+      children: (
+        <ScanCapture
+          groupId={groupId}
+          selectedGroup={group}
+          onGroupChange={changeGroup}
+          selectedBatch={selectedBatch}
+          onBatchChange={setSelectedBatch}
+          onOpenCorrection={batchId => {
+            if (batchId) setSelectedBatch(batchId)
+            changeTab('correct')
+          }}
+        />
+      ),
+    },
+    {
+      key: 'correct',
+      label: '纠正与补扫',
+      children: (
+        <Corrections
+          groupId={groupId}
+          selectedGroup={group}
+          onGroupChange={changeGroup}
+          selectedBatch={selectedBatch}
+          onBatchChange={setSelectedBatch}
+          onOpenCapture={batchId => {
+            if (batchId) setSelectedBatch(batchId)
+            changeTab('capture')
+          }}
+        />
+      ),
+    },
+  ]
+  const resolvedKey = items.some(i => i.key === currentTab) ? currentTab : items[0].key
+  return (
+    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <Card size="small">
+        <AntRow gutter={[16, 8]}>
+          <Col xs={12} sm={6}>
+            <Statistic
+              title="24H 扫描"
+              value={ov.scanned_pages_24h}
+              suffix={<Typography.Text type="secondary" style={{ fontSize: 12 }}>页（{ov.scanned_sheets_24h} 份）</Typography.Text>}
+            />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic title="24H 异常" value={ov.exceptions_24h} valueStyle={{ color: ov.exceptions_24h > 0 ? '#d97706' : undefined }} suffix="项" />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic title="24H 已处理" value={ov.resolved_24h} valueStyle={{ color: '#16a34a' }} suffix="项" />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic title="待处理异常" value={ov.pending_exceptions} valueStyle={{ color: ov.pending_exceptions > 0 ? '#dc2626' : '#16a34a' }} suffix="项" />
+          </Col>
+        </AntRow>
+      </Card>
+      <Tabs activeKey={resolvedKey} onChange={changeTab} items={items} />
+    </Space>
+  )
 }
 export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: (key: string) => void; auditObjectId?: string } = {}) {
   const items = [
@@ -50,7 +156,7 @@ export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: 
     { key: 'space', label: '存储空间与日志', children: <SystemStorage /> },
     { key: 'backups', label: '数据库备份', children: <DatabaseBackups /> },
     { key: 'template-versions', label: '题卡版本记录', children: tab === 'template-versions' ? <TemplateVersionSettings /> : null },
-    { key: 'audit', label: '操作记录', children: <AuditLog key={auditObjectId || 'audit'} objectId={auditObjectId} /> },
+    { key: 'audit', label: '日志查询与操作记录', children: <AuditLog key={auditObjectId || 'audit'} objectId={auditObjectId} /> },
     { key: 'logging', label: '日志设置', children: <LogSettings /> },
   ]
   return <Tabs className="settings-tabs" tabPosition="left" activeKey={items.some(item => item.key === tab) ? tab : 'login'} onChange={onTab} items={items} />

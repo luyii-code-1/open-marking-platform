@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CompressOutlined, RotateRightOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Alert, Empty, Modal, Segmented, Space, Spin, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import type { Row } from './api'
@@ -9,9 +10,9 @@ import {
   type StudentSheetPage,
 } from './studentSheet'
 
-const ZOOM_MIN = 50
-const ZOOM_MAX = 300
-const ZOOM_STEP = 25
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 4
+const ZOOM_STEP = 0.25
 
 export function StudentSheetModal({
   open,
@@ -32,12 +33,17 @@ export function StudentSheetModal({
   const meta = useStudentSheetMetadata(groupId, studentId, open)
   const [side, setSide] = useState<'front' | 'back'>('front')
   const [pageIndex, setPageIndex] = useState(0)
-  const [zoom, setZoom] = useState(100)
+  const [zoom, setZoom] = useState(1)
+  const [rotate, setRotate] = useState(0)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
 
   useEffect(() => {
     setSide('front')
     setPageIndex(0)
-    setZoom(100)
+    setZoom(1)
+    setRotate(0)
+    setPan({ x: 0, y: 0 })
   }, [open, groupId, studentId])
 
   const pages: StudentSheetPage[] = meta.data?.pages || []
@@ -62,10 +68,21 @@ export function StudentSheetModal({
     cardName && cardName !== subjectName ? cardName : undefined,
   ].filter(Boolean)
 
+  function resetView() {
+    setZoom(1)
+    setRotate(0)
+    setPan({ x: 0, y: 0 })
+  }
+
   return (
     <Modal
       title={titleParts.length ? `答题卡原卡 · ${titleParts.join(' · ')}` : '查看答题卡'}
-      width={920}
+      width="100vw"
+      style={{ top: 0, maxWidth: '100vw', paddingBottom: 0 }}
+      styles={{
+        content: { borderRadius: 0, minHeight: '100vh', display: 'flex', flexDirection: 'column', padding: '12px 16px' },
+        body: { flex: 1, display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, overflow: 'hidden' },
+      }}
       open={open}
       onCancel={onClose}
       footer={null}
@@ -90,8 +107,8 @@ export function StudentSheetModal({
       ) : meta.data.status !== 'available' ? (
         <Empty description={meta.data.message || '暂无可查看的答题卡原图'} />
       ) : (
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0 }}>
             <Space wrap size={8}>
               {sides >= 2 && (
                 <Segmented
@@ -99,7 +116,7 @@ export function StudentSheetModal({
                   onChange={v => {
                     setSide(v as 'front' | 'back')
                     setPageIndex(0)
-                    setZoom(100)
+                    resetView()
                   }}
                   options={[
                     { label: `正面${pages.some(p => (p.side || 'front') === 'front') ? '' : '（缺面）'}`, value: 'front' },
@@ -112,9 +129,9 @@ export function StudentSheetModal({
                   value={pageIndex}
                   onChange={v => {
                     setPageIndex(Number(v))
-                    setZoom(100)
+                    resetView()
                   }}
-                  options={sidePages.map((p, idx) => ({ label: `第 ${idx + 1} 页`, value: idx }))}
+                  options={sidePages.map((_, idx) => ({ label: `第 ${idx + 1} 页`, value: idx }))}
                 />
               )}
               {activePage && sourceLabel && (
@@ -124,10 +141,12 @@ export function StudentSheetModal({
               )}
             </Space>
             {activePage && (
-              <Space size={6}>
-                <Button size="small" disabled={zoom <= ZOOM_MIN} onClick={() => setZoom(z => Math.max(ZOOM_MIN, z - ZOOM_STEP))}>缩小</Button>
-                <Button size="small" type={zoom === 100 ? 'primary' : 'default'} onClick={() => setZoom(100)}>{zoom}%（适宽）</Button>
-                <Button size="small" disabled={zoom >= ZOOM_MAX} onClick={() => setZoom(z => Math.min(ZOOM_MAX, z + ZOOM_STEP))}>放大</Button>
+              <Space wrap size={6}>
+                <Button size="small" icon={<ZoomOutOutlined />} disabled={zoom <= ZOOM_MIN} onClick={() => setZoom(z => Math.max(ZOOM_MIN, Number((z - ZOOM_STEP).toFixed(2))))}>缩小</Button>
+                <Button size="small" icon={<CompressOutlined />} onClick={resetView}>{Math.round(zoom * 100)}% 复位</Button>
+                <Button size="small" icon={<ZoomInOutlined />} disabled={zoom >= ZOOM_MAX} onClick={() => setZoom(z => Math.min(ZOOM_MAX, Number((z + ZOOM_STEP).toFixed(2))))}>放大</Button>
+                <Button size="small" icon={<RotateRightOutlined />} onClick={() => setRotate(r => (r + 90) % 360)}>旋转 90°</Button>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>滚轮缩放 · 拖拽平移</Typography.Text>
               </Space>
             )}
           </div>
@@ -135,8 +154,8 @@ export function StudentSheetModal({
           {!activePage ? (
             <Empty description={`${side === 'front' ? '正面' : '背面'}缺面，暂无扫描图像`} />
           ) : image.loading ? (
-            <div style={{ display: 'grid', placeItems: 'center', padding: 48 }}>
-              <Spin tip="正在加载原卡图像…" />
+            <div style={{ flex: 1, display: 'grid', placeItems: 'center', minHeight: 'calc(100vh - 150px)' }}>
+              <Spin size="large" tip="正在加载原卡图像…" />
             </div>
           ) : image.error ? (
             <Alert
@@ -149,35 +168,56 @@ export function StudentSheetModal({
           ) : image.blobUrl ? (
             <div
               style={{
-                maxHeight: 'min(68dvh, 640px)',
-                overflow: 'auto',
-                border: '1px solid #e5e9f0',
+                flex: 1,
+                minHeight: 'calc(100vh - 150px)',
+                position: 'relative',
+                overflow: 'hidden',
                 borderRadius: 8,
-                background: '#f5f7fa',
-                padding: 10,
+                background: '#0f172a',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: drag.current ? 'grabbing' : 'grab',
+                userSelect: 'none',
+                touchAction: 'none',
               }}
+              onWheel={e => {
+                e.preventDefault()
+                const delta = e.deltaY < 0 ? 0.2 : -0.2
+                setZoom(z => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number((z + delta).toFixed(2)))))
+              }}
+              onPointerDown={e => {
+                drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }
+                e.currentTarget.setPointerCapture(e.pointerId)
+              }}
+              onPointerMove={e => {
+                const d = drag.current
+                if (d) setPan({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })
+              }}
+              onPointerUp={() => { drag.current = null }}
+              onPointerCancel={() => { drag.current = null }}
             >
               <img
                 src={image.blobUrl}
                 alt={`${meta.data.student_name || '学生'}的${side === 'front' ? '正面' : '背面'}答题卡`}
                 draggable={false}
                 style={{
-                  display: 'block',
-                  width: `${zoom}%`,
-                  maxWidth: 'none',
-                  height: 'auto',
-                  margin: '0 auto',
+                  maxWidth: '100%',
+                  maxHeight: '100%',
+                  objectFit: 'contain',
                   background: '#ffffff',
-                  borderRadius: 4,
+                  boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg)`,
+                  transformOrigin: 'center center',
                 }}
               />
             </div>
           ) : null}
 
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
             可查看成绩授权范围内的答题卡原图。关闭窗口后自动清理本地图像缓存。
           </Typography.Text>
-        </Space>
+        </div>
       )}
     </Modal>
   )

@@ -10,7 +10,7 @@ import {
   PlusOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
-import { App, Checkbox, Dropdown, Input, InputNumber, Modal, Popover, Segmented, Select, Slider, Space, Switch, Tag, Tooltip, Typography } from 'antd'
+import { App, Checkbox, Dropdown, Input, InputNumber, Modal, Popover, Segmented, Select, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import type { Question } from './api'
 import {
@@ -22,6 +22,7 @@ import {
   extractBlankTreeQuestionNumbers,
   formatSubLabel,
   makeBlankCard,
+  makeGapCard,
   makePureLineCard,
   makeTextCard,
   type BlankCard,
@@ -50,10 +51,11 @@ const LEADING_PRESETS = [
 ]
 
 const GAP_PRESETS = [
-  { label: '紧凑 2mm', value: 2 },
-  { label: '标准 4mm', value: 4 },
-  { label: '宽松 8mm', value: 8 },
-  { label: '宽距 14mm', value: 14 },
+  { label: '4mm', value: 4 },
+  { label: '8mm', value: 8 },
+  { label: '14mm', value: 14 },
+  { label: '20mm', value: 20 },
+  { label: '30mm', value: 30 },
 ]
 
 export function FillBlankGeneratorModal({
@@ -152,7 +154,37 @@ export function FillBlankGeneratorModal({
   function createCardByKind(kind: BlankCardKind): BlankCard {
     if (kind === 'text') return makeTextCard('文字说明')
     if (kind === 'line') return makePureLineCard(config.defaultLengthMm)
+    if (kind === 'gap') return makeGapCard(8)
     return makeBlankCard(config.defaultLengthMm)
+  }
+
+  function insertGapAfterSelected(widthMm = 8) {
+    const created = makeGapCard(widthMm)
+    const target = selectedEntry
+    setConfig(prev => {
+      if (!prev.groups.length) return prev
+      const targetGroupId = target?.group.id || prev.groups[0].id
+      const targetRowId = target?.row.id || prev.groups[0].rows[0]?.id
+      const targetCardId = target?.card.id
+      return {
+        ...prev,
+        groups: prev.groups.map(g => {
+          if (g.id !== targetGroupId) return g
+          return {
+            ...g,
+            rows: g.rows.map(r => {
+              if (r.id !== targetRowId) return r
+              const cards = [...r.cards]
+              const idx = targetCardId ? cards.findIndex(c => c.id === targetCardId) : -1
+              if (idx >= 0) cards.splice(idx + 1, 0, created)
+              else cards.push(created)
+              return { ...r, cards }
+            }),
+          }
+        }),
+      }
+    })
+    setSelectedCardId(created.id)
   }
 
   function addCardToRow(groupId: string, rowId: string, kind: BlankCardKind = 'question') {
@@ -292,12 +324,14 @@ export function FillBlankGeneratorModal({
   function startResizeCardWidth(e: React.PointerEvent, card: BlankCard) {
     e.stopPropagation()
     e.preventDefault()
+    const isGap = card.kind === 'gap'
     const startX = e.clientX
-    const startLen = card.fillEnd ? 36 : (card.lengthMm || 26)
+    const startLen = isGap ? (card.lengthMm || 8) : (card.fillEnd ? 36 : (card.lengthMm || 26))
+    const minLen = isGap ? 2 : 8
     const onMove = (ev: PointerEvent) => {
       const dxMm = (ev.clientX - startX) / 2.2
-      const nextLen = Math.max(8, Math.min(160, Math.round((startLen + dxMm) * 2) / 2))
-      updateCard(card.id, { lengthMm: nextLen, fillEnd: false })
+      const nextLen = Math.max(minLen, Math.min(160, Math.round((startLen + dxMm) * 2) / 2))
+      updateCard(card.id, isGap ? { lengthMm: nextLen } : { lengthMm: nextLen, fillEnd: false })
     }
     const onUp = () => {
       window.removeEventListener('pointermove', onMove)
@@ -312,7 +346,6 @@ export function FillBlankGeneratorModal({
     ? config.startNumber + questionCardsCount
     : (Number(config.groups[config.groups.length - 1]?.titlePrefix.replace(/[^\d]/g, '')) || config.startNumber) + 1
   const lineHeightMm = Math.round(((config.lineHeightPt * 25.4) / 72) * 10) / 10
-  const globalItemGap = config.itemGapMm ?? 4
 
   return (
     <Modal
@@ -321,11 +354,11 @@ export function FillBlankGeneratorModal({
           <span>卡片式填空制版器</span>
           <Popover
             trigger="click"
-            title="横线长度与元素间距调节指南"
+            title="横线长度与空白占位调节指南"
             content={
               <div style={{ maxWidth: 320, fontSize: 12.5, lineHeight: 1.65 }}>
                 <div>1. <strong>横线长度</strong>：拖动每张卡片右侧竖线手柄可直观拉长/缩短，或点击选中后在底部输入精确毫米数（或勾选「铺满行末」）。</div>
-                <div>2. <strong>元素间距</strong>：点击同一行两张卡片之间的「间距胶囊」，可单独扩大或缩小这两个元素间的距离；也可使用上方全局默认间距。</div>
+                <div>2. <strong>空白占位卡片</strong>：点击「+ 空白占位」可在任意位置插入空白占位卡片，支持像题卡一样自由拖动排序，并拖动右侧手柄或点击选中调整占位宽度（mm）。</div>
                 <div>3. <strong>单行行距</strong>：每行右侧可独立调节本行手写留白高度（pt）。</div>
               </div>
             }
@@ -371,6 +404,7 @@ export function FillBlankGeneratorModal({
             >
               自动排版
             </Button>
+            <Button size="small" icon={<ColumnWidthOutlined />} onClick={() => insertGapAfterSelected(8)}>+ 空白占位</Button>
             <Button size="small" onClick={() => addBatchCards(5)}>+5 空</Button>
             <Button size="small" onClick={() => addBatchCards(10)}>+10 空</Button>
             <Select
@@ -510,37 +544,9 @@ export function FillBlankGeneratorModal({
               ))}
             </Space>
           </div>
-
-          <div className="fill-gen-spacing-row">
-            <span className="fill-gen-spacing-item">
-              <Tooltip title="同一行内相邻两项（横线与横线、文字与横线）之间的默认水平距离；也可点击每行两项间的间距按钮单独修改">
-                <strong>相邻元素间距</strong>
-              </Tooltip>
-              <InputNumber
-                size="small"
-                min={0}
-                max={60}
-                step={0.5}
-                style={{ width: 92 }}
-                addonAfter="mm"
-                aria-label="全局元素间距"
-                value={globalItemGap}
-                onChange={v => v !== null && setConfig(prev => ({ ...prev, itemGapMm: v }))}
-              />
-            </span>
-            <Space wrap size={4}>
-              {GAP_PRESETS.map(g => (
-                <Button
-                  key={g.value}
-                  size="small"
-                  type={globalItemGap === g.value ? 'primary' : 'default'}
-                  onClick={() => setConfig(prev => ({ ...prev, itemGapMm: g.value }))}
-                >
-                  {g.label}
-                </Button>
-              ))}
-            </Space>
-          </div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            提示：如需调整同行元素之间的间距，点击行内「+ 空白占位」添加可拖动、可拉宽的空白占位卡片。
+          </Typography.Text>
         </div>
 
         <div className="fill-tree-paper" aria-label="树状填空卡片编辑区">
@@ -602,13 +608,11 @@ export function FillBlankGeneratorModal({
                           ? <span className="fill-tree-prefix">{group.titlePrefix}</span>
                           : config.hangIndent && <span className="fill-tree-row-indent" title="自动悬挂缩进" />
                       )}
-                      {row.cards.map((card, cIdx) => {
+                      {row.cards.map((card) => {
                         const kind = card.kind || 'question'
                         const cardLabel = labels.get(card.id) || ''
                         const isSel = selectedEntry?.card.id === card.id
-                        const barPx = Math.max(24, Math.min(220, Math.round((card.lengthMm || 26) * 2.1)))
-                        const hasCustomGap = card.gapAfterMm !== undefined
-                        const effectiveGap = card.gapAfterMm ?? globalItemGap
+                        const barPx = Math.max(kind === 'gap' ? 14 : 24, Math.min(220, Math.round((card.lengthMm || (kind === 'gap' ? 8 : 26)) * 2.1)))
                         return (
                           <Fragment key={card.id}>
                             <div
@@ -631,7 +635,19 @@ export function FillBlankGeneratorModal({
                               }}
                             >
                               <HolderOutlined style={{ fontSize: 11, color: '#94a3b8' }} />
-                              {kind === 'text' ? (
+                              {kind === 'gap' ? (
+                                <>
+                                  <ColumnWidthOutlined style={{ fontSize: 11, color: '#0891b2' }} />
+                                  <span className="fill-blank-card-label" style={{ color: '#0e7490' }}>空白 {card.lengthMm || 8}mm</span>
+                                  <span className="fill-blank-card-gap-bar" style={{ width: barPx }} />
+                                  <Tooltip title={`左右拖动调节空白占位宽度（当前 ${card.lengthMm || 8} mm）`}>
+                                    <span
+                                      className="fill-blank-card-handle"
+                                      onPointerDown={e => startResizeCardWidth(e, card)}
+                                    />
+                                  </Tooltip>
+                                </>
+                              ) : kind === 'text' ? (
                                 <>
                                   <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px' }}>文字</Tag>
                                   <span className="fill-blank-card-label">{card.text || '（空文字）'}</span>
@@ -660,69 +676,10 @@ export function FillBlankGeneratorModal({
                                 </>
                               )}
                             </div>
-
-                            {cIdx < row.cards.length - 1 && (
-                              <Popover
-                                trigger="click"
-                                title="调整此两项之间的间距"
-                                content={
-                                  <div style={{ width: 220, display: 'grid', gap: 8 }}>
-                                    <Space size={6} style={{ justifyContent: 'space-between', width: '100%' }}>
-                                      <InputNumber
-                                        size="small"
-                                        min={0}
-                                        max={60}
-                                        step={0.5}
-                                        style={{ width: 98 }}
-                                        addonAfter="mm"
-                                        value={effectiveGap}
-                                        onChange={v => v !== null && updateCard(card.id, { gapAfterMm: v })}
-                                      />
-                                      {hasCustomGap && (
-                                        <Button size="small" type="link" onClick={() => updateCard(card.id, { gapAfterMm: undefined })}>
-                                          跟随全局 ({globalItemGap}mm)
-                                        </Button>
-                                      )}
-                                    </Space>
-                                    <Slider
-                                      min={0}
-                                      max={40}
-                                      step={0.5}
-                                      value={effectiveGap}
-                                      onChange={v => updateCard(card.id, { gapAfterMm: v })}
-                                      style={{ margin: '2px 4px' }}
-                                    />
-                                    <Space wrap size={4}>
-                                      {[2, 4, 8, 14, 20].map(preset => (
-                                        <Button
-                                          key={preset}
-                                          size="small"
-                                          type={effectiveGap === preset ? 'primary' : 'default'}
-                                          onClick={() => updateCard(card.id, { gapAfterMm: preset })}
-                                        >
-                                          {preset}mm
-                                        </Button>
-                                      ))}
-                                    </Space>
-                                  </div>
-                                }
-                              >
-                                <Tooltip title="点击单独设置这两个相邻元素之间的间距">
-                                  <button
-                                    type="button"
-                                    className={`fill-tree-gap-pill${hasCustomGap ? ' is-custom' : ''}`}
-                                    aria-label={`设置第${cIdx + 1}与第${cIdx + 2}项间距`}
-                                  >
-                                    <ColumnWidthOutlined style={{ fontSize: 10 }} />
-                                    <span>{effectiveGap}mm</span>
-                                  </button>
-                                </Tooltip>
-                              </Popover>
-                            )}
                           </Fragment>
                         )
                       })}
-                      <Tooltip title="在此行添加题目、纯文字或纯横线">
+                      <Tooltip title="在此行添加题目、纯文字、纯横线或空白占位">
                         <Dropdown
                           trigger={['click']}
                           menu={{
@@ -730,6 +687,7 @@ export function FillBlankGeneratorModal({
                               { key: 'question', icon: <LineOutlined />, label: '题目（题号 + 横线）' },
                               { key: 'text', icon: <FontSizeOutlined />, label: '纯文字' },
                               { key: 'line', icon: <MinusOutlined />, label: '纯横线（不占题号）' },
+                              { key: 'gap', icon: <ColumnWidthOutlined />, label: '空白占位卡片（可拖动调节间距）' },
                             ],
                             onClick: ({ key }) => addCardToRow(group.id, row.id, key as BlankCardKind),
                           }}
@@ -737,11 +695,22 @@ export function FillBlankGeneratorModal({
                           <button
                             type="button"
                             className="fill-tree-add-card"
-                            aria-label="在此行添加题目、文字或纯横线"
+                            aria-label="在此行添加题目、文字、纯横线或空白占位"
                           >
                             <PlusOutlined />
                           </button>
                         </Dropdown>
+                      </Tooltip>
+                      <Tooltip title="快捷在行末添加一张可拖动、可调节宽度的空白占位卡片">
+                        <button
+                          type="button"
+                          className="fill-tree-add-card"
+                          style={{ borderColor: '#06b6d4', color: '#0e7490', background: '#ecfeff' }}
+                          onClick={() => addCardToRow(group.id, row.id, 'gap')}
+                        >
+                          <ColumnWidthOutlined />
+                          <span>空白</span>
+                        </button>
                       </Tooltip>
                     </div>
                     <div className="fill-gen-row-ctrl">
@@ -813,28 +782,58 @@ export function FillBlankGeneratorModal({
 
         {selectedEntry && (() => {
           const kind = selectedEntry.card.kind || 'question'
-          const cardIdxInRow = selectedEntry.row.cards.findIndex(c => c.id === selectedEntry.card.id)
-          const hasNextInRow = cardIdxInRow >= 0 && cardIdxInRow < selectedEntry.row.cards.length - 1
           return (
             <div className="fill-card-inspector">
-              <Tag color={kind === 'text' ? 'geekblue' : kind === 'line' ? 'default' : 'blue'} style={{ marginInlineEnd: 0 }}>
-                {kind === 'text' ? '当前选中：纯文字' : kind === 'line' ? '当前选中：纯横线' : `当前选中：${labels.get(selectedEntry.card.id) || '无标号'}`}
+              <Tag color={kind === 'gap' ? 'cyan' : kind === 'text' ? 'geekblue' : kind === 'line' ? 'default' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                {kind === 'gap' ? '当前选中：空白占位' : kind === 'text' ? '当前选中：纯文字' : kind === 'line' ? '当前选中：纯横线' : `当前选中：${labels.get(selectedEntry.card.id) || '无标号'}`}
               </Tag>
               <Select<BlankCardKind>
                 size="small"
-                style={{ width: 132 }}
+                style={{ width: 140 }}
                 value={kind}
                 onChange={nextKind => updateCard(selectedEntry.card.id, {
                   kind: nextKind,
-                  ...(nextKind === 'text' ? { text: selectedEntry.card.text || '文字说明' } : { lengthMm: selectedEntry.card.lengthMm || config.defaultLengthMm }),
+                  ...(nextKind === 'text'
+                    ? { text: selectedEntry.card.text || '文字说明' }
+                    : nextKind === 'gap'
+                      ? { lengthMm: selectedEntry.card.lengthMm || 8, fillEnd: false }
+                      : { lengthMm: selectedEntry.card.lengthMm || config.defaultLengthMm }),
                 })}
                 options={[
                   { value: 'question', label: '题目（题号+横线）' },
                   { value: 'text', label: '纯文字' },
                   { value: 'line', label: '纯横线' },
+                  { value: 'gap', label: '空白占位' },
                 ]}
               />
-              {kind === 'text' ? (
+              {kind === 'gap' ? (
+                <>
+                  <Tooltip title="设置空白占位卡片宽度（毫米），也可拖动卡片右侧手柄调整">
+                    <InputNumber
+                      size="small"
+                      min={2}
+                      max={160}
+                      step={1}
+                      style={{ width: 100 }}
+                      addonAfter="mm"
+                      value={selectedEntry.card.lengthMm || 8}
+                      onChange={v => v !== null && updateCard(selectedEntry.card.id, { lengthMm: v })}
+                    />
+                  </Tooltip>
+                  <Space size={4} wrap>
+                    {GAP_PRESETS.map(p => (
+                      <Button
+                        key={p.value}
+                        size="small"
+                        type={(selectedEntry.card.lengthMm || 8) === p.value ? 'primary' : 'default'}
+                        onClick={() => updateCard(selectedEntry.card.id, { lengthMm: p.value })}
+                      >
+                        {p.label}
+                      </Button>
+                    ))}
+                  </Space>
+                </>
+              ) : kind === 'text' ? (
                 <Input
                   size="small"
                   style={{ width: 260 }}
@@ -884,24 +883,6 @@ export function FillBlankGeneratorModal({
                     onChange={e => updateCard(selectedEntry.card.id, { suffixText: e.target.value })}
                   />
                 </>
-              )}
-              {hasNextInRow && (
-                <Tooltip title="单独设置此元素与同行下一个元素之间的间距">
-                  <Space size={4}>
-                    <Text type="secondary" style={{ fontSize: 12 }}>后距</Text>
-                    <InputNumber
-                      size="small"
-                      min={0}
-                      max={60}
-                      step={0.5}
-                      style={{ width: 84 }}
-                      addonAfter="mm"
-                      placeholder={String(globalItemGap)}
-                      value={selectedEntry.card.gapAfterMm ?? globalItemGap}
-                      onChange={v => v !== null && updateCard(selectedEntry.card.id, { gapAfterMm: v })}
-                    />
-                  </Space>
-                </Tooltip>
               )}
               {allCards.length > 1 && (
                 <Button

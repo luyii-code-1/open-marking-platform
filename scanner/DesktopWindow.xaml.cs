@@ -93,10 +93,22 @@ public partial class DesktopWindow : Window
             var method=request.GetProperty("method").GetString()??"";var body=request.GetProperty("args");
             if(body.ValueKind!=JsonValueKind.Object)throw new InvalidOperationException("客户端参数无效。");
             if(_closing&&method!="state")throw new InvalidOperationException("正在确认退出，请稍后操作。");
+            if(method=="confirmExit")
+            {
+                var keepPending = body.TryGetProperty("keep_pending", out var kp) && kp.ValueKind == JsonValueKind.True;
+                Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=new{closing=true}}));
+                _ = PerformGracefulExitAsync(keepPending);
+                return;
+            }
             if(method=="connect"&&body.TryGetProperty("server_url",out var server))
             {
                 using var validate=new ApiClient(server.GetString()??"");
-                if(validate.ServerUrl!=_controller.Server&&System.Windows.MessageBox.Show(this,"将扫描客户端连接到：\n"+validate.ServerUrl,"确认服务器",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)throw new OperationCanceledException("已取消服务器切换。");
+                var confirmed = body.TryGetProperty("confirmed", out var confEl) && confEl.ValueKind == JsonValueKind.True;
+                if(!confirmed && !string.IsNullOrEmpty(_controller.Server) && validate.ServerUrl!=_controller.Server)
+                {
+                    Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{id=requestId,ok=true,result=new{needs_confirm=true,server_url=validate.ServerUrl}}));
+                    return;
+                }
                 if(_closing)throw new InvalidOperationException("正在确认退出，请稍后操作。");
             }
             if(method=="offlinePage")
@@ -161,48 +173,46 @@ public partial class DesktopWindow : Window
             _ = Dispatcher.BeginInvoke(() => Browser.CoreWebView2?.Navigate(url));
     }
 
-    private async void ClosingWindow(object? sender,CancelEventArgs args)
+    private void PostInAppEvent(object payload)
     {
-        if (_ready) return;
-        args.Cancel = true;
-        if (_closing) return;
+        if (Browser.CoreWebView2 is null || !Allowed(Browser.Source?.AbsoluteUri ?? "")) return;
+        Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(payload));
+    }
+
+    private async Task PerformGracefulExitAsync(bool keepPending)
+    {
+        if (_ready || _closing) return;
         _closing = true;
         var timerWasRunning = _timer.IsEnabled;
         try
         {
-            var status = _controller.GetExitStatus();
-            if (status.IsBusy)
-            {
-                System.Windows.MessageBox.Show(this,status.Message,status.Title,MessageBoxButton.OK,MessageBoxImage.Information);
-                return;
-            }
-            if (status.HasPending)
-            {
-                var choice=System.Windows.MessageBox.Show(this,status.Message + "\n\n是否现在查看待办批次？选择“否”将保留队列并退出。",status.Title,
-                    MessageBoxButton.YesNoCancel,MessageBoxImage.Warning,MessageBoxResult.Yes);
-                if(choice==MessageBoxResult.Cancel)return;
-                if(choice==MessageBoxResult.Yes)
-                {
-                    if(Allowed(Browser.Source?.AbsoluteUri??""))
-                        Browser.CoreWebView2.PostWebMessageAsJson("{\"event\":\"pendingTasks\",\"protocol\":\"omp-scanner-4\"}");
-                    else Browser.CoreWebView2.Navigate(LocalPage+"#pending-tasks");
-                    return;
-                }
-            }
-
             _timer.Stop();
-            if (await _controller.TryClose(keepPending: status.HasPending) is { } changed)
+            if (await _controller.TryClose(keepPending: keepPending) is { } changed)
             {
-                System.Windows.MessageBox.Show(this,changed.Message,changed.Title,MessageBoxButton.OK,MessageBoxImage.Information);
+                PostInAppEvent(new
+                {
+                    @event = "exitCheck",
+                    protocol = DesktopController.Protocol,
+                    kind = "busy",
+                    title = changed.Title,
+                    message = changed.Message,
+                });
                 return;
             }
             _ready = true;
             Browser.Dispose();
-            _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(Close));
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(Close));
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            System.Windows.MessageBox.Show(this,"暂时无法完成退出。请稍后重试。\n" + error.Message,"扫描台退出检查",MessageBoxButton.OK,MessageBoxImage.Warning);
+            PostInAppEvent(new
+            {
+                @event = "exitCheck",
+                protocol = DesktopController.Protocol,
+                kind = "error",
+                title = "扫描台退出检查",
+                message = "暂时无法完成退出。请稍后重试。\n" + error.Message,
+            });
         }
         finally
         {
@@ -212,5 +222,45 @@ public partial class DesktopWindow : Window
                 if (timerWasRunning) _timer.Start();
             }
         }
+    }
+
+    private async void ClosingWindow(object? sender,CancelEventArgs args)
+    {
+        if (_ready) return;
+        args.Cancel = true;
+        if (_closing) return;
+        var status = _controller.GetExitStatus();
+        var canShowInApp = _pageReady && Browser.CoreWebView2 is not null && Allowed(Browser.Source?.AbsoluteUri ?? "");
+        if (status.IsBusy)
+        {
+            if (canShowInApp)
+            {
+                PostInAppEvent(new
+                {
+                    @event = "exitCheck",
+                    protocol = DesktopController.Protocol,
+                    kind = "busy",
+                    title = status.Title,
+                    message = status.Message,
+                });
+            }
+            return;
+        }
+        if (status.HasPending)
+        {
+            if (canShowInApp)
+            {
+                PostInAppEvent(new
+                {
+                    @event = "exitCheck",
+                    protocol = DesktopController.Protocol,
+                    kind = "pending",
+                    title = status.Title,
+                    message = status.Message,
+                });
+                return;
+            }
+        }
+        await PerformGracefulExitAsync(keepPending: status.HasPending);
     }
 }

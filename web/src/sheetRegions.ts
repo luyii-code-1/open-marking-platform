@@ -143,8 +143,10 @@ export function measureNoteHeaderMetrics(numberLabel: string, noteText: string |
   return { firstLine, extraLines, groupHeaderHeightMm, subjectiveExtraHeightMm }
 }
 
-const LEADING_EMPTY_BLOCK_RE = /^[ \t\r\n\f\v\u00a0]*(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)/i
-const TRAILING_EMPTY_BLOCK_RE = /(?:<(?:p|div)\b[^>]*>(?:[ \t\r\n\f\v\u00a0]|&nbsp;|<br\s*\/?>)*<\/(?:p|div)>|<br\s*\/?>)[ \t\r\n\f\v\u00a0]*$/i
+const EMPTY_INLINE_UNIT = '(?:[ \\t\\r\\n\\f\\v\\u00a0\\u200b\\ufeff]|&nbsp;|&#160;|&#xa0;|<br\\s*\\/?>|<(?:span|b|strong|i|em|u|sub|sup|font)\\b(?![^>]*data-(?:answer-line|enclosed-text|inline-gap))[^>]*>(?:[ \\t\\r\\n\\f\\v\\u00a0\\u200b\\ufeff]|&nbsp;|&#160;|&#xa0;|<br\\s*\\/?>)*<\\/(?:span|b|strong|i|em|u|sub|sup|font)>)'
+const LEADING_EMPTY_BLOCK_RE = new RegExp(`^[ \\t\\r\\n\\f\\v\\u00a0\\u200b\\ufeff]*(?:<(?:p|div)\\b[^>]*>${EMPTY_INLINE_UNIT}*<\\/(?:p|div)>|<br\\s*\\/?>)`, 'i')
+const TRAILING_EMPTY_BLOCK_RE = new RegExp(`(?:<(?:p|div)\\b[^>]*>${EMPTY_INLINE_UNIT}*<\\/(?:p|div)>|<br\\s*\\/?>)[ \\t\\r\\n\\f\\v\\u00a0\\u200b\\ufeff]*$`, 'i')
+const TRAILING_BR_BEFORE_CLOSE_RE = /(?:<br\s*\/?>[ \t\r\n\f\v\u00a0\u200b\ufeff]*)+(<\/(?:p|div)>)\s*$/i
 
 export function isOverlayNote(note?: Pick<PrintNote, 'overlay'> | null): boolean {
   return note?.overlay !== false
@@ -163,6 +165,7 @@ export function trimNoteHtml(html: string): string {
     if (!m || m[0].length === 0) break
     clean = clean.slice(0, m.index)
   }
+  clean = clean.replace(TRAILING_BR_BEFORE_CLOSE_RE, '$1')
   return clean.trim()
 }
 

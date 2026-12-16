@@ -4,8 +4,10 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Alert, App, Card, Drawer, Dropdown, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { copyPreparedAiPrompt } from './aiPromptClipboard'
 import { Button } from './Button'
-import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ExpandAltOutlined, HistoryOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
-import { ApiError, announceChanges, request, download, send, useResource, type Question, type Row, type Template } from './api'
+import { CheckCircleOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, ExpandAltOutlined, EyeOutlined, HistoryOutlined, PlusOutlined, SaveOutlined, ShrinkOutlined } from '@ant-design/icons'
+import { ApiError, announceChanges, request, requestBlob, download, send, useResource, type Question, type Row, type Template } from './api'
+import { useReviewWorkspace } from './ReviewWorkspace'
+import { sanitizeExportFilename } from './ReportToolkit'
 import { ErrorNotice } from './EntityTable'
 import { canExportTemplatePdf, versionStatusMeta, workbenchBanner } from './templateWorkflow'
 import { Paper, type TextTarget } from './PrintPaper'
@@ -533,12 +535,23 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       setSaveAction('')
     }
   }
+  const { user } = useReviewWorkspace()
+  const isSystemAdmin = user.role === 'admin'
+  const canDirectExportPdf = isSystemAdmin && value.status === 'published' && canExportTemplatePdf(value, groupId)
   async function exportPaper() {
     if (saving || !value.group_id) return
     setSaveAction('export')
     try {
       const current = readOnly ? value : await flushDraft(true)
-      await download(`/templates/${current.id}/pdf`, `${current.name}.pdf`)
+      if (!isSystemAdmin || current.status !== 'published') {
+        const blob = await requestBlob(`/templates/${current.id}/pdf?inline=1`)
+        const url = URL.createObjectURL(blob)
+        window.open(url, '_blank', 'noopener,noreferrer')
+        setTimeout(() => URL.revokeObjectURL(url), 120000)
+        message.info('已打开链接预览；为避免印刷版本误差，仅系统管理员可导出已发布的正式题卡，建议通知管理员操作。')
+        return
+      }
+      await download(`/templates/${current.id}/pdf`, `${sanitizeExportFilename(current.name, '答题卡')}.pdf`)
     } catch (e) { message.error((e as Error).message) }
     finally { setSaveAction('') }
   }
@@ -587,10 +600,18 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       }
       await Promise.all([templates.reload(), groups.reload()])
     } catch (e) {
-      if (publish) {
-        modal.warning({ title: '暂无法发布题卡', content: (e as Error).message })
+      const rawMsg = (e as Error).message || '操作失败'
+      const issueLines = rawMsg.split(/[；;\n]+/).map(s => s.trim()).filter(Boolean)
+      if (publish || issueLines.length > 1) {
+        modal.warning({
+          title: publish ? '暂无法发布题卡' : '保存校验未通过',
+          width: 560,
+          content: issueLines.length > 1
+            ? <ul className="validation-issues">{issueLines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+            : rawMsg,
+        })
       } else {
-        message.error((e as Error).message)
+        message.error(rawMsg)
       }
     }
     finally { setSaveAction('') }
@@ -742,7 +763,13 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
           <TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
             onCreated={async template => { await Promise.all([templates.reload(), groups.reload()]); load(template, true) }}
             renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{ items: [
-              ...(canExportTemplatePdf(value, groupId) ? [{ key: 'export-pdf', label: '导出题卡 PDF', icon: <DownloadOutlined />, disabled: saving || (!readOnly && !!draftConflict), onClick: exportPaper }] : []),
+              ...(canExportTemplatePdf(value, groupId) ? [{
+                key: 'export-pdf',
+                label: canDirectExportPdf ? '导出正式题卡 PDF' : '链接预览 PDF（正式导出请通知管理员）',
+                icon: canDirectExportPdf ? <DownloadOutlined /> : <EyeOutlined />,
+                disabled: saving || (!readOnly && !!draftConflict),
+                onClick: exportPaper,
+              }] : []),
               ...(canExportTemplatePdf(value, groupId) ? [{ type: 'divider' as const }] : []),
               { key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)) },
               { key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave },

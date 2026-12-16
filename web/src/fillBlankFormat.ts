@@ -28,7 +28,7 @@ export type FillBlankConfig = {
   items: FillBlankItem[]
 }
 
-export type BlankCardKind = 'question' | 'text' | 'line'
+export type BlankCardKind = 'question' | 'text' | 'line' | 'gap'
 
 export type BlankCard = {
   id: string
@@ -207,6 +207,14 @@ export const makePureLineCard = (lengthMm = 26): BlankCard => ({
   suffixText: '',
 })
 
+export const makeGapCard = (lengthMm = 8): BlankCard => ({
+  id: crypto.randomUUID(),
+  kind: 'gap',
+  prefixText: '',
+  lengthMm,
+  suffixText: '',
+})
+
 export function autoPackBlankRows(
   config: BlankTreeConfig,
   availableWidthMm = 180,
@@ -231,7 +239,9 @@ export function autoPackBlankRows(
       const label = labels.get(card.id) || ''
       const firstPrefix = idx === 0 && prefix ? prefix : ''
       let cardWidthMm = 0
-      if (kind === 'text') {
+      if (kind === 'gap') {
+        cardWidthMm = Math.max(1, Math.min(200, Number(card.lengthMm) || 8))
+      } else if (kind === 'text') {
         cardWidthMm = estimatePrefixWidthPt(`${firstPrefix}${card.text || ''}`, fontSize) * ptToMm
       } else {
         const textWidthMm = estimatePrefixWidthPt(`${firstPrefix}${label}${card.prefixText || ''}${card.suffixText || ''}`, fontSize) * ptToMm
@@ -239,7 +249,8 @@ export function autoPackBlankRows(
         cardWidthMm = textWidthMm + lineMm
       }
       const prevCard = currentCards[currentCards.length - 1]
-      const rawGap = prevCard ? (prevCard.gapAfterMm ?? config.itemGapMm ?? 4) : 0
+      const prevIsGap = (prevCard?.kind || 'question') === 'gap'
+      const rawGap = prevCard && !prevIsGap && kind !== 'gap' ? (prevCard.gapAfterMm ?? config.itemGapMm ?? 0) : 0
       const gapMm = currentCards.length ? Math.max(0, Math.min(200, Number(rawGap) || 0)) : 0
 
       if (currentCards.length > 0 && usedMm + gapMm + cardWidthMm > usableMm) {
@@ -251,7 +262,7 @@ export function autoPackBlankRows(
         usedMm += gapMm + cardWidthMm
       }
 
-      if (kind !== 'text' && card.fillEnd) {
+      if (kind !== 'text' && kind !== 'gap' && card.fillEnd) {
         rows.push({ id: crypto.randomUUID(), cards: currentCards })
         currentCards = []
         usedMm = 0
@@ -316,7 +327,7 @@ export function extractBlankTreeQuestionNumbers(config: BlankTreeConfig): Detect
     for (const row of group.rows) {
       for (const card of row.cards) {
         const kind = card.kind || 'question'
-        if (kind === 'text') continue
+        if (kind === 'text' || kind === 'gap') continue
         if (kind === 'line') {
           const customRaw = (card.customLabel || '').replace(/[.。．、:：\s\u00a0]+$/g, '').trim()
           const customParsed = customRaw ? parseFlexibleQuestionNumber(customRaw) : null
@@ -355,7 +366,7 @@ export function createInitialBlankTree(
     defaultLengthMm,
     lineHeightPt: 30,
     afterPt: 4,
-    itemGapMm: 4,
+    itemGapMm: 0,
     hangIndent: true,
   }
 
@@ -457,7 +468,7 @@ export function computeTreeLabels(config: BlankTreeConfig): Map<string, string> 
     for (const row of group.rows) {
       for (const card of row.cards) {
         const kind = card.kind || 'question'
-        if (kind === 'text') {
+        if (kind === 'text' || kind === 'gap') {
           map.set(card.id, '')
           continue
         }
@@ -517,6 +528,10 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
         if (config.mode === 'hierarchical' && rowIdxInGroup === 0 && cardIdx === 0 && prefix) {
           parts.push(escapeHtml(prefix))
         }
+        if (kind === 'gap') {
+          parts.push(inlineGapHtml(card.lengthMm || 8))
+          return parts.join('')
+        }
         if (kind === 'text') {
           if (card.text) parts.push(escapeHtml(card.text))
           return parts.join('')
@@ -532,8 +547,12 @@ export function buildTreeFillBlankHtml(config: BlankTreeConfig, baseFontSizePt =
       chunks.forEach((chunk, idx) => {
         bodyParts.push(chunk)
         if (idx < chunks.length - 1) {
-          const gapMm = row.cards[idx]?.gapAfterMm ?? config.itemGapMm ?? 4
-          bodyParts.push(inlineGapHtml(gapMm))
+          const curKind = row.cards[idx]?.kind || 'question'
+          const nextKind = row.cards[idx + 1]?.kind || 'question'
+          if (curKind !== 'gap' && nextKind !== 'gap') {
+            const gapMm = row.cards[idx]?.gapAfterMm ?? config.itemGapMm ?? 0
+            if (gapMm > 0) bodyParts.push(inlineGapHtml(gapMm))
+          }
         }
       })
       return `<p data-line-leading="${leading}" style="${styles.join('; ')}">${bodyParts.join('')}</p>`

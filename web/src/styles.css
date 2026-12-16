@@ -156,7 +156,60 @@
 .topbar-notify-btn{display:inline-flex!important;align-items:center;gap:6px}
 .topbar-notify-btn.has-count{border-color:#ffccc7;background:#fff7f6}
 .topbar-notify-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#ff4d4f;color:#fff;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
-.entity-toolbar .ant-space,.ant-card-extra .ant-space,.ant-table-cell .ant-space{align-items:center}
+.entity-toolbar .ant-space,.ant-card-extra .ant-space,.ant-table-cell .ant-space:not(.ant-space-vertical){align-items:center}
+.ant-table-cell .ant-space-vertical{align-items:flex-start!important;width:100%}
+.ant-table-cell .ant-space-vertical>.ant-space-item{max-width:100%}
+
+/* Global Server Load & Client Latency Indicator */
+.load-indicator-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;border:1px solid #d9e2ec;background:#f8fafc;color:#1e293b;font-size:12px;font-weight:500;cursor:pointer;line-height:1;white-space:nowrap}
+.load-indicator-pill:hover{border-color:#93c5fd;background:#eff6ff}
+.load-indicator-pill.is-compact{height:24px;padding:0 7px;gap:4px;font-size:11px}
+.load-indicator-pill.is-medium{border-color:#fcd34d;background:#fffbeb;color:#92400e}
+.load-indicator-pill.is-high{border-color:#fca5a5;background:#fef2f2;color:#b91c1c}
+.load-pill-sep{color:#94a3b8}
+.load-pill-ms{font-variant-numeric:tabular-nums;color:#475569;font-size:11.5px}
+.load-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.load-dot.is-fast{background:#16a34a;box-shadow:0 0 0 2px rgba(22,163,74,.18)}
+.load-dot.is-normal{background:#10b981;box-shadow:0 0 0 2px rgba(16,185,129,.18)}
+.load-dot.is-light{background:#0284c7;box-shadow:0 0 0 2px rgba(2,132,199,.18)}
+.load-dot.is-medium{background:#d97706;box-shadow:0 0 0 2px rgba(217,119,6,.22)}
+.load-dot.is-high{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.28);animation:load-pulse 1.3s ease-in-out infinite}
+.load-dot.is-unknown{background:#94a3b8}
+@keyframes load-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.25);opacity:.65}}
+.load-detail-panel{width:296px;display:flex;flex-direction:column;gap:10px}
+.load-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.load-detail-diagnosis{font-size:12.5px;padding:8px 10px;border-radius:6px;line-height:1.45}
+.load-detail-diagnosis.is-success{background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
+.load-detail-diagnosis.is-info{background:#f0f9ff;color:#075985;border:1px solid #bae6fd}
+.load-detail-diagnosis.is-warning{background:#fffbeb;color:#92400e;border:1px solid #fde68a}
+.load-detail-diagnosis.is-error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
+.load-metrics-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.load-metric-cell{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.load-metric-cell span{font-size:11px;color:#64748b}
+.load-metric-cell strong{font-size:15px;color:#0f172a;font-variant-numeric:tabular-nums}
+.load-detail-foot{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#475569;padding-top:4px;border-top:1px solid #f1f5f9}
+
+/* Dashboard Server Load & Ongoing Exams */
+.dash-load-card{border-radius:10px!important}
+.dash-load-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dash-load-left{display:flex;align-items:center;gap:10px;min-width:0}
+.dash-load-title{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dash-load-metrics{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.dash-load-chip{display:flex;flex-direction:column;gap:1px;padding:4px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px}
+.dash-load-chip span{font-size:11px;color:#64748b}
+.dash-load-chip strong{font-size:13px;color:#0f172a;font-variant-numeric:tabular-nums}
+.dash-ongoing-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.dash-ongoing-item{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:9px;border:1px solid #dbe5f0;background:#ffffff;color:inherit;text-decoration:none;transition:border-color .15s ease,box-shadow .15s ease}
+.dash-ongoing-item:hover{border-color:#60a5fa;box-shadow:0 3px 10px rgba(37,99,235,.08);color:inherit}
+.dash-ongoing-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dash-ongoing-name{font-size:14px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dash-ongoing-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#64748b;font-variant-numeric:tabular-nums}
+
+/* Compact Admin Audit Log Table */
+.audit-compact-table .ant-table-thead>tr>th{padding:5px 8px!important;font-size:12px}
+.audit-compact-table .ant-table-tbody>tr>td{padding:4px 8px!important;font-size:12.5px;line-height:1.35}
+.audit-compact-table .ant-btn{height:22px;padding:0 6px;font-size:12px}
+.audit-compact-table .ant-tag{font-size:11.5px;line-height:18px;padding-inline:5px;margin-inline-end:0}
 .entity-toolbar .ant-btn,.ant-card-extra .ant-btn{display:inline-flex;align-items:center;justify-content:center}
 .ant-table-cell .ant-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle}
 @media(hover:hover) and (pointer:fine){.workspace-entry:hover,.recent-exam-card:hover{border-color:#8db8ff;background:#fbfcfe}.recent-exam-card:hover .recent-exam-card-arrow{transform:translateX(2px);color:#0866ff}}

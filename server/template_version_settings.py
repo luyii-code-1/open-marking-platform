@@ -70,23 +70,26 @@ def read_settings(db) -> dict:
 
 
 def build_export_stamp_text(settings: dict, stamp: dict) -> str:
+    """Format a compact short-commit-style sheet record stamp (e.g. r2v3-a1b2c3d4)."""
     prefix = str((settings or {}).get('pdf_stamp_prefix') or '').strip()
     status_label = str((stamp or {}).get('status_label') or '').strip()
     version_number = (stamp or {}).get('version_number')
-    code = str((stamp or {}).get('code') or '').strip().upper()
-    ts = float((stamp or {}).get('exported_at') or time.time())
-    dt_text = datetime.fromtimestamp(ts, tz=_CN_TZ).strftime('%Y-%m-%d %H:%M')
+    code = str((stamp or {}).get('code') or '').strip().lower()
 
-    parts = []
-    if status_label:
-        parts.append(status_label)
-    if version_number is not None:
-        parts.append(f'V{version_number}')
-    if code:
-        parts.append(f'#{code}')
-    parts.append(dt_text)
-    core = '版次标识：' + ' · '.join(parts)
-    return f'{prefix} · {core}' if prefix else core
+    rev_tag = ''
+    m_pub = re.search(r'正式版\s*R(\d+)', status_label)
+    m_hist = re.search(r'历史版\s*R(\d+)', status_label)
+    if m_pub:
+        rev_tag = f'r{m_pub.group(1)}'
+    elif m_hist:
+        rev_tag = f'h{m_hist.group(1)}'
+    else:
+        rev_tag = 'd'
+
+    ver_tag = f'v{version_number}' if version_number is not None else ''
+    head = f'{rev_tag}{ver_tag}' if rev_tag != 'd' else (f'd-{ver_tag}' if ver_tag else 'd')
+    core = f'{head}-{code}' if code else head
+    return f'{prefix}-{core}' if prefix else core
 
 
 def _snapshot_stats(db) -> dict:

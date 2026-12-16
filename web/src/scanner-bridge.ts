@@ -11,8 +11,24 @@ const events = new EventTarget()
 
 export const hasScannerHost = !!native
 
+export type ExitCheckPayload = {
+  kind: 'busy' | 'pending' | 'error'
+  title: string
+  message: string
+}
+
 native?.addEventListener('message', ({ data }) => {
   if (data?.event === 'pendingTasks' && data.protocol === scannerProtocol) { events.dispatchEvent(new Event('pendingTasks')); return }
+  if (data?.event === 'exitCheck' && data.protocol === scannerProtocol) {
+    events.dispatchEvent(new CustomEvent<ExitCheckPayload>('exitCheck', {
+      detail: {
+        kind: data.kind === 'busy' || data.kind === 'pending' ? data.kind : 'error',
+        title: String(data.title || '扫描台退出检查'),
+        message: String(data.message || ''),
+      },
+    }))
+    return
+  }
   if (data?.event === 'changed' && data.protocol === scannerProtocol) { events.dispatchEvent(new Event('change')); return }
   const request = pending.get(data?.id)
   if (!request) return
@@ -50,4 +66,13 @@ export function watchScanner(callback: () => void) {
 export function watchPendingTasks(callback: () => void) {
   events.addEventListener('pendingTasks', callback)
   return () => events.removeEventListener('pendingTasks', callback)
+}
+
+export function watchExitCheck(callback: (payload: ExitCheckPayload) => void) {
+  const listener = (event: Event) => {
+    const detail = (event as CustomEvent<ExitCheckPayload>).detail
+    if (detail) callback(detail)
+  }
+  events.addEventListener('exitCheck', listener)
+  return () => events.removeEventListener('exitCheck', listener)
 }

@@ -4,7 +4,7 @@ import { Alert, App, Card, Descriptions, Drawer, Input, InputNumber, Modal, Radi
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
-import { AssetImage } from './components'
+import { LazySheetTrigger } from './LazySheetModal'
 import { ListActionButton, ListActionGroup, ListMoreMenu } from './ListActions'
 import { ApiError, announceChanges, send, useResource } from './api'
 import {
@@ -1009,9 +1009,11 @@ export function ReviewRecords({
                   <Space direction="vertical" size={10} style={{ width: '100%' }}>
                     <Typography.Text strong>{forceTarget.candidate_number} · 第 {forceTarget.question_label} 题</Typography.Text>
                     {forceTarget.answer_image_url && (
-                      <div style={{ maxHeight: 320, overflow: 'auto' }}>
-                        <AssetImage src={forceTarget.answer_image_url} />
-                      </div>
+                      <LazySheetTrigger
+                        title={`${forceTarget.candidate_number} · 第 ${forceTarget.question_label} 题作答原图`}
+                        buttonLabel="点击全屏查看作答原图"
+                        pages={[{ key: forceTarget.id, label: '作答原图', src: forceTarget.answer_image_url }]}
+                      />
                     )}
                     <Space wrap>
                       <label htmlFor="review-final-score">采用分</label>

@@ -220,6 +220,30 @@ export function cleanHtml(value: string, options: { baseFontSize?: number; conve
       text.replaceWith(fragment)
     }
   }
+  // Preserve consecutive, leading/trailing, and atomic-adjacent spaces using non-breaking spaces
+  // so browser HTML serialization & PDF rendering never collapse user-typed spaces.
+  const spaceWalker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+  const spaceTexts: Text[] = []
+  while (spaceWalker.nextNode()) spaceTexts.push(spaceWalker.currentNode as Text)
+  const isAtomicEl = (node: Node | null) =>
+    node instanceof Element &&
+    (node.hasAttribute('data-answer-line') || node.hasAttribute('data-enclosed-text') || node.hasAttribute('data-inline-gap') || node.tagName === 'BR')
+  for (const text of spaceTexts) {
+    if (text.parentElement?.closest('[data-answer-line],[data-enclosed-text],[data-inline-gap]')) continue
+    let data = text.data
+    if (!data.includes(' ')) continue
+    // Replace runs of 2+ ASCII spaces with alternating NBSP + space to preserve exact count while allowing wrap
+    data = data.replace(/ {2,}/g, match => '\u00a0'.repeat(match.length - 1) + ' ')
+    // Preserve leading space at block start or immediately after atomic element / <br>
+    if (data.startsWith(' ') && (!text.previousSibling || isAtomicEl(text.previousSibling))) {
+      data = '\u00a0' + data.slice(1)
+    }
+    // Preserve trailing space at block end or immediately before atomic element / <br>
+    if (data.endsWith(' ') && (!text.nextSibling || isAtomicEl(text.nextSibling))) {
+      data = data.slice(0, -1) + '\u00a0'
+    }
+    if (data !== text.data) text.data = data
+  }
   return doc.body.innerHTML
 }
 

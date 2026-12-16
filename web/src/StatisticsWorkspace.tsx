@@ -9,7 +9,8 @@ import { MultipleRecordSelect } from './RecordSelect'
 import { FilterSummaryBar, sanitizeExportFilename, type FilterChip } from './ReportToolkit'
 import { ClassTags } from './SchoolTags'
 import { MultiTagPicker } from './TagPicker'
-import { announceChanges, download, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
+import { announceChanges, download, request, requestBlob, send, useResource, type ExternalMode, type Row, type Template } from './api'
+import { useReviewWorkspace } from './ReviewWorkspace'
 import { useUnsavedChanges } from './useNavigation'
 import { Scans } from './Management'
 import { DraftSaver } from './draftSaver'
@@ -147,12 +148,30 @@ function StatisticsCard({ endpoint, name, initial, refresh }: { endpoint: string
       options: q.options, title: q.title || '', key: 'published-' + i })) ?? []
     : questions
   const locked = scanLocked || busy
+  const { user } = useReviewWorkspace()
+  const isSystemAdmin = user.role === 'admin'
+  const canExportPublishedCard = isSystemAdmin && !draft && activeTemplate?.status === 'published'
+  async function handleCardPdf() {
+    try {
+      if (canExportPublishedCard && activeTemplate) {
+        await download(`/templates/${activeTemplate.id}/pdf`, `${sanitizeExportFilename(name, '统计题卡')}.pdf`)
+        return
+      }
+      const path = draft ? `${endpoint}/preview` : `/templates/${activeTemplate!.id}/pdf?inline=1`
+      const blob = await requestBlob(path)
+      const url = URL.createObjectURL(blob)
+      window.open(url, '_blank', 'noopener,noreferrer')
+      setTimeout(() => URL.revokeObjectURL(url), 120000)
+      message.info('已打开链接预览；为避免版本误差，正式印刷版仅限管理员发布题卡后导出，建议通知管理员操作。')
+    } catch (error) {
+      message.error((error as Error).message)
+    }
+  }
   const design = <Card title="统计题卡" extra={<Space wrap>
     {activeTemplate && !activeTemplate.external_sheet && <Tag color="green">第 {activeTemplate.revision} 版 · {activeTemplate.sides === 2 ? '双面' : '单面'}</Tag>}
     {draft && <Tag>草稿</Tag>}
     {!scanLocked && <Button disabled={!questions.length} loading={busy} onClick={() => save(false)}>保存草稿</Button>}
-    <Button icon={<DownloadOutlined />} disabled={(!scanLocked && dirty) || (!draft && (!activeTemplate || !!activeTemplate.external_sheet))} onClick={() =>
-      download(draft ? endpoint + '/preview' : `/templates/${activeTemplate!.id}/pdf`, `${name}.pdf`).catch(error => message.error(error.message))}>{draft ? '下载草稿预览' : '下载打印题卡'}</Button>
+    <Button icon={<DownloadOutlined />} disabled={(!scanLocked && dirty) || (!draft && (!activeTemplate || !!activeTemplate.external_sheet))} onClick={() => void handleCardPdf()}>{canExportPublishedCard ? '导出打印题卡' : '链接预览 PDF'}</Button>
     {!scanLocked && <Popconfirm title={card.template ? '发布新版统计题卡？' : '发布统计题卡？'}
       description="正式扫描开始后锁定题目配置。" onConfirm={() => save(true)}>
       <Button type="primary" disabled={!questions.length || !!card.template && !card.draft && !dirty} loading={busy}>发布题卡</Button>
@@ -280,8 +299,19 @@ function StatisticsExternalDesigner({ groupId, name, savedDraft, published, lock
     } catch (error) { message.error((error as Error).message) }
     finally { setBusy(false) }
   }
+  const { user } = useReviewWorkspace()
+  const canExportPublishedExternal = user.role === 'admin' && value.status === 'published'
   function downloadCard() {
-    void download(`/templates/${value.id}/pdf`, `${value.name}.pdf`).catch(error => message.error(error.message))
+    if (canExportPublishedExternal) {
+      void download(`/templates/${value.id}/pdf`, `${sanitizeExportFilename(value.name, '兼容题卡')}.pdf`).catch(error => message.error(error.message))
+      return
+    }
+    void requestBlob(`/templates/${value.id}/pdf?inline=1`).then(blob => {
+      const url = URL.createObjectURL(blob)
+      window.open(url, '_blank', 'noopener,noreferrer')
+      setTimeout(() => URL.revokeObjectURL(url), 120000)
+      message.info('已打开链接预览；为避免版本误差，正式印刷版仅限管理员发布题卡后导出，建议通知管理员操作。')
+    }).catch(error => message.error(error.message))
   }
   return <Space direction="vertical" size={12} style={{ width: '100%' }}>
     <Card size="small"><Space wrap>

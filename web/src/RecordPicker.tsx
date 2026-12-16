@@ -6,15 +6,15 @@ import {download} from './api'
 import {filterRecords,type FilterField,type FilterValues} from './recordFilters'
 import './recordPicker.css'
 
-export type {FilterField} from './recordFilters'
+export type {FilterField, FilterValues} from './recordFilters'
 type Importer={templateUrl:string;templateName:string;upload:(file:File)=>Promise<string[]>}
-export function RecordPicker<T extends object>({open,onClose,title,records,columns,fields=[],recordFilter,value,onChange,label,rowKey='id',loading=false,importer,extra,multiple=true}: {
-  open:boolean;onClose:()=>void;title:string;records:readonly T[];columns:TableColumnsType<T>;fields?:FilterField<T>[]
+export function RecordPicker<T extends object>({open,onClose,title,records,columns,fields=[],defaultFilters,recordFilter,value,onChange,label,rowKey='id',loading=false,importer,extra,multiple=true}: {
+  open:boolean;onClose:()=>void;title:string;records:readonly T[];columns:TableColumnsType<T>;fields?:FilterField<T>[];defaultFilters?:FilterValues
   value:string[];onChange:(ids:string[])=>void;label?:(row:T)=>ReactNode;rowKey?:string;loading?:boolean;importer?:Importer;extra?:ReactNode;multiple?:boolean;recordFilter?:(row:T)=>boolean
 }){
   const [checked,setChecked]=useState<string[]>([]),[filters,setFilters]=useState<FilterValues>({}),[query,setQuery]=useState(''),[searchField,setSearchField]=useState(''),[onlySelected,setOnlySelected]=useState(false),[importing,setImporting]=useState(false),[error,setError]=useState('')
   const {message}=App.useApp(),key=(row:T)=>String((row as Record<string,unknown>)[rowKey]),byId=new Map(records.map(row=>[key(row),row]))
-  useEffect(()=>{if(open){setChecked(value);setFilters({});setQuery('');setSearchField('');setOnlySelected(false);setError('')}},[open])
+  useEffect(()=>{if(open){setChecked(value);const initial:FilterValues={};if(defaultFilters){for(const [k,vals] of Object.entries(defaultFilters)){if(vals&&vals.length)initial[k]=[...vals]}}setFilters(initial);setQuery('');setSearchField('');setOnlySelected(false);setError('')}},[open])
   const eligible=recordFilter?records.filter(recordFilter):records
   const filtered=filterRecords(eligible,fields,filters,query,searchField),rows=onlySelected?filtered.filter(row=>checked.includes(key(row))):filtered
   function remove(id:string){setChecked(current=>current.filter(v=>v!==id))}

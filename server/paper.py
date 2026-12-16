@@ -283,6 +283,8 @@ def validate(template):
                 if auto_dist_html is not None
                 else (rcfg['content_html'] if rcfg is not None else (question.get('content_html') if not question.get('parts') and region_index == 0 else ''))
             )
+            from .subjective_layout import trim_note_html
+            check_html = trim_note_html(check_html) if check_html else ''
             if check_html and not question.get('parts') and (rcfg is not None or region_index == 0):
                 from .objective_groups import subjective_header_height
                 show_num = rcfg['show_number'] if rcfg is not None else question.get('show_number', True)

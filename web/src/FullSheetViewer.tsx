@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Drawer, Empty, Segmented, Space, Typography } from 'antd'
-import { ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { Alert, Empty, Modal, Segmented, Space, Spin, Typography } from 'antd'
+import { CompressOutlined, RotateRightOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 import { request, requestBlob } from './api'
 import { validatePage } from './reviewImages'
@@ -98,6 +98,7 @@ export function FullSheetViewer({
   const [pages, setPages] = useState<RedactedPage[]>([])
   const [activeIdx, setActiveIdx] = useState(0)
   const [zoom, setZoom] = useState(1)
+  const [rotate, setRotate] = useState(0)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
   const urlsRef = useRef<string[]>([])
@@ -111,6 +112,7 @@ export function FullSheetViewer({
     setLoading(true)
     setError('')
     setZoom(1)
+    setRotate(0)
     setPan({ x: 0, y: 0 })
     setActiveIdx(0)
     void (async () => {
@@ -160,29 +162,37 @@ export function FullSheetViewer({
   const current = pages[activeIdx]
 
   return (
-    <Drawer
-      title="全卷"
-      width="min(960px, 94vw)"
+    <Modal
+      title="查看全卷（已脱敏）"
+      width="100vw"
+      style={{ top: 0, maxWidth: '100vw', paddingBottom: 0 }}
+      styles={{
+        content: { borderRadius: 0, minHeight: '100vh', display: 'flex', flexDirection: 'column', padding: '12px 16px' },
+        body: { flex: 1, display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, overflow: 'hidden' },
+      }}
       open={open}
-      onClose={onClose}
+      footer={null}
+      onCancel={onClose}
       afterOpenChange={nextOpen => {
         if (!nextOpen) afterClose?.()
       }}
-      destroyOnClose
+      destroyOnHidden
     >
-      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
         <Alert
           type="info"
           showIcon
           message="此全卷仅用于辅助结合上下文判卷，浏览器已在本地将姓名、准考证号与条码区域覆盖隐藏。"
         />
         {error && <Alert type="error" showIcon message={error} />}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 0 }}>
           {pages.length > 1 ? (
             <Segmented
               value={activeIdx}
               onChange={value => {
                 setActiveIdx(Number(value))
+                setZoom(1)
+                setRotate(0)
                 setPan({ x: 0, y: 0 })
               }}
               options={pages.map((p, idx) => ({
@@ -193,27 +203,34 @@ export function FullSheetViewer({
           ) : (
             <Typography.Text type="secondary">{current ? '单面答卷' : ''}</Typography.Text>
           )}
-          <Space size={4}>
-            <Button size="small" icon={<ZoomOutOutlined />} onClick={() => setZoom(z => Math.max(0.5, z - 0.25))} />
-            <Button size="small" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>{Math.round(zoom * 100)}%</Button>
-            <Button size="small" icon={<ZoomInOutlined />} onClick={() => setZoom(z => Math.min(3.5, z + 0.25))} />
+          <Space size={6} wrap>
+            <Button size="small" icon={<ZoomOutOutlined />} onClick={() => setZoom(z => Math.max(0.5, Number((z - 0.25).toFixed(2))))}>缩小</Button>
+            <Button size="small" icon={<CompressOutlined />} onClick={() => { setZoom(1); setRotate(0); setPan({ x: 0, y: 0 }) }}>{Math.round(zoom * 100)}% 复位</Button>
+            <Button size="small" icon={<ZoomInOutlined />} onClick={() => setZoom(z => Math.min(4, Number((z + 0.25).toFixed(2))))}>放大</Button>
+            <Button size="small" icon={<RotateRightOutlined />} onClick={() => setRotate(r => (r + 90) % 360)}>旋转 90°</Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>滚轮缩放 · 拖拽平移</Typography.Text>
           </Space>
         </div>
         <div
           style={{
+            flex: 1,
             position: 'relative',
             width: '100%',
-            height: 'min(72vh, 760px)',
+            minHeight: 'calc(100vh - 178px)',
             overflow: 'hidden',
-            border: '1px solid var(--border-subtle, #e2e8f0)',
             borderRadius: 8,
-            background: '#f8fafc',
+            background: '#0f172a',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: drag.current ? 'grabbing' : 'grab',
             userSelect: 'none',
             touchAction: 'none',
+          }}
+          onWheel={e => {
+            e.preventDefault()
+            const delta = e.deltaY < 0 ? 0.2 : -0.2
+            setZoom(z => Math.min(4, Math.max(0.5, Number((z + delta).toFixed(2)))))
           }}
           onPointerDown={e => {
             drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }
@@ -227,7 +244,7 @@ export function FullSheetViewer({
           onPointerCancel={() => { drag.current = null }}
         >
           {loading ? (
-            <Empty description="正在加载全卷…" />
+            <Spin size="large" tip="正在加载脱敏全卷…" />
           ) : current ? (
             <img
               src={current.url}
@@ -237,15 +254,17 @@ export function FullSheetViewer({
                 maxWidth: '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                background: '#ffffff',
+                boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg)`,
                 transformOrigin: 'center center',
               }}
             />
           ) : (
-            !error && <Empty description="暂无全卷图像" />
+            !error && <Empty description={<span style={{ color: '#cbd5e1' }}>暂无全卷图像</span>} />
           )}
         </div>
-      </Space>
-    </Drawer>
+      </div>
+    </Modal>
   )
 }

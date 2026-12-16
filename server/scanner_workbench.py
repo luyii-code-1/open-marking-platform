@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.exceptions import UnsupportedAlgorithm
 from . import db as database
-from .db import connect, find, get, put
+from .db import add_audit, connect, find, get, mark_db_dirty, objects, put
 from .dependencies import admin, is_manager, require, scan_admin
 from .scanner_auth import active, decode, encode, public, require_client_protocol
 from .site_domain_settings import public_origin
@@ -37,6 +37,88 @@ def revoke_device(identifier:str,body:dict|None=None,current=Depends(admin)):
         for session in find(db,'scanner-sessions',device_id=identifier):
             if not session.get('revoked'):session['revoked']=True;put(db,'scanner-sessions',session,current['id'])
         return public(put(db,'scanner-devices',device,current['id']))
+
+
+@router.delete('/devices/{identifier}')
+def delete_revoked_device(identifier:str,current=Depends(admin)):
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        device=require(db,identifier,'scanner-devices')
+        if current['role']!='admin' and device.get('owner_id')!=current['id']:
+            raise HTTPException(403,'仅可删除本人授权的扫描设备记录')
+        if not device.get('revoked'):
+            raise HTTPException(409,'仅可删除已取消授权的扫描设备记录，请先取消授权')
+        for session in find(db,'scanner-sessions',device_id=identifier):
+            if not session.get('revoked'):
+                session['revoked']=True
+                put(db,'scanner-sessions',session,current['id'])
+        db.execute('UPDATE objects SET deleted=1 WHERE id=?',(identifier,))
+        add_audit(db,current['id'],'delete',identifier,{'label':device.get('label'),'fingerprint':device.get('fingerprint')})
+        mark_db_dirty(db,'scanner-devices')
+        return {'deleted':True,'id':identifier}
+
+
+@router.get('/overview-24h')
+def scanner_overview_24h(group_id:str|None=None,current=Depends(admin)):
+    """Return 24-hour scanning, exception, resolved, and pending counts."""
+    cutoff = time.time() - 86400
+    with connect() as db:
+        db.execute('BEGIN')
+        batches = objects(db, 'scan-batches')
+        if group_id:
+            batches = [b for b in batches if b.get('group_id') == group_id]
+        batch_ids = {b['id'] for b in batches}
+        pages = objects(db, 'pages')
+        if group_id:
+            pages = [p for p in pages if p.get('batch_id') in batch_ids]
+        page_created = {}
+        if pages:
+            ids = [p['id'] for p in pages]
+            for row in db.execute(
+                """SELECT object_id, EXTRACT(EPOCH FROM MAX(created::timestamp AT TIME ZONE 'UTC')) AS ts
+                   FROM audit WHERE object_id=ANY(?::text[]) AND action IN ('create','update')
+                   GROUP BY object_id""",
+                (ids,),
+            ):
+                if row['ts'] is not None:
+                    page_created[row['object_id']] = float(row['ts'])
+        scanned_24h = 0
+        for p in pages:
+            if p.get('excluded'):
+                continue
+            ts = p.get('created_at') or p.get('uploaded_at') or page_created.get(p['id']) or 0
+            if float(ts) >= cutoff:
+                scanned_24h += 1
+        excs = objects(db, 'exceptions')
+        if group_id:
+            excs = [e for e in excs if e.get('group_id') == group_id or e.get('batch_id') in batch_ids]
+        exceptions_24h = 0
+        resolved_24h = 0
+        pending_24h = 0
+        pending_total = 0
+        for e in excs:
+            det = float(e.get('detected_at') or e.get('created_at') or 0)
+            res = float(e.get('resolved_at') or 0)
+            is_open = e.get('status') == 'open'
+            if is_open:
+                pending_total += 1
+            if det >= cutoff:
+                exceptions_24h += 1
+                if is_open:
+                    pending_24h += 1
+            if e.get('status') == 'resolved' and res >= cutoff:
+                resolved_24h += 1
+        return {
+            'window_hours': 24,
+            'group_id': group_id,
+            'scanned_24h': scanned_24h,
+            'exceptions_24h': exceptions_24h,
+            'resolved_24h': resolved_24h,
+            'pending_24h': pending_24h,
+            'pending_total': pending_total,
+            'total_pages': sum(1 for p in pages if not p.get('excluded')),
+            'active_batches': sum(1 for b in batches if b.get('status') != 'paired'),
+        }
 
 
 def distribution(variant='webview2'):

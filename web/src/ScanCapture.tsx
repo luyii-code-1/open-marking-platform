@@ -8,7 +8,7 @@ import {TagPicker} from './TagPicker'
 import {describeStatus,download,request,send,useResource,type Row} from './api'
 import {HierarchyPicker} from './HierarchyPicker'
 import {ErrorNotice} from './EntityTable'
-import {AssetImage} from './components'
+import {FullscreenSheetModal} from './LazySheetModal'
 import {cardScopeLabel,examPath,groupGradeIds,readLocation,unassignedGrade} from './examNavigation'
 import {rowNavigation} from './rowNavigation'
 
@@ -116,6 +116,11 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
           options={[{value:'',label:'单位合计'},...gradeIds.map(id=>({value:id,label:gradeName(id)||'年级'}))]}/>
       </Space>
     </Modal>
-    <Modal width={900} open={!!preview} onCancel={()=>setPreview(null)} footer={null} title="扫描原图">{preview?.image_url?<AssetImage src={preview.image_url}/>:<Empty description="服务器尚未提供此页面图像"/>}</Modal>
+    <FullscreenSheetModal
+      open={!!preview}
+      title={preview ? `扫描原图 · ${preview.side === 'back' ? '背面' : '正面'} · 序号 ${preview.sequence ?? ''}` : '扫描原图'}
+      pages={preview?.image_url ? [{ key: preview.id, label: preview.side === 'back' ? '背面' : '正面', src: preview.image_url }] : []}
+      onClose={() => setPreview(null)}
+    />
   </Space>
 }

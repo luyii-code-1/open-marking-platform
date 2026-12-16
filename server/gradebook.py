@@ -305,7 +305,12 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     }
             for number, score in row['scores'].items():
                 key = g['id']+':'+str(number)
-                question_columns[key] = subject['name']+' / '+g['name']+' / 第'+str(number)+'题'
+                if len(groups) == 1:
+                    question_columns[key] = '第' + str(number) + '题'
+                elif len(subject_columns) <= 1 and len({gr['subject_id'] for gr in groups}) <= 1:
+                    question_columns[key] = f"{g['name']}-第{number}题"
+                else:
+                    question_columns[key] = f"{subject['name']}-第{number}题"
                 student['_item_keys'].setdefault(subject['id'], set()).add(key)
                 student[key] = score
     if view == 'totals':
@@ -419,6 +424,27 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
     version = hashlib.sha256(json.dumps([cols,values],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     if format:
         if preview_version != version:raise HTTPException(409,'成绩或导出条件已变化，请重新预览')
-        return table_response(ExportTable('选项分布' if view=='options' else '小题分' if view=='items' else '概览成绩',[c['label'] for c in cols],([r.get(c['key']) for c in cols] for r in data['rows'])),'exam-results',format)
+        from .export_tables import sanitize_export_filename
+        view_label = '选项分布' if view == 'options' else '小题分' if view == 'items' else '概览成绩'
+        name_parts = [data.get('project_name') or '成绩']
+        if subject_id or group_id:
+            with connect() as db:
+                if subject_id:
+                    subj_obj = get(db, subject_id, 'subjects')
+                    if subj_obj and subj_obj.get('name'):
+                        name_parts.append(subj_obj['name'])
+                if group_id:
+                    grp_obj = get(db, group_id, 'groups')
+                    if grp_obj:
+                        if not subject_id and grp_obj.get('subject_id'):
+                            subj_obj = get(db, grp_obj['subject_id'], 'subjects')
+                            if subj_obj and subj_obj.get('name'):
+                                name_parts.append(subj_obj['name'])
+                        gname = grp_obj.get('name') or ''
+                        if gname and gname != 'Default' and gname not in name_parts:
+                            name_parts.append(gname)
+        name_parts.append(view_label)
+        export_name = sanitize_export_filename('-'.join(name_parts), fallback='exam-results')
+        return table_response(ExportTable(view_label,[c['label'] for c in cols],([r.get(c['key']) for c in cols] for r in data['rows'])),export_name,format)
     start = (page-1)*page_size
     return {**data,'rows':data['rows'][start:start+page_size],'columns':cols,'total':len(data['rows']),'page':page,'page_size':page_size,'version':version}

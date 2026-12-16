@@ -434,10 +434,10 @@ function CardOverviewDashboard({
           {!anonymous && (
             <div className="card-config-item">
               <div>
-                <div className="card-config-label">答题卡查询</div>
-                <div className="card-config-value">按学生姓名或准考证号调阅原卷</div>
+                <div className="card-config-label">扫描与答卷查询</div>
+                <div className="card-config-value">查看扫描记录、按姓名/考号查卷、删卡或更正识读</div>
               </div>
-              <ListActionButton onClick={() => onSection('sheets')}>查询答卷</ListActionButton>
+              <ListActionButton onClick={() => onSection('scans')}>进入管理</ListActionButton>
             </div>
           )}
 
@@ -587,7 +587,7 @@ export function CardWorkspace({
             ) : key === 'roster' ? (
               <Roster groupId={group.id} statistics={statistics} />
             ) : key === 'scans' ? (
-              <Scans groupId={group.id} tab={scanTab} onTab={onScanTab} />
+              <Scans groupId={group.id} projectId={project.id} anonymous={anonymous} frozen={!!group.frozen} tab={scanTab} onTab={onScanTab} />
             ) : key === 'marking' ? (
               <Tabs
                 defaultActiveKey="teachers"

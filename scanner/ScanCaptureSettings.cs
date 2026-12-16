@@ -4,10 +4,10 @@ namespace OMP.Scanner;
 
 public sealed record ScanProfilePreset(
     int Dpi = 300,
-    string Color = "gray",
+    string Color = "color",
     int JpegQuality = 90)
 {
-    public static ScanProfilePreset ExamDefault => new(300, "gray", 90);
+    public static ScanProfilePreset ExamDefault => new(300, "color", 90);
     public static ScanProfilePreset StatisticsDefault => new(300, "gray", 60);
 
     public ScanProfilePreset Validate()
@@ -25,7 +25,7 @@ public sealed record ScanProfilePreset(
 
 public sealed record ScanCaptureSettings(
     int Dpi = 300,
-    string Color = "gray",
+    string Color = "color",
     int JpegQuality = 90,
     string ThreadMode = "auto",
     int UploadThreads = 4,
@@ -33,7 +33,9 @@ public sealed record ScanCaptureSettings(
     bool DirectRosUpload = true,
     ScanProfilePreset? ExamPreset = null,
     ScanProfilePreset? StatisticsPreset = null,
-    string TransferMode = "memory")
+    string TransferMode = "memory",
+    int SchemaVersion = 2,
+    bool StopOnFatalError = false)
 {
     public static int CheckJpegQuality(int value) => value is 60 or 80 or 90
         ? value : throw new ArgumentException("请选择 60、80 或 90 的 JPEG 上传质量。");
@@ -47,9 +49,10 @@ public sealed record ScanCaptureSettings(
     }
 
     /// <summary>
-    /// Deserializes scan-capture-settings.json while preserving legacy top-level customizations
-    /// (e.g., 600 DPI / color / Q80) when upgrading from versions prior to dual profile presets.
-    /// Legacy untouched defaults (300 DPI / gray / Q80) upgrade smoothly to the new exam default (Q90).
+    /// Deserializes scan-capture-settings.json while preserving user customizations
+    /// (e.g., 600 DPI / bw / Q80) across upgrades. Legacy untouched defaults
+    /// (300 DPI / gray / Q80 or pre-v2 300 DPI / gray / Q90) upgrade smoothly to
+    /// the current exam default (300 DPI / color / Q90).
     /// </summary>
     public static ScanCaptureSettings DeserializeOrMigrate(string json)
     {
@@ -62,6 +65,13 @@ public sealed record ScanCaptureSettings(
         var hasStatsPreset = root.ValueKind == JsonValueKind.Object &&
                              root.TryGetProperty(nameof(StatisticsPreset), out var statsEl) &&
                              statsEl.ValueKind == JsonValueKind.Object;
+        var schemaVersion = 1;
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty(nameof(SchemaVersion), out var schemaEl) &&
+            schemaEl.ValueKind == JsonValueKind.Number)
+        {
+            schemaVersion = schemaEl.GetInt32();
+        }
 
         var examPreset = parsed.ExamPreset;
         if (!hasExamPreset)
@@ -71,10 +81,19 @@ public sealed record ScanCaptureSettings(
             var isLegacyUntouchedDefault =
                 normalizedDpi == 300 &&
                 string.Equals(normalizedColor, "gray", StringComparison.Ordinal) &&
-                parsed.JpegQuality == 80;
+                (parsed.JpegQuality is 80 or 90);
             examPreset = isLegacyUntouchedDefault
                 ? ScanProfilePreset.ExamDefault
                 : new ScanProfilePreset(normalizedDpi, normalizedColor, parsed.JpegQuality);
+        }
+        else if (schemaVersion < 2 && examPreset is not null)
+        {
+            var isV1UntouchedExamDefault =
+                examPreset.Dpi == 300 &&
+                string.Equals(examPreset.Color, "gray", StringComparison.Ordinal) &&
+                examPreset.JpegQuality == 90;
+            if (isV1UntouchedExamDefault)
+                examPreset = ScanProfilePreset.ExamDefault;
         }
 
         var statsPreset = hasStatsPreset && parsed.StatisticsPreset is not null
@@ -88,6 +107,7 @@ public sealed record ScanCaptureSettings(
             JpegQuality = examPreset.JpegQuality,
             ExamPreset = examPreset,
             StatisticsPreset = statsPreset,
+            SchemaVersion = 2,
         }).Validate();
     }
 
@@ -197,6 +217,7 @@ public sealed record ScanCaptureSettings(
             ExamPreset = exam,
             StatisticsPreset = stats,
             TransferMode = transferMode,
+            SchemaVersion = 2,
         };
     }
 }

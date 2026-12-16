@@ -93,13 +93,15 @@ def publish(identifier:str,body:dict|None=None,current=Depends(admin)):
 
 
 @router.get('/templates/{identifier}/pdf')
-def print_template(identifier:str,current=Depends(admin)):
+def print_template(identifier:str,inline:bool=False,current=Depends(admin)):
     with connect() as db:
         template=require(db,identifier,'templates')
+        if not inline and (current.get('role') != 'admin' or template['status'] != 'published'):
+            raise HTTPException(403,'仅管理员可导出已发布的正式题卡；其他状态请使用链接预览，并建议通知管理员操作以避免版本误差')
         if template['status']=='draft':
             from ..template_checks import issues
             from ..templates import check_assets
-            if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后导出')
+            if not paper.manual_binding(template):raise HTTPException(409,'请在制卡页保存当前版式后预览')
             errors=issues(template,complete=True,require_answers=False)
             if errors:raise HTTPException(422,'；'.join(errors))
             check_assets(template,current)
@@ -133,7 +135,8 @@ def print_template(identifier:str,current=Depends(admin)):
             try:
                 content=paper.pdf(template, export_stamp={'text': final_stamp_text, 'code': stamp_info['code']} if final_stamp_text else None)
             except ValueError as error:raise HTTPException(422,str(error))
-    headers={'Content-Disposition':'attachment; filename=answer-sheet.pdf','Cache-Control':'private, no-store','X-OMP-Export-Code':stamp_info['code']}
+    disposition = 'inline' if inline else 'attachment'
+    headers={'Content-Disposition':f'{disposition}; filename=answer-sheet.pdf','Cache-Control':'private, no-store','X-OMP-Export-Code':stamp_info['code']}
     if stamp_info.get('snapshot_id'):
         headers['X-OMP-Snapshot-Id'] = stamp_info['snapshot_id']
     return Response(content,media_type='application/pdf',headers=headers)

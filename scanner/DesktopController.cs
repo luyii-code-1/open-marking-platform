@@ -62,6 +62,7 @@ public sealed class DesktopController : IDisposable
     private ScannerDiagnosticScope? _recognitionDiagnosticScope;
     private int _recognizedForDiagnostics;
     private readonly Dictionary<string,int> _recognitionFailuresForDiagnostics=new();
+    private readonly Dictionary<string,string> _recognitionFailureDetails=new();
     private int _processingCount;
     private int _activeRequests;
     private int _activeUploadRequests;
@@ -74,6 +75,10 @@ public sealed class DesktopController : IDisposable
     private ApiClient? _api;
     private CancellationTokenSource? _captureCancel;
     private volatile bool _captureStopping;
+    private volatile bool _captureStopOnFatalError;
+    private volatile string? _captureFatalStopReason;
+    private readonly ConcurrentDictionary<string, byte> _activeCapturePages = new();
+    private sealed class CandidateRecognitionIssueException(string message) : InvalidOperationException(message);
     private long _lastThrottledNotifyAt;
     private Task<string?>? _capture;
     private string _server="",_defaultServer="",_project="",_message="";
@@ -211,9 +216,13 @@ public sealed class DesktopController : IDisposable
         if(roomScope&&args.TryGetProperty("run",out var run)&&run.ValueKind==JsonValueKind.Object)
         {
             var anchor=Text(run,"anchorId");
-            var prior=run.GetProperty("previousIds").EnumerateArray().Select(v=>v.GetString()).ToHashSet();
+            var prior=run.TryGetProperty("previousIds",out var prevEl)&&prevEl.ValueKind==JsonValueKind.Array
+                ?prevEl.EnumerateArray().Select(v=>v.GetString()??"").ToHashSet(StringComparer.Ordinal)
+                :new HashSet<string>(StringComparer.Ordinal);
             visible=visible.Where(b=>b.Id==anchor||!prior.Contains(b.Id)).ToArray();
-            runFilterIds=visible.Select(b=>b.Id).ToHashSet();
+            var scopeSource=batch is not null?visible:(selectedGroupId.Length>0?batches.Where(b=>b.GroupId==selectedGroupId).ToArray():[]);
+            runFilterIds=scopeSource.Where(b=>b.Id==anchor||!prior.Contains(b.Id)).Select(b=>b.Id).ToHashSet(StringComparer.Ordinal);
+            if(anchor.Length>0)runFilterIds.Add(anchor);
         }
         var displayed=new List<(BatchRow Batch,PageRow Page,int Number)>();
         var total=0;var sheetOffset=0;
@@ -278,7 +287,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.HostProtocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=false,duplicate_overwrite=true,passwordless_review=true,pool_mode=true,graceful_stop=true,all_state_review=true,delete_rescan=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,stopping=Stopping,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.HostProtocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=false,duplicate_overwrite=true,passwordless_review=true,pool_mode=true,graceful_stop=true,all_state_review=true,delete_rescan=true,fatal_error_auto_stop=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,stopping=Stopping,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -437,6 +446,7 @@ public sealed class DesktopController : IDisposable
             recognition_threads = ScanSettings.RecognitionThreads,
             direct_ros_upload = ScanSettings.DirectRosUpload,
             transfer_mode = ScanSettings.TransferMode,
+            stop_on_fatal_error = ScanSettings.StopOnFatalError,
             effective_upload_threads = ScanSettings.ResolveUploadThreads(),
             effective_recognition_threads = recTarget,
             cpu_count = Environment.ProcessorCount,
@@ -489,9 +499,11 @@ public sealed class DesktopController : IDisposable
                 var hasRecThreads = args.TryGetProperty("recognition_threads", out var recThreadsEl);
                 var hasDirectRos = args.TryGetProperty("direct_ros_upload", out var directRosEl);
                 var hasTransferMode = args.TryGetProperty("transfer_mode", out _);
+                var hasStopOnFatal = args.TryGetProperty("stop_on_fatal_error", out var stopOnFatalEl) &&
+                                     stopOnFatalEl.ValueKind is JsonValueKind.True or JsonValueKind.False;
                 var hasExamPreset = args.TryGetProperty("exam_preset", out var examPresetEl) && examPresetEl.ValueKind == JsonValueKind.Object;
                 var hasStatsPreset = args.TryGetProperty("statistics_preset", out var statsPresetEl) && statsPresetEl.ValueKind == JsonValueKind.Object;
-                if (resetPresets || hasDpi || hasQuality || hasColor || hasMode || hasUploadThreads || hasRecThreads || hasDirectRos || hasTransferMode || hasExamPreset || hasStatsPreset)
+                if (resetPresets || hasDpi || hasQuality || hasColor || hasMode || hasUploadThreads || hasRecThreads || hasDirectRos || hasTransferMode || hasStopOnFatal || hasExamPreset || hasStatsPreset)
                 {
                     if ((resetPresets || hasDpi || hasQuality || hasColor || hasTransferMode || hasExamPreset || hasStatsPreset) && (Capturing || Stopping))
                         throw new InvalidOperationException("请先停止采集");
@@ -532,9 +544,11 @@ public sealed class DesktopController : IDisposable
                         RecognitionThreads = hasRecThreads ? recThreadsEl.GetInt32() : updated.RecognitionThreads,
                         DirectRosUpload = hasDirectRos ? directRosEl.ValueKind == JsonValueKind.True : updated.DirectRosUpload,
                         TransferMode = hasTransferMode ? Text(args, "transfer_mode", updated.TransferMode) : updated.TransferMode,
+                        StopOnFatalError = hasStopOnFatal ? stopOnFatalEl.ValueKind == JsonValueKind.True : updated.StopOnFatalError,
                     }).Validate();
                     Save(Path.Combine(_queue.Root, "scan-capture-settings.json"), JsonSerializer.Serialize(updated));
                     ScanSettings = updated;
+                    if (hasStopOnFatal) _captureStopOnFatalError = updated.StopOnFatalError;
                     _worker.SetConcurrency(ActiveRecognitionConcurrency());
                     Notify();
                 }
@@ -913,6 +927,16 @@ public sealed class DesktopController : IDisposable
                 await EnsureGroupWritableOnlineAsync(scanBatch.GroupId,scanBatch,opensFreshUnit);
                 if(Capturing||Stopping)throw new InvalidOperationException("扫描正在进行或停止中。");
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
+                var stopOnFatalArg = args.TryGetProperty("stop_on_fatal_error", out var startStopEl) &&
+                                     startStopEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? startStopEl.ValueKind == JsonValueKind.True
+                    : ScanSettings.StopOnFatalError;
+                if (stopOnFatalArg != ScanSettings.StopOnFatalError)
+                {
+                    ScanSettings = (ScanSettings with { StopOnFatalError = stopOnFatalArg }).Validate();
+                    Save(Path.Combine(_queue.Root, "scan-capture-settings.json"), JsonSerializer.Serialize(ScanSettings));
+                }
+                _captureStopOnFatalError = stopOnFatalArg;
                 var scanCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _captureStopping=false;
                 _captureCancel=scanCancel;
@@ -1162,8 +1186,32 @@ public sealed class DesktopController : IDisposable
         catch(Exception error)when(error is not (OutOfMemoryException or OperationCanceledException)){
             _queue.PageError(page.CaptureId,error.Message,true);Freeze(batch,error.Message);throw;
         }
-        if(issue!=null){Freeze(batch,issue);throw new InvalidOperationException(issue);}
+        if(issue!=null){Freeze(batch,issue);throw new CandidateRecognitionIssueException(issue);}
         Notify();
+    }
+
+    private void MaybeTriggerFatalPaperAutoStop(BatchRow batch, PageRow page, string reason, string failureCode)
+    {
+        if (!Capturing || _captureStopping || !_captureStopOnFatalError) return;
+        if (!_activeCapturePages.ContainsKey(page.CaptureId)) return;
+        var cleanReason = string.IsNullOrWhiteSpace(reason) ? "纸张质量或定位异常" : reason.Trim();
+        if (Interlocked.CompareExchange(ref _captureFatalStopReason, cleanReason, null) is not null) return;
+        _captureStopping = true;
+        var sideLabel = page.Side == "back" ? "背面" : "正面";
+        _captureIssue = new CaptureIssue(
+            batch.GroupId,
+            OnlineWorkspace.PoolScopeKey(batch.GroupId),
+            $"检测到纸张致命错误（第 {page.Sequence} 张{sideLabel}：{cleanReason}），已自动停止进纸，请检查纸张放置或输稿器后再继续。");
+        _diagnostics.Record(
+            _diagnostics.ScopeFor(batch.ServerUrl),
+            "capture_auto_stopped",
+            "warning",
+            pages: 1,
+            failed: 1,
+            reason: failureCode,
+            detail: cleanReason);
+        try { _captureCancel?.Cancel(); } catch (ObjectDisposedException) { }
+        Notify($"纸张致命错误，已自动停止进纸：{cleanReason}");
     }
     private void ResumeRecognition()
     {
@@ -1192,7 +1240,7 @@ public sealed class DesktopController : IDisposable
         if(!_recognitionJobs.Writer.TryWrite((batch,page))){_queuedPages.TryRemove(page.CaptureId,out _);Interlocked.Decrement(ref _processingCount);}
     }
 
-    private void RecordRecognition(string server, string? failure = null)
+    private void RecordRecognition(string server, string? failure = null, string? detail = null)
     {
         var scope = _diagnostics.ScopeFor(server);
         if (scope is null) return;
@@ -1201,7 +1249,12 @@ public sealed class DesktopController : IDisposable
             if (_recognitionDiagnosticScope != scope) FlushRecognitionDiagnostics();
             _recognitionDiagnosticScope = scope;
             if (failure is null) _recognizedForDiagnostics++;
-            else _recognitionFailuresForDiagnostics[failure] = _recognitionFailuresForDiagnostics.GetValueOrDefault(failure) + 1;
+            else
+            {
+                _recognitionFailuresForDiagnostics[failure] = _recognitionFailuresForDiagnostics.GetValueOrDefault(failure) + 1;
+                if (!string.IsNullOrWhiteSpace(detail))
+                    _recognitionFailureDetails[failure] = detail.Trim();
+            }
             if (_recognizedForDiagnostics + _recognitionFailuresForDiagnostics.Values.Sum() >= 25)
                 FlushRecognitionDiagnostics();
         }
@@ -1214,9 +1267,13 @@ public sealed class DesktopController : IDisposable
             if (_recognizedForDiagnostics > 0)
                 _diagnostics.Record(_recognitionDiagnosticScope, "recognition_completed", pages: _recognizedForDiagnostics);
             foreach (var (reason, count) in _recognitionFailuresForDiagnostics)
-                _diagnostics.Record(_recognitionDiagnosticScope, "recognition_failed", "warning", pages: count, failed: count, reason: reason);
+            {
+                _recognitionFailureDetails.TryGetValue(reason, out var detail);
+                _diagnostics.Record(_recognitionDiagnosticScope, "recognition_failed", "warning", pages: count, failed: count, reason: reason, detail: detail);
+            }
             _recognizedForDiagnostics = 0;
             _recognitionFailuresForDiagnostics.Clear();
+            _recognitionFailureDetails.Clear();
         }
     }
 
@@ -1229,9 +1286,11 @@ public sealed class DesktopController : IDisposable
             var page = job.Page;
             try
             {
+                if (_lifetime.IsCancellationRequested) return;
                 using (var image = Image.FromFile(page.Path))
                 {
                     var report = QualityInspector.Inspect(image, batch, page.Side, QualityOptions.Load(_queue.Root));
+                    if (_lifetime.IsCancellationRequested) return;
                     if (new FileInfo(page.Path).Length > 160 * 1024 * 1024)
                         report = report with { Issues = [.. report.Issues, "too_large"] };
                     _queue.SaveQuality(page.CaptureId, report);
@@ -1239,20 +1298,33 @@ public sealed class DesktopController : IDisposable
                     {
                         _queue.PageError(page.CaptureId, report.Summary, true);
                         Freeze(batch, report.Summary);
-                        RecordRecognition(batch.ServerUrl, ScannerDiagnostics.RecognitionFailure(report.Issues[0]));
+                        var failureCode = ScannerDiagnostics.RecognitionFailure(report.Issues[0]);
+                        var cornerDetail = report.Issues.Contains("missing_markers") ? report.FormatCornerDetail() : null;
+                        RecordRecognition(batch.ServerUrl, failureCode, cornerDetail);
+                        MaybeTriggerFatalPaperAutoStop(batch, page, report.Summary, failureCode);
                         return;
                     }
                 }
+                if (_lifetime.IsCancellationRequested) return;
                 await Recognize(batch, page);
                 lock (_pairLock) { TryPairRecognized(batch); }
                 RecordRecognition(batch.ServerUrl);
             }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { throw; }
-            catch (Exception error) when (error is not OutOfMemoryException)
+            catch (CandidateRecognitionIssueException error)
             {
-                RecordRecognition(batch.ServerUrl, "recognition_error");
+                if (_lifetime.IsCancellationRequested) return;
+                RecordRecognition(batch.ServerUrl, "candidate_issue", error.Message);
                 _queue.PageError(page.CaptureId, error.Message, true);
                 Freeze(batch, error.Message);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                if (_lifetime.IsCancellationRequested) return;
+                RecordRecognition(batch.ServerUrl, "recognition_error", error.Message);
+                _queue.PageError(page.CaptureId, error.Message, true);
+                Freeze(batch, error.Message);
+                MaybeTriggerFatalPaperAutoStop(batch, page, error.Message, "recognition_error");
             }
             finally
             {
@@ -1285,7 +1357,15 @@ public sealed class DesktopController : IDisposable
             if (inFlight.Count > 0) await Task.WhenAll(inFlight);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        finally { FlushRecognitionDiagnostics(); }
+        finally
+        {
+            if (inFlight.Count > 0)
+            {
+                try { await Task.WhenAll(inFlight).WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch { }
+            }
+            FlushRecognitionDiagnostics();
+        }
     }
 
     private BatchRow EnsurePoolCaptureAnchor(string groupId, string firstSide = "front", string statisticsGradeId = "")
@@ -1346,6 +1426,8 @@ public sealed class DesktopController : IDisposable
     {
         var capture = _captureCancel ??= new CancellationTokenSource();
         _captureIssue = null;
+        _captureFatalStopReason = null;
+        _activeCapturePages.Clear();
         var collected = 0;
         var count = 0;
         var diagnosticScope = _diagnostics.ScopeFor(batch.ServerUrl);
@@ -1386,6 +1468,7 @@ public sealed class DesktopController : IDisposable
                     freshUnit = false;
                 }
                 var page = _queue.AddPageFromFile(session, side, spoolFile, deferInspection: true, jpegQuality: effectiveSettings.JpegQuality);
+                _activeCapturePages.TryAdd(page.CaptureId, 0);
                 collected++;
                 count++;
                 if (count % 25 == 0) _diagnostics.Record(diagnosticScope, "capture_progress", pages: count);
@@ -1411,6 +1494,12 @@ public sealed class DesktopController : IDisposable
 
             if (!completedNormally)
             {
+                if (_captureFatalStopReason is { } fatalReason)
+                {
+                    _diagnostics.Record(diagnosticScope, "capture_stopped", "warning", pages: count, reason: "fatal_paper_error", detail: fatalReason);
+                    Notify($"因纸张致命错误已自动停止进纸：{fatalReason}");
+                    return null;
+                }
                 _diagnostics.Record(diagnosticScope, "capture_stopped", pages: count, reason: "cancelled");
                 Notify(Processing ? "扫描已停止，已采集页面继续在后台识读。" : "扫描已停止。");
                 return null;
@@ -1424,6 +1513,12 @@ public sealed class DesktopController : IDisposable
         {
             ingestChannel.Writer.TryComplete();
             try { await ingestTask.ConfigureAwait(false); } catch { }
+            if (_captureFatalStopReason is { } fatalReason)
+            {
+                _diagnostics.Record(diagnosticScope, "capture_stopped", "warning", pages: count, reason: "fatal_paper_error", detail: fatalReason);
+                Notify($"因纸张致命错误已自动停止进纸：{fatalReason}");
+                return null;
+            }
             _diagnostics.Record(diagnosticScope, "capture_stopped", pages: count, reason: "cancelled");
             Notify("扫描已停止，已采集页面继续在后台识读。");
             return null;
@@ -1586,6 +1681,8 @@ public sealed class DesktopController : IDisposable
     {
         var capture = _captureCancel ??= new CancellationTokenSource();
         _captureIssue=null;
+        _captureFatalStopReason=null;
+        _activeCapturePages.Clear();
         var collected=0;
         var count=0;
         var diagnosticScope=_diagnostics.ScopeFor(batch.ServerUrl);
@@ -1613,6 +1710,7 @@ public sealed class DesktopController : IDisposable
                 }
                 var effectiveSettings = EffectiveSettings(session);
                 var page=_queue.AddPage(session,side,image,deferInspection:true,jpegQuality:effectiveSettings.JpegQuality);
+                _activeCapturePages.TryAdd(page.CaptureId,0);
                 collected++;
                 count++;
                 if(count%25==0)_diagnostics.Record(diagnosticScope,"capture_progress",pages:count);
@@ -1627,6 +1725,12 @@ public sealed class DesktopController : IDisposable
         }
         catch(OperationCanceledException)
         {
+            if(_captureFatalStopReason is { } fatalReason)
+            {
+                _diagnostics.Record(diagnosticScope,"capture_stopped","warning",pages:count,reason:"fatal_paper_error",detail:fatalReason);
+                Notify($"因纸张致命错误已自动停止进纸：{fatalReason}");
+                return null;
+            }
             _diagnostics.Record(diagnosticScope,"capture_stopped",pages:count,reason:"cancelled");
             Notify("扫描已停止，已采集页面继续在后台识读。");return null;
         }

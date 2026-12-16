@@ -4,7 +4,7 @@ import {
   CopyOutlined, ExpandOutlined, FileOutlined, FileSearchOutlined, IdcardOutlined, InfoCircleOutlined,
   PictureOutlined, ReloadOutlined, SaveOutlined, ScanOutlined, ScissorOutlined, ZoomInOutlined, ZoomOutOutlined,
 } from '@ant-design/icons'
-import { Alert, App, Card, Drawer, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Card, Checkbox, Drawer, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import { describeCandidateMatch, type SnapshotIndex } from './ScanDesk'
 import { scannerCall } from './scanner-bridge'
@@ -244,12 +244,23 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
 }
 
 export function ScanPaperDrawer(props: DrawerProps) {
-  const { paper, papers, onSelect, onClose } = props
-  const { message } = App.useApp()
-  const index = papers.findIndex(item => item.id === paper.id)
+  const { paper, papers, onSelect, onClose, onExclude, action, locked, online } = props
+  const { message, modal } = App.useApp()
+  const [queueFilter, setQueueFilter] = useState<'all' | 'blocked'>('all')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [batchBusy, setBatchBusy] = useState(false)
+
+  const visiblePapers = queueFilter === 'blocked'
+    ? papers.filter(item => item.stage_group === 'blocked' || item.id === paper.id)
+    : papers
+  const index = visiblePapers.findIndex(item => item.id === paper.id)
   const remaining = papers.filter(item => item.stage_group === 'blocked').length
-  const latest = useRef({ papers, index })
-  latest.current = { papers, index }
+  const latest = useRef({ papers: visiblePapers, index })
+  latest.current = { papers: visiblePapers, index }
+
+  const validSelected = selectedIds.filter(id => visiblePapers.some(p => p.id === id))
+  const selectedPapers = visiblePapers.filter(p => validSelected.includes(p.id))
+
   function nextBlocked() {
     const current = latest.current
     const next = [...current.papers.slice(current.index + 1), ...current.papers.slice(0, current.index)]
@@ -257,6 +268,69 @@ export function ScanPaperDrawer(props: DrawerProps) {
     if (next) onSelect(next.id)
     else message.info('当前列表没有其他需核对答卷')
   }
+
+  function toggleSelect(id: string) {
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+
+  function toggleSelectAll() {
+    if (validSelected.length === visiblePapers.length) setSelectedIds([])
+    else setSelectedIds(visiblePapers.map(p => p.id))
+  }
+
+  async function batchDeleteSelected() {
+    const deletable = selectedPapers.filter(p => {
+      const f = paperFaces(p)[0]
+      return !!f && p.stage_group !== 'excluded' && !p.duplicate_scored && p.can_delete !== false
+    })
+    if (!deletable.length) { message.warning('所选答卷均不可删除'); return }
+    modal.confirm({
+      title: `批量删除已选 ${deletable.length} 张扫描记录？`,
+      content: '将删除所选记录及对应本地图像（未批阅的云端记录会同步删除），删除后可直接重扫。',
+      okText: '确认批量删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true)
+        try {
+          for (const item of deletable) {
+            const f = paperFaces(item)[0]
+            if (f) await onExclude(item, f)
+          }
+          setSelectedIds([])
+          message.success(`已批量删除 ${deletable.length} 张记录`)
+        } finally {
+          setBatchBusy(false)
+        }
+      },
+    })
+  }
+
+  async function batchSendForReview() {
+    const sendable = selectedPapers.filter(p => {
+      const f = paperFaces(p)[0]
+      return p.stage_group === 'blocked' && !p.conflict && isPaperCompleteForUpload(p) && !!f && !f.admitted && !f.synced && f.local_file_available !== false
+    })
+    if (!sendable.length) { message.warning('所选记录中没有页面完整且可送审云端的异常卷'); return }
+    modal.confirm({
+      title: `批量上传 ${sendable.length} 张异常卷到云端待审查？`,
+      content: '仅页面完整的异常题卡会上传原图，管理员可在云端异常核查页继续处理。',
+      okText: '批量上传待审查',
+      onOk: async () => {
+        setBatchBusy(true)
+        try {
+          for (const item of sendable) {
+            const f = paperFaces(item)[0]
+            if (f) await action('sendForReview', { batch_id: f.batch_id, page_id: f.id })
+          }
+          setSelectedIds([])
+          message.success(`已批量提交 ${sendable.length} 张异常卷到云端`)
+        } finally {
+          setBatchBusy(false)
+        }
+      },
+    })
+  }
+
   useEffect(() => {
     const navigate = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
@@ -264,7 +338,7 @@ export function ScanPaperDrawer(props: DrawerProps) {
       const target = event.target
       if (!(target instanceof HTMLElement) || !target.closest('.scan-review-drawer') || target.isContentEditable ||
         target.closest('input,textarea,select,[role="combobox"],[role="radiogroup"],[role="radio"],.ant-segmented')) return
-      const next = papers[index + (event.key === 'ArrowLeft' ? -1 : 1)]
+      const next = visiblePapers[index + (event.key === 'ArrowLeft' ? -1 : 1)]
       if (next) {
         event.preventDefault()
         onSelect(next.id)
@@ -272,16 +346,89 @@ export function ScanPaperDrawer(props: DrawerProps) {
     }
     window.addEventListener('keydown', navigate)
     return () => window.removeEventListener('keydown', navigate)
-  }, [index, papers, onSelect])
+  }, [index, visiblePapers, onSelect])
 
-  return <Drawer open onClose={onClose} width="min(1120px, 96vw)" rootClassName="scan-review-drawer"
-    title={<Space><FileSearchOutlined />第 {paper.number} 张 · {props.anonymous ? '统计答卷' : paper.front?.candidate || '考号待识读'}</Space>}
+  return <Drawer open onClose={onClose} width="min(1440px, 98vw)" rootClassName="scan-review-drawer"
+    title={
+      <Space wrap size={8}>
+        <FileSearchOutlined />
+        <span>异常纠正与核对工作台</span>
+        <Tag color="blue">第 {paper.number} 张</Tag>
+        <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+          {props.anonymous ? '统计答卷' : paper.front?.candidate || '考号待识读'}
+        </Typography.Text>
+        {remaining > 0 && <Tag color="orange">剩余异常 {remaining} 张</Tag>}
+      </Space>
+    }
     footer={<div className="scan-review-footer">
-      <Button icon={<ArrowLeftOutlined />} disabled={index <= 0} onClick={() => onSelect(papers[index - 1].id)}>上一张</Button>
-      <Typography.Text type="secondary">第 {index + 1} 张（共 {papers.length} 张） · 剩余 {remaining} 张需核对</Typography.Text>
-      <Button icon={<ArrowRightOutlined />} iconPosition="end" disabled={index >= papers.length - 1}
-        onClick={() => onSelect(papers[index + 1].id)}>下一张</Button>
+      <Button icon={<ArrowLeftOutlined />} disabled={index <= 0} onClick={() => onSelect(visiblePapers[index - 1].id)}>上一张</Button>
+      <Typography.Text type="secondary">第 {Math.max(1, index + 1)} / {visiblePapers.length} 张 · 剩余 {remaining} 张待核对</Typography.Text>
+      <Button icon={<ArrowRightOutlined />} iconPosition="end" disabled={index < 0 || index >= visiblePapers.length - 1}
+        onClick={() => onSelect(visiblePapers[index + 1].id)}>下一张</Button>
     </div>}>
-    <PaperReview key={paper.id} {...props} nextBlocked={nextBlocked} />
+    <div className="scan-workbench-shell">
+      <aside className="scan-workbench-queue" aria-label="批量处理队列">
+        <div className="scan-workbench-queue-head">
+          <Segmented
+            size="small"
+            block
+            value={queueFilter}
+            onChange={v => setQueueFilter(v as 'all' | 'blocked')}
+            options={[
+              { value: 'all', label: `全部 (${papers.length})` },
+              { value: 'blocked', label: `仅异常 (${remaining})` },
+            ]}
+          />
+          <div className="scan-workbench-batch-bar">
+            <Checkbox
+              checked={visiblePapers.length > 0 && validSelected.length === visiblePapers.length}
+              indeterminate={validSelected.length > 0 && validSelected.length < visiblePapers.length}
+              onChange={toggleSelectAll}
+              disabled={locked || batchBusy || !visiblePapers.length}
+            >
+              全选 ({validSelected.length})
+            </Checkbox>
+            {validSelected.length > 0 && (
+              <Space size={4}>
+                <Button size="small" disabled={locked || batchBusy || !online} onClick={() => void batchSendForReview()}>批量送审</Button>
+                <Button size="small" danger disabled={locked || batchBusy} onClick={() => void batchDeleteSelected()}>批量删除</Button>
+              </Space>
+            )}
+          </div>
+        </div>
+        <div className="scan-workbench-queue-list">
+          {visiblePapers.map(item => {
+            const activeItem = item.id === paper.id
+            const checked = validSelected.includes(item.id)
+            return (
+              <div
+                key={item.id}
+                className={`scan-workbench-queue-item${activeItem ? ' is-active' : ''}${item.stage_group === 'blocked' ? ' is-blocked' : ''}`}
+                onClick={() => onSelect(item.id)}
+              >
+                <Checkbox
+                  checked={checked}
+                  onClick={e => e.stopPropagation()}
+                  onChange={() => toggleSelect(item.id)}
+                  disabled={locked || batchBusy}
+                />
+                <div className="scan-workbench-queue-meta">
+                  <div className="scan-workbench-queue-row">
+                    <strong>#{item.number} · {props.anonymous ? '统计卷' : item.front?.candidate || '未识读考号'}</strong>
+                    <Tag color={item.stage_color} style={{ marginInlineEnd: 0, fontSize: 11 }}>{item.stage_label}</Tag>
+                  </div>
+                  {item.issue_detail && (
+                    <div className="scan-workbench-queue-issue" title={item.issue_detail}>{item.issue_detail}</div>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </aside>
+      <div className="scan-workbench-main">
+        <PaperReview key={paper.id} {...props} nextBlocked={nextBlocked} />
+      </div>
+    </div>
   </Drawer>
 }

@@ -479,7 +479,7 @@ internal static class ScannerBridgeSelfTest
         foreach(var duplex in new[]{false,true})
         {
             var options=ScannerService.CaptureOptions(device,paper,true,duplex);
-            Check(options.Dpi==300&&options.BitDepth==BitDepth.Grayscale,"TWAIN capture must use 300 dpi grayscale.");
+            Check(options.Dpi==300&&options.BitDepth==BitDepth.Color,"TWAIN default exam capture must use 300 dpi color.");
             Check(options.TwainOptions.Dsm==discovery.TwainOptions.Dsm&&options.TwainOptions.TransferMode==TwainTransferMode.Memory,"Capture and discovery must share the x86 DSM and memory transfer by default.");
             var nativeOptions=ScannerService.CaptureOptions(device,paper,true,duplex,new(TransferMode:"native"));
             Check(nativeOptions.TwainOptions.TransferMode==TwainTransferMode.Native,"Explicit native transfer fallback was not applied.");
@@ -559,7 +559,10 @@ internal static class ScannerBridgeSelfTest
                 Check(ClientUpdate.CompareVersions("0.1.18",true,"test").Comparison=="unconfirmed","Non-numeric manifest version was not marked unconfirmed.");
                 Check(ClientUpdate.CompareVersions("0.1.18",false,null).Comparison=="unconfirmed","Unpublished release was not marked unconfirmed.");
                 Check(controller.ScanSettings.Dpi==300,"Legacy resolution was not migrated to standard quality.");
+                Check(controller.ScanSettings.Color=="color","Legacy default scan settings must migrate to exam default color mode.");
                 Check(controller.ScanSettings.JpegQuality==90,"Legacy default scan settings must migrate to exam default JPEG quality 90.");
+                Check(controller.ScanSettings.EffectiveStatisticsPreset is { Dpi: 300, Color: "gray", JpegQuality: 60 },
+                    "Statistics preset must default to 300 DPI grayscale Q60.");
                 await controller.Invoke("scanSettings",JsonSerializer.SerializeToElement(new{jpeg_quality=90}));
                 await controller.Invoke("setDefaultServer",JsonSerializer.SerializeToElement(new{server_url=second}));
                 var state=JsonSerializer.SerializeToElement(await controller.Invoke("state",JsonSerializer.SerializeToElement(new{})));
@@ -622,10 +625,78 @@ internal static class ScannerBridgeSelfTest
             bitmap.Save(System.IO.Path.Combine(folder,"normalized.png"),System.Drawing.Imaging.ImageFormat.Png);
             Check(queue.LatestJpegSample(first,"project","group","template",batch.Id)?.CaptureId==page.CaptureId,"Current template's sample was not found.");
             Check(queue.LatestJpegSample(second,"project","group","template",batch.Id)==null,"Another server's sample leaked across scopes.");
+            CheckQualityCornerFallback();
         }
         finally{Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();System.IO.Directory.Delete(settingsRoot,true);}
         int? count=null;
         if(discover){using var scanner=new ScannerService();count=(await scanner.Devices(Driver.Twain)).Count;}
-        Console.WriteLine(JsonSerializer.Serialize(new{worker_arch="x86",dsm="New",transfer="Memory",dpi=300,bit_depth="8-bit grayscale",discovery_executed=discover,devices=count}));
+        Console.WriteLine(JsonSerializer.Serialize(new{worker_arch="x86",dsm="New",transfer="Memory",dpi=300,bit_depth="24-bit color (exam default)",discovery_executed=discover,devices=count}));
+    }
+
+    private static void CheckQualityCornerFallback()
+    {
+        var opts = new QualityOptions(CheckQr: false, CheckCorners: true, CheckSharpness: false, MinDpi: 100);
+        var batch = new BatchRow { Id = "corner-test", ServerUrl = "https://local.test/api/v1/", GroupId = "g", Paper = "A3", Sides = 2, TemplateId = "t", TemplateRevision = 1 };
+        const int ppm = 6; // 2520x1782 (~152 DPI)
+        int w = 420 * ppm, h = 297 * ppm, half = 2 * ppm;
+
+        System.Drawing.Bitmap MakeBase()
+        {
+            var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            g.Clear(System.Drawing.Color.FromArgb(253, 253, 253));
+            using var dark = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(20, 20, 20));
+            foreach (var (cxMm, cyMm) in new[] { (7, 7), (413, 7), (413, 290), (7, 290) })
+                g.FillRectangle(dark, cxMm * ppm - half, cyMm * ppm - half, half * 2, half * 2);
+            return bmp;
+        }
+
+        // 1. Clean sheet passes Pass 1.
+        using (var clean = MakeBase())
+        {
+            var rep = QualityInspector.Inspect(clean, batch, "front", opts);
+            Check(rep.Passed && rep.Corners == 4, "Clean A3 corner check failed: " + rep.Summary);
+        }
+
+        // 2. Faded (gray=128) + internal paper-white pinholes (~60% solidity) on TL passes Pass 2.
+        using (var faded = MakeBase())
+        {
+            var rng = new Random(42);
+            int cx = 7 * ppm, cy = 7 * ppm;
+            for (int y = cy - half; y < cy + half; y++)
+                for (int x = cx - half; x < cx + half; x++)
+                    faded.SetPixel(x, y, rng.NextDouble() < 0.36
+                        ? System.Drawing.Color.FromArgb(252, 252, 252)
+                        : System.Drawing.Color.FromArgb(128, 128, 128));
+            var rep = QualityInspector.Inspect(faded, batch, "front", opts);
+            Check(rep.Passed && rep.Corners == 4, "Faded+pinholed corner check failed: " + rep.Summary);
+        }
+
+        // 3. Outer paper-edge slight shift on TL passes Pass 2.
+        using (var shifted = MakeBase())
+        {
+            using (var g = System.Drawing.Graphics.FromImage(shifted))
+            {
+                using var white = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(253, 253, 253));
+                using var dark = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(25, 25, 25));
+                g.FillRectangle(white, 0, 0, 15 * ppm, 15 * ppm);
+                g.FillRectangle(dark, 0, 0, half * 2, half * 2);
+            }
+            var rep = QualityInspector.Inspect(shifted, batch, "front", opts);
+            Check(rep.Passed && rep.Corners == 4, "Outer-edge shifted corner check failed: " + rep.Summary);
+        }
+
+        // 4. Truly missing TR corner is reliably rejected with missing corner diagnostic.
+        using (var missing = MakeBase())
+        {
+            using (var g = System.Drawing.Graphics.FromImage(missing))
+            {
+                using var white = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(253, 253, 253));
+                g.FillRectangle(white, (413 - 6) * ppm, 0, 12 * ppm, 15 * ppm);
+            }
+            var rep = QualityInspector.Inspect(missing, batch, "front", opts);
+            Check(!rep.Passed && rep.Corners == 3 && rep.Issues.Contains("missing_markers") && rep.Summary.Contains("TR"),
+                "Missing TR corner was not reliably rejected with TR diagnostic: " + rep.Summary);
+        }
     }
 }

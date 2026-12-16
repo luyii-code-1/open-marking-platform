@@ -15,7 +15,6 @@ import {
   Space,
   Statistic,
   Switch,
-  Tabs,
   Tag,
   Typography,
   App,
@@ -97,21 +96,22 @@ export function ScannerSettings({
   const scan = state.scan_settings || {}
   const activeProfile: ScanProfile = scan.active_profile === 'statistics' ? 'statistics' : 'exam'
   const [editingProfile, setEditingProfile] = useState<ScanProfile>(activeProfile)
+  const [section, setSection] = useState<'device' | 'quality' | 'performance' | 'storage'>('device')
   useEffect(() => {
-    setEditingProfile(activeProfile)
-  }, [activeProfile])
+    if (active) setEditingProfile(activeProfile)
+  }, [active]) // Only initialize when opening settings so periodic state polls never cause flicker.
 
   const supportsProfiles = state.capabilities?.profile_presets === true || !!scan.exam_preset
-  const examPreset = scan.exam_preset || { dpi: 300, color: 'gray', jpeg_quality: 90 }
+  const examPreset = scan.exam_preset || { dpi: 300, color: 'color', jpeg_quality: 90 }
   const statsPreset = scan.statistics_preset || { dpi: 300, color: 'gray', jpeg_quality: 60 }
   const shownPreset = supportsProfiles
     ? editingProfile === 'statistics'
       ? statsPreset
       : examPreset
-    : { dpi: scan.dpi === 600 ? 600 : 300, color: scan.color || 'gray', jpeg_quality: scan.jpeg_quality }
+    : { dpi: scan.dpi === 600 ? 600 : 300, color: scan.color || 'color', jpeg_quality: scan.jpeg_quality }
 
   const dpi = shownPreset.dpi === 600 ? 600 : 300
-  const color = shownPreset.color || 'gray'
+  const color = shownPreset.color || (editingProfile === 'statistics' ? 'gray' : 'color')
   const quality = shownPreset.jpeg_quality
   const transferMode: TransferMode = scan.transfer_mode === 'native' ? 'native' : 'memory'
 
@@ -123,6 +123,7 @@ export function ScannerSettings({
   const cpuCount = scan.cpu_count
   const memoryPct = Number(scan.memory_load_pct ?? 0)
   const directRosUpload = scan.direct_ros_upload !== false
+  const stopOnFatalError = scan.stop_on_fatal_error === true
 
   const supportsCleanup = state.capabilities?.storage_cleanup === true
   const supportsReset = state.capabilities?.factory_reset === true
@@ -162,6 +163,7 @@ export function ScannerSettings({
     recognition_threads?: number
     direct_ros_upload?: boolean
     transfer_mode?: TransferMode
+    stop_on_fatal_error?: boolean
   }) {
     const payload: Record<string, unknown> = {
       thread_mode: threadMode,
@@ -169,6 +171,7 @@ export function ScannerSettings({
       recognition_threads: recognitionThreads,
       direct_ros_upload: directRosUpload,
       transfer_mode: transferMode,
+      stop_on_fatal_error: stopOnFatalError,
       ...changes,
     }
     if (!changes.reset_presets && (changes.dpi !== undefined || changes.color !== undefined || changes.jpeg_quality !== undefined)) {
@@ -329,7 +332,7 @@ export function ScannerSettings({
           </Col>
         </AntRow>
         {manualSide && (
-          <Form.Item label="单面/分面当前扫描面" style={{ marginBottom: 0 }}>
+          <Form.Item label="单面/分面当前扫描面" style={{ marginBottom: 12 }}>
             <Segmented
               value={manualSide}
               disabled={locked}
@@ -338,6 +341,17 @@ export function ScannerSettings({
             />
           </Form.Item>
         )}
+        <Form.Item label="纸张致命错误自动停止进纸" style={{ marginBottom: 0 }}>
+          <Space align="center" wrap>
+            <Switch
+              checked={stopOnFatalError}
+              onChange={checked => void saveSettings({ stop_on_fatal_error: checked })}
+            />
+            <Typography.Text type="secondary">
+              开启后，连扫中遇到缺定位块、二维码不符/重张、模糊或识读定位异常时自动停止输稿器进纸（学生考号未填清或重号不中断进纸）。
+            </Typography.Text>
+          </Space>
+        </Form.Item>
       </Card>
     </Space>
   )
@@ -364,7 +378,7 @@ export function ScannerSettings({
                 disabled={locked}
                 onChange={setEditingProfile}
                 options={[
-                  { value: 'exam', label: `考试项目（默认 300 DPI 灰度 · Q90）${activeProfile === 'exam' ? ' · 当前' : ''}` },
+                  { value: 'exam', label: `考试项目（默认 300 DPI 彩色 · Q90）${activeProfile === 'exam' ? ' · 当前' : ''}` },
                   { value: 'statistics', label: `统计项目（默认 300 DPI 灰度 · Q60）${activeProfile === 'statistics' ? ' · 当前' : ''}` },
                 ]}
               />
@@ -394,7 +408,11 @@ export function ScannerSettings({
               aria-label="扫描颜色"
               value={color}
               disabled={locked}
-              options={[{ value: 'gray', label: '灰度（推荐）' }, { value: 'bw', label: '黑白' }, { value: 'color', label: '彩色' }]}
+              options={[
+                { value: 'color', label: editingProfile === 'exam' ? '彩色（推荐）' : '彩色' },
+                { value: 'gray', label: editingProfile === 'statistics' ? '灰度（推荐）' : '灰度' },
+                { value: 'bw', label: '黑白' },
+              ]}
               onChange={value => void saveSettings({ color: String(value) })}
             />
           </Form.Item>
@@ -569,23 +587,47 @@ export function ScannerSettings({
     </Card>
   )
 
+  const navItems: { key: 'device' | 'quality' | 'performance' | 'storage'; label: string; desc: string; icon: React.ReactNode }[] = [
+    { key: 'device', label: '设备与驱动', desc: '扫描仪、双面顺序与传输', icon: <ScanOutlined /> },
+    { key: 'quality', label: '画质与预设', desc: '考试彩色 / 统计灰度档位', icon: <PictureOutlined /> },
+    { key: 'performance', label: '并发与性能', desc: '识读与上传并发策略', icon: <ThunderboltOutlined /> },
+    ...(supportsCleanup || supportsReset
+      ? [{ key: 'storage' as const, label: '存储与维护', desc: '空间占用、清理与重置', icon: <DatabaseOutlined /> }]
+      : []),
+  ]
+
+  const activeSection = section === 'storage' && !(supportsCleanup || supportsReset) ? 'device' : section
+
   return (
-    <Form layout="vertical" className="scanner-settings">
-      <Tabs
-        defaultActiveKey="device"
-        items={[
-          { key: 'device', label: <Space size={6}><ScanOutlined />设备与驱动</Space>, children: deviceTab },
-          { key: 'quality', label: <Space size={6}><PictureOutlined />画质与预设</Space>, children: qualityTab },
-          { key: 'performance', label: <Space size={6}><ThunderboltOutlined />并发与性能</Space>, children: performanceTab },
-          ...(supportsCleanup || supportsReset
-            ? [{ key: 'storage', label: <Space size={6}><DatabaseOutlined />存储与维护</Space>, children: storageTab }]
-            : []),
-        ]}
-      />
+    <Form layout="vertical" className="scanner-settings-layout">
+      <aside className="scanner-settings-nav" aria-label="设置分类">
+        {navItems.map(item => (
+          <button
+            key={item.key}
+            type="button"
+            className={`scanner-settings-nav-item${activeSection === item.key ? ' is-active' : ''}`}
+            onClick={() => setSection(item.key)}
+          >
+            <span className="scanner-settings-nav-icon">{item.icon}</span>
+            <span className="scanner-settings-nav-text">
+              <strong>{item.label}</strong>
+              <small>{item.desc}</small>
+            </span>
+          </button>
+        ))}
+      </aside>
+      <div className="scanner-settings-pane">
+        <div className="scanner-settings-pane-inner">
+          {activeSection === 'device' && deviceTab}
+          {activeSection === 'quality' && qualityTab}
+          {activeSection === 'performance' && performanceTab}
+          {activeSection === 'storage' && storageTab}
+        </div>
+      </div>
 
       <Modal
         open={resetOpen}
-        title={<Space><ExclamationCircleOutlined style={{ color: '#ff4d4f' }} />确认完全重置扫描客户端</Space>}
+        title={<Space><ExclamationCircleOutlined style={{ color: '#dc2626' }} />确认完全重置扫描客户端</Space>}
         okText="确认彻底重置"
         okButtonProps={{ danger: true, loading: resetting }}
         cancelText="取消"

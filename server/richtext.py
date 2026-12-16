@@ -162,11 +162,25 @@ def gap_markup(length,width):
     return f'<onDraw name="inlineGap" label="{size:.4f}"/>'
 
 
+def _preserve_spaces_xml(text):
+    """Preserve consecutive, leading, and trailing spaces so ReportLab never swallows them."""
+    if not text:
+        return ''
+    escaped = escape(text).replace('\xa0', '&#160;')
+    # Convert runs of 2+ ASCII spaces into non-breaking spaces so indentation/gaps survive XML parsing.
+    escaped = re.sub(r' {2,}', lambda m: '&#160;' * len(m.group(0)), escaped)
+    if escaped.startswith(' '):
+        escaped = '&#160;' + escaped[1:]
+    if escaped.endswith(' '):
+        escaped = escaped[:-1] + '&#160;'
+    return escaped
+
+
 def _escape_times_text(text, bold=False, italic=False):
     out=[]
     face=times_face(bold, italic)
     for chunk, is_latin in split_latin_cjk(text):
-        escaped=escape(chunk)
+        escaped=_preserve_spaces_xml(chunk)
         if is_latin and chunk:
             out.append(f'<font name="{face}">{escaped}</font>')
         else:
@@ -178,7 +192,7 @@ def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False
     if isinstance(node,str):
         pattern=r'(_(?:[ \t\xa0]*_)+|[ \t\xa0]{2,})' if underlined else r'(_(?:[ \t\xa0]*_)+)'
         use_times=is_times_family(family)
-        return ''.join(rule_markup(len(part)*(1.42 if '_' in part else .71),width) if i%2 else (_escape_times_text(part, bold, italic) if use_times else escape(part))
+        return ''.join(rule_markup(len(part)*(1.42 if '_' in part else .71),width) if i%2 else (_escape_times_text(part, bold, italic) if use_times else _preserve_spaces_xml(part))
                        for i,part in enumerate(re.split(pattern,node)))
     tag,attrs,children=node
     if tag=='span' and 'data-answer-line' in attrs:

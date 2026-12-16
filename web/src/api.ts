@@ -118,6 +118,22 @@ function expired(response:Response,path:string,authorization:string|null){
 const resourceEvents=new EventTarget()
 const resourceReads = new ResourceReads()
 watchMutations(() => resourceReads.invalidate())
+
+export type ClientLatencySnapshot = { lastMs: number | null; avgMs: number | null; updatedAt: number }
+let clientLatency: ClientLatencySnapshot = { lastMs: null, avgMs: null, updatedAt: 0 }
+const latencyListeners = new Set<(snap: ClientLatencySnapshot) => void>()
+export function getClientLatencySnapshot(): ClientLatencySnapshot { return clientLatency }
+export function subscribeClientLatency(listener: (snap: ClientLatencySnapshot) => void) {
+  latencyListeners.add(listener)
+  return () => { latencyListeners.delete(listener) }
+}
+function recordClientLatency(ms: number) {
+  if (!Number.isFinite(ms) || ms < 0) return
+  const rounded = Math.round(ms)
+  const avg = clientLatency.avgMs === null ? rounded : Math.round(clientLatency.avgMs * 0.65 + rounded * 0.35)
+  clientLatency = { lastMs: rounded, avgMs: avg, updatedAt: Date.now() }
+  for (const listener of latencyListeners) listener(clientLatency)
+}
 export function announceChanges(roots?:string[]){resourceReads.invalidate();resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
 export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
 export class ApiError extends Error { constructor(message: string, public status: number, public code: string | null = null) { super(message) } }
@@ -145,9 +161,11 @@ export function apiResponse(path: string, init: ApiInit = {}) {
 
 export async function request<T = any>(path: string, init: ApiInit = {}): Promise<T> {
   const finish=beginMutation(init.method)
+  const t0 = performance.now()
   try{
     const call = apiResponse(path, init)
     const response = await call.response
+    recordClientLatency(performance.now() - t0)
     if (!response.ok) {
       const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
@@ -204,4 +222,4 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
   return { data, loading, loaded, error, reload, setData }
 }
 export function newQuestion(number: QuestionNumber): Question { return { id: crypto.randomUUID(), number, show_number: false, type: 'subjective', options: 4, answer: [], points: 10, style: 'line', line_fill: true, line_spacing: 8.5, lines: 5, regions: [], rule: { mode: 'exact' }, review_mode: 'single', threshold: 2, threshold_inclusive:false } }
-export const describeStatus = (status?: string) => ({ draft: '草稿', published: '已发布', active: '进行中', pending: '待处理', processed: '已处理', completed: '已完成', confirmed: '已确认', uploading: '上传中', paired: '已配对', frozen: '已冻结', error: '异常', open: '待处理', resolved: '已解决', scored: '已评分', claimed: '评阅中', ready: '待评阅', archived: '已归档' }[status || ''] || status || '—')
+export const describeStatus = (status?: string) => ({ draft: '草稿', published: '已发布', active: '进行中', pending: '待处理', processed: '已处理', completed: '已完成', confirmed: '已确认', uploading: '上传中', front: '扫描采集中', back: '背面采集中', recognized: '已识读', quarantined: '待核查', needs_review: '待人工核对', excluded: '已排除', admitted: '已入库', paired: '已配对入库', frozen: '待核查', error: '异常', open: '待处理', resolved: '已解决', scored: '已评分', claimed: '评阅中', ready: '待评阅', archived: '已归档' }[status || ''] || status || '—')

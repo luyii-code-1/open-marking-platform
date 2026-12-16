@@ -216,6 +216,10 @@ type Props = {
   batchJob?: BatchJobState | null
   normalUpload?: NormalUploadSummary | null
   hostCaps: ReturnType<typeof describeHostCapabilities>
+  viewMode?: 'new_scan' | 'pool'
+  workspaceSwitcher?: ReactNode
+  captureOptions?: ReactNode
+  emptyAction?: ReactNode
   scopeControl: ReactNode
   captureActions: ReactNode
   moreActions: ReactNode
@@ -471,13 +475,13 @@ export function ScanDesk(p: Props) {
   const filteredKeys = useMemo(() => new Set(view.filtered.map(item => item.id)), [view.filtered])
   const filterAllSelected = filteredKeys.size > 0 && view.filtered.every(item => selectedSet.has(item.id))
   const canOperateBatch = p.hostCaps.paperBatchActions && !p.groupFrozen && !p.busy && !p.capturing && !p.stopping && !p.syncing && !p.batchJobRunning
-  const statisticsProblems = p.canIgnoreStatisticsProblems && p.viewingBatch
+  const statisticsProblems = p.canIgnoreStatisticsProblems
     ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
   const ignorableProblems = preflightBatchOperation(statisticsProblems, 'exclude', {
     online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing || !!p.stopping, syncing: p.syncing,
   }).eligibleItems
   const canIgnoreProblems = canOperateBatch && !p.processing && !submittingBatch && ignorableProblems.length > 0
-  const pendingReviewPapers = p.viewingBatch ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
+  const pendingReviewPapers = p.papers.filter(paper => paper.stage_group === 'blocked')
   const pendingReviewCount = preflightBatchOperation(pendingReviewPapers, 'sendForReview', {
     online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing || !!p.stopping, syncing: p.syncing,
   }).eligibleItems.length
@@ -575,8 +579,9 @@ export function ScanDesk(p: Props) {
     return () => window.clearInterval(timer)
   }, [autoUpload, p.scopeKey])
   const { batchJob: job } = p
+  const isNewScanView = p.viewMode === 'new_scan'
   const metrics = [
-    { key: 'all', label: '扫描池总计', value: `${p.counts.scanned} 张`, icon: <FileOutlined /> },
+    { key: 'all', label: isNewScanView ? '本轮新扫' : '总池总计', value: `${p.counts.scanned} 张`, icon: <FileOutlined /> },
     { key: 'blocked', label: '需核对 / 重复', value: p.counts.blocked, icon: <ExclamationCircleOutlined /> },
     { key: 'upload', label: '待上传', value: p.counts.pending ?? '—', icon: <CloudUploadOutlined /> },
     { key: 'received', label: '已上传待入库', value: p.counts.received ?? '—', icon: <InfoCircleOutlined /> },
@@ -589,6 +594,7 @@ export function ScanDesk(p: Props) {
 
   return (
     <section className="scan-workspace">
+      {p.workspaceSwitcher}
       <Card size="small" className="scan-cockpit">
         <div className="scan-cockpit-top">
           <Space wrap size={8}>
@@ -642,9 +648,8 @@ export function ScanDesk(p: Props) {
                     ? ' is-pending'
                     : ''
             return (
-              <Button key={metric.key} className={`scan-metric${metricTone}`} aria-pressed={p.viewingBatch && tab === metric.key}
+              <Button key={metric.key} className={`scan-metric${metricTone}`} aria-pressed={tab === metric.key}
                 onClick={() => {
-                  p.onSelectBatchScope()
                   setSearch('')
                   chooseTab(metric.key)
                 }}>
@@ -654,11 +659,18 @@ export function ScanDesk(p: Props) {
             )
           })}
         </div>
-        {!p.groupFrozen && uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
-          const enabled = event.target.checked
-          setAutoUpload(enabled)
-          try { localStorage.setItem('omp-pool-auto-upload', String(enabled)) } catch {}
-        }}>自动上传正常题卡（默认关闭，仅空闲且在线时触发）</Checkbox>}
+        {((!p.groupFrozen && uploadIds && p.onStartNormalUpload) || p.captureOptions) && (
+          <Space wrap size={16} align="center" className="scan-cockpit-options">
+            {p.captureOptions}
+            {!p.groupFrozen && uploadIds && p.onStartNormalUpload && (
+              <Checkbox checked={autoUpload} onChange={event => {
+                const enabled = event.target.checked
+                setAutoUpload(enabled)
+                try { localStorage.setItem('omp-pool-auto-upload', String(enabled)) } catch {}
+              }}>自动上传正常题卡（默认关闭，仅空闲且在线时触发）</Checkbox>
+            )}
+          </Space>
+        )}
         {job && <Alert className="scan-job-summary" type={job.failed_count || job.paused_reason ? 'warning' : job.running ? 'info' : 'success'} showIcon
           message={<Space wrap size={12}>
             <Typography.Text>{opLabels[job.operation]}</Typography.Text>
@@ -849,11 +861,15 @@ export function ScanDesk(p: Props) {
                 description={
                   search.trim()
                     ? '当前筛选条件下没有匹配的纸张'
-                    : view.counts.all === 0 ? '当前范围暂无扫描记录'
+                    : view.counts.all === 0
+                      ? (isNewScanView
+                          ? '本轮尚未采集新纸张：点击上方「开始扫描」或「导入图像」，新扫描的答卷会独立展示在这里，不与总池历史记录混杂。'
+                          : '总池暂无扫描记录')
                     : tab === 'todo' ? '当前范围的待处理记录已清零'
                     : '此状态下暂无答卷'
                 }
               >
+                {view.counts.all === 0 && !search.trim() && p.emptyAction}
                 {tab === 'todo' && view.counts.all > 0 && !search.trim() && (
                   <Space>
                     <Button size="small" icon={<EyeOutlined />} onClick={() => setTab('uploaded')}>查看已入库 ({view.counts.uploaded})</Button>

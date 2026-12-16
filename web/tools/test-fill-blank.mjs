@@ -26,9 +26,12 @@ const fbUrl = await loadTs('../src/fillBlankFormat.ts', {
 const {
   autoPackBlankRows,
   buildTreeFillBlankHtml,
+  computeTreeLabels,
   createInitialBlankTree,
+  extractBlankTreeQuestionNumbers,
   inlineGapHtml,
   makeBlankCard,
+  makeGapCard,
 } = await import(fbUrl)
 
 assert.equal(inlineGapHtml(0), '')
@@ -38,43 +41,52 @@ assert.equal(
 )
 
 const init = createInitialBlankTree({ number: 17 }, 180, 8)
-assert.equal(init.itemGapMm, 4)
+assert.equal(init.itemGapMm, 0)
 
+// Draggable gap placeholder cards render inline gaps without consuming question numbers
 const c1 = makeBlankCard(20)
+const g1 = makeGapCard(15)
 const c2 = makeBlankCard(20)
+const g2 = makeGapCard(6)
 const c3 = makeBlankCard(20)
-c1.gapAfterMm = 15
 const cfg = {
   ...init,
-  itemGapMm: 6,
   groups: [
     {
       id: 'g1',
       titlePrefix: '17.',
-      rows: [{ id: 'r1', cards: [c1, c2, c3] }],
+      rows: [{ id: 'r1', cards: [c1, g1, c2, g2, c3] }],
     },
   ],
 }
 
-const html = buildTreeFillBlankHtml(cfg, 8)
-assert.ok(html.includes('data-inline-gap="15"'), 'Custom gap between card 1 and card 2 should emit 15mm inline gap')
-assert.ok(html.includes('data-inline-gap="6"'), 'Fallback global gap between card 2 and card 3 should emit 6mm inline gap')
+const labels = computeTreeLabels(cfg)
+assert.equal(labels.get(c1.id), '(1)')
+assert.equal(labels.get(g1.id), '')
+assert.equal(labels.get(c2.id), '(2)')
+assert.equal(labels.get(g2.id), '')
+assert.equal(labels.get(c3.id), '(3)')
+assert.deepEqual(extractBlankTreeQuestionNumbers(cfg).numbers, ['17.1', '17.2', '17.3'])
 
+const html = buildTreeFillBlankHtml(cfg, 8)
+assert.ok(html.includes('data-inline-gap="15"'), 'Gap card 1 should emit 15mm inline gap')
+assert.ok(html.includes('data-inline-gap="6"'), 'Gap card 2 should emit 6mm inline gap')
+
+// Auto-pack accounts for gap card widths
 const wideGapPacked = autoPackBlankRows(
   {
     ...cfg,
-    itemGapMm: 50,
     groups: [
       {
         id: 'g1',
         titlePrefix: '17.',
-        rows: [{ id: 'r1', cards: [makeBlankCard(30), makeBlankCard(30), makeBlankCard(30)] }],
+        rows: [{ id: 'r1', cards: [makeBlankCard(30), makeGapCard(50), makeBlankCard(30)] }],
       },
     ],
   },
   100,
   8,
 )
-assert.ok(wideGapPacked.groups[0].rows.length >= 2, 'Auto pack should wrap rows when itemGapMm widens horizontal footprint')
+assert.ok(wideGapPacked.groups[0].rows.length >= 2, 'Auto pack should wrap rows when gap cards widen horizontal footprint')
 
-console.log('FillBlankFormat inline gap and auto-pack tests passed')
+console.log('FillBlankFormat gap placeholder cards and auto-pack tests passed')

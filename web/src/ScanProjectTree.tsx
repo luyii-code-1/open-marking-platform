@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import {
-  CheckCircleOutlined, HistoryOutlined, InfoCircleOutlined,
+  CheckCircleOutlined, CopyOutlined, HistoryOutlined, InfoCircleOutlined,
   ReloadOutlined, ScanOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Card, Empty, Flex, Input, Segmented, Space, Table, Tag, Typography } from 'antd'
+import { App, Card, Empty, Flex, Input, Segmented, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { Row } from './api'
 import { Button } from './Button'
 import { cardName } from './examNavigation'
@@ -82,15 +82,21 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, onli
     })
   }, [groups, subjectById, project.category, localByGroup])
 
+  const { message } = App.useApp()
   const query = keyword.trim().toLowerCase()
   const visible = useMemo(() => {
     return allRows.filter(row => {
       if (subjectFilter !== 'all' && row.group.subject_id !== subjectFilter) return false
       if (!query) return true
-      const haystack = [row.subjectName, row.title, ...row.gradeTags.map(g => g.name), row.paper].join(' ').toLowerCase()
+      const haystack = [row.subjectName, row.title, row.id, ...row.gradeTags.map(g => g.name), row.paper].join(' ').toLowerCase()
       return haystack.includes(query)
     })
   }, [allRows, subjectFilter, query])
+
+  function copyId(e: React.MouseEvent, id: string, label: string) {
+    e.stopPropagation()
+    void navigator.clipboard?.writeText(id).then(() => message.success(`已复制${label} ID：${id.slice(0, 8)}`)).catch(() => message.info(`${label} ID：${id}`))
+  }
 
   const subjectOptions = useMemo(() => {
     const present = subjects.filter(s => groups.some(g => g.subject_id === s.id))
@@ -106,6 +112,13 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, onli
         <div className="scan-directory-toolbar">
           <Space wrap size={8} align="center">
             <Typography.Title level={4} style={{ margin: 0 }}>{project.name}</Typography.Title>
+            {project.id && (
+              <Tooltip title={`项目 ID：${project.id}（点击复制）`}>
+                <Tag className="scan-id-tag" onClick={e => copyId(e, project.id, '项目')}>
+                  #{String(project.id).replace(/-/g, '').slice(0, 8)} <CopyOutlined />
+                </Tag>
+              </Tooltip>
+            )}
             <Tag color={project.category === 'statistics' ? 'purple' : 'geekblue'}>
               {project.category === 'statistics' ? '统计项目' : '考试项目'}
             </Tag>
@@ -144,6 +157,11 @@ export function ScanProjectTree({ project, subjects, groups, localRecovery, onli
                 render: (_, row) => (
                   <Space wrap size={[6, 4]}>
                     <Typography.Text strong>{row.title}</Typography.Text>
+                    <Tooltip title={`题卡 ID：${row.id}（点击复制）`}>
+                      <Tag className="scan-id-tag" onClick={e => copyId(e, row.id, '题卡')}>
+                        #{String(row.id).replace(/-/g, '').slice(0, 8)} <CopyOutlined />
+                      </Tag>
+                    </Tooltip>
                     {row.gradeTags.map(g => <Tag key={g.id} color="geekblue">{g.name}</Tag>)}
                     <Tag>{row.paper} · {row.sides === 2 ? '双面' : '单面'}</Tag>
                   </Space>

@@ -26,6 +26,8 @@ import type { HomeAiPortal } from './homeAiPrompt'
 import { TeacherWorkspacePanel, type TeacherWorkspaceData } from './TeacherWorkspacePanel'
 import { useWorkspaceNotifications } from './WorkspaceNotifications'
 import { WorkspaceFeedback } from './WorkspaceFeedback'
+import { ServerLoadOverviewCard } from './ServerLoadIndicator'
+import { markingPath } from './examNavigation'
 import { useResource, type Row } from './api'
 import { examPath, examResultsPath, examStatusMeta } from './examNavigation'
 
@@ -162,11 +164,15 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   >('/dashboard', {})
   const { pending_card: pendingCard, pending_tasks: pendingTasks = 0, exceptions: pendingExceptions = 0 } = resource.data
   const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE)
+  const teacherReviewProjects = useResource<Row[]>(admin ? null : '/review-projects', [])
   const managerExams = useResource<Row[]>(admin && !canViewActivity ? '/analysis/exams' : null, [])
 
   const reloadDashboard = () => {
     void resource.reload()
-    if (!admin) void teacherWorkspace.reload()
+    if (!admin) {
+      void teacherWorkspace.reload()
+      void teacherReviewProjects.reload()
+    }
     if (admin) void reloadProgress()
   }
 
@@ -192,6 +198,73 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     ...progressExams.filter(e => e.exam_status === 'pending_review'),
     ...progressExams.filter(e => e.exam_status === 'in_progress'),
   ]
+  const teacherOngoingExams = !admin
+    ? teacherReviewProjects.data.filter(
+        p => p.exam_status === 'in_progress' || p.exam_status === 'pending_review' || Number(p.pending_count || 0) > 0,
+      )
+    : []
+  const ongoingList = admin ? activeExams : teacherOngoingExams
+
+  const ongoingExamsStrip = (
+    <Card
+      size="small"
+      className="dash-panel-card dash-ongoing-card"
+      title={
+        <Space size={8}>
+          <span>进行中的考试</span>
+          <Tag color={ongoingList.length > 0 ? 'processing' : 'default'} style={{ marginInlineEnd: 0 }}>
+            {ongoingList.length} 场
+          </Tag>
+        </Space>
+      }
+      extra={
+        <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => onNavigate(admin ? 'exams' : 'marking')}>
+          {admin ? '管理全部考试' : '进入阅卷中心'}
+        </Button>
+      }
+    >
+      {ongoingList.length === 0 ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={admin ? '当前暂无进行中的考试项目' : '当前暂无进行中的阅卷考试'}
+          style={{ marginBlock: 8 }}
+        />
+      ) : (
+        <div className="dash-ongoing-grid">
+          {ongoingList.slice(0, 6).map((row: Row) => {
+            const meta = examStatusMeta(row.exam_status)
+            const total = Number(row.total ?? row.total_count ?? 0)
+            const completed = Number(row.completed ?? row.completed_count ?? 0)
+            const pct = total > 0 ? Math.round((100 * completed) / total) : 0
+            const href = admin ? examPath({ projectId: row.id }) : markingPath(row.id)
+            return (
+              <a key={row.id} href={href} className="dash-ongoing-item">
+                <div className="dash-ongoing-top">
+                  <strong className="dash-ongoing-name" title={row.name}>
+                    <ExamName name={row.name} id={row.id} />
+                  </strong>
+                  <Tag color={meta.color} style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+                    {meta.label}
+                  </Tag>
+                </div>
+                <div className="dash-ongoing-meta">
+                  {admin ? (
+                    <span>已发布题卡 {row.published ?? 0}/{row.cards ?? 0}</span>
+                  ) : (
+                    <span>{(row.subjects || []).join('、') || '我的阅卷'}{row.question_count ? ` · ${row.question_count} 题` : ''}</span>
+                  )}
+                  {total > 0 && <span>{completed}/{total}</span>}
+                </div>
+                {total > 0 && (
+                  <Progress size="small" percent={pct} showInfo={false} strokeColor="#1677ff" style={{ marginBottom: 0 }} />
+                )}
+              </a>
+            )
+          })}
+        </div>
+      )}
+    </Card>
+  )
 
   const teacherPending = teacherWorkspace.loaded ? teacherWorkspace.data.summary.pending_tasks : (resource.data.pending_tasks ?? 0)
   const pendingMarkingPath = pendingCard
@@ -579,6 +652,8 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     <div className="dash-root">
       <ErrorNotice error={resource.error || (!admin ? teacherWorkspace.error : '')} retry={reloadDashboard} />
       {headerStrip}
+      <ServerLoadOverviewCard />
+      {ongoingExamsStrip}
       {statGrid}
       {!admin && quickActionsStrip}
 

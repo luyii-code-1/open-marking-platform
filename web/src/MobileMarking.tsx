@@ -348,7 +348,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     if (from && !held.includes(from)) held.push(from)
     let row: Row | null
     try {
-      row = await send<Row | null>('/tasks/claim', { template_id: templateId, question_id: questionId, pending_task_ids: held })
+      row = await request<Row | null>('/tasks/claim', { method: 'POST', body: JSON.stringify({ template_id: templateId, question_id: questionId, pending_task_ids: held }), timeoutMs: 12000 })
     } catch (e) {
       if (!startRegrade && cached && (!(e instanceof ApiError) || e.status === 403)) return cached
       throw e
@@ -614,11 +614,44 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   }), [templateId, questionId, historyOpen, workspace.offline])
 
   useEffect(() => watchChanges(roots => {
-    if (!roots || roots.includes('groups') || roots.includes('results')) {
-      void groups.reload()
-      if (templateId && questionId) void progress.reload()
+    if (!roots || roots.some(r => ['groups', 'results', 'assignments', 'tasks', 'review-results', 'submissions', 'templates'].includes(r))) {
+      if (!roots || roots.includes('groups') || roots.includes('results')) void groups.reload()
+      if (!roots || roots.includes('assignments')) ahead.current = null
+      if (!roots || roots.includes('templates')) void templateResource.reload()
+      if (templateId && questionId && !workspace.offline) void progress.reload()
     }
-  }), [templateId, questionId])
+  }), [templateId, questionId, workspace.offline])
+
+  useEffect(() => {
+    if (!templateId || !questionId || workspace.offline) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden && navigator.onLine) void progress.reload()
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [templateId, questionId, workspace.offline, progress.reload])
+
+  const syncingModeRef = useRef('')
+  useEffect(() => {
+    if (!task || task.status !== 'claimed' || reported || workspace.offline || published || busy) return
+    const liveMode = progress.data?.scoring_mode
+    if (liveMode !== 'unified' && liveMode !== 'split') return
+    const liveItems = Array.isArray(progress.data?.split_items) ? progress.data.split_items : []
+    const curMode = task.scoring_mode === 'split' ? 'split' : 'unified'
+    const curItems = Array.isArray(task.split_items) ? task.split_items : []
+    const liveSig = JSON.stringify([liveMode, liveItems])
+    const curSig = JSON.stringify([curMode, curItems])
+    if (liveSig === curSig) return
+    const syncKey = `${task.id}:${liveSig}`
+    if (syncingModeRef.current === syncKey) return
+    syncingModeRef.current = syncKey
+    ahead.current = null
+    void request<Row>(`/tasks/${task.id}`, { timeoutMs: 10000 }).then(async fresh => {
+      if (!fresh || fresh.id !== task.id) return
+      const refreshed = await cacheTask(fresh)
+      showRecord(refreshed)
+      message.info('后台已更新本题给分模式，已实时同步')
+    }).catch(() => { syncingModeRef.current = '' })
+  }, [task?.id, task?.status, task?.scoring_mode, task?.split_items, progress.data?.scoring_mode, progress.data?.split_items, reported, workspace.offline, published, busy])
 
   function openHistory() {
     setHistoryOpen(true)
@@ -844,7 +877,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
           <div className="m-adm-nav-right">
             <WorkspaceNotificationButton compact onlyWhenActive />
             <button type="button" className="m-progress-pill" onClick={() => setProgressOpen(true)} aria-label="查看评阅进度">
-              {progress.error ? '进度异常' : isFreeMode ? <>已批<b>{myCompleted}</b>·余{poolPending}</> : <><b>{myCompleted}</b>/{myTotal}</>}
+              {progress.error ? '进度异常' : isFreeMode ? <>全题<b>{poolCompleted}</b>/{poolTotal}</> : <><b>{myCompleted}</b>/{myTotal}</>}
             </button>
             <button type="button" className="m-adm-nav-btn" aria-label="更多操作" onClick={() => setMoreOpen(true)}>
               <MoreOutlined style={{ fontSize: 20 }} />
@@ -1083,7 +1116,22 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
               {published ? '查看记录' : reopened ? '复核回评' : '历史与回评'}
             </Button>
             {!published && (
-              <Button size="small" color="primary" disabled={!question || locked || workspace.offline} loading={action.pending === 'claim'} onClick={() => void next()}>
+              <Button
+                size="small"
+                color="primary"
+                disabled={locked || workspace.offline}
+                loading={action.pending === 'claim'}
+                onClick={() => {
+                  if (!question) {
+                    void templateResource.reload()
+                    void groups.reload()
+                    void progress.reload()
+                    entered.current = false
+                  } else {
+                    void next()
+                  }
+                }}
+              >
                 重新领取
               </Button>
             )}
@@ -1249,7 +1297,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 title="待处理与总量"
                 description={`正在评阅 ${progress.data.my_in_progress || 0} · 待重阅 ${progress.data.my_regrade_pending || 0}${(progress.data.my_arbitration_pending || 0) > 0 ? ` · 待仲裁 ${progress.data.my_arbitration_pending}` : ''} · 本题总作答 ${progress.data.total_submissions || 0}`}
               />
-              <List.Item title={isFreeMode ? '共享池进度' : '我的进度'} extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
+              <List.Item title={isFreeMode ? '总池进度（自由模式）' : '个人进度（任务模式）'} extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
               <List.Item title="本题全员进度" extra={`${Math.round(Number(progress.data.question_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.question_progress || 0))} style={{ marginTop: 6 }} />} />
               <List.Item title="本卷全员进度" extra={`${Math.round(Number(progress.data.paper_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.paper_progress || 0))} style={{ marginTop: 6 }} />} />
             </List>

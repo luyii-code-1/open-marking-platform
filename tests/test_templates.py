@@ -73,7 +73,8 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
         body['questions'][0]['answer']=[]
         created=client.post('/api/v1/templates',json=body,headers=headers).json()
         url=f"/api/v1/templates/{created['id']}"
-        early=client.get(url+'/pdf',headers=headers)
+        assert client.get(url+'/pdf',headers=headers).status_code==403
+        early=client.get(url+'/pdf?inline=true',headers=headers)
         assert early.status_code==200 and early.content.startswith(b'%PDF')
         draft=tmp_path/'draft.pdf';draft.write_bytes(early.content)
         published=client.post(url+'/publish',headers=headers)
@@ -215,7 +216,7 @@ def test_merged_fill_in_has_one_task_and_one_total(tmp_path,monkeypatch):
         created=client.post('/api/v1/templates',json=body,headers=headers).json()
         url='/api/v1/templates/'+created['id']
         assert client.post(url+'/publish',headers=headers).status_code==200
-        assert client.get(url+'/pdf',headers=headers).status_code==200
+        assert client.get(url+'/pdf?inline=true',headers=headers).status_code==200
         with db.connect() as connection:
             db.put(connection,'submissions',{'group_id':group['id'],'template_id':created['id'],'student_id':student['id'],'candidate_number':'001','pages':[],'status':'ready'})
         claim={'template_id':created['id'],'question_id':q['id']}

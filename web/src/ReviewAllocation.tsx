@@ -4,7 +4,7 @@ import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radi
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ListActionButton } from './ListActions'
-import { RecordPicker, type FilterField } from './RecordPicker'
+import { RecordPicker, type FilterField, type FilterValues } from './RecordPicker'
 import { useResource, send, request, type Row, type Question, type Template } from './api'
 import { loadPage } from './loadPage'
 import { questionLabel, questionNumbers } from './mergeQuestions'
@@ -106,7 +106,10 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   const templates = useResource<Template[]>('/templates', []), users = useResource<Row[]>('/users', [])
   const assignments = useResource<Row[]>('/assignments', []), summary = useResource<Row[]>(`/review-allocation-progress?template_id=${templateId}`, [])
   const classes = useResource<Row[]>('/classes', []), grades = useResource<Row[]>('/grades', [])
+  const groups = useResource<Row[]>('/groups', []), subjectsRes = useResource<Row[]>('/subjects', [])
   const activeTemplate = useMemo(() => templates.data.find(t => t.id === templateId), [templates.data, templateId])
+  const activeGroup = useMemo(() => groups.data.find(g => g.id === activeTemplate?.group_id), [groups.data, activeTemplate])
+  const activeSubject = useMemo(() => subjectsRes.data.find(s => s.id === activeGroup?.subject_id), [subjectsRes.data, activeGroup])
   const templateSections = useMemo(() => normalizeSubjectSections(activeTemplate?.subject_sections) || [], [activeTemplate])
   const [sectionFilter, setSectionFilter] = useState<'all' | 'it' | 'gt'>('all')
   useEffect(() => {
@@ -251,12 +254,33 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   const gradeNames = new Map(grades.data.map(g => [g.id, g.name]))
   const relationClasses = (u: Row) => classes.data.filter(c => c.teacher_ids?.includes(u.id) || c.teaching?.[u.id])
   const subjects = (u: Row) => [...new Set<string>(relationClasses(u).flatMap(c => c.teaching?.[u.id]?.subjects || []))]
+  const subjectFilterValues = useMemo(() => [...new Set<string>(users.data.flatMap(subjects))].sort(), [users.data, classes.data])
   const fields: FilterField<Row>[] = [
     { key: 'grades', label: '任教年级', options: grades.data.map(g => ({ value: g.id, label: g.name })), values: u => relationClasses(u).map(c => c.grade_id || c.grade).filter(Boolean) },
-    { key: 'subjects', label: '任教科目', options: [...new Set<string>(users.data.flatMap(subjects))].sort().map(value => ({ value, label: value })), values: subjects },
+    { key: 'subjects', label: '任教科目', options: subjectFilterValues.map(value => ({ value, label: value })), values: subjects },
     { key: 'classes', label: '行政班', options: classes.data.map(c => ({ value: c.id, label: [gradeNames.get(c.grade_id) || c.grade, c.name].filter(Boolean).join(' · ') })), values: u => relationClasses(u).map(c => c.id) },
     { key: 'homeroom', label: '班主任', options: [{ value: 'yes', label: '班主任' }], values: u => relationClasses(u).some(c => c.teaching?.[u.id]?.homeroom) ? ['yes'] : [] },
   ]
+  const defaultTeacherFilters = useMemo<FilterValues>(() => {
+    const next: FilterValues = {}
+    const gradeIds: string[] = []
+    if (activeGroup?.grade_id) gradeIds.push(activeGroup.grade_id)
+    if (Array.isArray(activeGroup?.grade_ids)) {
+      for (const gid of activeGroup.grade_ids) {
+        if (gid && !gradeIds.includes(gid)) gradeIds.push(gid)
+      }
+    }
+    const validGrades = gradeIds.filter(id => grades.data.some(g => g.id === id))
+    if (validGrades.length) next.grades = validGrades
+    const subjName = String(activeSubject?.name || '').trim()
+    if (subjName && subjectFilterValues.includes(subjName)) next.subjects = [subjName]
+    return next
+  }, [activeGroup, activeSubject, grades.data, subjectFilterValues])
+  const scoringModeLockedMap = useMemo(
+    () => new Map(summary.data.map(q => [q.question_id, Boolean(q.scoring_mode_locked)])),
+    [summary.data],
+  )
+  const editingScoringLocked = Boolean(editingRow?.assignment && scoringModeLockedMap.get(editingRow.id))
   const teacherColumns = [{ title: '姓名', dataIndex: 'name' }, { title: '账号', dataIndex: 'username' }, { title: '任教科目', render: (_: unknown, u: Row) => subjects(u).join('、') || '—' }, { title: '任教班级', render: (_: unknown, u: Row) => relationClasses(u).map(c => [gradeNames.get(c.grade_id) || c.grade, c.name].filter(Boolean).join(' · ')).join('、') || '—' }]
   const reloadAllocation = () => Promise.all([assignments.reload(), summary.reload()])
 
@@ -349,8 +373,13 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     }
     setSaving(true)
     try {
-      const ids: string[] = v.user_ids
-      const arbIds: string[] = modalReviewMode === 'double' ? v.arbitrator_ids || [] : []
+      const ids: string[] = Array.isArray(v.user_ids) ? v.user_ids : []
+      const arbIds: string[] = modalReviewMode === 'double' && ids.length > 0 ? (v.arbitrator_ids || []) : []
+      if (modalReviewMode === 'double' && ids.length > 0 && arbIds.length === 0) {
+        message.warning('双评模式请至少选择 1 位仲裁教师（如需退回未分配，请同时清空阅卷池教师）')
+        setSaving(false)
+        return
+      }
       const existing = editingRow.assignment
       const qids = modalMembers.map(q => q.id)
       const payload: Record<string, unknown> = {
@@ -372,7 +401,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
       await reloadAllocation()
       setEditingRow(null)
       setSelectedRowKeys([])
-      message.success('分配已保存')
+      message.success(ids.length === 0 ? '已退回未分配状态' : '分配已保存')
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -412,10 +441,14 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   })
   const error = templates.error || assignments.error || users.error || summary.error
 
-  function poolField(name: 'user_ids' | 'arbitrator_ids', label: string, ids: string[]) {
+  function poolField(name: 'user_ids' | 'arbitrator_ids', label: string, ids: string[], allowEmpty = false) {
     return (
-      <Form.Item label={label} required>
-        <Form.Item name={name} hidden rules={[{ required: true, type: 'array', min: 1, message: '请选择' + label + '教师' }]}>
+      <Form.Item
+        label={label}
+        required={!allowEmpty}
+        extra={name === 'user_ids' ? '留空保存可将本题退回未分配状态（仅尚无评阅记录时生效）；新增教师将自动按比例从现有教师待阅池中均分任务。' : undefined}
+      >
+        <Form.Item name={name} hidden rules={allowEmpty ? [] : [{ required: true, type: 'array', min: 1, message: '请选择' + label + '教师' }]}>
           <input />
         </Form.Item>
         <Space wrap>
@@ -424,7 +457,11 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
               {users.data.find(u => u.id === id)?.name || id}
             </Tag>
           ))}
+          {ids.length === 0 && <Typography.Text type="secondary">未分配</Typography.Text>}
           <Button onClick={() => setPool(name)}>选择教师</Button>
+          {ids.length > 0 && allowEmpty && (
+            <Button size="small" type="link" danger onClick={() => form.setFieldValue(name, [])}>清空</Button>
+          )}
         </Space>
       </Form.Item>
     )
@@ -500,7 +537,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             )}
           </Space>
           <Space wrap>
-            <Button disabled={frozen || !unassigned.length || !users.loaded || !!error} onClick={() => setAutoOpen(true)}>自动分配</Button>
+            <Button disabled={frozen || !questions.length || !users.loaded || !!error} onClick={() => setAutoOpen(true)}>自动 / 批量分配</Button>
             {systemAdmin && <Button onClick={() => updatePoolRoute({ view: 'records', filters: EMPTY_REVIEW_RECORD_FILTERS, page: 1, limit: 50, taskId: '' })}>阅卷记录</Button>}
           </Space>
         </Space>
@@ -698,9 +735,24 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
 
           <Form.Item
             label="阅卷给分方式"
-            extra={modalReviewMode === 'double' ? '双评模式下，无论统一给分还是独立分项给分，均按总分差值判定是否进入仲裁。' : undefined}
+            extra={
+              editingScoringLocked
+                ? '本题已产生教师评分，总分/分点模式已锁定不可修改。'
+                : modalReviewMode === 'double'
+                  ? '尚未产生评分，可自由切换并实时同步阅卷端；双评模式下按总分差值判定是否进入仲裁。'
+                  : '尚未产生评分，可自由切换总分或分点模式，保存后将实时同步至已打开的阅卷页面。'
+            }
           >
+            {editingScoringLocked && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 8 }}
+                message="本题已有评分记录，总分 / 分点给分模式已锁定。"
+              />
+            )}
             <Radio.Group
+              disabled={editingScoringLocked}
               value={modalScoringMode}
               onChange={e => {
                 const nextMode = e.target.value as 'unified' | 'split'
@@ -726,16 +778,17 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                 <Space wrap size={6}>
                   <Typography.Text strong>给分项配置</Typography.Text>
                   {modalMembers.some(q => !!q.scoring_points?.length) && (
-                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromScoringPoints(modalMembers))}>按题卡得分点生成</Button>
+                    <Button size="small" disabled={editingScoringLocked} onClick={() => setModalSplitItems(makeSplitFromScoringPoints(modalMembers))}>按题卡得分点生成</Button>
                   )}
                   {modalMembers.length > 1 && (
-                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromQuestions(modalMembers))}>按所选题逐题生成</Button>
+                    <Button size="small" disabled={editingScoringLocked} onClick={() => setModalSplitItems(makeSplitFromQuestions(modalMembers))}>按所选题逐题生成</Button>
                   )}
                   {modalMembers.some(q => q.group_items?.length) && (
-                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromGroupItems(modalMembers))}>按主观题组各空生成</Button>
+                    <Button size="small" disabled={editingScoringLocked} onClick={() => setModalSplitItems(makeSplitFromGroupItems(modalMembers))}>按主观题组各空生成</Button>
                   )}
                   <Button
                     size="small"
+                    disabled={editingScoringLocked}
                     icon={<PlusOutlined />}
                     onClick={() => setModalSplitItems(prev => [...prev, { id: `part-${Date.now()}`, label: `分项${prev.length + 1}`, max_points: 1, step: 0.5 }])}
                   >
@@ -752,6 +805,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                   <Space key={item.id} wrap size={8} align="center" style={{ width: '100%' }}>
                     <Input
                       size="small"
+                      disabled={editingScoringLocked}
                       style={{ width: 140 }}
                       placeholder="如 1-2 或 56-60"
                       value={item.label}
@@ -759,6 +813,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                     />
                     <InputNumber
                       size="small"
+                      disabled={editingScoringLocked}
                       min={0.01}
                       precision={2}
                       style={{ width: 105 }}
@@ -768,6 +823,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                     />
                     <InputNumber
                       size="small"
+                      disabled={editingScoringLocked}
                       min={0.01}
                       max={10}
                       precision={2}
@@ -776,12 +832,10 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                       value={item.step ?? 0.5}
                       onChange={v => v !== null && setModalSplitItems(prev => prev.map((it, i) => i === idx ? { ...it, step: v } : it))}
                     />
-                    {modalMembers.some(q => !!q.scoring_points?.length) && (
-                    <Button size="small" onClick={() => setModalSplitItems(makeSplitFromScoringPoints(modalMembers))}>按题卡得分点生成</Button>
-                  )}
-                  {modalMembers.length > 1 && (
+                    {modalMembers.length > 1 && (
                       <Select
                         size="small"
+                        disabled={editingScoringLocked}
                         mode="multiple"
                         allowClear
                         placeholder="关联制卡题（选填）"
@@ -796,7 +850,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                         }}
                       />
                     )}
-                    {modalSplitItems.length > (modalSplitItems.some(it => !!it.scoring_point_id) ? 1 : 2) && (
+                    {!editingScoringLocked && modalSplitItems.length > (modalSplitItems.some(it => !!it.scoring_point_id) ? 1 : 2) && (
                       <Button
                         size="small"
                         type="text"
@@ -815,7 +869,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             label="任务量分配模式"
             extra={modalAllocationMode === 'free'
               ? '自由模式：阅卷池内所有教师共享本题全部待批答卷，不限定每人份数，先空先领，直至全部批完。'
-              : '等量分配：系统按教师人数平均分配固定份数，每位教师负责各自的分配配额。'}
+              : '等量分配：系统按教师人数平均分配固定份数，新增教师时自动从已有教师待批池中每人分担一部分给新教师。'}
           >
             <Radio.Group
               value={modalAllocationMode}
@@ -827,8 +881,8 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             />
           </Form.Item>
 
-          {poolField('user_ids', '阅卷池', graders)}
-          {modalReviewMode === 'double' && poolField('arbitrator_ids', '仲裁池', arbiters)}
+          {poolField('user_ids', '阅卷池', graders, true)}
+          {modalReviewMode === 'double' && graders.length > 0 && poolField('arbitrator_ids', '仲裁池', arbiters, false)}
         </Form>
       </Modal>
 
@@ -841,6 +895,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         onChange={ids => pool && form.setFieldValue(pool, ids)}
         label={teacherLabel}
         fields={fields}
+        defaultFilters={defaultTeacherFilters}
         loading={users.loading || classes.loading || grades.loading}
         columns={teacherColumns}
         importer={{
@@ -857,10 +912,12 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
       {autoOpen && (
         <ReviewAutoAllocation
           templateId={templateId}
-          questions={unassigned}
+          questions={questions}
+          unassignedIds={unassigned.map(q => q.id)}
           assignments={cardAssignments.map(a => ({ question_id: a.question_id, user_ids: a.user_ids ?? [], arbitrator_ids: a.arbitrator_ids ?? [] }))}
           teachers={users.data}
           fields={fields}
+          defaultFilters={defaultTeacherFilters}
           teacherColumns={teacherColumns}
           teacherLabel={teacherLabel}
           frozen={frozen}

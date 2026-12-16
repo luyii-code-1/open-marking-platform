@@ -10,6 +10,7 @@ LOG_RETENTION_VERSION = 'log-retention-v1'
 LOGIN_ATTEMPTS_VERSION = 'login-attempts-v1'
 SPLIT_SCORING_VERSION = 'split-scoring-v1'
 USER_LAST_REQUEST_VERSION = 'user-last-request-v1'
+LOG_DETAIL_UA_VERSION = 'log-detail-ua-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -20,6 +21,7 @@ INITIAL_MIGRATIONS = frozenset({
     LOGIN_ATTEMPTS_VERSION,
     SPLIT_SCORING_VERSION,
     USER_LAST_REQUEST_VERSION,
+    LOG_DETAIL_UA_VERSION,
 })
 SCHEMA = Path(__file__).with_suffix('.sql')
 
@@ -116,3 +118,7 @@ def initialize(db):
             )""")
             connection.execute('CREATE INDEX IF NOT EXISTS user_last_request_updated ON user_last_request(updated_at DESC)')
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (USER_LAST_REQUEST_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (LOG_DETAIL_UA_VERSION,)).fetchone():
+            connection.execute("ALTER TABLE request_log ADD COLUMN IF NOT EXISTS user_agent text DEFAULT ''")
+            connection.execute('ALTER TABLE scanner_diagnostic_logs ADD COLUMN IF NOT EXISTS detail text')
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOG_DETAIL_UA_VERSION,))

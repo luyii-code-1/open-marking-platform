@@ -12,23 +12,25 @@ import { createRoot } from 'react-dom/client'
 import {
   Alert,
   App,
+  Badge,
   Breadcrumb,
   Card,
+  Checkbox,
   ConfigProvider,
   Descriptions,
   Drawer,
   Dropdown,
   Layout,
   Modal,
-  Segmented,
   Select,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd'
 import { Button } from './Button'
 import zhCN from 'antd/locale/zh_CN'
-import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks } from './scanner-bridge'
+import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks, watchExitCheck, type ExitCheckPayload } from './scanner-bridge'
 import { useScannerInterfaceUpdate } from './scannerInterfaceUpdate'
 import { uiTheme } from './uiTheme'
 import { Brand } from './Brand'
@@ -159,11 +161,13 @@ function Scanner() {
   const [drawerPaperId, setDrawerPaperId] = useState('')
   const [drawerListIds, setDrawerListIds] = useState<string[]>([])
   const [overwriteRequest, setOverwriteRequest] = useState<{ batchIds: string[]; seq: number } | null>(null)
+  const [exitCheck, setExitCheck] = useState<ExitCheckPayload | null>(null)
+  const [exiting, setExiting] = useState(false)
 
   const [scanRun, setScanRun] = useState<(ScanRun & { groupId: string; scopeKey: string }) | null>(null)
-  const [scanView, setScanView] = useState<'run' | 'room'>('room')
+  const [scanView, setScanView] = useState<'run' | 'room'>('run')
   const activeRun = useRef<ScanRun | undefined>(undefined)
-  activeRun.current = scanView === 'run' && scanRun ? scanRun : undefined
+  activeRun.current = undefined
 
   const { message, modal } = App.useApp()
   const currentBatch = useRef(batchId)
@@ -229,16 +233,48 @@ function Scanner() {
         void reload()
       }, 250)
     })
+    const stopExit = watchExitCheck(payload => {
+      if (mounted.current) setExitCheck(payload)
+    })
     const poll = setInterval(reload, 3000)
     window.addEventListener('focus', reload)
     return () => {
       mounted.current = false
       stop()
+      stopExit()
       clearInterval(poll)
       window.removeEventListener('focus', reload)
       if (scheduled) clearTimeout(scheduled)
     }
   }, [reload])
+
+  function handleConnect(values: { server_url: string; pairing_code?: string; set_default?: boolean }, onConnected: () => void) {
+    void action('connect', values, result => {
+      if (result?.needs_confirm) {
+        modal.confirm({
+          title: '确认切换扫描服务器',
+          content: `将扫描客户端连接到：\n${result.server_url || values.server_url}`,
+          okText: '确认连接',
+          cancelText: '取消',
+          onOk: () => action('connect', { ...values, confirmed: true }, () => onConnected()),
+        })
+        return
+      }
+      onConnected()
+    })
+  }
+
+  async function confirmExitApp(keepPending: boolean) {
+    setExiting(true)
+    try {
+      await scannerCall('confirmExit', { keep_pending: keepPending })
+      setExitCheck(null)
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setExiting(false)
+    }
+  }
 
   useEffect(() => {
     void reload()
@@ -487,7 +523,7 @@ function Scanner() {
   }, [state?.batches, groupId, batch, scopeKey])
 
   const rosterByNumber = useMemo(() => indexScannerRoster(group?.roster || []), [group?.roster])
-  const deskPapers: DeskPaper[] = useMemo(() => {
+  const poolPapers: DeskPaper[] = useMemo(() => {
     const batchStatuses = new Map<string, string>(roomSheets.map(b => [b.id,b.status]))
     if (hostCaps.onlineWorkflow && Array.isArray(state?.merged_papers)) {
       return (state.merged_papers as DeskPaper[]).map(paper => {
@@ -505,7 +541,21 @@ function Scanner() {
     }))
     return legacyPapersToDeskPapers(legacyPapers, { online, candidateLength }).map(paper => normalizePaperProgress(paper,batchStatuses.get(paper.batch_id)))
   }, [hostCaps.onlineWorkflow, state?.merged_papers, state?.papers, online, candidateLength, rosterByNumber, roomSheets])
-  const visibleCounts = useMemo(() => summarizeDeskTabs(deskPapers), [deskPapers])
+
+  const newScanPapers: DeskPaper[] = useMemo(() => {
+    if (!scanRun || scanRun.groupId !== groupId) return []
+    const prev = new Set(scanRun.previousIds)
+    return poolPapers.filter(paper => {
+      if (paper.batch_id === scanRun.anchorId) return true
+      if (!paper.batch_id || prev.has(paper.batch_id)) return false
+      return true
+    })
+  }, [poolPapers, scanRun, groupId])
+
+  const deskPapers = scanView === 'run' ? newScanPapers : poolPapers
+  const poolCountsSummary = useMemo(() => summarizeDeskTabs(poolPapers), [poolPapers])
+  const newScanCountsSummary = useMemo(() => summarizeDeskTabs(newScanPapers), [newScanPapers])
+  const visibleCounts = scanView === 'run' ? newScanCountsSummary : poolCountsSummary
 
   const drawerPapers = useMemo(() => {
     if (!drawerPaperId) return []
@@ -542,7 +592,7 @@ function Scanner() {
       item.template?.statistics_sheet && !item.grade_ids?.length)
     setInProject(true)
     setScanRun(null)
-    setScanView('room')
+    setScanView(statisticsGroup?.frozen ? 'room' : 'run')
     setBatch('')
     setDrawerPaperId('')
     setStatsGradeId('')
@@ -569,8 +619,9 @@ function Scanner() {
 
   async function openGroup(id: string) {
     const targetScope = poolScopeKey(id)
+    const targetGroup = pack?.groups?.find((g: Row) => g.id === id)
     setScanRun(null)
-    setScanView('room')
+    setScanView(targetGroup?.frozen ? 'room' : 'run')
     setGroup(id)
     setBatch('')
     setScopeKey(targetScope)
@@ -605,31 +656,79 @@ function Scanner() {
     }
     const targetScope = poolScopeKey(group.id)
     const effectiveGradeId = statisticsGrades.length === 1 ? statisticsGrades[0].id : statsGradeId
+    const priorBatchIds = (state.batches || []).map((r: Row) => r.id)
     const started = await action('start', {
       group_id: group.id,
       batch_id: '',
       device_id: device,
       side,
       first_side: firstSide,
+      stop_on_fatal_error: state.scan_settings?.stop_on_fatal_error === true,
       ...(effectiveGradeId ? { statistics_grade_id: effectiveGradeId } : {}),
     })
     if (started) {
       const anchorId = started.batch_id || ''
       const activeScope = started.scope_key || targetScope
       setScopeKey(activeScope)
-      setScanRun({
-        anchorId,
-        previousIds: (state.batches || []).map((r: Row) => r.id),
-        groupId: group.id,
-        scopeKey: activeScope,
-      })
-      setScanView('room')
+      setScanRun(prev =>
+        prev && prev.groupId === group.id
+          ? prev
+          : {
+              anchorId,
+              previousIds: priorBatchIds,
+              groupId: group.id,
+              scopeKey: activeScope,
+            },
+      )
+      setScanView('run')
     }
   }
 
   function openPaperDrawer(paper: DeskPaper, list: DeskPaper[]) {
     setDrawerListIds(list.map(item => item.id))
     setDrawerPaperId(paper.id)
+  }
+
+  async function importImages() {
+    if (!group) return
+    const priorBatchIds = (state?.batches || []).map((r: Row) => r.id)
+    const started = await action('import', {
+      group_id: group.id,
+      batch_id: '',
+      side,
+      first_side: firstSide,
+      ...(statisticsGrades.length === 1 ? { statistics_grade_id: statisticsGrades[0].id } : statsGradeId ? { statistics_grade_id: statsGradeId } : {}),
+    })
+    if (started) {
+      const anchorId = started.batch_id || ''
+      const activeScope = started.scope_key || poolScopeKey(group.id)
+      setScopeKey(activeScope)
+      setScanRun(prev =>
+        prev && prev.groupId === group.id
+          ? prev
+          : {
+              anchorId,
+              previousIds: priorBatchIds,
+              groupId: group.id,
+              scopeKey: activeScope,
+            },
+      )
+      setScanView('run')
+    }
+  }
+
+  async function toggleStopOnFatalError(checked: boolean) {
+    try {
+      await scannerCall('scanSettings', { stop_on_fatal_error: checked })
+      await reload()
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  function startNewScanRound() {
+    setScanRun(null)
+    message.success('本轮新扫描视图已清空，已扫记录均完整保留在「总池」中')
   }
 
   async function startBatchOperation(operation: BatchOperationKind, items: BatchPreflightItem[], jobKey: string) {
@@ -782,6 +881,9 @@ function Scanner() {
     received: visibleCounts.received,
     confirmed: visibleCounts.uploaded,
   }
+  const poolScannedCount = poolPapers.filter(p => p.stage_group !== 'excluded').length
+  const newScanCount = newScanPapers.filter(p => p.stage_group !== 'excluded').length
+  const stopOnFatalError = state?.scan_settings?.stop_on_fatal_error === true
   const liveLabel = stopping ? '正在停止扫描仪…' : state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
     : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '已离线') : needsReview ? '需核对' : '就绪'
   const deskScope = scopeKey || (group ? poolScopeKey(group.id) : '')
@@ -790,7 +892,24 @@ function Scanner() {
   const job = state?.batch_job
   const currentJob = job?.group_id === groupId && (job.scope_key === deskScope ||
     String(job.job_key).startsWith(`${job.operation}:${deskScope}:`)) ? job : null
-  const normalPlan = state?.normal_upload_summary
+  const rawNormalPlan = state?.normal_upload_summary
+  const normalPlan = useMemo(() => {
+    if (!rawNormalPlan || rawNormalPlan.scope_key !== deskScope) return null
+    if (scanView !== 'run') return rawNormalPlan
+    const newIds = new Set(newScanPapers.map(p => p.batch_id).filter(Boolean))
+    const newPaperKeys = new Set(newScanPapers.map(p => p.id))
+    const filteredIds: string[] = (rawNormalPlan.uploadable_batch_ids || []).filter((id: string) => newIds.has(id))
+    const filteredSkipped = (rawNormalPlan.skipped || []).filter((s: Row) => newPaperKeys.has(s.paper_key))
+    const uploadableSheets = newScanPapers.filter(p => filteredIds.includes(p.batch_id)).length
+    return {
+      ...rawNormalPlan,
+      uploadable_batch_ids: filteredIds,
+      uploadable_batches: filteredIds.length,
+      uploadable_sheets: uploadableSheets,
+      upload_pages: filteredIds.length === (rawNormalPlan.uploadable_batch_ids || []).length ? rawNormalPlan.upload_pages : undefined,
+      skipped: filteredSkipped,
+    }
+  }, [rawNormalPlan, deskScope, scanView, newScanPapers])
   const deskLocked = locked || !!job?.running
 
   return (
@@ -962,46 +1081,37 @@ function Scanner() {
             title={<Space><SettingOutlined /><span>扫描、场景偏好与本机维护</span></Space>}
             extra={
               <Button type="primary" icon={<ArrowLeftOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
-                返回扫描工作台
+                完成并返回工作台
               </Button>
             }
           >
-            <div className="scanner-settings-scroll">
-              <div style={{ maxWidth: 860, margin: '0 auto' }}>
-                <ScannerSettings
-                  state={state}
-                  active={deviceOpen}
-                  locked={locked}
-                  discovering={busyKey === actionKey('devices')}
-                  firstSide={firstSide}
-                  estimateContext={
-                    inProject && group
-                      ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
-                      : { paper: 'A4' }
-                  }
-                  manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
-                  onManualSide={setSide}
-                  onFirstSide={value => {
-                    setFirstSide(value)
-                    localStorage.setItem('duplex-order-v2', value)
-                  }}
-                  onResetDone={() => {
-                    setDeviceOpen(false)
-                    setInProject(false)
-                    setGroup('')
-                    setBatch('')
-                    setScopeKey('')
-                    setDrawerPaperId('')
-                  }}
-                  action={action}
-                />
-                <div style={{ marginTop: 18 }}>
-                  <Button type="primary" icon={<CheckOutlined />} disabled={busy} onClick={() => setDeviceOpen(false)}>
-                    完成并返回工作台
-                  </Button>
-                </div>
-              </div>
-            </div>
+            <ScannerSettings
+              state={state}
+              active={deviceOpen}
+              locked={locked}
+              discovering={busyKey === actionKey('devices')}
+              firstSide={firstSide}
+              estimateContext={
+                inProject && group
+                  ? { paper: group.template.paper === 'A3' ? 'A3' : 'A4', batch_id: batch?.id, group_id: group.id, template_id: group.template.id }
+                  : { paper: 'A4' }
+              }
+              manualSide={batch && batch.capture_mode !== 'duplex' && batch.sides === 2 ? side : undefined}
+              onManualSide={setSide}
+              onFirstSide={value => {
+                setFirstSide(value)
+                localStorage.setItem('duplex-order-v2', value)
+              }}
+              onResetDone={() => {
+                setDeviceOpen(false)
+                setInProject(false)
+                setGroup('')
+                setBatch('')
+                setScopeKey('')
+                setDrawerPaperId('')
+              }}
+              action={action}
+            />
           </Card>
         ) : !sessionOpen ? (
           <ScanConnection
@@ -1013,7 +1123,7 @@ function Scanner() {
               void action('setDefaultServer', { server_url })
             }}
             onConnect={values => {
-              void action('connect', values, () => setInProject(false))
+              handleConnect(values, () => setInProject(false))
             }}
           />
         ) : !inProject || !pack ? (
@@ -1038,13 +1148,14 @@ function Scanner() {
           <Card loading aria-label="正在读取扫描池记录" />
         ) : (
           <ScanDesk
-            key={deskScope}
+            key={`${deskScope}:${scanView}`}
             scopeKey={deskScope}
-            batchTitle={batchLabel}
+            viewMode={scanView === 'run' ? 'new_scan' : 'pool'}
+            batchTitle={scanView === 'run' ? `${batchLabel} · 新扫描` : `${batchLabel} · 总池`}
             batchSpec={`${group.template.paper} · ${group.template.sides === 2 ? '双面' : '单面'}`}
             gradeTags={statisticsGrades}
             counts={counts}
-            needsReview={needsReview}
+            needsReview={scanView === 'run' ? newScanCountsSummary.blocked > 0 : needsReview}
             uploadCount={uploadCount}
             busy={busy}
             batchJobRunning={!!job?.running}
@@ -1066,8 +1177,72 @@ function Scanner() {
             reviewing={!!drawerPaperId}
             liveNormalUpload={false}
             batchJob={currentJob}
-            normalUpload={normalPlan?.scope_key === deskScope ? normalPlan : null}
+            normalUpload={normalPlan}
             hostCaps={hostCaps}
+            workspaceSwitcher={
+              <div className="scan-page-switcher" role="tablist" aria-label="新扫描与总池切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanView === 'run'}
+                  className={`scan-page-tab${scanView === 'run' ? ' is-active' : ''}`}
+                  onClick={() => setScanView('run')}
+                >
+                  <ScanOutlined />
+                  <span className="scan-page-tab-title">新扫描页面</span>
+                  <Tag color={scanView === 'run' ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                    本轮 {newScanCount} 张
+                  </Tag>
+                  {newScanCountsSummary.blocked > 0 && (
+                    <Badge count={newScanCountsSummary.blocked} size="small" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanView === 'room'}
+                  className={`scan-page-tab${scanView === 'room' ? ' is-active' : ''}`}
+                  onClick={() => setScanView('room')}
+                >
+                  <HistoryOutlined />
+                  <span className="scan-page-tab-title">总池（全部答卷）</span>
+                  <Tag color={scanView === 'room' ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                    共 {poolScannedCount} 张
+                  </Tag>
+                  {poolCountsSummary.blocked > 0 && (
+                    <Tag color="orange" style={{ marginInlineEnd: 0 }}>待核对 {poolCountsSummary.blocked}</Tag>
+                  )}
+                </button>
+                <div className="scan-page-switcher-hint">
+                  {scanView === 'run'
+                    ? '仅展示本轮新扫/导入答卷，便于边扫边查，不与历史总池混杂'
+                    : '查看与管理本题卡全部本机及云端答卷'}
+                </div>
+              </div>
+            }
+            captureOptions={
+              scanView === 'run' && !group.frozen ? (
+                <Tooltip title="开启后，连扫中遇到缺定位块、二维码不符/重张、模糊或识读定位异常等纸张物理问题时自动停止输稿器进纸；学生考号未填清或重号不中断进纸。">
+                  <Checkbox
+                    checked={stopOnFatalError}
+                    onChange={e => void toggleStopOnFatalError(e.target.checked)}
+                  >
+                    致命错误自动停止（纸张问题）
+                  </Checkbox>
+                </Tooltip>
+              ) : undefined
+            }
+            emptyAction={
+              scanView === 'run' && poolScannedCount > 0 ? (
+                <Space wrap>
+                  <Button type="primary" icon={<PlayCircleOutlined />} disabled={deskLocked || !!group.frozen || !canCapture}
+                    onClick={() => void startScan()}>开始本轮扫描</Button>
+                  <Button icon={<HistoryOutlined />} onClick={() => setScanView('room')}>
+                    查看总池（共 {poolScannedCount} 张）
+                  </Button>
+                </Space>
+              ) : undefined
+            }
             scopeControl={
               <Space size={6} wrap>
                 {statistics && statisticsGrades.length > 1 && (
@@ -1081,30 +1256,40 @@ function Scanner() {
                     options={[{ value: '', label: '单位合计' }, ...statisticsGrades.map(g => ({ value: g.id, label: g.name }))]}
                   />
                 )}
-                <Segmented size="small" aria-label="扫描记录范围" value={scanView} onChange={setScanView} options={[
-                  { label: '全池记录', value: 'room' },
-                  { label: '本次扫描', value: 'run', disabled: !scanRun },
-                ]} />
+                {scanView === 'run' && newScanCount > 0 && (
+                  <Tooltip title="清空当前「新扫描」视图以开始下一叠试卷；已扫记录均完整保留在「总池」中，不会删除任何数据">
+                    <Button size="small" icon={<ClearOutlined />} disabled={deskLocked} onClick={startNewScanRound}>
+                      清空本轮（归入总池）
+                    </Button>
+                  </Tooltip>
+                )}
               </Space>
             }
-            captureActions={(state.capturing || stopping || !group.frozen) && <>
-              {stopping
-                ? <Button type="primary" danger loading disabled>正在停止扫描仪…</Button>
-                : state.capturing
-                  ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
-                      onClick={() => void action('stop')}>停止扫描</Button>
-                  : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
-                      disabled={deskLocked || !!group.frozen || !canCapture}
-                      onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
-              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture}
-                onClick={() => void action('import', {
-                  group_id: group.id,
-                  batch_id: '',
-                  side,
-                  first_side: firstSide,
-                  ...(statisticsGrades.length === 1 ? { statistics_grade_id: statisticsGrades[0].id } : statsGradeId ? { statistics_grade_id: statsGradeId } : {}),
-                })}>导入图像</Button>
-            </>}
+            captureActions={
+              scanView === 'run'
+                ? (state.capturing || stopping || !group.frozen) && <>
+                    {stopping
+                      ? <Button type="primary" danger loading disabled>正在停止扫描仪…</Button>
+                      : state.capturing
+                        ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
+                            onClick={() => void action('stop')}>停止扫描</Button>
+                        : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
+                            disabled={deskLocked || !!group.frozen || !canCapture}
+                            onClick={() => void startScan()}>{newScanCount > 0 ? '继续本轮扫描' : '开始扫描'}</Button>}
+                    <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture}
+                      onClick={() => void importImages()}>导入图像</Button>
+                  </>
+                : (state.capturing || stopping)
+                  ? (stopping
+                      ? <Button type="primary" danger loading disabled>正在停止扫描仪…</Button>
+                      : <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
+                          onClick={() => void action('stop')}>停止扫描</Button>)
+                  : !group.frozen && (
+                      <Button type="primary" icon={<ScanOutlined />} onClick={() => setScanView('run')}>
+                        前往新扫描{newScanCount > 0 ? ` (${newScanCount})` : ''}
+                      </Button>
+                    )
+            }
             moreActions={
               <Button icon={<ReloadOutlined />}
                 disabled={deskLocked || !online} onClick={() => hostCaps.onlineWorkflow
@@ -1161,7 +1346,7 @@ function Scanner() {
                 void action('setDefaultServer', { server_url })
               }}
               onConnect={values => {
-                void action('connect', values, () => {
+                handleConnect(values, () => {
                   setConnection(false)
                   setInProject(false)
                   setGroup('')
@@ -1205,6 +1390,33 @@ function Scanner() {
               onClose={() => setDrawerPaperId('')}
             />
           )}
+
+          <Modal
+            open={!!exitCheck}
+            title={<Space><WarningOutlined style={{ color: exitCheck?.kind === 'error' ? '#dc2626' : '#d97706' }} /><span>{exitCheck?.title || '扫描台退出检查'}</span></Space>}
+            closable={!exiting}
+            maskClosable={!exiting}
+            onCancel={() => !exiting && setExitCheck(null)}
+            footer={
+              exitCheck?.kind === 'pending'
+                ? [
+                    <Button key="cancel" disabled={exiting} onClick={() => setExitCheck(null)}>取消</Button>,
+                    <Button key="leave" danger loading={exiting} onClick={() => void confirmExitApp(true)}>保留队列并退出</Button>,
+                    <Button key="view" type="primary" disabled={exiting} onClick={() => {
+                      setExitCheck(null)
+                      void showPending(true)
+                    }}>查看待办批次</Button>,
+                  ]
+                : [
+                    <Button key="ok" type="primary" onClick={() => setExitCheck(null)}>知道了</Button>,
+                  ]
+            }
+          >
+            <Typography.Paragraph style={{ whiteSpace: 'pre-line', marginBottom: 0 }}>
+              {exitCheck?.message}
+              {exitCheck?.kind === 'pending' ? '\n\n您可以先查看待办批次，或选择「保留队列并退出」，下次打开后继续上传。' : ''}
+            </Typography.Paragraph>
+          </Modal>
 
           <Modal
             title="客户端版本与更新"

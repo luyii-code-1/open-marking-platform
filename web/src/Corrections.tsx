@@ -5,6 +5,7 @@ import { Button } from './Button'
 import { describeStatus, request, send, useResource, type Row, type Template } from './api'
 import { AssetImage } from './components'
 import { ErrorNotice } from './EntityTable'
+import { LazySheetTrigger } from './LazySheetModal'
 import { RegionPicker } from './RegionPicker'
 import { ObjectiveCorrection } from './ObjectiveCorrection'
 import { AlignmentEditor } from './AlignmentEditor'
@@ -101,7 +102,11 @@ export function PageCorrectionModal({
       }}
       onOk={() => void save()}
     >
-      <AssetImage src={page?.image_url || ''} />
+      <LazySheetTrigger
+        title={page?.side === 'back' ? '背面扫描原图' : '正面扫描原图'}
+        buttonLabel="点击全屏查看原卷（支持缩放）"
+        pages={page?.image_url ? [{ key: page.id, label: page.side === 'back' ? '背面' : '正面', src: page.image_url }] : []}
+      />
       {isDualMismatch && (
         <Alert
           type="warning"

@@ -1,19 +1,35 @@
 import { useAction } from './useAction'
 import { Button } from './Button'
 import { useEffect, useState } from 'react'
-import { Alert, App, Card, Descriptions, Input, Modal, Space, Tag, Typography } from 'antd'
+import { Alert, App, Card, Col, Descriptions, Input, Modal, Popconfirm, Row as AntRow, Space, Statistic, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { request, send, useResource, type Row } from './api'
 import { ErrorNotice } from './EntityTable'
 import { scannerPath } from './examNavigation'
-import { Scans } from './Management'
 import { ScannerDeviceLogs } from './ScannerDeviceLogs'
 
 type Props = { systemAdmin?: boolean; logDeviceId?: string; onLogClose: () => void }
 
+type Overview24h = {
+  window_hours: number
+  scanned_pages_24h: number
+  scanned_sheets_24h: number
+  exceptions_24h: number
+  resolved_24h: number
+  pending_exceptions: number
+}
+
 export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Props) {
   const release = useResource<any>('/scanner/distribution', null)
   const devices = useResource<Row[]>(systemAdmin ? '/scanner/devices' : '/scanner/my-devices', [])
+  const overview = useResource<Overview24h>('/scanner/overview-24h', {
+    window_hours: 24,
+    scanned_pages_24h: 0,
+    scanned_sheets_24h: 0,
+    exceptions_24h: 0,
+    resolved_24h: 0,
+    pending_exceptions: 0,
+  })
   const users = useResource<Row[]>(systemAdmin ? '/users' : null, [])
   const [pair, setPair] = useState<any>(null)
   const [paired, setPaired] = useState<any>(null)
@@ -82,6 +98,18 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
     })
   }
 
+  async function deleteDevice(device: Row) {
+    await action.run('delete:' + device.id, async () => {
+      try {
+        await request(`/scanner/devices/${device.id}`, { method: 'DELETE' })
+        await devices.reload()
+        message.success(`已删除已停用设备「${device.label}」的记录`)
+      } catch (e) {
+        message.error((e as Error).message)
+      }
+    })
+  }
+
   const ownerActive = (device: Row) => {
     if (!systemAdmin) return !device.revoked
     const owner = users.data.find(u => u.id === device.owner_id)
@@ -90,17 +118,65 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
   const serverOrigin = pair?.server_origin || window.location.origin
   const uri = pair ? 'omp-scanner://connect?' + new URLSearchParams({ server: serverOrigin, code: pair.code }) : ''
   const logDevice = devices.data.find(device => device.id === logDeviceId)
+  const ov = overview.data
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <ErrorNotice
-        error={release.error || devices.error || users.error}
+        error={release.error || devices.error || users.error || overview.error}
         retry={() => {
           void release.reload()
           void devices.reload()
+          void overview.reload()
           if (systemAdmin) void users.reload()
         }}
       />
+
+      <Card
+        size="small"
+        title="近 24 小时扫描与异常概览"
+        extra={
+          <Space size={8}>
+            <Button size="small" href="#/exceptions">前往异常核查</Button>
+            <Button size="small" onClick={overview.reload} loading={overview.loading}>刷新概览</Button>
+          </Space>
+        }
+      >
+        <AntRow gutter={[16, 12]}>
+          <Col xs={12} sm={6}>
+            <Statistic
+              title="24H 扫描页数"
+              value={ov.scanned_pages_24h}
+              suffix={<Typography.Text type="secondary" style={{ fontSize: 12 }}>页（约 {ov.scanned_sheets_24h} 份）</Typography.Text>}
+            />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic
+              title="24H 新增异常"
+              value={ov.exceptions_24h}
+              valueStyle={{ color: ov.exceptions_24h > 0 ? '#d97706' : undefined }}
+              suffix="项"
+            />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic
+              title="24H 已处理"
+              value={ov.resolved_24h}
+              valueStyle={{ color: '#16a34a' }}
+              suffix="项"
+            />
+          </Col>
+          <Col xs={12} sm={6}>
+            <Statistic
+              title="当前待处理异常"
+              value={ov.pending_exceptions}
+              valueStyle={{ color: ov.pending_exceptions > 0 ? '#dc2626' : '#16a34a' }}
+              suffix="项"
+            />
+          </Col>
+        </AntRow>
+      </Card>
+
       <Card title="Windows 扫描客户端">
         <Space direction="vertical" size={18} style={{ width: '100%', maxWidth: 780 }}>
           <Space wrap size={12}>
@@ -122,6 +198,7 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
           )}
         </Space>
       </Card>
+
       <Card
         title="已授权设备"
         extra={
@@ -150,7 +227,7 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
               ),
             },
             ...(systemAdmin ? [{ title: '授权账号', dataIndex: 'owner_id', render: (id: string) => users.data.find(u => u.id === id)?.name || '已失效' }] : []),
-            { title: '授权', render: (_: unknown, row: Row) => <Tag color={ownerActive(row) ? 'green' : 'default'}>{ownerActive(row) ? '已授权' : '已停用'}</Tag> },
+            { title: '授权状态', render: (_: unknown, row: Row) => <Tag color={ownerActive(row) ? 'green' : 'default'}>{ownerActive(row) ? '已授权' : '已取消授权'}</Tag> },
             {
               title: '最近连接',
               render: (_: unknown, row: Row) => (row.last_authenticated_at ? new Date(row.last_authenticated_at * 1000).toLocaleString() : '—'),
@@ -170,14 +247,31 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
                   >
                     取消授权
                   </Button>
+                ) : row.revoked ? (
+                  <Popconfirm
+                    title={`确认删除已取消授权的设备记录「${row.label}」？`}
+                    description="删除后仅移除设备登记记录，不影响已入库的历史扫描与成绩。"
+                    okText="确认删除"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => void deleteDevice(row)}
+                  >
+                    <Button
+                      danger
+                      type="text"
+                      disabled={action.busy}
+                      loading={action.pending === 'delete:' + row.id}
+                    >
+                      删除记录
+                    </Button>
+                  </Popconfirm>
                 ) : (
-                  <Typography.Text type="secondary">已取消</Typography.Text>
+                  <Typography.Text type="secondary">账号已停用</Typography.Text>
                 ),
             },
           ]}
         />
       </Card>
-      <Scans />
+
       {logDeviceId && <ScannerDeviceLogs key={logDeviceId} deviceId={logDeviceId} deviceLabel={logDevice?.label} onClose={onLogClose} />}
       <Modal
         title="取消授权扫描机器"

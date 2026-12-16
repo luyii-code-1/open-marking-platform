@@ -195,6 +195,59 @@ def clear_pool_results(db, submission_id, question, final_cents=None, *, clear_s
                 db.execute('DELETE FROM review_results WHERE submission_id=? AND question_id=?', (submission_id, member_id))
 
 
+def pool_has_scores(db, template_id: str, question_ids: list[str] | tuple[str, ...]) -> bool:
+    """Return True if any completed task or review result exists for any question in this pool."""
+    qids = [qid for qid in dict.fromkeys(question_ids or ()) if qid]
+    if not qids:
+        return False
+    has_task = db.execute(
+        """SELECT 1 FROM objects WHERE kind='tasks' AND deleted=0
+           AND json_extract(body,'$.template_id')=?
+           AND json_extract(body,'$.question_id')=ANY(?::text[])
+           AND json_extract(body,'$.status')='completed' LIMIT 1""",
+        (template_id, qids),
+    ).fetchone()
+    if has_task:
+        return True
+    has_result = db.execute(
+        """SELECT 1 FROM review_results r
+           JOIN objects s ON s.id=r.submission_id AND s.kind='submissions' AND s.deleted=0
+           WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=ANY(?::text[])
+             AND (r.final_cents IS NOT NULL OR r.sub_scores_json IS NOT NULL) LIMIT 1""",
+        (template_id, qids),
+    ).fetchone()
+    return has_result is not None
+
+
+def sync_unscored_claimed_tasks(db, template_id: str, pool_cfg: dict, actor: str) -> int:
+    """Propagate scoring_mode / split_items changes to live unscored claimed tasks."""
+    from .db import put, mark_db_dirty
+    anchor_id = pool_cfg['anchor_id']
+    live_mode = pool_cfg['scoring_mode']
+    live_splits = pool_cfg.get('split_items') or []
+    updated = 0
+    for task in find(db, 'tasks', template_id=template_id, question_id=anchor_id):
+        if task.get('status') != 'claimed':
+            continue
+        changed = False
+        if task.get('scoring_mode') != live_mode:
+            task['scoring_mode'] = live_mode
+            changed = True
+        if live_mode == 'split':
+            if task.get('split_items') != live_splits:
+                task['split_items'] = live_splits
+                changed = True
+        elif 'split_items' in task:
+            task.pop('split_items', None)
+            changed = True
+        if changed:
+            put(db, 'tasks', task, actor, audit_action='review.sync-scoring-mode')
+            updated += 1
+    if updated:
+        mark_db_dirty(db, 'tasks')
+    return updated
+
+
 def validate_pool_assignment(db, template, assignment):
     """Validate multi-question pool structure & split items; returns `(pool_cfg, absorbed_assignment_ids)`."""
     tid = template['id']
@@ -327,6 +380,19 @@ def validate_pool_assignment(db, template, assignment):
         assignment.pop('split_items', None)
 
     cfg = pool_effective_config(template, assignment)
+    # Lock scoring_mode & split_items once any score has been produced for this pool.
+    existing_row = None
+    if current_id:
+        existing_row = next((a for a in find(db, 'assignments', template_id=tid) if a['id'] == current_id), None)
+    if existing_row is not None and pool_has_scores(db, tid, qids):
+        prev_cfg = pool_effective_config(template, existing_row)
+        if prev_cfg:
+            prev_mode = prev_cfg.get('scoring_mode', 'unified')
+            new_mode = cfg.get('scoring_mode', 'unified')
+            prev_splits = prev_cfg.get('split_items') or []
+            new_splits = cfg.get('split_items') or []
+            if prev_mode != new_mode or (new_mode == 'split' and prev_splits != new_splits):
+                raise HTTPException(409, '该题已产生评分，总分/分点模式已锁定，不可修改')
     if cfg['review_mode'] == 'double':
         try:
             th = cents(cfg['threshold'])

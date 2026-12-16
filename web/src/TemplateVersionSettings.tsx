@@ -24,7 +24,7 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import { download, request, send } from './api'
+import { request, requestBlob, send } from './api'
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
 import { useUnsavedChanges } from './useNavigation'
@@ -236,12 +236,11 @@ export default function TemplateVersionSettings() {
     if (busyId) return
     setBusyId(item.id)
     try {
-      const code = displayCode(item)
-      const safeName = (item.name || 'answer-sheet').replace(/[\\/:*?"<>|]+/g, '_')
-      await download(
-        `/system/template-versions/snapshots/${item.id}/pdf`,
-        `${safeName}-v${item.version_number}-${code}.pdf`,
-      )
+      const blob = await requestBlob(`/system/template-versions/snapshots/${item.id}/pdf?inline=1`)
+      const url = URL.createObjectURL(blob)
+      window.open(url, '_blank', 'noopener,noreferrer')
+      setTimeout(() => URL.revokeObjectURL(url), 120000)
+      message.info('已在新标签页打开快照 PDF 预览；正式印刷版请由管理员在考试发布题卡后导出，避免版本误差。')
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -296,10 +295,10 @@ export default function TemplateVersionSettings() {
 
   const stampPreview = [
     draft.pdf_stamp_prefix.trim(),
-    '版次标识：正式版 R2 · V3 · #A1B2C3D4 · 2026-12-16 00:30',
+    'r2v3-a1b2c3d4',
   ]
     .filter(Boolean)
-    .join(' · ')
+    .join('-')
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -346,7 +345,7 @@ export default function TemplateVersionSettings() {
         <Form layout="vertical" onFinish={() => void handleSaveSettings()} style={{ maxWidth: 640 }}>
           <Form.Item
             label="导出 PDF 附带页底版本标识"
-            extra="在每页底部安全白边居中印制状态、版本号、8 位标识码和导出时间（远离四角定位块，不影响扫描识读），同时写入 PDF 文件属性。"
+            extra="在每页底部安全白边居中印制紧凑的短 Commit 风格版次标识（如 r2v3-a1b2c3d4，远离四角定位块，不影响扫描识读），同时写入 PDF 文件属性。"
           >
             <Switch
               checked={draft.pdf_stamp_enabled}

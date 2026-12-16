@@ -4,7 +4,8 @@ import { Alert, App, Card, Descriptions, Form, Input, InputNumber, Modal, Select
 import { Table } from './DataTable'
 import { TagPicker } from './TagPicker'
 import { ApiError, announceChanges, describeStatus, download, send, useResource, type Row } from './api'
-import { AssetImage } from './components'
+import { LazySheetTrigger } from './LazySheetModal'
+import { AlignmentEditor } from './AlignmentEditor'
 import { ErrorNotice } from './EntityTable'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
 import { ObjectiveReview, ObjectiveSubmissionQuickDrawer } from './ObjectiveReview'
@@ -74,6 +75,12 @@ export function Exceptions({
   const [resumeOpen, setResumeOpen] = useState(false)
   const [resumeReason, setResumeReason] = useState('')
   const [resuming, setResuming] = useState(false)
+  const [manualAlignPageId, setManualAlignPageId] = useState('')
+  const [manualEditPageId, setManualEditPageId] = useState('')
+  const [manualCandidate, setManualCandidate] = useState('')
+  const [manualAbsent, setManualAbsent] = useState(false)
+  const [manualSelections, setManualSelections] = useState<Record<string, string[]>>({})
+  const [reprocessBusy, setReprocessBusy] = useState(false)
   const [form] = Form.useForm()
 
   const projects = useResource<Row[]>('/projects', [])
@@ -115,6 +122,9 @@ export function Exceptions({
     setReviewAction(action)
     setReviewVersion(action ? details.data?.context.review_version : undefined)
     setReviewScore(null)
+    setResumeOpen(false)
+    setManualAlignPageId('')
+    setManualEditPageId('')
     setReviewer(undefined)
     setReviewReason('')
   }
@@ -170,6 +180,35 @@ export function Exceptions({
       message.error((e as Error).message)
     } finally {
       setResuming(false)
+    }
+  }
+
+  function startOnlineEditPage(page: Row) {
+    setManualEditPageId(page.id)
+    setManualAlignPageId('')
+    setManualCandidate(String(page.candidate_number || ''))
+    setManualAbsent(Boolean(page.absent_mark))
+    const raw = page.raw_selections && typeof page.raw_selections === 'object' ? page.raw_selections : {}
+    setManualSelections(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Array.isArray(v) ? v.map(String) : []])))
+  }
+
+  async function applyPageRecognition(
+    page: Row,
+    payload: { candidate_number?: string; absent_mark?: boolean; selections?: Record<string, string[]>; reason: string },
+    successText: string,
+  ) {
+    if (reprocessBusy || isFrozen) return
+    setReprocessBusy(true)
+    try {
+      await send(`/pages/${page.id}`, payload, 'PUT')
+      setManualEditPageId('')
+      announceChanges(['pages', 'exceptions', 'scan-batches', 'submissions', 'results'])
+      await refreshExceptionContext()
+      message.success(successText)
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setReprocessBusy(false)
     }
   }
 
@@ -657,23 +696,272 @@ export function Exceptions({
                 description={<pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{JSON.stringify(item.evidence, null, 2)}</pre>}
               />
             )}
-            {details.data.answer_image_url && <AssetImage src={details.data.answer_image_url} />}
+            {details.data.answer_image_url && (
+              <LazySheetTrigger
+                title="异常题目作答原图"
+                buttonLabel="全屏查看作答原图"
+                pages={[{ key: 'answer', label: '作答原图', src: details.data.answer_image_url }]}
+              />
+            )}
+            {Array.isArray(details.data.pages) && details.data.pages.length > 0 && (
+              <LazySheetTrigger
+                title={`答卷原图 · ${scope.student_name || scope.candidate_number || '未识别'}`}
+                buttonLabel="全屏查看原卷"
+                pages={details.data.pages.map((page: Row, index: number) => ({
+                  key: page.id,
+                  label: page.side === 'front' ? '正面' : page.side === 'back' ? '背面' : `第 ${index + 1} 面`,
+                  src: page.image_url,
+                  badge: page.dual_recognition === 'mismatch' ? '本地/云端识读不一致' : undefined,
+                }))}
+              />
+            )}
             <Tabs
-              items={details.data.pages.map((page: Row, index: number) => ({
-                key: page.id,
-                label: page.side === 'front' ? '正面' : page.side === 'back' ? '背面' : `第 ${index + 1} 面`,
-                children: (
-                  <>
-                    {hasObjectiveWork && <Typography.Paragraph>
-                      识读选项：
-                      {Object.entries(page.selections)
-                        .map(([number, answer]) => `第${number}题 ${(answer as string[]).join('、') || '空白'}`)
-                        .join('；') || '无客观题记录'}
-                    </Typography.Paragraph>}
-                    <AssetImage src={page.image_url} />
-                  </>
-                ),
-              }))}
+              items={details.data.pages.map((page: Row, index: number) => {
+                const cloud = page.cloud_recognition && typeof page.cloud_recognition === 'object' ? page.cloud_recognition : null
+                const isMismatch = page.dual_recognition === 'mismatch'
+                const canOnlineReprocess = !isFrozen && !isPurged && (isMismatch || ['recognition', 'scan_quality', 'wrong_paper'].includes(item.kind))
+                const sideNum = page.side === 'back' ? 2 : 1
+                const pageObjectiveQuestions: Row[] = (details.data.objective_questions || []).filter(
+                  (q: Row) => !Array.isArray(q.pages) || !q.pages.length || q.pages.includes(sideNum),
+                )
+                const localRaw: Record<string, string[]> = page.raw_selections && typeof page.raw_selections === 'object' ? page.raw_selections : {}
+                const cloudRaw: Record<string, string[]> = cloud?.selections && typeof cloud.selections === 'object' ? cloud.selections : {}
+                const mismatchFields: string[] = Array.isArray(page.dual_mismatch_fields) ? page.dual_mismatch_fields : []
+                const qNumById = new Map<string, string>(pageObjectiveQuestions.map(q => [q.id, String(q.number)]))
+                const diffRows: { key: string; field: string; local: string; cloud: string }[] = []
+                if (isMismatch && cloud) {
+                  if (mismatchFields.includes('candidate_number') || String(page.candidate_number || '') !== String(cloud.candidate_number || '')) {
+                    diffRows.push({
+                      key: 'candidate_number',
+                      field: '准考证号',
+                      local: String(page.candidate_number || '未识别'),
+                      cloud: String(cloud.candidate_number || '未识别'),
+                    })
+                  }
+                  if (mismatchFields.includes('absent_mark') || Boolean(page.absent_mark) !== Boolean(cloud.absent_mark)) {
+                    diffRows.push({
+                      key: 'absent_mark',
+                      field: '缺考标记',
+                      local: page.absent_mark ? '缺考' : '未标缺考',
+                      cloud: cloud.absent_mark ? '缺考' : '未标缺考',
+                    })
+                  }
+                  const allQids = new Set([...Object.keys(localRaw), ...Object.keys(cloudRaw)])
+                  for (const qid of allQids) {
+                    const l = [...(localRaw[qid] || [])].sort().join('、') || '空白'
+                    const c = [...(cloudRaw[qid] || [])].sort().join('、') || '空白'
+                    if (l !== c) {
+                      diffRows.push({
+                        key: qid,
+                        field: qNumById.has(qid) ? `第 ${qNumById.get(qid)} 题` : `客观题 ${qid.slice(0, 6)}`,
+                        local: l,
+                        cloud: c,
+                      })
+                    }
+                  }
+                }
+                return {
+                  key: page.id,
+                  label: (
+                    <Space size={4}>
+                      <span>{page.side === 'front' ? '正面' : page.side === 'back' ? '背面' : `第 ${index + 1} 面`}</span>
+                      {isMismatch && <Tag color="orange" style={{ marginInlineEnd: 0 }}>识读不一致</Tag>}
+                    </Space>
+                  ),
+                  children: (
+                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                      {isMismatch && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message="本地扫描端识读与云端二次识读不一致"
+                          description={page.exception_reason || '请全屏核对原卷后，一键采用本地或云端识读，或在线手动修改识读与重新四角定位处理。'}
+                        />
+                      )}
+
+                      {isMismatch && cloud && diffRows.length > 0 && (
+                        <Table
+                          size="small"
+                          rowKey="key"
+                          query=""
+                          exportable={false}
+                          columnChooser={false}
+                          pagination={false}
+                          dataSource={diffRows}
+                          columns={[
+                            { title: '差异项', dataIndex: 'field', width: 140 },
+                            { title: '扫描端（本地识读）', dataIndex: 'local', render: (v: string) => <Tag color="blue">{v}</Tag> },
+                            { title: '服务端（云端二次识读）', dataIndex: 'cloud', render: (v: string) => <Tag color="purple">{v}</Tag> },
+                          ]}
+                        />
+                      )}
+
+                      {canOnlineReprocess && (
+                        <Space wrap size={8}>
+                          {isMismatch && cloud && (
+                            <>
+                              <Button
+                                size="small"
+                                type="primary"
+                                ghost
+                                loading={reprocessBusy}
+                                onClick={() =>
+                                  void applyPageRecognition(
+                                    page,
+                                    {
+                                      ...(page.side === 'front' ? { candidate_number: page.candidate_number || undefined, absent_mark: Boolean(page.absent_mark) } : {}),
+                                      selections: localRaw,
+                                      reason: resolution.trim() || '异常核查采用扫描端本地识读结果',
+                                    },
+                                    '已采用扫描端本地识读结果',
+                                  )
+                                }
+                              >
+                                采用本地识读
+                              </Button>
+                              <Button
+                                size="small"
+                                type="primary"
+                                loading={reprocessBusy}
+                                onClick={() =>
+                                  void applyPageRecognition(
+                                    page,
+                                    {
+                                      ...(page.side === 'front' ? { candidate_number: cloud.candidate_number || undefined, absent_mark: Boolean(cloud.absent_mark) } : {}),
+                                      selections: cloudRaw,
+                                      reason: resolution.trim() || '异常核查采用云端二次识读结果',
+                                    },
+                                    '已采用云端二次识读结果',
+                                  )
+                                }
+                              >
+                                采用云端识读
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            size="small"
+                            type={manualEditPageId === page.id ? 'primary' : 'default'}
+                            disabled={reprocessBusy}
+                            onClick={() => (manualEditPageId === page.id ? setManualEditPageId('') : startOnlineEditPage(page))}
+                          >
+                            {manualEditPageId === page.id ? '收起在线改识读' : '在线手动修改识读'}
+                          </Button>
+                          <Button
+                            size="small"
+                            type={manualAlignPageId === page.id ? 'primary' : 'default'}
+                            disabled={reprocessBusy}
+                            onClick={() => {
+                              setManualEditPageId('')
+                              setManualAlignPageId(prev => (prev === page.id ? '' : page.id))
+                            }}
+                          >
+                            {manualAlignPageId === page.id ? '收起手动定位' : '在线重新手动定位识读'}
+                          </Button>
+                        </Space>
+                      )}
+
+                      {manualEditPageId === page.id && (
+                        <Card size="small" title="在线手动修正本页识读结果">
+                          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                            {page.side === 'front' && !statistics && (
+                              <Space wrap size={12}>
+                                <Space size={6}>
+                                  <span>准考证号：</span>
+                                  <Input
+                                    size="small"
+                                    style={{ width: 170 }}
+                                    value={manualCandidate}
+                                    disabled={reprocessBusy}
+                                    placeholder={`请输入 ${details.data.candidate_length || 8} 位考号`}
+                                    onChange={e => setManualCandidate(e.target.value)}
+                                  />
+                                </Space>
+                                <Space size={6}>
+                                  <span>缺考标记：</span>
+                                  <Select
+                                    size="small"
+                                    style={{ width: 130 }}
+                                    value={manualAbsent}
+                                    disabled={reprocessBusy}
+                                    onChange={setManualAbsent}
+                                    options={[{ label: '未标缺考', value: false }, { label: '缺考', value: true }]}
+                                  />
+                                </Space>
+                              </Space>
+                            )}
+                            {pageObjectiveQuestions.length > 0 && (
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
+                                {pageObjectiveQuestions.map(q => (
+                                  <Space key={q.id} size={6} style={{ justifyContent: 'space-between', padding: '4px 8px', background: '#f8fafc', borderRadius: 6 }}>
+                                    <Typography.Text strong style={{ minWidth: 52 }}>第 {q.number} 题</Typography.Text>
+                                    <Select
+                                      size="small"
+                                      mode="multiple"
+                                      allowClear
+                                      placeholder="空白"
+                                      style={{ minWidth: 120 }}
+                                      disabled={reprocessBusy}
+                                      value={manualSelections[q.id] || []}
+                                      options={Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, q.options || 4), v => ({ label: v, value: v }))}
+                                      onChange={vals => setManualSelections(prev => ({ ...prev, [q.id]: vals }))}
+                                    />
+                                  </Space>
+                                ))}
+                              </div>
+                            )}
+                            <Space>
+                              <Button
+                                type="primary"
+                                size="small"
+                                loading={reprocessBusy}
+                                onClick={() =>
+                                  void applyPageRecognition(
+                                    page,
+                                    {
+                                      ...(page.side === 'front' ? { candidate_number: manualCandidate.trim() || undefined, absent_mark: manualAbsent } : {}),
+                                      ...(pageObjectiveQuestions.length ? { selections: manualSelections } : {}),
+                                      reason: resolution.trim() || '在异常核查页在线手动修正识读结果',
+                                    },
+                                    '已保存手动修正的识读结果',
+                                  )
+                                }
+                              >
+                                保存修正并解除差异
+                              </Button>
+                              <Button size="small" disabled={reprocessBusy} onClick={() => setManualEditPageId('')}>取消</Button>
+                            </Space>
+                          </Space>
+                        </Card>
+                      )}
+
+                      {manualAlignPageId === page.id && (
+                        <Card size="small" title="在线手动四点定位并重新识读">
+                          <AlignmentEditor
+                            key={page.id}
+                            pageId={page.id}
+                            initialReason={resolution || item.reason || '异常卷在线手动定位重识读'}
+                            onSaved={async () => {
+                              setManualAlignPageId('')
+                              announceChanges(['pages', 'exceptions', 'scan-batches', 'submissions', 'results'])
+                              await refreshExceptionContext()
+                            }}
+                          />
+                        </Card>
+                      )}
+
+                      {hasObjectiveWork && (
+                        <Typography.Paragraph style={{ marginBottom: 0 }}>
+                          识读选项：
+                          {Object.entries(page.selections)
+                            .map(([number, answer]) => `第${number}题 ${(answer as string[]).join('、') || '空白'}`)
+                            .join('；') || '无客观题记录'}
+                        </Typography.Paragraph>
+                      )}
+                    </Space>
+                  ),
+                }
+              })}
             />
           </Space>
         )}
