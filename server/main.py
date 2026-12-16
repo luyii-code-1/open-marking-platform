@@ -331,6 +331,10 @@ def create_route(kind):
                 arb_weights=value.get('arbitrator_weights',{})
                 if not isinstance(arb_weights,dict) or any(k not in arbitrators or type(w) not in (int,float) or not 0<=w<=255 for k,w in arb_weights.items()):
                     raise HTTPException(422,'仲裁权重应在0至255之间')
+                alloc_mode = value.get('allocation_mode', 'equal')
+                if alloc_mode not in ('equal', 'free'):
+                    raise HTTPException(422, '任务分配模式无效')
+                value['allocation_mode'] = alloc_mode
                 previous=[a for a in objects(db,'assignments') if a['template_id']==value['template_id'] and a['question_id']==(value.get('question_ids') or [value.get('question_id')])[0]]
                 if previous and not value.get('id'): value['id']=previous[-1]['id']
                 pool_cfg, absorbed_ids = validate_pool_assignment(db, template, value)

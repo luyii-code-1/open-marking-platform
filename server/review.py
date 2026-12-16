@@ -15,7 +15,7 @@ from .db import connect, get, objects, put,find
 from . import db as database
 from .dependencies import user,admin,require,operation_note,grade_admin,system_admin
 from .scoring import cents,final_score,objective_score
-from .allocation import participants,ensure,allocate_arbitration,progress as allocation_progress,pools
+from .allocation import participants,ensure,allocate_arbitration,progress as allocation_progress,pools,allocation_mode,is_free_mode
 from .exam_status import project_views
 
 from .review_pools import (
@@ -74,6 +74,7 @@ def _attach_pool_meta(value, db, template=None, assignment=None):
         value.setdefault('pool_points', cfg['points'])
         value.setdefault('pool_step', cfg['step'])
         value.setdefault('review_mode', cfg['review_mode'])
+        value.setdefault('allocation_mode', allocation_mode(assignment))
     return value
 
 
@@ -81,8 +82,11 @@ def public_task(task,db=None,submission=None,group=None,review_role=None,templat
     value={k:v for k,v in task.items() if k not in ('student_id','candidate_number','regrade_position')}
     if db is not None:
         if review_role is None:
-            allocated=db.execute('SELECT round FROM review_allocations WHERE submission_id=? AND question_id=? AND user_id=?',(task['submission_id'],task['question_id'],task['user_id'])).fetchone()
-            review_role='arbitration' if allocated and allocated['round']==3 else 'ordinary'
+            if task.get('review_round') is not None:
+                review_role='arbitration' if task['review_round']==3 else 'ordinary'
+            else:
+                allocated=db.execute('SELECT round FROM review_allocations WHERE submission_id=? AND question_id=? AND user_id=?',(task['submission_id'],task['question_id'],task['user_id'])).fetchone()
+                review_role='arbitration' if allocated and allocated['round']==3 else 'ordinary'
         value['review_role']=review_role
         if submission is None:submission=get(db,task.get('submission_id'),'submissions') or {}
         if group is None:group=get(db,submission.get('group_id'),'groups') or {}
@@ -211,12 +215,19 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
             (current['id'], template_id, target_qid),
         )}
         objective=sum(1 for q in template['questions'] if q['type']!='subjective' and q.get('answer'))
-        personal=next(iter(allocation_progress(db,template_id,target_qid,assignment,user_id=current['id'])),{}) if assignment else {}
+        personal=next(iter(allocation_progress(db,template_id,target_qid,assignment,user_id=current['id'],review_mode=effective_q.get('review_mode','single'))),{}) if assignment else {}
+        alloc_mode = allocation_mode(assignment) if assignment else 'equal'
         my_total=personal.get('ordinary_total',0)+personal.get('arbitration_total',0)
         completed_tasks = [task for task in mine if task['status'] == 'completed']
         my_completed = sum(task['id'] not in regrade_ids for task in completed_tasks)
-        progress_limit = 100 if my_completed >= my_total else 99.9
-        my_progress = min(progress_limit, round(100 * my_completed / my_total, 1)) if my_total else 0
+        if alloc_mode == 'free':
+            pool_total = personal.get('pool_total', 0)
+            pool_completed = personal.get('pool_completed', 0)
+            pool_limit = 100 if pool_completed >= pool_total else 99.9
+            my_progress = min(pool_limit, round(100 * pool_completed / pool_total, 1)) if pool_total else 0
+        else:
+            progress_limit = 100 if my_completed >= my_total else 99.9
+            my_progress = min(progress_limit, round(100 * my_completed / my_total, 1)) if my_total else 0
         my_completed_scores = [task['score_cents'] for task in completed_tasks if task.get('score_cents') is not None]
         my_average=round(sum(my_completed_scores)/len(my_completed_scores)/100,2) if my_completed_scores else None
         all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
@@ -238,7 +249,14 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         overall_average=round(sum(overall_values)/len(overall_values)/100,2) if overall_values else None
         can_arbitrate=bool(assignments and current['id'] in pools(assignments[-1])[1]) or personal.get('arbitration_total',0)>0
         return {
-            **{'my_' + key: value for key, value in personal.items() if key != 'user_id'},
+            **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_arbitration_pending')},
+            'allocation_mode': alloc_mode,
+            **({
+                'pool_total': personal.get('pool_total', 0),
+                'pool_completed': personal.get('pool_completed', 0),
+                'pool_pending': personal.get('pool_pending', 0),
+                'pool_arbitration_pending': personal.get('pool_arbitration_pending', 0),
+            } if alloc_mode == 'free' else {}),
             'can_arbitrate': can_arbitrate,
             'my_regrade_pending': len(regrade_ids),
             'my_total': my_total,
@@ -281,10 +299,19 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
             cfg=pool_effective_config(template,assignment)
             if not cfg:continue
             prepare(db,template,cfg,assignment)
-            teachers=allocation_progress(db,template_id,cfg['anchor_id'],assignment)
+            teachers=allocation_progress(db,template_id,cfg['anchor_id'],assignment,review_mode=cfg.get('review_mode','single'))
             for teacher in teachers:
                 ordinary, arbitration = regrades.get((cfg['anchor_id'], teacher['user_id']), (0, 0))
                 teacher.update(ordinary_regrade_pending=ordinary, arbitration_regrade_pending=arbitration)
+            alloc_mode = allocation_mode(assignment)
+            pool_meta = {}
+            if alloc_mode == 'free' and teachers:
+                pool_meta = {
+                    'pool_total': teachers[0].get('pool_total', 0),
+                    'pool_completed': teachers[0].get('pool_completed', 0),
+                    'pool_pending': teachers[0].get('pool_pending', 0),
+                    'pool_arbitration_pending': teachers[0].get('pool_arbitration_pending', 0),
+                }
             rows.append({
                 'assignment_id': assignment['id'],
                 'question_id': cfg['anchor_id'],
@@ -292,6 +319,8 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
                 'pool_label': cfg['label'],
                 'scoring_mode': cfg['scoring_mode'],
                 'split_items': cfg['split_items'],
+                'allocation_mode': alloc_mode,
+                **pool_meta,
                 'teachers': teachers,
             })
         return rows
@@ -306,7 +335,14 @@ class PlannedAssignment(BaseModel):
 
 class AssignmentPlan(BaseModel):
     template_id: str
+    allocation_mode: str = 'equal'
     assignments: list[PlannedAssignment] = Field(min_length=1)
+
+
+class AllocationModeBatchUpdate(BaseModel):
+    template_id: str
+    allocation_mode: str
+    assignment_ids: list[str] | None = None
 
 
 def assignment_template(db, template_id):
@@ -342,6 +378,8 @@ def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
         if teacher_ids != active_ids:
             raise HTTPException(422, '预览中的教师账号已变更，请重新选择')
 
+        if plan.allocation_mode not in ('equal', 'free'):
+            raise HTTPException(422, '任务分配模式无效')
         for item in plan.assignments:
             question = questions[item.question_id]
             members = item.user_ids + item.arbitrator_ids
@@ -349,14 +387,40 @@ def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
                 raise HTTPException(422, '同一题的阅卷与仲裁教师须各自独立')
             if item.arbitrator_ids and question.get('review_mode') != 'double':
                 raise HTTPException(422, '请为双评题指定仲裁教师')
-            value = {**item.model_dump(), 'template_id': template['id'], 'arbitration_mode': 'weighted'}
+            value = {**item.model_dump(), 'template_id': template['id'], 'arbitration_mode': 'weighted', 'allocation_mode': plan.allocation_mode}
             if item.question_id in previous:
                 value['id'] = previous[item.question_id]
             validate(value, question)
-            assignment = put(db, 'assignments', value, current['id'], audit_details={'source': 'automatic'})
+            assignment = put(db, 'assignments', value, current['id'], audit_details={'source': 'automatic', 'allocation_mode': plan.allocation_mode})
             ensure(db, template, question, assignment)
 
     return {'count': len(plan.assignments)}
+
+
+@router.post('/assignments/allocation-mode')
+def update_allocation_mode(body: AllocationModeBatchUpdate, current=Depends(admin)):
+    if body.allocation_mode not in ('equal', 'free'):
+        raise HTTPException(422, '任务分配模式无效')
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        template = assignment_template(db, body.template_id)
+        rows = find(db, 'assignments', template_id=template['id'])
+        target_ids = set(body.assignment_ids) if body.assignment_ids else None
+        updated = 0
+        for item in rows:
+            if target_ids is not None and item['id'] not in target_ids:
+                continue
+            cfg = pool_effective_config(template, item)
+            if not cfg:
+                continue
+            if allocation_mode(item) == body.allocation_mode:
+                continue
+            next_item = {**item, 'allocation_mode': body.allocation_mode}
+            saved = put(db, 'assignments', next_item, current['id'], audit_action='assignments.allocation-mode',
+                        audit_details={'allocation_mode': body.allocation_mode})
+            ensure(db, template, cfg, saved)
+            updated += 1
+        return {'updated': updated, 'allocation_mode': body.allocation_mode}
 
 
 def delegated_questions(db, user_id, **filters):
@@ -447,7 +511,7 @@ def personal_task_summary(db, current, project_id, prepare):
         cfg = pool_effective_config(template, assignment) if template else None
         if not cfg:continue
         prepare(db,template,cfg,assignment)
-        personal=allocation_progress(db,template['id'],cfg['anchor_id'],assignment,user_id=current['id'])
+        personal=allocation_progress(db,template['id'],cfg['anchor_id'],assignment,user_id=current['id'],review_mode=cfg.get('review_mode','single'))
         if not personal:continue
         if context:
             from .subject_sections import question_sections, section_summary
@@ -483,6 +547,227 @@ async def claim(body: dict, request: Request):
     return JSONResponse(await submit_write(request, claim_in_transaction, body))
 
 
+def _claim_free_mode_in_transaction(db, template, question, assignment, current, held):
+    """Dynamic shared-pool claim for allocation_mode='free' (single & double review + arbitration)."""
+    tid, qid, uid = template['id'], question['id'], current['id']
+    now = time.time()
+    review_mode = question.get('review_mode', 'single')
+    slots = 2 if review_mode == 'double' else 1
+    ordinary, arbiters = pools(assignment)
+    ordinary_set, arbiter_set = set(ordinary), set(arbiters)
+    held_list = list(held)
+
+    def _active_exception_task_ids(relevant):
+        return {t['id'] for t in relevant if open_exception_report(db, t['id'])}
+
+    def _issue_claim(submission, round_num, assigned=None, relevant=None):
+        relevant = relevant if relevant is not None else tasks_for_answer(db, submission['id'], qid)
+        for stale in relevant:
+            if stale['status'] == 'claimed' and stale['expires_at'] <= now:
+                stale['status'] = 'expired'
+                put(db, 'tasks', stale, uid)
+        from .answer_slices import sync
+        submission = sync(db, submission, template, uid)
+        clean_regions = [{k: v for k, v in r.items() if k != '_source_question_id'} for r in question['regions']]
+        task = assigned or {
+            'id': str(uuid4()),
+            'template_id': tid,
+            'question_id': qid,
+            'question_ids': question.get('question_ids', [qid]),
+            'submission_id': submission['id'],
+            'student_id': submission['student_id'],
+            'student_name': '匿名作答',
+            'user_id': uid,
+            'created_at': now,
+            'score': None,
+            'final_score': None,
+            'regions': clean_regions,
+        }
+        if assigned and task['status'] != 'assigned':
+            task['score_revision'] = task.get('score_revision', 0) + 1
+        task.update(status='claimed', expires_at=now + 900, review_round=round_num)
+        task['answer_slice_id'] = submission.get('answer_slice_ids', {}).get(qid) if len(question.get('question_ids', [qid])) == 1 else None
+        task['image_url'] = f"/api/v1/tasks/{task['id']}/image"
+        return public_task(put(db, 'tasks', task, uid), db, submission=submission, template=template, assignment=assignment)
+
+    # 1. Check whether any arbitration paper is currently claimable by this teacher.
+    arb_candidates = []
+    if review_mode == 'double' and uid in arbiter_set:
+        arb_candidates = db.execute('''
+            SELECT s.body FROM objects s
+            CROSS JOIN LATERAL (
+                SELECT count(*) FILTER (WHERE t.body::jsonb #>> '{status}'='completed'
+                           AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) <> 3) AS ord_completed,
+                       count(*) FILTER (WHERE t.body::jsonb #>> '{status}'='completed'
+                           AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) = 3) AS arb_completed,
+                       count(*) FILTER (WHERE t.body::jsonb #>> '{status}'='claimed'
+                           AND (t.body::jsonb #>> '{expires_at}')::double precision > ?
+                           AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) = 3
+                           AND t.body::jsonb #>> '{user_id}' <> ?) AS arb_other_live,
+                       bool_or(t.body::jsonb #>> '{user_id}'=? AND (
+                           t.body::jsonb #>> '{status}' IN ('completed','reported')
+                           OR t.id=ANY(?::text[])
+                           OR (t.body::jsonb #>> '{status}' IN ('skipped','invalidated') AND EXISTS (
+                               SELECT 1 FROM objects e WHERE e.kind='exceptions' AND e.deleted=0
+                                 AND e.body::jsonb #>> '{task_id}'=t.id AND e.body::jsonb #>> '{kind}'='exception'
+                                 AND e.body::jsonb #>> '{status}'='open'))
+                       )) AS my_blocked,
+                       max((t.body::jsonb #>> '{skipped_at}')::double precision) FILTER (
+                           WHERE t.body::jsonb #>> '{user_id}'=? AND t.body::jsonb #>> '{status}'='skipped'
+                             AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) = 3) AS my_skipped
+                FROM (SELECT id,body,kind,deleted FROM objects
+                      WHERE body::jsonb #>> '{submission_id}'=s.id
+                        AND body::jsonb #>> '{question_id}'=? OFFSET 0) t
+                WHERE t.kind='tasks' AND t.deleted=0
+            ) tc
+            WHERE s.kind='submissions' AND s.deleted=0
+              AND s.body::jsonb #>> '{template_id}'=?
+              AND s.body::jsonb #>> '{status}'='ready'
+              AND NOT COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides', ?), false)
+              AND NOT EXISTS (SELECT 1 FROM review_results r WHERE r.submission_id=s.id AND r.question_id=? AND r.final_cents IS NOT NULL)
+              AND tc.ord_completed = 2 AND tc.arb_completed = 0 AND tc.arb_other_live = 0
+              AND tc.my_blocked IS NOT TRUE
+            ORDER BY COALESCE(tc.my_skipped, 0), md5(? || s.id)
+            LIMIT 10
+        ''', (now, uid, uid, held_list, uid, qid, tid, qid, qid, qid)).fetchall()
+    arbitration_pending = len(arb_candidates) > 0
+
+    # 2. Regrade queue (when no pending arbitration takes priority).
+    queued = db.execute('SELECT task_id,position FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=? ORDER BY position,task_id', (uid, tid, qid)).fetchall()
+    for row in ([] if arbitration_pending else queued):
+        if row[0] in held:
+            continue
+        task = require(db, row[0], 'tasks')
+        if task['status'] == 'completed':
+            if open_exception_report(db, task['id']):
+                continue
+            if task.get('regrade_position') != row['position']:
+                task = put(db, 'tasks', {**task, 'regrade_position': row['position'],
+                                         'score_revision': task.get('score_revision', 0) + 1},
+                           uid, audit_action='review.regrade-claim')
+            return public_task({**task, 'regrading': True}, db)
+        db.execute('DELETE FROM regrade_queue WHERE task_id=?', (row[0],))
+
+    # 3. Resume existing live claim (expire stale claims so other pool members can pick them up).
+    existing = find(db, 'tasks', user_id=uid, template_id=tid, question_id=qid, status='claimed')
+    for task in existing:
+        if task['expires_at'] <= now:
+            task['status'] = 'expired'
+            put(db, 'tasks', task, uid)
+            continue
+        if task['id'] in held:
+            continue
+        sub = get(db, task['submission_id'], 'submissions')
+        if not sub or sub.get('status') != 'ready' or result_for(db, sub, question) is not None:
+            retire_review_task(db, task, uid)
+            continue
+        rnd = task.get('review_round') or 1
+        allowed_pool = (rnd == 3 and uid in arbiter_set) or (rnd != 3 and uid in ordinary_set) or bool(task.get('exception_assignment'))
+        if not allowed_pool:
+            retire_review_task(db, task, uid)
+            continue
+        if arbitration_pending and rnd != 3:
+            continue
+        task['expires_at'] = now + 900
+        return public_task(put(db, 'tasks', task, uid), db, submission=sub, template=template, assignment=assignment)
+
+    # 4. Priority arbitration claim in free mode.
+    if arbitration_pending:
+        for row in arb_candidates:
+            submission = json.loads(row['body'])
+            if result_for(db, submission, question) is not None:
+                continue
+            relevant = tasks_for_answer(db, submission['id'], qid)
+            ord_done = [t for t in relevant if t['status'] == 'completed' and t.get('review_round') != 3]
+            arb_done = [t for t in relevant if t['status'] == 'completed' and t.get('review_round') == 3]
+            arb_live = [t for t in relevant if t['status'] == 'claimed' and t['expires_at'] > now and t.get('review_round') == 3]
+            if len(ord_done) != 2 or arb_done or arb_live:
+                continue
+            if any(t['user_id'] == uid and (t['status'] in ('completed', 'reported') or t['id'] in held) for t in relevant):
+                continue
+            return _issue_claim(submission, 3, relevant=relevant)
+
+    # 5. Delegated exception assignment directly targeted to this teacher.
+    delegated = [
+        t for t in find(db, 'tasks', user_id=uid, template_id=tid, question_id=qid)
+        if t.get('exception_assignment') and t['status'] in ('assigned', 'skipped', 'expired') and t['id'] not in held
+    ]
+    for dtask in sorted(delegated, key=lambda t: (t.get('skipped_at') or 0, t['created_at'])):
+        sub = get(db, dtask['submission_id'], 'submissions')
+        if not sub or sub.get('status') != 'ready' or result_for(db, sub, question) is not None:
+            continue
+        relevant = tasks_for_answer(db, sub['id'], qid)
+        if open_exception_report(db, dtask['id']):
+            continue
+        done_ord = [t for t in relevant if t['status'] == 'completed' and t.get('review_round') != 3]
+        rnd = dtask.get('review_round') or (3 if review_mode == 'double' and len(done_ord) >= 2 else (1 if not done_ord else 2))
+        return _issue_claim(sub, rnd, assigned=dtask, relevant=relevant)
+
+    # 6. Dynamic claim from shared ordinary free pool.
+    if uid not in ordinary_set:
+        return None
+    ord_rows = db.execute('''
+        SELECT s.body FROM objects s
+        CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE t.body::jsonb #>> '{status}'='completed'
+                       AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) <> 3) AS ord_completed,
+                   count(*) FILTER (WHERE t.body::jsonb #>> '{status}'='claimed'
+                       AND (t.body::jsonb #>> '{expires_at}')::double precision > ?
+                       AND COALESCE((t.body::jsonb #>> '{review_round}')::int, 1) <> 3) AS ord_live,
+                   bool_or(t.body::jsonb #>> '{user_id}'=? AND (
+                       t.body::jsonb #>> '{status}' IN ('completed','reported')
+                       OR t.id=ANY(?::text[])
+                       OR (t.body::jsonb #>> '{status}' IN ('skipped','invalidated') AND EXISTS (
+                           SELECT 1 FROM objects e WHERE e.kind='exceptions' AND e.deleted=0
+                             AND e.body::jsonb #>> '{task_id}'=t.id AND e.body::jsonb #>> '{kind}'='exception'
+                             AND e.body::jsonb #>> '{status}'='open'))
+                   )) AS my_blocked,
+                   bool_or(t.body::jsonb #>> '{user_id}' <> ?
+                       AND t.body::jsonb #>> '{exception_assignment}' IS NOT NULL
+                       AND t.body::jsonb #>> '{status}' IN ('assigned','skipped','expired','claimed')) AS other_delegated,
+                   max((t.body::jsonb #>> '{skipped_at}')::double precision) FILTER (
+                       WHERE t.body::jsonb #>> '{user_id}'=? AND t.body::jsonb #>> '{status}'='skipped') AS my_skipped
+            FROM (SELECT id,body,kind,deleted FROM objects
+                  WHERE body::jsonb #>> '{submission_id}'=s.id
+                    AND body::jsonb #>> '{question_id}'=? OFFSET 0) t
+            WHERE t.kind='tasks' AND t.deleted=0
+        ) tc
+        WHERE s.kind='submissions' AND s.deleted=0
+          AND s.body::jsonb #>> '{template_id}'=?
+          AND s.body::jsonb #>> '{status}'='ready'
+          AND NOT COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides', ?), false)
+          AND NOT EXISTS (SELECT 1 FROM review_results r WHERE r.submission_id=s.id AND r.question_id=? AND r.final_cents IS NOT NULL)
+          AND tc.my_blocked IS NOT TRUE
+          AND tc.other_delegated IS NOT TRUE
+          AND tc.ord_completed + tc.ord_live < ?
+        ORDER BY COALESCE(tc.my_skipped, 0), md5(? || s.id)
+        LIMIT 50
+    ''', (now, uid, held_list, uid, uid, qid, tid, qid, qid, slots, qid)).fetchall()
+
+    for row in ord_rows:
+        submission = json.loads(row['body'])
+        if result_for(db, submission, question) is not None:
+            continue
+        relevant = tasks_for_answer(db, submission['id'], qid)
+        exc_ids = _active_exception_task_ids(relevant)
+        if any(t['user_id'] == uid and (t['status'] in ('completed', 'reported') or t['id'] in held or t['id'] in exc_ids) for t in relevant):
+            continue
+        done_ord = [t for t in relevant if t['status'] == 'completed' and t.get('review_round') != 3]
+        live_ord = [t for t in relevant if t['status'] == 'claimed' and t['expires_at'] > now and t.get('review_round') != 3]
+        if len(done_ord) + len(live_ord) >= slots:
+            continue
+        used_reviewers = {t['user_id'] for t in done_ord} | {t['user_id'] for t in live_ord}
+        if uid in used_reviewers:
+            continue
+        # Double-review safety: ensure at least one eligible arbiter remains uncommitted.
+        if slots == 2 and not (arbiter_set - used_reviewers - {uid}):
+            continue
+        taken_rounds = {t.get('review_round') for t in done_ord + live_ord if t.get('review_round') in (1, 2)}
+        round_num = next((r for r in range(1, slots + 1) if r not in taken_rounds), 1)
+        return _issue_claim(submission, round_num, relevant=relevant)
+    return None
+
+
 def claim_in_transaction(db, prepared, current, body):
     held=body.get('pending_task_ids',[])
     if not isinstance(held,list) or any(not isinstance(value,str) for value in held):
@@ -512,6 +797,8 @@ def claim_in_transaction(db, prepared, current, body):
     if key not in prepared:
         ensure(db, template, question, assignment)
         prepared[key] = config
+    if is_free_mode(assignment):
+        return _claim_free_mode_in_transaction(db, template, question, assignment, current, held)
     arbitration_pending = False
     if question.get('review_mode') == 'double':
         allocate_arbitration(db, template, question, assignment)
@@ -673,9 +960,30 @@ def score_in_transaction(db, prepared, current, identifier, body):
     template, question, assignment, group = config
     _ensure_group_unlocked(group)
     if task['status'] not in ('claimed','completed') or (task['status']=='claimed' and task['expires_at']<time.time()): raise HTTPException(409,'任务已失效，请重新领取')
-    if task['status'] == 'claimed' and (question.get('review_mode') == 'double' or round_number is not None):
-        if row['review_round'] is None or row['review_round'] != round_number:
-            raise HTTPException(409, '该评次分配已变更，请重新领取')
+    if task['status'] == 'claimed':
+        if assignment and is_free_mode(assignment):
+            ordinary_pool, arbiter_pool = pools(assignment)
+            if current['role'] != 'admin' and not task.get('exception_assignment'):
+                if round_number == 3:
+                    if current['id'] not in arbiter_pool:
+                        raise HTTPException(403, '您已移出本题仲裁池')
+                elif current['id'] not in ordinary_pool:
+                    raise HTTPException(403, '您已移出本题阅卷池')
+            if submission is not None:
+                done_others = [t for t in completed(db, submission['id'], question['id']) if t['id'] != task['id']]
+                if round_number == 3:
+                    ord_done = [t for t in done_others if t.get('review_round') != 3]
+                    arb_done = [t for t in done_others if t.get('review_round') == 3]
+                    if len(ord_done) != 2 or arb_done or any(t['user_id'] == task['user_id'] for t in ord_done):
+                        raise HTTPException(409, '该仲裁任务已变更或已完成，请重新领取')
+                else:
+                    slots = 2 if question.get('review_mode', 'single') == 'double' else 1
+                    ord_done = [t for t in done_others if t.get('review_round') != 3]
+                    if len(ord_done) >= slots or any(t['user_id'] == task['user_id'] for t in ord_done):
+                        raise HTTPException(409, '该答卷已被其他教师评阅完成，请领取下一份')
+        elif question.get('review_mode') == 'double' or round_number is not None:
+            if row['review_round'] is None or row['review_round'] != round_number:
+                raise HTTPException(409, '该评次分配已变更，请重新领取')
     if 'offline_protocol' in body and (type(body['offline_protocol']) is not int or body['offline_protocol']!=1):
         raise HTTPException(422,'离线评分协议不受支持')
     if row['regrade_position'] is not None:
@@ -804,6 +1112,10 @@ def save_review_score(db, task, submission, question, actor, key, amount, final,
             for pending in tasks_for_answer(db, submission['id'], question['id']):
                 if (pending['user_id'] == withdrawn['user_id'] and pending.get('review_round') in (None, 3)
                         and pending['status'] not in ('completed', 'invalidated')):
+                    retire_review_task(db, pending, actor, audit_action='review.withdraw-arbitration')
+        elif assignment and is_free_mode(assignment):
+            for pending in tasks_for_answer(db, submission['id'], question['id']):
+                if pending.get('review_round') == 3 and pending['status'] not in ('completed', 'invalidated'):
                     retire_review_task(db, pending, actor, audit_action='review.withdraw-arbitration')
     db.execute('INSERT INTO scores VALUES(?,?,?,?,?)', (str(uuid4()), task['id'], actor, amount, key))
     db.execute('DELETE FROM regrade_queue WHERE task_id=?', (task['id'],))

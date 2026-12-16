@@ -8,8 +8,16 @@ from fastapi import HTTPException
 from .db import connect, find
 
 
+def allocation_mode(assignment):
+    return 'free' if (assignment or {}).get('allocation_mode') == 'free' else 'equal'
+
+
+def is_free_mode(assignment):
+    return allocation_mode(assignment) == 'free'
+
+
 def config_signature(question, assignment):
-    fields = ['pool-v3', assignment, question.get('review_mode', 'single'), question.get('question_ids', [question['id']])]
+    fields = ['pool-v4', allocation_mode(assignment), assignment, question.get('review_mode', 'single'), question.get('question_ids', [question['id']])]
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
@@ -48,6 +56,9 @@ def pools(assignment):
 
 
 def validate(assignment, question):
+    raw_alloc_mode = assignment.get('allocation_mode')
+    if raw_alloc_mode is not None and raw_alloc_mode not in ('equal', 'free'):
+        raise HTTPException(422, '任务分配模式无效')
     ordinary, arbiters = pools(assignment)
     mode = assignment.get('arbitration_mode', 'designated_random' if assignment.get('arbitrator_ids') else 'random')
     if mode not in ('random', 'designated_random', 'fixed', 'weighted'):
@@ -84,6 +95,11 @@ def ensure(db, template, question, assignment):
           AND json_extract(t.body,'$.exception_assignment') IS NULL
           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=q.user_id AND u.role='admin')""",
                (qid, list(participants(assignment))))
+    if is_free_mode(assignment):
+        # Free mode uses a shared dynamic pool; clear static pre-allocations so any pool member can claim.
+        db.execute('DELETE FROM review_allocations WHERE question_id=?', (qid,))
+        db.execute('INSERT INTO allocation_state VALUES(?,?) ON CONFLICT(question_id) DO UPDATE SET signature=excluded.signature', (qid, signature))
+        return
     slots = 2 if question.get('review_mode', 'single') == 'double' else 1
     rows = db.execute("SELECT id FROM objects INDEXED BY object_submission WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.template_id')=? AND json_extract(body,'$.status')='ready'", (tid,)).fetchall()
     # Randomized paper order with stable teacher quotas across restarts.
@@ -175,6 +191,8 @@ def arbitration_needed(db, template, question):
 def allocate_arbitration(db, template, question, assignment):
     if question.get('review_mode', 'single') != 'double':
         return
+    if is_free_mode(assignment):
+        return
     _, arbiters = pools(assignment)
     rows = arbitration_needed(db, template, question).fetchall()
     if not rows:return
@@ -192,8 +210,114 @@ def allocate_arbitration(db, template, question, assignment):
         db.execute('INSERT INTO review_allocations VALUES(?,?,?,?,?)', (template['id'], question['id'], row[0], 3, selected))
 
 
-def progress(db, template_id, question_id, assignment, user_id=None):
+def _free_mode_progress(db, template_id, question_id, assignment, user_id=None, review_mode='single'):
+    """Compute teacher progress and shared pool counts for free-mode assignments."""
+    ordinary, arbiters = pools(assignment)
+    ordinary_set = set(ordinary)
+    arbiter_set = set(arbiters)
+    slots = 2 if review_mode == 'double' else 1
+
+    ready_rows = db.execute("""SELECT s.id,
+            COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides', ?), false) AS overridden,
+            (r.final_cents IS NOT NULL) AS finalized
+        FROM objects s
+        LEFT JOIN review_results r ON r.submission_id=s.id AND r.question_id=?
+        WHERE s.kind='submissions' AND s.deleted=0
+          AND json_extract(s.body,'$.template_id')=?
+          AND json_extract(s.body,'$.status')='ready'""", (question_id, question_id, template_id)).fetchall()
+    ready_ids = {r[0] for r in ready_rows}
+    active_ids = {r[0] for r in ready_rows if not r[1]}
+    finalized_ids = {r[0] for r in ready_rows if r[2] or r[1]}
+
+    tasks = find(db, 'tasks', template_id=template_id, question_id=question_id)
+    ord_done_by_sub: dict[str, set[str]] = {}
+    blocked_by_sub: dict[str, set[str]] = {}
+    ord_done_by_user: dict[str, set[str]] = {}
+    arb_done_by_user: dict[str, set[str]] = {}
+    delegated_pending_by_user: dict[str, set[str]] = {}
+    for task in tasks:
+        sid = task.get('submission_id')
+        if sid not in ready_ids:
+            continue
+        uid = task.get('user_id')
+        status = task.get('status')
+        rnd = task.get('review_round')
+        if status == 'completed':
+            blocked_by_sub.setdefault(sid, set()).add(uid)
+            if rnd == 3:
+                arb_done_by_user.setdefault(uid, set()).add(sid)
+            else:
+                ord_done_by_sub.setdefault(sid, set()).add(uid)
+                ord_done_by_user.setdefault(uid, set()).add(sid)
+        elif status == 'reported':
+            blocked_by_sub.setdefault(sid, set()).add(uid)
+        elif task.get('exception_assignment') and status in ('assigned', 'skipped', 'expired', 'claimed') and sid not in finalized_ids:
+            delegated_pending_by_user.setdefault(uid, set()).add(sid)
+
+    pool_total = len(active_ids) * slots
+    pool_completed = sum(min(slots, len(ord_done_by_sub.get(sid, ()))) for sid in active_ids)
+    pool_pending = max(0, pool_total - pool_completed)
+    arb_subs = [
+        sid for sid in active_ids
+        if review_mode == 'double' and sid not in finalized_ids and len(ord_done_by_sub.get(sid, ())) >= 2
+    ] if review_mode == 'double' else []
+    pool_arb_pending = len(arb_subs)
+    open_ord_subs = [
+        sid for sid in active_ids
+        if sid not in finalized_ids and len(ord_done_by_sub.get(sid, ())) < slots
+    ]
+
+    user_ids = set(participants(assignment)) | set(ord_done_by_user) | set(arb_done_by_user) | set(delegated_pending_by_user)
+    if user_id is not None:
+        user_ids.intersection_update([user_id])
+
+    records = []
+    for uid in sorted(user_ids):
+        ord_done = len(ord_done_by_user.get(uid, ()))
+        arb_done = len(arb_done_by_user.get(uid, ()))
+        if uid in ordinary_set:
+            claimable_ord = sum(
+                1 for sid in open_ord_subs
+                if uid not in blocked_by_sub.get(sid, ())
+                and (slots == 1 or bool(arbiter_set - ord_done_by_sub.get(sid, set()) - {uid}))
+            )
+            claimable_ord = max(claimable_ord, len(delegated_pending_by_user.get(uid, ())))
+        else:
+            claimable_ord = len(delegated_pending_by_user.get(uid, ()))
+        claimable_arb = (
+            sum(1 for sid in arb_subs if uid not in blocked_by_sub.get(sid, ()))
+            if uid in arbiter_set else 0
+        )
+        records.append({
+            'user_id': uid,
+            'allocation_mode': 'free',
+            'ordinary_total': ord_done + claimable_ord,
+            'ordinary_completed': ord_done,
+            'ordinary_pending': claimable_ord,
+            'arbitration_total': arb_done + claimable_arb,
+            'arbitration_completed': arb_done,
+            'arbitration_pending': claimable_arb,
+            'pool_total': pool_total,
+            'pool_completed': pool_completed,
+            'pool_pending': pool_pending,
+            'pool_arbitration_pending': pool_arb_pending,
+        })
+    return records
+
+
+def progress(db, template_id, question_id, assignment, user_id=None, review_mode=None):
     """Report ordinary and arbitration work separately, including retained work."""
+    if is_free_mode(assignment):
+        mode = review_mode
+        if mode is None:
+            tpl = db.execute("SELECT body FROM objects WHERE id=? AND kind='templates' AND deleted=0", (template_id,)).fetchone()
+            if tpl:
+                from .review_pools import pool_effective_config
+                cfg = pool_effective_config(json.loads(tpl[0]), assignment)
+                mode = cfg.get('review_mode', 'single') if cfg else 'single'
+            else:
+                mode = assignment.get('review_mode', 'single')
+        return _free_mode_progress(db, template_id, question_id, assignment, user_id=user_id, review_mode=mode)
     sql = """SELECT a.user_id,a.round,a.submission_id FROM review_allocations a
         JOIN objects s ON s.id=a.submission_id AND s.deleted=0
         LEFT JOIN review_results r ON r.submission_id=a.submission_id AND r.question_id=a.question_id
@@ -236,6 +360,7 @@ def progress(db, template_id, question_id, assignment, user_id=None):
         record[kind+'_total']+=1
         record[kind+'_completed']+=int((row['submission_id'],uid) in done)
     for record in teachers.values():
+        record['allocation_mode'] = 'equal'
         for kind in ('ordinary','arbitration'):
             record[kind+'_pending']=record[kind+'_total']-record[kind+'_completed']
     return list(teachers.values())
@@ -248,7 +373,7 @@ class PreparationRequired(Exception):
 def check_prepared(db, template, question, assignment):
     if not allocation_current(db, question, assignment, config_signature(question, assignment)):
         raise PreparationRequired
-    if question.get('review_mode') == 'double' and arbitration_needed(db, template, question).fetchone():
+    if not is_free_mode(assignment) and question.get('review_mode') == 'double' and arbitration_needed(db, template, question).fetchone():
         raise PreparationRequired
 
 

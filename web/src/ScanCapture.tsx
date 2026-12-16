@@ -63,6 +63,7 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
   }
   async function pair(){setSaving(true);try{await send(`/scan-batches/${selectedId}/pair`);await Promise.all([pages.reload(),batches.reload(),workflow.reload()]);message.success('配对已确认，答卷已入库')}catch(e){message.error((e as Error).message)}finally{setSaving(false)}}
   async function finishEmpty(){setSaving(true);try{await send(`/scan-batches/${selectedId}/finish-empty`,{confirm:true});await Promise.all([batches.reload(),workflow.reload()]);message.success('空记录已标记完成')}catch(e){message.error((e as Error).message)}finally{setSaving(false)}}
+  async function discardUnadmitted(){setSaving(true);try{const res=await send<{excluded_pages?:number}>(`/scan-batches/${selectedId}/discard-unadmitted`,{confirm:true});await Promise.all([pages.reload(),batches.reload(),workflow.reload()]);message.success(`已排除 ${res.excluded_pages??0} 个未入库页面并结束该记录，请按需重扫`)}catch(e){message.error((e as Error).message)}finally{setSaving(false)}}
   async function upload(file:File,pendingReview=false){
     const body=new FormData();body.append('file',file);body.append('capture_id',crypto.randomUUID());body.append('side',side);body.append('sequence',String(sequence));setSaving(true)
     if(pendingReview)body.append('pending_review','true')
@@ -73,8 +74,10 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
     }catch(e){message.error((e as Error).message)}finally{setSaving(false)}
     return false
   }
-  const frontCount=pageRows.filter(p=>p.side==='front'&&!p.excluded).length
-  const backCount=pageRows.filter(p=>p.side==='back'&&!p.excluded).length
+  const activePages=pageRows.filter(p=>!p.excluded&&!p.superseded)
+  const hasAdmittedPages=activePages.some(p=>p.admitted||p.linked_submission_id)
+  const frontCount=activePages.filter(p=>p.side==='front').length
+  const backCount=activePages.filter(p=>p.side==='back').length
   const recordTitle=(row:Row)=>`记录 ${row.id.slice(0,8)}`
   return <Space direction="vertical" size={12} style={{width:'100%'}}>
     <ErrorNotice error={projects.error||groups.error||subjects.error||grades.error||batches.error} retry={batches.reload}/>
@@ -91,10 +94,10 @@ export function ScanCapture({groupId,selectedGroup:externalGroup,onGroupChange,s
         {title:'服务端已接收',dataIndex:'received_pages',render:v=>v===undefined?'—':`${v} 页`},
         {title:'识读中 / 异常',render:(_:unknown,row:Row)=>row.processing_pages===undefined?'—':`${row.processing_pages} / ${row.exception_pages}`},
         {title:'已入库页数',dataIndex:'linked_pages',render:v=>v??'—'},
-        {title:'处理状态',dataIndex:'status',render:v=><Tag color={v==='paired'?'green':v==='frozen'?'orange':'blue'}>{v==='paired'?'已完成':v==='frozen'?'待核查':'接收与配页中'}</Tag>},
-        {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=><ListActionGroup><ListActionButton onClick={()=>setSelected(row.id)}>{row.status==='paired'?'查看记录':row.status==='frozen'?'查看异常':'续扫 / 配页'}</ListActionButton>{row.status==='frozen'&&onOpenCorrection&&<ListActionButton onClick={()=>onOpenCorrection(row.id)}>纠正与补扫</ListActionButton>}</ListActionGroup>},
+        {title:'处理状态',dataIndex:'status',render:(v,row:Row)=>{const unpaired=(row.received_pages||0)-(row.linked_pages||0);return <Space size={4} wrap><Tag color={v==='paired'?'green':v==='frozen'?'orange':'blue'}>{v==='paired'?'已完成':v==='frozen'?'待核查':'接收与配页中'}</Tag>{v!=='paired'&&unpaired>0&&!(row.exception_pages>0)&&<Tag color="gold">待核对入库 ({unpaired}页)</Tag>}</Space>}},
+        {title:'操作',className:'row-actions',render:(_:unknown,row:Row)=><ListActionGroup><ListActionButton onClick={()=>setSelected(row.id)}>{row.status==='paired'?'查看记录':row.status==='frozen'?'查看异常':'续扫 / 配页'}</ListActionButton>{row.status!=='paired'&&onOpenCorrection&&<ListActionButton onClick={()=>onOpenCorrection(row.id)}>纠正与补扫</ListActionButton>}</ListActionGroup>},
       ]}/>
-    </Card>:<Card title={<Space><Button icon={<ArrowLeftOutlined/>} disabled={saving} onClick={()=>setSelected('')}>扫描记录</Button><span>{recordTitle(selected)}</span><Tag>{describeStatus(selected.status)}</Tag></Space>} extra={<Space wrap><Button onClick={()=>{void pages.reload();void batches.reload();void workflow.reload()}}>刷新批次状态</Button>{onOpenCorrection&&<Button onClick={()=>onOpenCorrection(selected.id)}>前往纠正与补扫</Button>}{!readOnly&&!pageRows.length&&<Popconfirm title="确认该记录无需接收页面？" description={statistics?'结束该记录的页面接收。':'结束空记录后不再阻塞成绩发布。'} onConfirm={finishEmpty}><Button loading={saving}>结束空记录</Button></Popconfirm>}{!readOnly && !!pageRows.length && <Popconfirm title="确认当前页面数量与正反面顺序正确？" description={anonymous?'确认后的每张完整题卡计为一份。':'确认后配对并关联考生入库。'} onConfirm={pair}><Button type="primary" loading={saving}>确认配对并入库</Button></Popconfirm>}</Space>}>
+    </Card>:<Card title={<Space><Button icon={<ArrowLeftOutlined/>} disabled={saving} onClick={()=>setSelected('')}>扫描记录</Button><span>{recordTitle(selected)}</span><Tag>{describeStatus(selected.status)}</Tag></Space>} extra={<Space wrap><Button onClick={()=>{void pages.reload();void batches.reload();void workflow.reload()}}>刷新批次状态</Button>{onOpenCorrection&&<Button onClick={()=>onOpenCorrection(selected.id)}>前往纠正与补扫</Button>}{!readOnly&&!activePages.length&&<Popconfirm title="确认该记录无需接收页面？" description={statistics?'结束该记录的页面接收。':'结束空记录后不再阻塞成绩发布。'} onConfirm={finishEmpty}><Button loading={saving}>结束空记录</Button></Popconfirm>}{!closed&&!!activePages.length&&!hasAdmittedPages&&<Popconfirm title="确认放弃此未入库批次并重扫？" description="将把当前批次中所有未入库页面标记为已排除（保留原图记录）并结束该批次，不再阻塞成绩发布。" onConfirm={discardUnadmitted}><Button danger loading={saving}>放弃未入库页并结束</Button></Popconfirm>}{!readOnly && !!activePages.length && <Popconfirm title="确认当前页面数量与正反面顺序正确？" description={anonymous?'确认后的每张完整题卡计为一份。':'确认后配对并关联考生入库。'} onConfirm={pair}><Button type="primary" loading={saving}>确认配对并入库</Button></Popconfirm>}</Space>}>
       <Space direction="vertical" size={12} style={{width:'100%'}}>
         <Space wrap><Typography.Text>{label(selected.group_id)}</Typography.Text>{batchGradeName(selected)&&<Tag>{batchGradeName(selected)}</Tag>}<Typography.Text type="secondary">背面{selected.back_order==='reverse'?'逆序':'同序'}</Typography.Text></Space>
         <ErrorNotice error={pages.error} retry={pages.reload}/>

@@ -690,8 +690,9 @@ function MobileProjectQuestions({
         ) : (
           <List mode="card" header={`已分配题目（${rows.length} 道）`}>
             {rows.map(row => {
-              const total = (row.ordinary_total || 0) + (row.arbitration_total || 0)
-              const done = (row.ordinary_completed || 0) + (row.arbitration_completed || 0)
+              const isFree = row.allocation_mode === 'free'
+              const total = isFree ? (row.pool_total || 0) : ((row.ordinary_total || 0) + (row.arbitration_total || 0))
+              const done = isFree ? (row.pool_completed || 0) : ((row.ordinary_completed || 0) + (row.arbitration_completed || 0))
               const percent = total ? Math.round((done / total) * 100) : 0
               const cardSubtitle = [row.grade_name, row.card_name && row.card_name !== 'Default' ? row.card_name : row.template_name].filter(Boolean).join(' · ')
               const actionLabel = row.published ? '查看记录' : row.arbitration_pending ? '进入仲裁' : row.cached ? '继续阅卷' : row.ordinary_pending ? '进入阅卷' : row.reopened ? '复核回评' : '历史与回评'
@@ -707,6 +708,7 @@ function MobileProjectQuestions({
                       <strong>{row.subject_name ? `${row.subject_name} · ` : ''}第 {row.question_label} 题</strong>
                       <Tag fill="outline">{row.points} 分</Tag>
                       <Tag fill="outline">{row.review_mode === 'double' ? '双评' : '单评'}</Tag>
+                      {isFree && <Tag color="primary" fill="outline">自由模式</Tag>}
                       {row.published && <Tag color="danger">已锁定</Tag>}
                       {!row.published && row.reopened && <Tag color="primary">复核中</Tag>}
                       {!!row.arbitration_pending && <Tag color="warning">待仲裁 {row.arbitration_pending}</Tag>}
@@ -718,7 +720,9 @@ function MobileProjectQuestions({
                       <span>
                         {row.ordinary_total === undefined
                           ? '本机已缓存'
-                          : `阅卷 ${row.ordinary_completed || 0} / ${row.ordinary_total} · 仲裁 ${row.arbitration_completed || 0} / ${row.arbitration_total || 0}`}
+                          : isFree
+                            ? `我已批 ${row.ordinary_completed || 0} 份 · 全题 ${row.pool_completed || 0} / ${row.pool_total || 0}`
+                            : `阅卷 ${row.ordinary_completed || 0} / ${row.ordinary_total} · 仲裁 ${row.arbitration_completed || 0} / ${row.arbitration_total || 0}`}
                       </span>
                       {row.ordinary_total !== undefined && <ProgressBar percent={percent} />}
                     </div>

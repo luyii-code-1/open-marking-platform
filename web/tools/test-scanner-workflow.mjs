@@ -157,6 +157,29 @@ const reviewOfflinePreflight = mod.preflightBatchOperation([samplePapers[2]], 's
 assert.equal(reviewOfflinePreflight.eligibleItems.length, 0)
 assert.equal(reviewOfflinePreflight.skippedItems.length, 1)
 
+// 3b. Incomplete duplex sheet (missing back or front) must NEVER be sent for cloud review; complete blocked sheet is eligible
+const incompleteDuplexBlocked = {
+  ...samplePapers[2],
+  id: 'p-missing-back',
+  duplex: true,
+  stage_group: 'blocked',
+  front: { ...samplePapers[2].front, id: 'f-miss', excluded: false, local_file_available: true, synced: false },
+  back: null,
+}
+assert.equal(mod.isPaperCompleteForUpload(incompleteDuplexBlocked), false)
+assert.equal(mod.isPaperCompleteForUpload(samplePapers[2]), true)
+const reviewIncompletePreflight = mod.preflightBatchOperation([incompleteDuplexBlocked, samplePapers[2]], 'sendForReview', {
+  online: true,
+  groupFrozen: false,
+  capturing: false,
+  syncing: false,
+})
+assert.equal(reviewIncompletePreflight.eligibleItems.length, 1)
+assert.equal(reviewIncompletePreflight.eligibleItems[0].paperKey, 'p3')
+assert.equal(reviewIncompletePreflight.skippedItems.length, 1)
+assert.equal(reviewIncompletePreflight.skippedItems[0].paperKey, 'p-missing-back')
+assert.match(reviewIncompletePreflight.skippedItems[0].skipReason, /不完整/)
+
 // 4. Capability detection flags upgrade notice on old host shapes
 const oldHost = mod.describeHostCapabilities({ device_preferences: true, capabilities: { online_workflow: false } })
 assert.equal(oldHost.needsUpgradeBanner, true)

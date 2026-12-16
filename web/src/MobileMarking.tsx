@@ -796,6 +796,10 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const heading = subjectName ? `${subjectName}${activeSection ? `（${activeSection.label}）` : ''} · ${qLabel}` : qLabel
   const myCompleted = progress.data.my_completed ?? 0
   const myTotal = progress.data.my_total ?? 0
+  const isFreeMode = progress.data.allocation_mode === 'free'
+  const poolCompleted = progress.data.pool_completed ?? 0
+  const poolTotal = progress.data.pool_total ?? 0
+  const poolPending = progress.data.pool_pending ?? 0
   const myProgress = progress.data.my_progress ?? 0
   const activeSplitItem = isSplit ? (splitItems.find(it => it.id === activeSplitId) || splitItems[0]) : null
   const presetPts = activeSplitItem ? activeSplitItem.max_points : effectivePoints
@@ -840,7 +844,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
           <div className="m-adm-nav-right">
             <WorkspaceNotificationButton compact onlyWhenActive />
             <button type="button" className="m-progress-pill" onClick={() => setProgressOpen(true)} aria-label="查看评阅进度">
-              {progress.error ? '进度异常' : <><b>{myCompleted}</b>/{myTotal}</>}
+              {progress.error ? '进度异常' : isFreeMode ? <>已批<b>{myCompleted}</b>·余{poolPending}</> : <><b>{myCompleted}</b>/{myTotal}</>}
             </button>
             <button type="button" className="m-adm-nav-btn" aria-label="更多操作" onClick={() => setMoreOpen(true)}>
               <MoreOutlined style={{ fontSize: 20 }} />
@@ -1232,12 +1236,20 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
             <Empty description="正在加载评阅进度…" />
           ) : (
             <List>
-              <List.Item title="我的任务" extra={<strong>{myCompleted} / {myTotal} 份</strong>} description={`本次完成 ${count} 份${count ? ` · 平均 ${(seconds / count).toFixed(1)} 秒/份` : ''}`} />
+              {isFreeMode ? (
+                <List.Item
+                  title="自由模式（共享池）"
+                  extra={<strong>已批 {myCompleted} 份</strong>}
+                  description={`全题 ${poolCompleted} / ${poolTotal} 份次 · 剩余 ${poolPending} 份次${count ? ` · 本次 ${count} 份（${(seconds / count).toFixed(1)} 秒/份）` : ''}`}
+                />
+              ) : (
+                <List.Item title="我的任务" extra={<strong>{myCompleted} / {myTotal} 份</strong>} description={`本次完成 ${count} 份${count ? ` · 平均 ${(seconds / count).toFixed(1)} 秒/份` : ''}`} />
+              )}
               <List.Item
                 title="待处理与总量"
                 description={`正在评阅 ${progress.data.my_in_progress || 0} · 待重阅 ${progress.data.my_regrade_pending || 0}${(progress.data.my_arbitration_pending || 0) > 0 ? ` · 待仲裁 ${progress.data.my_arbitration_pending}` : ''} · 本题总作答 ${progress.data.total_submissions || 0}`}
               />
-              <List.Item title="我的进度" extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
+              <List.Item title={isFreeMode ? '共享池进度' : '我的进度'} extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
               <List.Item title="本题全员进度" extra={`${Math.round(Number(progress.data.question_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.question_progress || 0))} style={{ marginTop: 6 }} />} />
               <List.Item title="本卷全员进度" extra={`${Math.round(Number(progress.data.paper_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.paper_progress || 0))} style={{ marginTop: 6 }} />} />
             </List>

@@ -49,15 +49,27 @@ def pending_review_cards(db, user_id=None):
         params = ()
         queue_scope = ""
     else:
-        assignments = "SELECT template_id, question_id, submission_id, user_id FROM review_allocations WHERE user_id=?"
-        available = """a.template_id=s.template_id AND a.submission_id=s.submission_id
+        assignments = """
+            SELECT template_id, question_id, submission_id, user_id FROM review_allocations WHERE user_id=?
+            UNION ALL
+            SELECT a.body::jsonb->>'template_id' AS template_id,
+                   a.body::jsonb->>'question_id' AS question_id,
+                   NULL::text AS submission_id,
+                   ?::text AS user_id
+            FROM objects a
+            WHERE a.kind='assignments' AND a.deleted=0
+              AND a.body::jsonb->>'allocation_mode'='free'
+              AND (jsonb_exists(a.body::jsonb->'user_ids', ?) OR jsonb_exists(a.body::jsonb->'arbitrator_ids', ?))
+        """
+        available = """a.template_id=s.template_id
+            AND (a.submission_id IS NULL OR a.submission_id=s.submission_id)
             AND NOT EXISTS (
                 SELECT 1 FROM objects task WHERE task.kind='tasks' AND task.deleted=0
                   AND task.body::jsonb->>'submission_id'=s.submission_id
                   AND task.body::jsonb->>'question_id'=a.question_id AND task.body::jsonb->>'user_id'=a.user_id
                   AND task.body::jsonb->>'status' IN ('completed','reported')
             )"""
-        params = (user_id, user_id)
+        params = (user_id, user_id, user_id, user_id, user_id)
         queue_scope = "AND q.user_id=?"
     return [dict(row) for row in db.execute(f"""
         WITH ready AS ({ready}), assignments AS ({assignments})
@@ -96,6 +108,35 @@ def activity(current=Depends(admin)):
             if not group:continue
             pid=subjects.get(group.get('subject_id'),{}).get('project_id')
             counts=progress.setdefault(pid,{'completed':0,'total':0});counts['total']+=cnt
+        # Include free-mode assignment totals (shared pool has no static review_allocations rows).
+        ready_by_tid = {
+            row[0]: int(row[1]) for row in db.execute("""
+                SELECT json_extract(body,'$.template_id'), COUNT(*)
+                FROM objects WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.status')='ready'
+                GROUP BY 1
+            """)
+        }
+        tpl_cache = {}
+        for item in objects(db, 'assignments'):
+            if item.get('allocation_mode') != 'free':
+                continue
+            tid = item.get('template_id')
+            ready_cnt = ready_by_tid.get(tid, 0)
+            if not ready_cnt:
+                continue
+            group = group_map.get(template_to_group.get(tid))
+            if not group:
+                continue
+            if tid not in tpl_cache:
+                row = db.execute("SELECT body FROM objects WHERE id=? AND kind='templates' AND deleted=0", (tid,)).fetchone()
+                tpl_cache[tid] = json.loads(row[0]) if row else None
+            tpl = tpl_cache[tid]
+            from .review_pools import pool_effective_config
+            cfg = pool_effective_config(tpl, item) if tpl else None
+            slots = 2 if (cfg and cfg.get('review_mode') == 'double') else 1
+            pid = subjects.get(group.get('subject_id'), {}).get('project_id')
+            counts = progress.setdefault(pid, {'completed': 0, 'total': 0})
+            counts['total'] += ready_cnt * slots
         for tid, cnt in db.execute("""SELECT json_extract(t.body,'$.template_id'), COUNT(DISTINCT (json_extract(t.body,'$.submission_id') || ':' || json_extract(t.body,'$.question_id') || ':' || json_extract(t.body,'$.user_id')))
             FROM objects t WHERE t.kind='tasks' AND t.deleted=0 AND json_extract(t.body,'$.status')='completed' GROUP BY 1"""):
             group=group_map.get(template_to_group.get(tid))

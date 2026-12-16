@@ -8,7 +8,7 @@ import { Alert, App, Card, Drawer, Empty, Form, Input, Modal, Radio, Segmented, 
 import { Button } from './Button'
 import { describeCandidateMatch, type SnapshotIndex } from './ScanDesk'
 import { scannerCall } from './scanner-bridge'
-import { paperFaces, type DeskFace, type DeskPaper, type ScanQuestion } from './scannerWorkflow'
+import { isPaperCompleteForUpload, paperFaces, type DeskFace, type DeskPaper, type ScanQuestion } from './scannerWorkflow'
 import { ScannerRecognition } from './ScannerRecognition'
 
 type Group = {
@@ -163,8 +163,10 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
     })
   }
 
+  const sheetComplete = isPaperCompleteForUpload(paper)
   const canRetry = paper.stage_group !== 'uploaded' && !!face && !face.admitted && face.local_file_available !== false && !face.synced && face.status !== 'excluded'
-  const canSend = canRetry && paper.stage_group === 'blocked' && !paper.conflict
+  const canSend = canRetry && paper.stage_group === 'blocked' && !paper.conflict && sheetComplete
+  const sendBlockedByIncomplete = !sheetComplete && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded'
   const canExclude = !!face && !faces.some(f => f.admitted) && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded' && paper.source !== 'server'
   const excludeTitle = excludeFaceOnly ? '排除当前面' : '排除整张并重扫'
   return <div className="scan-review-layout">
@@ -226,8 +228,9 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
             onClick={() => onOverwrite(paper)}>确认覆盖原答卷</Button>}
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
+          {sendBlockedByIncomplete && <Alert type="warning" showIcon message="该题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。" />}
           {canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
-            onClick={() => confirmFaceAction('sendForReview', '上传当前面原图到云端待处理？', '上传云端待处理', '管理员可以先核查原图，再确认入库。')}>上传云端待处理</Button>}
+            onClick={() => confirmFaceAction('sendForReview', '上传整张异常题卡原图到云端待审查？', '上传云端待审查', '将上传该张题卡全部扫描面原图，管理员在云端核查处理后再入库。')}>上传云端待审查</Button>}
           {canExclude && <Button danger disabled={locked} icon={<CloseCircleOutlined />}
             onClick={() => confirmFaceAction('exclude', excludeFaceOnly ? '排除当前面并保留原图？' : '排除第 ' + paper.number + ' 张并保留原图？',
               '排除并保留原图', excludeFaceOnly ? '本批使用分面进纸，请逐面排除需要重扫的图像。' : '将排除整张答卷。原图仍保存在本机，请重新扫描这张答卷。')}>{excludeTitle}</Button>}

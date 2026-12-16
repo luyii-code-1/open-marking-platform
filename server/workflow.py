@@ -413,25 +413,27 @@ def compute_project_status_overview(db, identifier: str) -> dict:
         for offset in range(0, len(batch_ids), 400):
             chunk = batch_ids[offset:offset + 400]
             placeholders = ','.join('?' for _ in chunk)
-            for pid, batch_id, status, excluded, linked_sub in db.execute(
+            for pid, batch_id, status, excluded, superseded, linked_sub in db.execute(
                 "SELECT id, json_extract(body,'$.batch_id'), json_extract(body,'$.status'), "
-                "json_extract(body,'$.excluded'), json_extract(body,'$.linked_submission_id') "
+                "json_extract(body,'$.excluded'), json_extract(body,'$.superseded'), json_extract(body,'$.linked_submission_id') "
                 f"FROM objects WHERE kind='pages' AND deleted=0 AND json_extract(body,'$.batch_id') IN ({placeholders})",
                 chunk,
             ):
                 if batch_id in pages_by_batch:
                     is_excl = excluded in (True, 1, 'true', 'True', '1')
+                    is_sup = superseded in (True, 1, 'true', 'True', '1')
                     pages_by_batch[batch_id].append({
                         'id': pid,
                         'status': status,
                         'excluded': is_excl,
+                        'superseded': is_sup,
                         'linked_submission_id': linked_sub,
                     })
         for batch in all_batches:
             gid = batch.get('group_id')
             if gid not in group_id_set:
                 continue
-            valid_pages = [p for p in pages_by_batch.get(batch['id'], []) if not p['excluded']]
+            valid_pages = [p for p in pages_by_batch.get(batch['id'], []) if not p['excluded'] and not p['superseded']]
             received = len(valid_pages)
             admitted = sum(1 for p in valid_pages if p['id'] in linked_pages or p.get('linked_submission_id'))
             if batch.get('status') != 'paired' and received > 0:
@@ -869,10 +871,48 @@ def finish_empty(identifier:str,body:dict,current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE');batch=require(db,identifier,'scan-batches')
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if batch['status']=='frozen':raise HTTPException(409,'请先处理批次异常')
-        if any(not p.get('excluded') for p in find(db,'pages',batch_id=identifier)):raise HTTPException(409,'有采集页面的批次请确认配对并入库')
+        if any(not p.get('excluded') and not p.get('superseded') for p in find(db,'pages',batch_id=identifier)):raise HTTPException(409,'有采集页面的批次请确认配对并入库')
         if body.get('confirm') is not True:raise HTTPException(422,'请确认该批次无需接收页面')
         batch.update(status='paired',completed_empty=True,completed_at=time.time())
         return put(db,'scan-batches',batch,current['id'])
+
+
+@router.post('/scan-batches/{identifier}/discard-unadmitted')
+def discard_unadmitted_batch(identifier:str,body:dict,current=Depends(admin)):
+    """Safely exclude all unadmitted pages of an unfinished scan batch and close it for rescanning."""
+    if body.get('confirm') is not True:
+        raise HTTPException(422,'请确认放弃该未入库批次并重扫')
+    reason = str(body.get('reason') or '').strip()[:300] or '管理员放弃未入库批次，原图保留以便重扫'
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        batch = require(db, identifier, 'scan-batches')
+        if require(db, batch['group_id'], 'groups').get('frozen'):
+            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        if batch.get('status') == 'paired':
+            raise HTTPException(409, '该批次已完成入库，无法放弃')
+        pages = find(db, 'pages', batch_id=identifier)
+        admitted_ids = batch_admitted_pages(db, batch)
+        if any(not p.get('excluded') and not p.get('superseded') and (p['id'] in admitted_ids or p.get('linked_submission_id')) for p in pages):
+            raise HTTPException(409, '该批次包含已入库答卷，请到「纠正与补扫」单独处理未入库页面')
+        excluded_count = 0
+        for p in pages:
+            if p.get('excluded') or p.get('superseded'):
+                continue
+            p['excluded'] = True
+            p['exclusion_reason'] = reason
+            put(db, 'pages', p, current['id'])
+            excluded_count += 1
+        for exc in find(db, 'exceptions', batch_id=identifier, status='open'):
+            if exc.get('kind') == 'excellent':
+                continue
+            exc['status'] = 'resolved'
+            exc['resolution'] = reason
+            exc['resolved_at'] = time.time()
+            put(db, 'exceptions', exc, current['id'])
+        batch.update(status='paired', completed_empty=True, discarded_unadmitted=True, completed_at=time.time())
+        saved = put(db, 'scan-batches', batch, current['id'], audit_action='scan-batch.discard-unadmitted',
+                    audit_details={'excluded_pages': excluded_count, 'reason': reason})
+        return {**saved, 'excluded_pages': excluded_count}
 
 
 @router.get('/projects/{identifier}/scanned-sheets')

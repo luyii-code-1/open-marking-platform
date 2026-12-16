@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { App, InputNumber, Modal, Select, Space, Typography, type TableColumnsType } from 'antd'
+import { App, InputNumber, Modal, Radio, Select, Space, Typography, type TableColumnsType } from 'antd'
 import { ApiError, send, type Question, type Row } from './api'
 import { Button } from './Button'
 import { Table } from './DataTable'
@@ -17,14 +17,16 @@ type Props = {
   teacherLabel: (teacher: Row) => string
   loading: boolean
   frozen: boolean
+  defaultAllocationMode?: 'equal' | 'free'
   onClose: () => void
   onApplied: () => Promise<unknown>
 }
 
-export function ReviewAutoAllocation({ templateId, questions, assignments, teachers, fields, teacherColumns, teacherLabel, loading, frozen, onClose, onApplied }: Props) {
+export function ReviewAutoAllocation({ templateId, questions, assignments, teachers, fields, teacherColumns, teacherLabel, loading, frozen, defaultAllocationMode = 'equal', onClose, onApplied }: Props) {
   const { message } = App.useApp()
   const [questionIds, setQuestionIds] = useState(() => questions.map(q => q.id))
   const [teacherIds, setTeacherIds] = useState<string[]>([])
+  const [allocationMode, setAllocationMode] = useState<'equal' | 'free'>(defaultAllocationMode)
   const [selectingTeachers, setSelectingTeachers] = useState(false)
   const [teacherFilter, setTeacherFilter] = useState<'pending' | 'assigned' | 'all'>('pending')
   const [single, setSingle] = useState<number | null>(1)
@@ -59,7 +61,7 @@ export function ReviewAutoAllocation({ templateId, questions, assignments, teach
     if (!plan || saving || frozen) return
     setSaving(true)
     try {
-      const result = await send<{ count: number }>('/assignments/auto', { template_id: templateId, assignments: plan })
+      const result = await send<{ count: number }>('/assignments/auto', { template_id: templateId, allocation_mode: allocationMode, assignments: plan })
       await onApplied()
       onClose()
       message.success(`已为 ${result.count} 道主观题分配阅卷教师`)
@@ -97,6 +99,18 @@ export function ReviewAutoAllocation({ templateId, questions, assignments, teach
             { title: '评阅方式', render: (_, q) => q.review_mode === 'double' ? '双评' : '单评' },
           ]} />
         <Space wrap size={16}>
+          <Space>
+            <span>任务量模式</span>
+            <Radio.Group
+              size="small"
+              value={allocationMode}
+              onChange={e => setAllocationMode(e.target.value as 'equal' | 'free')}
+              options={[
+                { label: '等量分配', value: 'equal' },
+                { label: '自由模式', value: 'free' },
+              ]}
+            />
+          </Space>
           {hasSingle && <Space><label htmlFor="auto-single-count">单评每题人数</label><InputNumber id="auto-single-count" min={1} precision={0} value={single} onChange={setSingle} /></Space>}
           {hasDouble && <>
             <Space><label htmlFor="auto-double-count">双评每题阅卷人数</label><InputNumber id="auto-double-count" min={2} precision={0} value={double} onChange={setDouble} /></Space>

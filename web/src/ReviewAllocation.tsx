@@ -23,6 +23,7 @@ type PoolRow = {
   label: string
   points: number
   review_mode: 'single' | 'double'
+  allocation_mode: 'equal' | 'free'
   scoring_mode: 'unified' | 'split'
   split_items: SplitItem[]
 }
@@ -120,6 +121,9 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   const [editingRow, setEditingRow] = useState<PoolRow | null>(null)
   const [modalQuestionIds, setModalQuestionIds] = useState<string[]>([])
   const [modalReviewMode, setModalReviewMode] = useState<'single' | 'double'>('single')
+  const [modalAllocationMode, setModalAllocationMode] = useState<'equal' | 'free'>('equal')
+  const [defaultAllocationMode, setDefaultAllocationMode] = useState<'equal' | 'free'>('equal')
+  const [switchingMode, setSwitchingMode] = useState(false)
   const [modalThreshold, setModalThreshold] = useState<number>(2)
   const [modalScoringMode, setModalScoringMode] = useState<'unified' | 'split'>('unified')
   const [modalSplitItems, setModalSplitItems] = useState<SplitItem[]>([])
@@ -178,6 +182,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         label,
         points,
         review_mode: (members.length > 1 && (a.review_mode === 'double' || a.review_mode === 'single')) ? a.review_mode : members[0].review_mode,
+        allocation_mode: a.allocation_mode === 'free' ? 'free' : 'equal',
         scoring_mode: effectiveScoringMode,
         split_items: effectiveSplitItems,
       })
@@ -191,12 +196,40 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         label: questionLabel(q),
         points: q.points,
         review_mode: q.review_mode,
+        allocation_mode: defaultAllocationMode,
         scoring_mode: hasSp ? 'split' : 'unified',
         split_items: hasSp ? makeSplitFromScoringPoints([q]) : [],
       })
     }
     return rows.sort((a, b) => compareQuestionNumbers(a.questions[0].number, b.questions[0].number))
-  }, [cardAssignments, questions, qById])
+  }, [cardAssignments, questions, qById, defaultAllocationMode])
+
+  const cardAllocationMode = useMemo<'equal' | 'free' | 'mixed'>(() => {
+    const assigned = cardAssignments.filter(a => Array.isArray(a.user_ids) && a.user_ids.length > 0)
+    if (!assigned.length) return defaultAllocationMode
+    const modes = new Set(assigned.map(a => (a.allocation_mode === 'free' ? 'free' : 'equal')))
+    return modes.size === 1 ? [...modes][0] : 'mixed'
+  }, [cardAssignments, defaultAllocationMode])
+
+  async function switchCardAllocationMode(nextMode: 'equal' | 'free') {
+    setDefaultAllocationMode(nextMode)
+    const assigned = cardAssignments.filter(a => Array.isArray(a.user_ids) && a.user_ids.length > 0)
+    if (!assigned.length || frozen) return
+    setSwitchingMode(true)
+    try {
+      const res = await send<{ updated: number }>('/assignments/allocation-mode', { template_id: templateId, allocation_mode: nextMode })
+      await reloadAllocation()
+      message.success(
+        nextMode === 'free'
+          ? `已将本卡 ${res.updated || assigned.length} 个分配单元切换为自由模式（池内教师共享任务池）`
+          : `已将本卡 ${res.updated || assigned.length} 个分配单元切换为等量分配`,
+      )
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSwitchingMode(false)
+    }
+  }
 
   const unassigned = useMemo(
     () => (templates.loaded && assignments.loaded ? poolRows.filter(r => !r.assignment?.user_ids?.length).flatMap(r => r.questions) : []),
@@ -258,6 +291,8 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     })
     setModalQuestionIds(ordered.map(q => q.id))
     setModalReviewMode(mode)
+    const allocMode: 'equal' | 'free' = existing ? (existing.allocation_mode === 'free' ? 'free' : 'equal') : defaultAllocationMode
+    setModalAllocationMode(allocMode)
     setModalThreshold(existing?.threshold ?? ordered[0].threshold ?? Math.min(2, points))
     setModalScoringMode(scoringMode)
     setModalSplitItems(existingSplit)
@@ -268,6 +303,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
       label,
       points,
       review_mode: mode,
+      allocation_mode: allocMode,
       scoring_mode: scoringMode,
       split_items: existingSplit,
     })
@@ -327,6 +363,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         arbitration_mode: 'weighted',
         arbitrator_ids: arbIds,
         arbitrator_weights: Object.fromEntries(arbIds.map(id => [id, existing?.arbitrator_weights?.[id] === 0 ? 0 : 1])),
+        allocation_mode: modalAllocationMode,
         scoring_mode: modalScoringMode,
         ...(modalScoringMode === 'split' ? { split_items: modalSplitItems } : {}),
         ...(qids.length > 1 ? { review_mode: modalReviewMode, threshold: modalThreshold, threshold_inclusive: false } : {}),
@@ -361,6 +398,10 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     id: q.question_id + ':' + teacher.user_id,
     question_id: q.question_id,
     pool_label: q.pool_label,
+    allocation_mode: q.allocation_mode || teacher.allocation_mode || 'equal',
+    pool_total: q.pool_total ?? teacher.pool_total,
+    pool_completed: q.pool_completed ?? teacher.pool_completed,
+    pool_pending: q.pool_pending ?? teacher.pool_pending,
     ordinaryDone: Math.max(0, teacher.ordinary_completed - (teacher.ordinary_regrade_pending || 0)),
     arbitrationDone: Math.max(0, teacher.arbitration_completed - (teacher.arbitration_regrade_pending || 0)),
     regradePending: (teacher.ordinary_regrade_pending || 0) + (teacher.arbitration_regrade_pending || 0),
@@ -431,10 +472,16 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         )}
         <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
           <Space wrap>
-            <Radio.Group value="equal" aria-label="分配模式">
+            <Radio.Group
+              value={cardAllocationMode === 'mixed' ? undefined : cardAllocationMode}
+              disabled={frozen || switchingMode}
+              aria-label="分配模式"
+              onChange={e => void switchCardAllocationMode(e.target.value as 'equal' | 'free')}
+            >
               <Radio.Button value="equal">按题/池等量分配</Radio.Button>
-              <Radio.Button value="whole" disabled>单一批卷</Radio.Button>
+              <Radio.Button value="free">自由模式（共享池）</Radio.Button>
             </Radio.Group>
+            {cardAllocationMode === 'mixed' && <Tag color="geekblue">各题混合模式</Tag>}
             {templateSections.length > 0 && (
               <Segmented<'all' | 'it' | 'gt'>
                 aria-label="技术分科筛选"
@@ -487,7 +534,20 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                 )
               },
             },
-            { title: '评阅方式', width: 90, render: (_, row) => row.review_mode === 'double' ? '双评' : '单评' },
+            {
+              title: '评阅 / 分配方式',
+              width: 150,
+              render: (_, row) => (
+                <Space size={4} wrap>
+                  <Tag style={{ marginInlineEnd: 0 }}>{row.review_mode === 'double' ? '双评' : '单评'}</Tag>
+                  {row.assignment && (
+                    <Tag color={row.allocation_mode === 'free' ? 'geekblue' : undefined} style={{ marginInlineEnd: 0 }}>
+                      {row.allocation_mode === 'free' ? '自由模式' : '等量分配'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+            },
             { title: '阅卷池', render: (_, row) => poolTags(row.assignment?.user_ids, row.assignment?.weights) },
             {
               title: '仲裁池',
@@ -536,14 +596,38 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             loading={summary.loading}
             locale={{ emptyText: '暂无教师任务' }}
             columns={[
-              { title: '题目', render: (_, r) => '第 ' + (r.pool_label || questionLabel(qById.get(r.question_id) || { number: 0 } as Question)) + ' 题' },
+              {
+                title: '题目',
+                render: (_, r) => (
+                  <Space size={4} wrap>
+                    <span>第 {r.pool_label || questionLabel(qById.get(r.question_id) || { number: 0 } as Question)} 题</span>
+                    {r.allocation_mode === 'free' && <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>自由模式</Tag>}
+                  </Space>
+                ),
+              },
               { title: '教师', render: (_, r) => users.data.find(u => u.id === r.user_id)?.name || r.user_id },
-              { title: '阅卷', render: (_, r) => `${r.ordinaryDone} / ${r.ordinary_total} 份` },
-              { title: '仲裁', render: (_, r) => `${r.arbitrationDone} / ${r.arbitration_total} 份` },
+              {
+                title: '阅卷',
+                render: (_, r) => r.allocation_mode === 'free'
+                  ? `已批 ${r.ordinaryDone} 份（全题 ${r.pool_completed ?? 0} / ${r.pool_total ?? 0}）`
+                  : `${r.ordinaryDone} / ${r.ordinary_total} 份`,
+              },
+              {
+                title: '仲裁',
+                render: (_, r) => r.allocation_mode === 'free'
+                  ? (r.arbitrationDone || r.arbitration_pending ? `已仲裁 ${r.arbitrationDone} 份（池待审 ${r.arbitration_pending ?? 0}）` : '0 份')
+                  : `${r.arbitrationDone} / ${r.arbitration_total} 份`,
+              },
               { title: '待重阅', dataIndex: 'regradePending' },
               {
                 title: '进度',
                 render: (_, r) => {
+                  if (r.allocation_mode === 'free') {
+                    const total = r.pool_total || 0
+                    const done = r.pool_completed || 0
+                    const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done / total * 1000) / 10) : 0
+                    return <Progress percent={percent} size="small" style={{ minWidth: 140 }} />
+                  }
                   const total = r.ordinary_total + r.arbitration_total
                   const done = r.ordinaryDone + r.arbitrationDone
                   const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done / total * 1000) / 10) : 0
@@ -727,6 +811,22 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             </div>
           )}
 
+          <Form.Item
+            label="任务量分配模式"
+            extra={modalAllocationMode === 'free'
+              ? '自由模式：阅卷池内所有教师共享本题全部待批答卷，不限定每人份数，先空先领，直至全部批完。'
+              : '等量分配：系统按教师人数平均分配固定份数，每位教师负责各自的分配配额。'}
+          >
+            <Radio.Group
+              value={modalAllocationMode}
+              onChange={e => setModalAllocationMode(e.target.value as 'equal' | 'free')}
+              options={[
+                { label: '等量分配（按人数均分）', value: 'equal' },
+                { label: '自由模式（不限份数，共享任务池）', value: 'free' },
+              ]}
+            />
+          </Form.Item>
+
           {poolField('user_ids', '阅卷池', graders)}
           {modalReviewMode === 'double' && poolField('arbitrator_ids', '仲裁池', arbiters)}
         </Form>
@@ -764,6 +864,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
           teacherColumns={teacherColumns}
           teacherLabel={teacherLabel}
           frozen={frozen}
+          defaultAllocationMode={defaultAllocationMode}
           loading={users.loading || assignments.loading || templates.loading}
           onClose={() => setAutoOpen(false)}
           onApplied={() => Promise.all([reloadAllocation(), users.reload()])}

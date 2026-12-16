@@ -213,6 +213,13 @@ export function paperFaces(paper: DeskPaper): DeskFace[] {
   return [paper.front, paper.back].filter((f): f is DeskFace => !!f)
 }
 
+export function isPaperCompleteForUpload(paper: DeskPaper): boolean {
+  const frontActive = !!paper.front && !paper.front.excluded && paper.front.status !== 'excluded'
+  if (!paper.duplex) return frontActive
+  const backActive = !!paper.back && !paper.back.excluded && paper.back.status !== 'excluded'
+  return frontActive && backActive
+}
+
 // Older desktop hosts expose the local acknowledgement and the server snapshot separately.
 export function normalizePaperProgress(paper: DeskPaper, localBatchStatus?: string): DeskPaper {
   const normalizeFace = (face?: DeskFace | null) => {
@@ -388,6 +395,8 @@ export function preflightBatchOperation(
         skipReason = '当前离线，需要连接服务器送交人工核查'
       } else if (paper.conflict) {
         skipReason = paper.conflict_reason || '版式或批次状态冲突'
+      } else if (!isPaperCompleteForUpload(paper)) {
+        skipReason = '题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫'
       } else if (paper.stage_group !== 'blocked') {
         skipReason = '仅异常或待核查纸张需要送人工核查'
       } else if (!faces.some(f => f.local_file_available && !f.synced)) {

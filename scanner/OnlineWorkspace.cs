@@ -537,6 +537,7 @@ internal static class OnlineWorkspace
         bool Recognized,
         bool LocalCutAvailable,
         bool RosterMatched,
+        bool InSchoolDirectory,
         string StudentName,
         string CreatedAt,
         string BatchStatus,
@@ -805,11 +806,20 @@ internal static class OnlineWorkspace
             }
 
             var matched = false;
+            var inSchoolDirectory = rosterNames is null || rosterNames.Count == 0;
             var studentName = "";
-            if (candidate.Length > 0 && rosterNames is not null && rosterNames.TryGetValue(candidate, out var found))
+            if (candidate.Length > 0 && rosterNames is { Count: > 0 })
             {
-                matched = found.InRoster;
-                studentName = found.Name;
+                if (rosterNames.TryGetValue(candidate, out var found))
+                {
+                    inSchoolDirectory = true;
+                    matched = found.InRoster;
+                    studentName = found.Name;
+                }
+                else
+                {
+                    inSchoolDirectory = false;
+                }
             }
 
             var localFileAvailable = lp is not null && File.Exists(lp.Path);
@@ -841,6 +851,7 @@ internal static class OnlineWorkspace
                 Recognized: hasRemote ? serverStatus != "received" : localRecognized,
                 LocalCutAvailable: localCutAvailable,
                 RosterMatched: matched,
+                InSchoolDirectory: inSchoolDirectory,
                 StudentName: studentName,
                 CreatedAt: lp?.CreatedAt is { Length: > 0 } ? lp.CreatedAt : (local?.CreatedAt ?? ""),
                 BatchStatus: batchStatus,
@@ -906,6 +917,7 @@ internal static class OnlineWorkspace
         }
 
         var result = new List<MergedPaperInternal>(pairedGroups.Count);
+        var hasSchoolDirectory = rosterNames is { Count: > 0 };
         foreach (var faces in pairedGroups)
         {
             var front = faces.FirstOrDefault(f => f.Side == "front");
@@ -915,7 +927,7 @@ internal static class OnlineWorkspace
             var source = faces.All(f => f.Synced) ? "server" : faces.Any(f => f.Synced) ? "mixed" : "local";
 
             var (stageGroup, stageLabel, stageColor, issueDetail, actionHint, duplicateKind, duplicateScored, canOverwrite) = ClassifyPaper(
-                faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, groupFrozen, anonymous, local is not null, subjectIndex);
+                faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, groupFrozen, anonymous, local is not null, subjectIndex, hasSchoolDirectory);
 
             result.Add(new MergedPaperInternal(
                 Key: key,
@@ -953,7 +965,8 @@ internal static class OnlineWorkspace
         bool groupFrozen = false,
         bool anonymous = false,
         bool hasLocalBatch = false,
-        SubjectCandidateIndex? subjectIndex = null)
+        SubjectCandidateIndex? subjectIndex = null,
+        bool hasSchoolDirectory = false)
     {
         var active = faces.Where(f => !f.Excluded).ToList();
         if (faces.Count > 0 && active.Count == 0)
@@ -977,6 +990,13 @@ internal static class OnlineWorkspace
         if (batchStatus == "paired")
             return ("blocked", "需核对入库记录", "orange", "云端批次已结束，仍有扫描面缺少入库回执", "请核对该张题卡的正反面", "", false, false);
 
+        var missingFace = duplex && (front is null || back is null || front.Excluded != back.Excluded);
+        if (missingFace && !active.Any(f => f.CloudReviewPending))
+        {
+            var missingLabel = front is not null && !front.Excluded ? "缺背面（不可上传）" : "缺正面（不可上传）";
+            return ("preparing", missingLabel, "orange", "双面题卡页面不完整，不允许上传云端", "请排除后重扫整张题卡", "", false, false);
+        }
+
         var nonDupBlockedFace = faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error));
         var nonDupFrozenBatch = batchStatus == "frozen" && !IsDuplicateBlockError(batchError);
         var errors = faces.Select(f => f.Error).Where(s => s.Length > 0).Distinct().ToList();
@@ -986,12 +1006,12 @@ internal static class OnlineWorkspace
             if(active.Any(f=>f.CloudReviewPending))
                 return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理", "", false, false);
             var rejected = detail.StartsWith("同步被服务器拒绝");
-            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或排除重扫", "", false, false);
+            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或上传云端待审查", "", false, false);
         }
 
-        if (duplex && (front is null || back is null || front.Excluded != back.Excluded))
+        if (missingFace)
         {
-            return ("preparing", front is not null && !front.Excluded ? "待收背面" : "待收正面", "orange", "双面缺页", "补扫缺失面或排除整张重扫", "", false, false);
+            return ("preparing", front is not null && !front.Excluded ? "缺背面（不可上传）" : "缺正面（不可上传）", "orange", "双面题卡页面不完整，不允许上传云端", "请排除后重扫整张题卡", "", false, false);
         }
 
         if (active.Any(f => !f.Recognized))
@@ -1004,7 +1024,11 @@ internal static class OnlineWorkspace
         var candidate = front?.Candidate ?? "";
         if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
         {
-            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号", "", false, false);
+            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号，或上传云端待审查", "", false, false);
+        }
+        if (!anonymous && hasSchoolDirectory && front is not null && !front.InSchoolDirectory)
+        {
+            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "请核对原图更正考号，或上传云端待审查", "", false, false);
         }
         if (!anonymous && subjectIndex is not null)
         {
@@ -1090,6 +1114,7 @@ internal static class OnlineWorkspace
         var activeTplRev = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "revision") : 0;
         var activeConfigSha = activeGroupPackage is JsonElement agHash ? Text(agHash, "config_sha256") : "";
         var rosterMode = activeGroupPackage is JsonElement agMode ? Text(agMode, "roster_mode") : "";
+        var schoolDirectory = activeGroupPackage is JsonElement agRoster ? ReadRoster(agRoster) : new Dictionary<string, RosterEntry>(StringComparer.Ordinal);
         var anonymous = tpl.ValueKind == JsonValueKind.Object && Bool(tpl, "statistics_sheet");
         var expectedCandLen = tpl.ValueKind == JsonValueKind.Object ? Int(tpl, "candidate_length") : 0;
 
@@ -1242,6 +1267,11 @@ internal static class OnlineWorkspace
                         if (!ValidCandidateNumber(cand, expectedCandLen))
                         {
                             unitReasons.Add("准考证号未填清或位数不符");
+                            continue;
+                        }
+                        if (schoolDirectory.Count > 0 && !schoolDirectory.ContainsKey(cand))
+                        {
+                            unitReasons.Add($"准考证号 {cand} 未在全校学生库中匹配到，请核对考号或送云端审查");
                             continue;
                         }
                         if (!batchSeenCandidates.Add(cand))

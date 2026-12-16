@@ -961,8 +961,11 @@ public sealed class DesktopController : IDisposable
                 if(refreshGid.Length>0)await SyncGroupAsync(refreshGid,force:true);
                 return State(args);
             case "sendForReview":
-                var reviewBatch=Batch(Text(args,"batch_id"));var reviewPage=_queue.Pages(reviewBatch.Id).First(p=>p.CaptureId==Text(args,"page_id"));
-                await SendPagesForReviewAsync(reviewBatch,[reviewPage],_lifetime.Token);
+                var reviewBatch=Batch(Text(args,"batch_id"));
+                var allReviewPages=_queue.Pages(reviewBatch.Id);
+                var reviewPage=allReviewPages.First(p=>p.CaptureId==Text(args,"page_id"));
+                var completeSheetPages=ResolveCompleteSheetPagesForReview(reviewBatch,allReviewPages,[reviewPage],null);
+                await SendPagesForReviewAsync(reviewBatch,completeSheetPages,_lifetime.Token);
                 try{await SyncGroupAsync(reviewBatch.GroupId,force:true,targetScopeKey:OnlineWorkspace.ScopeKeyForLocal(reviewBatch));}catch(InvalidOperationException){}
                 return State(args);
             case "retryPage":
@@ -1557,6 +1560,7 @@ public sealed class DesktopController : IDisposable
 
     private async Task<bool> UploadReadyBatchAsync(ApiClient api,BatchRow batch,IReadOnlyList<PageRow> pages,bool normalOnly,CancellationToken cancel,Action uploadedPage,bool confirmOnly=false,SemaphoreSlim? uploadLimiter=null,bool overwriteExisting=false,string[]? overwriteCandidates=null,bool confirmInvalidateMarks=false,string? overwriteReason=null)
     {
+        EnsureBatchCompleteForUpload(batch, pages);
         var registered=confirmOnly ? await api.Get($"scan-batches/{batch.Id}",cancel) : await api.RegisterBatch(batch,cancel);
         if(Text(registered,"status")!="paired")
         {
@@ -1708,6 +1712,109 @@ public sealed class DesktopController : IDisposable
         _queue.SaveReceivedRecognition(page.CaptureId,JsonSerializer.Serialize(data));
     }
 
+    private static void EnsureBatchCompleteForUpload(BatchRow batch, IReadOnlyList<PageRow> pages)
+    {
+        var active = pages.Where(p => p.Status != "excluded").ToArray();
+        var fronts = active.Where(p => p.Side == "front").ToArray();
+        var backs = active.Where(p => p.Side == "back").ToArray();
+        if (batch.Sides == 1)
+        {
+            if (fronts.Length == 0 || backs.Length > 0)
+                throw new InvalidOperationException("单面题卡页面不完整，不允许上传，请排除后重扫。");
+            return;
+        }
+        if (fronts.Length == 0 || fronts.Length != backs.Length)
+            throw new InvalidOperationException("双面题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。");
+        if (batch.CaptureMode == "duplex")
+        {
+            var backSeqs = backs.Select(b => b.Sequence).ToHashSet();
+            if (fronts.Any(f => !backSeqs.Contains(f.Sequence)))
+                throw new InvalidOperationException("双面题卡正反页序号不完整，不允许上传云端，请排除后重扫整张题卡。");
+        }
+    }
+
+    private static PageRow[] ResolveCompleteSheetPagesForReview(
+        BatchRow batch,
+        IReadOnlyList<PageRow> allBatchPages,
+        IReadOnlyList<PageRow> selectedPages,
+        RemoteGroupSnapshot? remoteSnap)
+    {
+        var activeAll = allBatchPages.Where(p => p.Status != "excluded").ToArray();
+        var activeSelected = selectedPages.Where(p => p.Status != "excluded").ToArray();
+        if (activeSelected.Length == 0)
+            throw new InvalidOperationException("已排除页不送人工核查。");
+
+        var sheetPages = new List<PageRow>();
+        if (batch.Sides == 1)
+        {
+            var fronts = activeSelected.Where(p => p.Side == "front").ToArray();
+            if (fronts.Length == 0)
+                throw new InvalidOperationException("题卡缺少正面图像，页面不完整不允许上传，请排除后重扫。");
+            sheetPages.AddRange(fronts);
+        }
+        else
+        {
+            // Expand to full front+back sheets so double-sided cards are never uploaded half-scanned.
+            var activeFronts = activeAll.Where(p => p.Side == "front").OrderBy(p => p.Sequence).ToList();
+            var activeBacks = activeAll.Where(p => p.Side == "back").OrderBy(p => p.Sequence).ToList();
+            if (batch.CaptureMode == "separate" && batch.BackOrder == "reverse")
+                activeBacks.Reverse();
+
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            if (batch.CaptureMode == "separate")
+            {
+                var len = Math.Max(activeFronts.Count, activeBacks.Count);
+                for (var i = 0; i < len; i++)
+                {
+                    var f = i < activeFronts.Count ? activeFronts[i] : null;
+                    var b = i < activeBacks.Count ? activeBacks[i] : null;
+                    var touched = (f is not null && activeSelected.Any(s => s.CaptureId == f.CaptureId))
+                        || (b is not null && activeSelected.Any(s => s.CaptureId == b.CaptureId));
+                    if (!touched) continue;
+                    if (f is null || b is null)
+                        throw new InvalidOperationException("双面题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。");
+                    if (seenIds.Add(f.CaptureId)) sheetPages.Add(f);
+                    if (seenIds.Add(b.CaptureId)) sheetPages.Add(b);
+                }
+            }
+            else
+            {
+                var seqs = activeSelected.Select(p => p.Sequence).Distinct().ToArray();
+                foreach (var seq in seqs)
+                {
+                    var f = activeFronts.FirstOrDefault(p => p.Sequence == seq);
+                    var b = activeBacks.FirstOrDefault(p => p.Sequence == seq);
+                    if (f is null || b is null)
+                        throw new InvalidOperationException("双面题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。");
+                    if (seenIds.Add(f.CaptureId)) sheetPages.Add(f);
+                    if (seenIds.Add(b.CaptureId)) sheetPages.Add(b);
+                }
+            }
+        }
+
+        if (sheetPages.Count == 0)
+            throw new InvalidOperationException("题卡页面不完整，不允许上传云端，请排除后重扫。");
+
+        var remoteSyncedIds = remoteSnap is not null && remoteSnap.Batches.TryGetValue(batch.Id, out var synced)
+            ? synced.Pages.Select(rp => Text(rp, "id")).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+
+        // Verify every face of the sheet is either already on server or has a readable local original file.
+        foreach (var p in sheetPages)
+        {
+            var alreadyRemote = p.CloudReceived || p.Status == "uploaded" || remoteSyncedIds.Contains(p.CaptureId);
+            if (!alreadyRemote && !File.Exists(p.Path))
+                throw new InvalidOperationException("题卡存在缺失原图的页面，不允许上传云端，请排除后重扫整张题卡。");
+        }
+
+        var toUpload = sheetPages
+            .Where(p => !p.CloudReceived && p.Status != "uploaded" && !remoteSyncedIds.Contains(p.CaptureId))
+            .ToArray();
+        if (toUpload.Length == 0)
+            throw new InvalidOperationException("该纸张页面已上传服务器。");
+        return toUpload;
+    }
+
     private async Task SendPagesForReviewAsync(BatchRow batch,IReadOnlyList<PageRow> pages,CancellationToken cancel)
     {
         var api=_api;
@@ -1715,6 +1822,15 @@ public sealed class DesktopController : IDisposable
             throw new InvalidOperationException("请停止采集并连接服务器。");
         if(batch.Status=="paired"||pages.Any(p=>p.CloudReceived || p.Status is "excluded" or "uploaded"))
             throw new InvalidOperationException("已确认或已排除的页面不能上传待处理。");
+        // Final completeness guard: never upload half of a double-sided sheet.
+        if (batch.Sides == 2)
+        {
+            var allActive = _queue.Pages(batch.Id).Where(p => p.Status != "excluded").ToArray();
+            var fronts = allActive.Count(p => p.Side == "front");
+            var backs = allActive.Count(p => p.Side == "back");
+            if (fronts == 0 || backs == 0 || fronts != backs)
+                throw new InvalidOperationException("双面题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。");
+        }
         if(!await _uploadGate.WaitAsync(0,cancel))throw new InvalidOperationException("正在上传同步，请稍后操作。");
         try
         {
@@ -2357,17 +2473,15 @@ public sealed class DesktopController : IDisposable
                             }
                             else
                             {
-                                var reviewCandidates=selectedPages.Where(p=>!p.CloudReceived&&p.Status!="excluded"&&p.Status!="uploaded"&&File.Exists(p.Path)&&
-                                    !(remoteSnap is not null&&remoteSnap.Batches.TryGetValue(batch.Id,out var synced)&&
-                                      synced.Pages.Any(remotePage=>Text(remotePage,"id")==p.CaptureId))).ToArray();
-                                if(reviewCandidates.Length==0)
+                                try
                                 {
-                                    itemStatus="skipped";itemReason="该纸张页面已上传服务器";
-                                }
-                                else
-                                {
+                                    var reviewCandidates=ResolveCompleteSheetPagesForReview(batch,allBatchPages,selectedPages,remoteSnap);
                                     await SendPagesForReviewAsync(batch,reviewCandidates,cancel);
-                                    itemStatus="succeeded";itemReason=$"已上传 {reviewCandidates.Length} 面原图至云端待处理";
+                                    itemStatus="succeeded";itemReason=$"已上传完整题卡 {reviewCandidates.Length} 面原图至云端待审查";
+                                }
+                                catch(InvalidOperationException guardErr)
+                                {
+                                    itemStatus="skipped";itemReason=guardErr.Message;
                                 }
                             }
                         }

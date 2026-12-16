@@ -208,8 +208,18 @@ def _bitonal_image(image):
     return near_extremes >= sample.size * .997 and dark + light >= sample.size * .985
 
 
-def _ink_crop(page, x, y, radius):
-    return page[round((y-.75)*4):round((y+.75)*4), round((x-radius)*4):round((x+radius)*4)]
+def _ink_crop(page, x, y, radius, half_height=0.75):
+    return page[round((y - half_height) * 4):round((y + half_height) * 4), round((x - radius) * 4):round((x + radius) * 4)]
+
+
+def _crop_entropy(dark_map):
+    """Compute 8-bin Shannon entropy of normalized pixel darkness (0..1)."""
+    if not dark_map.size:
+        return 0.0
+    bins = np.clip((dark_map * 8.0).astype(np.int32), 0, 7)
+    counts = np.bincount(bins.ravel(), minlength=8).astype(np.float64)
+    probs = counts[counts > 0] / float(dark_map.size)
+    return float(-np.sum(probs * np.log2(probs)))
 
 
 def _weak_choice(crop, printed_letter, *, bridge_gap=False):
@@ -250,16 +260,67 @@ def _weak_choice(crop, printed_letter, *, bridge_gap=False):
 
 
 def _bubble_metrics(crop, calibrated, paper_level=245.0):
-    """Measure continuous ink darkness, calibrated fill ratio, soft fill, and dark core."""
+    """Measure multi-zone darkness, fill ratios, peak stroke depth, and pixel entropy.
+
+    Returns a dict with:
+      fill: fraction < calibrated
+      darkness: whole-box mean normalized darkness
+      soft_fill: fraction < soft threshold (captures light fills)
+      faint_fill: fraction meaningfully darker than paper (captures very faint fills)
+      deep_fill: fraction < deep threshold (dense pencil core)
+      core_darkness: central 60% width mean darkness (immune to neighbor spillover)
+      core_fill: central 60% width soft-fill fraction
+      peak_darkness: mean darkness of darkest 22% pixels (captures partial/circled marks)
+      entropy: 8-bin Shannon entropy of normalized darkness
+      left_darkness: left 30% edge mean darkness (for neighbor spillover detection)
+      right_darkness: right 30% edge mean darkness (for neighbor spillover detection)
+    """
     if not crop.size:
-        return 0.0, 0.0, 0.0, 0.0
+        return {
+            'fill': 0.0, 'darkness': 0.0, 'soft_fill': 0.0, 'faint_fill': 0.0, 'deep_fill': 0.0,
+            'core_darkness': 0.0, 'core_fill': 0.0, 'peak_darkness': 0.0, 'entropy': 0.0,
+            'left_darkness': 0.0, 'right_darkness': 0.0,
+        }
     bg = max(180.0, float(paper_level))
+    crop_f = crop.astype(np.float32)
+    dark_map = np.clip((bg - crop_f) / bg, 0.0, 1.0)
     fill = float(np.mean(crop < calibrated))
-    soft_thresh = max(float(calibrated) + 25.0, min(200.0, bg - 45.0))
+    soft_thresh = max(float(calibrated) + 28.0, min(208.0, bg - 38.0))
     soft_fill = float(np.mean(crop < soft_thresh))
+    faint_thresh = min(226.0, bg - 24.0)
+    faint_fill = float(np.mean(crop < faint_thresh))
     deep_fill = float(np.mean(crop < min(105.0, float(calibrated) - 20.0)))
-    darkness = float(np.mean(np.clip((bg - crop.astype(np.float32)) / bg, 0.0, 1.0)))
-    return fill, darkness, soft_fill, deep_fill
+    darkness = float(np.mean(dark_map))
+
+    w = crop.shape[1]
+    left_w = max(2, int(round(w * 0.30)))
+    right_start = max(left_w, w - left_w)
+    core_l = max(1, int(round(w * 0.20)))
+    core_r = max(core_l + 2, w - core_l)
+    core_crop = crop[:, core_l:core_r]
+    core_map = dark_map[:, core_l:core_r]
+    core_darkness = float(np.mean(core_map)) if core_map.size else darkness
+    core_fill = float(np.mean(core_crop < soft_thresh)) if core_crop.size else soft_fill
+    left_darkness = float(np.mean(dark_map[:, :left_w])) if left_w > 0 else darkness
+    right_darkness = float(np.mean(dark_map[:, right_start:])) if right_start < w else darkness
+
+    flat = np.sort(dark_map.ravel())
+    k = max(4, int(round(flat.size * 0.22)))
+    peak_darkness = float(np.mean(flat[-k:]))
+    entropy = _crop_entropy(dark_map)
+    return {
+        'fill': fill,
+        'darkness': darkness,
+        'soft_fill': soft_fill,
+        'faint_fill': faint_fill,
+        'deep_fill': deep_fill,
+        'core_darkness': core_darkness,
+        'core_fill': core_fill,
+        'peak_darkness': peak_darkness,
+        'entropy': entropy,
+        'left_darkness': left_darkness,
+        'right_darkness': right_darkness,
+    }
 
 
 def _estimate_paper_level(normalized):
@@ -287,61 +348,250 @@ def _resolve_calibrated_threshold(normalized, template):
     return calibrated
 
 
-def _select_contrast_marks(metrics_by_label, *, single, blank_base, filled_mean, bitonal):
-    """Select filled options using relative contrast (eraser rejection) and adaptive mean density."""
+def _build_sheet_profile(metric_groups):
+    """Estimate blank baselines and writer-level filled density/peak across a set of questions or columns."""
+    all_d = [m['darkness'] for grp in metric_groups for m in grp.values()]
+    all_core = [m['core_darkness'] for grp in metric_groups for m in grp.values()]
+    all_peak = [m['peak_darkness'] for grp in metric_groups for m in grp.values()]
+    blank_base = float(np.clip(np.percentile(all_d, 35), 0.05, 0.25)) if all_d else 0.14
+    core_blank = float(np.clip(np.percentile(all_core, 35), 0.05, 0.28)) if all_core else 0.14
+    peak_blank = float(np.clip(np.percentile(all_peak, 35), 0.12, 0.58)) if all_peak else 0.30
+
+    filled_d, filled_core, filled_peak = [], [], []
+    for grp in metric_groups:
+        items = list(grp.values())
+        if not items:
+            continue
+        ordered = sorted(items, key=lambda m: (m['core_darkness'], m['darkness']), reverse=True)
+        top = ordered[0]
+        rest = ordered[1:]
+        q_bg_d = float(np.median([m['darkness'] for m in rest])) if rest else blank_base
+        q_bg_c = float(np.median([m['core_darkness'] for m in rest])) if rest else core_blank
+        # Accept both standard fills and consistently light fills that clearly stand out within the question.
+        strong_normal = top['darkness'] >= max(0.30, blank_base + 0.15) and (top['darkness'] - q_bg_d >= 0.12)
+        consistent_light = (
+            top['darkness'] >= blank_base + 0.07
+            and top['core_darkness'] >= core_blank + 0.065
+            and (top['darkness'] - q_bg_d >= 0.07)
+            and (top['core_darkness'] - q_bg_c >= 0.06)
+            and (top['soft_fill'] >= 0.30 or top['faint_fill'] >= 0.42)
+        )
+        if strong_normal or consistent_light:
+            filled_d.append(top['darkness'])
+            filled_core.append(top['core_darkness'])
+            filled_peak.append(top['peak_darkness'])
+
+    min_samples = 3
+    filled_mean = float(np.median(filled_d)) if len(filled_d) >= min_samples else None
+    filled_core_mean = float(np.median(filled_core)) if len(filled_core) >= min_samples else None
+    filled_peak_mean = float(np.median(filled_peak)) if len(filled_peak) >= min_samples else None
+    return {
+        'blank_base': blank_base,
+        'core_blank': core_blank,
+        'peak_blank': peak_blank,
+        'filled_mean': filled_mean,
+        'filled_core_mean': filled_core_mean,
+        'filled_peak_mean': filled_peak_mean,
+    }
+
+
+def _select_contrast_marks(metrics_by_label, *, single, profile, bitonal, ordered_labels=None):
+    """Select filled options using multi-zone contrast, entropy/peak partial-fill recovery,
+    neighbor spillover suppression, and writer-adaptive eraser-smudge rejection.
+    """
     if not metrics_by_label:
         return []
-    darknesses = [m[1] for m in metrics_by_label.values()]
+    labels_order = list(ordered_labels) if ordered_labels else list(metrics_by_label.keys())
+    blank_base = profile['blank_base']
+    core_blank = profile['core_blank']
+    peak_blank = profile['peak_blank']
+    filled_mean = profile['filled_mean']
+    filled_core_mean = profile['filled_core_mean']
+    filled_peak_mean = profile['filled_peak_mean']
+
+    darknesses = [m['darkness'] for m in metrics_by_label.values()]
+    cores = [m['core_darkness'] for m in metrics_by_label.values()]
+    peaks = [m['peak_darkness'] for m in metrics_by_label.values()]
     sorted_d = sorted(darknesses, reverse=True)
+    sorted_c = sorted(cores, reverse=True)
+    sorted_p = sorted(peaks, reverse=True)
     q_max = sorted_d[0]
     q_second = sorted_d[1] if len(sorted_d) > 1 else 0.0
     q_bg = float(np.median(sorted_d[1:])) if len(sorted_d) > 1 else blank_base
-    min_dark_floor = max(0.30, blank_base + 0.14)
+    q_core_max = sorted_c[0]
+    q_core_second = sorted_c[1] if len(sorted_c) > 1 else 0.0
+    q_core_bg = float(np.median(sorted_c[1:])) if len(sorted_c) > 1 else core_blank
+    q_peak_max = sorted_p[0]
+    q_peak_bg = float(np.median(sorted_p[1:])) if len(sorted_p) > 1 else peak_blank
+
+    min_dark_floor = max(0.28, blank_base + 0.13)
 
     # 1. Primary candidates: clear marks under calibrated fill & darkness floor.
     selected = []
-    for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items():
-        if fill > 0.45 and (bitonal or darkness >= min_dark_floor):
+    for label in labels_order:
+        m = metrics_by_label[label]
+        if m['fill'] > 0.45 and (bitonal or m['darkness'] >= min_dark_floor):
             selected.append(label)
 
-    # 2. Adaptive light-fill recovery using sheet-level mean filled density.
-    if not bitonal and filled_mean is not None and filled_mean - blank_base >= 0.16:
-        adaptive_thresh = max(blank_base + 0.15, blank_base + 0.58 * (filled_mean - blank_base))
-        adaptive_thresh = min(adaptive_thresh, 0.46)
+    # 2. Partial / circled / half-filled stroke recovery (grayscale):
+    #    Catches marks that cover only part of the bracket (fill 0.22..0.45) but have dense
+    #    localized ink (high peak_darkness + strong core contrast + non-uniform stroke entropy).
+    if not bitonal:
+        partial_candidates = []
+        for label in labels_order:
+            if label in selected:
+                continue
+            m = metrics_by_label[label]
+            core_lift = m['core_darkness'] - max(core_blank, q_core_bg)
+            whole_lift = m['darkness'] - max(blank_base, q_bg)
+            peak_lift = m['peak_darkness'] - max(peak_blank, q_peak_bg)
+            has_stroke_contrast = (m['entropy'] >= 1.10 or m['deep_fill'] >= 0.15)
+            has_area = (m['soft_fill'] >= 0.27 or (m['fill'] >= 0.22 and m['core_fill'] >= 0.28))
+            if (
+                core_lift >= 0.13
+                and whole_lift >= 0.095
+                and m['peak_darkness'] >= max(0.48, peak_blank + 0.16)
+                and peak_lift >= 0.12
+                and has_stroke_contrast
+                and has_area
+            ):
+                # Reject if this option looks purely like spillover from an already-stronger neighbor.
+                partial_candidates.append((label, m))
+
+        if not selected and partial_candidates:
+            if single and len(partial_candidates) == 1:
+                lbl, m = partial_candidates[0]
+                if (m['core_darkness'] - q_core_second >= 0.09) or (m['darkness'] - q_second >= 0.08):
+                    selected.append(lbl)
+            elif not single:
+                selected.extend(lbl for lbl, _ in partial_candidates)
+        elif not single and partial_candidates:
+            # In multi-choice, also recover a genuinely partial mark that rivals the sheet/question peak.
+            for lbl, m in partial_candidates:
+                if m['peak_darkness'] >= max(0.55, q_peak_max - 0.18) and m['core_darkness'] >= max(core_blank + 0.16, q_core_bg + 0.15):
+                    selected.append(lbl)
+
+    # 3. Adaptive light-fill recovery using sheet-level writer density profile.
+    if not bitonal and filled_mean is not None and filled_mean - blank_base >= 0.07:
+        adaptive_d = min(0.45, max(blank_base + 0.07, blank_base + 0.52 * (filled_mean - blank_base)))
+        adaptive_c = min(
+            0.46,
+            max(core_blank + 0.06, core_blank + 0.50 * ((filled_core_mean or filled_mean) - core_blank)),
+        )
         if not selected:
-            candidates = [
-                (label, darkness)
-                for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items()
-                if darkness >= adaptive_thresh and darkness >= q_bg + 0.13 and soft_fill >= 0.36
-            ]
-            if single and len(candidates) == 1:
-                if candidates[0][1] - q_second >= 0.10:
-                    selected = [candidates[0][0]]
-            elif not single and candidates:
-                selected = [label for label, _ in candidates]
+            light_cands = []
+            for label in labels_order:
+                m = metrics_by_label[label]
+                if (
+                    m['darkness'] >= adaptive_d
+                    and m['darkness'] >= q_bg + 0.07
+                    and m['core_darkness'] >= adaptive_c
+                    and m['core_darkness'] >= q_core_bg + 0.055
+                    and (m['soft_fill'] >= 0.30 or m['faint_fill'] >= 0.42)
+                ):
+                    light_cands.append((label, m))
+            if single and len(light_cands) == 1:
+                lbl, m = light_cands[0]
+                if (m['darkness'] - q_second >= 0.06) and (m['core_darkness'] - q_core_second >= 0.05):
+                    selected = [lbl]
+            elif not single and light_cands:
+                selected = [lbl for lbl, _ in light_cands]
         elif not single:
-            # Recover an additional light mark on a multiple-choice question if it matches sheet density.
-            for label, (fill, darkness, soft_fill, deep_fill) in metrics_by_label.items():
+            for label in labels_order:
                 if label in selected:
                     continue
-                if darkness >= max(adaptive_thresh, filled_mean - 0.14) and darkness >= q_bg + 0.14 and soft_fill >= 0.40:
+                m = metrics_by_label[label]
+                if (
+                    m['darkness'] >= max(adaptive_d, filled_mean - 0.14)
+                    and m['darkness'] >= q_bg + 0.11
+                    and m['core_darkness'] >= max(adaptive_c, (filled_core_mean or filled_mean) - 0.14)
+                    and (m['soft_fill'] >= 0.36 or m['faint_fill'] >= 0.48)
+                ):
                     selected.append(label)
 
-    # 3. Contrast-based eraser-smudge rejection (keep real double-marks intact).
+    # 4a. Neighbor spillover suppression (oversized stroke bleeding into adjacent option edge).
+    if len(selected) >= 2 and len(labels_order) >= 2:
+        selected_set = set(selected)
+        spillover_drop = set()
+        for idx, lbl in enumerate(labels_order):
+            if lbl not in selected_set:
+                continue
+            m = metrics_by_label[lbl]
+            # Check left neighbor bleeding into this option's left edge.
+            if idx > 0 and labels_order[idx - 1] in selected_set:
+                nb = metrics_by_label[labels_order[idx - 1]]
+                if (
+                    nb['core_darkness'] >= m['core_darkness'] + 0.14
+                    and nb['darkness'] >= m['darkness'] + 0.10
+                    and nb['right_darkness'] >= blank_base + 0.16
+                    and (m['left_darkness'] - m['right_darkness'] >= 0.14)
+                    and m['right_darkness'] <= blank_base + 0.14
+                    and m['core_darkness'] < core_blank + 0.52 * max(0.0, nb['core_darkness'] - core_blank)
+                ):
+                    spillover_drop.add(lbl)
+                    continue
+            # Check right neighbor bleeding into this option's right edge.
+            if idx + 1 < len(labels_order) and labels_order[idx + 1] in selected_set:
+                nb = metrics_by_label[labels_order[idx + 1]]
+                if (
+                    nb['core_darkness'] >= m['core_darkness'] + 0.14
+                    and nb['darkness'] >= m['darkness'] + 0.10
+                    and nb['left_darkness'] >= blank_base + 0.16
+                    and (m['right_darkness'] - m['left_darkness'] >= 0.14)
+                    and m['left_darkness'] <= blank_base + 0.14
+                    and m['core_darkness'] < core_blank + 0.52 * max(0.0, nb['core_darkness'] - core_blank)
+                ):
+                    spillover_drop.add(lbl)
+        if spillover_drop and len(spillover_drop) < len(selected):
+            selected = [lbl for lbl in selected if lbl not in spillover_drop]
+
+    # 4b. Writer-adaptive contrast-based eraser-smudge rejection (preserves real double marks).
     if not bitonal and selected:
-        ref_sheet = filled_mean if (filled_mean is not None and filled_mean >= max(0.55, blank_base + 0.32)) else None
+        heavy_sheet = filled_mean is not None and filled_mean >= max(0.54, blank_base + 0.32)
         kept = []
         for label in selected:
-            fill, darkness, soft_fill, deep_fill = metrics_by_label[label]
-            # Compare against a clearly darker mark in the same question.
-            if q_max >= max(0.50, blank_base + 0.30) and darkness < q_max:
-                q_cut = blank_base + 0.56 * (q_max - blank_base)
-                if (q_max - darkness >= 0.18) and darkness < q_cut and deep_fill < 0.42:
-                    continue
-            # Compare against the sheet's strong filled density (catches erased smudge on blank or alternate option).
-            if ref_sheet is not None and darkness < ref_sheet:
-                s_cut = blank_base + 0.48 * (ref_sheet - blank_base)
-                if (ref_sheet - darkness >= 0.22) and darkness < s_cut and fill < 0.62 and deep_fill < 0.36:
+            m = metrics_by_label[label]
+            darkness = m['darkness']
+            core_d = m['core_darkness']
+            peak_d = m['peak_darkness']
+            deep_fill = m['deep_fill']
+            fill = m['fill']
+
+            # Compare against a clearly darker mark in the same question (heavy or moderate/light writer).
+            if darkness < q_max:
+                if q_max >= max(0.48, blank_base + 0.28):
+                    q_cut = blank_base + 0.56 * (q_max - blank_base)
+                    c_cut = core_blank + 0.62 * max(0.0, q_core_max - core_blank)
+                    if (
+                        (q_max - darkness >= 0.16)
+                        and darkness < q_cut
+                        and core_d < c_cut
+                        and deep_fill < 0.42
+                        and (q_peak_max - peak_d >= 0.12 or deep_fill < 0.25)
+                    ):
+                        continue
+                elif q_max >= max(0.28, blank_base + 0.14):
+                    # Light writer: eraser residue is much fainter than the writer's light stroke.
+                    q_cut = blank_base + 0.52 * (q_max - blank_base)
+                    if (
+                        (q_max - darkness >= 0.11)
+                        and darkness < q_cut
+                        and deep_fill < 0.12
+                        and (q_peak_max - peak_d >= 0.10)
+                    ):
+                        continue
+
+            # Compare against a heavy writer's sheet-wide density (catches erased smudge left on an unanswered question).
+            if heavy_sheet and filled_mean is not None and darkness < filled_mean:
+                s_cut = blank_base + 0.48 * (filled_mean - blank_base)
+                peak_gap = (filled_peak_mean - peak_d) if filled_peak_mean is not None else 0.0
+                if (
+                    (filled_mean - darkness >= 0.22)
+                    and darkness < s_cut
+                    and fill < 0.62
+                    and deep_fill < 0.34
+                    and (peak_gap >= 0.16 or deep_fill < 0.20)
+                ):
                     continue
             kept.append(label)
         selected = kept
@@ -360,28 +610,28 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
 
     def option_metrics(x, y, style=None):
         radius = 2.6 if style == 'bracket' else 1.5 if style == 'compact' else 1.1
-        crop = _ink_crop(normalized, x, y, radius)
+        half_h = 0.85 if style in ('compact', 'bracket') else 0.75
+        crop = _ink_crop(normalized, x, y, radius, half_height=half_h)
         thresh = calibrated if style else 135.0
         return _bubble_metrics(crop, thresh, paper_level)
 
     candidate = None
     if side == 'front' and statistics_sheet.uses_candidate_number(template):
         cand_cols = []
-        all_cand_d = []
         for column in range(int(template.get('candidate_length', 8))):
             col_m = {str(d): option_metrics(18 + column * 6, 57 + d * 3.5) for d in range(10)}
             cand_cols.append(col_m)
-            all_cand_d.extend(m[1] for m in col_m.values())
-        cand_blank = float(np.clip(np.percentile(all_cand_d, 40), 0.05, 0.26)) if all_cand_d else 0.14
-        cand_peaks = []
-        for col_m in cand_cols:
-            ds = sorted((m[1] for m in col_m.values()), reverse=True)
-            if ds and ds[0] >= max(0.32, cand_blank + 0.16) and (len(ds) == 1 or ds[0] - ds[1] >= 0.12):
-                cand_peaks.append(ds[0])
-        cand_mean = float(np.median(cand_peaks)) if len(cand_peaks) >= 3 else None
+        cand_profile = _build_sheet_profile(cand_cols)
         digits = []
+        digit_order = [str(d) for d in range(10)]
         for col_m in cand_cols:
-            marked = _select_contrast_marks(col_m, single=True, blank_base=cand_blank, filled_mean=cand_mean, bitonal=is_bitonal)
+            marked = _select_contrast_marks(
+                col_m,
+                single=True,
+                profile=cand_profile,
+                bitonal=is_bitonal,
+                ordered_labels=digit_order,
+            )
             digits.append(marked[0] if len(marked) == 1 else '?')
         candidate = ''.join(digits)
 
@@ -390,7 +640,6 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
     )
     page_number = 1 if side == 'front' else 2
     choice_entries = []
-    all_choice_darkness = []
     for question in template.get('questions', []):
         if question['type'] == 'subjective':
             continue
@@ -401,27 +650,18 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
             options = bubbles(question, region)
             metrics = {label: option_metrics(x, y, style) for label, x, y in options}
             choice_entries.append((question, style, options, metrics))
-            all_choice_darkness.extend(m[1] for m in metrics.values())
 
-    blank_base = float(np.clip(np.percentile(all_choice_darkness, 35), 0.06, 0.25)) if all_choice_darkness else 0.14
-    filled_samples = []
-    for _, _, _, metrics in choice_entries:
-        ds = sorted((m[1] for m in metrics.values()), reverse=True)
-        if not ds:
-            continue
-        q_bg = float(np.median(ds[1:])) if len(ds) > 1 else blank_base
-        if ds[0] >= max(0.32, blank_base + 0.16) and ds[0] - q_bg >= 0.14:
-            filled_samples.append(ds[0])
-    filled_mean = float(np.median(filled_samples)) if len(filled_samples) >= 3 else None
+    choice_profile = _build_sheet_profile([metrics for _, _, _, metrics in choice_entries])
 
     selections = {}
     for question, style, options, metrics in choice_entries:
+        ordered_labels = [label for label, _, _ in options]
         selected = _select_contrast_marks(
             metrics,
             single=(question['type'] == 'single'),
-            blank_base=blank_base,
-            filled_mean=filled_mean,
+            profile=choice_profile,
             bitonal=is_bitonal,
+            ordered_labels=ordered_labels,
         )
         if is_bitonal and (question['type'] == 'multiple' or not selected):
             printed_letter = style != 'statistics' and not (
