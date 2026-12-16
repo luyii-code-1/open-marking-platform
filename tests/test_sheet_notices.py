@@ -100,7 +100,7 @@ def test_twenty_choices_share_one_frame_unless_obstructed(sixth_row, blocked, ex
         y = 100 + row * 4.8 if row < 5 else sixth_row + (row - 5) * 4.8
         region = dict(page=1, x=12 + col * 43, y=y, width=40, height=4.6)
         questions.append(dict(type='single', choice_group='batch', regions=[region]))
-    notes = [dict(page=1, x=40, y=124, width=12, height=2)] if blocked else []
+    notes = [dict(page=1, x=40, y=124, width=12, height=2, overlay=False)] if blocked else []
     drawing = Mock()
     sheet_style.draw_choice_frames(drawing, dict(questions=questions, print_notes=notes), 1, 297, 3, 420)
     assert drawing.rect.call_count == expected_frames

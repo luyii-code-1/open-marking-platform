@@ -148,7 +148,7 @@ def test_publication_blockers_have_scoped_destinations():
                  results={'pending':0,'completed':0}, regrades=1)
     actions = publication_actions(state)
     assert publication_blockers(state) == [a['issue'] for a in actions]
-    assert [a['section'] for a in actions] == ['template','template','scans','exceptions','marking','roster']
+    assert [a['section'] for a in actions] == ['template','answers','scans','exceptions','marking','roster']
     assert all(a['label'] for a in actions)
     state.update(template_id='published',missing_answers=[],open_batches=0,open_exceptions=0,
                  results={'pending':0,'completed':1},regrades=0)

@@ -261,14 +261,14 @@ def test_official_layout_and_scoring_impact(school):
     f['pair'](f['students'][0])
     close_scanning(f['client'],g['id'],f['headers'])
     r('POST','results/publish',{'group_id':g['id'],'force_unscanned':True,'reason':'核对后发布'})
-    q=t['questions'][0];body={'questions':[{'id':q['id'],'answer':['B'],'rule':{'mode':'exact'}}]}
+    q=t['questions'][0];body={'questions':[{'id':q['id'],'answer':['B'],'rule':{'mode':'exact'}}],'expected_scoring_revision':t.get('scoring_revision',1)}
     preview=r('POST','templates/'+t['id']+'/scoring-preview',body)
     assert preview['published'] and preview['changed_scores']==1 and preview['rows'][0]['before']==2 and preview['rows'][0]['after']==0
     r('PUT','templates/'+t['id']+'/scoring',{**body,'confirm':True,'reason':'修订答案','preview_sha':'stale'},409)
     applied=r('PUT','templates/'+t['id']+'/scoring',{**body,'confirm':True,'reason':'修订答案','preview_sha':preview['preview_sha']})
     assert applied['scoring_revision']==2 and not r('GET',base+'/workflow')['published']
     assert r('GET','results?group_id='+g['id'])[0]['total']==0
-    r('POST','templates/'+t['id']+'/scoring-preview',{'questions':[{'id':q['id'],'points':100}]},422)
+    r('POST','templates/'+t['id']+'/scoring-preview',{'questions':[{'id':q['id'],'points':100}],'expected_scoring_revision':2},422)
     empty=f['post']('scan-batches',{'group_id':g['id'],'room_tag_ids':[f['rooms'][0]['id']]})
     r('POST','scan-batches/'+empty['id']+'/finish-empty',{'confirm':True})
     assert next(b for b in r('GET','scan-batches') if b['id']==empty['id'])['completed_empty']
@@ -288,11 +288,11 @@ def test_scan_before_answer_key(school):
     assert scanned['total'] is None and list(scanned['scores'].values())==[None]
     assert r('GET','groups/'+group['id']+'/workflow')['missing_answers']==[1]
     r('POST','results/publish',{'group_id':group['id']},409)
-    r('PUT',url+'/answer-key',{'answers':{qid:['Z']}},422)
-    key={'answers':{qid:['A']}}
+    r('PUT',url+'/answer-key',{'answers':{qid:['Z']},'expected_scoring_revision':template.get('scoring_revision',1)},422)
+    key={'answers':{qid:['A']},'expected_scoring_revision':template.get('scoring_revision',1)}
     revision=r('PUT',url+'/answer-key',key)['scoring_revision']
-    assert r('PUT',url+'/answer-key',key)['scoring_revision']==revision
-    r('PUT',url+'/answer-key',{'answers':{qid:['B']}},409)
+    assert r('PUT',url+'/answer-key',{**key,'expected_scoring_revision':revision})['scoring_revision']==revision
+    r('PUT',url+'/answer-key',{'answers':{qid:['B']},'expected_scoring_revision':revision},409)
     f['pair'](f['students'][1],template=template)
     scored=[row for row in results() if row['status']=='completed']
     assert len(scored)==2 and all(row['total']==2 for row in scored)

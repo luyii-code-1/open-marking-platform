@@ -92,16 +92,22 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
             subprocess.run([renderer,'-r','220','-f',str(page),'-l',str(page),'-singlefile','-png',str(source),str(prefix)],capture_output=True,check=True)
             draft_prefix=tmp_path/f'draft-{page}'
             subprocess.run([renderer,'-r','220','-f',str(page),'-l',str(page),'-singlefile','-png',str(draft),str(draft_prefix)],capture_output=True,check=True)
+            assert early.headers.get('X-OMP-Export-Code') and pdf.headers.get('X-OMP-Export-Code')
             with Image.open(draft_prefix.with_suffix('.png')) as early_page,Image.open(prefix.with_suffix('.png')) as final_page:
                 assert early_page.size==final_page.size
-                assert ImageChops.difference(early_page.convert('RGB'),final_page.convert('RGB')).getbbox() is None
+                # Exclude the bottom 7 mm export stamp safe margin outside the fiducials.
+                keep_h=int(early_page.height*290/297)
+                box=(0,0,early_page.width,keep_h)
+                assert ImageChops.difference(early_page.convert('RGB').crop(box),final_page.convert('RGB').crop(box)).getbbox() is None
             preview_prefix=tmp_path/f'expected-preview-{page}'
             jpeg=preview.headers['content-type']=='image/jpeg'
             encoding=['-jpeg','-jpegopt','quality=88'] if jpeg else ['-png']
             subprocess.run([renderer,'-r','140','-f',str(page),'-l',str(page),'-singlefile',*encoding,str(source),str(preview_prefix)],capture_output=True,check=True)
             with Image.open(io.BytesIO(preview.content)) as actual,Image.open(preview_prefix.with_suffix('.jpg' if jpeg else '.png')) as expected:
                 assert actual.size==expected.size
-                assert ImageChops.difference(actual.convert('RGB'),expected.convert('RGB')).getbbox() is None
+                keep_h=int(actual.height*290/297)
+                box=(0,0,actual.width,keep_h)
+                assert ImageChops.difference(actual.convert('RGB').crop(box),expected.convert('RGB').crop(box)).getbbox() is None
             assert paper.decode(preview.content)[1]==''
         with db.connect() as connection:before=connection.execute('SELECT COUNT(*) FROM objects').fetchone()[0]
         assert client.post('/api/v1/templates/preview',json={**body,'id':''},headers=headers).status_code==200

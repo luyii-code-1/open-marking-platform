@@ -215,7 +215,7 @@ def _ink_crop(page, x, y, radius):
 def _weak_choice(crop, printed_letter, *, bridge_gap=False):
     """Look for a coherent residual stroke inside the printed option boundary."""
     dark = np.uint8(crop < 150)
-    minimum_area = 23 if printed_letter else 15
+    minimum_area = 18 if printed_letter else 15
     if not dark.size or cv2.countNonZero(dark) < minimum_area:
         return False
     original = dark
@@ -241,9 +241,10 @@ def _weak_choice(crop, printed_letter, *, bridge_gap=False):
         elif width >= 9:
             # Printed labels sit in the center. Ink must reach beyond
             # both sides of the letter in the same connected component.
+            # Lower-area 150 DPI strokes require stronger ink on both sides.
             left = np.count_nonzero(labels[:, :center-2] == index)
             right = np.count_nonzero(labels[:, center+3:] == index)
-            if min(left, right) >= 2:
+            if min(left, right) >= (2 if area >= 23 else 3):
                 return True
     return False
 

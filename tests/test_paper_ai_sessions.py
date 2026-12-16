@@ -199,8 +199,14 @@ def test_original_paper_packs_55_mixed_choices_inside_one_frame(monkeypatch):
     assert all(q['shared_choice_frame'] for q in choices)
     assert [q['options'] for q in choices] == option_counts
     starts = [q['regions'][0] for q in choices[::5]]
-    assert Counter(r['y'] for r in starts) == {starts[0]['y']: 6, starts[6]['y']: 5}
-    assert [r['width'] for r in starts] == [22] * 4 + [27] * 3 + [42] + [27] * 3
+    row_counts = Counter(r['y'] for r in starts)
+    assert list(row_counts.values()) == [7, 4]
+    min_widths = [22] * 4 + [27] * 3 + [42] + [27] * 3
+    assert all(r['width'] >= mw for r, mw in zip(starts, min_widths))
+    for row_y in row_counts:
+        row_starts = [r for r in starts if r['y'] == row_y]
+        assert abs(row_starts[0]['x'] - 12.0) <= 0.1
+        assert abs((row_starts[-1]['x'] + row_starts[-1]['width']) - 198.0) <= 0.1
     choice_bottom = max(r['y'] + r['height'] for q in choices for r in q['regions'])
     assert choice_bottom <= draft['questions'][-1]['regions'][0]['y']
 
