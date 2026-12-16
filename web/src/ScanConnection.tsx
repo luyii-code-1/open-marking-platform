@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Card, Checkbox, Collapse, Form, Input, Radio, Space, Tag, Typography } from 'antd'
-import { ApiOutlined, CheckOutlined, CloudServerOutlined, HistoryOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons'
+import { ApiOutlined, CheckOutlined, CloudServerOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button } from './Button'
 
 type ConnectionValues = { server_url: string; pairing_code?: string; set_default?: boolean }
@@ -68,10 +68,6 @@ export function ScanConnection({ servers, server, defaultServer, recoveryServers
               <Input disabled={busy} autoComplete="one-time-code" maxLength={14} />
             </Form.Item> }]} />
         <Button icon={<ApiOutlined />} type="primary" htmlType="submit" block loading={busy} disabled={!selected?.trim()}>连接服务器</Button>
-        {onRecovery && recoveryServers.includes(selected) &&
-          <Button className="scan-recovery-button" icon={<HistoryOutlined />} block disabled={busy} onClick={() => onRecovery(selected)}>
-            只读恢复本机待传记录
-          </Button>}
       </Form>
     </Card>
   </section>

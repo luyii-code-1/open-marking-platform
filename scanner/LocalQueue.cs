@@ -74,7 +74,7 @@ public sealed partial class LocalQueue
         var db = new SqliteConnection(_connectionString);
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;";
+        cmd.CommandText = "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
         cmd.ExecuteNonQuery();
         return db;
     }
@@ -319,6 +319,119 @@ public sealed partial class LocalQueue
         FinalizeCapture(db, batch.Id, captureId, sha, quality, report.Passed ? "" : report.Summary);
         if (!report.Passed) { batch.Status = "frozen"; batch.Error = report.Summary; }
         return new PageRow { CaptureId = captureId, BatchId = batch.Id, Side = side, Sequence = sequence, Path = original, Sha256 = sha, QualityJson = quality, JpegQuality = jpegQuality, Status = report.Passed ? "pending" : "blocked", Error = report.Passed ? "" : report.Summary, CreatedAt = capturedAt };
+    }
+
+    public PageRow AddPageFromFile(BatchRow batch, string side, string sourceFilePath, bool deferInspection = true, int jpegQuality = 80)
+    {
+        ScanCaptureSettings.CheckJpegQuality(jpegQuality);
+        if (batch.Status != "open") throw new InvalidOperationException("当前扫描单元已关闭或冻结。");
+        var automatic = side == "auto";
+        if ((automatic && batch.CaptureMode != "duplex") || (!automatic && batch.CaptureMode == "duplex")) throw new InvalidOperationException("采集方式与题卡模式不一致。");
+        if (automatic && (batch.Sides != 2 || batch.BackOrder != "same")) throw new InvalidOperationException("自动双面要求双面题卡及同序配对。");
+        if (side == "back" && batch.Sides != 2) throw new InvalidOperationException("单面题卡不需要扫描背面。");
+        if (side is not ("front" or "back" or "auto")) throw new ArgumentException("扫描面无效。");
+        var captureId = Guid.NewGuid().ToString();
+        var original = CapturePath(batch.Id, captureId);
+        var capturedAt = CaptureTimestamp();
+        DuplexSlot? slot = null;
+        using var db = Open();
+        int sequence;
+        using (var tx = db.BeginTransaction())
+        {
+            if (automatic)
+            {
+                slot = DuplexOrder.Next(batch, Pages(batch.Id), null);
+                side = slot.Side;
+                batch.DuplexFirstSide = slot.FirstSide;
+            }
+            using var cmd = db.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT COALESCE(MAX(sequence),0)+1 FROM pages WHERE batch_id=$batch AND side=$side";
+            cmd.Parameters.AddWithValue("$batch", batch.Id);
+            cmd.Parameters.AddWithValue("$side", side);
+            sequence = slot?.Sequence ?? Convert.ToInt32(cmd.ExecuteScalar());
+            cmd.CommandText = """
+                INSERT INTO pages(capture_id,batch_id,side,sequence,path,sha256,status,error,capture_state,jpeg_quality,created_at)
+                VALUES($id,$batch,$side,$sequence,$path,'','blocked',$error,$state,$jpeg,$at)
+                """;
+            cmd.Parameters.AddWithValue("$id", captureId);
+            cmd.Parameters.AddWithValue("$sequence", sequence);
+            cmd.Parameters.AddWithValue("$path", original);
+            cmd.Parameters.AddWithValue("$error", InterruptedCapture);
+            cmd.Parameters.AddWithValue("$state", deferInspection && slot?.InvalidState != true ? "deferred" : "inspect");
+            cmd.Parameters.AddWithValue("$jpeg", jpegQuality);
+            cmd.Parameters.AddWithValue("$at", capturedAt);
+            cmd.ExecuteNonQuery();
+            if (automatic)
+            {
+                cmd.CommandText = "UPDATE batches SET duplex_first_side=$first WHERE id=$batch";
+                cmd.Parameters.AddWithValue("$first", batch.DuplexFirstSide);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        File.Move(sourceFilePath, original, overwrite: true);
+        string sha;
+        using (var file = File.OpenRead(original))
+        {
+            sha = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
+        }
+        var report = new QualityReport([], 0, 0, 0, new QualityOptions());
+        if (slot?.InvalidState == true) report = report with { Issues = ["inspection_failed"] };
+        var quality = deferInspection ? "{}" : System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        FinalizeCapture(db, batch.Id, captureId, sha, quality, report.Passed ? "" : report.Summary);
+        if (!report.Passed) { batch.Status = "frozen"; batch.Error = report.Summary; }
+        return new PageRow { CaptureId = captureId, BatchId = batch.Id, Side = side, Sequence = sequence, Path = original, Sha256 = sha, QualityJson = quality, JpegQuality = jpegQuality, Status = report.Passed ? "pending" : "blocked", Error = report.Passed ? "" : report.Summary, CreatedAt = capturedAt };
+    }
+
+    public void DeletePages(string batchId, IEnumerable<string> captureIds)
+    {
+        var ids = captureIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0) return;
+        var pathsToDelete = new List<string>();
+        bool batchRemoved = false;
+        using (var db = Open())
+        using (var tx = db.BeginTransaction())
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            foreach (var id in ids)
+            {
+                cmd.Parameters.Clear();
+                cmd.CommandText = "SELECT path FROM pages WHERE batch_id=$batch AND capture_id=$id";
+                cmd.Parameters.AddWithValue("$batch", batchId);
+                cmd.Parameters.AddWithValue("$id", id);
+                if (cmd.ExecuteScalar() is string p && p.Length > 0) pathsToDelete.Add(p);
+                cmd.CommandText = "DELETE FROM pages WHERE batch_id=$batch AND capture_id=$id";
+                cmd.ExecuteNonQuery();
+            }
+            cmd.Parameters.Clear();
+            cmd.CommandText = "SELECT COUNT(*) FROM pages WHERE batch_id=$batch";
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            var remaining = Convert.ToInt64(cmd.ExecuteScalar());
+            if (remaining == 0)
+            {
+                cmd.CommandText = "DELETE FROM batches WHERE id=$batch";
+                cmd.ExecuteNonQuery();
+                batchRemoved = true;
+            }
+            tx.Commit();
+        }
+        foreach (var p in pathsToDelete)
+        {
+            try { if (File.Exists(p)) File.Delete(p); } catch { }
+        }
+        foreach (var id in ids)
+        {
+            var processedDir = Path.Combine(Root, "processed", id);
+            try { if (Directory.Exists(processedDir)) Directory.Delete(processedDir, recursive: true); } catch { }
+        }
+        if (batchRemoved)
+        {
+            var batchPagesDir = Path.Combine(Root, "pages", batchId);
+            try { if (Directory.Exists(batchPagesDir)) Directory.Delete(batchPagesDir, recursive: true); } catch { }
+        }
     }
 
     private static void SaveDurably(string path, Action<FileStream> write)

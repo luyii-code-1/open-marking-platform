@@ -120,7 +120,7 @@ internal static class ScannerBridgeSelfTest
             if (message.GetProperty("type").GetString() == "page") pages.Add(message.GetProperty("page").GetInt32());
             else if (message.GetProperty("ready").GetBoolean()) ready.SetResult();
             return Task.CompletedTask;
-        }, cancel.Token, gracefulStop: true, executableArgument: FixtureArgument);
+        }, cancel.Token, gracefulStop: true, executableArgument: FixtureArgument, gracefulStopTimeout: TimeSpan.FromSeconds(3));
 
         try
         {
@@ -480,7 +480,9 @@ internal static class ScannerBridgeSelfTest
         {
             var options=ScannerService.CaptureOptions(device,paper,true,duplex);
             Check(options.Dpi==300&&options.BitDepth==BitDepth.Grayscale,"TWAIN capture must use 300 dpi grayscale.");
-            Check(options.TwainOptions.Dsm==discovery.TwainOptions.Dsm&&options.TwainOptions.TransferMode==TwainTransferMode.Native,"Capture and discovery must share the x86 DSM and native transfer.");
+            Check(options.TwainOptions.Dsm==discovery.TwainOptions.Dsm&&options.TwainOptions.TransferMode==TwainTransferMode.Memory,"Capture and discovery must share the x86 DSM and memory transfer by default.");
+            var nativeOptions=ScannerService.CaptureOptions(device,paper,true,duplex,new(TransferMode:"native"));
+            Check(nativeOptions.TwainOptions.TransferMode==TwainTransferMode.Native,"Explicit native transfer fallback was not applied.");
             Check(!options.UseNativeUI&&!options.TwainOptions.ShowProgress&&!options.TwainOptions.IncludeWiaDevices,"Driver UI and WIA aliases must be disabled.");
             Check(options.PaperSource==(duplex?PaperSource.Duplex:PaperSource.Feeder),"Batch duplex selection was lost.");
             Check(options.PageSize==(paper=="A3"?PageSize.A3:PageSize.A4),"Batch paper size was lost.");
@@ -557,7 +559,7 @@ internal static class ScannerBridgeSelfTest
                 Check(ClientUpdate.CompareVersions("0.1.18",true,"test").Comparison=="unconfirmed","Non-numeric manifest version was not marked unconfirmed.");
                 Check(ClientUpdate.CompareVersions("0.1.18",false,null).Comparison=="unconfirmed","Unpublished release was not marked unconfirmed.");
                 Check(controller.ScanSettings.Dpi==300,"Legacy resolution was not migrated to standard quality.");
-                Check(controller.ScanSettings.JpegQuality==80,"Legacy scan settings must use JPEG quality 80.");
+                Check(controller.ScanSettings.JpegQuality==90,"Legacy default scan settings must migrate to exam default JPEG quality 90.");
                 await controller.Invoke("scanSettings",JsonSerializer.SerializeToElement(new{jpeg_quality=90}));
                 await controller.Invoke("setDefaultServer",JsonSerializer.SerializeToElement(new{server_url=second}));
                 var state=JsonSerializer.SerializeToElement(await controller.Invoke("state",JsonSerializer.SerializeToElement(new{})));
@@ -622,9 +624,8 @@ internal static class ScannerBridgeSelfTest
             Check(queue.LatestJpegSample(second,"project","group","template",batch.Id)==null,"Another server's sample leaked across scopes.");
         }
         finally{Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();System.IO.Directory.Delete(settingsRoot,true);}
-        await PluginMarketSelfTest.Run();
         int? count=null;
         if(discover){using var scanner=new ScannerService();count=(await scanner.Devices(Driver.Twain)).Count;}
-        Console.WriteLine(JsonSerializer.Serialize(new{worker_arch="x86",dsm="New",transfer="Native",dpi=300,bit_depth="8-bit grayscale",discovery_executed=discover,devices=count}));
+        Console.WriteLine(JsonSerializer.Serialize(new{worker_arch="x86",dsm="New",transfer="Memory",dpi=300,bit_depth="8-bit grayscale",discovery_executed=discover,devices=count}));
     }
 }

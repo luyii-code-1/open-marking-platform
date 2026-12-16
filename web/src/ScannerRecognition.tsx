@@ -42,7 +42,7 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
     } finally { setSaving(false) }
   }
   return <Card size="small" title="识别结果" extra={face.review_editable && <Button size="small" icon={<EditOutlined />} disabled={!online || locked}
-    onClick={() => { const initial = snapshot(face); setBefore(initial); setDraft(initial) }}>手动更正</Button>}>
+    onClick={() => { const initial = snapshot(face); setBefore(initial); setDraft(initial) }}>手动修改</Button>}>
     <Space direction="vertical" size={8}>
       {front && !anonymous && <span>准考证号　{face.candidate || '未识读'} {face.student_name}</span>}
       {front && attendance && <span>缺考标记　{face.absent == null ? '待核对' : face.absent ? '缺考' : '未标缺考'}</span>}
@@ -52,7 +52,11 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
           const over = q.type === 'single' && (v?.length ?? 0) > 1
           return <Tag key={q.id} color={over ? 'warning' : undefined}>{q.number}　{v == null ? '未识读' : v.join('') || '空白'}{over && ' · 多涂'}</Tag>
         })}</div>}
-      {(face.linked_submission_id || face.batch_status === 'paired') && <Typography.Text type="secondary">已入库，可在管理后台发起成绩复核。</Typography.Text>}
+      {(face.linked_submission_id || face.batch_status === 'paired') && (
+        <Typography.Text type="secondary">
+          {face.review_editable ? '已入库，题卡未冻结前可直接点击右上角「手动修改」更正考号、缺考或选项。' : '已入库且成绩已锁定，如需修改请在管理后台发起成绩复核。'}
+        </Typography.Text>
+      )}
     </Space>
     <Modal title={'核对' + (front ? '正面' : '背面') + '识读结果'} open={!!draft} onCancel={() => { if (!saving) close() }}
       onOk={() => void save()} okText="保存更正" confirmLoading={saving} maskClosable={false}

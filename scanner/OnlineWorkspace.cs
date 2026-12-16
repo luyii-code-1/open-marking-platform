@@ -142,6 +142,12 @@ internal static class OnlineWorkspace
         return entries;
     }
 
+    public static string PoolScopeKey(string groupId) => "pool:" + groupId;
+
+    public static bool IsPoolScope(string? scopeKey, string groupId) =>
+        !string.IsNullOrEmpty(scopeKey) &&
+        (scopeKey == "pool" || scopeKey == PoolScopeKey(groupId));
+
     public static string ScopeKeyForLocal(BatchRow b) => b.LocalGroupId.Length > 0
         ? GroupScopeKey(b.LocalGroupId, b.StatisticsGradeId) : "batch:" + b.Id;
 
@@ -568,7 +574,9 @@ internal static class OnlineWorkspace
         MergedFace? Back,
         string DuplicateKind = "",
         bool DuplicateScored = false,
-        bool CanOverwrite = false
+        bool CanOverwrite = false,
+        string DuplicateDefaultAction = "",
+        bool HasIntrinsicIssue = false
     );
 
     public static IReadOnlyList<object> BuildMergedScopePapers(
@@ -591,18 +599,21 @@ internal static class OnlineWorkspace
         SubjectCandidateIndex? subjectIndex = null,
         JsonElement template = default)
     {
+        var isPool = IsPoolScope(scopeKey, groupId);
         var localById = localBatches.ToDictionary(b => b.Id);
         var remoteById = remoteSnapshot?.Batches ?? new Dictionary<string, RemoteBatchData>();
         var matchingIds = localById.Keys.Union(remoteById.Keys).Where(bid =>
         {
+            if (deletedServerBatchIds.Contains(bid)) return false;
             localById.TryGetValue(bid, out var local);
             remoteById.TryGetValue(bid, out var remote);
             if (runFilterIds is not null && !runFilterIds.Contains(bid)) return false;
+            if (isPool) return true;
             var key = local is not null ? ScopeKeyForLocal(local) : ScopeKeyForRemote(remote!.Batch);
             return key == scopeKey;
         }).ToArray();
 
-        // Order chronologically so sheet numbers remain stable within the logical scope.
+        // Order chronologically so sheet numbers and first-vs-repeat duplicate order remain deterministic.
         var ordered = matchingIds.Select(bid =>
         {
             localById.TryGetValue(bid, out var local);
@@ -611,8 +622,7 @@ internal static class OnlineWorkspace
             return (Bid: bid, Local: local, Remote: remote, CreatedAt: created);
         }).OrderBy(x => x.CreatedAt, StringComparer.Ordinal).ThenBy(x => x.Bid, StringComparer.Ordinal).ToArray();
 
-        var allPapers = new List<object>();
-        var nextSheetNumber = 1;
+        var rawPapers = new List<MergedPaperInternal>();
         foreach (var entry in ordered)
         {
             var conflictReason = "";
@@ -620,11 +630,11 @@ internal static class OnlineWorkspace
             {
                 if (activeTemplateId.Length > 0 && (entry.Local.TemplateId != activeTemplateId || entry.Local.TemplateRevision != activeTemplateRev || (activeConfigSha256.Length > 0 && entry.Local.ConfigSha256.Length > 0 && entry.Local.ConfigSha256 != activeConfigSha256)))
                 {
-                    conflictReason = "所属批次题卡版式已更新，此记录不能上传到当前版式";
+                    conflictReason = "所属记录题卡版式已更新，此记录不能上传到当前版式";
                 }
                 else if (deletedServerBatchIds.Contains(entry.Bid))
                 {
-                    conflictReason = "服务器上已不存在该批次（可能已被删除），本地原图保留";
+                    conflictReason = "服务器上已不存在该记录（可能已被删除），本地原图保留";
                 }
                 else if (groupFrozen && entry.Local.Status != "paired")
                 {
@@ -651,33 +661,205 @@ internal static class OnlineWorkspace
 
             foreach (var p in papers)
             {
-                var number = nextSheetNumber++;
-                allPapers.Add(new
-                {
-                    id = p.Key,
-                    batch_id = p.BatchId,
-                    number,
-                    duplex = p.Duplex,
-                    stage_group = p.StageGroup,
-                    stage_label = p.StageLabel,
-                    stage_color = p.StageColor,
-                    issue_detail = p.IssueDetail,
-                    action_hint = p.ActionHint,
-                    conflict = p.Conflict,
-                    conflict_reason = p.ConflictReason,
-                    duplicate_candidate = p.DuplicateKind.Length > 0 || (subjectIndex is not null && !anonymous && p.Front is { Excluded: false, Superseded: false } front
-                        && subjectIndex.Duplicate(front.Candidate)),
-                    duplicate_kind = p.DuplicateKind,
-                    duplicate_scored = p.DuplicateScored,
-                    can_overwrite = p.CanOverwrite,
-                    source = p.Source,
-                    created_at = p.CreatedAt,
-                    front = p.Front is null ? null : FaceDto(p.Front, number),
-                    back = p.Back is null ? null : FaceDto(p.Back, number),
-                });
+                if (isPool && p.StageGroup == "excluded") continue;
+                rawPapers.Add(p);
             }
         }
+
+        var resolvedPapers = ApplyPoolDuplicatePolicy(rawPapers, anonymous, groupFrozen, subjectIndex);
+
+        var allPapers = new List<object>(resolvedPapers.Count);
+        var nextSheetNumber = 1;
+        foreach (var p in resolvedPapers)
+        {
+            var number = nextSheetNumber++;
+            var candidate = p.Front?.Candidate ?? "";
+            var admitted = p.StageGroup == "uploaded" || (p.Front?.Admitted == true) || (p.Back?.Admitted == true);
+            var isScored = admitted && candidate.Length > 0 && subjectIndex?.SameGroupScoredCandidates.Contains(candidate) == true;
+            var canDelete = !groupFrozen && p.StageGroup != "excluded" && !isScored;
+            allPapers.Add(new
+            {
+                id = p.Key,
+                batch_id = p.BatchId,
+                number,
+                duplex = p.Duplex,
+                stage_group = p.StageGroup,
+                stage_label = p.StageLabel,
+                stage_color = p.StageColor,
+                issue_detail = p.IssueDetail,
+                action_hint = p.ActionHint,
+                conflict = p.Conflict,
+                conflict_reason = p.ConflictReason,
+                duplicate_candidate = p.DuplicateKind.Length > 0,
+                duplicate_kind = p.DuplicateKind,
+                duplicate_default_action = p.DuplicateDefaultAction,
+                duplicate_scored = p.DuplicateScored || isScored,
+                can_overwrite = p.CanOverwrite,
+                can_delete = canDelete,
+                source = p.Source,
+                created_at = p.CreatedAt,
+                front = p.Front is null ? null : FaceDto(p.Front, number),
+                back = p.Back is null ? null : FaceDto(p.Back, number),
+            });
+        }
         return allPapers;
+    }
+
+    /// <summary>
+    /// Applies the unified pool duplicate strategy in chronological order:
+    /// - If the first occurrence for a candidate is healthy (normal or admitted cleanly), the first stays normal/uploadable and subsequent repeats default to "skip" (still overridable manually).
+    /// - If the first occurrence has an exception, a subsequent healthy scan defaults to "overwrite" (replacing the abnormal record).
+    /// </summary>
+    private static List<MergedPaperInternal> ApplyPoolDuplicatePolicy(
+        List<MergedPaperInternal> papers,
+        bool anonymous,
+        bool groupFrozen,
+        SubjectCandidateIndex? subjectIndex)
+    {
+        if (anonymous || papers.Count == 0) return papers;
+        var byCandidate = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var i = 0; i < papers.Count; i++)
+        {
+            var p = papers[i];
+            if (p.StageGroup == "excluded") continue;
+            var cand = p.Front?.Candidate ?? "";
+            if (cand.Length == 0 || cand.Contains('?')) continue;
+            if (p.Front is { Excluded: true } or { Superseded: true }) continue;
+            if (!byCandidate.TryGetValue(cand, out var list)) byCandidate[cand] = list = new List<int>();
+            list.Add(i);
+        }
+
+        var output = new List<MergedPaperInternal>(papers);
+        foreach (var (cand, indices) in byCandidate)
+        {
+            var hasOtherGroup = subjectIndex?.HasOtherGroupConflict(cand) == true;
+            if (hasOtherGroup) continue;
+            var hasSameServer = subjectIndex?.HasSameGroupServer(cand) == true;
+            var scored = hasSameServer && subjectIndex?.SameGroupScoredCandidates.Contains(cand) == true;
+
+            if (indices.Count <= 1 && !hasSameServer) continue;
+
+            // Determine whether an earlier occurrence (either admitted on server or earlier in pool) is healthy or abnormal.
+            bool seenHealthy = false;
+            bool seenAbnormal = false;
+            bool hasAdmittedInPool = indices.Any(idx => output[idx].StageGroup == "uploaded");
+            if (hasSameServer && !hasAdmittedInPool)
+            {
+                // Server already has an admitted submission not currently in the local slice -> treat first as healthy.
+                seenHealthy = true;
+            }
+
+            foreach (var idx in indices)
+            {
+                var p = output[idx];
+                var isAdmitted = p.StageGroup == "uploaded";
+                if (isAdmitted)
+                {
+                    if (p.HasIntrinsicIssue) seenAbnormal = true;
+                    else seenHealthy = true;
+                    continue;
+                }
+
+                var canOverwriteBase = !groupFrozen && !p.HasIntrinsicIssue && !p.Conflict && p.Source != "server"
+                    && p.Front is not null && (!p.Duplex || p.Back is not null);
+
+                if (!seenHealthy && !seenAbnormal)
+                {
+                    // This is the very first occurrence in the pool.
+                    if (p.HasIntrinsicIssue)
+                    {
+                        seenAbnormal = true;
+                        // Keep its original abnormal classification; if a later healthy scan exists, hint that it can be overwritten.
+                        if (indices.Count > 1)
+                        {
+                            output[idx] = p with
+                            {
+                                ActionHint = "后续已扫到同考号记录，可由新扫卷默认覆盖或直接删除本条",
+                            };
+                        }
+                    }
+                    else
+                    {
+                        // First occurrence is healthy -> allow it to proceed normally as uploadable (not blocked by later duplicates!).
+                        seenHealthy = true;
+                        if (p.DuplicateKind == "local_duplicate")
+                        {
+                            var pendingRoster = !(p.Front?.RosterMatched ?? false);
+                            var allSynced = (p.Front?.Synced ?? false) && (!p.Duplex || (p.Back?.Synced ?? false));
+                            var anySynced = (p.Front?.Synced ?? false) || (p.Duplex && (p.Back?.Synced ?? false));
+                            output[idx] = p with
+                            {
+                                StageGroup = allSynced ? "received" : "pending",
+                                StageLabel = allSynced ? "已上传 · 待入库" : anySynced ? "部分已上传" : pendingRoster ? "待上传匹配纳入" : "待上传",
+                                StageColor = "blue",
+                                IssueDetail = "",
+                                ActionHint = allSynced ? "云端已收到全部扫描面" : "首次扫描正常，可直接上传入库（后续重复扫描将默认跳过）",
+                                DuplicateKind = "",
+                                DuplicateDefaultAction = "",
+                                CanOverwrite = false,
+                            };
+                        }
+                    }
+                    continue;
+                }
+
+                if (seenHealthy)
+                {
+                    // First scan was healthy -> subsequent repeat defaults to "skip", with manual override to "overwrite" or "delete".
+                    var dupKind = hasSameServer ? (indices.Count > 1 ? "same_group_both" : "same_group_server") : "local_duplicate";
+                    var label = scored ? "重复 · 默认跳过（已有评分）" : "重复 · 默认跳过";
+                    var detail = scored
+                        ? "该考生首次扫描已正常入库（且已有教师评分），默认跳过本次重复；可删除或人工改为覆盖"
+                        : hasSameServer
+                            ? "该考生首次扫描已正常入库，默认跳过本次重复扫描；可直接删除或改为覆盖原卷"
+                            : "该考生首次扫描已正常，默认跳过本次重复扫描；可直接删除或改为覆盖首次记录";
+                    output[idx] = p with
+                    {
+                        StageGroup = "blocked",
+                        StageLabel = label,
+                        StageColor = "default",
+                        IssueDetail = detail,
+                        ActionHint = "默认跳过（不阻塞正常上传）；可删除本条或点「改为覆盖」",
+                        DuplicateKind = dupKind,
+                        DuplicateDefaultAction = "skip",
+                        DuplicateScored = scored,
+                        CanOverwrite = canOverwriteBase,
+                    };
+                }
+                else if (seenAbnormal)
+                {
+                    // First scan had an exception -> a subsequent healthy scan defaults to "overwrite"!
+                    if (!p.HasIntrinsicIssue && canOverwriteBase)
+                    {
+                        var dupKind = hasSameServer ? "same_group_both" : "local_duplicate";
+                        output[idx] = p with
+                        {
+                            StageGroup = "blocked",
+                            StageLabel = "重复 · 默认覆盖",
+                            StageColor = "blue",
+                            IssueDetail = "该考生首次扫描存在异常，本次扫描正常，默认操作为覆盖旧异常记录",
+                            ActionHint = "点击「执行覆盖」或顶栏一键处理重复，将自动替换旧异常并入库",
+                            DuplicateKind = dupKind,
+                            DuplicateDefaultAction = "overwrite",
+                            DuplicateScored = scored,
+                            CanOverwrite = true,
+                        };
+                        seenHealthy = true;
+                    }
+                    else
+                    {
+                        // Repeat is also abnormal -> keep its abnormal reason.
+                        output[idx] = p with
+                        {
+                            DuplicateKind = "local_duplicate",
+                            DuplicateDefaultAction = "skip",
+                            CanOverwrite = false,
+                        };
+                    }
+                }
+            }
+        }
+        return output;
     }
 
     private static object FaceDto(MergedFace f, int sheetNumber) => new
@@ -860,9 +1042,9 @@ internal static class OnlineWorkspace
                 Editable: editable,
                 Selections: answers,
                 SingleOvermark: overmarked,
-                ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !admitted && !excluded && linkedSubId.Length == 0 && batchStatus != "paired"
-                    && (hasRemote ? serverStatus is not ("received" or "quarantined") && (cloudReviewPending || overmarked || serverStatus is "needs_review" or "exception" || rp.TryGetProperty("external_mark_review", out _))
-                        : !received && localRecognized && status is "pending" or "blocked" && !batchError.StartsWith("原图已送交") && !batchError.StartsWith("同步被服务器拒绝")),
+                ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !excluded && !superseded
+                    && (hasRemote ? serverStatus is not ("received" or "quarantined")
+                        : !received && localRecognized && status is "pending" or "blocked"),
                 PendingMarks: hasRemote && rp.TryGetProperty("external_mark_review",out var pendingMarks) ? pendingMarks : null
             );
         }
@@ -929,6 +1111,15 @@ internal static class OnlineWorkspace
             var (stageGroup, stageLabel, stageColor, issueDetail, actionHint, duplicateKind, duplicateScored, canOverwrite) = ClassifyPaper(
                 faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, groupFrozen, anonymous, local is not null, subjectIndex, hasSchoolDirectory);
 
+            var hasIntrinsicIssue =
+                conflictReason.Length > 0 ||
+                (duplex && (front is null || back is null || front.Excluded != back.Excluded)) ||
+                faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error)) ||
+                (batchStatus == "frozen" && !IsDuplicateBlockError(batchError)) ||
+                faces.Any(f => !f.Excluded && !f.Recognized) ||
+                faces.Any(f => !f.Excluded && f.SingleOvermark) ||
+                (!anonymous && (!ValidCandidateNumber(front?.Candidate ?? "", candidateLength) || (hasSchoolDirectory && front is not null && !front.InSchoolDirectory)));
+
             result.Add(new MergedPaperInternal(
                 Key: key,
                 BatchId: batchId,
@@ -947,7 +1138,8 @@ internal static class OnlineWorkspace
                 Back: back,
                 DuplicateKind: duplicateKind,
                 DuplicateScored: duplicateScored,
-                CanOverwrite: canOverwrite
+                CanOverwrite: canOverwrite,
+                HasIntrinsicIssue: hasIntrinsicIssue
             ));
         }
         return result;
@@ -1120,13 +1312,16 @@ internal static class OnlineWorkspace
 
         var subjectIndex = existingCandidateIndex ?? BuildSubjectCandidateIndex(subjectId, allProjectBatches, getLocalPages, activeProjectPackage, remoteGroups, deletedServerBatchIds, groupId);
 
-        var scopeLocal = allProjectBatches.Where(b => b.GroupId == groupId && ScopeKeyForLocal(b) == scopeKey).ToArray();
+        var isPool = IsPoolScope(scopeKey, groupId);
+        var scopeLocal = allProjectBatches.Where(b => b.GroupId == groupId && (isPool || ScopeKeyForLocal(b) == scopeKey)).ToArray();
         var localById = scopeLocal.ToDictionary(b => b.Id);
         var remoteById = remoteSnapshot?.Batches ?? new Dictionary<string, RemoteBatchData>();
         var orderedIds = localById.Keys.Union(remoteById.Keys).Where(bid =>
         {
+            if (deletedServerBatchIds.Contains(bid)) return false;
             localById.TryGetValue(bid, out var local);
             remoteById.TryGetValue(bid, out var remote);
+            if (isPool) return true;
             var key = local is not null ? ScopeKeyForLocal(local) : ScopeKeyForRemote(remote!.Batch);
             return key == scopeKey;
         }).Select(bid =>
@@ -1136,6 +1331,11 @@ internal static class OnlineWorkspace
             var created = local?.CreatedAt ?? (remote is not null ? Text(remote.Batch, "created_at") : "");
             return (Bid: bid, Local: local, Remote: remote, CreatedAt: created);
         }).OrderBy(x => x.CreatedAt, StringComparer.Ordinal).ThenBy(x => x.Bid, StringComparer.Ordinal).ToArray();
+
+        // Track chronological first-seen healthy candidates across the pool so the FIRST healthy scan
+        // uploads normally while subsequent duplicates default to "skip".
+        var claimedHealthyCandidates = new HashSet<string>(StringComparer.Ordinal);
+        var seenAbnormalCandidates = new HashSet<string>(StringComparer.Ordinal);
 
         var units = new List<NormalUploadUnit>();
         var skipped = new List<NormalUploadSkippedItem>();
@@ -1208,8 +1408,10 @@ internal static class OnlineWorkspace
                 var allowRejectedRetry = retryRejectedBatchIds is not null
                     && retryRejectedBatchIds.Contains(b.Id)
                     && b.Error.StartsWith("同步被服务器拒绝");
-                if (!allowRejectedRetry)
-                    batchBlocker = b.Error.Length > 0 ? b.Error : "该子批次处于冻结/待核对状态";
+                var isPureDupFreeze = IsDuplicateBlockError(b.Error)
+                    && activePages.All(p => p.Status != "blocked" || IsDuplicateBlockError(p.Error));
+                if (!allowRejectedRetry && !isPureDupFreeze)
+                    batchBlocker = b.Error.Length > 0 ? b.Error : "该扫描单元处于待核对状态";
             }
 
             var unitReasons = new List<string>();
@@ -1233,8 +1435,11 @@ internal static class OnlineWorkspace
                     }
                     if (p.Status == "blocked" || (p.CloudReceived && p.Status != "uploaded"))
                     {
-                        unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在异常页面，需核对原图");
-                        continue;
+                        if (!IsDuplicateBlockError(p.Error))
+                        {
+                            unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在异常页面，需核对原图");
+                            continue;
+                        }
                     }
                     if (p.RecognitionJson == "{}")
                     {
@@ -1279,17 +1484,40 @@ internal static class OnlineWorkspace
                             unitReasons.Add("同子批次内存在重复准考证号");
                             continue;
                         }
-                        if (subjectIndex.ServerConfirmedCandidates.Contains(cand))
+                        if (subjectIndex.HasOtherGroupConflict(cand))
                         {
-                            unitReasons.Add("同科服务端已有该考生已确认答卷，按异常保留");
+                            unitReasons.Add("同科其他题卡已有该考生答卷，不可跨卡上传");
                             continue;
                         }
-                        if (subjectIndex.Duplicate(cand))
+                        if (subjectIndex.ServerConfirmedCandidates.Contains(cand))
                         {
-                            unitReasons.Add("同科或同批本机记录存在重复考号，按异常保留");
+                            unitReasons.Add("首次扫描已正常入库，默认跳过本次重复扫描");
+                            continue;
+                        }
+                        if (claimedHealthyCandidates.Contains(cand))
+                        {
+                            unitReasons.Add("首次扫描已正常，默认跳过本次重复扫描");
+                            continue;
+                        }
+                        if (seenAbnormalCandidates.Contains(cand))
+                        {
+                            unitReasons.Add("首次扫描存在异常，默认覆盖旧异常记录（请点击执行覆盖）");
+                            continue;
+                        }
+                        if (subjectIndex.Duplicate(cand) && !subjectIndex.HasSameGroupLocalDuplicate(cand))
+                        {
+                            unitReasons.Add("同科存在重复考号，按异常保留");
                             continue;
                         }
                     }
+                }
+                if (unitReasons.Count > 0)
+                {
+                    foreach (var cand in batchSeenCandidates) seenAbnormalCandidates.Add(cand);
+                }
+                else
+                {
+                    foreach (var cand in batchSeenCandidates) claimedHealthyCandidates.Add(cand);
                 }
 
                 // Check deterministic pairing mapping when no lower-level error prevented pairing.

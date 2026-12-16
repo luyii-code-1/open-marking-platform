@@ -156,6 +156,7 @@ public sealed class RecognitionWorker : IDisposable
             else if (!File.Exists(executable)) throw new InvalidOperationException("扫描程序缺少识读引擎，请完整解压扫描端安装包。");
             start.ArgumentList.Add("--root"); start.ArgumentList.Add(_root);
             _process = Process.Start(start) ?? throw new InvalidOperationException("无法启动识读引擎。");
+            try { _process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
             _ = _process.StandardError.ReadToEndAsync(cancel);
             await _process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { token = _token }).AsMemory(), cancel);
             await _process.StandardInput.FlushAsync(cancel);

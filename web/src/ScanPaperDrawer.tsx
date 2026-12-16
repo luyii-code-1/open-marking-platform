@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeftOutlined, ArrowRightOutlined, AuditOutlined, CheckCircleOutlined, CloseCircleOutlined,
+  ArrowLeftOutlined, ArrowRightOutlined, AuditOutlined, CheckCircleOutlined, DeleteOutlined,
   CopyOutlined, ExpandOutlined, FileOutlined, FileSearchOutlined, IdcardOutlined, InfoCircleOutlined,
   PictureOutlined, ReloadOutlined, SaveOutlined, ScanOutlined, ScissorOutlined, ZoomInOutlined, ZoomOutOutlined,
 } from '@ant-design/icons'
@@ -167,8 +167,8 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
   const canRetry = paper.stage_group !== 'uploaded' && !!face && !face.admitted && face.local_file_available !== false && !face.synced && face.status !== 'excluded'
   const canSend = canRetry && paper.stage_group === 'blocked' && !paper.conflict && sheetComplete
   const sendBlockedByIncomplete = !sheetComplete && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded'
-  const canExclude = !!face && !faces.some(f => f.admitted) && paper.stage_group !== 'uploaded' && paper.stage_group !== 'excluded' && paper.source !== 'server'
-  const excludeTitle = excludeFaceOnly ? '排除当前面' : '排除整张并重扫'
+  const canDelete = !!face && paper.stage_group !== 'excluded' && !paper.duplicate_scored && paper.can_delete !== false
+  const deleteTitle = paper.stage_group === 'uploaded' ? '删除已入库记录并重扫' : '删除该扫描记录'
   return <div className="scan-review-layout">
     <div className="scan-review-images">
       <div className="scan-review-tools">
@@ -197,7 +197,7 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
       </Tag></div>
       {paper.issue_detail && <Alert type={paper.stage_group === 'blocked' ? 'warning' : 'info'} showIcon message={paper.issue_detail} />}
       {face && <ScannerRecognition key={face.id} face={face} questions={group.template.questions || []} anonymous={anonymous} attendance={attendance}
-        groupId={group.id} scopeKey={scopeKey} online={online} locked={locked || !reviewApi || paper.stage_group === 'uploaded'} action={action} />}
+        groupId={group.id} scopeKey={scopeKey} online={online} locked={locked || !reviewApi} action={action} />}
       {reviewError && <Alert type="warning" showIcon message="无法读取身份核对记录" description={reviewError} />}
       {editable && answer?.editable && <Card size="small" title={<Space><IdcardOutlined />身份核对</Space>}>
         <Form layout="vertical" disabled={locked} onFinish={() => void save(true)}>
@@ -222,18 +222,20 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
           </Space>
         </Form>
       </Card>}
-      {(canRetry || canSend || canExclude || (paper.can_overwrite && onOverwrite)) && <Card size="small" title={<Space><FileSearchOutlined />单张操作</Space>}>
+      {(canRetry || canSend || canDelete || (paper.can_overwrite && onOverwrite)) && <Card size="small" title={<Space><FileSearchOutlined />单张操作</Space>}>
         <Space direction="vertical">
-          {paper.can_overwrite && onOverwrite && <Button type="primary" disabled={locked} icon={<ReloadOutlined />}
-            onClick={() => onOverwrite(paper)}>确认覆盖原答卷</Button>}
+          {paper.can_overwrite && onOverwrite && <Button type={paper.duplicate_default_action === 'overwrite' ? 'primary' : 'default'} disabled={locked} icon={<ReloadOutlined />}
+            onClick={() => onOverwrite(paper)}>{paper.duplicate_default_action === 'skip' ? '改为覆盖原答卷' : '执行覆盖原答卷'}</Button>}
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
-          {sendBlockedByIncomplete && <Alert type="warning" showIcon message="该题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫整张题卡。" />}
+          {sendBlockedByIncomplete && <Alert type="warning" showIcon message="该题卡页面不完整（缺正面或背面），不允许上传云端，请删除后重扫整张题卡。" />}
           {canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
             onClick={() => confirmFaceAction('sendForReview', '上传整张异常题卡原图到云端待审查？', '上传云端待审查', '将上传该张题卡全部扫描面原图，管理员在云端核查处理后再入库。')}>上传云端待审查</Button>}
-          {canExclude && <Button danger disabled={locked} icon={<CloseCircleOutlined />}
-            onClick={() => confirmFaceAction('exclude', excludeFaceOnly ? '排除当前面并保留原图？' : '排除第 ' + paper.number + ' 张并保留原图？',
-              '排除并保留原图', excludeFaceOnly ? '本批使用分面进纸，请逐面排除需要重扫的图像。' : '将排除整张答卷。原图仍保存在本机，请重新扫描这张答卷。')}>{excludeTitle}</Button>}
+          {canDelete && <Button danger disabled={locked || (paper.stage_group === 'uploaded' && !online)} icon={<DeleteOutlined />}
+            onClick={() => confirmFaceAction('exclude', `删除第 ${paper.number} 张扫描记录？`,
+              '确认删除', paper.stage_group === 'uploaded'
+                ? '将删除这条未批阅的已入库答卷及本地扫描记录，删除后可直接重新扫描。'
+                : '将删除这条扫描记录与对应本地图像，删除后可直接重新扫描这张答卷。')}>{deleteTitle}</Button>}
         </Space>
       </Card>}
     </div>

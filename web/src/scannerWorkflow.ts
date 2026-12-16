@@ -70,8 +70,10 @@ export type DeskPaper = {
   back?: DeskFace | null
   duplicate_candidate?: boolean
   duplicate_kind?: string
+  duplicate_default_action?: 'skip' | 'overwrite' | ''
   duplicate_scored?: boolean
   can_overwrite?: boolean
+  can_delete?: boolean
 }
 
 export type DuplicateOverwriteCheckItem = {
@@ -172,6 +174,10 @@ export function scannerBatchGradeName(batch: { id?: string; statistics_grade_id?
   return batch.statistics_grade_name || grades.find(grade => grade.id === batch.statistics_grade_id)?.name || '历史年级'
 }
 
+export function poolScopeKey(groupId: string): string {
+  return `pool:${groupId}`
+}
+
 export function scannerBatchScope(batch: { id: string; local_group_id?: string; statistics_grade_id?: string }): string {
   if (!batch.local_group_id) return `batch:${batch.id}`
   const gradeSuffix = batch.statistics_grade_id ? `:grade:${batch.statistics_grade_id}` : ''
@@ -226,7 +232,7 @@ export function normalizePaperProgress(paper: DeskPaper, localBatchStatus?: stri
     if (!face) return face
     const synced = !!(face.synced || face.status === 'uploaded' || face.linked_submission_id || face.admitted)
     const admitted = face.admitted ?? (!!face.linked_submission_id || (synced && (face.batch_status === 'paired' || localBatchStatus === 'paired')))
-    return { ...face, synced, admitted, editable: face.editable && !synced, review_editable: admitted ? false : face.review_editable }
+    return { ...face, synced, admitted, editable: face.editable && !synced, review_editable: face.review_editable }
   }
   const row = { ...paper, front: normalizeFace(paper.front), back: normalizeFace(paper.back) }
   const faces = paperFaces(row).filter(f => !f.excluded && f.status !== 'excluded')
@@ -375,14 +381,22 @@ export function preflightBatchOperation(
     } else if (captureIds.length === 0) {
       skipReason = '缺少捕获页面标识'
     } else if (paper.stage_group === 'excluded') {
-      skipReason = '该纸张已处于排除状态'
-    } else if (paper.stage_group === 'uploaded' || faces.some(f => f.admitted)) {
-      skipReason = '已在服务器确认入库，不能在扫描台修改'
+      skipReason = '该扫描记录已删除'
     } else if (context.groupFrozen) {
       skipReason = '本题卡成绩已发布锁定'
+    } else if (operation === 'exclude') {
+      if (paper.duplicate_scored || paper.can_delete === false) {
+        skipReason = '该答卷已有教师主观题评分，不可删除'
+      } else if ((paper.stage_group === 'uploaded' || faces.some(f => f.admitted) || faces.some(f => f.synced)) && !context.online) {
+        skipReason = '当前已离线，删除云端记录需要在线连接服务器'
+      } else if (!faces.some(f => f.local_file_available) && !faces.some(f => f.synced)) {
+        skipReason = '无可用页面记录'
+      }
+    } else if (paper.stage_group === 'uploaded' || faces.some(f => f.admitted)) {
+      skipReason = '已入库答卷无需执行此操作'
     } else if (operation === 'retry') {
       if (paper.conflict) {
-        skipReason = paper.conflict_reason || '版式或批次状态冲突'
+        skipReason = paper.conflict_reason || '版式或记录状态冲突'
       } else if (!faces.some(f => f.local_file_available)) {
         skipReason = '本机无该纸张原图记录'
       } else if (faces.some(f => f.synced)) {
@@ -394,19 +408,13 @@ export function preflightBatchOperation(
       if (!context.online) {
         skipReason = '当前离线，需要连接服务器送交人工核查'
       } else if (paper.conflict) {
-        skipReason = paper.conflict_reason || '版式或批次状态冲突'
+        skipReason = paper.conflict_reason || '版式或记录状态冲突'
       } else if (!isPaperCompleteForUpload(paper)) {
-        skipReason = '题卡页面不完整（缺正面或背面），不允许上传云端，请排除后重扫'
+        skipReason = '题卡页面不完整（缺正面或背面），不允许上传云端，请删除后重扫'
       } else if (paper.stage_group !== 'blocked') {
         skipReason = '仅异常或待核查纸张需要送人工核查'
       } else if (!faces.some(f => f.local_file_available && !f.synced)) {
         skipReason = '异常原图已上传或本机无待上传原图'
-      }
-    } else if (operation === 'exclude') {
-      if (!faces.some(f => f.local_file_available) && !faces.some(f => f.synced)) {
-        skipReason = '无可用页面记录'
-      } else if (faces.some(f => f.synced) && !context.online) {
-        skipReason = '已同步页面需要联网排除以同步服务器审计'
       }
     }
 

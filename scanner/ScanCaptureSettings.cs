@@ -32,7 +32,8 @@ public sealed record ScanCaptureSettings(
     int RecognitionThreads = 4,
     bool DirectRosUpload = true,
     ScanProfilePreset? ExamPreset = null,
-    ScanProfilePreset? StatisticsPreset = null)
+    ScanProfilePreset? StatisticsPreset = null,
+    string TransferMode = "memory")
 {
     public static int CheckJpegQuality(int value) => value is 60 or 80 or 90
         ? value : throw new ArgumentException("请选择 60、80 或 90 的 JPEG 上传质量。");
@@ -181,6 +182,9 @@ public sealed record ScanCaptureSettings(
         if (up < 1 || up > 12) throw new ArgumentException("上传并发线程需在 1 至 12 之间。");
         var rec = RecognitionThreads == 0 ? 4 : RecognitionThreads;
         if (rec < 1 || rec > 24) throw new ArgumentException("识别并发线程需在 1 至 24 之间。");
+        var transferMode = string.IsNullOrWhiteSpace(TransferMode) ? "memory" : TransferMode.Trim().ToLowerInvariant();
+        if (transferMode is not ("memory" or "native"))
+            throw new ArgumentException("请选择有效的 TWAIN 传输模式（memory 或 native）。");
         var exam = (ExamPreset ?? FallbackExamPreset()).Validate();
         var stats = (StatisticsPreset ?? ScanProfilePreset.StatisticsDefault).Validate();
         return this with
@@ -192,6 +196,7 @@ public sealed record ScanCaptureSettings(
             RecognitionThreads = rec,
             ExamPreset = exam,
             StatisticsPreset = stats,
+            TransferMode = transferMode,
         };
     }
 }

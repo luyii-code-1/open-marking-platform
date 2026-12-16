@@ -1,5 +1,5 @@
 import {
-  ArrowLeftOutlined, DeleteOutlined, EditOutlined, FileImageOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined,
+  ArrowLeftOutlined, FileImageOutlined, PlayCircleOutlined, StopOutlined,
 } from '@ant-design/icons'
 import {
   ApiOutlined, CheckOutlined, ClearOutlined, CloudDownloadOutlined, CloudServerOutlined,
@@ -21,7 +21,7 @@ import {
   Layout,
   Modal,
   Segmented,
-  Tooltip,
+  Select,
   Space,
   Tag,
   Typography,
@@ -38,10 +38,9 @@ import { summarizeScannerUpdate } from './scannerUpdate'
 import {
   describeHostCapabilities,
   normalizePaperProgress,
+  poolScopeKey,
   preflightBatchOperation,
   summarizeDeskTabs,
-  scannerBatchGradeName,
-  scannerBatchGradePolicy,
   scannerBatchScope,
   scannerGroupGrades,
   type BatchOperationKind,
@@ -51,7 +50,7 @@ import {
   type DuplicateOverwriteCheck,
 } from './scannerWorkflow'
 import { describeScanPaper, indexScannerRoster, resolveSnapshotFace, ScanDesk } from './ScanDesk'
-import { ScanBatchDialog, ScanBatchList, ScanProjectList, ScanProjectTree } from './ScanChoices'
+import { ScanProjectList, ScanProjectTree } from './ScanChoices'
 import { ScanPaperDrawer } from './ScanPaperDrawer'
 import { ScanConnection } from './ScanConnection'
 import { ScannerSettings } from './ScannerSettings'
@@ -148,28 +147,14 @@ function Scanner() {
   const [batchId, setBatch] = useState('')
   const [scopeKey, setScopeKey] = useState('')
   const [firstSide, setFirstSide] = useState(localStorage.getItem('duplex-order-v2') || 'front')
-  const lastCreatedDuplex = useRef<{ id: string; firstSide: string } | null>(null)
   const [side, setSide] = useState('front')
   const [deviceOpen, setDeviceOpen] = useState(false)
   const [projectStatus, setProjectStatus] = useState('in_progress')
-  const [newBatchOpen, setNewBatchOpen] = useState(false)
-  const [newBatchName, setNewBatchName] = useState('')
-  const [newBatchCount, setNewBatchCount] = useState<number | null>(null)
-  const [newBatchGradeId, setNewBatchGrade] = useState('')
-  const [editBatchOpen, setEditBatchOpen] = useState(false)
-  const [editBatchName, setEditBatchName] = useState('')
-  const [editBatchCount, setEditBatchCount] = useState<number | null>(null)
+  const [statsGradeId, setStatsGradeId] = useState('')
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateRequesting, setUpdateRequesting] = useState(false)
   const [bypassUpgradeForRecovery, setBypassUpgradeForRecovery] = useState(false)
   const [autoUpdatingUi, setAutoUpdatingUi] = useState(false)
-  const [batchCounts, setBatchCounts] = useState<Record<string, number>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('omp-scan-batch-counts') || '{}')
-    } catch {
-      return {}
-    }
-  })
 
   const [drawerPaperId, setDrawerPaperId] = useState('')
   const [drawerListIds, setDrawerListIds] = useState<string[]>([])
@@ -191,18 +176,6 @@ function Scanner() {
   currentBatch.current = batchId
   currentGroup.current = groupId
   currentScope.current = scopeKey
-
-  function rememberBatchCount(key: string, count: number | null) {
-    setBatchCounts(prev => {
-      const next = { ...prev }
-      if (count && count > 0) next[key] = count
-      else delete next[key]
-      try {
-        localStorage.setItem('omp-scan-batch-counts', JSON.stringify(next))
-      } catch {}
-      return next
-    })
-  }
 
   const reload = useCallback(async (): Promise<void> => {
     if (reloadBusy.current) { reloadQueued.current = true; return }
@@ -311,8 +284,6 @@ function Scanner() {
   const subject = group && pack?.subjects?.find((s: Row) => s.id === group.subject_id)
   const statistics = !!group && (group.statistics_mode === true || group.template?.statistics_sheet === true || pack?.project?.category === 'statistics')
   const statisticsGrades = statistics ? scannerGroupGrades(group) : []
-  const gradePolicy = scannerBatchGradePolicy(statisticsGrades, state?.capabilities, newBatchGradeId)
-  const defaultBatchGrade = statisticsGrades.length === 1 ? statisticsGrades[0].id : ''
   const batch = state?.batches?.find((b: Row) => b.id === batchId)
   const anonymous = group?.template?.statistics_sheet === true
   const attendance = !anonymous && group?.statistics_mode !== true
@@ -320,25 +291,18 @@ function Scanner() {
   const recoveryOnly = state?.recovery_only === true
   const revoked = state?.revoked === true
   const online = state?.online === true && !recoveryOnly && !revoked
-  const canOfflineCapture = state?.capabilities?.offline_capture === true && !!pack && !revoked
-  const canCapture = !revoked && (online || canOfflineCapture)
+  const canCapture = !revoked && online
   const deviceReady = !!device && (driver !== 'external' || prefs?.plugins?.some((p: Row) => p.id === prefs.plugin_id && p.available))
 
   const cachedMap = new Map((state?.projects || []).map((p: Row) => [p.id, p]))
   const catalogProjects: Row[] = state?.catalog?.projects || []
-  const projects: Row[] = recoveryOnly
-    ? (state?.projects || [])
-    : [...new Map([...catalogProjects, ...(state?.projects || []).filter((p: Row) => catalogProjects.some(c => c.id === p.id))].map((p: Row) => [p.id, p])).values()]
+  const projects: Row[] = [...new Map([...catalogProjects, ...(state?.projects || []).filter((p: Row) => catalogProjects.some(c => c.id === p.id))].map((p: Row) => [p.id, p])).values()]
   const localRecovery: Row[] = state?.local_recovery || []
   const orphanedRecovery = localRecovery.filter(r => !r.in_catalog)
-  const recoveryServers = useMemo(() => {
-    const list = new Set<string>(state?.cached_servers || [])
-    return [...list]
-  }, [state?.cached_servers])
-
 
   const candidateLength: number | undefined = group?.template?.candidate_length
-  const locked = busy || !!state?.capturing || !!state?.syncing
+  const stopping = !!state?.stopping
+  const locked = busy || !!state?.capturing || stopping || !!state?.syncing
   const working = locked || !!state?.processing || !!state?.batch_job?.running
   const newInterface = useScannerInterfaceUpdate(online, state?.server_url)
   const pendingLink = useRef(() => {})
@@ -358,14 +322,14 @@ function Scanner() {
   }
   async function openPending(row: Row) {
     if (working) return
-    const server = row.server_url || state?.server_url
-    if (server !== state?.server_url || (!online && !recoveryOnly) || !sessionOpen) {
-      if (!await action('enterRecovery', {server_url:server})) return
+    if (!online) {
+      message.warning('当前已离线，请先重新连接服务器。')
+      return
     }
-    const targetScope = row.scope_key || scannerBatchScope(state?.batches?.find((b:Row) => b.id === row.batch_id) || {id:row.batch_id})
-    const opened = await action('openProject', {project_id:row.project_id,group_id:row.group_id,scope_key:targetScope})
+    const targetScope = poolScopeKey(row.group_id)
+    const opened = await action('openProject', { project_id: row.project_id, group_id: row.group_id, scope_key: targetScope })
     if (!opened || opened.project_id !== row.project_id) return
-    setInProject(true); setGroup(row.group_id); setBatch(row.batch_id); setScopeKey(targetScope); setScanView('room')
+    setInProject(true); setGroup(row.group_id); setBatch(''); setScopeKey(targetScope); setScanView('room')
     setScanRun(null); setDrawerPaperId(''); setPendingRows(null)
   }
   const syncTarget = useRef({ allowed:false, group:'', scope:'' })
@@ -388,17 +352,17 @@ function Scanner() {
     return () => { active=false; clearInterval(timer); window.removeEventListener('focus',synchronize) }
   },[hostCaps.onlineWorkflow,reload])
   const updateInterface = useCallback(() => {
-    if (working || drawerPaperId || newBatchOpen || editBatchOpen) return
+    if (working || drawerPaperId) return
     try { sessionStorage.setItem('scanner-update-location',JSON.stringify({server:state.server_url,project:state.project_id,inProject,groupId,batchId,scopeKey})) } catch {}
     void action('onlinePage')
-  }, [working, drawerPaperId, newBatchOpen, editBatchOpen, state?.server_url, state?.project_id, inProject, groupId, batchId, scopeKey, action])
+  }, [working, drawerPaperId, state?.server_url, state?.project_id, inProject, groupId, batchId, scopeKey, action])
 
   useEffect(() => {
     if (!newInterface || !online) {
       setAutoUpdatingUi(false)
       return
     }
-    if (working || drawerPaperId || newBatchOpen || editBatchOpen || deviceOpen || connection || pendingRows !== null) {
+    if (working || drawerPaperId || deviceOpen || connection || pendingRows !== null) {
       setAutoUpdatingUi(false)
       return
     }
@@ -407,7 +371,7 @@ function Scanner() {
       updateInterface()
     }, 1200)
     return () => window.clearTimeout(timer)
-  }, [newInterface, online, working, drawerPaperId, newBatchOpen, editBatchOpen, deviceOpen, connection, pendingRows, updateInterface])
+  }, [newInterface, online, working, drawerPaperId, deviceOpen, connection, pendingRows, updateInterface])
 
   const exitOffline = useCallback(async (reconnect: boolean) => {
     if (working) return
@@ -574,149 +538,63 @@ function Scanner() {
   }
 
   function enterProject(result: Row) {
-    const statistics = result.package?.project?.category === 'statistics' && result.package?.groups?.length === 1 && result.package.groups.find((item: Row) =>
+    const statisticsGroup = result.package?.project?.category === 'statistics' && result.package?.groups?.length === 1 && result.package.groups.find((item: Row) =>
       item.template?.statistics_sheet && !item.grade_ids?.length)
     setInProject(true)
     setScanRun(null)
     setScanView('room')
-    setGroup(statistics?.id || '')
     setBatch('')
-    setScopeKey('')
     setDrawerPaperId('')
-    if (statistics?.id && online && hostCaps.onlineWorkflow) {
-      void scannerCall('syncGroup', { group_id: statistics.id, force: true }).then(() => reload()).catch(() => {})
+    setStatsGradeId('')
+    if (statisticsGroup?.id) {
+      const targetScope = poolScopeKey(statisticsGroup.id)
+      setGroup(statisticsGroup.id)
+      setScopeKey(targetScope)
+      if (online && hostCaps.onlineWorkflow) {
+        void scannerCall('syncGroup', { group_id: statisticsGroup.id, scope_key: targetScope, force: true }).then(() => reload()).catch(() => {})
+      }
+    } else {
+      setGroup('')
+      setScopeKey('')
     }
   }
 
   async function openProject(id: string) {
+    if (!online) {
+      message.warning('当前已离线，请先重新连接服务器后再打开项目。')
+      return
+    }
     await action('openProject', { project_id: id }, enterProject)
   }
 
   async function openGroup(id: string) {
+    const targetScope = poolScopeKey(id)
     setScanRun(null)
     setScanView('room')
     setGroup(id)
     setBatch('')
-    setScopeKey('')
+    setScopeKey(targetScope)
     setDrawerPaperId('')
+    setStatsGradeId('')
     if (online && hostCaps.onlineWorkflow) {
-      await action('syncGroup', { group_id: id, force: true })
+      await action('syncGroup', { group_id: id, scope_key: targetScope, force: true })
     }
-  }
-
-  function openNewBatch() {
-    setNewBatchName(`第 ${groupBatchesMerged.length + 1} 批`)
-    setNewBatchCount(null)
-    setNewBatchGrade(defaultBatchGrade)
-    setNewBatchOpen(true)
-  }
-
-  const expectedForBatch = (b?: Row) => {
-    if (!b) return null
-    if (typeof b.expected_count === 'number' && b.expected_count > 0) return b.expected_count
-    const key = b.local_group_id || b.id
-    if (batchCounts[key]) return batchCounts[key]
-    if (batchCounts[b.id]) return batchCounts[b.id]
-    const m = String(b.name || '').match(/（(\d+)张）/)
-    return m ? Number(m[1]) : null
-  }
-
-  async function createCountedBatch(customName?: string, expectedCount?: number | null) {
-    setScanView('room')
-    setScanRun(null)
-    setDrawerPaperId('')
-    if (!group || !pack) return
-    if (!canCapture) {
-      message.warning('当前未在线连接服务器且无离线采集能力，无法新建批次。')
-      return
-    }
-    if (!gradePolicy.canCreate) {
-      message.warning(gradePolicy.upgradeRequired ? '请更新扫描客户端后新建扫描批次。' : '请选择本批次的年级。')
-      return
-    }
-    if (group.template.sides === 2 && !firstSide) {
-      setDeviceOpen(true)
-      message.warning('请在扫描设置中选择双面出图顺序，然后重新开始扫描')
-      return
-    }
-    const baseLabel = (customName || '').trim() || `第 ${groupBatchesMerged.length + 1} 批`
-    const countValue = typeof expectedCount === 'number' && expectedCount > 0 ? expectedCount : 0
-    const created = await action(
-      'createBatch',
-      {
-        group_id: group.id,
-        ...(gradePolicy.gradeId ? { statistics_grade_id: gradePolicy.gradeId } : {}),
-        name: baseLabel,
-        local_batch: true,
-        local_group_id: 'new',
-        expected_count: countValue,
-        room_tag_ids: [],
-        capture_mode: group.template.sides === 2 ? 'duplex' : 'separate',
-        first_side: firstSide,
-      },
-      r => {
-        rememberBatchCount(r.local_group_id || r.id, countValue || null)
-        setBatch(r.id)
-        setScopeKey(scannerBatchScope(r))
-      },
-    )
-    if (created) {
-      if (group.template.sides === 2) lastCreatedDuplex.current = { id: created.id, firstSide }
-      setNewBatchOpen(false)
-      setNewBatchName('')
-      setNewBatchCount(null)
-    }
-  }
-
-  async function saveBatchMeta() {
-    if (!batch) return
-    const nextName = editBatchName.trim()
-    if (!nextName) {
-      message.warning('请输入批次名称')
-      return
-    }
-    const countValue = typeof editBatchCount === 'number' && editBatchCount > 0 ? editBatchCount : 0
-    const updated = await action('updateLocalBatch', { batch_id: batch.id, name: nextName, expected_count: countValue })
-    if (updated) {
-      rememberBatchCount(batch.local_group_id || batch.id, countValue || null)
-      setEditBatchOpen(false)
-    }
-  }
-
-  async function clearRoom() {
-    const scope = batchId
-    if (!scope) return
-    const impact = await action('clearRoom', { batch_id: scope })
-    if (!impact) return
-    modal.confirm({
-      title: '清理本批次本地扫描数据？',
-      content: `将删除本机当前分组的 ${impact.pages} 面原图及识别结果，其中 ${impact.pending} 面尚未上传。其他批次不受影响，服务器已接收的数据继续保留。`,
-      okText: '删除本批本地数据',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        const result = await scannerCall('clearRoom', { batch_id: scope, confirm: true, signature: impact.signature })
-        if (!result?.cleared) return
-        setScanRun(null)
-        setScanView('room')
-        setBatch('')
-        setScopeKey('')
-        setDrawerPaperId('')
-        await reload()
-        message.success(result.files_removed ? '本批本地旧数据已清理，可重新创建或选择批次扫描' : '记录已清理，部分占用文件将在下次清理时重试')
-      },
-    })
   }
 
   async function startScan() {
-    const allowOfflineStart = state?.capabilities?.offline_capture === true && typeof pack !== 'undefined' && !!pack && !(typeof revoked !== 'undefined' && revoked)
-    if (!online && !allowOfflineStart) {
-      message.warning('当前无法开始扫描，请先连接服务器并确认设备授权有效。')
+    if (!online) {
+      message.warning('当前已离线，已停止新的扫描；请连接服务器后再开始扫描。')
+      return
+    }
+    if (stopping) {
+      message.warning('正在等待扫描仪停止，请待输稿器完全停纸后再开始。')
       return
     }
     if (!deviceReady) {
       setDeviceOpen(true)
       return
     }
+    if (!group) return
     if (state.scan_settings?.dpi !== 300 && state.scan_settings?.dpi !== 600) {
       const updated = await action('scanSettings', {
         dpi: 300,
@@ -725,54 +603,24 @@ function Scanner() {
       })
       if (!updated) return
     }
-    let id = batchId
-    let runScope = scopeKey || scannerBatchScope(batch || { id })
-    const hostResumesBatch = state.capabilities?.resume_acquisition === true
-    // Older hosts only read the output order when creating a batch.
-    const needsFreshOrder = batch?.capture_mode === 'duplex' && !state.capabilities?.duplex_order_at_start &&
-      (lastCreatedDuplex.current?.id !== id || lastCreatedDuplex.current?.firstSide !== firstSide)
-    const closedStandalone = batch && !batch.local_group_id && batch.status !== 'open'
-    const needsLegacySibling = batch && !hostResumesBatch && (
-      batch.status !== 'open' || (batch.total > 0 && (batch.sides === 1 || batch.capture_mode === 'duplex'))
-    )
-    if (!batch || closedStandalone || needsLegacySibling || needsFreshOrder) {
-      const anchorName = activeMergedBatch?.name || batch?.name || `第 ${groupBatchesMerged.length + 1} 批`
-      const anchorGroupId = activeMergedBatch?.local_group_id || batch?.local_group_id || ''
-      const anchor = activeMergedBatch || batch
-      const inheritedGrade = anchor ? anchor.statistics_grade_id || '' : defaultBatchGrade
-      const nextGrade = scannerBatchGradePolicy(statisticsGrades, state?.capabilities, inheritedGrade)
-      if (!nextGrade.canCreate || (inheritedGrade && !nextGrade.gradeId)) {
-        message.warning(nextGrade.upgradeRequired ? '请更新扫描客户端后继续。' : '请选择「新建下一批」开始采集。')
-        return
-      }
-      const next = await action('createBatch', {
-        group_id: group.id,
-        ...(nextGrade.gradeId ? { statistics_grade_id: nextGrade.gradeId } : {}),
-        name: anchorName,
-        local_batch: true,
-        local_group_id: anchorGroupId || 'new',
-        expected_count: expectedForBatch(activeMergedBatch || batch) || 0,
-        room_tag_ids: [],
-        capture_mode: group.template.sides === 2 ? 'duplex' : 'separate',
-        first_side: firstSide,
-      })
-      if (!next) return
-      id = next.id
-      if (group.template.sides === 2) lastCreatedDuplex.current = { id, firstSide }
-      setBatch(id)
-      runScope = scannerBatchScope(next)
-      if (runScope !== scopeKey) setScopeKey(runScope)
-    }
-    const started = await action('start', { batch_id: id, device_id: device, side, first_side: firstSide })
+    const targetScope = poolScopeKey(group.id)
+    const effectiveGradeId = statisticsGrades.length === 1 ? statisticsGrades[0].id : statsGradeId
+    const started = await action('start', {
+      group_id: group.id,
+      batch_id: '',
+      device_id: device,
+      side,
+      first_side: firstSide,
+      ...(effectiveGradeId ? { statistics_grade_id: effectiveGradeId } : {}),
+    })
     if (started) {
-      const anchorId = started.batch_id || id
-      const activeScope = started.scope_key || runScope
-      if (anchorId !== id) setBatch(anchorId)
-      if (activeScope !== runScope) setScopeKey(activeScope)
+      const anchorId = started.batch_id || ''
+      const activeScope = started.scope_key || targetScope
+      setScopeKey(activeScope)
       setScanRun({
         anchorId,
-        previousIds: state.batches.map((r: Row) => r.id),
-        groupId,
+        previousIds: (state.batches || []).map((r: Row) => r.id),
+        groupId: group.id,
         scopeKey: activeScope,
       })
       setScanView('room')
@@ -818,17 +666,18 @@ function Scanner() {
 
   async function excludeReviewedPaper(paper: DeskPaper, face: DeskFace) {
     const preflight = preflightBatchOperation([paper], 'exclude', {
-      online, groupFrozen: !!group?.frozen, capturing: !!state?.capturing, syncing: !!state?.syncing,
+      online, groupFrozen: !!group?.frozen, capturing: !!state?.capturing || stopping, syncing: !!state?.syncing,
     })
     if (!preflight.eligibleItems.length) {
-      message.warning(preflight.skippedItems[0]?.skipReason || '当前答卷无法排除')
+      message.warning(preflight.skippedItems[0]?.skipReason || '当前扫描记录无法删除')
       return
     }
-    if (hostCaps.paperBatchActions) {
-      await startBatchOperation('exclude', preflight.eligibleItems, `exclude:${scopeKey}:${Date.now()}:${paper.id}`)
-    } else {
-      await action('exclude', { batch_id: face.batch_id, page_id: face.id })
-    }
+    await action('exclude', {
+      group_id: groupId,
+      batch_id: face.batch_id,
+      page_id: face.id,
+      linked_submission_id: face.linked_submission_id || '',
+    })
   }
 
   const startNormalUpload = useCallback(async (batchIds?: string[], automatic = false, intent?: 'upload' | 'confirm') => {
@@ -878,7 +727,7 @@ function Scanner() {
     })
   }
 
-  const batchLabel = activeMergedBatch?.name || batch?.name || (batchId ? `批次 ${batchId.slice(0, 8)}` : '')
+  const batchLabel = group ? cardName(group, subject) : ''
   const path: { label: string; back?: () => void }[] = [
     { label: '考试项目', back: () => {
       setInProject(false)
@@ -890,12 +739,7 @@ function Scanner() {
   ]
   if (inProject && pack) {
     path.push({ label: pack.project.name, back: () => enterProject({ id: pack.project.id, package: pack }) })
-    if (group) path.push({ label: cardName(group, subject), back: () => {
-      setBatch('')
-      setScopeKey('')
-      setDrawerPaperId('')
-    } })
-    if (group && (batchId || scopeKey)) path.push({ label: batchLabel })
+    if (group) path.push({ label: cardName(group, subject) })
   }
   const crumbs = path.map(({ label, back }, index) => ({
     title: index === path.length - 1
@@ -930,22 +774,19 @@ function Scanner() {
     )
   }
 
-  const currentBatchExpected = expectedForBatch(activeMergedBatch || batch)
-  const fullDetail = scanView === 'room' && hostCaps.onlineWorkflow && Array.isArray(state?.merged_papers)
-    const splitCounts = activeMergedBatch?.received_sheets !== undefined
-    const counts = {
-    scanned: activeMergedBatch?.scanned_sheets ?? deskPapers.filter(p => p.stage_group !== 'excluded').length,
-    expected: currentBatchExpected,
-    blocked: fullDetail ? visibleCounts.blocked : activeMergedBatch?.blocked_sheets ?? visibleCounts.blocked,
-    pending: splitCounts ? activeMergedBatch?.pending_sheets : fullDetail ? visibleCounts.upload : undefined,
-    received: splitCounts ? activeMergedBatch?.received_sheets : fullDetail ? visibleCounts.received : undefined,
-    confirmed: fullDetail ? visibleCounts.uploaded : activeMergedBatch?.confirmed_sheets ?? visibleCounts.uploaded,
+  const counts = {
+    scanned: deskPapers.filter(p => p.stage_group !== 'excluded').length,
+    expected: null,
+    blocked: visibleCounts.blocked,
+    pending: visibleCounts.upload,
+    received: visibleCounts.received,
+    confirmed: visibleCounts.uploaded,
   }
-  const liveLabel = state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
-    : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '离线') : needsReview ? '需核对' : '就绪'
-  const deskScope = scopeKey || scannerBatchScope(batch || { id: batchId })
+  const liveLabel = stopping ? '正在停止扫描仪…' : state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
+    : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '已离线') : needsReview ? '需核对' : '就绪'
+  const deskScope = scopeKey || (group ? poolScopeKey(group.id) : '')
   const captureIssue = [startIssue, state?.capture_issue].find(issue =>
-    issue?.group_id === groupId && issue.scope_key === deskScope)?.message || ''
+    issue?.group_id === groupId)?.message || ''
   const job = state?.batch_job
   const currentJob = job?.group_id === groupId && (job.scope_key === deskScope ||
     String(job.job_key).startsWith(`${job.operation}:${deskScope}:`)) ? job : null
@@ -962,13 +803,13 @@ function Scanner() {
         </div>
         <div className="scanner-header-actions">
           {(state?.capabilities?.recognition_review || localRecovery.length>0) && <Button size="small" icon={<HistoryOutlined />}
-            onClick={() => void showPending(false)}>待办批次</Button>}
+            onClick={() => void showPending(false)}>待处理题卡</Button>}
           {newInterface && (
             <Button
               size="small"
               type="primary"
               icon={<SyncOutlined spin={autoUpdatingUi} />}
-              disabled={working || !!drawerPaperId || newBatchOpen || editBatchOpen}
+              disabled={working || !!drawerPaperId}
               onClick={updateInterface}
             >
               {autoUpdatingUi ? '正在即时更新界面…' : '立即更新界面'}
@@ -986,12 +827,11 @@ function Scanner() {
           </Button>}
           {sessionOpen && <Dropdown trigger={['click']} menu={{items: [
             { key: 'connect', icon: <CloudServerOutlined />, label: '切换服务器', disabled: locked, onClick: () => setConnection(true) },
-            { key: 'exit-session', icon: <LogoutOutlined />, label: recoveryOnly ? '退出离线模式' : '断开并返回连接页', disabled: working, onClick: () => void exitOffline(false) },
+            { key: 'exit-session', icon: <LogoutOutlined />, label: '断开并返回连接页', disabled: working, onClick: () => void exitOffline(false) },
             { type: 'divider' as const },
             { key: 'cleanup', icon: <ClearOutlined />, label: '清理旧数据与缓存', disabled: working, onClick: () => setDeviceOpen(true) },
             { key: 'update', icon: <ReloadOutlined />, label: '检查客户端更新', onClick: () => void checkClientUpdate(true) },
             { key: 'online', icon: <GlobalOutlined />, label: '刷新在线工作台', disabled: !state?.server_url || working || !!drawerPaperId, onClick: updateInterface },
-            { key: 'local', icon: <DesktopOutlined />, label: '打开随包本地页', disabled: locked, onClick: () => action('offlinePage') },
           ]}}>
             <Button size="small" icon={<SettingOutlined />}>连接设置</Button>
           </Dropdown>}
@@ -1023,7 +863,7 @@ function Scanner() {
             icon={<WarningOutlined />}
             showIcon
             banner
-            message="该设备授权已停用或失效，已停止新建批次和采集扫描；请联系管理员核查授权后重新连接。"
+            message="该设备授权已停用或失效，已停止扫描与上传；请联系管理员核查授权后重新连接。"
             action={
               <Button size="small" danger disabled={working} onClick={() => void exitOffline(false)}>
                 返回连接页
@@ -1031,36 +871,12 @@ function Scanner() {
             }
           />
         )}
-        {sessionOpen && !revoked && recoveryOnly && (
+        {sessionOpen && !revoked && !online && (
           <Alert
             type="warning"
             showIcon
             banner
-            message={canOfflineCapture
-              ? '当前处于离线模式：可基于本机已缓存题卡继续新建批次并采集落盘；连接服务器后自动核对配置与授权并上传。'
-              : '当前处于离线恢复模式（仅可核对与上传本机待传历史记录，不可新建扫描）。'}
-            action={
-              <Space size={6}>
-                {state?.server_url && (
-                  <Button size="small" type="primary" icon={<WifiOutlined />} disabled={working} onClick={() => void exitOffline(true)}>
-                    重新连接服务器
-                  </Button>
-                )}
-                <Button size="small" icon={<LogoutOutlined />} disabled={working} onClick={() => void exitOffline(false)}>
-                  退出离线模式
-                </Button>
-              </Space>
-            }
-          />
-        )}
-        {sessionOpen && !revoked && !recoveryOnly && !state?.online && (
-          <Alert
-            type="warning"
-            showIcon
-            banner
-            message={canOfflineCapture
-              ? '已与服务器断开连接：已缓存题卡仍可继续采集并安全落盘本机；恢复联网后自动核对版本、冻结状态与授权并上传。'
-              : '已与服务器断开连接：已停止新建批次和采集；已扫原图均安全保存在本机，可随时重连或退出当前会话。'}
+            message="当前已离线：已停止上传和新的扫描，正在进行的扫描与本地识读将继续完成并安全保留在本机；恢复连接后可继续操作。"
             action={
               <Space size={6}>
                 {state?.server_url && (
@@ -1069,7 +885,7 @@ function Scanner() {
                   </Button>
                 )}
                 <Button size="small" icon={<LogoutOutlined />} disabled={working} onClick={() => void exitOffline(false)}>
-                  退出会话
+                  返回连接页
                 </Button>
               </Space>
             }
@@ -1192,7 +1008,6 @@ function Scanner() {
             servers={state.servers || [state.server_url].filter(Boolean)}
             server={state.server_url}
             defaultServer={state.default_server_url}
-            recoveryServers={recoveryServers}
             busy={busy}
             onDefault={server_url => {
               void action('setDefaultServer', { server_url })
@@ -1200,14 +1015,11 @@ function Scanner() {
             onConnect={values => {
               void action('connect', values, () => setInProject(false))
             }}
-            onRecovery={server_url => {
-              void action('enterRecovery', { server_url }, () => setInProject(false))
-            }}
           />
         ) : !inProject || !pack ? (
           <ScanProjectList projects={projects} projectStatus={projectStatus} onStatusChange={setProjectStatus}
             localRecovery={localRecovery} orphanedRecovery={orphanedRecovery} cachedMap={cachedMap}
-            recoveryOnly={recoveryOnly} online={online} locked={locked} refreshing={busyKey === actionKey('refreshCatalog')}
+            online={online} locked={locked} refreshing={busyKey === actionKey('refreshCatalog')}
             onRefresh={() => void action('refreshCatalog')} onOpen={id => void openProject(id)} />
         ) : !group && pack.project.category === 'statistics' ? (
           <Card title={pack.project.name}>
@@ -1222,24 +1034,8 @@ function Scanner() {
             localRecovery={localRecovery} locked={locked} online={online}
             onRefresh={() => void action('openProject', { project_id: pack.project.id }, enterProject)}
             onOpen={row => void openGroup(row.id)} />
-        ) : state.viewGroup !== groupId || state.viewBatch !== batchId || state.viewScope !== scopeKey ? (
-          <Card loading aria-label="正在读取批次记录" />
-        ) : !(batchId || scopeKey) ? (
-          <ScanBatchList key={group.id} group={group} subject={subject} statistics={statistics} grades={statisticsGrades}
-            batches={groupBatchesMerged} online={online} canCreate={canCapture} locked={locked} upgradeRequired={gradePolicy.upgradeRequired}
-            renderStatus={value => <Status value={value} />}
-            onCreate={openNewBatch}
-            onRefresh={() => hostCaps.onlineWorkflow ? void action('syncGroup', { group_id: group.id, force: true }) : void reload()}
-            onOpen={item => {
-              setScanView('room')
-              setScanRun(null)
-              setDrawerPaperId('')
-              setScopeKey(item.scope_key || `batch:${item.id}`)
-              setBatch(item.id)
-              if (online && hostCaps.onlineWorkflow) {
-                void action('syncGroup', { group_id: group.id, scope_key: item.scope_key, batch_id: item.id, force: true })
-              }
-            }} />
+        ) : state.viewGroup !== groupId || state.viewScope !== deskScope ? (
+          <Card loading aria-label="正在读取扫描池记录" />
         ) : (
           <ScanDesk
             key={deskScope}
@@ -1247,8 +1043,6 @@ function Scanner() {
             batchTitle={batchLabel}
             batchSpec={`${group.template.paper} · ${group.template.sides === 2 ? '双面' : '单面'}`}
             gradeTags={statisticsGrades}
-            batchGradeName={statistics && (statisticsGrades.length || (activeMergedBatch || batch)?.statistics_grade_id)
-              ? scannerBatchGradeName(activeMergedBatch || batch || {}, statisticsGrades) : undefined}
             counts={counts}
             needsReview={needsReview}
             uploadCount={uploadCount}
@@ -1256,10 +1050,11 @@ function Scanner() {
             batchJobRunning={!!job?.running}
             onConfirmUpload={confirmBatchUpload}
             viewingBatch={scanView === 'room'}
-            canIgnoreStatisticsProblems={!attendance && state.viewGroup === groupId && state.viewScope === scopeKey}
+            canIgnoreStatisticsProblems={!attendance && state.viewGroup === groupId && state.viewScope === deskScope}
             onSelectBatchScope={() => setScanView('room')}
             liveLabel={liveLabel}
             capturing={!!state.capturing}
+            stopping={stopping}
             syncing={!!state.syncing}
             processing={!!state.processing}
             online={online}
@@ -1269,60 +1064,59 @@ function Scanner() {
             papers={deskPapers}
             questions={group.template?.questions}
             reviewing={!!drawerPaperId}
-            liveNormalUpload={state.capabilities?.live_normal_upload === true}
+            liveNormalUpload={false}
             batchJob={currentJob}
             normalUpload={normalPlan?.scope_key === deskScope ? normalPlan : null}
             hostCaps={hostCaps}
             scopeControl={
-              <Segmented size="small" aria-label="扫描记录范围" value={scanView} onChange={setScanView} options={[
-                { label: '本批全部', value: 'room' },
-                { label: '本次扫描', value: 'run', disabled: !scanRun },
-              ]} />
+              <Space size={6} wrap>
+                {statistics && statisticsGrades.length > 1 && (
+                  <Select
+                    size="small"
+                    style={{ width: 130 }}
+                    aria-label="统计扫描年级"
+                    value={statsGradeId}
+                    disabled={deskLocked}
+                    onChange={setStatsGradeId}
+                    options={[{ value: '', label: '单位合计' }, ...statisticsGrades.map(g => ({ value: g.id, label: g.name }))]}
+                  />
+                )}
+                <Segmented size="small" aria-label="扫描记录范围" value={scanView} onChange={setScanView} options={[
+                  { label: '全池记录', value: 'room' },
+                  { label: '本次扫描', value: 'run', disabled: !scanRun },
+                ]} />
+              </Space>
             }
-            captureActions={(state.capturing || !group.frozen) && <>
-              {state.capturing
-                ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
-                    onClick={() => void action('stop')}>停止扫描</Button>
-                : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
-                    disabled={deskLocked || !!group.frozen || !canCapture}
-                    onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
-              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture || !batch || batch.status !== 'open'}
-                onClick={() => void action('import', { batch_id: batchId, side })}>导入图像</Button>
+            captureActions={(state.capturing || stopping || !group.frozen) && <>
+              {stopping
+                ? <Button type="primary" danger loading disabled>正在停止扫描仪…</Button>
+                : state.capturing
+                  ? <Button type="primary" danger icon={<StopOutlined />} loading={busyKey === actionKey('stop')}
+                      onClick={() => void action('stop')}>停止扫描</Button>
+                  : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
+                      disabled={deskLocked || !!group.frozen || !canCapture}
+                      onClick={() => void startScan()}>{counts.scanned > 0 ? '继续扫描' : '开始扫描'}</Button>}
+              <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture}
+                onClick={() => void action('import', {
+                  group_id: group.id,
+                  batch_id: '',
+                  side,
+                  first_side: firstSide,
+                  ...(statisticsGrades.length === 1 ? { statistics_grade_id: statisticsGrades[0].id } : statsGradeId ? { statistics_grade_id: statsGradeId } : {}),
+                })}>导入图像</Button>
             </>}
-            moreActions={<>
+            moreActions={
               <Button icon={<ReloadOutlined />}
                 disabled={deskLocked || !online} onClick={() => hostCaps.onlineWorkflow
-                  ? void action('syncGroup', { group_id: groupId, scope_key: deskScope, batch_id: batchId, force: true })
+                  ? void action('syncGroup', { group_id: groupId, scope_key: deskScope, force: true })
                   : void reload()}>刷新状态</Button>
-              <Dropdown trigger={['click']} menu={{ items: [
-                {
-                  key: 'round', label: '新建下一批', icon: <PlusOutlined />,
-                  disabled: deskLocked || state.processing || !!group.frozen || !canCapture || gradePolicy.upgradeRequired,
-                  onClick: openNewBatch,
-                },
-                {
-                  key: 'edit', label: '编辑批次名称与预计张数', icon: <EditOutlined />,
-                  disabled: deskLocked || state.processing || !batch,
-                  onClick: () => {
-                    setEditBatchName(batch?.name || batchLabel)
-                    setEditBatchCount(currentBatchExpected)
-                    setEditBatchOpen(true)
-                  },
-                },
-                {
-                  key: 'clear', label: '清理本批本机数据', icon: <DeleteOutlined />, danger: true,
-                  disabled: deskLocked || state.processing || !batch, onClick: clearRoom,
-                },
-              ] }}>
-                <Button icon={<MoreOutlined />} disabled={deskLocked}>更多</Button>
-              </Dropdown>
-            </>}
+            }
             feedbackBanner={<>
+              {stopping && <Alert type="info" showIcon message="正在等待扫描仪停止输稿，请勿重复点击开始扫描；通常需要 5～7 秒确认停纸。" />}
               {captureIssue && <Alert type="warning" showIcon message="扫描中断" description={captureIssue}
                 action={<Button size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
-              {!group.frozen && !deviceReady && <Alert type="warning" showIcon message={device ? '当前扫描插件不可用' : '未选择扫描仪'}
+              {!group.frozen && !deviceReady && <Alert type="warning" showIcon message="未选择扫描仪"
                 action={<Button icon={<SettingOutlined />} size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
-              {batch?.error && <Alert type="warning" showIcon message={batch.error} />}
               {state.group_sync_error && <Alert type="warning" showIcon message={state.group_sync_error} />}
             </>}
             onOpenPaper={openPaperDrawer}
@@ -1341,6 +1135,14 @@ function Scanner() {
               })
               await reload()
             }}
+            onApplyDuplicateDefaults={async (skipItems, overwriteBatchIds) => {
+              await scannerCall('applyDuplicateDefaults', {
+                group_id: group.id,
+                skip_items: skipItems,
+                overwrite_batch_ids: overwriteBatchIds,
+              })
+              await reload()
+            }}
             externalOverwriteRequest={overwriteRequest}
           />
         )}
@@ -1348,34 +1150,15 @@ function Scanner() {
 
       {state && (
         <>
-          <ScanBatchDialog mode="create" open={newBatchOpen} name={newBatchName} count={newBatchCount}
-            grades={statisticsGrades} gradeId={gradePolicy.gradeId} gradeRequired={gradePolicy.required} onGradeChange={setNewBatchGrade}
-            busy={busy} onNameChange={setNewBatchName} onCountChange={setNewBatchCount}
-            onCancel={() => setNewBatchOpen(false)} onSubmit={() => void createCountedBatch(newBatchName, newBatchCount)} />
-          <ScanBatchDialog mode="edit" open={editBatchOpen} name={editBatchName} count={editBatchCount}
-            busy={busy} onNameChange={setEditBatchName} onCountChange={setEditBatchCount}
-            onCancel={() => setEditBatchOpen(false)} onSubmit={() => void saveBatchMeta()} />
-
           <Drawer title={<Space><CloudServerOutlined />切换服务器</Space>} open={connection} onClose={() => setConnection(false)} width="min(520px,96vw)">
             <ScanConnection
               embedded
               servers={state.servers || []}
               server={state.server_url}
               defaultServer={state.default_server_url}
-              recoveryServers={recoveryServers}
               busy={busy}
               onDefault={server_url => {
                 void action('setDefaultServer', { server_url })
-              }}
-              onRecovery={server_url => {
-                void action('enterRecovery', { server_url }, () => {
-                  setConnection(false)
-                  setInProject(false)
-                  setGroup('')
-                  setBatch('')
-                  setScopeKey('')
-                  setDrawerPaperId('')
-                })
               }}
               onConnect={values => {
                 void action('connect', values, () => {
@@ -1390,15 +1173,15 @@ function Scanner() {
             />
           </Drawer>
 
-          <Modal open={pendingRows!==null} title="待办批次" footer={null} onCancel={()=>setPendingRows(null)}>
+          <Modal open={pendingRows!==null} title="待处理题卡" footer={null} onCancel={()=>setPendingRows(null)}>
             {pendingRows?.length === 0 && <p>本机答卷均已处理。</p>}
             {pendingRows?.map(row=><div className="scan-pending-row" key={row.server_url + row.batch_id}>
-              <div><strong>{row.label || '扫描批次'}</strong><div>{row.server_url && row.server_url!==state?.server_url ? new URL(row.server_url).host+' · ' : ''}
+              <div><strong>{row.label || '待处理记录'}</strong><div>{row.server_url && row.server_url!==state?.server_url ? new URL(row.server_url).host+' · ' : ''}
                 待上传 {row.pending || 0} 面 · 需核对 {row.blocked || 0} 面 · 已上传待入库 {row.unconfirmed ?? row.uploaded ?? 0} 面</div></div>
-              <Button size="small" disabled={working} onClick={()=>void openPending(row)}>进入批次</Button>
+              <Button size="small" disabled={working || !online} onClick={()=>void openPending(row)}>进入扫描池</Button>
             </div>)}
           </Modal>
-          {drawerPaper && group && sessionOpen && inProject && (batchId || scopeKey) && (
+          {drawerPaper && group && sessionOpen && inProject && deskScope && (
             <ScanPaperDrawer
               reviewApi={pack?.recognition_review === true}
               scopeKey={deskScope}
@@ -1410,14 +1193,13 @@ function Scanner() {
               attendance={attendance}
               online={online}
               legacy={!hostCaps.onlineWorkflow}
-              excludeFaceOnly={!hostCaps.paperBatchActions && drawerPaper.duplex &&
-                state.batches?.find((row: Row) => row.id === drawerPaper.batch_id)?.capture_mode === 'separate'}
+              excludeFaceOnly={false}
               onExclude={excludeReviewedPaper}
               onOverwrite={hostCaps.duplicateOverwrite ? paper => {
                 setDrawerPaperId('')
                 setOverwriteRequest({ batchIds: [paper.batch_id], seq: Date.now() })
               } : undefined}
-              locked={locked || !!state.processing || !!state.batch_job?.running || !!group.frozen || recoveryOnly || revoked}
+              locked={locked || !!state.processing || !!state.batch_job?.running || !!group.frozen || revoked}
               action={action}
               onSelect={setDrawerPaperId}
               onClose={() => setDrawerPaperId('')}

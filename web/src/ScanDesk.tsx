@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AuditOutlined, CheckCircleOutlined, CheckOutlined, CloseCircleOutlined, CloseOutlined,
-  CloudUploadOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
+  CloudUploadOutlined, DeleteOutlined, DownOutlined, ExclamationCircleOutlined, EyeOutlined,
   FileOutlined, FileSearchOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import { Alert, App, Badge, Card, Checkbox, Empty, Input, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
@@ -202,6 +202,7 @@ type Props = {
   canIgnoreStatisticsProblems: boolean
   liveLabel: string
   capturing: boolean
+  stopping?: boolean
   syncing: boolean
   processing: boolean
   online: boolean
@@ -224,13 +225,14 @@ type Props = {
   onStartNormalUpload?: (batchIds?: string[], automatic?: boolean, intent?: 'upload' | 'confirm') => Promise<void>
   onCheckDuplicateOverwrite?: (batchIds: string[]) => Promise<DuplicateOverwriteCheck>
   onExecuteDuplicateOverwrite?: (batchIds: string[], confirmInvalidateMarks: boolean, reason: string) => Promise<void>
+  onApplyDuplicateDefaults?: (skipItems: { batch_id: string; page_id: string }[], overwriteBatchIds: string[]) => Promise<void>
   externalOverwriteRequest?: { batchIds: string[]; seq: number } | null
 }
 
 const opLabels: Record<BatchOperationKind | 'uploadNormal', string> = {
   retry: '重新识别',
   sendForReview: '上传云端待处理',
-  exclude: '排除并保留原图',
+  exclude: '删除扫描记录',
   uploadNormal: '正常题卡入库',
 }
 
@@ -279,7 +281,7 @@ export function ScanDesk(p: Props) {
   const [submittingBatch, setSubmittingBatch] = useState(false)
   const [jobModalOpen, setJobModalOpen] = useState(false)
   const [autoUpload, setAutoUpload] = useState(() => {
-    try { return localStorage.getItem('omp-auto-upload-normal') === 'true' } catch { return false }
+    try { return localStorage.getItem('omp-pool-auto-upload') === 'true' } catch { return false }
   })
   const { message } = App.useApp()
   const autoAttempts = useRef(new Map<string, { count: number; next: number }>())
@@ -468,17 +470,31 @@ export function ScanDesk(p: Props) {
 
   const filteredKeys = useMemo(() => new Set(view.filtered.map(item => item.id)), [view.filtered])
   const filterAllSelected = filteredKeys.size > 0 && view.filtered.every(item => selectedSet.has(item.id))
-  const canOperateBatch = p.hostCaps.paperBatchActions && !p.groupFrozen && !p.busy && !p.capturing && !p.syncing && !p.batchJobRunning
+  const canOperateBatch = p.hostCaps.paperBatchActions && !p.groupFrozen && !p.busy && !p.capturing && !p.stopping && !p.syncing && !p.batchJobRunning
   const statisticsProblems = p.canIgnoreStatisticsProblems && p.viewingBatch
     ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
   const ignorableProblems = preflightBatchOperation(statisticsProblems, 'exclude', {
-    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
+    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing || !!p.stopping, syncing: p.syncing,
   }).eligibleItems
   const canIgnoreProblems = canOperateBatch && !p.processing && !submittingBatch && ignorableProblems.length > 0
   const pendingReviewPapers = p.viewingBatch ? p.papers.filter(paper => paper.stage_group === 'blocked') : []
   const pendingReviewCount = preflightBatchOperation(pendingReviewPapers, 'sendForReview', {
-    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing, syncing: p.syncing,
+    online: p.online, groupFrozen: p.groupFrozen, capturing: p.capturing || !!p.stopping, syncing: p.syncing,
   }).eligibleItems.length
+  const defaultSkipPapers = useMemo(
+    () => p.papers.filter(paper => paper.duplicate_default_action === 'skip' && paper.front?.id),
+    [p.papers],
+  )
+  const defaultOverwritePapers = useMemo(() => {
+    const byCand = new Map<string, DeskPaper>()
+    for (const paper of p.papers) {
+      if (paper.duplicate_default_action !== 'overwrite' || !paper.can_overwrite) continue
+      const cand = paper.front?.candidate || ''
+      if (!cand) continue
+      byCand.set(cand, paper)
+    }
+    return [...byCand.values()]
+  }, [p.papers])
   const latestOverwritableByCandidate = useMemo(() => {
     const byCand = new Map<string, DeskPaper>()
     for (const paper of p.papers) {
@@ -489,7 +505,27 @@ export function ScanDesk(p: Props) {
     }
     return [...byCand.values()]
   }, [p.papers])
-  const canOverwriteAction = !!p.hostCaps.duplicateOverwrite && !!p.onCheckDuplicateOverwrite && !p.groupFrozen && !p.busy && !p.capturing && !p.processing && !p.syncing && !p.batchJobRunning && !submittingBatch && !overwriteLoading
+  const canOverwriteAction = !!p.hostCaps.duplicateOverwrite && !!p.onCheckDuplicateOverwrite && !p.groupFrozen && !p.busy && !p.capturing && !p.stopping && !p.processing && !p.syncing && !p.batchJobRunning && !submittingBatch && !overwriteLoading
+  const defaultDupTotal = defaultSkipPapers.length + defaultOverwritePapers.length
+  async function runDuplicateDefaults() {
+    if (!p.onApplyDuplicateDefaults || !defaultDupTotal || !canOverwriteAction) return
+    const scoredOverwrites = defaultOverwritePapers.filter(item => item.duplicate_scored)
+    if (scoredOverwrites.length > 0) {
+      await openOverwriteConfirm(scoredOverwrites.map(item => item.batch_id))
+      return
+    }
+    setSubmittingBatch(true)
+    try {
+      await p.onApplyDuplicateDefaults(
+        defaultSkipPapers.map(item => ({ batch_id: item.batch_id, page_id: item.front?.id || item.back?.id || '' })),
+        defaultOverwritePapers.map(item => item.batch_id),
+      )
+    } catch (err) {
+      message.error((err as Error).message || '应用默认重复策略失败')
+    } finally {
+      setSubmittingBatch(false)
+    }
+  }
   async function ignoreStatisticsProblems() {
     if (!canIgnoreProblems) return
     setSubmittingBatch(true)
@@ -506,19 +542,20 @@ export function ScanDesk(p: Props) {
   const useNormalUpload = p.hostCaps.normalUpload && !!p.onStartNormalUpload && !!p.normalUpload
   const actionableCount = useNormalUpload ? uploadableNormalCount : p.uploadCount
   const uploadDisabledReason =
-    !p.online ? '请连接服务器后上传' :
+    !p.online ? '当前已离线，请连接服务器后上传' :
     p.groupFrozen ? '题卡成绩已发布，需先发起成绩复核' :
+    p.stopping ? '正在等待扫描仪停止' :
     p.capturing ? '请先停止扫描' :
     p.processing ? '正在识读，请稍候' :
     p.syncing || p.batchJobRunning || p.busy || submittingBatch ? '请等待当前操作完成' :
-    p.needsReview && !useNormalUpload ? '请先处理本批需核对的题卡' :
+    p.needsReview && !useNormalUpload ? '请先处理需核对的题卡' :
     !actionableCount ? '当前没有可提交的题卡' : ''
   const uploadLabel = normalSubmitLabel(actionableCount, p.normalUpload?.upload_pages)
   const uploadIds = p.normalUpload?.uploadable_batch_ids
   const autoRequest = useRef({ ids: uploadIds, allowed: false, start: p.onStartNormalUpload })
   autoRequest.current = {
     ids: uploadIds,
-    allowed: p.hostCaps.normalUpload && p.online && !p.groupFrozen && (p.liveNormalUpload || !p.capturing && !p.processing) && !p.syncing
+    allowed: p.hostCaps.normalUpload && p.online && !p.groupFrozen && !p.capturing && !p.stopping && !p.processing && !p.syncing
       && !p.batchJobRunning && !p.busy && !p.reviewing && !submittingBatch && !confirmOpen && !normalConfirmOpen,
     start: p.onStartNormalUpload,
   }
@@ -539,8 +576,8 @@ export function ScanDesk(p: Props) {
   }, [autoUpload, p.scopeKey])
   const { batchJob: job } = p
   const metrics = [
-    { key: 'all', label: '已扫 / 预计', value: `${p.counts.scanned} / ${p.counts.expected || '未设'}`, icon: <FileOutlined /> },
-    { key: 'blocked', label: '需核对', value: p.counts.blocked, icon: <ExclamationCircleOutlined /> },
+    { key: 'all', label: '扫描池总计', value: `${p.counts.scanned} 张`, icon: <FileOutlined /> },
+    { key: 'blocked', label: '需核对 / 重复', value: p.counts.blocked, icon: <ExclamationCircleOutlined /> },
     { key: 'upload', label: '待上传', value: p.counts.pending ?? '—', icon: <CloudUploadOutlined /> },
     { key: 'received', label: '已上传待入库', value: p.counts.received ?? '—', icon: <InfoCircleOutlined /> },
     { key: 'uploaded', label: '已入库', value: p.counts.confirmed, icon: <CheckCircleOutlined /> },
@@ -563,19 +600,27 @@ export function ScanDesk(p: Props) {
           </Space>
           <Space wrap size={6}>
             {p.captureActions}
-            {latestOverwritableByCandidate.length > 0 && p.hostCaps.duplicateOverwrite && p.onCheckDuplicateOverwrite && (
-              <Button type="primary" icon={<ReloadOutlined />} loading={overwriteLoading} disabled={!canOverwriteAction}
+            {defaultDupTotal > 0 && p.onApplyDuplicateDefaults && (
+              <Tooltip title={`首次正常默认跳过并清理 ${defaultSkipPapers.length} 张；首次异常默认覆盖 ${defaultOverwritePapers.length} 张`}>
+                <Button type="primary" ghost icon={<ReloadOutlined />} loading={submittingBatch} disabled={!canOverwriteAction}
+                  onClick={() => void runDuplicateDefaults()}>
+                  按默认策略排重 ({defaultDupTotal})
+                </Button>
+              </Tooltip>
+            )}
+            {defaultOverwritePapers.length === 0 && latestOverwritableByCandidate.length > 0 && p.hostCaps.duplicateOverwrite && p.onCheckDuplicateOverwrite && (
+              <Button icon={<ReloadOutlined />} loading={overwriteLoading} disabled={!canOverwriteAction}
                 onClick={() => void openOverwriteConfirm(latestOverwritableByCandidate.map(item => item.batch_id))}>
-                核对并确认覆盖 ({latestOverwritableByCandidate.length})
+                核对并覆盖 ({latestOverwritableByCandidate.length})
               </Button>
             )}
             {pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
               onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>问题卷上传云端后处理 ({pendingReviewCount})</Button>}
             {statisticsProblems.length > 0 && (
-              <Tooltip title="将本批可处理的问题题卡移到已排除，保留原图">
-                <Button icon={<CloseCircleOutlined />} disabled={!canIgnoreProblems}
+              <Tooltip title="删除当前可处理的问题题卡记录以便重扫">
+                <Button icon={<DeleteOutlined />} disabled={!canIgnoreProblems}
                   onClick={() => void ignoreStatisticsProblems().catch(() => {})}>
-                  忽略问题题卡{ignorableProblems.length > 0 && ` (${ignorableProblems.length})`}
+                  删除问题题卡{ignorableProblems.length > 0 && ` (${ignorableProblems.length})`}
                 </Button>
               </Tooltip>
             )}
@@ -612,8 +657,8 @@ export function ScanDesk(p: Props) {
         {!p.groupFrozen && uploadIds && p.onStartNormalUpload && <Checkbox checked={autoUpload} onChange={event => {
           const enabled = event.target.checked
           setAutoUpload(enabled)
-          try { localStorage.setItem('omp-auto-upload-normal', String(enabled)) } catch {}
-        }}>正常题卡自动上传</Checkbox>}
+          try { localStorage.setItem('omp-pool-auto-upload', String(enabled)) } catch {}
+        }}>自动上传正常题卡（默认关闭，仅空闲且在线时触发）</Checkbox>}
         {job && <Alert className="scan-job-summary" type={job.failed_count || job.paused_reason ? 'warning' : job.running ? 'info' : 'success'} showIcon
           message={<Space wrap size={12}>
             <Typography.Text>{opLabels[job.operation]}</Typography.Text>
@@ -635,7 +680,6 @@ export function ScanDesk(p: Props) {
               { value: 'upload', label: `待上传 (${view.counts.upload})` },
               { value: 'received', label: `待入库 (${view.counts.received})` },
               { value: 'uploaded', label: `已入库 (${view.counts.uploaded})` },
-              { value: 'excluded', label: `已排除 (${view.counts.excluded})` },
             ]} />
           </div>
           <div className="scan-toolbar-right">
@@ -663,8 +707,8 @@ export function ScanDesk(p: Props) {
               onClick={() => openBatchConfirm('retry', selectedPapers)}>重新识别</Button>
             <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
               onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>
-            <Button size="small" danger icon={<CloseCircleOutlined />} disabled={!canOperateBatch}
-              onClick={() => openBatchConfirm('exclude', selectedPapers)}>排除并保留原图</Button>
+            <Button size="small" danger icon={<DeleteOutlined />} disabled={!canOperateBatch}
+              onClick={() => openBatchConfirm('exclude', selectedPapers)}>删除记录重扫</Button>
           </Space>
         </div>}
 
@@ -777,21 +821,21 @@ export function ScanDesk(p: Props) {
                       </ListActionButton>
                       {row.can_overwrite && p.hostCaps.duplicateOverwrite && p.onCheckDuplicateOverwrite && (
                         <ListActionButton
-                          type="primary"
+                          type={row.duplicate_default_action === 'overwrite' ? 'primary' : 'default'}
                           icon={<ReloadOutlined />}
                           disabled={!canOverwriteAction}
                           onClick={() => void openOverwriteConfirm([row.batch_id])}
                         >
-                          确认覆盖
+                          {row.duplicate_default_action === 'skip' ? '改为覆盖' : '执行覆盖'}
                         </ListActionButton>
                       )}
-                      {row.stage_group !== 'uploaded' && row.stage_group !== 'excluded' && !paperFaces(row).some(f => f.admitted) && <ListActionButton
+                      {row.stage_group !== 'excluded' && !row.duplicate_scored && row.can_delete !== false && <ListActionButton
                         danger
-                        icon={<CloseCircleOutlined />}
-                        disabled={!canOperateBatch}
+                        icon={<DeleteOutlined />}
+                        disabled={!canOperateBatch || (row.stage_group === 'uploaded' && !p.online)}
                         onClick={() => openBatchConfirm('exclude', [row])}
                       >
-                        排除
+                        删除
                       </ListActionButton>}
                     </ListActionGroup>
                   ),
@@ -855,7 +899,7 @@ export function ScanDesk(p: Props) {
             />
             {preflight.operation === 'exclude' && (
               <Typography.Text type="secondary">
-                双面关联的两面将一次同时排除，本地原始扫描图像文件继续保留；已上传页面会同步写入服务端排除审计。
+                将删除所选扫描记录及对应本地原图；若为未批阅的已入库答卷，也会同步从云端移除。删除后可直接重新扫描。
               </Typography.Text>
             )}
             {preflight.skippedItems.length > 0 && (

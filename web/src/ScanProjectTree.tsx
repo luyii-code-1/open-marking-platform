@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
-  BookOutlined, CheckCircleOutlined, DownOutlined, FileOutlined, HistoryOutlined, InfoCircleOutlined,
-  ReadOutlined, ReloadOutlined, ScanOutlined, SearchOutlined, UpOutlined,
+  CheckCircleOutlined, HistoryOutlined, InfoCircleOutlined,
+  ReloadOutlined, ScanOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { Card, Collapse, Empty, Flex, Input, Space, Tag, Typography } from 'antd'
+import { Card, Empty, Flex, Input, Segmented, Space, Table, Tag, Typography } from 'antd'
 import type { Row } from './api'
 import { Button } from './Button'
-import { cardName, groupInGrade, subjectGrades } from './examNavigation'
-import { scannerGroupGrades, scannerStatisticalUnits } from './scannerWorkflow'
+import { cardName } from './examNavigation'
+import { scannerGroupGrades } from './scannerWorkflow'
 
 type TreeProps = {
   project: Row
@@ -21,130 +21,162 @@ type TreeProps = {
   onOpen: (group: Row) => void
 }
 
-type Expansion = { subjects: string[]; closedGrades: string[] }
-const gradeKey = (subject: Row, grade: Row) => subject.id + ':' + grade.id
-
-function initialExpansion(key: string, subjects: Row[]): Expansion {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(key) || 'null')
-    const valid = (keys: unknown): keys is string[] => Array.isArray(keys) && keys.every(value => typeof value === 'string')
-    if (saved && valid(saved.subjects) && valid(saved.closedGrades)) return saved
-  } catch {}
-  return { subjects: subjects.slice(0, 4).map(subject => subject.id), closedGrades: [] }
+type SheetRow = {
+  id: string
+  group: Row
+  subject?: Row
+  subjectName: string
+  title: string
+  gradeTags: { id: string; name: string }[]
+  paper: string
+  sides: number
+  frozen: boolean
+  statistics: boolean
+  confirmedCount: number
+  localPending: number
+  localBlocked: number
 }
 
-export function ScanProjectTree({ project, subjects, groups, localRecovery, storageKey, online, locked, onOpen, onRefresh }: TreeProps) {
-  const key = 'omp-scanner-tree:' + (storageKey || project.id)
-  const [expansion, setExpansion] = useState(() => initialExpansion(key, subjects))
+export function ScanProjectTree({ project, subjects, groups, localRecovery, online, locked, onOpen, onRefresh }: TreeProps) {
   const [keyword, setKeyword] = useState('')
-  // Searching reveals matches while keeping the operator's normal expansion state.
-  const [searchExpansion, setSearchExpansion] = useState<Expansion | null>(null)
-  useEffect(() => {
-    try { sessionStorage.setItem(key, JSON.stringify(expansion)) } catch {}
-  }, [expansion, key])
+  const [subjectFilter, setSubjectFilter] = useState('all')
 
-  const query = keyword.trim().toLocaleLowerCase()
-  const tree = useMemo(() => {
-    const matches = (name: string) => name.toLocaleLowerCase().includes(query)
-    const namedGrades = groups.flatMap(group => group.grades || [])
-    return subjects.map(subject => {
-      const subjectMatch = matches(subject.name)
-      const cards = groups.filter(group => group.subject_id === subject.id)
-      const units = scannerStatisticalUnits(cards, project.category === 'statistics')
-      const unitIds = new Set(units.map(group => group.id))
-      const unitCards = units.filter(group => subjectMatch || matches(cardName(group, subject))
-        || scannerGroupGrades(group).some(grade => matches(grade.name)))
-      const ordinaryCards = cards.filter(group => !unitIds.has(group.id))
-      const grades = subjectGrades(subject, ordinaryCards, namedGrades).filter(grade => grade.count)
-      const visibleGrades = grades.map(grade => {
-        const siblings = ordinaryCards.filter(group => groupInGrade(group, grade.id))
-        return {
-          grade,
-          cards: subjectMatch || matches(grade.name) ? siblings : siblings.filter(group => matches(cardName(group, subject))),
-        }
-      }).filter(row => row.cards.length)
-      return { subject, grades: visibleGrades, unitCards, gradeCount: grades.length, cardCount: ordinaryCards.length + units.length, subjectMatch }
-    }).filter(row => row.subjectMatch || row.grades.length || row.unitCards.length)
-  }, [query, subjects, groups, project.category])
-  const recovery = localRecovery.filter(record => record.project_id === project.id)
-  const pendingSubjects = new Set(recovery.map(record => record.subject_id))
-  const pendingGroups = new Set(recovery.map(record => record.group_id))
-  const visibleSubjectIds = tree.map(row => row.subject.id)
-  const current = query ? searchExpansion || { subjects: visibleSubjectIds, closedGrades: [] } : expansion
-  const change = query ? setSearchExpansion : setExpansion
-  const fullyExpanded = visibleSubjectIds.length > 0 && tree.every(({ subject, grades }) =>
-    current.subjects.includes(subject.id) && grades.every(({ grade }) => !current.closedGrades.includes(gradeKey(subject, grade))),
-  )
+  const subjectById = useMemo(() => new Map(subjects.map(s => [s.id, s])), [subjects])
 
-  function cardRow(group: Row, subject: Row, unit = false) {
-    const pending = pendingGroups.has(group.id)
-    const disabled = locked
-    const open = () => onOpen(group)
-    return (
-      <div key={group.id} className={disabled ? 'scan-tree-row' : 'scan-tree-row navigable-row'} onClick={disabled ? undefined : open}>
-        <Space wrap size={[6, 4]}>
-          <FileOutlined />
-          <Typography.Text strong>{cardName(group, subject)}</Typography.Text>
-          {unit && scannerGroupGrades(group).map(grade => <Tag color="blue" key={grade.id}>{grade.name}</Tag>)}
-          <Tag>{group.template.paper} · {group.template.sides === 2 ? '双面' : '单面'}</Tag>
-          {group.frozen ? <Tag icon={<InfoCircleOutlined />}>{group.statistics_mode ? '收集已结束' : '成绩已发布'}</Tag>
-            : <Tag color="green" icon={<CheckCircleOutlined />}>可扫描</Tag>}
-          {pending && <Tag color="orange" icon={<HistoryOutlined />}>有待处理记录</Tag>}
-        </Space>
-        <Button size="small" type="link" icon={<ScanOutlined />} disabled={disabled}
-          onClick={e => { e.stopPropagation(); open() }}>{group.frozen ? '查看批次' : '进入扫描'}</Button>
-      </div>
-    )
-  }
+  const localByGroup = useMemo(() => {
+    const map = new Map<string, { pending: number; blocked: number }>()
+    for (const rec of localRecovery) {
+      if (rec.project_id !== project.id) continue
+      const cur = map.get(rec.group_id) || { pending: 0, blocked: 0 }
+      cur.pending += Number(rec.pending || 0) + Number(rec.unconfirmed ?? rec.uploaded ?? 0)
+      cur.blocked += Number(rec.blocked || 0)
+      map.set(rec.group_id, cur)
+    }
+    return map
+  }, [localRecovery, project.id])
+
+  const allRows: SheetRow[] = useMemo(() => {
+    return groups.map(group => {
+      const subject = subjectById.get(group.subject_id)
+      const isStats = group.statistics_mode === true || group.template?.statistics_sheet === true || project.category === 'statistics'
+      const gradeTags = isStats
+        ? scannerGroupGrades(group)
+        : group.grade_name ? [{ id: group.grade_id || 'g', name: group.grade_name }] : []
+      const local = localByGroup.get(group.id)
+      const confirmedCount = Array.isArray(group.confirmed_candidates) ? group.confirmed_candidates.length : 0
+      return {
+        id: group.id,
+        group,
+        subject,
+        subjectName: subject?.name || '未分科',
+        title: cardName(group, subject),
+        gradeTags,
+        paper: group.template?.paper || 'A4',
+        sides: group.template?.sides || 1,
+        frozen: !!group.frozen,
+        statistics: isStats,
+        confirmedCount,
+        localPending: local?.pending || 0,
+        localBlocked: local?.blocked || 0,
+      }
+    })
+  }, [groups, subjectById, project.category, localByGroup])
+
+  const query = keyword.trim().toLowerCase()
+  const visible = useMemo(() => {
+    return allRows.filter(row => {
+      if (subjectFilter !== 'all' && row.group.subject_id !== subjectFilter) return false
+      if (!query) return true
+      const haystack = [row.subjectName, row.title, ...row.gradeTags.map(g => g.name), row.paper].join(' ').toLowerCase()
+      return haystack.includes(query)
+    })
+  }, [allRows, subjectFilter, query])
+
+  const subjectOptions = useMemo(() => {
+    const present = subjects.filter(s => groups.some(g => g.subject_id === s.id))
+    return [{ value: 'all', label: `全部科目 (${allRows.length})` }, ...present.map(s => ({
+      value: s.id,
+      label: `${s.name} (${allRows.filter(r => r.group.subject_id === s.id).length})`,
+    }))]
+  }, [subjects, groups, allRows])
 
   return (
     <section className="scan-directory">
       <Flex vertical gap={12}>
         <div className="scan-directory-toolbar">
-          <Typography.Title level={3} style={{ margin: 0 }}>{project.name}</Typography.Title>
+          <Space wrap size={8} align="center">
+            <Typography.Title level={4} style={{ margin: 0 }}>{project.name}</Typography.Title>
+            <Tag color={project.category === 'statistics' ? 'purple' : 'geekblue'}>
+              {project.category === 'statistics' ? '统计项目' : '考试项目'}
+            </Tag>
+            <Tag>共 {allRows.length} 份题卡</Tag>
+          </Space>
           <Space wrap>
-            <Input allowClear prefix={<SearchOutlined />} placeholder="搜索科目、年级或题卡" aria-label="搜索科目、年级或题卡"
-              value={keyword} onChange={e => { setKeyword(e.target.value); setSearchExpansion(null) }} style={{ width: 240 }} />
-            <Button icon={fullyExpanded ? <UpOutlined /> : <DownOutlined />} disabled={!tree.length}
-              onClick={() => change({ subjects: fullyExpanded ? [] : visibleSubjectIds, closedGrades: [] })}>
-              {fullyExpanded ? '全部收起' : '全部展开'}
-            </Button>
-            <Button icon={<ReloadOutlined />} disabled={locked || !online} onClick={onRefresh}>刷新项目配置</Button>
+            <Input size="small" allowClear prefix={<SearchOutlined />} placeholder="搜索科目、年级或题卡" aria-label="搜索科目、年级或题卡"
+              value={keyword} onChange={e => setKeyword(e.target.value)} style={{ width: 220 }} />
+            <Button size="small" icon={<ReloadOutlined />} disabled={locked || !online} onClick={onRefresh}>刷新项目配置</Button>
           </Space>
         </div>
-        {tree.length ? (
-          <Collapse className="scan-tree-subjects" activeKey={current.subjects}
-            onChange={keys => change({ ...current, subjects: Array.isArray(keys) ? keys : [keys] })}
-            items={tree.map(({ subject, grades, unitCards, gradeCount, cardCount }) => ({
-              key: subject.id,
-              label: (
-                <Space wrap size={8}>
-                  <BookOutlined /><Typography.Text strong>{subject.name}</Typography.Text>
-                  <Typography.Text type="secondary">{gradeCount ? `${gradeCount} 个年级 · ` : ''}{cardCount} 份题卡</Typography.Text>
-                  {pendingSubjects.has(subject.id) && <Tag icon={<HistoryOutlined />} color="orange">本机有待处理记录</Tag>}
-                </Space>
-              ),
-              children: grades.length || unitCards.length ? <>
-                {unitCards.map(group => cardRow(group, subject, true))}
-                {!!grades.length && <Collapse size="small" className="scan-tree-grades"
-                  activeKey={grades.filter(({ grade }) => !current.closedGrades.includes(gradeKey(subject, grade))).map(({ grade }) => grade.id)}
-                  onChange={keys => {
-                    const open = new Set(Array.isArray(keys) ? keys : [keys])
-                    const otherGrades = current.closedGrades.filter(id => !grades.some(({ grade }) => gradeKey(subject, grade) === id))
-                    const nowClosed = grades.filter(({ grade }) => !open.has(grade.id)).map(({ grade }) => gradeKey(subject, grade))
-                    change({ ...current, closedGrades: [...otherGrades, ...nowClosed] })
-                  }}
-                  items={grades.map(({ grade, cards }) => ({
-                    key: grade.id,
-                    label: <Space><ReadOutlined /><Typography.Text strong>{grade.name}</Typography.Text><Typography.Text type="secondary">{grade.count} 份题卡</Typography.Text></Space>,
-                    children: cards.map(group => cardRow(group, subject)),
-                  }))} />
-                }
-              </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该科目暂无可扫描的题卡" />,
-            }))} />
-        ) : (
-          <Card><Empty description={query ? '没有匹配的科目、年级或题卡' : '当前项目暂无扫描科目'} /></Card>
+
+        {subjectOptions.length > 2 && (
+          <div className="scan-subject-strip">
+            <Segmented size="small" value={subjectFilter} onChange={v => setSubjectFilter(String(v))} options={subjectOptions} />
+          </div>
         )}
+
+        <Card size="small" className="scan-list-card" styles={{ body: { padding: 0 } }}>
+          <Table<SheetRow>
+            size="small"
+            rowKey="id"
+            dataSource={visible}
+            pagination={{ pageSize: 30, hideOnSinglePage: true, showSizeChanger: false }}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的科目或题卡' : '当前项目暂无可扫描题卡'} /> }}
+            onRow={row => locked ? {} : { className: 'navigable-row', onClick: () => onOpen(row.group) }}
+            columns={[
+              {
+                title: '科目',
+                dataIndex: 'subjectName',
+                width: 112,
+                render: (name: string) => <Tag color="blue">{name}</Tag>,
+              },
+              {
+                title: '题卡名称与规格',
+                render: (_, row) => (
+                  <Space wrap size={[6, 4]}>
+                    <Typography.Text strong>{row.title}</Typography.Text>
+                    {row.gradeTags.map(g => <Tag key={g.id} color="geekblue">{g.name}</Tag>)}
+                    <Tag>{row.paper} · {row.sides === 2 ? '双面' : '单面'}</Tag>
+                  </Space>
+                ),
+              },
+              {
+                title: '进度与状态标签',
+                width: 340,
+                render: (_, row) => (
+                  <Space wrap size={[4, 4]}>
+                    {row.frozen
+                      ? <Tag icon={<InfoCircleOutlined />}>{row.statistics ? '收集已结束' : '成绩已发布'}</Tag>
+                      : <Tag color="green" icon={<CheckCircleOutlined />}>可扫描</Tag>}
+                    {!row.statistics && <Tag color="success">云端已入库 {row.confirmedCount}</Tag>}
+                    {row.localBlocked > 0 && <Tag color="orange" icon={<HistoryOutlined />}>待核对 {row.localBlocked} 面</Tag>}
+                    {row.localPending > 0 && <Tag color="processing">待上传 {row.localPending} 面</Tag>}
+                  </Space>
+                ),
+              },
+              {
+                title: '操作',
+                width: 112,
+                align: 'right',
+                render: (_, row) => (
+                  <Button size="small" type="link" icon={<ScanOutlined />} disabled={locked}
+                    onClick={e => { e.stopPropagation(); onOpen(row.group) }}>
+                    {row.frozen ? '查看记录' : '进入扫描'}
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </Card>
       </Flex>
     </section>
   )

@@ -2,51 +2,70 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 
-// Exercise the actual command builder with an existing batch and a reversed feeder.
+// Exercise pool-mode startScan: online starts directly in group pool, offline and stopping are blocked.
 const scanner = await readFile(new URL('../src/scanner-main.tsx', import.meta.url), 'utf8')
 const startSource = scanner.slice(scanner.indexOf('async function startScan()'), scanner.indexOf('function openPaperDrawer('))
 const startJs = ts.transpileModule(startSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-for (const supported of [true, false]) {
-  for (const firstSide of ['front', 'back']) {
-    const calls = []
-    const context = {
-      online: true, deviceReady: true, device: 'device', side: 'front', firstSide,
-      lastCreatedDuplex: { current: { id: 'old', firstSide: 'front' } },
-      batchId: 'old', scopeKey: 'scope', batch: { local_group_id: 'scope', capture_mode: 'duplex', name: 'batch' },
-      state: { scan_settings: { dpi: 300 }, capabilities: { resume_acquisition: true, duplex_order_at_start: supported } },
-      activeMergedBatch: undefined, group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [],
-      scannerBatchGradePolicy: () => ({ canCreate: true }), expectedForBatch: () => 1,
-      scannerBatchScope: () => 'scope', setBatch: () => {},
-      action: async (method, args) => {
-        calls.push([method, args])
-        if (method === 'createBatch') return { id: 'new' }
-      },
-    }
-    const start = new Function(...Object.keys(context), startJs + '\nreturn startScan()')
-    await start(...Object.values(context))
-    const sibling = !supported && firstSide === 'back'
-    assert.deepEqual(calls.map(([method]) => method), sibling ? ['createBatch', 'start'] : ['start'])
-    assert.equal(calls.at(-1)[1].batch_id, sibling ? 'new' : 'old')
-    assert.ok(calls.every(([, args]) => args.first_side === firstSide))
-  }
-}
-
-// Offline capture on cached package must be allowed when host advertises offline_capture.
-{
+for (const firstSide of ['front', 'back']) {
   const calls = []
+  const warnings = []
   const context = {
-    online: false, pack: { project: { id: 'p1' } }, revoked: false, deviceReady: true, device: 'device', side: 'front', firstSide: 'front',
-    lastCreatedDuplex: { current: { id: 'old', firstSide: 'front' } },
-    batchId: 'old', scopeKey: 'scope', batch: { local_group_id: 'scope', capture_mode: 'duplex', name: 'batch' },
-    state: { scan_settings: { dpi: 300 }, capabilities: { resume_acquisition: true, duplex_order_at_start: true, offline_capture: true } },
-    activeMergedBatch: undefined, group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [],
-    scannerBatchGradePolicy: () => ({ canCreate: true }), expectedForBatch: () => 1,
-    scannerBatchScope: () => 'scope', setBatch: () => {},
-    action: async (method, args) => { calls.push([method, args]) },
+    online: true, stopping: false, deviceReady: true, device: 'device', side: 'front', firstSide,
+    state: { scan_settings: { dpi: 300 }, batches: [] },
+    group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [], statsGradeId: '',
+    poolScopeKey: id => `pool:${id}`,
+    setDeviceOpen: () => {}, setScopeKey: () => {}, setScanRun: () => {}, setScanView: () => {},
+    message: { warning: msg => warnings.push(msg) },
+    action: async (method, args) => {
+      calls.push([method, args])
+      return { started: true, batch_id: 'auto-unit', scope_key: 'pool:group' }
+    },
   }
   const start = new Function(...Object.keys(context), startJs + '\nreturn startScan()')
   await start(...Object.values(context))
   assert.deepEqual(calls.map(([method]) => method), ['start'])
+  assert.equal(calls[0][1].group_id, 'group')
+  assert.equal(calls[0][1].batch_id, '')
+  assert.equal(calls[0][1].first_side, firstSide)
+  assert.equal(warnings.length, 0)
+}
+
+// Offline mode must block starting a new scan.
+{
+  const calls = []
+  const warnings = []
+  const context = {
+    online: false, stopping: false, deviceReady: true, device: 'device', side: 'front', firstSide: 'front',
+    state: { scan_settings: { dpi: 300 }, batches: [] },
+    group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [], statsGradeId: '',
+    poolScopeKey: id => `pool:${id}`,
+    setDeviceOpen: () => {}, setScopeKey: () => {}, setScanRun: () => {}, setScanView: () => {},
+    message: { warning: msg => warnings.push(msg) },
+    action: async (method, args) => { calls.push([method, args]) },
+  }
+  const start = new Function(...Object.keys(context), startJs + '\nreturn startScan()')
+  await start(...Object.values(context))
+  assert.deepEqual(calls, [])
+  assert.ok(warnings.some(m => m.includes('离线')))
+}
+
+// Stopping state must block re-triggering startScan while ADF is still braking.
+{
+  const calls = []
+  const warnings = []
+  const context = {
+    online: true, stopping: true, deviceReady: true, device: 'device', side: 'front', firstSide: 'front',
+    state: { scan_settings: { dpi: 300 }, batches: [] },
+    group: { id: 'group', template: { sides: 2 } }, statisticsGrades: [], statsGradeId: '',
+    poolScopeKey: id => `pool:${id}`,
+    setDeviceOpen: () => {}, setScopeKey: () => {}, setScanRun: () => {}, setScanView: () => {},
+    message: { warning: msg => warnings.push(msg) },
+    action: async (method, args) => { calls.push([method, args]) },
+  }
+  const start = new Function(...Object.keys(context), startJs + '\nreturn startScan()')
+  await start(...Object.values(context))
+  assert.deepEqual(calls, [])
+  assert.ok(warnings.some(m => m.includes('停止')))
 }
 
 const source = await readFile(new URL('../src/ScanDesk.tsx', import.meta.url), 'utf8')

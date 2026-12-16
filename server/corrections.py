@@ -107,18 +107,80 @@ def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
             raise HTTPException(422,'请核对统计答卷的选项或页面顺序')
         from .lifecycle import writable
         writable(db,'pages',page)
-        if (batch['status']=='paired' or page.get('linked_submission_id') or
-                anonymous and any(identifier in row.get('pages',[]) for row in find(db,'statistics-responses',batch_id=batch['id']))):
+        group = require(db,batch['group_id'],'groups')
+        is_admitted_exam = bool(page.get('linked_submission_id'))
+        is_admitted_stat = anonymous and any(identifier in row.get('pages',[]) for row in find(db,'statistics-responses',batch_id=batch['id']))
+        if 'review_snapshot' in body and (is_admitted_exam or batch['status'] == 'paired') and not is_admitted_stat:
+            if group.get('frozen') or page.get('excluded') or page.get('superseded'):
+                raise HTTPException(409, RESULTS_REVIEW_GUIDE if group.get('frozen') else '该页面当前无法在扫描台更正')
+            sub_id = page.get('linked_submission_id')
+            submission = get(db, sub_id, 'submissions') if sub_id else None
+            if not submission:
+                raise HTTPException(409, '已入库答卷记录不存在或已删除，请刷新后核对')
+            from .scanner_reviews import validated_changes
+            effective_selections = {**(page.get('selections') or {}), **(submission.get('objective_overrides') or {})}
+            snapshot = {
+                'candidate_number': (submission.get('candidate_number') or page.get('candidate_number')) or None,
+                'absent_mark': (submission.get('status') == 'absent') if attendance else page.get('absent_mark'),
+                'selections': effective_selections,
+            }
+            page_snapshot = {
+                'candidate_number': page.get('candidate_number') or None,
+                'absent_mark': page.get('absent_mark'),
+                'selections': page.get('selections') or {},
+            }
+            if body['review_snapshot'] not in (snapshot, page_snapshot):
+                raise HTTPException(409, '识读结果已更新，请刷新后重新核对')
+            changes = validated_changes(template, page['side'], {'changes': {k: body[k] for k in ('selections', 'candidate_number', 'absent_mark') if k in body}})
+            if 'candidate_number' in changes:
+                candidate = changes['candidate_number']
+                student = resolve_scanned_students(db, group, [candidate], missing_status=422)[candidate]
+                subject_id = group.get('subject_id')
+                subject_group_ids = {g['id'] for g in find(db, 'groups', project_id=group.get('project_id')) if g.get('subject_id') == subject_id} if subject_id else {group['id']}
+                for other_gid in subject_group_ids:
+                    for other_sub in find(db, 'submissions', group_id=other_gid):
+                        if other_sub['id'] != submission['id'] and other_sub.get('candidate_number') == candidate:
+                            raise HTTPException(409, f'同科目已有准考证号 {candidate} 的已入库答卷，请核对后再修改')
+                enroll_students_in_group(db, group, [student], current['id'])
+                page['candidate_number'] = candidate
+                submission['candidate_number'] = candidate
+                submission['student_id'] = student['id']
+                submission['student_name'] = student['name']
+            if 'selections' in changes:
+                merged_sel = {**(page.get('selections') or {}), **{k: sorted(set(v)) for k, v in changes['selections'].items()}}
+                page['selections'] = merged_sel
+                submission.setdefault('objective_overrides', {}).update({k: sorted(set(v)) for k, v in changes['selections'].items()})
+                submission['objective_correction_reason'] = note
+            if attendance and 'absent_mark' in changes:
+                want_absent = bool(changes['absent_mark'])
+                if want_absent and submission.get('status') != 'absent':
+                    from .scanner_pipeline import submission_mark_stats
+                    if submission_mark_stats(db, [submission]).get(submission['id'], 0) > 0:
+                        raise HTTPException(409, '该答卷已有教师主观题评分，请在管理后台处理缺考变更')
+                    invalidate(db, submission, [q['id'] for q in template['questions'] if q['type'] == 'subjective'], current['id'])
+                    submission['status'] = 'absent'
+                elif not want_absent and submission.get('status') == 'absent':
+                    submission['status'] = 'pending'
+                page['absent_mark'] = want_absent
+                page['absent_mark_corrected'] = True
+            page['correction_reason'] = note
+            from .anomalies import check_submission
+            check_submission(db, submission, current['id'])
+            sync_answer_slices(db, put(db, 'submissions', submission, current['id']), template, current['id'])
+            db.execute(
+                'INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
+                (str(uuid4()), current['id'], 'scanner_edit_admitted_page', identifier,
+                 json.dumps({'batch_id': batch['id'], 'group_id': group['id'], 'submission_id': submission['id'],
+                             'changes': changes, 'reason': note}, ensure_ascii=False)),
+            )
+            return put(db, 'pages', page, current['id'])
+        if (batch['status']=='paired' or is_admitted_exam or is_admitted_stat):
             raise HTTPException(409,'已入库答卷请走成绩复核')
         if 'review_snapshot' in body:
-            from .scanner_reviews import validated_changes, has_single_overmark
+            from .scanner_reviews import validated_changes
             if (body.get('batch_id') != batch['id'] or body.get('group_id') != batch['group_id'] or page.get('excluded')
-                    or page.get('status') in ('quarantined','received') or require(db,batch['group_id'],'groups').get('frozen')):
+                    or page.get('status') in ('quarantined','received') or group.get('frozen')):
                 raise HTTPException(409,'该页面当前无法在扫描台更正')
-            pending_quality = any(i.get('kind') == 'scan_quality' and i.get('source') == 'scanner'
-                                  for i in find(db,'exceptions',page_id=identifier,status='open'))
-            if not (pending_quality or page.get('external_mark_review') or page.get('status') in ('needs_review','exception') or has_single_overmark(template,[page])):
-                raise HTTPException(409,'此页已结束待复核状态，请刷新')
             snapshot = {'candidate_number': page.get('candidate_number') or None, 'absent_mark': page.get('absent_mark'),
                         'selections': page.get('selections') or {}}
             if body['review_snapshot'] != snapshot:
@@ -249,6 +311,12 @@ def batch_delete_submissions(identifier: str, body: dict, current=Depends(admin)
                          'candidate_numbers': deleted_candidates, 'reason': note}, ensure_ascii=False)),
         )
         return {'deleted_count': len(deleted_ids), 'deleted_ids': deleted_ids, 'candidate_numbers': deleted_candidates}
+
+
+@router.post('/scanner/groups/{identifier}/submissions/delete')
+def scanner_delete_submissions(identifier: str, body: dict, current=Depends(scan_admin)):
+    """Allow an authorized scanner station to delete unmarked admitted submissions in an unfrozen group for re-scanning."""
+    return batch_delete_submissions(identifier, body, current)
 
 
 @router.post('/scan-batches/{identifier}/resume')

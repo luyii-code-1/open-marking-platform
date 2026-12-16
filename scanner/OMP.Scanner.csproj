@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>0.1.39</Version>
+    <Version>0.1.40</Version>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
@@ -21,9 +21,6 @@
     <Resource Include="omp.ico" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../scanner-plugins/market/public-key.txt" LogicalName="OMP.MarketPublicKey" />
-    <Content Include="../scanner-plugins/market/catalog.json" Link="plugin-market/catalog.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../scanner-plugins/market/packages/*.b64" Link="plugin-market/packages/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="third-party-licenses\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\web\dist\**\*" Link="ui\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -35,15 +32,4 @@
     <PackageReference Include="NAPS2.Sdk.Worker.Win32" Version="1.6.1" />
     <PackageReference Include="ZXing.Net.Bindings.Windows.Compatibility" Version="0.16.16" />
   </ItemGroup>
-  <Target Name="PublishDevicePlugin" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-    <PropertyGroup>
-      <DevicePluginProject>$(MSBuildThisFileDirectory)..\scanner-plugins\Hi5100S\Hi5100S.csproj</DevicePluginProject>
-    </PropertyGroup>
-    <MSBuild Projects="$(DevicePluginProject)" Targets="Restore;Publish" RemoveProperties="PublishDir" Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true" />
-    <ItemGroup>
-      <DevicePluginFiles Include="$(MSBuildThisFileDirectory)../scanner-plugins/Hi5100S/bin/$(Configuration)/net10.0-windows/win-x64/publish/Hi5100S.*" />
-    </ItemGroup>
-    <Error Condition="'@(DevicePluginFiles)' == ''" Text="内置扫描插件构建失败" />
-    <Copy SourceFiles="@(DevicePluginFiles)" DestinationFolder="$(PublishDir)" />
-  </Target>
 </Project>

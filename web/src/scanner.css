@@ -217,6 +217,23 @@ html, body, #root { height: 100%; margin: 0; }
   box-shadow: 0 4px 12px rgba(22, 119, 255, 0.08);
   transform: translateY(-1px);
 }
+.scan-list-card {
+  border-radius: 10px;
+  overflow: hidden;
+}
+.scan-list-card .ant-table-thead > tr > th {
+  background: #f8fafc;
+  font-weight: 600;
+  color: #475569;
+  font-size: 12px;
+}
+.scan-list-card .ant-table-tbody > tr.navigable-row:hover > td {
+  background: #f0f7ff !important;
+}
+.scan-subject-strip {
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
 .scan-tree-row { padding: 10px 6px; border-radius: 6px; transition: background-color 0.15s ease; }
 .scan-directory .navigable-row { cursor: pointer; }
 .scan-directory .navigable-row:hover { background: #f8fafc; }
