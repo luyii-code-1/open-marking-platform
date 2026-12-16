@@ -7,6 +7,14 @@ const origin='https://marking.test',root=path.resolve('dist'),handlers=new Map()
 let offline=false,proxyResponse='',skipped=0,claimed=0
 let clients=[],replies=new Map(),messages=[]
 const key=request=>new URL(typeof request==='string'?request:request.url,origin).pathname
+const freezeResponse=response=>{
+  if(!(response instanceof Response))return response
+  return {pending:response.arrayBuffer().then(buf=>({body:Buffer.from(buf),status:response.status,headers:[...response.headers.entries()]}))}
+}
+async function materialize(entry){
+  const saved=entry.pending?await entry.pending:entry
+  return new Response(saved.body,{status:saved.status,headers:saved.headers})
+}
 const caches={
   async keys(){return [...stores.keys()]},
   async delete(name){return stores.delete(name)},
@@ -18,13 +26,19 @@ const caches={
         if(offline&&urls.length)throw new TypeError('Shell request failed')
         if(proxyResponse==='unavailable'&&urls.length)throw new TypeError('Upstream request failed')
         if(proxyResponse==='200html'&&urls.length){
-          for(const url of urls)data.set(key(url),new Response('<html>Unexpected page</html>',{status:200,headers:{'Content-Type':'text/html; charset=utf-8'}}))
+          for(const url of urls)data.set(key(url),freezeResponse(new Response('<html>Unexpected page</html>',{status:200,headers:{'Content-Type':'text/html; charset=utf-8'}})))
           return
         }
-        for(const url of urls)data.set(key(url),new Response(await readFile(path.join(root,key(url)))))
+        for(const url of urls)data.set(key(url),{body:await readFile(path.join(root,key(url))),status:200,headers:[]})
       },
-      async match(request){return data.get(key(request))?.clone()},
-      async put(request,response){data.set(key(request),response)},
+      async match(request){
+        const k=key(request),entry=data.get(k)
+        if(!entry)return undefined
+        const wrapped=entry instanceof Response?freezeResponse(entry):entry
+        if(wrapped!==entry)data.set(k,wrapped)
+        return materialize(wrapped)
+      },
+      async put(request,response){data.set(key(request),freezeResponse(response))},
       async delete(request){return data.delete(key(request))},
     }
   },
