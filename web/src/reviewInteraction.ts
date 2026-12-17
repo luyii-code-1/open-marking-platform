@@ -19,12 +19,34 @@ export function focusScoreInput(container: Pick<HTMLElement, 'querySelector'> | 
   input.select()
 }
 
-export function scorePresets(points:number,step:number) {
-  const interval=Math.max(.01,step)
-  const count=Math.floor((points+1e-8)/interval)
-  // Keep the familiar first values and full marks available on large score ranges.
-  const values=Array.from({length:Math.min(count+1,24)},(_,i)=>Number((i*interval).toFixed(2)))
-  if(values.at(-1)!==points)values.push(points)
+export function scorePresets(
+  points: number,
+  step: number,
+  range?: { min?: number; max?: number },
+) {
+  const intervalCents = Math.max(1, Math.round(Math.max(0.01, step) * 100))
+  const totalCents = Math.max(0, Math.round(points * 100))
+  const rawMinCents = range?.min != null && Number.isFinite(range.min) ? Math.round(range.min * 100) : 0
+  const rawMaxCents = range?.max != null && Number.isFinite(range.max) ? Math.round(range.max * 100) : totalCents
+  const minCents = Math.max(0, Math.min(totalCents, rawMinCents))
+  const maxCents = Math.max(minCents, Math.min(totalCents, rawMaxCents))
+
+  // Align first point >= minCents to intervalCents grid from 0 when possible so values stay valid multiples of question step
+  const firstAligned = minCents % intervalCents === 0
+    ? minCents
+    : minCents + (intervalCents - (minCents % intervalCents))
+
+  const values: number[] = []
+  const MAX_SAFE_POINTS = 2000
+  for (let c = firstAligned; c <= maxCents && values.length < MAX_SAFE_POINTS; c += intervalCents) {
+    values.push(Number((c / 100).toFixed(2)))
+  }
+  const endScore = Number((maxCents / 100).toFixed(2))
+  if (values.length === 0 && minCents <= maxCents) {
+    values.push(endScore)
+  } else if (values.at(-1) !== endScore && maxCents === totalCents) {
+    values.push(points)
+  }
   return values
 }
 

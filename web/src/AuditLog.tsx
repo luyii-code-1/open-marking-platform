@@ -59,6 +59,11 @@ const ACTION_LABELS: Record<string, string> = {
   'review.batch.reset_answer': '批量整题重置',
   'review.withdraw-arbitration': '撤回待评仲裁',
   'review.sync-scoring-mode': '同步分点模式',
+  workbench_admit_sheet: '纠错工作台核对入库',
+  submission_reassign_candidate: '纠正易名登记（改绑考生）',
+  submission_swap_candidates: '双卷互换考生绑定',
+  batch_delete_submissions: '批量删除未批阅答卷',
+  scanner_edit_admitted_page: '扫描端更正已入库页',
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -138,7 +143,9 @@ const SCANNER_REASON_LABELS: Record<string, string> = {
   multiple_qr: '检测到多个二维码',
   missing_markers: '四角定位方块缺失',
   low_resolution: '分辨率不足',
+  low_dpi: '分辨率不足',
   blur: '图像模糊',
+  blurry: '图像模糊',
   too_large: '文件过大',
   recognition_error: '识读引擎失败',
   candidate_issue: '考号填涂或重号异常',

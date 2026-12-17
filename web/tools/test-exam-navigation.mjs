@@ -4,7 +4,13 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { apiDocsLoginPath, examPath, examResultsPath, markingPath, objectiveReviewPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { apiDocsLoginPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+assert.deepEqual(readLocation(paperWorkbenchPath()), { page: 'paper-workbench', workbench: { view: 'pending' } })
+assert.deepEqual(
+  readLocation(paperWorkbenchPath({ projectId: 'p1', groupId: 'g1', submissionId: 's-1', view: 'admitted', returnHash: '#/exceptions' })),
+  { page: 'paper-workbench', projectId: 'p1', groupId: 'g1', submissionId: 's-1', workbench: { view: 'admitted', returnHash: '#/exceptions' } },
+)
+assert.equal(readLocation('#/paper-workbench?return=https://evil.example').workbench?.returnHash, undefined)
 assert.deepEqual(readLocation(examResultsPath('exam-1')), { page: 'results', resultProjectId: 'exam-1' })
 assert.deepEqual(readLocation(examResultsPath()), { page: 'results' })
 assert.deepEqual(readLocation('#/teacher-templates/card-1'), { page: 'teacher-templates', templateId: 'card-1' })

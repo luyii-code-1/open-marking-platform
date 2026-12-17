@@ -78,7 +78,15 @@ const lessonScopeKeys = ['project', 'grade', 'cls', 'card'] as const
 export type LessonScope = Partial<Record<typeof lessonScopeKeys[number], string>>
 const apiDocsPaths = ['/docs', '/redoc', '/openapi.json', '/api/card/docs', '/api/card/redoc', '/api/card/openapi.json'] as const
 export type ApiDocsPath = typeof apiDocsPaths[number]
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string }
+export type WorkbenchLocation = {
+  sheetKey?: string
+  pageId?: string
+  exceptionId?: string
+  batchId?: string
+  view?: 'pending' | 'admitted' | 'all'
+  returnHash?: string
+}
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
 
 export function apiDocsLoginPath(target: ApiDocsPath) {
   return `#/login?${new URLSearchParams({ apiDocs: target })}`
@@ -127,7 +135,32 @@ export function objectiveReviewPath(groupId?: string, submissionId?: string) {
   if (submissionId) params.set('submission', submissionId)
   return `#/exceptions?${params}`
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'about', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
+export function paperWorkbenchPath(options: {
+  projectId?: string
+  groupId?: string
+  sheetKey?: string
+  pageId?: string
+  exceptionId?: string
+  submissionId?: string
+  batchId?: string
+  view?: 'pending' | 'admitted' | 'all'
+  returnHash?: string
+} = {}) {
+  const params = new URLSearchParams()
+  if (options.projectId) params.set('project', options.projectId)
+  if (options.groupId) params.set('group', options.groupId)
+  if (options.sheetKey) params.set('sheet', options.sheetKey)
+  if (options.pageId) params.set('page', options.pageId)
+  if (options.exceptionId) params.set('exception', options.exceptionId)
+  if (options.submissionId) params.set('submission', options.submissionId)
+  if (options.batchId) params.set('batch', options.batchId)
+  if (options.view && options.view !== 'pending') params.set('view', options.view)
+  if (options.returnHash && options.returnHash.startsWith('#/') && !options.returnHash.startsWith('#/paper-workbench')) {
+    params.set('return', options.returnHash)
+  }
+  return '#/paper-workbench' + (params.size ? `?${params}` : '')
+}
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'paper-workbench', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'about', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
 export const trafficViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
 export type TrafficView = typeof trafficViews[number]
 export function trafficView(section?: string): TrafficView {
@@ -211,6 +244,27 @@ export function readLocation(hash: string): Location {
         ? { page, section: 'audit', auditObjectId: id.toLowerCase() } : { page, section: parts[1] }
     }
     if (page === 'subject-catalog') return { page: 'people', section: 'tags' }
+    if (page === 'paper-workbench') {
+      const params = new URLSearchParams(query)
+      const rawView = params.get('view')
+      const view: 'pending' | 'admitted' | 'all' = rawView === 'admitted' || rawView === 'all' ? rawView : 'pending'
+      const rawReturn = params.get('return') || ''
+      const returnHash = rawReturn.startsWith('#/') && !rawReturn.startsWith('#/paper-workbench') ? rawReturn : undefined
+      return {
+        page: 'paper-workbench',
+        ...(params.get('project') ? { projectId: params.get('project')! } : {}),
+        ...(params.get('group') ? { groupId: params.get('group')! } : {}),
+        ...(params.get('submission') ? { submissionId: params.get('submission')! } : {}),
+        workbench: {
+          ...(params.get('sheet') ? { sheetKey: params.get('sheet')! } : {}),
+          ...(params.get('page') ? { pageId: params.get('page')! } : {}),
+          ...(params.get('exception') ? { exceptionId: params.get('exception')! } : {}),
+          ...(params.get('batch') ? { batchId: params.get('batch')! } : {}),
+          view,
+          ...(returnHash ? { returnHash } : {}),
+        },
+      }
+    }
     if (page === 'exceptions' || page === 'objective-review') {
       const params = new URLSearchParams(query)
       const exceptionTab: 'anomalies' | 'objective' =

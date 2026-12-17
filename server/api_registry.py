@@ -60,6 +60,8 @@ def register_domain_routes(app):
     app.include_router(room_tags_router)
     from .scanner_workbench import router as scanner_workbench_router
     app.include_router(scanner_workbench_router)
+    from .paper_workbench import router as paper_workbench_router
+    app.include_router(paper_workbench_router)
     from .scanner_diagnostics import router as scanner_diagnostics_router
     app.include_router(scanner_diagnostics_router)
 

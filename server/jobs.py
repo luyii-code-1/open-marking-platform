@@ -118,12 +118,56 @@ def process_page(identifier,ownership=None):
             if uncertain:
                 page['external_mark_review']={'questions':uncertain.questions,'absent':uncertain.absent_uncertain}
                 put(db,'exceptions',{'batch_id':page['batch_id'],'page_id':identifier,'kind':'recognition','status':'open','reason':str(uncertain)})
+            from .candidate_numbers import scanner_student_index, valid_scan_number
+            from .statistics_sheet import uses_candidate_number
+            group = get(db, batch['group_id'], 'groups')
+            auto_diag = None
+            if page.get('review_upload') and page['side'] == 'front' and uses_candidate_number(template):
+                raw_cand = str(candidate or '').strip()
+                if not raw_cand or set(raw_cand) <= {'?'}:
+                    auto_diag = '准考证号未填涂（识读为空）'
+                elif '?' in raw_cand or not valid_scan_number(raw_cand, template):
+                    auto_diag = f'准考证号缺填或位数不符（当前识读：{raw_cand}）'
+                elif group:
+                    idx = scanner_student_index(db, group)
+                    if raw_cand not in idx:
+                        auto_diag = f'准考证号 {raw_cand} 未在全校学生库中匹配到'
+                    elif idx[raw_cand] is None:
+                        auto_diag = f'准考证号 {raw_cand} 对应多名学生档案，请核对'
+                    else:
+                        matched_student = idx[raw_cand]
+                        subject_id = group.get('subject_id')
+                        subject_gids = [g['id'] for g in find(db, 'groups', subject_id=subject_id)] if subject_id else [group['id']]
+                        occupied = next(
+                            (s for gid in subject_gids for s in find(db, 'submissions', group_id=gid)
+                             if (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == raw_cand)
+                             and (s.get('pages') or s.get('status') == 'absent')),
+                            None,
+                        )
+                        if occupied:
+                            occ_name = (occupied.get('student_snapshot') or {}).get('name') or matched_student.get('name') or raw_cand
+                            auto_diag = f'准考证号 {raw_cand}（{occ_name}）已有入库答卷（疑似重复扫描或他人误涂考号易名登记）'
+            if auto_diag:
+                page['auto_diagnosis'] = auto_diag
             put(db,'pages',page)
+            if page.get('review_upload'):
+                for exc in find(db, 'exceptions', page_id=identifier, status='open'):
+                    if exc.get('kind') == 'scan_quality' and exc.get('source') == 'scanner':
+                        ev = dict(exc.get('evidence') or {})
+                        if candidate is not None:
+                            ev['candidate_number'] = candidate
+                        if auto_diag:
+                            ev['auto_diagnosis'] = auto_diag
+                        cur_reason = str(exc.get('reason') or '').strip()
+                        if auto_diag and (not cur_reason or cur_reason == '扫描台已上传异常原图，待人工核查'):
+                            exc['reason'] = auto_diag
+                        elif page['side'] == 'back' and cur_reason == '扫描台已上传异常原图，待人工核查' and not ev.get('issues'):
+                            exc['reason'] = '随正面异常卷整张上传（背面原图，正面核对修正后自动配对入库）'
+                        exc['evidence'] = ev
+                        put(db, 'exceptions', exc)
             from .anomalies import check_candidate
             check_candidate(db,page)
-            from .candidate_numbers import scanner_student_index, valid_scan_number
             if page['side'] == 'front' and not page.get('excluded') and not page.get('review_upload') and valid_scan_number(candidate, template):
-                group = get(db, batch['group_id'], 'groups')
                 if group and not group.get('frozen') and group.get('template_id') == template['id']:
                     from .school import enroll_students_in_group
                     student = scanner_student_index(db, group).get(candidate)

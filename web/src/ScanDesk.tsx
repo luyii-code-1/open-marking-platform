@@ -627,7 +627,7 @@ export function ScanDesk(p: Props) {
                 核对并覆盖 ({latestOverwritableByCandidate.length})
               </Button>
             )}
-            {p.anonymous && pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
+            {pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
               onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>问题卷上传云端后处理 ({pendingReviewCount})</Button>}
             {statisticsProblems.length > 0 && (
               <Tooltip title="删除当前可处理的问题题卡记录以便重扫">
@@ -724,8 +724,8 @@ export function ScanDesk(p: Props) {
           <Space wrap size={6}>
             <Button size="small" icon={<ReloadOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('retry', selectedPapers)}>重新识别</Button>
-            {p.anonymous && <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
-              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>}
+            <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
+              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>
             <Button size="small" danger icon={<DeleteOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('exclude', selectedPapers)}>删除记录重扫</Button>
           </Space>
@@ -898,13 +898,28 @@ export function ScanDesk(p: Props) {
         </div>
       </Card>
 
+      {(() => {
+        const missingCandCount =
+          preflight?.operation === 'sendForReview' && !p.anonymous
+            ? preflight.eligibleItems.filter(it => {
+                const paper = p.papers.find(x => x.id === it.paperKey)
+                const cand = String(paper?.front?.candidate || '').trim()
+                const validLen = !p.candidateLength || cand.length === p.candidateLength
+                return !cand || cand.includes('?') || !/^\d+$/.test(cand) || !validLen
+              }).length
+            : 0
+        return (
       <Modal
         title={preflight ? `确认批量${opLabels[preflight.operation]}` : '确认操作'}
         open={confirmOpen}
         onCancel={() => !submittingBatch && setConfirmOpen(false)}
         onOk={() => void executeBatchConfirm().catch(() => {})}
         confirmLoading={submittingBatch}
-        okText={`执行（${preflight?.eligibleItems.length ?? 0} 张 / ${preflight?.eligibleFaces ?? 0} 面）`}
+        okText={
+          missingCandCount > 0
+            ? `确认强制上传（${preflight?.eligibleItems.length ?? 0} 张 / ${preflight?.eligibleFaces ?? 0} 面）`
+            : `执行（${preflight?.eligibleItems.length ?? 0} 张 / ${preflight?.eligibleFaces ?? 0} 面）`
+        }
         okButtonProps={{
           danger: preflight?.operation === 'exclude',
           icon: preflight?.operation === 'exclude' ? <CloseCircleOutlined /> : preflight?.operation === 'sendForReview' ? <AuditOutlined /> : <ReloadOutlined />,
@@ -920,6 +935,14 @@ export function ScanDesk(p: Props) {
               message={`作用域：${p.batchTitle}（${p.batchSpec}）`}
               description={`本次共选择 ${preflight.eligibleItems.length + preflight.skippedItems.length} 张纸：预计处理 ${preflight.eligibleItems.length} 张（共 ${preflight.eligibleFaces} 面），自动跳过 ${preflight.skippedItems.length} 张。`}
             />
+            {missingCandCount > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`未识别准考证号强制上传提醒（含 ${missingCandCount} 张无有效考号题卡）`}
+                description="确认强制上传后，本机报错详情与整张正反面原图将一同上报云端；上传后请前往管理后台「答题卡纠错台」对照原图手写姓名补录考号并入库。"
+              />
+            )}
             {preflight.operation === 'exclude' && (
               <Typography.Text type="secondary">
                 将删除所选扫描记录及对应本地原图；若为未批阅的已入库答卷，也会同步从云端移除。删除后可直接重新扫描。
@@ -940,6 +963,8 @@ export function ScanDesk(p: Props) {
           </Space>
         )}
       </Modal>
+        )
+      })()}
 
       <Modal
         title="确认覆盖重复准考证答卷"

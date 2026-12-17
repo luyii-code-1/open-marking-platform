@@ -229,8 +229,31 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
           {sendBlockedByIncomplete && <Alert type="warning" showIcon message="该题卡页面不完整（缺正面或背面），不允许上传云端，请删除后重扫整张题卡。" />}
-          {anonymous && canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
-            onClick={() => confirmFaceAction('sendForReview', '上传整张异常题卡原图到云端待审查？', '上传云端待审查', '将上传该张题卡全部扫描面原图，管理员在云端核查处理后再入库。')}>上传云端待审查</Button>}
+          {canSend && (() => {
+            const rawCand = String(paper.front?.candidate || '').trim()
+            const candLen = group.template.candidate_length
+            const missingValidCand = !anonymous && (!rawCand || rawCand.includes('?') || !/^\d+$/.test(rawCand) || (candLen != null && rawCand.length !== candLen))
+            return (
+              <Button
+                disabled={locked || !online}
+                icon={<AuditOutlined />}
+                onClick={() =>
+                  confirmFaceAction(
+                    'sendForReview',
+                    missingValidCand
+                      ? `该题卡未识别出有效准考证号（当前：${rawCand || '空白'}），确认强制上传云端？`
+                      : '上传整张异常题卡原图到云端待审查？',
+                    missingValidCand ? '确认强制上传' : '上传云端待审查',
+                    missingValidCand
+                      ? '确认后将连同扫描端错误详情强制上传整张题卡全部扫描面，管理员可在网页端「答题卡纠错台」核查原图补录考号并入库。'
+                      : '将上传该张题卡全部扫描面原图及本机诊断信息，管理员在网页端纠错台处理后再入库。',
+                  )
+                }
+              >
+                {missingValidCand ? '强制上传云端待审查' : '上传云端待审查'}
+              </Button>
+            )
+          })()}
           {canDelete && <Button danger disabled={locked || (paper.stage_group === 'uploaded' && !online)} icon={<DeleteOutlined />}
             onClick={() => confirmFaceAction('exclude', `删除第 ${paper.number} 张扫描记录？`,
               '确认删除', paper.stage_group === 'uploaded'
@@ -311,10 +334,23 @@ export function ScanPaperDrawer(props: DrawerProps) {
       return p.stage_group === 'blocked' && !p.conflict && isPaperCompleteForUpload(p) && !!f && !f.admitted && !f.synced && f.local_file_available !== false
     })
     if (!sendable.length) { message.warning('所选记录中没有页面完整且可送审云端的异常卷'); return }
+    const candLen = props.group.template.candidate_length
+    const missingCandCount = props.anonymous
+      ? 0
+      : sendable.filter(p => {
+          const c = String(p.front?.candidate || '').trim()
+          return !c || c.includes('?') || !/^\d+$/.test(c) || (candLen != null && c.length !== candLen)
+        }).length
     modal.confirm({
-      title: `批量上传 ${sendable.length} 张异常卷到云端待审查？`,
-      content: '仅页面完整的异常题卡会上传原图，管理员可在云端异常核查页继续处理。',
-      okText: '批量上传待审查',
+      title:
+        missingCandCount > 0
+          ? `批量强制上传 ${sendable.length} 张异常卷（含 ${missingCandCount} 张无有效准考证号）？`
+          : `批量上传 ${sendable.length} 张异常卷到云端待审查？`,
+      content:
+        missingCandCount > 0
+          ? '所选无考号或异常题卡将连同扫描端报错信息一并强制上传至云端，上传后可在网页端「答题卡纠错台」核查原图并补录考号入库。'
+          : '仅页面完整的异常题卡会连同本机诊断信息上传原图，管理员可在网页端「答题卡纠错台」继续处理。',
+      okText: missingCandCount > 0 ? '确认批量强制上传' : '批量上传待审查',
       onOk: async () => {
         setBatchBusy(true)
         try {

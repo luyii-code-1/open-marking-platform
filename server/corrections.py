@@ -256,6 +256,24 @@ def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
                 if issue.get('status') == 'open' and issue.get('kind') in ('scan_quality', 'recognition', 'wrong_paper'):
                     issue.update(status='resolved', resolution=note or '网页端人工核对修正', resolved_at=time.time())
                     put(db, 'exceptions', issue, current['id'])
+            # Companion back/front page uploaded together via pending_review without its own defects
+            for sibling in find(db, 'pages', batch_id=batch['id']):
+                if (
+                    sibling['id'] != identifier
+                    and not sibling.get('excluded')
+                    and not sibling.get('superseded')
+                    and sibling.get('sequence') == page.get('sequence')
+                    and sibling.get('status') == 'recognized'
+                    and not ((sibling.get('scanner_quality') or {}).get('issues'))
+                ):
+                    for sib_issue in find(db, 'exceptions', page_id=sibling['id']):
+                        if (
+                            sib_issue.get('status') == 'open'
+                            and sib_issue.get('kind') == 'scan_quality'
+                            and sib_issue.get('source') == 'scanner'
+                        ):
+                            sib_issue.update(status='resolved', resolution=note or '同卷正面已核对修正，伴随面同步放行', resolved_at=time.time())
+                            put(db, 'exceptions', sib_issue, current['id'])
         page['correction_reason']=note
         from .anomalies import check_candidate
         check_candidate(db,page,current['id'])

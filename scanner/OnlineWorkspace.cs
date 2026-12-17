@@ -1197,7 +1197,7 @@ internal static class OnlineWorkspace
             if(active.Any(f=>f.CloudReviewPending))
                 return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理", "", false, false);
             var rejected = detail.StartsWith("同步被服务器拒绝");
-            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "请在本机查看原图核对并修正后再上传", "", false, false);
+            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "可本地修正，或确认提醒后强制上传云端处理", "", false, false);
         }
 
         if (missingFace)
@@ -1214,11 +1214,11 @@ internal static class OnlineWorkspace
         var candidate = front?.Candidate ?? "";
         if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
         {
-            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符（需本地修正后方可上传）", "请核对原图并在本地更正准考证号后上传", "", false, false);
+            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "可本地更正考号，或确认提醒后强制上传云端纠错台", "", false, false);
         }
         if (!anonymous && hasSchoolDirectory && front is not null && !front.InSchoolDirectory)
         {
-            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "请核对原图更正考号或维护学生档案后再上传", "", false, false);
+            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "可本地更正考号，或强制上传云端纠错台", "", false, false);
         }
         if (!anonymous && subjectIndex is not null)
         {

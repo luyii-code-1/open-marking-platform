@@ -56,6 +56,25 @@ type Props = {
   onSwitchDesktop: () => void
 }
 
+const MOBILE_MARKING_ZOOM_KEY = 'omp-mobile-marking-zoom'
+const MOBILE_MARKING_STEP_KEY = 'omp-marking-step'
+
+function readSavedMobileZoom(): number {
+  try {
+    const v = Number(localStorage.getItem(MOBILE_MARKING_ZOOM_KEY))
+    if (Number.isFinite(v) && v >= 1 && v <= 4) return v
+  } catch {}
+  return 1
+}
+
+function readSavedMobileStep(): number {
+  try {
+    const v = Number(localStorage.getItem(MOBILE_MARKING_STEP_KEY))
+    if (Number.isFinite(v) && v >= 0.01 && v <= 50) return v
+  } catch {}
+  return 0.5
+}
+
 export function MobileMarking({ initialProjectId, initialTemplateId, initialQuestionId, onBack, onSwitchDesktop }: Props) {
   const workspace = useReviewWorkspace()
   const action = useAction()
@@ -81,14 +100,29 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const [regradeReason, setRegradeReason] = useState('')
   const [scoreText, setScoreText] = useState('')
   const [scoreError, setScoreError] = useState('')
-  const [step, setStep] = useState(0.5)
+  const [step, setStepState] = useState<number>(readSavedMobileStep)
+  const [rangeMin, setRangeMin] = useState<number | null>(null)
+  const [rangeMax, setRangeMax] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
   const [skipWarn, setSkipWarn] = useState(false)
   const [automatic, setAutomatic] = useState(true)
   const [presetsOpen, setPresetsOpen] = useState(true)
   const [osd, setOsd] = useState<{ text: string } | null>(null)
-  const [zoom, setZoom] = useState(1)
+  const [zoom, setZoomState] = useState<number>(readSavedMobileZoom)
+  function setStep(next: number) {
+    const clamped = Math.min(50, Math.max(0.01, Number(next) || 0.5))
+    setStepState(clamped)
+    try { localStorage.setItem(MOBILE_MARKING_STEP_KEY, String(clamped)) } catch {}
+  }
+  function setZoom(nextOrUpdater: number | ((prev: number) => number)) {
+    setZoomState(prev => {
+      const raw = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater
+      const clamped = Math.min(4, Math.max(1, Number(raw.toFixed(2))))
+      try { localStorage.setItem(MOBILE_MARKING_ZOOM_KEY, String(clamped)) } catch {}
+      return clamped
+    })
+  }
   const [contrast, setContrast] = useState(1)
   const [count, setCount] = useState(0)
   const [seconds, setSeconds] = useState(0)
@@ -299,7 +333,6 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setFeedback('')
     setError('')
     setSkipWarn(false)
-    setZoom(1)
     if (readingRef.current) {
       readingRef.current.scrollTop = 0
       readingRef.current.scrollLeft = 0
@@ -883,7 +916,12 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const activeSplitItem = isSplit ? (splitItems.find(it => it.id === activeSplitId) || splitItems[0]) : null
   const presetPts = activeSplitItem ? activeSplitItem.max_points : effectivePoints
   const presetStep = activeSplitItem ? (activeSplitItem.step ?? 0.5) : effectiveStep
-  const presets = question ? scorePresets(presetPts, Math.max(step, presetStep)).filter(n => !scoreInputError(String(n), presetPts, presetStep)) : []
+  const effMin = rangeMin != null ? Math.max(0, Math.min(presetPts, rangeMin)) : 0
+  const effMax = rangeMax != null ? Math.max(effMin, Math.min(presetPts, rangeMax)) : presetPts
+  const presets = question
+    ? scorePresets(presetPts, Math.max(step, presetStep), { min: effMin, max: effMax })
+        .filter(n => !scoreInputError(String(n), presetPts, presetStep))
+    : []
   const exceptionPending = isSplit ? !!splitValidation?.exceptionTriggered : isExceptionScoreInput(scoreText)
   const canSubmit = !!task && editable && !savingDraft && (exceptionPending || (isSplit ? !!splitValidation?.valid : (value !== null && !scoreError))) && !submitted.current
   const queueStatus = record?.status === 'queued' ? '评分已保存，等待服务器确认'
@@ -1388,8 +1426,16 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         <div className="m-adm-popup-body">
           <List>
             <List.Item
-              title="预设分值步进"
-              extra={<Stepper min={0.5} max={10} step={0.5} value={step} onChange={n => setStep(n || 0.5)} />}
+              title="预设分值步长"
+              extra={<Stepper min={0.5} max={50} step={0.5} value={step} onChange={n => setStep(n || 0.5)} />}
+            />
+            <List.Item
+              title="分值范围起点"
+              extra={<Stepper min={0} max={presetPts || 100} step={Math.max(step, presetStep)} value={rangeMin ?? 0} onChange={n => setRangeMin(typeof n === 'number' ? n : null)} />}
+            />
+            <List.Item
+              title="分值范围终点"
+              extra={<Stepper min={0} max={presetPts || 100} step={Math.max(step, presetStep)} value={rangeMax ?? (presetPts || 100)} onChange={n => setRangeMax(typeof n === 'number' ? n : null)} />}
             />
             <List.Item
               title="服务端确认后自动下一份"

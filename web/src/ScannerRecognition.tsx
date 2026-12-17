@@ -42,7 +42,11 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
     } finally { setSaving(false) }
   }
   return <Card size="small" title="识别结果" extra={face.review_editable && <Button size="small" icon={<EditOutlined />} disabled={!online || locked}
-    onClick={() => { const initial = snapshot(face); setBefore(initial); setDraft(initial) }}>手动修改</Button>}>
+    onClick={() => {
+      const initial = snapshot(face)
+      setBefore(initial)
+      setDraft({ ...initial, candidate_number: initial.candidate_number ? initial.candidate_number.replace(/\?/g, '') : null })
+    }}>手动修改</Button>}>
     <Space direction="vertical" size={8}>
       {front && !anonymous && <span>准考证号　{face.candidate || '未识读'} {face.student_name}</span>}
       {front && attendance && <span>缺考标记　{face.absent == null ? '待核对' : face.absent ? '缺考' : '未标缺考'}</span>}
@@ -63,7 +67,7 @@ export function ScannerRecognition({ face, questions, anonymous, attendance, onl
       okButtonProps={{disabled:locked || !online || !face.review_editable}}>
       {draft && <Form layout="vertical" disabled={saving}>
         {front && !anonymous && <Form.Item label="准考证号"><Input aria-label="更正准考证号" inputMode="numeric" value={draft.candidate_number ?? ''}
-          onChange={e => setDraft({...draft,candidate_number:e.target.value.trim()})}/></Form.Item>}
+          onChange={e => setDraft({...draft,candidate_number:e.target.value.replace(/[^\d]/g, '')})}/></Form.Item>}
         {front && attendance && <Form.Item label="缺考标记"><Select aria-label="更正缺考标记" value={draft.absent_mark ?? undefined}
           options={[{value:false,label:'未标缺考'},{value:true,label:'缺考'}]} onChange={v => setDraft({...draft,absent_mark:v})}/></Form.Item>}
         <div className="scan-choice-editor">{rows.map(q => {

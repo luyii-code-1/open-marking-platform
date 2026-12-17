@@ -8,7 +8,7 @@ import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { trafficView, lessonPath, markingPath, objectiveReviewPath, scannerPath } from './examNavigation'
+import { trafficView, lessonPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath } from './examNavigation'
 import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { SessionActivity } from './SessionActivity'
@@ -22,6 +22,7 @@ import './styles.css'
 
 const { Text } = Typography
 const SiteTraffic = loadPage(() => import('./SiteTraffic'))
+const PaperWorkbench = loadPage(() => import('./PaperWorkbench'))
 const Dashboard = loadPage(() => import('./Dashboard').then(module => ({ default: module.Dashboard })))
 const Exams = loadPage(() => import('./Exams').then(module => ({ default: module.Exams })))
 const Marking = loadPage(() => import('./Marking').then(module => ({ default: module.Marking })))
@@ -61,12 +62,33 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         <SiteTraffic view={trafficView(location.section)} onView={view => navigate('#/site-traffic/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
     </>
   }
+  if (location.page === 'paper-workbench') {
+    if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 答题卡异常与纠错工作台" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
+    return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
+      <PaperWorkbench
+        initialProjectId={location.projectId}
+        initialGroupId={location.groupId}
+        initialSubmissionId={location.submissionId}
+        initialSheetKey={location.workbench?.sheetKey}
+        initialPageId={location.workbench?.pageId}
+        initialExceptionId={location.workbench?.exceptionId}
+        initialBatchId={location.workbench?.batchId}
+        initialView={location.workbench?.view}
+        returnHash={location.workbench?.returnHash}
+        onExit={target => navigate(target && target.startsWith('#/') ? target : '#/exceptions')}
+        onSyncUrl={next => {
+          const nextHash = paperWorkbenchPath(next)
+          if (window.location.hash !== nextHash) navigate(nextHash, true)
+        }}
+      />
+    </>
+  }
   const items = [
     { key: 'dashboard', icon: <ApartmentOutlined />, label: '工作概览' },
     { type: 'group' as const, key: 'work', label: '考试工作', children: [
       ...(management ? [{key:'scanner',icon:<ScanOutlined/>,label:'扫描台'},{ key: 'exams', icon: <BookOutlined />, label: '考试项目' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '教师制卡审核' }] : []),
       ...(!management ? [{ key: 'marking', icon: <AuditOutlined />, label: '阅卷中心' },{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '制卡中心' }] : []),
-      ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }] : []),
+      ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }, { key: 'paper-workbench', icon: <ScanOutlined />, label: '答题卡纠错台' }] : []),
       { key: 'results', icon: <BarChartOutlined />, label: '成绩总览' },
       ...(management && user.role==='admin' ? [{key:'conversions',icon:<ReadOutlined/>,label:'赋分方案'}] : []),
     ] },

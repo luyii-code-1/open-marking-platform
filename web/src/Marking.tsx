@@ -20,6 +20,25 @@ import { MarkingExceptionReport } from './MarkingExceptionReport'
 import { FullSheetViewer } from './FullSheetViewer'
 import { questionSection } from './subjectSections'
 
+const MARKING_ZOOM_KEY = 'omp-marking-zoom'
+const MARKING_STEP_KEY = 'omp-marking-step'
+
+function readSavedMarkingZoom(): number {
+  try {
+    const v = Number(localStorage.getItem(MARKING_ZOOM_KEY))
+    if (Number.isFinite(v) && v >= 0.5 && v <= 4) return v
+  } catch {}
+  return 1
+}
+
+function readSavedMarkingStep(): number {
+  try {
+    const v = Number(localStorage.getItem(MARKING_STEP_KEY))
+    if (Number.isFinite(v) && v >= 0.01 && v <= 50) return v
+  } catch {}
+  return 0.5
+}
+
 export function Marking({ admin, groupId, initialProjectId, initialTemplateId, initialQuestionId, onExit }: { admin: boolean; groupId?: string; initialProjectId?:string; initialTemplateId?: string; initialQuestionId?: string; onExit?: (projectId?:string) => void }) {
   const workspace=useReviewWorkspace()
   const action=useAction(),busy=action.busy
@@ -42,7 +61,24 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const isSplit = splitItems.length >= 1
   const splitValidation = isSplit ? validateSplitScores(splitItems, subScoresText) : null
   const value = isSplit ? (splitValidation?.total ?? null) : (scoreText.trim()!==''&&Number.isFinite(Number(scoreText))?Number(scoreText):null)
-  const [step, setStep] = useState(.5), [error, setError] = useState(''), [skipWarn, setSkipWarn] = useState(false), [automatic, setAutomatic] = useState(true), [osd, setOsd] = useState<{text:string}|null>(null), [zoom, setZoom] = useState(1), [contrast, setContrast] = useState(1)
+  const [step, setStepState] = useState<number>(readSavedMarkingStep)
+  const [rangeMin, setRangeMin] = useState<number | null>(null)
+  const [rangeMax, setRangeMax] = useState<number | null>(null)
+  const [error, setError] = useState(''), [skipWarn, setSkipWarn] = useState(false), [automatic, setAutomatic] = useState(true), [osd, setOsd] = useState<{text:string}|null>(null)
+  const [zoom, setZoomState] = useState<number>(readSavedMarkingZoom), [contrast, setContrast] = useState(1)
+  function setStep(next: number) {
+    const clamped = Math.min(50, Math.max(0.01, Number(next) || 0.5))
+    setStepState(clamped)
+    try { localStorage.setItem(MARKING_STEP_KEY, String(clamped)) } catch {}
+  }
+  function updateZoom(nextOrUpdater: number | ((prev: number) => number)) {
+    setZoomState(prev => {
+      const raw = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater
+      const clamped = Math.min(4, Math.max(0.5, Number(raw.toFixed(2))))
+      try { localStorage.setItem(MARKING_ZOOM_KEY, String(clamped)) } catch {}
+      return clamped
+    })
+  }
   const started = useRef(Date.now()), [count, setCount] = useState(0), [seconds, setSeconds] = useState(0), { message, modal } = App.useApp()
   const historyVersion=useRef(0),historyContext=useRef('');historyContext.current=`${templateId}:${questionId}`
   const progress=useResource<Row>(templateId&&questionId?`/review-progress?template_id=${templateId}&question_id=${questionId}`:null,{} as Row)
@@ -109,7 +145,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       const st = typeof row.task.pool_step === 'number' ? row.task.pool_step : row.question.step
       setScoreText(text);setScoreError(text?scoreInputError(text,pts,st):'')
     }
-    setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0});setZoom(1)
+    setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0})
   }
   function clearTask(){clearQuickTimer();++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setSubScoresText({});setActiveSplitId('');setScoreError('');setSkipWarn(false);setSaveState('')}
   function showReported(id:string){
@@ -457,9 +493,9 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     {task&&question?<main className="marking-layout">
       <section className="marking-image-panel" aria-label="作答图像区">
         <div className="marking-image-toolbar"><strong>第 {effectiveLabel} 题</strong><Space size={4}>
-          <Button type="text" aria-label="缩小作答" icon={<ZoomOutOutlined/>} onClick={()=>{setZoom(z=>Math.max(.5,z-.25));refocusScore()}}/>
-          <Button type="text" title="适应窗口" onClick={()=>{setZoom(1);setPan({x:0,y:0});refocusScore()}}>{Math.round(zoom*100)}%</Button>
-          <Button type="text" aria-label="放大作答" icon={<ZoomInOutlined/>} onClick={()=>{setZoom(z=>Math.min(4,z+.25));refocusScore()}}/>
+          <Button type="text" aria-label="缩小作答" icon={<ZoomOutOutlined/>} onClick={()=>{updateZoom(z=>z-.25);refocusScore()}}/>
+          <Button type="text" title="复位为 100%（全局保存当前缩放）" onClick={()=>{updateZoom(1);setPan({x:0,y:0});refocusScore()}}>{Math.round(zoom*100)}%</Button>
+          <Button type="text" aria-label="放大作答" icon={<ZoomInOutlined/>} onClick={()=>{updateZoom(z=>z+.25);refocusScore()}}/>
           <Checkbox checked={contrast>1} onChange={e=>{setContrast(e.target.checked?1.5:1);refocusScore()}}>优化显示</Checkbox>
         </Space></div>
         <div className="answer-viewport" onPointerDown={e=>{drag.current={x:e.clientX,y:e.clientY,px:pan.x,py:pan.y};e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{const d=drag.current;if(d)setPan({x:d.px+e.clientX-d.x,y:d.py+e.clientY-d.y})}} onPointerUp={()=>{drag.current=null;refocusScore()}} onPointerCancel={()=>drag.current=null}>
@@ -546,13 +582,75 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
             const activeItem = isSplit ? (splitItems.find(it => it.id === activeSplitId) || splitItems[0]) : null
             const presetPts = activeItem ? activeItem.max_points : effectivePoints
             const presetStep = activeItem ? (activeItem.step ?? 0.5) : effectiveStep
+            const effectiveInterval = Math.max(step, presetStep)
+            const effMin = rangeMin != null ? Math.max(0, Math.min(presetPts, rangeMin)) : 0
+            const effMax = rangeMax != null ? Math.max(effMin, Math.min(presetPts, rangeMax)) : presetPts
+            const isCustomRange = effMin > 0 || effMax < presetPts
+            const allPointsInRange = scorePresets(presetPts, effectiveInterval, { min: effMin, max: effMax })
+              .filter(n => !scoreInputError(String(n), presetPts, presetStep))
             const activeVal = activeItem
               ? (subScoresText[activeItem.id]?.trim() !== '' && Number.isFinite(Number(subScoresText[activeItem.id])) ? Number(subScoresText[activeItem.id]) : null)
               : value
             return (
               <>
-                <div className="score-presets" aria-label="预设分值">
-                  {scorePresets(presetPts, Math.max(step, presetStep)).filter(n => !scoreInputError(String(n), presetPts, presetStep)).map(n => (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 12, padding: '4px 6px', background: '#f8fafc', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                  <Space size={4} wrap>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>步长</Typography.Text>
+                    {[0.5, 1, 2, 5].filter(s => s >= presetStep && s <= Math.max(presetPts, presetStep)).map(s => (
+                      <Tag
+                        key={s}
+                        color={Math.abs(effectiveInterval - s) < 1e-6 ? 'blue' : undefined}
+                        style={{ cursor: 'pointer', marginInlineEnd: 0, paddingInline: 5 }}
+                        onClick={() => setStep(s)}
+                      >
+                        {s}
+                      </Tag>
+                    ))}
+                    <InputNumber
+                      size="small"
+                      aria-label="自定义步长"
+                      min={presetStep}
+                      max={Math.max(presetStep, presetPts)}
+                      step={presetStep}
+                      value={effectiveInterval}
+                      style={{ width: 62 }}
+                      onChange={n => { if (typeof n === 'number' && n > 0) setStep(n) }}
+                    />
+                  </Space>
+                  <Space size={3} wrap>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>范围</Typography.Text>
+                    <InputNumber
+                      size="small"
+                      aria-label="分卡起始分"
+                      placeholder="0"
+                      min={0}
+                      max={presetPts}
+                      step={effectiveInterval}
+                      value={rangeMin ?? 0}
+                      style={{ width: 56 }}
+                      onChange={n => setRangeMin(typeof n === 'number' ? n : null)}
+                    />
+                    <span>~</span>
+                    <InputNumber
+                      size="small"
+                      aria-label="分卡结束分"
+                      placeholder={String(presetPts)}
+                      min={0}
+                      max={presetPts}
+                      step={effectiveInterval}
+                      value={rangeMax ?? presetPts}
+                      style={{ width: 56 }}
+                      onChange={n => setRangeMax(typeof n === 'number' ? n : null)}
+                    />
+                    {isCustomRange && (
+                      <Button size="small" type="link" style={{ paddingInline: 2, height: 22 }} onClick={() => { setRangeMin(null); setRangeMax(null) }}>
+                        全显
+                      </Button>
+                    )}
+                  </Space>
+                </div>
+                <div className="score-presets" aria-label={`预设分值（共 ${allPointsInRange.length} 项）`}>
+                  {allPointsInRange.map(n => (
                     <Button
                       key={n}
                       type={activeVal === n ? 'primary' : 'default'}
@@ -650,7 +748,20 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <Button loading={progress.loading} disabled={workspace.offline} onClick={progress.reload}>刷新</Button>
     </Drawer>
     <Drawer title="阅卷设置" width={360} open={settingsOpen} onClose={()=>setSettingsOpen(false)}>
-      <Space direction="vertical" size={20} style={{width:'100%'}}><label>评分步进 <InputNumber aria-label="评分步进" min={.01} max={10} value={step} onChange={n=>setStep(n||.5)}/></label><Typography.Text type="secondary">预设分值只填入给分框，按 Enter 或“评分”后提交。</Typography.Text>
+      <Space direction="vertical" size={16} style={{width:'100%'}}>
+        <label style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+          <span>评分步长</span>
+          <InputNumber aria-label="评分步进" min={.01} max={50} step={.5} value={step} onChange={n=>setStep(n||.5)}/>
+        </label>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
+          <span>分卡显示范围</span>
+          <Space size={4}>
+            <InputNumber aria-label="最低显示分" placeholder="0" min={0} max={effectivePoints||100} value={rangeMin} onChange={n=>setRangeMin(typeof n==='number'?n:null)} style={{width:76}}/>
+            <span>~</span>
+            <InputNumber aria-label="最高显示分" placeholder={String(effectivePoints||100)} min={0} max={effectivePoints||100} value={rangeMax} onChange={n=>setRangeMax(typeof n==='number'?n:null)} style={{width:76}}/>
+          </Space>
+        </div>
+        <Typography.Text type="secondary">范围内所有合法分数点将全部展示，不自动截断；图像缩放倍率（当前 {Math.round(zoom*100)}%）已全局自动记忆，切换下一份或下一题均保持不变。</Typography.Text>
       {admin&&group&&subject&&project&&<Button href={examPath({projectId:project.id,subjectId:subject.id,gradeId:group.grade_id,groupId:group.id,section:'marking'})}>阅卷分配</Button>}</Space>
     </Drawer>
     <MarkingExceptionReport taskId={reportTaskId} defaultCategory={reportQuickTrigger ? reviewExceptionOptions[0]?.value : undefined} quickSubmit={reportQuickTrigger} onClose={()=>{setReportTaskId('');setReportQuickTrigger(false)}} onReported={showReported}

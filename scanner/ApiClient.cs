@@ -260,7 +260,12 @@ public sealed partial class ApiClient : IDisposable
         }catch{result.Dispose();throw;}
     }
 
-    public async Task<JsonElement> Upload(PageRow page, CancellationToken cancel = default, bool pendingReview = false)
+    public async Task<JsonElement> Upload(
+        PageRow page,
+        CancellationToken cancel = default,
+        bool pendingReview = false,
+        string? scannerError = null,
+        string? scannerRecognition = null)
     {
         await EnsureIdentity(cancel);
         using var content = new MultipartFormDataContent();
@@ -272,6 +277,8 @@ public sealed partial class ApiClient : IDisposable
         content.Add(new StringContent(page.Side), "side");
         content.Add(new StringContent(page.QualityJson), "quality_report");
         if(pendingReview)content.Add(new StringContent("true"),"pending_review");
+        if(!string.IsNullOrWhiteSpace(scannerError))content.Add(new StringContent(scannerError.Trim()),"scanner_error");
+        if(!string.IsNullOrWhiteSpace(scannerRecognition))content.Add(new StringContent(scannerRecognition),"scanner_recognition");
         content.Add(new StringContent(page.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)), "sequence");
         using var response = await _http.PostAsync($"scan-batches/{page.BatchId}/pages", content, cancel);
         return await Read(response, cancel);

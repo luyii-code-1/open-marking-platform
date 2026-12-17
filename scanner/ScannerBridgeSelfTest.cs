@@ -479,7 +479,9 @@ internal static class ScannerBridgeSelfTest
         foreach(var duplex in new[]{false,true})
         {
             var options=ScannerService.CaptureOptions(device,paper,true,duplex);
-            Check(options.Dpi==300&&options.BitDepth==BitDepth.Color,"TWAIN default exam capture must use 300 dpi color.");
+            Check(options.Dpi==300&&options.BitDepth==BitDepth.Grayscale,"TWAIN default exam capture must use 300 dpi grayscale.");
+            var colorOptions=ScannerService.CaptureOptions(device,paper,true,duplex,new(Color:"color"));
+            Check(colorOptions.BitDepth==BitDepth.Color,"Explicit color capture option was not applied.");
             Check(options.TwainOptions.Dsm==discovery.TwainOptions.Dsm&&options.TwainOptions.TransferMode==TwainTransferMode.Memory,"Capture and discovery must share the x86 DSM and memory transfer by default.");
             var nativeOptions=ScannerService.CaptureOptions(device,paper,true,duplex,new(TransferMode:"native"));
             Check(nativeOptions.TwainOptions.TransferMode==TwainTransferMode.Native,"Explicit native transfer fallback was not applied.");
@@ -559,7 +561,7 @@ internal static class ScannerBridgeSelfTest
                 Check(ClientUpdate.CompareVersions("0.1.18",true,"test").Comparison=="unconfirmed","Non-numeric manifest version was not marked unconfirmed.");
                 Check(ClientUpdate.CompareVersions("0.1.18",false,null).Comparison=="unconfirmed","Unpublished release was not marked unconfirmed.");
                 Check(controller.ScanSettings.Dpi==300,"Legacy resolution was not migrated to standard quality.");
-                Check(controller.ScanSettings.Color=="color","Legacy default scan settings must migrate to exam default color mode.");
+                Check(controller.ScanSettings.Color=="gray","Legacy default scan settings must migrate to exam default grayscale mode.");
                 Check(controller.ScanSettings.JpegQuality==90,"Legacy default scan settings must migrate to exam default JPEG quality 90.");
                 Check(controller.ScanSettings.EffectiveStatisticsPreset is { Dpi: 300, Color: "gray", JpegQuality: 60 },
                     "Statistics preset must default to 300 DPI grayscale Q60.");

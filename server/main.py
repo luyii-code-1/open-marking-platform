@@ -577,9 +577,19 @@ def pages(identifier:str,response:Response,current=Depends(scan_admin)):
 
 @app.post('/api/v1/scan-batches/{identifier}/pages')
 def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side:str=Form(),sequence:int=Form(),
-                quality_report:str=Form('{}'),pending_review:bool=Form(False),current=Depends(scan_admin)):
+                quality_report:str=Form('{}'),pending_review:bool=Form(False),
+                scanner_error:str=Form(''),scanner_recognition:str=Form(''),current=Depends(scan_admin)):
     from .scan_quality import parse,ISSUES
     quality=parse(quality_report)
+    clean_scanner_error=(scanner_error or '').strip()[:600]
+    client_report=None
+    if scanner_recognition and len(scanner_recognition)<=65536:
+        try:
+            parsed_rec=json.loads(scanner_recognition)
+            if isinstance(parsed_rec,dict):
+                client_report={k:parsed_rec[k] for k in ('candidate_number','absent_mark','selections','error','warnings') if k in parsed_rec}
+        except Exception:
+            client_report=None
     from uuid import UUID
     try: capture_id=str(UUID(capture_id))
     except ValueError: raise HTTPException(422,'采集编号无效')
@@ -602,8 +612,6 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         if batch['status']=='paired' or (batch['status']=='frozen' and not pending_review):
             raise HTTPException(409,'批次已冻结或已确认')
         template=require(db,batch['template_id'],'templates')
-        if pending_review and statistics_sheet.uses_candidate_number(template):
-            raise HTTPException(422,'无正常准考证号识读结果的题卡禁止上传云端，请在扫描端本地核对修正后再上传')
         try:image,value=paper.decode(data,template)
         except ValueError as error:raise HTTPException(422,str(error))
         if side=='back' and template['sides']==1: raise HTTPException(422,'单面题卡不需要背面')
@@ -614,17 +622,37 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         writable(db,'scan-batches',batch)
         page={'id':capture_id,'batch_id':identifier,'side':side,'sequence':sequence,'sha256':digest,'status':'received','candidate_number':None,'image_url':f'/api/v1/pages/{capture_id}/image'}
         if quality:page['scanner_quality']=quality
+        if clean_scanner_error:page['scanner_error']=clean_scanner_error
+        if client_report:page['scanner_report']=client_report
         has_quality_issues=bool(quality and quality['issues'])
         if pending_review or has_quality_issues:
             if pending_review:page['review_upload']=True
             batch['status']='frozen'
             put(db,'scan-batches',batch,current['id'])
             review_reasons=[ISSUES[i] for i in quality['issues']] if has_quality_issues else []
+            if clean_scanner_error and clean_scanner_error not in review_reasons:
+                review_reasons.append(clean_scanner_error)
+            elif client_report and side=='front' and statistics_sheet.uses_candidate_number(template):
+                raw_cand=str(client_report.get('candidate_number') or '').strip()
+                if not raw_cand or set(raw_cand)<={'?'}:
+                    review_reasons.append('扫描端识别：准考证号未填涂（空白）')
+                elif '?' in raw_cand:
+                    review_reasons.append(f'扫描端识别：准考证号缺填或存疑（{raw_cand}）')
             if duplicate_slot:review_reasons.append('同一面和序号已采集，请确认需保留的原图')
+            default_reason=(
+                '随正面异常卷整张上传（背面原图，正面核对修正后自动配对入库）'
+                if pending_review and side=='back' and not has_quality_issues and not duplicate_slot
+                else '扫描台已上传异常原图，待人工核查'
+            )
+            evidence_payload={
+                **(quality or {}),
+                **({'scanner_error':clean_scanner_error} if clean_scanner_error else {}),
+                **({'scanner_report':client_report} if client_report else {}),
+            }
             put(db,'exceptions',{'batch_id':identifier,'group_id':batch['group_id'],'page_id':capture_id,
                 'kind':'scan_quality','source':'scanner','status':'open',
-                'reason':'；'.join(review_reasons) or '扫描台已上传异常原图，待人工核查',
-                **({'evidence':quality} if quality else {})},current['id'])
+                'reason':'；'.join(review_reasons) or default_reason,
+                **({'evidence':evidence_payload} if evidence_payload else {})},current['id'])
         if duplicate_slot or (pending_review and quality and {'wrong_paper','multiple_qr'}.intersection(quality['issues'])):
             page['status']='quarantined'
         status=200

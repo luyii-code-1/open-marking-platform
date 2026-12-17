@@ -11,7 +11,7 @@ import { ErrorNotice } from './EntityTable'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
 import { ObjectiveReview, ObjectiveSubmissionQuickDrawer } from './ObjectiveReview'
 import { useReviewWorkspace } from './ReviewWorkspace'
-import { cardScopeLabel, examPath, unassignedGrade } from './examNavigation'
+import { cardScopeLabel, examPath, paperWorkbenchPath, unassignedGrade } from './examNavigation'
 import { HierarchyPicker } from './HierarchyPicker'
 import { EMPTY_REVIEW_RECORD_FILTERS, buildPoolRouteHash } from './reviewRecordsModel'
 import { reviewExceptionLabel, reviewExceptionOptions } from './reviewExceptionCategories'
@@ -49,6 +49,12 @@ function formatEvidenceLines(evidence: unknown): string[] {
   if (!evidence || typeof evidence !== 'object') return []
   const ev = evidence as Record<string, unknown>
   const lines: string[] = []
+  if (typeof ev.scanner_error === 'string' && ev.scanner_error.trim()) {
+    lines.push(`扫描端上报错误：${ev.scanner_error.trim()}`)
+  }
+  if (typeof ev.auto_diagnosis === 'string' && ev.auto_diagnosis.trim()) {
+    lines.push(`系统诊断结论：${ev.auto_diagnosis.trim()}`)
+  }
   if (Array.isArray(ev.issues)) {
     const names = ev.issues.map(code => qualityIssueLabels[String(code)] || String(code))
     lines.push(names.length ? `检测问题：${names.join('、')}` : '纸张物理质检：未发现图像质量缺陷')
@@ -408,6 +414,15 @@ export function Exceptions({
           <Select allowClear placeholder="全部异常类别" style={{ minWidth: 150 }} value={category}
             options={[...reviewExceptionOptions, { value: 'unclassified', label: '未分类' }]}
             onChange={value => { setCategory(value); setSelected([]) }} />
+          <Button
+            type="primary"
+            href={paperWorkbenchPath({
+              groupId: group || undefined,
+              returnHash: window.location.hash || '#/exceptions',
+            })}
+          >
+            答题卡异常与易名纠错工作台
+          </Button>
           <Button onClick={() => download(`/exports/exceptions?${queryParams}`, '异常核查.csv').catch(e => message.error(e.message))}>
             导出
           </Button>
@@ -487,15 +502,33 @@ export function Exceptions({
             {
               title: '操作',
               render: (_: unknown, row) => (
-                <Button
-                  onClick={() => {
-                    setDetailId(row.id)
-                    setResolution(row.resolution || '')
-                    selectReviewAction()
-                  }}
-                >
-                  查看与处理
-                </Button>
+                <Space size={6} wrap>
+                  {row.kind !== 'exception' && (
+                    <Button
+                      type="primary"
+                      ghost
+                      href={paperWorkbenchPath({
+                        groupId: row.group_id || group || undefined,
+                        exceptionId: row.id,
+                        pageId: row.page_id || undefined,
+                        submissionId: row.submission_id || undefined,
+                        batchId: row.batch_id || undefined,
+                        returnHash: window.location.hash || '#/exceptions',
+                      })}
+                    >
+                      工作台纠错
+                    </Button>
+                  )}
+                  <Button
+                    onClick={() => {
+                      setDetailId(row.id)
+                      setResolution(row.resolution || '')
+                      selectReviewAction()
+                    }}
+                  >
+                    查看与处理
+                  </Button>
+                </Space>
               ),
             },
           ]}
@@ -688,9 +721,18 @@ export function Exceptions({
                   <Button
                     type="primary"
                     disabled={busy}
-                    onClick={() => setWebCorrectionOpen(true)}
+                    href={paperWorkbenchPath({
+                      projectId: scope?.project_id || undefined,
+                      groupId: effectiveGroupId || undefined,
+                      exceptionId: item?.id || undefined,
+                      pageId: effectivePageId || undefined,
+                      submissionId: effectiveSubmissionId || undefined,
+                      batchId: effectiveBatchId || undefined,
+                      returnHash: window.location.hash || '#/exceptions',
+                    })}
+                    onClick={() => setDetailId('')}
                   >
-                    打开纠错工作台
+                    进入独立纠错工作台
                   </Button>
                 )}
 

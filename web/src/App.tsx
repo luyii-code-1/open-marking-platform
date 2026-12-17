@@ -45,6 +45,7 @@ export function App() {
       void import('./AuthenticatedApp')
       if (!initialPage || initialPage === 'dashboard') void import('./Dashboard')
       else if (initialPage === 'exams') void import('./Exams')
+      else if (initialPage === 'paper-workbench') void import('./PaperWorkbench')
     }
   }, [authToken, platform])
   useEffect(()=>{

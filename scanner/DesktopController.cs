@@ -1075,8 +1075,6 @@ public sealed class DesktopController : IDisposable
                 return State(args);
             case "sendForReview":
                 var reviewBatch=Batch(Text(args,"batch_id"));
-                if(!IsAnonymousBatch(reviewBatch))
-                    throw new InvalidOperationException("无正常准考证号的题卡禁止上传云端待审查，请在本地核对修正准考证号后再上传。");
                 var allReviewPages=_queue.Pages(reviewBatch.Id);
                 var reviewPage=allReviewPages.First(p=>p.CaptureId==Text(args,"page_id"));
                 var completeSheetPages=ResolveCompleteSheetPagesForReview(reviewBatch,allReviewPages,[reviewPage],null);
@@ -2627,6 +2625,63 @@ public sealed class DesktopController : IDisposable
         return toUpload;
     }
 
+    private (string? ErrorSummary, string? CompactRecognition) BuildPageScannerReport(BatchRow batch, PageRow page)
+    {
+        var reasons = new List<string>();
+        if (!string.IsNullOrWhiteSpace(page.Error)) reasons.Add(page.Error.Trim());
+        if (reasons.Count == 0 && page.Side == "front" && !string.IsNullOrWhiteSpace(batch.Error)
+            && !batch.Error.StartsWith("原图已送交", StringComparison.Ordinal))
+        {
+            reasons.Add(batch.Error.Trim());
+        }
+
+        string? compactJson = null;
+        if (!string.IsNullOrWhiteSpace(page.RecognitionJson) && page.RecognitionJson != "{}")
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(page.RecognitionJson);
+                var root = doc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    var cand = Text(root, "candidate_number");
+                    if (page.Side == "front" && !batch.StatisticsSheet)
+                    {
+                        var issue = CandidateIssue(batch, cand);
+                        if (!string.IsNullOrWhiteSpace(issue) && !reasons.Contains(issue))
+                            reasons.Add(issue);
+                        else if (cand.Length > 0 && !cand.Contains('?') && _packages.TryGetValue(batch.ProjectId, out var pkg)
+                                 && pkg.TryGetProperty("groups", out var groupsEl))
+                        {
+                            var grp = groupsEl.EnumerateArray().FirstOrDefault(g => Text(g, "id") == batch.GroupId);
+                            if (grp.ValueKind == JsonValueKind.Object)
+                            {
+                                var dir = OnlineWorkspace.ReadRoster(grp);
+                                if (dir.Count > 0 && !dir.ContainsKey(cand))
+                                    reasons.Add($"准考证号 {cand} 未在全校学生库中匹配到");
+                                else if (grp.TryGetProperty("confirmed_candidates", out var conf)
+                                         && conf.ValueKind == JsonValueKind.Array
+                                         && conf.EnumerateArray().Any(x => x.GetString() == cand))
+                                    reasons.Add($"准考证号 {cand} 与云端已入库答卷重复（疑似重扫或他人误涂易名登记）");
+                            }
+                        }
+                    }
+
+                    var payload = new Dictionary<string, JsonElement>();
+                    if (root.TryGetProperty("candidate_number", out var cEl)) payload["candidate_number"] = cEl.Clone();
+                    if (root.TryGetProperty("absent_mark", out var aEl)) payload["absent_mark"] = aEl.Clone();
+                    if (root.TryGetProperty("selections", out var sEl)) payload["selections"] = sEl.Clone();
+                    if (reasons.Count > 0) payload["error"] = JsonSerializer.SerializeToElement(string.Join("；", reasons));
+                    compactJson = JsonSerializer.Serialize(payload);
+                }
+            }
+            catch { }
+        }
+
+        var summary = reasons.Count > 0 ? string.Join("；", reasons.Distinct()) : null;
+        return (summary, compactJson);
+    }
+
     private async Task SendPagesForReviewAsync(BatchRow batch,IReadOnlyList<PageRow> pages,CancellationToken cancel)
     {
         var api=_api;
@@ -2650,12 +2705,13 @@ public sealed class DesktopController : IDisposable
             var submitted=false;
             foreach(var page in pages)
             {
-                var receipt=await api.Upload(page,cancel,pendingReview:true);
+                var (errSummary, recSnapshot) = BuildPageScannerReport(batch, page);
+                var receipt=await api.Upload(page,cancel,pendingReview:true,scannerError:errSummary,scannerRecognition:recSnapshot);
                 if(Text(receipt,"id")!=page.CaptureId)throw new InvalidDataException("云端回执与扫描面不一致。");
                 _queue.PageReceived(page.CaptureId,true);
                 if(!submitted)
                 {
-                    Freeze(batch,"原图已送交管理员核查，处理后刷新服务端状态。");
+                    Freeze(batch,"原图与诊断信息已送交云端工作台核查，处理后刷新服务端状态。");
                     submitted=true;
                 }
             }
@@ -3316,11 +3372,7 @@ public sealed class DesktopController : IDisposable
                         }
                         else if(operation=="sendForReview")
                         {
-                            if(!IsAnonymousBatch(batch))
-                            {
-                                itemStatus="skipped";itemReason="需准考证号的题卡禁止直接上传云端待审查，请在本地修正考号后上传";
-                            }
-                            else if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("送人工核查需要在线连接服务器。");
+                            if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("送人工核查需要在线连接服务器。");
                             if(selectedPages.All(p=>p.Status=="excluded"))
                             {
                                 itemStatus="skipped";itemReason="已排除页不送人工核查";

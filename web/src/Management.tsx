@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Card, Col, Row as AntRow, Space, Statistic, Tabs, Typography } from 'antd'
+import { Button } from './Button'
 import { readExamContext, rememberExamContext } from './examNavigation'
 import { loadPage } from './loadPage'
 import { useResource } from './api'
@@ -118,7 +119,22 @@ export function Scans({
   const resolvedKey = items.some(i => i.key === currentTab) ? currentTab : items[0].key
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <Card size="small">
+      <Card
+        size="small"
+        extra={
+          <Button
+            size="small"
+            type="primary"
+            href={`#/paper-workbench?${new URLSearchParams({
+              ...(projectId ? { project: projectId } : {}),
+              ...(group ? { group } : {}),
+              ...(window.location.hash.startsWith('#/') ? { return: window.location.hash } : {}),
+            })}`}
+          >
+            答题卡异常与易名纠错工作台
+          </Button>
+        }
+      >
         <AntRow gutter={[16, 8]}>
           <Col xs={12} sm={6}>
             <Statistic

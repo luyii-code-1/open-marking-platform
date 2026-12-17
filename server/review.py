@@ -1492,6 +1492,11 @@ def exception_details(identifier:str,current=Depends(admin)):
                 'dual_mismatch_fields': entry.get('dual_mismatch_fields') or [],
                 'cloud_recognition': entry.get('cloud_recognition'),
                 'exception_reason': entry.get('exception_reason'),
+                'scanner_error': entry.get('scanner_error'),
+                'scanner_report': entry.get('scanner_report'),
+                'scanner_quality': entry.get('scanner_quality'),
+                'auto_diagnosis': entry.get('auto_diagnosis'),
+                'review_upload': bool(entry.get('review_upload')),
                 'raw_selections': selections,
                 'selections': {str(q['number']): selections[q['id']] for q in questions
                                if q['type'] != 'subjective' and q['id'] in selections},

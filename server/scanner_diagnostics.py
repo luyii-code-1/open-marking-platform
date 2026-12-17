@@ -29,7 +29,7 @@ EventType = Literal[
 Reason = Literal[
     'device_not_selected', 'device_offline', 'device_busy', 'paper_jam', 'no_pages',
     'timeout', 'cancelled', 'driver_error', 'disk_write_error', 'missing_binding', 'missing_qr',
-    'wrong_paper', 'multiple_qr', 'missing_markers', 'low_resolution', 'blur',
+    'wrong_paper', 'multiple_qr', 'missing_markers', 'low_resolution', 'low_dpi', 'blur', 'blurry',
     'too_large', 'recognition_error', 'candidate_issue', 'fatal_paper_error',
     'offline', 'server_rejected', 'upload_error', 'storage_error', 'transient_error',
 ]

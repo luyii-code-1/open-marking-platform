@@ -94,7 +94,7 @@ internal sealed class ScannerDiagnostics
 
     internal static string RecognitionFailure(string issue) =>
         issue is "missing_binding" or "missing_qr" or "wrong_paper" or "multiple_qr" or "missing_markers"
-            or "low_resolution" or "blur" or "too_large" ? issue : "recognition_error";
+            or "low_resolution" or "low_dpi" or "blur" or "blurry" or "too_large" ? issue : "recognition_error";
 
     internal static string NetworkFailure(Exception error, string fallback) => error switch
     {
@@ -290,7 +290,9 @@ internal sealed class ScannerDiagnostics
                             {
                                 if (_online != scope) { retryLater = true; break; }
                                 var one = new[] { single };
-                                var singleResult = await api.SubmitScannerDiagnostics(scope.DeviceId, batch.Version, one, deadline.Token);
+                                using var singleDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                                singleDeadline.CancelAfter(TimeSpan.FromSeconds(6));
+                                var singleResult = await api.SubmitScannerDiagnostics(scope.DeviceId, batch.Version, one, singleDeadline.Token);
                                 if (singleResult == ApiClient.DiagnosticSubmitResult.RetryLater)
                                 {
                                     retryLater = true;

@@ -9,6 +9,7 @@ import { announceChanges, send, useResource, type Row } from './api'
 import { ErrorNotice } from './EntityTable'
 import { FullscreenSheetModal, type LazySheetPage } from './LazySheetModal'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
+import { paperWorkbenchPath } from './examNavigation'
 
 type Filters = { grades: string[]; classes: string[]; subjects: string[]; groups: string[] }
 type LookupResult = {
@@ -159,6 +160,19 @@ export function SheetLookup({
       title="答题卡查询与管理"
       extra={
         <Space wrap size={8}>
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            href={paperWorkbenchPath({
+              projectId,
+              groupId,
+              view: 'admitted',
+              returnHash: window.location.hash,
+            })}
+          >
+            易名纠错工作台
+          </Button>
           {onOpenRescan && (
             <Button size="small" onClick={onOpenRescan}>前往纠正与补扫</Button>
           )}
@@ -296,13 +310,26 @@ export function SheetLookup({
                   {!frozen && (
                     <ListActionButton
                       icon={<IdcardOutlined />}
+                      href={paperWorkbenchPath({
+                        projectId,
+                        groupId: row.group_id,
+                        submissionId: row.id,
+                        view: 'admitted',
+                        returnHash: window.location.hash,
+                      })}
+                    >
+                      工作台改绑
+                    </ListActionButton>
+                  )}
+                  {!frozen && (
+                    <ListActionButton
                       onClick={() => {
                         setCandidateTarget(row)
                         setCandidateInput(String(row.candidate_number || ''))
                         setCandidateReason('')
                       }}
                     >
-                      改考号
+                      快捷改号
                     </ListActionButton>
                   )}
                   {!frozen && !purged && (
