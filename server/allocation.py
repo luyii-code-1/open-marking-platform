@@ -449,47 +449,58 @@ def progress(db, template_id, question_id, assignment, user_id=None, review_mode
             else:
                 mode = assignment.get('review_mode', 'single')
         return _free_mode_progress(db, template_id, question_id, assignment, user_id=user_id, review_mode=mode)
-    sql = """SELECT a.user_id,a.round,a.submission_id FROM review_allocations a
+    done_sql = """SELECT json_extract(body,'$.submission_id'), json_extract(body,'$.user_id')
+        FROM objects WHERE kind='tasks' AND deleted=0
+          AND json_extract(body,'$.template_id')=?
+          AND json_extract(body,'$.question_id')=?
+          AND json_extract(body,'$.status')='completed'"""
+    done_params = [template_id, question_id]
+    if user_id is not None:
+        done_sql += " AND json_extract(body,'$.user_id')=?"
+        done_params.append(user_id)
+    done = {(row[0], row[1]) for row in db.execute(done_sql, done_params)}
+
+    alloc_sql = """SELECT a.user_id, a.round, a.submission_id,
+        COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides', a.question_id), false) AS has_override,
+        r.final_cents IS NOT NULL AS has_final
+        FROM review_allocations a
         JOIN objects s ON s.id=a.submission_id AND s.deleted=0
         LEFT JOIN review_results r ON r.submission_id=a.submission_id AND r.question_id=a.question_id
-        WHERE a.template_id=? AND a.question_id=? AND json_extract(s.body,'$.status')='ready'
-          AND ((a.round != 3 AND NOT COALESCE(jsonb_exists(s.body::jsonb->'subjective_overrides',a.question_id),false))
-               OR r.final_cents IS NULL OR EXISTS(
-              SELECT 1 FROM objects t WHERE t.kind='tasks' AND t.deleted=0
-              AND json_extract(t.body,'$.submission_id')=a.submission_id
-              AND json_extract(t.body,'$.question_id')=a.question_id
-              AND json_extract(t.body,'$.user_id')=a.user_id
-              AND json_extract(t.body,'$.status')='completed'
-          ))"""
-    params = [template_id, question_id]
-    filters = dict(template_id=template_id, question_id=question_id, status='completed')
+        WHERE a.template_id=? AND a.question_id=? AND json_extract(s.body,'$.status')='ready'"""
+    alloc_params = [template_id, question_id]
     if user_id is not None:
-        sql += ' AND a.user_id=?'
-        params.append(user_id)
-        filters['user_id'] = user_id
+        alloc_sql += ' AND a.user_id=?'
+        alloc_params.append(user_id)
+    entries: set[tuple[str, int, str]] = set()
+    for row in db.execute(alloc_sql, alloc_params):
+        uid, round_val, sub_id = row[0], row[1], row[2]
+        has_override, has_final = bool(row[3]), bool(row[4])
+        if (round_val != 3 and not has_override) or not has_final or (sub_id, uid) in done:
+            entries.add((uid, round_val, sub_id))
+
     # Completed arbitration scores can outlast their allocation in older data.
-    sql += """ UNION SELECT json_extract(t.body,'$.user_id'),3,s.id FROM objects t
+    arb_sql = """SELECT json_extract(t.body,'$.user_id'), 3, s.id FROM objects t
         JOIN objects s ON s.id=json_extract(t.body,'$.submission_id') AND s.kind='submissions' AND s.deleted=0
         WHERE t.kind='tasks' AND t.deleted=0 AND json_extract(t.body,'$.template_id')=?
           AND json_extract(t.body,'$.question_id')=? AND json_extract(t.body,'$.status')='completed'
           AND CAST(json_extract(t.body,'$.review_round') AS INTEGER)=3
           AND json_extract(s.body,'$.template_id')=? AND json_extract(s.body,'$.status')='ready'"""
-    params.extend((template_id, question_id, template_id))
+    arb_params = [template_id, question_id, template_id]
     if user_id is not None:
-        sql += " AND json_extract(t.body,'$.user_id')=?"
-        params.append(user_id)
-    rows = db.execute(sql, params)
-    done = {(t['submission_id'], t['user_id']) for t in find(db,'tasks',**filters)}
+        arb_sql += " AND json_extract(t.body,'$.user_id')=?"
+        arb_params.append(user_id)
+    for row in db.execute(arb_sql, arb_params):
+        entries.add((row[0], row[1], row[2]))
+
     user_ids = participants(assignment)
     if user_id is not None:
         user_ids.intersection_update([user_id])
     teachers={uid:{'user_id':uid,'ordinary_total':0,'ordinary_completed':0,'arbitration_total':0,'arbitration_completed':0} for uid in user_ids}
-    for row in rows:
-        uid=row['user_id']
+    for uid, round_val, sub_id in entries:
         record=teachers.setdefault(uid,{'user_id':uid,'ordinary_total':0,'ordinary_completed':0,'arbitration_total':0,'arbitration_completed':0})
-        kind='arbitration' if row['round']==3 else 'ordinary'
+        kind='arbitration' if round_val==3 else 'ordinary'
         record[kind+'_total']+=1
-        record[kind+'_completed']+=int((row['submission_id'],uid) in done)
+        record[kind+'_completed']+=int((sub_id,uid) in done)
     for record in teachers.values():
         record['allocation_mode'] = 'equal'
         for kind in ('ordinary','arbitration'):

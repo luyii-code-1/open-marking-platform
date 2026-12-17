@@ -474,8 +474,27 @@ def update_allocation_mode(body: AllocationModeBatchUpdate, current=Depends(admi
 
 
 def delegated_questions(db, user_id, **filters):
-    return {(task['template_id'], task['question_id']) for task in find(db,'tasks',user_id=user_id,**filters)
-            if task.get('exception_assignment') and task['status']!='invalidated'}
+    import re
+    clauses = [
+        "kind='tasks'",
+        "deleted=0",
+        "json_extract(body,'$.user_id')=?",
+        "json_extract(body,'$.exception_assignment') IS NOT NULL",
+        "json_extract(body,'$.status')!='invalidated'",
+    ]
+    params = [user_id]
+    for key, value in filters.items():
+        if not re.fullmatch('[a-z_]+', key):
+            raise ValueError('查询字段无效')
+        clauses.append(f"json_extract(body,'$.{key}')=?")
+        params.append(value)
+    rows = db.execute('SELECT body FROM objects WHERE ' + ' AND '.join(clauses), params)
+    result = set()
+    for row in rows:
+        task = json.loads(row[0])
+        if task.get('exception_assignment'):
+            result.add((task['template_id'], task['question_id']))
+    return result
 
 
 def current_review_pool(db, template_id, question_id):

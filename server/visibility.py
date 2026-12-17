@@ -1,8 +1,15 @@
 """Resolve the class/subject pairs visible through assignments and staff tags."""
 from dataclasses import dataclass
-from .db import get, objects
+import hashlib
+from .cache import cached_json
+from .db import database_url, get, objects
 from .tags import permission_rules, summarize_scope
 from .subject_scope import covers_subject, matches_teaching_class, subject_labels
+
+_RESULT_GROUP_DOMAINS = (
+    'groups', 'subjects', 'grades', 'classes', 'students', 'rosters',
+    'submissions', 'result-snapshots', 'tags', 'tag-meta', 'teacher-profiles', 'users',
+)
 
 
 @dataclass(frozen=True)
@@ -248,72 +255,238 @@ def has_all_subjects_for_class(db, user_id, class_id, *, ctx: PermissionContext 
     return ctx.all_subjects_for_class(class_id)
 
 
+def _has_active_snapshot(group: dict) -> bool:
+    return bool(group.get('frozen')) and bool(group.get('result_snapshot_id'))
+
+
+class _VisibilitySnapshot:
+    """Load compact reference data once per visibility lookup to avoid O(G*C*S) SQL joins."""
+
+    def __init__(self, db, *, all_groups=None, subjects_map=None):
+        self.db = db
+        self.all_groups = list(all_groups) if all_groups is not None else objects(db, 'groups')
+        self.groups_by_id = {g['id']: g for g in self.all_groups}
+        all_classes = objects(db, 'classes')
+        self.class_map = {c['id']: c for c in all_classes}
+        self.all_rosters = objects(db, 'rosters')
+        self.rosters_by_id = {r['id']: r for r in self.all_rosters}
+        self.student_class_all: dict[str, str | None] = {}
+        self.live_student_class: dict[str, str | None] = {}
+        self.nonempty_class_ids: set[str] = set()
+        for sid, deleted, cid in db.execute(
+            "SELECT id, deleted, json_extract(body,'$.class_id') FROM objects WHERE kind='students'"
+        ):
+            self.student_class_all[sid] = cid
+            if not deleted:
+                self.live_student_class[sid] = cid
+                if cid is not None:
+                    self.nonempty_class_ids.add(cid)
+        self.submissions_meta = [
+            (row[0], row[1], row[2])
+            for row in db.execute(
+                "SELECT json_extract(body,'$.group_id'), json_extract(body,'$.student_id'), "
+                "json_extract(body,'$.student_snapshot.class_id') "
+                "FROM objects WHERE kind='submissions' AND deleted=0"
+            )
+        ]
+        self._snapshots: dict[str, dict | None] = {}
+        self._students_full: dict[str, dict] | None = None
+        self._subjects_map: dict[str, str] | None = subjects_map
+        self._submissions_by_group: dict[str, set[str]] | None = None
+
+    def snapshot(self, snapshot_id: str) -> dict | None:
+        if snapshot_id not in self._snapshots:
+            self._snapshots[snapshot_id] = get(self.db, snapshot_id, 'result-snapshots')
+        return self._snapshots[snapshot_id]
+
+    def students_full(self) -> dict[str, dict]:
+        if self._students_full is None:
+            self._students_full = {s['id']: s for s in objects(self.db, 'students')}
+        return self._students_full
+
+    def subjects_map(self) -> dict[str, str]:
+        if self._subjects_map is None:
+            self._subjects_map = {s['id']: s.get('name', '').strip() for s in objects(self.db, 'subjects')}
+        return self._subjects_map
+
+    def submissions_by_group(self) -> dict[str, set[str]]:
+        if self._submissions_by_group is None:
+            grouped: dict[str, set[str]] = {}
+            for gid, sid, _ in self.submissions_meta:
+                if gid and sid:
+                    grouped.setdefault(gid, set()).add(sid)
+            self._submissions_by_group = grouped
+        return self._submissions_by_group
+
+
+def _groups_for_classes(data: _VisibilitySnapshot, classes) -> set[str]:
+    class_set = set(classes)
+    if not class_set:
+        return set()
+    matched: set[str] = set()
+
+    # 1. Scanned submissions for groups without an active published snapshot.
+    for gid, sid, snap_cid in data.submissions_meta:
+        if not gid or gid in matched:
+            continue
+        group = data.groups_by_id.get(gid)
+        if not group or _has_active_snapshot(group):
+            continue
+        stu_cid = data.student_class_all.get(sid) if sid is not None else None
+        if group.get('frozen'):
+            cid = snap_cid if snap_cid is not None else stu_cid
+        elif group.get('grade_id') is not None:
+            cid = stu_cid if stu_cid is not None else snap_cid
+        else:
+            cid = snap_cid if snap_cid is not None else stu_cid
+        if cid in class_set:
+            matched.add(gid)
+
+    # 2. Active published snapshots determine administrative class access exclusively.
+    for group in data.all_groups:
+        gid = group['id']
+        if gid in matched or not _has_active_snapshot(group):
+            continue
+        snap = data.snapshot(group['result_snapshot_id'])
+        if snap and snap.get('group_id') == gid:
+            if any(isinstance(row, dict) and row.get('class_id') in class_set for row in (snap.get('rows') or [])):
+                matched.add(gid)
+
+    # 3. Embedded roster student records.
+    for roster in data.all_rosters:
+        gid = roster.get('group_id')
+        if not gid or gid in matched:
+            continue
+        group = data.groups_by_id.get(gid)
+        if not group or _has_active_snapshot(group):
+            continue
+        if any(isinstance(st, dict) and st.get('class_id') in class_set for st in (roster.get('students') or [])):
+            matched.add(gid)
+
+    # 4. Dynamic grade-mode and selected-roster membership for live students in visible classes.
+    live_students_in_classes = {
+        sid for sid, cid in data.live_student_class.items()
+        if cid in class_set and cid in data.class_map
+    }
+    nonempty_grades_in_classes = {
+        data.class_map[cid].get('grade_id')
+        for cid in class_set
+        if cid in data.class_map and cid in data.nonempty_class_ids and data.class_map[cid].get('grade_id') is not None
+    }
+    for group in data.all_groups:
+        gid = group['id']
+        if gid in matched or _has_active_snapshot(group):
+            continue
+        roster_mode = group.get('roster_mode')
+        mode = roster_mode if roster_mode is not None else 'grade'
+        if mode != 'selected':
+            g_grade = group.get('grade_id')
+            if g_grade is not None and g_grade in nonempty_grades_in_classes:
+                matched.add(gid)
+        else:
+            roster = data.rosters_by_id.get(group.get('roster_id'))
+            student_ids = roster.get('student_ids') if roster else None
+            if student_ids and not live_students_in_classes.isdisjoint(student_ids):
+                matched.add(gid)
+
+    # 5. Teaching-class memberships (resolved lazily only when teaching classes are in scope).
+    teaching = {cid for cid in class_set if data.class_map.get(cid, {}).get('class_type') == 'teaching'}
+    if teaching:
+        from .class_memberships import memberships
+        from .school import group_grade_ids
+        students = data.students_full()
+        subjects = data.subjects_map()
+        subs_by_group = data.submissions_by_group()
+        grade_classes_cache: dict[frozenset, set[str]] = {}
+        for group in data.all_groups:
+            gid = group['id']
+            if gid in matched:
+                continue
+            subject = subjects.get(group.get('subject_id'), '')
+            target = {cid for cid in teaching if matches_teaching_class(data.class_map[cid], subject)}
+            if not target:
+                continue
+            if _has_active_snapshot(group):
+                snap = data.snapshot(group['result_snapshot_id']) or {}
+                sids = {
+                    row.get('student_id')
+                    for row in (snap.get('rows') or [])
+                    if isinstance(row, dict) and row.get('student_id')
+                }
+            else:
+                mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
+                roster = data.rosters_by_id.get(group.get('roster_id'))
+                if mode not in ('open', 'grade', 'selected'):
+                    sids = {
+                        s.get('id') for s in (roster.get('students') or [])
+                        if isinstance(s, dict) and s.get('id')
+                    } if roster else set()
+                else:
+                    roster = roster or {}
+                    if mode == 'grade':
+                        allowed_grades = frozenset(group_grade_ids(group)) or frozenset({None})
+                        if allowed_grades not in grade_classes_cache:
+                            grade_classes_cache[allowed_grades] = {
+                                cid for cid, cls in data.class_map.items() if cls.get('grade_id') in allowed_grades
+                            }
+                        g_classes = grade_classes_cache[allowed_grades]
+                        raw_ids = {sid for sid, st in students.items() if st.get('class_id') in g_classes}
+                        raw_ids.update(roster.get('supplemental_ids') or [])
+                    else:
+                        raw_ids = set(roster.get('student_ids') or [])
+                        if roster.get('class_ids'):
+                            raw_ids.update(
+                                s.get('id') for s in (roster.get('students') or [])
+                                if isinstance(s, dict) and s.get('id')
+                            )
+                    if mode in ('open', 'grade'):
+                        raw_ids.update(subs_by_group.get(gid, ()))
+                    sids = raw_ids & students.keys()
+                sids.update(subs_by_group.get(gid, ()))
+            if any(target.intersection(c['id'] for c in memberships(students.get(sid, {}), data.class_map, subject)) for sid in sids):
+                matched.add(gid)
+    return matched
+
+
 def groups_for_classes(db, classes):
     if not classes:
         return set()
-    placeholders = ','.join('?' for _ in classes)
-    parameters = list(classes)
-    # With an active published snapshot, only its rows determine administrative class access.
-    no_snapshot = " AND (COALESCE(json_extract(g.body,'$.frozen'),0)!=1 OR json_extract(g.body,'$.result_snapshot_id') IS NULL)"
-    scanned = db.execute('''SELECT DISTINCT json_extract(s.body,'$.group_id') FROM objects s
-        JOIN objects g ON g.id=json_extract(s.body,'$.group_id') AND g.kind='groups' AND g.deleted=0
-        LEFT JOIN objects student ON student.id=json_extract(s.body,'$.student_id') AND student.kind='students'
-        WHERE s.kind='submissions' AND s.deleted=0''' + no_snapshot + '''
-        AND CASE WHEN json_extract(g.body,'$.frozen')=1 THEN COALESCE(json_extract(s.body,'$.student_snapshot.class_id'),json_extract(student.body,'$.class_id')) WHEN json_extract(g.body,'$.grade_id') IS NOT NULL THEN COALESCE(json_extract(student.body,'$.class_id'),json_extract(s.body,'$.student_snapshot.class_id')) ELSE COALESCE(json_extract(s.body,'$.student_snapshot.class_id'),json_extract(student.body,'$.class_id')) END IN (''' + placeholders + ')', parameters)
-    groups = {r[0] for r in scanned}
-    snapshots = db.execute('''SELECT DISTINCT json_extract(snap.body,'$.group_id') FROM objects snap
-        JOIN objects g ON g.id=json_extract(snap.body,'$.group_id') AND g.kind='groups' AND g.deleted=0 AND json_extract(g.body,'$.frozen')=1 AND json_extract(g.body,'$.result_snapshot_id')=snap.id
-        JOIN json_each(snap.body,'$.rows') row_item
-        WHERE snap.kind='result-snapshots' AND snap.deleted=0
-        AND json_extract(row_item.value,'$.class_id') IN (''' + placeholders + ')', parameters)
-    groups.update(r[0] for r in snapshots)
-    rosters = db.execute('''SELECT DISTINCT json_extract(r.body,'$.group_id') FROM objects r
-        JOIN objects g ON g.id=json_extract(r.body,'$.group_id') AND g.kind='groups' AND g.deleted=0
-        JOIN json_each(r.body,'$.students') student
-        WHERE r.kind='rosters' AND r.deleted=0''' + no_snapshot + '''
-        AND json_extract(student.value,'$.class_id') IN (''' + placeholders + ')', parameters)
-    groups.update(r[0] for r in rosters)
-    dynamic = db.execute('''SELECT DISTINCT g.id FROM objects g JOIN objects c ON c.kind='classes' AND c.deleted=0 JOIN objects s ON s.kind='students' AND s.deleted=0 AND json_extract(s.body,'$.class_id')=c.id WHERE g.kind='groups' AND g.deleted=0''' + no_snapshot + ''' AND ((COALESCE(json_extract(g.body,'$.roster_mode'),'grade')!='selected' AND json_extract(c.body,'$.grade_id')=json_extract(g.body,'$.grade_id')) OR (COALESCE(json_extract(g.body,'$.roster_mode'),'grade')='selected' AND EXISTS (SELECT 1 FROM objects r, json_each(r.body,'$.student_ids') m WHERE r.id=json_extract(g.body,'$.roster_id') AND r.deleted=0 AND m.value=s.id))) AND c.id IN (''' + placeholders + ')', parameters)
-    groups.update(r[0] for r in dynamic)
-    from .class_memberships import memberships
-    from .school import group_students
-    class_map = {c['id']: c for c in objects(db, 'classes')}
-    teaching = {cid for cid in classes if class_map.get(cid, {}).get('class_type') == 'teaching'}
-    if teaching:
-        students = {s['id']: s for s in objects(db, 'students')}
-        subjects = {s['id']: s.get('name', '').strip() for s in objects(db, 'subjects')}
-        submissions = objects(db, 'submissions')
-        for group in objects(db, 'groups'):
-            subject = subjects.get(group.get('subject_id'), '')
-            target = {cid for cid in teaching if matches_teaching_class(class_map[cid], subject)}
-            if not target:
-                continue
-            if group.get('frozen') and group.get('result_snapshot_id'):
-                snapshot = get(db, group['result_snapshot_id'], 'result-snapshots') or {}
-                sids = {r.get('student_id') for r in snapshot.get('rows', [])}
-            else:
-                sids = {s['id'] for s in group_students(db, group) or []}
-                sids.update(s.get('student_id') for s in submissions if s.get('group_id') == group['id'])
-            if any(target.intersection(c['id'] for c in memberships(students.get(sid, {}), class_map, subject)) for sid in sids):
-                groups.add(group['id'])
-    return groups
+    return _groups_for_classes(_VisibilitySnapshot(db), classes)
 
 
 def result_groups(db, user_id, ctx: PermissionContext | None = None):
-    ctx = ctx or resolve_teacher_permissions(db, user_id)
-    subjects_map = {s['id']: s['name'].strip() for s in objects(db, 'subjects')}
-    all_groups = {g['id']: g for g in objects(db, 'groups')}
+    def _compute():
+        resolved = ctx or resolve_teacher_permissions(db, user_id)
+        subjects_map = {s['id']: s['name'].strip() for s in objects(db, 'subjects')}
+        all_groups = objects(db, 'groups')
+        data = _VisibilitySnapshot(db, all_groups=all_groups, subjects_map=subjects_map)
+        visible = set()
+        by_classes: dict[tuple[str, ...], set[str]] = {}
+        by_subject: dict[str, tuple[str, ...]] = {}
+        for group in all_groups:
+            gid = group['id']
+            subject = subjects_map.get(group.get('subject_id'), '')
+            if subject not in by_subject:
+                by_subject[subject] = tuple(sorted(resolved.allowed_classes(subject)))
+            classes = by_subject[subject]
+            if classes not in by_classes:
+                by_classes[classes] = _groups_for_classes(data, classes)
+            if gid in by_classes[classes]:
+                visible.add(gid)
+        return sorted(visible)
 
-    visible = set()
-    by_classes = {}
-    by_subject = {}
-    for gid, group in all_groups.items():
-        subject = subjects_map.get(group.get('subject_id'), '')
-        if subject not in by_subject:
-            by_subject[subject] = tuple(sorted(ctx.allowed_classes(subject)))
-        classes = by_subject[subject]
-        if classes not in by_classes:
-            by_classes[classes] = groups_for_classes(db, classes)
-        if gid in by_classes[classes]:
-            visible.add(gid)
-    return visible
+    def _audit_epoch() -> int:
+        row = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM audit').fetchone()
+        return int(row[0]) if row else 0
+
+    skip = ctx is not None or bool(getattr(db, '_touched_domains', None))
+    db_sig = hashlib.sha256(database_url().encode()).hexdigest()[:12]
+    return set(cached_json(
+        'result-groups-v1',
+        f'{db_sig}:{user_id}',
+        _RESULT_GROUP_DOMAINS,
+        30,
+        _compute,
+        skip=skip,
+        epoch_fn=_audit_epoch,
+    ))

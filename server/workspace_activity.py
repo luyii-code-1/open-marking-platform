@@ -27,7 +27,7 @@ def _job_notice_key(job):
 
 
 def pending_review_cards(db, user_id=None):
-    ready = """
+    ready_rows = db.execute("""
         SELECT s.id AS submission_id, t.id AS template_id, g.id AS group_id,
                h.id AS subject_id, p.id AS project_id, COALESCE(g.body::jsonb->>'grade_id','unassigned') AS grade_id
         FROM objects g
@@ -40,52 +40,112 @@ def pending_review_cards(db, user_id=None):
           AND (p.body::jsonb->>'category') IS DISTINCT FROM 'statistics'
           AND s.body::jsonb->>'status'='ready'
           AND NOT EXISTS (SELECT 1 FROM deletion_locks d WHERE d.project_id=p.id)
-    """
+    """).fetchall()
+    if not ready_rows:
+        return []
+
+    ready_tids = list({row['template_id'] for row in ready_rows})
+    ready_sids = list({row['submission_id'] for row in ready_rows})
+
+    finalized = {
+        (row[0], row[1])
+        for row in db.execute(
+            'SELECT submission_id, question_id FROM review_results WHERE final_cents IS NOT NULL AND submission_id=ANY(?)',
+            (ready_sids,),
+        )
+    }
+
     if user_id is None:
-        assignments = """SELECT t.id AS template_id, question->>'id' AS question_id, NULL::text AS user_id
+        regrade_pairs = {
+            (row[0], row[1])
+            for row in db.execute("""
+                SELECT q.template_id, task.body::jsonb->>'submission_id'
+                FROM regrade_queue q
+                JOIN objects task ON task.id=q.task_id AND task.kind='tasks' AND task.deleted=0
+                WHERE q.template_id=ANY(?) AND task.body::jsonb->>'status'='completed'
+            """, (ready_tids,))
+        }
+        subj_by_tpl: dict[str, list[str]] = {}
+        for tid, qid in db.execute("""
+            SELECT t.id, question->>'id'
             FROM objects t CROSS JOIN LATERAL jsonb_array_elements(t.body::jsonb->'questions') question
-            WHERE t.kind='templates' AND t.deleted=0 AND question->>'type'='subjective'"""
-        available = "a.template_id=s.template_id"
-        params = ()
-        queue_scope = ""
+            WHERE t.id=ANY(?) AND t.kind='templates' AND t.deleted=0 AND question->>'type'='subjective'
+        """, (ready_tids,)):
+            if qid:
+                subj_by_tpl.setdefault(tid, []).append(qid)
+
+        counts: dict[tuple[str, str, str, str], int] = {}
+        for row in ready_rows:
+            sid, tid = row['submission_id'], row['template_id']
+            if (tid, sid) in regrade_pairs or any((sid, qid) not in finalized for qid in subj_by_tpl.get(tid, ())):
+                key = (row['project_id'], row['subject_id'], row['grade_id'], row['group_id'])
+                counts[key] = counts.get(key, 0) + 1
     else:
-        assignments = """
-            SELECT template_id, question_id, submission_id, user_id FROM review_allocations WHERE user_id=?
-            UNION ALL
-            SELECT a.body::jsonb->>'template_id' AS template_id,
-                   a.body::jsonb->>'question_id' AS question_id,
-                   NULL::text AS submission_id,
-                   ?::text AS user_id
+        regrade_pairs = {
+            (row[0], row[1])
+            for row in db.execute("""
+                SELECT q.template_id, task.body::jsonb->>'submission_id'
+                FROM regrade_queue q
+                JOIN objects task ON task.id=q.task_id AND task.kind='tasks' AND task.deleted=0
+                WHERE q.user_id=? AND q.template_id=ANY(?) AND task.body::jsonb->>'status'='completed'
+            """, (user_id, ready_tids))
+        }
+        alloc_by_sub: dict[tuple[str, str], list[str]] = {}
+        for tid, sid, qid in db.execute(
+            'SELECT template_id, submission_id, question_id FROM review_allocations WHERE user_id=? AND template_id=ANY(?)',
+            (user_id, ready_tids),
+        ):
+            alloc_by_sub.setdefault((tid, sid), []).append(qid)
+        free_by_tpl: dict[str, list[str]] = {}
+        for tid, qid in db.execute("""
+            SELECT a.body::jsonb->>'template_id', a.body::jsonb->>'question_id'
             FROM objects a
             WHERE a.kind='assignments' AND a.deleted=0
               AND a.body::jsonb->>'allocation_mode'='free'
+              AND a.body::jsonb->>'template_id'=ANY(?)
               AND (jsonb_exists(a.body::jsonb->'user_ids', ?) OR jsonb_exists(a.body::jsonb->'arbitrator_ids', ?))
-        """
-        available = """a.template_id=s.template_id
-            AND (a.submission_id IS NULL OR a.submission_id=s.submission_id)
-            AND NOT EXISTS (
-                SELECT 1 FROM objects task WHERE task.kind='tasks' AND task.deleted=0
-                  AND task.body::jsonb->>'submission_id'=s.submission_id
-                  AND task.body::jsonb->>'question_id'=a.question_id AND task.body::jsonb->>'user_id'=a.user_id
-                  AND task.body::jsonb->>'status' IN ('completed','reported')
-            )"""
-        params = (user_id, user_id, user_id, user_id, user_id)
-        queue_scope = "AND q.user_id=?"
-    return [dict(row) for row in db.execute(f"""
-        WITH ready AS ({ready}), assignments AS ({assignments})
-        SELECT project_id,subject_id,grade_id,group_id,COUNT(*) AS pending
-        FROM ready s WHERE EXISTS (
-            SELECT 1 FROM assignments a
-            WHERE {available}
-              AND NOT EXISTS (SELECT 1 FROM review_results r WHERE r.submission_id=s.submission_id
-                AND r.question_id=a.question_id AND r.final_cents IS NOT NULL)
-        ) OR EXISTS (
-            SELECT 1 FROM regrade_queue q JOIN objects task ON task.id=q.task_id AND task.kind='tasks' AND task.deleted=0
-            WHERE q.template_id=s.template_id AND task.body::jsonb->>'submission_id'=s.submission_id
-              AND task.body::jsonb->>'status'='completed' {queue_scope}
-        )
-        GROUP BY project_id,subject_id,grade_id,group_id ORDER BY pending DESC,group_id
-    """, params)]
+        """, (ready_tids, user_id, user_id)):
+            if tid and qid:
+                free_by_tpl.setdefault(tid, []).append(qid)
+
+        done_pairs: set[tuple[str, str]] = set()
+        if alloc_by_sub or free_by_tpl:
+            done_pairs = {
+                (row[0], row[1])
+                for row in db.execute("""
+                    SELECT body::jsonb->>'submission_id', body::jsonb->>'question_id'
+                    FROM objects
+                    WHERE kind='tasks' AND deleted=0
+                      AND body::jsonb->>'user_id'=?
+                      AND body::jsonb->>'template_id'=ANY(?)
+                      AND body::jsonb->>'status' IN ('completed','reported')
+                """, (user_id, ready_tids))
+            }
+
+        counts = {}
+        for row in ready_rows:
+            sid, tid = row['submission_id'], row['template_id']
+            pending = (tid, sid) in regrade_pairs
+            if not pending:
+                for qid in alloc_by_sub.get((tid, sid), ()):
+                    if (sid, qid) not in finalized and (sid, qid) not in done_pairs:
+                        pending = True
+                        break
+            if not pending:
+                for qid in free_by_tpl.get(tid, ()):
+                    if (sid, qid) not in finalized and (sid, qid) not in done_pairs:
+                        pending = True
+                        break
+            if pending:
+                key = (row['project_id'], row['subject_id'], row['grade_id'], row['group_id'])
+                counts[key] = counts.get(key, 0) + 1
+
+    result = [
+        {'project_id': pid, 'subject_id': sid, 'grade_id': grid, 'group_id': gid, 'pending': pending}
+        for (pid, sid, grid, gid), pending in counts.items()
+    ]
+    result.sort(key=lambda item: (-item['pending'], item['group_id']))
+    return result
 
 
 @router.get('/workspace/activity')

@@ -320,18 +320,17 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       }
     })
   }
+  const progressLoadingRef=useRef(false);progressLoadingRef.current=progress.loading
   useEffect(()=>watchChanges(roots=>{if(templateId&&questionId&&historyOpen&&(!roots||roots.includes('tasks')))void loadHistory()}),[templateId,questionId,historyOpen])
   useEffect(()=>watchChanges(roots=>{
-    if(!roots||roots.some(r=>['groups','results','assignments','tasks','review-results','submissions','templates'].includes(r))){
-      if(!roots||roots.includes('groups')||roots.includes('results'))void groups.reload()
-      if(!roots||roots.includes('assignments')){ahead.current=null;void assignments.reload()}
-      if(!roots||roots.includes('templates'))void templateResource.reload()
-      if(templateId&&questionId&&!workspace.offline)void progress.reload()
+    if(!roots||roots.includes('assignments'))ahead.current=null
+    if(roots&&roots.includes('review-results')&&!roots.includes('review-progress')&&templateId&&questionId&&!workspace.offline&&!progressLoadingRef.current){
+      void progress.reload()
     }
-  }),[templateId,questionId,workspace.offline])
+  }),[templateId,questionId,workspace.offline,progress.reload])
   useEffect(()=>{
     if(!templateId||!questionId||workspace.offline)return
-    const timer=window.setInterval(()=>{if(!document.hidden&&navigator.onLine)void progress.reload()},15000)
+    const timer=window.setInterval(()=>{if(!document.hidden&&navigator.onLine&&!progressLoadingRef.current)void progress.reload()},30000)
     return()=>window.clearInterval(timer)
   },[templateId,questionId,workspace.offline,progress.reload])
   const syncingModeRef=useRef('')
