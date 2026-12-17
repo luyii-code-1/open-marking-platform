@@ -79,6 +79,7 @@ class ReviewMonitorTests(unittest.TestCase):
         with db.connect() as con:con.execute('INSERT INTO regrade_queue VALUES(?,?,?,?,?)',(self.task['id'],self.actor['id'],self.task['template_id'],self.task['question_id'],1))
         self.assertEqual(self.progress()['summary']['completed'],0)
         self.assertEqual(self.progress()['summary']['regrade_pending'],1)
+        self.assertEqual(self.progress()['summary']['arbitration_pending'],0)
         self.assertEqual(self.stats()['summary']['effective'],1)
 
     def test_paused_paper_does_not_count_as_completed_and_reads_do_not_write(self):

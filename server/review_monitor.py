@@ -137,7 +137,7 @@ def _progress_data(project_id):
                     qr['total']+=1;qr['completed']+=int(done);qr['pending']+=int(not done)
                     qr['first_reviewed']+=int(bool(one));qr['second_reviewed']+=int(bool(two));qr['claimed']+=int(bool(claimed))
                     qr['regrade_pending']+=int(key in queued)
-                    qr['arbitration_pending']+=int(not done and (key in arbitrations or (units[qid]['review_mode']=='double' and one and two)))
+                    qr['arbitration_pending']+=int(not done and key not in queued and (key in arbitrations or (units[qid]['review_mode']=='double' and one and two)))
                     complete=complete and done
                 row['completed']+=int(complete)
             row['pending']=row['eligible']-row['completed']
