@@ -1226,7 +1226,10 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
                     'reassigned_occupying': reassigned_info}
         from .subject_submissions import submitted_students
         if submitted_students(db, group, {student['id']}, include_current=False):
-            raise HTTPException(409, f'考生「{student.get("name")}（{final_cand}）」在本科目其他题卡已有入库答卷，不可跨题卡重复入库')
+            check_identity_page(db, front, current['id'])
+            return {'saved': True, 'admitted': False,
+                    'admit_error': '本科目其他题卡已有该考生答卷，两份题卡均已暂停，请核对实际作答人',
+                    'reassigned_occupying': reassigned_info}
 
         existing_sub = next(
             (s for s in find(db, 'submissions', group_id=group['id'])

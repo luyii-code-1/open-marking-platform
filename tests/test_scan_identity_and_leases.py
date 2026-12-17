@@ -78,6 +78,20 @@ class IdentityAndLeaseTests(unittest.TestCase):
             check_page(con, incoming, self.actor['id'])
             self.assertEqual(db.get(con, self.submission['id'], 'submissions')['status'], 'ready')
 
+    def test_workbench_cross_card_duplicate_commits_both_holds(self):
+        from server.paper_workbench import save_and_admit_unpaired_sheet
+        with db.connect() as con:
+            other_group=db.put(con,'groups',{**self.group,'id':str(uuid4())})
+            incoming=self.new_page(con,self.old['candidate_number'])
+            batch=db.get(con,incoming['batch_id'],'scan-batches')
+            db.put(con,'scan-batches',{**batch,'group_id':other_group['id']})
+        result=save_and_admit_unpaired_sheet({'batch_id':incoming['batch_id'],'sequence':1},self.actor)
+        self.assertFalse(result['admitted'])
+        with db.connect() as con:
+            self.assertTrue(db.get(con,incoming['id'],'pages')['identity_review'])
+            self.assertEqual(db.get(con,self.submission['id'],'submissions')['status'],'identity_review')
+            self.assertEqual(db.get(con,self.task['id'],'tasks')['score'],7)
+
     def test_release_only_owns_blank_claim_and_keeps_pending_local_score(self):
         lease = str(uuid4())
         with db.connect() as con:
