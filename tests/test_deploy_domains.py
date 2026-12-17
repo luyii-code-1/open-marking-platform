@@ -108,3 +108,24 @@ def test_https_override_scopes_resolution_to_configured_hosts_and_port(monkeypat
         assert socket.getaddrinfo('old.example.net', 22) == ('old.example.net', 22)
         assert socket.getaddrinfo('other.example.net', 443) == ('other.example.net', 443)
     assert socket.getaddrinfo is resolver
+
+
+def test_host_origin_proxy_mount_is_stable_and_operator_controls_are_preserved():
+    from deploy.deploy_cloud import stable_host_origin_override
+    original=b'services:\n  proxy:\n    ports: !reset []\n    volumes:\n      - ./deploy/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro\n      - /run/omp-origin:/run/omp-origin\n'
+    normalized=stable_host_origin_override(original)
+    assert normalized==original.replace(b'./deploy/Caddyfile.host-origin:',b'${OMP_SHARED_CONFIG:?Set OMP_SHARED_CONFIG}/Caddyfile.host-origin:')
+    assert stable_host_origin_override(normalized)==normalized
+    assert b'ports: !reset []' in normalized
+    assert b'/run/omp-origin:/run/omp-origin' in normalized
+
+
+@pytest.mark.parametrize('content',[
+    b'services: {}',
+    b'- /other/Caddyfile:/etc/caddy/Caddyfile:ro',
+    b'- ./deploy/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro\n- ./deploy/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro',
+    b'- ${OMP_SHARED_CONFIG:?Set OMP_SHARED_CONFIG}/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro\n- ./deploy/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro',
+])
+def test_host_origin_proxy_refuses_ambiguous_or_unrecognized_mounts(content):
+    from deploy.deploy_cloud import stable_host_origin_override
+    with pytest.raises(RuntimeError):stable_host_origin_override(content)

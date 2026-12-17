@@ -64,6 +64,19 @@ def proxy_caddyfile(content):
     return old.sub(lambda match:match[1]+multiple+match[2],content,count=1)
 
 
+def stable_host_origin_override(content):
+    """Keep the operator's override, replacing only its release-relative Caddy bind."""
+    stable=b'${OMP_SHARED_CONFIG:?Set OMP_SHARED_CONFIG}/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro'
+    pattern=re.compile(rb'(?m)^([ \t]*-[ \t]+)(?:\./)?deploy/Caddyfile\.host-origin:/etc/caddy/Caddyfile:ro[ \t]*\r?$')
+    stable_pattern=re.compile(rb'(?m)^[ \t]*-[ \t]+'+re.escape(stable)+rb'[ \t]*\r?$')
+    old_count=len(pattern.findall(content));stable_count=len(stable_pattern.findall(content))
+    if old_count==0 and stable_count==1:
+        return content
+    if old_count!=1 or stable_count:
+        raise RuntimeError('Host-origin override has an unexpected Caddy mount; refusing to rewrite it')
+    return pattern.sub(lambda m:m[1]+stable,content,count=1)
+
+
 def cdn_configuration(active, domains, name=None, origin_host=None):
     from server.site_domains import normalize_domain
     candidate=active.get('OMP_CDN_DOMAIN','') if name is None else name
@@ -530,6 +543,9 @@ def deploy_release(args, revision, ssh, ensure_owned):
     init_sql_swapped=False
     prev_shared_caddy=None
     prev_shared_init_sql=None
+    prev_shared_host_origin=None
+    host_origin_content=None
+    host_origin_swapped=False
     shared_dir=BASE+'/shared'
     try:
         resumed = None
@@ -592,7 +608,8 @@ def deploy_release(args, revision, ssh, ensure_owned):
         tag=image if config_only else 'openmarkingplatform/api:workspace-'+revision[:10]
         command('install -d -m 0755 '+shlex.quote(release+'/deploy'))
         managed_deploy_files={'compose.production.yaml','init-postgres.sql','Caddyfile','Dockerfile.caddy',
-                              'compose.domains.yaml','database_backup.py','reset_archives.py','edge-origin.caddy'}
+                              'compose.domains.yaml','database_backup.py','reset_archives.py','edge-origin.caddy',
+                              'compose.proxy-validation.yaml'}
         for relative in ('compose.yaml','deploy/compose.production.yaml','deploy/init-postgres.sql','deploy/edge-origin.caddy'):
             if config_only and exists(old+'/'+relative):
                 with sftp.file(old+'/'+relative) as stream:content=stream.read()
@@ -606,6 +623,12 @@ def deploy_release(args, revision, ssh, ensure_owned):
             src=old+'/deploy/'+name
             dst=release+'/deploy/'+name
             command('cp -a '+shlex.quote(src)+' '+shlex.quote(dst))
+        if 'deploy/compose.host-origin.yaml' in local_overrides:
+            with sftp.file(release+'/deploy/Caddyfile.host-origin','rb') as stream:host_origin_content=stream.read()
+            with sftp.file(release+'/deploy/compose.host-origin.yaml','rb') as stream:host_override=stream.read()
+            write(release+'/deploy/compose.host-origin.yaml',stable_host_origin_override(host_override))
+            if exists(shared_dir+'/Caddyfile.host-origin'):
+                with sftp.file(shared_dir+'/Caddyfile.host-origin','rb') as stream:prev_shared_host_origin=stream.read()
         if config_only:
             with sftp.file(old+'/deploy/Caddyfile') as stream:content=proxy_caddyfile(stream.read())
             caddy_tag=None
@@ -669,6 +692,9 @@ def deploy_release(args, revision, ssh, ensure_owned):
             or old_caddy_content!=content
             or old_domain_override!=domain_override_json
             or (caddy_tag is not None and running_proxy_image!=caddy_tag)
+            or (host_origin_content is not None and (
+                shared_dir+'/Caddyfile.host-origin' not in proxy_mounts.split()
+                or host_origin_content!=prev_shared_host_origin))
         )
         release_compose=compose(release,include_domains=True,extra_overrides=local_overrides)
         with sftp.file(old+'/.env') as stream:env=stream.read().decode()
@@ -686,7 +712,14 @@ def deploy_release(args, revision, ssh, ensure_owned):
         command(release_compose+'config --quiet')
         if local_overrides:
             # Validate the actual service image, environment and mounts while the live proxy keeps serving.
-            command(release_compose+shlex.join([
+            validation_compose=release_compose
+            if host_origin_content is not None:
+                # Candidate-only bind: the live shared file is untouched until the recovery point is verified.
+                write(release+'/deploy/compose.proxy-validation.yaml',
+                      'services:\n  proxy:\n    volumes:\n      - ./deploy/Caddyfile.host-origin:/etc/caddy/Caddyfile:ro\n')
+                validation_compose=compose(release,include_domains=True,
+                    extra_overrides=[*local_overrides,'deploy/compose.proxy-validation.yaml'])
+            command(validation_compose+shlex.join([
                 'run','--rm','--no-deps','--entrypoint','caddy','-e','OMP_CADDY_ALIASES='+' '.join(domains[1:]),
                 'proxy','validate','--config','/etc/caddy/Caddyfile','--adapter','caddyfile',
             ]),timeout=90)
@@ -764,7 +797,7 @@ def deploy_release(args, revision, ssh, ensure_owned):
         command('install -d -m 0755 '+shlex.quote(shared_dir))
         caddy_swapped=False
         init_sql_swapped=False
-        expected_caddy_sha=hashlib.sha256(content).hexdigest()
+        expected_caddy_sha=hashlib.sha256(host_origin_content if host_origin_content is not None else content).hexdigest()
         # Preserve unchanged bind-mounted inodes so code-only releases keep the proxy running.
         if prev_shared_caddy != content:
             write(shared_dir+'/Caddyfile.next',content,0o644)
@@ -774,6 +807,10 @@ def deploy_release(args, revision, ssh, ensure_owned):
             write(shared_dir+'/init-postgres.sql.next',init_sql_bytes,0o644)
             init_sql_swapped=True
             command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
+        if host_origin_content is not None and prev_shared_host_origin!=host_origin_content:
+            write(shared_dir+'/Caddyfile.host-origin.next',host_origin_content)
+            host_origin_swapped=True
+            command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.host-origin.next')+' '+shlex.quote(shared_dir+'/Caddyfile.host-origin'))
         def _proxy_uses_shared_caddy():
             try:
                 mounts = command("docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' omp-production-proxy-1 2>/dev/null || true", timeout=20)
@@ -787,7 +824,7 @@ def deploy_release(args, revision, ssh, ensure_owned):
                 proxy_changed=True
                 # The API resolves its trusted proxy address at startup.
                 command(release_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 --timeout 90 proxy',timeout=240)
-            if _proxy_uses_shared_caddy():
+            if _proxy_uses_shared_caddy() or host_origin_content is not None:
                 if _proxy_caddy_sha()!=expected_caddy_sha:
                     proxy_changed=True
                     # Single-file bind mounts retain the old inode across host atomic rename; recreate to pick up the new file.
@@ -896,6 +933,12 @@ def deploy_release(args, revision, ssh, ensure_owned):
     except Exception:
         if changed and old:
             try:
+                if host_origin_swapped:
+                    if prev_shared_host_origin is not None:
+                        write(shared_dir+'/Caddyfile.host-origin.rollback',prev_shared_host_origin)
+                        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.host-origin.rollback')+' '+shlex.quote(shared_dir+'/Caddyfile.host-origin'))
+                    else:
+                        command('rm -f '+shlex.quote(shared_dir+'/Caddyfile.host-origin'))
                 if caddy_swapped:
                     if prev_shared_caddy is not None:
                         write(shared_dir+'/Caddyfile.rollback',prev_shared_caddy,0o644)
@@ -911,8 +954,8 @@ def deploy_release(args, revision, ssh, ensure_owned):
                 previous_up=old_compose+'up -d --no-build --no-deps --wait --wait-timeout 150 '
                 if deps_updated:
                     command(old_compose+'up -d --no-build --no-deps --wait --wait-timeout 120 redis postgres',timeout=180)
-                if proxy_changed or caddy_swapped:
-                    if not local_overrides and caddy_swapped:
+                if proxy_changed or caddy_swapped or host_origin_swapped:
+                    if (not local_overrides and caddy_swapped) or host_origin_swapped:
                         command(old_compose+'up -d --force-recreate --no-build --no-deps --wait --wait-timeout 150 proxy',timeout=240)
                     else:
                         command(previous_up+'proxy',timeout=240)
