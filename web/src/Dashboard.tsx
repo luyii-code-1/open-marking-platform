@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AuditOutlined,
   BarChartOutlined,
@@ -16,7 +16,7 @@ import {
   ScanOutlined,
   TeamOutlined,
 } from '@ant-design/icons'
-import { Card, Empty, Progress, Space, Spin, Tag, Typography } from 'antd'
+import { App, Card, Empty, Progress, Space, Spin, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ErrorNotice } from './ErrorNotice'
@@ -28,7 +28,7 @@ import { useWorkspaceNotifications } from './WorkspaceNotifications'
 import { WorkspaceFeedback } from './WorkspaceFeedback'
 import { ServerLoadOverviewCard } from './ServerLoadIndicator'
 import { markingPath } from './examNavigation'
-import { useResource, type Row } from './api'
+import { OVERVIEW_REFRESH_INTERVAL_MS, useResource, type Row } from './api'
 import { examPath, examResultsPath, examStatusMeta } from './examNavigation'
 
 const { Text } = Typography
@@ -142,6 +142,8 @@ type ShortcutItem = {
 
 export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value: string) => void; admin: boolean; aiPortal?: HomeAiPortal }) {
   const { exams, events, activityLoaded, activityLoading, activityError, canViewActivity, reloadActivity } = useWorkspaceNotifications()
+  const { message } = App.useApp()
+  const lastManualRefreshRef = useRef(0)
   const [clock, setClock] = useState(Date.now())
 
   useEffect(() => {
@@ -161,13 +163,19 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     Partial<Record<'projects' | 'groups' | 'students' | 'exceptions' | 'pending_tasks', number>> & {
       pending_card?: { project_id: string; subject_id: string; grade_id: string; group_id: string } | null
     }
-  >('/dashboard', {})
+  >('/dashboard', {}, { minIntervalMs: OVERVIEW_REFRESH_INTERVAL_MS })
   const { pending_card: pendingCard, pending_tasks: pendingTasks = 0, exceptions: pendingExceptions = 0 } = resource.data
-  const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE)
-  const teacherReviewProjects = useResource<Row[]>(admin ? null : '/review-projects', [])
-  const managerExams = useResource<Row[]>(admin && !canViewActivity ? '/analysis/exams' : null, [])
+  const teacherWorkspace = useResource<TeacherWorkspaceData>(admin ? null : '/teaching/my-workspace', EMPTY_TEACHER_WORKSPACE, { minIntervalMs: OVERVIEW_REFRESH_INTERVAL_MS })
+  const teacherReviewProjects = useResource<Row[]>(admin ? null : '/review-projects', [], { minIntervalMs: OVERVIEW_REFRESH_INTERVAL_MS })
+  const managerExams = useResource<Row[]>(admin && !canViewActivity ? '/analysis/exams' : null, [], { minIntervalMs: OVERVIEW_REFRESH_INTERVAL_MS })
 
   const reloadDashboard = () => {
+    const now = Date.now()
+    if (now - lastManualRefreshRef.current < OVERVIEW_REFRESH_INTERVAL_MS) {
+      message.info('数据概览每 5 秒最多刷新一次，请稍候')
+      return
+    }
+    lastManualRefreshRef.current = now
     void resource.reload()
     if (!admin) {
       void teacherWorkspace.reload()

@@ -285,7 +285,7 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
             db.execute('BEGIN')
             return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
 
-    return cached_json('analysis-group-v4', cache_key, domains, 300, _compute)
+    return cached_json('analysis-group-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
 
 
 def project_result_groups(db,identifier,current):
@@ -700,7 +700,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                 },
             }
 
-    return cached_json('project-overview-v4', cache_key, domains, 300, _compute)
+    return cached_json('project-overview-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
 
 
 @router.get('/analysis/overview/export')

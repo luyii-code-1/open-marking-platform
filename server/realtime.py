@@ -119,12 +119,24 @@ class Client:
     person:dict
     scope:dict
     start_cursor:int=0
-    queue:asyncio.Queue=field(default_factory=lambda:asyncio.Queue(maxsize=2))
+    queue:asyncio.Queue=field(default_factory=lambda:asyncio.Queue(maxsize=8))
 
     def offer(self,value):
         if self.queue.full():
-            while not self.queue.empty():self.queue.get_nowait()
-            if value['type']=='invalidate':value={'type':'sync'}
+            merged_roots = set()
+            saw_sync = False
+            while not self.queue.empty():
+                dropped = self.queue.get_nowait()
+                if dropped.get('type') == 'invalidate':
+                    merged_roots.update(dropped.get('roots') or ())
+                elif dropped.get('type') == 'sync':
+                    saw_sync = True
+            if value.get('type') == 'invalidate':
+                if saw_sync:
+                    value = {'type': 'sync'}
+                else:
+                    merged_roots.update(value.get('roots') or ())
+                    value = {'type': 'invalidate', 'roots': sorted(merged_roots)}
         self.queue.put_nowait(value)
 
 

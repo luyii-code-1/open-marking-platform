@@ -708,6 +708,7 @@ def project_status_overview(identifier: str, current=Depends(grade_admin)):
         WORKFLOW_CACHE_DOMAINS,
         60,
         _compute,
+        min_fresh_seconds=5,
     )
 
 
@@ -726,7 +727,7 @@ def workflow(identifier:str,current=Depends(grade_admin)):
             return overview(db,group,current)
 
     role_scope = 'admin' if current['role'] == 'admin' else f"{current['id']}:{current['role']}"
-    return cached_json('group-workflow', f"{identifier}:{role_scope}", domains, 120, _compute)
+    return cached_json('group-workflow', f"{identifier}:{role_scope}", domains, 120, _compute, min_fresh_seconds=5)
 
 
 @router.get('/groups/{identifier}/roster/changes')

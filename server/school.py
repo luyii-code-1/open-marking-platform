@@ -213,9 +213,32 @@ def enroll_students_in_group(db, group, students_to_add, actor):
     mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
     if not mode and not old.get('students'):
         mode = 'open'
-    members = {s['id']: s for s in group_students(db, {**group, 'roster_mode': mode}) or []}
     allowed_grades = set(group_grade_ids(group)) or {None}
     supplemental = set(old.get('supplemental_ids', []))
+
+    # Fast path: when every scanned student is already recorded in the current roster,
+    # skip reloading all school students/submissions and rewriting the roster blob.
+    if (
+        old
+        and group.get('roster_id') == old.get('id')
+        and (not mode or group.get('roster_mode') == mode)
+        and group.get('expected_students') == len(old.get('students') or ())
+    ):
+        existing_ids = set(old.get('student_ids') or ())
+        if all(st['id'] in existing_ids for st in students_to_add):
+            if mode != 'grade':
+                return group
+            classes_needed = {st.get('class_id') for st in students_to_add if st['id'] not in supplemental}
+            grade_ok = True
+            for cid in classes_needed:
+                cls = get(db, cid, 'classes') if cid else None
+                if (cls or {}).get('grade_id') not in allowed_grades:
+                    grade_ok = False
+                    break
+            if grade_ok:
+                return group
+
+    members = {s['id']: s for s in group_students(db, {**group, 'roster_mode': mode}) or []}
     added = []
     for student in students_to_add:
         sid = student['id']

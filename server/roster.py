@@ -82,23 +82,39 @@ def remove_roster_students(identifier:str,body:dict,current=Depends(admin)):
         return {'removed':len(selected),'retained_submissions':retained,'count':len(remaining)}
 
 
+_ROSTER_CACHE_DOMAINS = (
+    'groups', 'rosters', 'grades', 'classes', 'students', 'submissions',
+    'tags', 'tag-meta', 'electives', 'subject-tags', 'projects', 'teacher-profiles', 'users',
+)
+
+
 @router.get('/groups/{identifier}/roster')
 def roster(identifier:str,current=Depends(admin)):
-    from .tags import student_tag_index
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        group=require(db,identifier,'groups')
-        saved=require(db,group['roster_id'],'rosters') if group.get('roster_id') else None
-        _, by_student, colors = student_tag_index(db)
-        if group.get('grade_id') or group.get('roster_mode') in ('selected','open'):
-            from .school import group_grade_ids,group_students
-            students=group_students(db,group) or [];submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
-            mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
-            return {'group_id':identifier,'configured':bool(students),'dynamic':mode!='selected','mode':mode,'grade_id':group.get('grade_id'),'class_ids':[],'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,
-                    **({'grade_ids':group_grade_ids(group)} if group.get('grade_ids') else {}),
-                    'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in students]}
-        submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
-        return {'group_id':identifier,'configured':bool(saved),'mode':'open','class_ids':(saved or {}).get('class_ids',[]),'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in (saved or {}).get('students',[])]}
+    from .cache import cached_json
+    from .tags import entity_tag_names, ensure_synced_custom_tags, student_tag_index
+
+    def _compute():
+        with connect() as db:
+            existing_names = {t['name'] for t in objects(db, 'tags')}
+            if entity_tag_names(db) - existing_names:
+                db.execute('BEGIN IMMEDIATE')
+                ensure_synced_custom_tags(db, current['id'])
+                db.commit()
+            db.execute('BEGIN')
+            group=require(db,identifier,'groups')
+            saved=require(db,group['roster_id'],'rosters') if group.get('roster_id') else None
+            _, by_student, colors = student_tag_index(db, sync_missing=False)
+            if group.get('grade_id') or group.get('roster_mode') in ('selected','open'):
+                from .school import group_grade_ids,group_students
+                students=group_students(db,group) or [];submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
+                mode=group.get('roster_mode') or ('grade' if group.get('grade_id') else 'open')
+                return {'group_id':identifier,'configured':bool(students),'dynamic':mode!='selected','mode':mode,'grade_id':group.get('grade_id'),'class_ids':[],'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,
+                        **({'grade_ids':group_grade_ids(group)} if group.get('grade_ids') else {}),
+                        'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in students]}
+            submissions={s['student_id']:s for s in find(db,'submissions',group_id=identifier)}
+            return {'group_id':identifier,'configured':bool(saved),'mode':'open','class_ids':(saved or {}).get('class_ids',[]),'student_ids':(saved or {}).get('student_ids',[]),'tag_colors':colors,'students':[{**s,'tags':by_student.get(s['id'],[]),'status':'unscanned' if s['id'] not in submissions else 'absent' if submissions[s['id']]['status']=='absent' else 'scanned'} for s in (saved or {}).get('students',[])]}
+
+    return cached_json('group-roster-v1', identifier, _ROSTER_CACHE_DOMAINS, 30, _compute, min_fresh_seconds=5)
 
 
 @router.put('/groups/{identifier}/roster')

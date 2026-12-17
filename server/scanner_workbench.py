@@ -61,64 +61,76 @@ def delete_revoked_device(identifier:str,current=Depends(admin)):
 @router.get('/overview-24h')
 def scanner_overview_24h(group_id:str|None=None,current=Depends(admin)):
     """Return 24-hour scanning, exception, resolved, and pending counts."""
-    cutoff = time.time() - 86400
-    with connect() as db:
-        db.execute('BEGIN')
-        batches = objects(db, 'scan-batches')
-        if group_id:
-            batches = [b for b in batches if b.get('group_id') == group_id]
-        batch_ids = {b['id'] for b in batches}
-        pages = objects(db, 'pages')
-        if group_id:
-            pages = [p for p in pages if p.get('batch_id') in batch_ids]
-        page_created = {}
-        if pages:
-            ids = [p['id'] for p in pages]
-            for row in db.execute(
-                """SELECT object_id, EXTRACT(EPOCH FROM MAX(created::timestamp AT TIME ZONE 'UTC')) AS ts
-                   FROM audit WHERE object_id=ANY(?::text[]) AND action IN ('create','update')
-                   GROUP BY object_id""",
-                (ids,),
-            ):
-                if row['ts'] is not None:
-                    page_created[row['object_id']] = float(row['ts'])
-        scanned_24h = 0
-        for p in pages:
-            if p.get('excluded'):
-                continue
-            ts = p.get('created_at') or p.get('uploaded_at') or page_created.get(p['id']) or 0
-            if float(ts) >= cutoff:
-                scanned_24h += 1
-        excs = objects(db, 'exceptions')
-        if group_id:
-            excs = [e for e in excs if e.get('group_id') == group_id or e.get('batch_id') in batch_ids]
-        exceptions_24h = 0
-        resolved_24h = 0
-        pending_24h = 0
-        pending_total = 0
-        for e in excs:
-            det = float(e.get('detected_at') or e.get('created_at') or 0)
-            res = float(e.get('resolved_at') or 0)
-            is_open = e.get('status') == 'open'
-            if is_open:
-                pending_total += 1
-            if det >= cutoff:
-                exceptions_24h += 1
+    from .cache import cached_json
+
+    def _compute():
+        cutoff = time.time() - 86400
+        with connect() as db:
+            db.execute('BEGIN')
+            batches = objects(db, 'scan-batches')
+            if group_id:
+                batches = [b for b in batches if b.get('group_id') == group_id]
+            batch_ids = {b['id'] for b in batches}
+            pages = objects(db, 'pages')
+            if group_id:
+                pages = [p for p in pages if p.get('batch_id') in batch_ids]
+            page_created = {}
+            missing_ts_ids = [p['id'] for p in pages if not p.get('excluded') and not (p.get('created_at') or p.get('uploaded_at'))]
+            if missing_ts_ids:
+                for row in db.execute(
+                    """SELECT object_id, EXTRACT(EPOCH FROM MAX(created::timestamp AT TIME ZONE 'UTC')) AS ts
+                       FROM audit WHERE object_id=ANY(?::text[]) AND action IN ('create','update')
+                       GROUP BY object_id""",
+                    (missing_ts_ids,),
+                ):
+                    if row['ts'] is not None:
+                        page_created[row['object_id']] = float(row['ts'])
+            scanned_24h = 0
+            for p in pages:
+                if p.get('excluded'):
+                    continue
+                ts = p.get('created_at') or p.get('uploaded_at') or page_created.get(p['id']) or 0
+                if float(ts) >= cutoff:
+                    scanned_24h += 1
+            excs = objects(db, 'exceptions')
+            if group_id:
+                excs = [e for e in excs if e.get('group_id') == group_id or e.get('batch_id') in batch_ids]
+            exceptions_24h = 0
+            resolved_24h = 0
+            pending_24h = 0
+            pending_total = 0
+            for e in excs:
+                det = float(e.get('detected_at') or e.get('created_at') or 0)
+                res = float(e.get('resolved_at') or 0)
+                is_open = e.get('status') == 'open'
                 if is_open:
-                    pending_24h += 1
-            if e.get('status') == 'resolved' and res >= cutoff:
-                resolved_24h += 1
-        return {
-            'window_hours': 24,
-            'group_id': group_id,
-            'scanned_24h': scanned_24h,
-            'exceptions_24h': exceptions_24h,
-            'resolved_24h': resolved_24h,
-            'pending_24h': pending_24h,
-            'pending_total': pending_total,
-            'total_pages': sum(1 for p in pages if not p.get('excluded')),
-            'active_batches': sum(1 for b in batches if b.get('status') != 'paired'),
-        }
+                    pending_total += 1
+                if det >= cutoff:
+                    exceptions_24h += 1
+                    if is_open:
+                        pending_24h += 1
+                if e.get('status') == 'resolved' and res >= cutoff:
+                    resolved_24h += 1
+            return {
+                'window_hours': 24,
+                'group_id': group_id,
+                'scanned_24h': scanned_24h,
+                'exceptions_24h': exceptions_24h,
+                'resolved_24h': resolved_24h,
+                'pending_24h': pending_24h,
+                'pending_total': pending_total,
+                'total_pages': sum(1 for p in pages if not p.get('excluded')),
+                'active_batches': sum(1 for b in batches if b.get('status') != 'paired'),
+            }
+
+    return cached_json(
+        'scanner-overview-24h-v1',
+        group_id or 'all',
+        ('scan-batches', 'pages', 'exceptions'),
+        30,
+        _compute,
+        min_fresh_seconds=5,
+    )
 
 
 def distribution(variant='webview2'):

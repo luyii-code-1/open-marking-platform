@@ -5,6 +5,7 @@ import { Button } from './Button'
 import {
   currentToken,
   getClientLatencySnapshot,
+  OVERVIEW_REFRESH_INTERVAL_MS,
   request,
   subscribeClientLatency,
   type ClientLatencySnapshot,
@@ -38,6 +39,7 @@ const storeListeners = new Set<(snap: StoreSnapshot) => void>()
 let activeSubscribers = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let inflight: Promise<void> | null = null
+let lastFetchedAt = 0
 
 function emitStore() {
   for (const fn of storeListeners) fn(storeState)
@@ -47,6 +49,9 @@ async function fetchServerLoad(force = false) {
   if (!currentToken()) return
   if (!force && document.hidden) return
   if (inflight) return inflight
+  const now = Date.now()
+  if (lastFetchedAt > 0 && now - lastFetchedAt < OVERVIEW_REFRESH_INTERVAL_MS) return
+  lastFetchedAt = now
   storeState = { ...storeState, loading: true }
   emitStore()
   inflight = request<ServerLoadData>('/system/load', { timeoutMs: 8000 })

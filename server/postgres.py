@@ -225,8 +225,6 @@ class Connection:
                         mark_db_dirty(self, 'users')
                     if 'SESSIONS' in command:
                         mark_db_dirty(self, 'sessions')
-                    if 'SCANNED_GROUPS' in command:
-                        mark_db_dirty(self, 'scanned_groups', 'groups')
                     if 'DELETION_LOCKS' in command:
                         mark_db_dirty(self, 'deletion_locks', 'projects')
                     if 'REVIEW_ALLOCATIONS' in command or 'ALLOCATION_STATE' in command:
@@ -238,8 +236,11 @@ class Connection:
                     if 'OBJECTS' in command and 'INTO AUDIT' not in command and not getattr(self, '_putting_object', False):
                         mark_db_dirty(self, 'objects_all')
         cursor = self.raw.execute(_sql(statement, bool(params)), params or None)
-        if verb in ('INSERT', 'UPDATE', 'DELETE') and not self.in_transaction:
-            flush_db_dirty(self)
+        if verb in ('INSERT', 'UPDATE', 'DELETE'):
+            if 'SCANNED_GROUPS' in command and cursor.rowcount != 0:
+                mark_db_dirty(self, 'scanned_groups', 'groups')
+            if not self.in_transaction:
+                flush_db_dirty(self)
         return cursor
 
     def executemany(self, statement, parameters):

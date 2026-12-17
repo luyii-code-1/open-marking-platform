@@ -66,7 +66,7 @@ function CardOverviewDashboard({
           if (active) void jobs.reload()
         }
       },
-      active ? 2000 : 15000,
+      active ? 5000 : 15000,
     )
     return () => clearInterval(timer)
   }, [active, workflow.reload, jobs.reload])

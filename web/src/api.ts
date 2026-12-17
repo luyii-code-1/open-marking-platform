@@ -134,8 +134,22 @@ function recordClientLatency(ms: number) {
   clientLatency = { lastMs: rounded, avgMs: avg, updatedAt: Date.now() }
   for (const listener of latencyListeners) listener(clientLatency)
 }
-export function announceChanges(roots?:string[]){resourceReads.invalidate(roots);resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
-export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
+export type ChangeSource = 'local' | 'realtime'
+export type ChangeEventDetail = { roots?: string[]; source: ChangeSource }
+export function announceChanges(roots?:string[], options?: { source?: ChangeSource }){
+  const source: ChangeSource = options?.source ?? 'local'
+  resourceReads.invalidate(roots)
+  resourceEvents.dispatchEvent(new CustomEvent<ChangeEventDetail>('change',{detail:{roots, source}}))
+}
+export function watchChanges(callback:(roots?:string[], source?: ChangeSource)=>void){
+  const handler=(event:Event)=>{
+    const detail=(event as CustomEvent<ChangeEventDetail|string[]|undefined>).detail
+    if(Array.isArray(detail)||detail===undefined)callback(detail,'local')
+    else callback(detail.roots,detail.source)
+  }
+  resourceEvents.addEventListener('change',handler)
+  return()=>resourceEvents.removeEventListener('change',handler)
+}
 export class ApiError extends Error { constructor(message: string, public status: number, public code: string | null = null) { super(message) } }
 async function apiFailure(response: Response, path: string, authorization: string | null) {
   const data = await response.json().catch(() => ({}))
@@ -232,11 +246,38 @@ export async function downloadArchive(identifier:string,filename:string) {
   const result=await send<{url:string}>(`/archives/${identifier}/download-link`)
   const link=document.createElement('a');link.href=result.url;link.download=filename;link.rel='noreferrer';link.click()
 }
-export function useResource<T>(path: string | null, initial: T, options:{live?:boolean; timeoutMs?:number}={}) {
+export const OVERVIEW_REFRESH_INTERVAL_MS = 5000
+
+export function isOverviewPath(path: string): boolean {
+  const clean = path.split('?')[0]
+  if (
+    clean === '/dashboard'
+    || clean === '/workspace/activity'
+    || clean === '/teaching/my-workspace'
+    || clean === '/review-projects'
+    || clean === '/scanner/overview-24h'
+    || clean === '/system/load'
+    || clean === '/exam-catalog'
+    || clean === '/review-allocation-progress'
+  ) return true
+  if (clean.startsWith('/analysis/') || clean.startsWith('/statistics/')) return true
+  if (/^\/groups\/[^/]+\/(workflow|roster)$/.test(clean)) return true
+  if (/^\/projects\/[^/]+\/(status-overview|statistics)/.test(clean)) return true
+  return false
+}
+
+export function useResource<T>(path: string | null, initial: T, options:{live?:boolean; timeoutMs?:number; minIntervalMs?:number}={}) {
   const [data, setData] = useState<T>(initial), [loading, setLoading] = useState(false), [loaded, setLoaded] = useState(false), [error, setError] = useState('')
   const version=useRef(0),currentPath=useRef(path),initialData=useRef(initial);currentPath.current=path
+  const inFlight=useRef(false),lastStartedAt=useRef(0),trailingTimer=useRef<ReturnType<typeof setTimeout>|null>(null),pendingRefresh=useRef(false)
+  const overviewInterval=options.minIntervalMs ?? (path && isOverviewPath(path) ? OVERVIEW_REFRESH_INTERVAL_MS : 0)
+  const clearTrailing=useCallback(()=>{if(trailingTimer.current){clearTimeout(trailingTimer.current);trailingTimer.current=null}},[])
   const load = useCallback(async (refresh: boolean) => {
     if (!path) return
+    clearTrailing()
+    pendingRefresh.current=false
+    lastStartedAt.current=Date.now()
+    inFlight.current=true
     const sequence=++version.current
     const owner=currentToken()
     const active=()=>sequence===version.current&&path===currentPath.current&&currentToken()===owner
@@ -247,11 +288,59 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
       if(active())setData(next)
     } catch(e) {
       if(active()){setError(e instanceof Error?e.message:'请求失败');if(e instanceof ApiError&&[401,403,404].includes(e.status))setData(initialData.current)}
-    } finally {if(active()){setLoading(false);setLoaded(true)}}
-  }, [path,options.timeoutMs])
-  const reload=useCallback(()=>load(true),[load])
-  useEffect(() => { setLoaded(false);if(!path){setData(initialData.current);setLoading(false);setError('')}else void load(false);return()=>{version.current++} }, [path,load])
-  useEffect(()=>watchChanges(roots=>{if(options.live!==false&&path&&(!roots||roots.includes(path.split('/')[1].split('?')[0])))void load(false)}),[path,load,options.live])
+    } finally {
+      if(sequence===version.current)inFlight.current=false
+      if(active()){setLoading(false);setLoaded(true)}
+    }
+  }, [path,options.timeoutMs,clearTrailing])
+  const scheduleThrottled=useCallback((refresh:boolean,minMs:number)=>{
+    if(!path)return
+    if(minMs<=0){void load(refresh);return}
+    const elapsed=Date.now()-lastStartedAt.current
+    if(!inFlight.current&&elapsed>=minMs){
+      void load(refresh)
+      return
+    }
+    pendingRefresh.current=pendingRefresh.current||refresh
+    if(trailingTimer.current)return
+    const wait=Math.max(200,minMs-elapsed)
+    trailingTimer.current=setTimeout(()=>{
+      trailingTimer.current=null
+      if(path!==currentPath.current)return
+      if(inFlight.current){
+        trailingTimer.current=setTimeout(()=>{
+          trailingTimer.current=null
+          if(path===currentPath.current)void load(pendingRefresh.current)
+        },Math.max(500,minMs))
+        return
+      }
+      void load(pendingRefresh.current)
+    },wait)
+  },[path,load])
+  const reload=useCallback(()=>{
+    if(overviewInterval>0){
+      const elapsed=Date.now()-lastStartedAt.current
+      if(inFlight.current||elapsed<overviewInterval){
+        scheduleThrottled(true,overviewInterval)
+        return Promise.resolve()
+      }
+    }
+    return load(true)
+  },[load,overviewInterval,scheduleThrottled])
+  useEffect(() => {
+    clearTrailing();lastStartedAt.current=0;inFlight.current=false;setLoaded(false)
+    if(!path){setData(initialData.current);setLoading(false);setError('')}else void load(false)
+    return()=>{version.current++;clearTrailing()}
+  }, [path,load,clearTrailing])
+  useEffect(()=>watchChanges((roots,source)=>{
+    if(options.live===false||!path)return
+    if(roots&&!roots.includes(path.split('/')[1].split('?')[0]))return
+    const effectiveInterval=overviewInterval>0
+      ? overviewInterval
+      : (source==='realtime' ? OVERVIEW_REFRESH_INTERVAL_MS : 0)
+    if(effectiveInterval>0)scheduleThrottled(false,effectiveInterval)
+    else void load(false)
+  }),[path,load,options.live,overviewInterval,scheduleThrottled])
   return { data, loading, loaded, error, reload, setData }
 }
 export function newQuestion(number: QuestionNumber): Question { return { id: crypto.randomUUID(), number, show_number: false, type: 'subjective', options: 4, answer: [], points: 10, style: 'line', line_fill: true, line_spacing: 8.5, lines: 5, regions: [], rule: { mode: 'exact' }, review_mode: 'single', threshold: 2, threshold_inclusive:false } }

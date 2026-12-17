@@ -13,8 +13,8 @@ export function RealtimeStatus({user,onExpired,onProfile}:{user:User;onExpired:(
     const pending=new Set<string>()
     let handshakeTimer:ReturnType<typeof setTimeout>|undefined
     function finishHandshake(){if(handshakeTimer)clearTimeout(handshakeTimer);handshakeTimer=undefined}
-    function flush(){flushTimer=undefined;if(stopped)return;announceChanges(all?undefined:[...pending]);pending.clear();all=false}
-    function changed(roots?:string[]){if(!roots)all=true;else roots.forEach(root=>pending.add(root));if(!flushTimer)flushTimer=setTimeout(flush,1000)}
+    function flush(){flushTimer=undefined;if(stopped)return;announceChanges(all?undefined:[...pending],{source:'realtime'});pending.clear();all=false}
+    function changed(roots?:string[]){if(!roots)all=true;else roots.forEach(root=>pending.add(root));if(!flushTimer)flushTimer=setTimeout(flush,2500)}
     function connect(){
       if(stopped||!currentToken()||socket)return
       if(!navigator.onLine){return}

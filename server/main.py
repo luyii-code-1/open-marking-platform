@@ -169,6 +169,16 @@ KINDS={'projects':(), 'subjects':('project_id','projects'), 'groups':('subject_i
 from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_projects
 
 
+_ADMIN_LIST_CACHE_DOMAINS = {
+    'projects': ('projects', 'subjects', 'groups', 'deletion_locks'),
+    'subjects': ('subjects',),
+    'groups': ('groups', 'grades', 'scanned_groups', 'projects', 'subjects'),
+    'templates': ('templates',),
+    'assignments': ('assignments',),
+    'classes': ('classes',),
+    'students': ('students',),
+    'score-conversions': ('score-conversions',),
+}
 _VISIBILITY_LIST_DOMAINS = (
     'groups', 'subjects', 'projects', 'grades', 'scanned_groups', 'templates',
     'assignments', 'delegated-tasks', 'classes', 'students', 'rosters',
@@ -253,9 +263,14 @@ def list_route(kind):
                 raise HTTPException(403,'需要管理员权限')
 
         from .cache import cached_json
+        if role in ('admin', 'scanner'):
+            domains = _ADMIN_LIST_CACHE_DOMAINS.get(kind, (kind,))
+            cache_key = f'role:{role}'
+            return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute)
         domains = _LIST_CACHE_DOMAINS.get(kind, (kind,))
-        cache_key = f'role:{role}' if role in ('admin', 'scanner') else f'user:{current["id"]}:{role}'
-        return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute)
+        cache_key = f'user:{current["id"]}:{role}'
+        min_fresh = 5 if kind in ('groups', 'subjects', 'projects') else 0
+        return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute, min_fresh_seconds=min_fresh)
     if kind=='projects':
         def projects_endpoint(exam_status:ExamStatusFilter='all',school_tag:str|None=None,current=Depends(scan_user)):
             return filter_projects(endpoint(current),exam_status,school_tag=school_tag)
@@ -522,7 +537,7 @@ def dashboard(current=Depends(user)):
             }
 
     cache_key = 'role:admin' if current['role'] == 'admin' else f"user:{current['id']}:{current['role']}"
-    return cached_json('dashboard-v1', cache_key, _DASHBOARD_CACHE_DOMAINS, 30, _compute)
+    return cached_json('dashboard-v1', cache_key, _DASHBOARD_CACHE_DOMAINS, 30, _compute, min_fresh_seconds=5)
 
 
 @app.get('/api/v1/scan-batches/{identifier}')

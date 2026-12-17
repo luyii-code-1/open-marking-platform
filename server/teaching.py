@@ -781,7 +781,7 @@ def my_workspace(current=Depends(user)):
             db.execute('BEGIN')
             return build_teacher_workspace(db, current['id'])
 
-    return cached_json('my-workspace-v1', current['id'], _MY_WORKSPACE_DOMAINS, 60, _compute)
+    return cached_json('my-workspace-v1', current['id'], _MY_WORKSPACE_DOMAINS, 60, _compute, min_fresh_seconds=5)
 
 
 @router.get('/my-workspace/classes/{class_id}/students')

@@ -470,9 +470,9 @@ def build_tag_catalog(db, sync_missing: bool = True):
     return result
 
 
-def student_tag_index(db):
+def student_tag_index(db, *, sync_missing: bool = True):
     """Build {student_id: [tag_label, ...]} and {tag_name: color} for fast lookup."""
-    catalog = build_tag_catalog(db)
+    catalog = build_tag_catalog(db, sync_missing=sync_missing)
     by_student = {}
     colors = {}
     for tag in catalog:
@@ -524,33 +524,44 @@ def list_tags(category: str | None = None, current=Depends(user)):
 
 @router.get('/tags/student-map')
 def get_student_tag_map(current=Depends(admin)):
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        catalog, by_student, colors = student_tag_index(db)
-        return {
-            'tags': [
-                {
-                    k: t[k]
-                    for k in ('id', 'name', 'category', 'builtin', 'color', 'class_count', 'student_count', 'teacher_count', 'permissions', 'permission_summary')
-                    if k in t
-                }
-                for t in catalog
-            ],
-            'by_student': by_student,
-            'colors': colors,
-            'school_tags': [t['name'] for t in catalog if t['category'] == 'school'],
-            'permission_tags': [
-                {
-                    'id': t['id'],
-                    'name': t['name'],
-                    'color': t['color'],
-                    'builtin': t['builtin'],
-                    'permission_summary': t.get('permission_summary') or t.get('description') or '',
-                }
-                for t in catalog
-                if t['category'] == 'role' or (t['category'] == 'custom' and (t.get('permissions') or {}).get('enabled'))
-            ],
-        }
+    from .cache import cached_json
+
+    def _compute():
+        with connect() as db:
+            existing_names = {t['name'] for t in objects(db, 'tags')}
+            if entity_tag_names(db) - existing_names:
+                db.execute('BEGIN IMMEDIATE')
+                ensure_synced_custom_tags(db, current['id'])
+                db.commit()
+            db.execute('BEGIN')
+            catalog, by_student, colors = student_tag_index(db, sync_missing=False)
+            return {
+                'tags': [
+                    {
+                        k: t[k]
+                        for k in ('id', 'name', 'category', 'builtin', 'color', 'class_count', 'student_count', 'teacher_count', 'permissions', 'permission_summary')
+                        if k in t
+                    }
+                    for t in catalog
+                ],
+                'by_student': by_student,
+                'colors': colors,
+                'school_tags': [t['name'] for t in catalog if t['category'] == 'school'],
+                'permission_tags': [
+                    {
+                        'id': t['id'],
+                        'name': t['name'],
+                        'color': t['color'],
+                        'builtin': t['builtin'],
+                        'permission_summary': t.get('permission_summary') or t.get('description') or '',
+                    }
+                    for t in catalog
+                    if t['category'] == 'role' or (t['category'] == 'custom' and (t.get('permissions') or {}).get('enabled'))
+                ],
+            }
+
+    domains = ('tags', 'tag-meta', 'grades', 'classes', 'students', 'projects', 'users', 'teacher-profiles', 'electives', 'subject-tags')
+    return cached_json('tags-student-map-v1', 'all', domains, 180, _compute)
 
 
 @router.post('/tags', status_code=201)

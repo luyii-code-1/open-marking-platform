@@ -4,7 +4,7 @@ import { BellOutlined, CloseOutlined, ReloadOutlined, RightOutlined } from '@ant
 import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
-import { currentSession, request, send, watchChanges, type Row } from './api'
+import { currentSession, OVERVIEW_REFRESH_INTERVAL_MS, request, send, watchChanges, type Row } from './api'
 import { serviceIsSlow, setServiceSlow } from './networkPolicy'
 import { dismissalStorageKey, noticeKey, readDismissals, saveDismissals, visibleNotices } from './workspaceNoticeState'
 import { supportsPasskeys } from './passkeys'
@@ -121,6 +121,9 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
   const mounted = useRef(true)
   const templateRequest = useRef(0)
   const activityRequest = useRef(0)
+  const lastTemplateLoadAt = useRef(0)
+  const lastActivityLoadAt = useRef(0)
+  const activityInFlight = useRef(false)
   const announcedAdvice = useRef('')
 
   useEffect(() => {
@@ -131,8 +134,11 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
     return () => window.removeEventListener('storage', sync)
   }, [storageKey])
 
-  const loadTemplateNotices = useCallback(async () => {
+  const loadTemplateNotices = useCallback(async (force = false) => {
     if (offline) return
+    const now = Date.now()
+    if (!force && now - lastTemplateLoadAt.current < OVERVIEW_REFRESH_INTERVAL_MS) return
+    lastTemplateLoadAt.current = now
     const sequence = ++templateRequest.current
     try {
       const [items, inbox] = await Promise.all([
@@ -150,10 +156,14 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
 
   const loadActivity = useCallback(async () => {
     if (offline) return
+    const now = Date.now()
+    if (activityInFlight.current || now - lastActivityLoadAt.current < OVERVIEW_REFRESH_INTERVAL_MS) return
+    lastActivityLoadAt.current = now
+    activityInFlight.current = true
     const sequence = ++activityRequest.current
     setActivityLoading(true)
     setActivityError('')
-    const notices = loadTemplateNotices()
+    const notices = loadTemplateNotices(false)
     const service = request<{ state: string; incident_id: string }>('/system/service-status').then(status => {
       if (!mounted.current || sequence !== activityRequest.current) return
       const isSlow = status.state === 'slow'
@@ -173,12 +183,15 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
       if (mounted.current && sequence === activityRequest.current) setActivityError(e instanceof Error ? e.message : '工作区状态加载失败')
     } finally {
       await Promise.all([notices, service])
+      if (sequence === activityRequest.current) activityInFlight.current = false
       if (mounted.current && sequence === activityRequest.current) setActivityLoading(false)
     }
   }, [isAdmin, offline, loadTemplateNotices])
 
-  useEffect(() => watchChanges(roots => {
-    if (!offline && (!roots || roots.includes('teacher-templates') || roots.includes('site-messages'))) void loadTemplateNotices()
+  useEffect(() => watchChanges((roots, source) => {
+    if (!offline && (!roots || roots.includes('teacher-templates') || roots.includes('site-messages'))) {
+      void loadTemplateNotices(source !== 'realtime')
+    }
   }), [offline, loadTemplateNotices])
 
   useEffect(() => {

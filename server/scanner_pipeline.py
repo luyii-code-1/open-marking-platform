@@ -620,7 +620,14 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
             if (latest and latest.get('cleanup_token') == intent['cleanup_token']
                     and latest.get('registration_id') == intent.get('registration_id')):
                 if removed:
-                    db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (identifier,))
+                    from .cache import mark_db_dirty
+                    prev_putting = getattr(db, '_putting_object', False)
+                    db._putting_object = True
+                    try:
+                        db.execute("UPDATE objects SET deleted=1 WHERE id=? AND kind='scanner-upload-intents'", (identifier,))
+                    finally:
+                        db._putting_object = prev_putting
+                    mark_db_dirty(db, 'scanner-upload-intents')
                 else:
                     latest.pop('cleanup_token', None)
                     put(db, 'scanner-upload-intents', {**latest, 'cleanup_error': '暂存对象删除未完成',

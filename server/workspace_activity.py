@@ -260,7 +260,7 @@ def activity(current=Depends(admin)):
                 job['notice_key'] = _job_notice_key(job)
             return {'exams':exams,'events':events,'jobs':jobs}
 
-    return cached_json('workspace-activity-v1', role, _ACTIVITY_CACHE_DOMAINS, 6, _compute)
+    return cached_json('workspace-activity-v1', role, _ACTIVITY_CACHE_DOMAINS, 15, _compute, min_fresh_seconds=5)
 
 
 _cached=(0,None)

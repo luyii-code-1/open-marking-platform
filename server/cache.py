@@ -14,7 +14,7 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 _L1_LOCK = threading.RLock()
-_L1: OrderedDict[tuple[str, str], tuple[float, tuple, frozenset[str], bytes, bool]] = OrderedDict()
+_L1: OrderedDict[tuple[str, str], tuple[float, float, tuple, frozenset[str], bytes, bool]] = OrderedDict()
 _L1_BYTES = 0
 _LOCAL_VERSIONS: dict[str, int] = {}
 _PENDING_REDIS_BUMPS: set[str] = set()
@@ -94,7 +94,15 @@ def _db_scope() -> str:
     return sig
 
 
-def _l1_store(l1_key: tuple[str, str], expires_at: float, full_versions: tuple, domains: frozenset[str], payload_bytes: bytes, compressed: bool) -> None:
+def _l1_store(
+    l1_key: tuple[str, str],
+    expires_at: float,
+    min_fresh_until: float,
+    full_versions: tuple,
+    domains: frozenset[str],
+    payload_bytes: bytes,
+    compressed: bool,
+) -> None:
     global _L1_BYTES
     size = len(payload_bytes)
     if size > _MAX_L1_ITEM_BYTES:
@@ -102,15 +110,15 @@ def _l1_store(l1_key: tuple[str, str], expires_at: float, full_versions: tuple, 
     with _L1_LOCK:
         old = _L1.pop(l1_key, None)
         if old is not None:
-            _L1_BYTES = max(0, _L1_BYTES - len(old[3]))
-        _L1[l1_key] = (expires_at, full_versions, domains, payload_bytes, compressed)
+            _L1_BYTES = max(0, _L1_BYTES - len(old[4]))
+        _L1[l1_key] = (expires_at, min_fresh_until, full_versions, domains, payload_bytes, compressed)
         _L1_BYTES += size
         _L1.move_to_end(l1_key)
         max_size = _l1_max_size()
         max_bytes = _l1_max_bytes()
         while _L1 and (len(_L1) > max_size or _L1_BYTES > max_bytes):
             _, evicted = _L1.popitem(last=False)
-            _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
+            _L1_BYTES = max(0, _L1_BYTES - len(evicted[4]))
 
 
 def _redis_url() -> str | None:
@@ -224,6 +232,7 @@ def bump(*domains: str) -> None:
     if not unique:
         return
     touched = set(unique)
+    now = time.monotonic()
     with _L1_LOCK:
         for domain in unique:
             _LOCAL_VERSIONS[domain] = _LOCAL_VERSIONS.get(domain, 0) + 1
@@ -231,11 +240,11 @@ def bump(*domains: str) -> None:
             _L1.clear()
             _L1_BYTES = 0
         else:
-            stale = [k for k, entry in _L1.items() if not entry[2].isdisjoint(touched)]
+            stale = [k for k, entry in _L1.items() if entry[1] <= now and not entry[3].isdisjoint(touched)]
             for k in stale:
                 evicted = _L1.pop(k, None)
                 if evicted is not None:
-                    _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
+                    _L1_BYTES = max(0, _L1_BYTES - len(evicted[4]))
     client = _redis()
     if client is None:
         with _L1_LOCK:
@@ -300,7 +309,22 @@ def _redis_key(namespace: str, key: str, versions: tuple) -> str:
     return f'omp:c:{namespace}:{digest}'
 
 
-def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: bool = False, epoch_fn=None):
+def _redis_time_key(namespace: str, key: str, global_ver: int) -> str:
+    digest = hashlib.sha256(f'{key}|g:{global_ver}'.encode('utf-8')).hexdigest()[:32]
+    return f'omp:ct:{namespace}:{digest}'
+
+
+def cached_json(
+    namespace: str,
+    key: str,
+    domains,
+    ttl: int,
+    compute,
+    *,
+    skip: bool = False,
+    epoch_fn=None,
+    min_fresh_seconds: float = 0,
+):
     """Fetch JSON-serializable data from L1 LRU -> L2 Redis -> singleflight compute fallback."""
     global _L1_BYTES
     if skip or not _enabled() or ttl <= 0:
@@ -308,6 +332,7 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
     normalized = _normalized_domains(domains)
     domain_set = frozenset(normalized)
     versions, redis_usable = _version_token(normalized)
+    global_ver = versions[0] if versions else 0
     epoch = epoch_fn() if epoch_fn is not None else None
     full_versions = (*versions, ('e', epoch)) if epoch is not None else versions
     scoped_key = f'{_db_scope()}:{key}'
@@ -317,34 +342,42 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
     with _L1_LOCK:
         entry = _L1.get(l1_key)
         if entry is not None:
-            expires_at, cached_versions, _entry_domains, payload, compressed = entry
-            if cached_versions == full_versions and expires_at > now:
+            expires_at, min_fresh_until, cached_versions, _entry_domains, payload, compressed = entry
+            same_global = bool(cached_versions) and cached_versions[0] == global_ver
+            if expires_at > now and (cached_versions == full_versions or (min_fresh_until > now and same_global)):
                 _L1.move_to_end(l1_key)
                 _STATS['l1_hits'] += 1
                 return _decode_payload(payload, compressed)
             evicted = _L1.pop(l1_key, None)
             if evicted is not None:
-                _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
+                _L1_BYTES = max(0, _L1_BYTES - len(evicted[4]))
 
     r_key = _redis_key(namespace, scoped_key, full_versions)
+    rt_key = _redis_time_key(namespace, scoped_key, global_ver) if min_fresh_seconds > 0 else None
     client = _redis() if redis_usable else None
     if client is not None:
         try:
             blob = client.get(r_key)
+            used_time_window = False
+            if not (isinstance(blob, (bytes, bytearray)) and blob) and rt_key is not None:
+                blob = client.get(rt_key)
+                used_time_window = isinstance(blob, (bytes, bytearray)) and bool(blob)
             if isinstance(blob, (bytes, bytearray)) and blob:
                 raw_bytes = bytes(blob)
                 compressed = raw_bytes.startswith(b'Z:')
                 payload_bytes = raw_bytes[2:] if (compressed or raw_bytes.startswith(b'R:')) else raw_bytes
                 result = _decode_payload(payload_bytes, compressed)
-                _l1_store(l1_key, now + min(ttl, 120), full_versions, domain_set, payload_bytes, compressed)
+                fresh_until = (now + min_fresh_seconds) if min_fresh_seconds > 0 else 0.0
+                l1_ttl = min(ttl, 120) if not used_time_window else max(1.0, min_fresh_seconds)
+                _l1_store(l1_key, now + l1_ttl, fresh_until, full_versions, domain_set, payload_bytes, compressed)
                 with _L1_LOCK:
                     _STATS['l2_hits'] += 1
                 return result
         except Exception:
             _mark_redis_down()
 
-    # Singleflight: coalesce simultaneous cache misses for the exact same key & version token.
-    sf_key = (namespace, scoped_key, full_versions)
+    # Singleflight: coalesce simultaneous cache misses for the same key.
+    sf_key = (namespace, scoped_key, ('t', global_ver)) if min_fresh_seconds > 0 else (namespace, scoped_key, full_versions)
     with _INFLIGHT_LOCK:
         existing = _INFLIGHT.get(sf_key)
         if existing is None:
@@ -376,14 +409,29 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
 
         # Re-check versions & epoch before storing in case a concurrent write occurred while computing.
         latest_versions, latest_redis_usable = _version_token(normalized)
+        latest_global = latest_versions[0] if latest_versions else 0
         latest_epoch = epoch_fn() if epoch_fn is not None else None
         latest_full = (*latest_versions, ('e', latest_epoch)) if latest_epoch is not None else latest_versions
+        stored_at = time.monotonic()
         if latest_full == full_versions:
-            _l1_store(l1_key, time.monotonic() + min(ttl, 120), full_versions, domain_set, payload_bytes, compressed)
+            fresh_until = (stored_at + min_fresh_seconds) if min_fresh_seconds > 0 else 0.0
+            _l1_store(l1_key, stored_at + min(ttl, 120), fresh_until, full_versions, domain_set, payload_bytes, compressed)
             if client is not None and latest_redis_usable:
                 try:
                     wire = (b'Z:' if compressed else b'R:') + payload_bytes
                     client.set(r_key, wire, ex=ttl)
+                    if rt_key is not None:
+                        client.set(rt_key, wire, ex=max(1, int(round(min_fresh_seconds))))
+                except Exception:
+                    _mark_redis_down()
+        elif min_fresh_seconds > 0 and latest_global == global_ver:
+            # Within a time-bounded overview window, still publish the 5s snapshot across workers.
+            fresh_until = stored_at + min_fresh_seconds
+            _l1_store(l1_key, fresh_until, fresh_until, latest_full, domain_set, payload_bytes, compressed)
+            if client is not None and latest_redis_usable and rt_key is not None:
+                try:
+                    wire = (b'Z:' if compressed else b'R:') + payload_bytes
+                    client.set(rt_key, wire, ex=max(1, int(round(min_fresh_seconds))))
                 except Exception:
                     _mark_redis_down()
         return result

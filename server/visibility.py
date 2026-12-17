@@ -481,4 +481,5 @@ def result_groups(db, user_id, ctx: PermissionContext | None = None):
         180,
         _compute,
         skip=skip,
+        min_fresh_seconds=5,
     ))
