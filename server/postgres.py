@@ -95,6 +95,7 @@ _JSON_EACH = re.compile(
     r'(?:\s+(?!(?:WHERE|JOIN|ON|ORDER|GROUP|LIMIT)\b)([A-Za-z_]\w*))?', re.I,
 )
 _PARAMETERS = re.compile(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\?|(?<!:):([a-zA-Z_]\w*)""")
+_WRITES_OBJECTS_RE = re.compile(r'\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+OBJECTS\b')
 
 
 def _json_value(match):
@@ -233,7 +234,7 @@ class Connection:
                         mark_db_dirty(self, 'regrade_queue', 'review_results')
                     if 'REVIEW_RESULTS' in command or 'SCORES' in command:
                         mark_db_dirty(self, 'review_results')
-                    if 'OBJECTS' in command and 'INTO AUDIT' not in command and not getattr(self, '_putting_object', False):
+                    if _WRITES_OBJECTS_RE.search(command) and not getattr(self, '_putting_object', False):
                         mark_db_dirty(self, 'objects_all')
         cursor = self.raw.execute(_sql(statement, bool(params)), params or None)
         if verb in ('INSERT', 'UPDATE', 'DELETE'):
@@ -246,7 +247,7 @@ class Connection:
     def executemany(self, statement, parameters):
         self._begin_write()
         command = statement.strip().upper()
-        if 'OBJECTS' in command and not getattr(self, '_putting_object', False):
+        if _WRITES_OBJECTS_RE.search(command) and not getattr(self, '_putting_object', False):
             mark_db_dirty(self, 'objects_all')
         if 'SCANNED_GROUPS' in command:
             mark_db_dirty(self, 'scanned_groups', 'groups')

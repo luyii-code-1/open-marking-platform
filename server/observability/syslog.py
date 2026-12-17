@@ -70,10 +70,17 @@ def latest_cursors(db):
 
 
 def save_state(db, state):
+    from ..cache import mark_db_dirty
     encoded = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
-    db.execute("""INSERT INTO objects(id,kind,body) VALUES (?,?,?)
-        ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE objects.kind=excluded.kind""",
-        (settings.STATE_ID, settings.STATE_KIND, encoded))
+    prev = getattr(db, '_putting_object', False)
+    db._putting_object = True
+    try:
+        db.execute("""INSERT INTO objects(id,kind,body) VALUES (?,?,?)
+            ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE objects.kind=excluded.kind""",
+            (settings.STATE_ID, settings.STATE_KIND, encoded))
+    finally:
+        db._putting_object = prev
+    mark_db_dirty(db, settings.STATE_KIND)
 
 
 def destination(config):

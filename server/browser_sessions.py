@@ -18,14 +18,21 @@ def digest(token):return hashlib.sha256(token.encode()).hexdigest()
 
 def record_revoked(db,tokens,reason,now=None):
     if not tokens:return
+    from .cache import mark_db_dirty
     now=time.time() if now is None else now
     rows=db.execute("SELECT id,body FROM objects WHERE kind='session-revocations' AND deleted=0 ORDER BY rowid LIMIT 100").fetchall()
     expired_ids=[row['id'] for row in rows if json.loads(row['body']).get('expires_at',0)<now]
-    if expired_ids:
-        db.execute('DELETE FROM objects WHERE id IN ('+','.join('?' for _ in expired_ids)+')',expired_ids)
-    for token_hash,old_expires in tokens:
-        body=json.dumps({'token_hash':token_hash,'reason':reason,'expires_at':max(float(old_expires or 0),now+3600)},ensure_ascii=False)
-        db.execute("INSERT INTO objects(id,kind,body) VALUES(?,?,?)",(str(uuid4()),'session-revocations',body))
+    prev=getattr(db,'_putting_object',False)
+    db._putting_object=True
+    try:
+        if expired_ids:
+            db.execute('DELETE FROM objects WHERE id IN ('+','.join('?' for _ in expired_ids)+')',expired_ids)
+        for token_hash,old_expires in tokens:
+            body=json.dumps({'token_hash':token_hash,'reason':reason,'expires_at':max(float(old_expires or 0),now+3600)},ensure_ascii=False)
+            db.execute("INSERT INTO objects(id,kind,body) VALUES(?,?,?)",(str(uuid4()),'session-revocations',body))
+    finally:
+        db._putting_object=prev
+    mark_db_dirty(db,'session-revocations')
 
 
 def revoke_user_sessions(db,user_id,reason,keep_token=None):
