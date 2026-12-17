@@ -2,6 +2,7 @@
 
 
 def register_domain_routes(app):
+    from . import conversion_workbooks  # register workbook routes on the conversion router
     from .review import router as review_router
     app.include_router(review_router)
     from .reviews.api import router as review_records_router

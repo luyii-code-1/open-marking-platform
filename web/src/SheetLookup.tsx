@@ -8,7 +8,7 @@ import { MultipleRecordSelect } from './RecordSelect'
 import { announceChanges, request, send, useResource, type Row } from './api'
 import { ErrorNotice } from './EntityTable'
 import { FullscreenSheetModal, type LazySheetPage } from './LazySheetModal'
-import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
+import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './WorkbenchCorrection'
 import { paperWorkbenchPath } from './examNavigation'
 
 type Filters = { grades: string[]; classes: string[]; subjects: string[]; groups: string[] }
@@ -227,7 +227,7 @@ export function SheetLookup({
             易名纠错工作台
           </Button>
           {onOpenRescan && (
-            <Button size="small" onClick={onOpenRescan}>前往纠正与补扫</Button>
+            <Button size="small" onClick={onOpenRescan}>处理待核对题卡</Button>
           )}
           {groupId && !frozen && selectedIds.length > 0 && (
             <Popconfirm

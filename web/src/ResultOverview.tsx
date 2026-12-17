@@ -27,9 +27,12 @@ const scopeLabel = (row: Row) =>
 const formatValue = (number: unknown) => (number === undefined || number === null ? '—' : String(number))
 
 function ScopeDetail({ scope, groupId, schoolTag, onClose }: { scope: Row; groupId?: string; schoolTag?: string; onClose: () => void }) {
+  const [page,setPage]=useState(1)
   const params = new URLSearchParams({ scope_id: scope.id, project_id: scope.project_id })
   if (groupId) params.set('group_id', groupId)
   if (schoolTag) params.set('school_tag', schoolTag)
+  params.set('page',String(page))
+  params.set('page_size','50')
   const data = useResource<Row | null>(`/analysis/overview/detail?${params}`, null)
   return (
     <Drawer open onClose={onClose} title={`${scopeLabel(scope)} · 成绩明细`} width="min(940px, 96vw)">
@@ -39,6 +42,7 @@ function ScopeDetail({ scope, groupId, schoolTag, onClose }: { scope: Row; group
         rowKey={r => `${r.group_id}:${r.student_id}`}
         loading={data.loading}
         dataSource={data.data?.students || []}
+        pagination={{ current:page,pageSize:50,total:data.data?.students_total||0,onChange:setPage,showSizeChanger:false }}
         scroll={{ x: 'max-content' }}
         columns={[
           { title: '姓名', dataIndex: 'name' },

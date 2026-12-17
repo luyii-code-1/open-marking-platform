@@ -3,7 +3,7 @@ import {Alert,App,Card,Form,Input,Modal,Space,Tag,Typography} from 'antd'
 import {Button} from './Button'
 import {announceChanges,send,useResource,type Row} from './api'
 import {ErrorNotice} from './EntityTable'
-import {cardName,examPath,unassignedGrade} from './examNavigation'
+import {cardName,examPath,paperWorkbenchPath,unassignedGrade} from './examNavigation'
 
 export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Promise<unknown>}){
   const state=useResource<Row>(`/groups/${groupId}/workflow`,{} as Row)
@@ -60,7 +60,7 @@ export function CardWorkflow({groupId,onSaved}:{groupId:string;onSaved?:()=>Prom
             <span>更正答卷、答案、名单或评分后，回到此处点击「重新发布成绩」。</span>
             {cardLocation&&<Space wrap size={[12,4]}>
               <span>前往更正：</span>
-              <a href={examPath({...cardLocation,section:'scans',scanTab:'correct'})}>纠正与补扫</a>
+              <a href={paperWorkbenchPath({...cardLocation,returnHash:window.location.hash})}>答题卡纠错台</a>
               <a href={examPath({...cardLocation,section:'exceptions'})}>异常核查</a>
               <a href={examPath({...cardLocation,section:'template'})}>制版工作台（答案与评分）</a>
               <a href={examPath({...cardLocation,section:'marking'})}>阅卷分配</a>

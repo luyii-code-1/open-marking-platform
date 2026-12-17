@@ -662,6 +662,9 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
             put(db,'exceptions',{'batch_id':identifier,'page_id':capture_id,'kind':'wrong_paper','status':'open','reason':'二维码与所选考卷或面不符'},current['id'])
             if not pending_review:status=409
         put(db,'pages',page,current['id'])
+        if page.get('status') == 'quarantined':
+            from .scan_identity import check_page as check_identity_page
+            check_identity_page(db, page, current['id'])
         from .jobs import create_job, project_for_page
         job=None
         if page['status']!='quarantined':job=create_job(db,'process-page',{'page_id':capture_id})
@@ -706,7 +709,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if batch['status']=='paired': return receipt(batch)
         if require(db,batch['group_id'],'groups').get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         template=require(db,batch['template_id'],'templates')
-        all_pages=[p for p in find(db,'pages',batch_id=identifier) if not p.get('excluded')]
+        all_pages=[p for p in find(db,'pages',batch_id=identifier) if not p.get('excluded') and not p.get('superseded')]
         anonymous = not statistics_sheet.uses_candidate_number(template)
         confirmed_pages = set()
         if anonymous:
@@ -873,3 +876,6 @@ def redirect_teacher():
 
 if web_files is not None:
     app.mount('/',web_files,name='web')
+
+from .nonblocking_json import install as install_nonblocking_json
+install_nonblocking_json(app)

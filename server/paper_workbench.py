@@ -1166,7 +1166,7 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
                 p['status'] = 'recognized'
             p['correction_reason'] = note
             from .anomalies import check_candidate
-            check_candidate(db, p, current['id'])
+            check_candidate(db, p, current['id'], identity=False)
             put(db, 'pages', p, current['id'])
             for exc in find(db, 'exceptions', page_id=p['id'], status='open'):
                 if exc.get('kind') != 'excellent':
@@ -1219,6 +1219,11 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
                 'reassigned_occupying': reassigned_info,
             }
         student = resolve_scanned_students(db, group, [final_cand], missing_status=422)[final_cand]
+        from .scan_identity import subject_selection_issue, check_page as check_identity_page
+        if issue := subject_selection_issue(db, group, student):
+            check_identity_page(db, front, current['id'])
+            return {'saved': True, 'admitted': False, 'admit_error': issue,
+                    'reassigned_occupying': reassigned_info}
         from .subject_submissions import submitted_students
         if submitted_students(db, group, {student['id']}, include_current=False):
             raise HTTPException(409, f'考生「{student.get("name")}（{final_cand}）」在本科目其他题卡已有入库答卷，不可跨题卡重复入库')
@@ -1232,10 +1237,10 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
         overwrite_existing = bool(body.get('overwrite_existing') is True)
         confirm_invalidate_marks = bool(body.get('confirm_invalidate_marks') is True)
         if existing_sub and not overwrite_existing:
-            raise HTTPException(
-                409,
-                f'准考证号 {final_cand}（{student.get("name")}）已有入库答卷。若占用卷为他人误涂考号（易名登记），请先在右侧卡片将占用卷改绑给原主；若确系同一考生重扫，请确认覆盖旧卷。',
-            )
+            check_identity_page(db, front, current['id'])
+            return {'saved': True, 'admitted': False,
+                    'admit_error': '重复考号的两份题卡均已暂停，请核对占用卷并将题卡连同评分改绑给实际作答人',
+                    'reassigned_occupying': reassigned_info}
 
         enroll_students_in_group(db, group, [student], current['id'])
         from .student_history import snapshot as history_snapshot
@@ -1398,6 +1403,8 @@ def exclude_unpaired_sheets(body: dict, current=Depends(admin)):
                 p['exclusion_reason'] = note
                 put(db, 'pages', p, current['id'])
                 excluded_pages += 1
+                from .scan_identity import check_page as check_identity_page
+                check_identity_page(db, p, current['id'])
                 for exc in find(db, 'exceptions', page_id=p['id'], status='open'):
                     if exc.get('kind') != 'excellent':
                         exc.update(status='resolved', resolution=note, resolved_at=now_ts)
@@ -1504,6 +1511,13 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
                     p['candidate_number'] = cand_a
                     p['correction_reason'] = note
                     put(db, 'pages', p, current['id'])
+            put(db, 'submissions', other_sub, current['id'])
+            for binding in (submission, other_sub):
+                for task in find(db, 'tasks', submission_id=binding['id']):
+                    if task.get('student_id') != binding['student_id']:
+                        put(db, 'tasks', {**task, 'student_id': binding['student_id']}, current['id'])
+            from .scan_identity import check_submission as check_identity_submission
+            check_identity_submission(db, other_sub, current['id'])
             put(db, 'submissions', other_sub, current['id'])
             swapped_info = {
                 'other_submission_id': other_sub['id'],

@@ -6,6 +6,7 @@ import { ErrorNotice } from './EntityTable'
 import { readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
 import { examPath, unassignedGrade } from './examNavigation'
 import { ApiError, announceChanges, request, send, useResource, type Row } from './api'
+import { ConversionWorkbookImport } from './ConversionWorkbookImport'
 
 type ConversionRef = {
   kind: string
@@ -51,6 +52,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
   const projects = useResource<Row[]>('/projects', [])
   const [form] = Form.useForm()
   const [open, setOpen] = useState(false)
+  const [workbookOpen, setWorkbookOpen] = useState(false)
   const [source, setSource] = useState<Row | null>(null)
   const [viewing, setViewing] = useState<Row | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Row | null>(null)
@@ -257,6 +259,9 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
             rounding: values.rounding,
             step: values.step,
             table_match: values.table_match,
+            table_bounds: values.table_bounds,
+            table_floor: values.table_floor,
+            table_ceiling: values.table_ceiling,
             ...(values.mode === 'table' ? { table } : { segments: values.segments }),
           }
       setPending('save')
@@ -316,6 +321,9 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
               刷新
             </Button>
             {systemAdmin && (
+              <Button disabled={busy} onClick={() => setWorkbookOpen(true)}>批量导入科目大表</Button>
+            )}
+            {systemAdmin && (
               <Button type="primary" disabled={busy} onClick={() => load()}>
                 新建方案
               </Button>
@@ -323,6 +331,8 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
           </Space>
         }
         filterFields={[
+          { key: 'subject', label: '科目', options: [...new Set(schemes.data.map(row => String(row.subject_name || '通用')))].map(value => ({ value, label: value })),
+            values: row => [String(row.subject_name || '通用')] },
           {
             key: 'project',
             label: '来源考试',
@@ -336,6 +346,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
             render: (_, r) => <Tag color={r.project_id ? 'blue' : 'default'}>{projects.data.find(p => p.id === r.project_id)?.name || '通用模板'}</Tag>,
           },
           { title: '名称', dataIndex: 'name' },
+          { title: '科目', render: (_, row) => row.subject_name || '通用' },
           { title: '版本', render: (_, r) => `v${r.revision || 1}` },
           {
             title: '方式',
@@ -410,6 +421,9 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
                       rounding: values.rounding,
                       step: values.step,
                       table_match: values.table_match,
+                      table_bounds: values.table_bounds,
+                      table_floor: values.table_floor,
+                      table_ceiling: values.table_ceiling,
                       ...(values.mode === 'table' ? { table } : { segments: values.segments }),
                     },
                     null,
@@ -482,6 +496,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
                         <InputNumber min={0.01} max={100} step={0.01} />
                       </Form.Item>
                       {mode === 'table' && (
+                        <>
                         <Form.Item name="table_match" label="原始分查表" initialValue="exact">
                           <Select
                             style={{ width: 170 }}
@@ -492,6 +507,12 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
                             ]}
                           />
                         </Form.Item>
+                        <Form.Item name="table_bounds" label="超出对照表范围" initialValue="error">
+                          <Select options={[{ value: 'error', label: '提示补齐对照表' }, { value: 'clamp', label: '取最低或最高赋分' }]} />
+                        </Form.Item>
+                        <Form.Item name="table_floor" hidden><InputNumber /></Form.Item>
+                        <Form.Item name="table_ceiling" hidden><InputNumber /></Form.Item>
+                        </>
                       )}
                     </Space>
                     {mode === 'table' ? (
@@ -746,6 +767,11 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
           </Space>
         )}
       </Modal>
+      {systemAdmin && workbookOpen && <ConversionWorkbookImport open projectId={projectId}
+        onClose={() => setWorkbookOpen(false)} onSaved={async () => {
+          announceChanges(['score-conversions', 'conversion-bindings'])
+          await schemes.reload()
+        }} />}
     </Card>
   )
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowRightOutlined } from '@ant-design/icons'
 import { Alert, Card, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -174,8 +174,11 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
   const [text, setText] = useState('')
   const [q, setQ] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const activeMetric = view === 'totals' && !section ? metric : 'raw'
+  const itemsScoped = !!(groupId || subjectId || filters.subject_ids?.length || filters.group_ids?.length)
+  useEffect(() => { if (view === 'items' && !itemsScoped) setView('totals') }, [view, itemsScoped])
   const baseParams = useMemo(() => {
     const params = new URLSearchParams({ project_id: projectId!, view, metric: activeMetric, q })
     if (subjectId) params.set('subject_id', subjectId)
@@ -189,8 +192,10 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
   }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, section, filters])
 
   const queryParams = new URLSearchParams(baseParams)
+  const readSnapshot = useMemo(() => crypto.randomUUID(), [baseParams, refreshKey])
   queryParams.set('page', String(page))
-  const data = useResource<Report>(`/gradebook?${queryParams}`, blank)
+  queryParams.set('read_snapshot', readSnapshot)
+  const data = useResource<Report>(view === 'items' && !itemsScoped ? null : `/gradebook?${queryParams}`, blank)
 
   const change = (key: string, ids: string[]) => {
     setFilters(current => ({ ...current, [key]: ids }))
@@ -493,7 +498,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                 }}
                 items={[
                   { key: 'totals', label: groupId ? (metric === 'converted' ? '总分（赋分）' : '总分（裸分）') : '概览成绩' },
-                  { key: 'items', label: '小题分' },
+                  { key: 'items', label: itemsScoped ? '小题分' : '小题分（先选科目）', disabled: !itemsScoped },
                 ]}
               />
               <Space wrap>
@@ -511,7 +516,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                     ]}
                   />
                 )}
-                <Button loading={data.loading} onClick={() => void data.reload()}>
+                <Button loading={data.loading} onClick={() => { setPage(1); setRefreshKey(key => key + 1) }}>
                   刷新
                 </Button>
                 {(view !== 'items' || groupId) && <Button type="primary" disabled={!data.loaded || data.loading || !!data.error} onClick={() => setExporting(true)}>

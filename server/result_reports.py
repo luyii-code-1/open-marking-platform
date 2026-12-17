@@ -432,11 +432,12 @@ def xlsx(data, selected='workbook'):
 
 
 @router.get('/reports')
-def report_data(group_id:str,current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200',section:str|None=None):
+def report_data(group_id:str,current=Depends(user),filters:ResultFilters=Depends(result_filter_query),room_tag_id:str|None=None,metric:str='raw',score_step:float=10,ranks:str='10,30,50,100,200',section:str|None=None,only_report:str=''):
+    if only_report and only_report not in REPORT_NAMES:raise HTTPException(422,'报表类型无效')
     with connect() as db:
         db.execute('BEGIN');data=prepare(db,group_id,current,filters,room_tag_id,metric,score_step,ranks,section=section)
         return {'group_id':group_id,'title':data['title'],'metric':data['metric'],'active_section':data.get('active_section'),'subject_sections':data.get('subject_sections',[]),'summary':data['summary'],'rank_scope':data['rank_scope'],
-                'reports':{key:{'name':table.name,'columns':table.columns,'rows':table.rows} for key,table in tables(data).items()}}
+                'reports':{key:{'name':table.name,'columns':table.columns,'rows':table.rows} for key,table in tables(data).items() if not only_report or key==only_report}}
 
 
 @router.get('/reports/export')

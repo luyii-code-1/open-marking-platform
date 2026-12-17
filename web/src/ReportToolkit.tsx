@@ -94,6 +94,7 @@ export function ExportPreviewModal({
   const [filename, setFilename] = useState(() => sanitizeExportFilename(filenameBase))
   const [filenameEdited, setFilenameEdited] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [readSnapshot] = useState(() => crypto.randomUUID())
   const [staleNotice, setStaleNotice] = useState('')
   const { message } = App.useApp()
 
@@ -104,6 +105,7 @@ export function ExportPreviewModal({
   }, [filenameBase, filenameEdited])
 
   const params = new URLSearchParams(baseParams)
+  if (previewPath === '/gradebook') params.set('read_snapshot', readSnapshot)
   params.set('columns', selected.join(','))
   if (paginated) params.set('page', String(page))
 

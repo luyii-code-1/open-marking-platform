@@ -1,0 +1,181 @@
+"""Hold questionable sheet identities without changing their saved marks."""
+import json
+import time
+from uuid import NAMESPACE_URL, uuid5
+
+from .db import find, get, objects, put
+from .statistics_sheet import uses_candidate_number
+
+SOURCE = 'scan_identity'
+HOLD_STATUS = 'identity_review'
+
+
+def _context(db):
+    value = getattr(db, '_scan_identity_context', None)
+    if value is None:
+        value = {'tags': objects(db, 'subject-tags'), 'electives': objects(db, 'electives'),
+                 'classes': {c['id']: c for c in objects(db, 'classes')}, 'indices': {}}
+        db._scan_identity_context = value
+    return value
+
+
+def subject_selection_issue(db, group, student):
+    subject = get(db, group.get('subject_id'), 'subjects') or {}
+    context = _context(db)
+    tags = context['tags']
+    tag = next((t for t in tags if t['id'] == subject.get('subject_tag_id')), None)
+    tag = tag or next((t for t in tags if t.get('name') == subject.get('name')), None)
+    # Legacy standalone cards without a catalog subject have no elective tag.
+    if not tag:
+        return None
+    name = str(tag.get('name') or '').strip()
+    cls = context['classes'].get(student.get('class_id'), {})
+    for choice in context['electives']:
+        if str(choice.get('subject') or '').strip() != name:
+            continue
+        if choice.get('kind_of_subject') == 'required':
+            if cls.get('grade_id') and cls['grade_id'] == choice.get('grade_id'):
+                return None
+        elif student['id'] in (choice.get('student_ids') or []):
+            return None
+    return f'该学生没有「{name}」科目标签，请核对考号、实际作答人及选科资料'
+
+
+def _submission_for_page(db, page):
+    linked = get(db, page.get('linked_submission_id'), 'submissions')
+    if linked and page['id'] in linked.get('pages', []):
+        return linked
+    row = db.execute("""SELECT body FROM objects WHERE kind='submissions' AND deleted=0
+        AND jsonb_exists(body::jsonb->'pages', ?) LIMIT 1""", (page['id'],)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _fronts_for_identity(db, group, student, number):
+    from .candidate_numbers import all_numbers
+    gids = [g['id'] for g in find(db, 'groups', subject_id=group['subject_id'])] if group.get('subject_id') else [group['id']]
+    numbers = list(dict.fromkeys([number, *all_numbers(student)]))
+    rows = db.execute("""SELECT p.body FROM objects p JOIN objects b
+        ON b.id=p.body::jsonb->>'batch_id' AND b.kind='scan-batches' AND b.deleted=0
+        WHERE p.kind='pages' AND p.deleted=0 AND p.body::jsonb->>'side'='front'
+          AND b.body::jsonb->>'group_id'=ANY(?)
+          AND p.body::jsonb->>'candidate_number'=ANY(?)
+          AND COALESCE(p.body::jsonb->>'excluded','false')<>'true'
+          AND COALESCE(p.body::jsonb->>'superseded','false')<>'true'
+          AND p.body::jsonb->>'status'<>'received'""", (gids, numbers))
+    return [json.loads(r[0]) for r in rows]
+
+
+def _write_finding(db, page, group, issues, conflicts, actor):
+    eid = str(uuid5(NAMESPACE_URL, 'omp/scan-identity/' + page['id']))
+    previous = get(db, eid, 'exceptions')
+    if not issues and not page.get('identity_review') and not (previous and previous.get('status') == 'open'):
+        return
+    submission = _submission_for_page(db, page)
+    hold = {'reasons': issues, 'conflicting_page_ids': sorted(conflicts)}
+    old_hold = page.get('identity_review')
+    if issues:
+        page['identity_review'] = hold
+        if not submission and page.get('status') == 'recognized':
+            page['status'] = 'needs_review'
+            page['identity_previous_status'] = 'recognized'
+        finding = {'id': eid, 'kind': 'identity', 'source': SOURCE, 'status': 'open',
+                   'page_id': page['id'], 'batch_id': page['batch_id'], 'group_id': group['id'],
+                   **({'submission_id': submission['id']} if submission else {}),
+                   'reason': '；'.join(issues), 'evidence': hold}
+        if not previous or any(previous.get(k) != v for k, v in finding.items()):
+            put(db, 'exceptions', {**finding, 'detected_at': time.time()}, actor)
+        if submission:
+            changed = submission.get('identity_review') != hold or submission.get('status') != HOLD_STATUS
+            if submission.get('status') != HOLD_STATUS:
+                submission['identity_previous_status'] = submission.get('status', 'ready')
+            submission.update(status=HOLD_STATUS, identity_review=hold)
+            if changed:
+                put(db, 'submissions', submission, actor)
+                for task in find(db, 'tasks', submission_id=submission['id'], status='claimed'):
+                    put(db, 'tasks', {**task, 'status': 'expired', 'expires_at': 0,
+                                      'identity_paused_at': time.time()}, actor)
+    else:
+        page.pop('identity_review', None)
+        previous_status = page.pop('identity_previous_status', None)
+        if previous_status and page.get('status') == 'needs_review' and not page.get('external_mark_review') and page.get('dual_recognition') != 'mismatch':
+            page['status'] = previous_status
+        if previous and previous.get('status') == 'open':
+            put(db, 'exceptions', {**previous, 'status': 'resolved', 'resolved_at': time.time(),
+                                  'resolution': '考生身份及科目标签重新核对后冲突已解除'}, actor)
+        if submission and submission.get('identity_review'):
+            submission.pop('identity_review', None)
+            prior = submission.pop('identity_previous_status', 'ready')
+            if submission.get('status') == HOLD_STATUS:
+                submission['status'] = prior
+            put(db, 'submissions', submission, actor)
+    if old_hold != page.get('identity_review'):
+        put(db, 'pages', page, actor)
+
+
+def check_page(db, page, actor=None, *, update_peers=True):
+    if page.get('side') != 'front' or page.get('status') == 'received':
+        return page
+    batch = get(db, page.get('batch_id'), 'scan-batches') or {}
+    group = get(db, batch.get('group_id'), 'groups') or {}
+    template = get(db, batch.get('template_id'), 'templates') or {}
+    if not group or not uses_candidate_number(template):
+        return page
+    old_conflicts = set((page.get('identity_review') or {}).get('conflicting_page_ids') or [])
+    issues, peers = [], []
+    active = not page.get('excluded') and not page.get('superseded')
+    if active:
+        from .candidate_numbers import scanner_student_index
+        indices = _context(db)['indices']
+        key = (group.get('grade_id'), group.get('roster_mode'), group.get('roster_id'))
+        if key not in indices:
+            indices[key] = scanner_student_index(db, group)
+        student = indices[key].get(page.get('candidate_number'))
+        if student:
+            if issue := subject_selection_issue(db, group, student):
+                issues.append(issue)
+            peers = [p for p in _fronts_for_identity(db, group, student, page.get('candidate_number')) if p['id'] != page['id']]
+            if peers:
+                issues.append('同一学生同科出现多份题卡，两份答卷均暂停批阅与成绩统计，请核对实际作答人')
+    conflicts = {p['id'] for p in peers}
+    _write_finding(db, page, group, issues, conflicts, actor)
+    if update_peers:
+        for pid in sorted(conflicts | old_conflicts):
+            peer = get(db, pid, 'pages')
+            if peer:
+                check_page(db, peer, actor, update_peers=False)
+    return page
+
+
+def check_submission(db, submission, actor=None):
+    before = get(db, submission['id'], 'submissions') or {}
+    desired_status = submission.get('status')
+    for pid in submission.get('pages', []):
+        page = get(db, pid, 'pages')
+        if page and page.get('side') == 'front':
+            # Corrected submission identity is authoritative for its front page.
+            page['candidate_number'] = submission.get('candidate_number')
+            put(db, 'pages', page, actor)
+            check_page(db, page, actor)
+    fresh = get(db, submission['id'], 'submissions')
+    if fresh and fresh.get('identity_review'):
+        submission['identity_review'] = fresh['identity_review']
+        submission['identity_previous_status'] = (desired_status
+            if desired_status != HOLD_STATUS and desired_status != before.get('status')
+            else fresh.get('identity_previous_status', 'ready'))
+        submission['status'] = HOLD_STATUS
+    elif before.get('identity_review') or submission.get('identity_review'):
+        submission.pop('identity_review', None)
+        prior = submission.pop('identity_previous_status', 'ready')
+        if desired_status == HOLD_STATUS:
+            submission['status'] = fresh.get('status', prior) if fresh else prior
+    return submission
+
+
+def mask_result_rows(db, group, rows):
+    held = {s['id']: s for s in find(db, 'submissions', group_id=group['id']) if s.get('identity_review')}
+    if not held:
+        return rows
+    return [{**r, 'status': 'pending', 'identity_review': held[r['submission_id']]['identity_review'],
+             'total': None, 'scored_total': None, 'converted_score': None, 'partial': False,
+             'scores': {key: None for key in (r.get('scores') or {})}, 'sub_scores': {}, 'scored_questions': 0}
+            if r.get('submission_id') in held else r for r in rows]

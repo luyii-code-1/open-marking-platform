@@ -121,6 +121,8 @@ def put(db, kind, body, actor=None, *, audit_action=None, audit_details=None):
     else:
         add_audit(db, actor, audit_action or ('update' if old else 'create'), body['id'], {**body, **audit_details})
     mark_db_dirty(db, kind)
+    if kind in ('students', 'classes', 'subject-tags', 'electives') and hasattr(db, '_scan_identity_context'):
+        del db._scan_identity_context
     if kind == 'tasks' and (body.get('exception_assignment') or (old_body and old_body.get('exception_assignment'))):
         mark_db_dirty(db, 'delegated-tasks')
     return body

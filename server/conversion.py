@@ -21,6 +21,7 @@ def validate_conversion(config):
     mode=config.get('mode','segments')
     if config.get('rounding','nearest') not in ('nearest','up','down'):raise ValueError('赋分取整方式无效')
     if config.get('table_match','exact') not in ('exact','up','down'):raise ValueError('对照表匹配方式无效')
+    if config.get('table_bounds','error') not in ('error','clamp'):raise ValueError('对照表边界方式无效')
     if number(config.get('step','0.01'))<=0:raise ValueError('赋分步长必须大于0')
     if type(config.get('precision',2)) is not int or not 0<=config.get('precision',2)<=2:raise ValueError('赋分保留位数应为0、1或2')
     if config.get('boundary','lower') not in ('lower','upper'):raise ValueError('分段边界归属无效')
@@ -34,6 +35,10 @@ def validate_conversion(config):
             if raw<0 or target<40:raise ValueError('原始分数应非负，赋分从40分起')
             if previous is not None and target<previous:raise ValueError('赋分表出现高原始分对应更低赋分：'+str(raw))
             seen.add(raw);previous=target
+        if (number(config.get('table_floor',min(target for _,target in rows))) < 40
+                or number(config.get('table_floor',min(target for _,target in rows))) > min(target for _,target in rows)
+                or number(config.get('table_ceiling',max(target for _,target in rows))) < max(target for _,target in rows)):
+            raise ValueError('对照表上下界应覆盖所有赋分档位，且最低赋分不少于40')
     elif mode in ('segments','percentile'):
         segments=config.get('segments',[])
         if not isinstance(segments,list) or not segments or any(not isinstance(s,dict) for s in segments):raise ValueError('请填写赋分分段')
@@ -55,8 +60,8 @@ def calculator(config):
     table={number(k):number(v) for k,v in config['table'].items()} if config.get('mode')=='table' else None
     ordered=[] if table is not None else sorted((tuple(number(s[k]) for k in ('min','max','target_min','target_max')) for s in config.get('segments',[])),reverse=config.get('boundary')=='upper')
     if table is not None:
-        floor_target = max(Decimal('40'), min(table.values()))
-        ceil_target = max(table.values())
+        floor_target = number(config.get('table_floor',max(Decimal('40'), min(table.values()))))
+        ceil_target = number(config.get('table_ceiling',max(table.values())))
     else:
         floor_target = max(Decimal('40'), min(s[2] for s in ordered))
         ceil_target = max(s[3] for s in ordered)
@@ -64,6 +69,10 @@ def calculator(config):
       try:
         if config.get('mode')=='table':
             result=table.get(number(raw))
+            if result is None and config.get('table_bounds') == 'clamp':
+                value = number(raw)
+                if value < min(table):result=floor_target
+                elif value > max(table):result=ceil_target
             if result is None and config.get('table_match') in ('up','down'):
                 candidates=[v for v in table if v>=number(raw)] if config['table_match']=='up' else [v for v in table if v<=number(raw)]
                 if candidates:result=table[min(candidates) if config['table_match']=='up' else max(candidates)]
@@ -146,8 +155,8 @@ def import_table(data,name,precision=2):
             try:a,b=number(row[raw[0]].strip()),number(row[converted[0]].strip())
             except ValueError:raise ValueError(f'第{reader.line_num}行不是有效数字')
             try:
-                if a!=a.quantize(Decimal('.01')) or a<0 or b<40:raise ValueError()
-            except (DecimalException,ValueError):raise ValueError(f'第{reader.line_num}行：原始分应非负且最多两位小数，赋分从40分起')
+                if a!=a.quantize(Decimal('.000001')) or a<0 or b<40:raise ValueError()
+            except (DecimalException,ValueError):raise ValueError(f'第{reader.line_num}行：原始分应非负且最多六位小数，赋分从40分起')
             canonical=key(a)
             if canonical in table:raise ValueError(f'第{reader.line_num}行原始分重复：{canonical}')
             table[canonical]=key(b)

@@ -660,12 +660,8 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
             number = result['candidate_number']
             matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
                 missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
-            if result.get('overwrite_existing') is True:
-                from .subject_submissions import submitted_students
-                if submitted_students(db, group, {matched_student['id']}, include_current=False):
-                    raise HTTPException(409, '同一学生在本科目其他题卡已有答卷，按异常卷处理，不可覆盖')
-            elif any((s.get('pages') or s.get('status') == 'absent') and (s.get('student_id') == matched_student['id'] or s.get('candidate_number') == result['candidate_number']) for s in find(db, 'submissions', group_id=group['id'])):
-                raise HTTPException(409, '此考生已有答卷')
+            # Identity conflicts must retain the newly scanned original too.
+            # check_candidate below holds both sheets for the correction workbench.
     if existing:
         _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
         return existing

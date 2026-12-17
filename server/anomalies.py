@@ -47,7 +47,7 @@ def sync(db,scope,issues,actor=None):
             put(db,'exceptions',old,actor)
 
 
-def check_candidate(db,page,actor=None):
+def check_candidate(db,page,actor=None,*,identity=True):
     issues={}
     if not page.get('excluded') and page['side']=='front' and (not page.get('candidate_number') or '?' in page['candidate_number']):
         batch=get(db,page['batch_id'],'scan-batches')
@@ -55,11 +55,16 @@ def check_candidate(db,page,actor=None):
         if not uses_candidate_number(template):return
         issues['candidate_number']={'group_id':batch['group_id'],'batch_id':page['batch_id'],'reason':'准考证号缺填、多填或无法可靠识读','evidence':{'candidate_number':page.get('candidate_number')}}
     sync(db,('page_id',page['id']),issues,actor)
+    if identity:
+        from .scan_identity import check_page
+        check_page(db,page,actor)
 
 
 def check_submission(db,submission,actor=None):
     # Objective blank/overmark/run patterns are treated as normal answer outcomes rather than system exceptions.
     sync(db,('submission_id',submission['id']),{},actor)
+    from .scan_identity import check_submission as check_identity
+    check_identity(db,submission,actor)
 
 
 @router.get('/groups/{identifier}/anomaly-rules')

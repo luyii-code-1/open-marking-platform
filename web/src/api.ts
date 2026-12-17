@@ -139,6 +139,7 @@ export type ChangeSource = 'local' | 'realtime'
 export type ChangeEventDetail = { roots?: string[]; source: ChangeSource }
 export function announceChanges(roots?:string[], options?: { source?: ChangeSource }){
   const source: ChangeSource = options?.source ?? 'local'
+  if (roots?.includes('review-progress')) roots = [...new Set([...roots, 'review-task-progress', 'review-allocation-progress'])]
   resourceReads.invalidate(roots)
   resourceEvents.dispatchEvent(new CustomEvent<ChangeEventDetail>('change',{detail:{roots, source}}))
 }

@@ -24,6 +24,7 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {admin && groupId && <CardWorkflow groupId={groupId} />}
         <Tabs
+          destroyOnHidden
           defaultActiveKey="overview"
           items={[
             {
@@ -86,6 +87,7 @@ function GlobalResults({ admin, navigation }: ResultsProps) {
 
   return (
     <Tabs
+      destroyOnHidden
       activeKey={routeTab || activeTab}
       onChange={key => {
         if (routeTab && key !== routeTab) navigation?.navigate('#/results')

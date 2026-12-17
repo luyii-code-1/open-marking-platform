@@ -8,7 +8,7 @@ import { LazySheetTrigger } from './LazySheetModal'
 import { AlignmentEditor } from './AlignmentEditor'
 import { WebPaperCorrectionModal } from './WebPaperCorrectionModal'
 import { ErrorNotice } from './EntityTable'
-import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
+import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './WorkbenchCorrection'
 import { ObjectiveReview, ObjectiveSubmissionQuickDrawer } from './ObjectiveReview'
 import { useReviewWorkspace } from './ReviewWorkspace'
 import { cardScopeLabel, examPath, paperWorkbenchPath, unassignedGrade } from './examNavigation'
@@ -18,6 +18,7 @@ import { reviewExceptionLabel, reviewExceptionOptions } from './reviewExceptionC
 
 const kinds: Record<string, string> = {
   automatic: '自动检查',
+  identity: '考生与选科核验',
   recognition: '定位识别失败',
   wrong_paper: '混卷或正反面不符',
   scan_quality: '扫描页面质量',
@@ -713,7 +714,7 @@ export function Exceptions({
                       })
                     }
                   >
-                    答卷补扫 / 换页
+                    核对题卡归属
                   </Button>
                 )}
 

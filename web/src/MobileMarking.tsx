@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useReviewLease, useReviewPoolArrival } from './useReviewLease'
 import { App } from 'antd'
 import { MarkingExceptionReport } from './MarkingExceptionReport'
 import {
@@ -194,6 +195,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const reopened = !published && Boolean(((group as Row | undefined)?.reopened_at && (group as Row | undefined)?.published_at) || (progress.data as Row | undefined)?.reopened)
   const locked = busy || workspace.updateLocked || !!workspace.storageError
   const editable = record?.status === 'draft' && !locked && !published && !reported
+  const lease = useReviewLease(workspace.user.id, templateId, questionId, workspace.records)
   const reportable = !!record && !locked && !published && !reported && ['draft', 'confirmed'].includes(record.status)
 
   useLayoutEffect(() => {
@@ -391,7 +393,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     if (from && !held.includes(from)) held.push(from)
     let row: Row | null
     try {
-      row = await request<Row | null>('/tasks/claim', { method: 'POST', body: JSON.stringify({ template_id: templateId, question_id: questionId, pending_task_ids: held }), timeoutMs: 12000 })
+      row = await lease.claim({ template_id: templateId, question_id: questionId, pending_task_ids: held })
     } catch (e) {
       if (!startRegrade && cached && (!(e instanceof ApiError) || e.status === 403)) return cached
       throw e
@@ -403,7 +405,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   }
 
   useEffect(() => {
-    if (published || !task || !record || record.status !== 'draft' || !automatic || workspace.offline || workspace.updateLocked || (task.status !== 'claimed' && !task.regrading)) return
+    if (progress.data.allocation_mode === 'free' || task?.allocation_mode === 'free' || published || !task || !record || record.status !== 'draft' || !automatic || workspace.offline || workspace.updateLocked || (task.status !== 'claimed' && !task.regrading)) return
     const from = task.id
     const timer = setTimeout(() => {
       const work = availableTask(from)
@@ -411,7 +413,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       void work.catch(() => { if (ahead.current?.work === work) ahead.current = null })
     }, 0)
     return () => clearTimeout(timer)
-  }, [task?.id, record?.status, automatic, workspace.offline, workspace.updateLocked, published])
+  }, [task?.id, record?.status, automatic, workspace.offline, workspace.updateLocked, published, progress.data.allocation_mode, task?.allocation_mode])
 
   async function advance(from?: string, afterSkip = false) {
     const prepared = from && ahead.current?.from === from ? ahead.current.work : null
@@ -689,6 +691,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
 
   const progressLoadingRef = useRef(false)
   progressLoadingRef.current = progress.loading
+  useReviewPoolArrival(`${templateId}:${questionId}`, progress.data,
+    !task && !busy && automatic && workspace.ready && !workspace.offline && !published, next)
 
   useEffect(() => watchChanges(roots => {
     if (templateId && questionId && historyOpen && !workspace.offline && (!roots || roots.includes('tasks'))) void loadHistory()
@@ -895,6 +899,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   async function leave() {
     try {
       await settleReviewWrites(workspace.user.id)
+      await lease.release()
       onBack(subject?.project_id || record?.template.project_id || initialProjectId)
     } catch (e) {
       setError((e as Error).message)

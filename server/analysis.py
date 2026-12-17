@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from statistics import median, pstdev
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from .cache import cached_json, db_audit_epoch
 from .db import connect, find, get, objects
 from .dependencies import user, require
@@ -96,7 +96,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         if not resolved_group.get('conversion_id'):raise HTTPException(422,'本题卡组尚未配置赋分')
         from .conversion import active_config
         conversion=active_config(resolved_group,require(db,resolved_group['conversion_id'],'score-conversions'))
-        maximum=max(float(v) for v in conversion['table'].values()) if conversion.get('mode')=='table' else max(float(s[k]) for s in conversion['segments'] for k in ('target_min','target_max'))
+        maximum=float(conversion.get('table_ceiling',max(float(v) for v in conversion['table'].values()))) if conversion.get('mode')=='table' else max(float(s[k]) for s in conversion['segments'] for k in ('target_min','target_max'))
     key='total' if metric=='raw' else 'converted_score'
     def effective_value(row):
         if row.get('status')=='duplicate_subject':
@@ -257,7 +257,8 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
 
 
 @router.get('/analysis/group')
-def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,section:str|None=None,filters:ResultFilters=Depends(result_filter_query)):
+def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_ratio:float=.6,excellent_ratio:float=.85,current=Depends(user),room_tag_id:str|None=None,section:str|None=None,filters:ResultFilters=Depends(result_filter_query),
+                   include_students:bool=True,students_page:int|None=Query(None,ge=1),students_page_size:int=Query(50,ge=1,le=200)):
     filter_payload = {
         'class_ids': sorted(filters.class_ids) if filters else [],
         'student_ids': sorted(filters.student_ids) if filters else [],
@@ -285,7 +286,14 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
             db.execute('BEGIN')
             return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
 
-    return cached_json('analysis-group-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
+    data=cached_json('analysis-group-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
+    all_students=data.get('students',[])
+    data['students_total']=len(all_students)
+    if not include_students:data['students']=[]
+    elif students_page is not None:
+        start=(students_page-1)*students_page_size
+        data['students']=all_students[start:start+students_page_size]
+    return data
 
 
 def project_result_groups(db,identifier,current):
@@ -566,12 +574,18 @@ def result_exams(current=Depends(user)):
 
 
 @router.get('/analysis/overview/detail')
-def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,school_tag:str|None=None,current=Depends(user)):
+def overview_detail(scope_id:str,project_id:str,group_id:str|None=None,school_tag:str|None=None,current=Depends(user),
+                    page:int|None=Query(None,ge=1),page_size:int=Query(50,ge=1,le=200)):
     with connect() as db:
         db.execute('BEGIN')
         rows=overview_rows(db,current,project_id,group_id,detail_id=scope_id,school_tag=school_tag)
         if not rows:raise HTTPException(404,'此统计范围不存在或不可查看')
-        return rows[0]
+        data=rows[0]
+        if page is not None:
+            students=data.get('students',[])
+            start=(page-1)*page_size
+            data={**data,'students':students[start:start+page_size],'students_total':len(students),'page':page}
+        return data
 
 
 def _overview_card(rows, full_score, include_absent):

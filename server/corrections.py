@@ -134,24 +134,12 @@ def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
             changes = validated_changes(template, page['side'], {'changes': {k: body[k] for k in ('selections', 'candidate_number', 'absent_mark') if k in body}})
             if 'candidate_number' in changes:
                 candidate = changes['candidate_number']
-                student = resolve_scanned_students(db, group, [candidate], missing_status=422)[candidate]
-                subject_id = group.get('subject_id')
-                subject_group_ids = {g['id'] for g in find(db, 'groups', subject_id=subject_id)} if subject_id else {group['id']}
-                for other_gid in subject_group_ids:
-                    for other_sub in find(db, 'submissions', group_id=other_gid):
-                        if other_sub['id'] != submission['id'] and (
-                            other_sub.get('candidate_number') == candidate
-                            or other_sub.get('student_id') == student['id']
-                        ):
-                            raise HTTPException(409, f'同科目已有考生 {student.get("name") or candidate}（{candidate}）的已入库答卷，请核对后再修改')
-                enroll_students_in_group(db, group, [student], current['id'])
-                from .school import student_view
-                snapshot_student = student_view(db, student)
+                reassign_submission_candidate(db, submission['id'], {'candidate_number': candidate, 'reason': note,
+                    'expected_candidate_number': submission.get('candidate_number') or '',
+                    'expected_student_id': submission.get('student_id') or ''}, current)
+                submission = require(db, submission['id'], 'submissions')
                 page['candidate_number'] = candidate
-                submission['candidate_number'] = candidate
-                submission['student_id'] = student['id']
-                submission['student_name'] = student['name']
-                submission['student_snapshot'] = snapshot_student
+                page['candidate_number_corrected'] = True
             if 'selections' in changes:
                 merged_sel = {**(page.get('selections') or {}), **{k: sorted(set(v)) for k, v in changes['selections'].items()}}
                 page['selections'] = merged_sel
@@ -572,6 +560,7 @@ def reassign_submission_candidate(db, identifier: str, body: dict, current: dict
         page = get(db, pid, 'pages')
         if page and page.get('side') == 'front':
             page['candidate_number'] = candidate
+            page['candidate_number_corrected'] = True
             if note:
                 page['correction_reason'] = note
             put(db, 'pages', page, current['id'])

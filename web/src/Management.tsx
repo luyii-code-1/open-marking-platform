@@ -1,12 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card, Col, Row as AntRow, Space, Statistic, Tabs, Typography } from 'antd'
 import { Button } from './Button'
-import { readExamContext, rememberExamContext } from './examNavigation'
+import { paperWorkbenchPath, readExamContext, readLocation, rememberExamContext } from './examNavigation'
 import { loadPage } from './loadPage'
 import { useResource } from './api'
 
 const ScanCapture = loadPage(() => import('./ScanCapture').then(module => ({ default: module.ScanCapture })))
-const Corrections = loadPage(() => import('./Corrections').then(module => ({ default: module.Corrections })))
 const SheetLookup = loadPage(() => import('./SheetLookup').then(module => ({ default: module.SheetLookup })))
 const ScannerDevices = loadPage(() => import('./ScannerDevices').then(module => ({ default: module.ScannerDevices })))
 const AuditLog = loadPage(() => import('./AuditLog').then(module => ({ default: module.AuditLog })))
@@ -43,6 +42,18 @@ export function Scans({
   const [selectedBatch, setSelectedBatch] = useState('')
   const currentTab = tab || activeTab
   const group = groupId || selectedGroup
+  function openWorkbench(batchId?: string) {
+    const location = readLocation(window.location.hash)
+    const target = location.correction
+    window.location.hash = paperWorkbenchPath({ projectId, groupId: group || undefined,
+      batchId: batchId || target?.batchId, pageId: target?.pageId, submissionId: target?.submissionId,
+      view: target?.submissionId ? 'admitted' : 'pending',
+      returnHash: window.location.hash.replace('/scans/correct', '/scans'),
+    })
+  }
+  useEffect(() => {
+    if (currentTab === 'correct') openWorkbench()
+  }, [currentTab, group, projectId])
   const overview = useResource<{
     scanned_pages_24h: number
     scanned_sheets_24h: number
@@ -75,7 +86,7 @@ export function Scans({
                 projectId={projectId!}
                 groupId={groupId}
                 frozen={frozen}
-                onOpenRescan={() => changeTab('correct')}
+                onOpenRescan={() => openWorkbench()}
               />
             ),
           },
@@ -92,25 +103,7 @@ export function Scans({
           selectedBatch={selectedBatch}
           onBatchChange={setSelectedBatch}
           onOpenCorrection={batchId => {
-            if (batchId) setSelectedBatch(batchId)
-            changeTab('correct')
-          }}
-        />
-      ),
-    },
-    {
-      key: 'correct',
-      label: '纠正与补扫',
-      children: (
-        <Corrections
-          groupId={groupId}
-          selectedGroup={group}
-          onGroupChange={changeGroup}
-          selectedBatch={selectedBatch}
-          onBatchChange={setSelectedBatch}
-          onOpenCapture={batchId => {
-            if (batchId) setSelectedBatch(batchId)
-            changeTab('capture')
+            openWorkbench(batchId)
           }}
         />
       ),

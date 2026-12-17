@@ -56,19 +56,21 @@ type CardConversionProps = {
   gradeId?: string
 }
 
-function useSchemeChoices(projectId?: string) {
+function useSchemeChoices(projectId?: string, subjectId?: string) {
   const schemes = useResource<Row[]>('/score-conversions', [])
   const projects = useResource<Row[]>('/projects', [])
   const projectNames = useMemo(() => new Map(projects.data.map(p => [p.id, p.name])), [projects.data])
   const records = useMemo<Row[]>(
     () =>
       [...schemes.data]
-        .sort((a, b) => Number(b.project_id === projectId) - Number(a.project_id === projectId))
+        .sort((a, b) => Number(b.subject_id === subjectId && !!subjectId) - Number(a.subject_id === subjectId && !!subjectId)
+          || Number(b.project_id === projectId) - Number(a.project_id === projectId))
         .map(s => ({
           ...s,
           source_name: s.project_id ? projectNames.get(s.project_id) || '其他考试' : '通用模板',
+          subject_label: s.subject_name || '通用',
         })),
-    [schemes.data, projectId, projectNames],
+    [schemes.data, projectId, subjectId, projectNames],
   )
   return { schemes, projects, records }
 }
@@ -100,6 +102,7 @@ export function CardConversionFields({ projectId }: { projectId?: string }) {
             columns={[
               { title: '方案名称', dataIndex: 'name' },
               { title: '来源', dataIndex: 'source_name' },
+              { title: '科目', dataIndex: 'subject_label' },
             ]}
           />
         </Form.Item>
@@ -122,7 +125,7 @@ function AdminScopeConversion({
     `/conversion-bindings?project_id=${projectId}`,
     { project: { id: projectId }, subjects: [], groups: [] },
   )
-  const { schemes, projects, records } = useSchemeChoices(projectId)
+  const { schemes, projects, records } = useSchemeChoices(projectId, subjectId || (kind === 'subjects' ? targetId : undefined))
 
   const projectRow = data.data.project
   const subjectRow = kind === 'subjects' ? data.data.subjects.find(s => s.id === targetId) : undefined
@@ -387,6 +390,7 @@ function AdminScopeConversion({
                 columns={[
                   { title: '方案名称', dataIndex: 'name' },
                   { title: '来源', dataIndex: 'source_name' },
+                  { title: '科目', dataIndex: 'subject_label' },
                 ]}
                 onChange={setSchemeId}
               />

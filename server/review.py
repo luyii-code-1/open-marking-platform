@@ -130,7 +130,7 @@ def objective_selections(db,submission):
     return answers
 
 
-def result_for(db,submission,question,scored_task=None,*,selections=None):
+def result_for(db,submission,question,scored_task=None,*,selections=None,completed_tasks=None):
     if submission['status']=='absent': return 0
     q_type = question.get('type', 'subjective')
     qid = question.get('anchor_id', question['id'])
@@ -141,7 +141,7 @@ def result_for(db,submission,question,scored_task=None,*,selections=None):
         return objective_score(answers.get(qid,()),question['answer'],question['points'],question.get('rule'))
     if (forced := submission.get('subjective_overrides', {}).get(qid)) is not None:
         return forced
-    tasks=completed(db,submission['id'],qid)
+    tasks=completed(db,submission['id'],qid) if completed_tasks is None else completed_tasks
     if scored_task is not None:
         for index, previous in enumerate(tasks):
             if previous['id'] == scored_task['id']:
@@ -853,6 +853,48 @@ def _claim_free_mode_in_transaction(db, template, question, assignment, current,
 
 
 def claim_in_transaction(db, prepared, current, body):
+    lease = body.get('claim_session')
+    if lease is not None and (not isinstance(lease, str) or not 16 <= len(lease) <= 80):
+        raise HTTPException(422, '阅卷窗口标识无效')
+    result = _claim_in_transaction(db, prepared, current, body)
+    if result and lease and result.get('status') == 'claimed':
+        task = require(db, result['id'], 'tasks')
+        put(db, 'tasks', {**task, 'claim_session': lease}, current['id'])
+        result = {**result, 'claim_session': lease}
+    return result
+
+
+@router.post('/tasks/release')
+def release_claims(body: dict, current=Depends(user)):
+    lease = body.get('claim_session')
+    keep = body.get('keep_task_ids', [])
+    if (not isinstance(lease, str) or not 16 <= len(lease) <= 80
+            or not isinstance(keep, list) or len(keep) > 500
+            or any(not isinstance(i, str) for i in keep)):
+        raise HTTPException(422, '阅卷释放参数无效')
+    released = []
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        filters = {'user_id': current['id'], 'status': 'claimed'}
+        for key in ('template_id', 'question_id'):
+            value = body.get(key)
+            if value is not None:
+                if not isinstance(value, str):
+                    raise HTTPException(422, '题卡或题目标识无效')
+                filters[key] = value
+        for task in find(db, 'tasks', **filters):
+            if task.get('claim_session') != lease or task['id'] in keep:
+                continue
+            # A committed score or a resumed regrade is never abandoned here.
+            if task.get('score') is not None or db.execute('SELECT 1 FROM scores WHERE task_id=? LIMIT 1', (task['id'],)).fetchone():
+                continue
+            put(db, 'tasks', {**task, 'status': 'expired', 'expires_at': 0,
+                              'released_at': time.time()}, current['id'], audit_action='review.release')
+            released.append(task['id'])
+    return {'released_task_ids': released}
+
+
+def _claim_in_transaction(db, prepared, current, body):
     held=body.get('pending_task_ids',[])
     if not isinstance(held,list) or any(not isinstance(value,str) for value in held):
         raise HTTPException(422,'本地作答编号列表无效')
@@ -1033,6 +1075,8 @@ def score_in_transaction(db, prepared, current, identifier, body):
     if row['prior_task'] is not None:
         if row['prior_task']!=identifier or row['prior_score']!=amount: raise HTTPException(409,'提交编号已用于其他评分')
         return {**public_task(task,db,submission=submission,review_role=review_role),'accepted_operation':{'id':key,'score':amount/100}}
+    if submission and submission.get('identity_review'):
+        raise HTTPException(409,'该题卡正在核对考生身份或科目标签，已暂停批阅；本地评分请保留至核对完成')
     config_key = ('score', task['template_id'], task['question_id'])
     config = prepared.get(config_key)
     if config is None:
@@ -1588,9 +1632,9 @@ def results_for(db,group_id,current,convert_scores=True):
     projection_cache={}
     cols_cache={}
     from .subject_sections import score_projection
+    template_by_submission={sid:tid for sid,tid in db.execute("SELECT id,json_extract(body,'$.template_id') FROM objects WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.group_id')=?",(group_id,))}
     for row in rows:
-        sub=get(db,row.get('submission_id'),'submissions') if row.get('submission_id') else None
-        tid=(sub or {}).get('template_id') or group.get('template_id')
+        tid=template_by_submission.get(row.get('submission_id')) or group.get('template_id')
         if tid not in projection_cache:
             tpl=get(db,tid,'templates') if tid else None
             assigns=find(db,'assignments',template_id=tid) if tpl else []
@@ -1623,9 +1667,11 @@ def card_result_rows(db,group,convert_scores=True):
     if group.get('frozen'):
         snapshot = get(db, group.get('result_snapshot_id'), 'result-snapshots')
         if snapshot is not None:
+            from .scan_identity import mask_result_rows
+            held_rows = mask_result_rows(db, group, snapshot['rows'])
             if convert_scores:
-                return snapshot['rows']
-            return [{k: v for k, v in row.items() if k != 'converted_score'} for row in snapshot['rows']]
+                return held_rows
+            return [{k: v for k, v in row.items() if k != 'converted_score'} for row in held_rows]
     from .conversion_bindings import resolve
     group=resolve(db,group)
     group_id=group['id']
@@ -1637,6 +1683,12 @@ def card_result_rows(db,group,convert_scores=True):
     roster_students={s['id']:s for s in members or []}
     classes={c['id']:c for c in objects(db,'classes')}
     live_students={s['id']:s for s in objects(db,'students')}
+    grades_by_id={g['id']:g for g in objects(db,'grades')}
+    from .school import _student_with_class
+    def current_student_view(student):
+        value=live_students.get(student['id'],student)
+        cls=classes.get(value.get('class_id'),{})
+        return _student_with_class(value,cls,grades_by_id.get(cls.get('grade_id'),{}))
     subject=get(db,group.get('subject_id'),'subjects') or {}
     project=get(db,subject.get('project_id'),'projects') or {}
     project_schools=list(project.get('school_tags') or [])
@@ -1645,7 +1697,7 @@ def card_result_rows(db,group,convert_scores=True):
         live_student=live_students.get(student.get('id'), student)
         extras=list(live_student.get('extra_candidate_numbers') or student.get('extra_candidate_numbers') or [])
         if live:
-            value=student_view(db,student)
+            value=current_student_view(student)
             cls_tags=list(value.get('class_tags') or [])
             s_tags=list(dict.fromkeys([*entity_school_tags(cls_tags, school_names), *entity_school_tags(live_student.get('tags'), school_names)])) or project_schools
             return {**{k:value.get(k) for k in ('name','class_id','class_name','grade','grade_id')},'student_id':student['id'],'group_grade_id':group['grade_id'],'extra_candidate_numbers':extras,'class_tags':cls_tags,'school_tags':s_tags}
@@ -1665,7 +1717,31 @@ def card_result_rows(db,group,convert_scores=True):
     cols_by_tid={}
     projections_by_tid={}
     is_published=bool(group.get('frozen'))
-    for submission in find(db,'submissions',group_id=group_id):
+    submissions=find(db,'submissions',group_id=group_id)
+    submission_ids=[s['id'] for s in submissions]
+    page_ids=list({pid for s in submissions for pid in s.get('pages',[])})
+    page_options={}
+    if page_ids:
+        for pid,selection in db.execute("SELECT id,body::jsonb->'selections' FROM objects WHERE kind='pages' AND deleted=0 AND id=ANY(?)",(page_ids,)):
+            page_options[pid]=selection or {}
+    completed_by_answer={}
+    finals_by_submission={}
+    if submission_ids:
+        task_rows=db.execute("""WITH result_tasks AS MATERIALIZED (
+            SELECT id,rowid,body::jsonb AS doc FROM objects WHERE kind='tasks' AND deleted=0
+              AND json_extract(body,'$.status')='completed' AND json_extract(body,'$.submission_id')=ANY(?))
+            SELECT jsonb_strip_nulls(jsonb_build_object(
+            'id',id,'submission_id',doc->'submission_id','question_id',doc->'question_id',
+            'created_at',doc->'created_at','review_round',doc->'review_round',
+            'score_cents',doc->'score_cents','score',doc->'score',
+            'sub_scores_cents',doc->'sub_scores_cents')) FROM result_tasks ORDER BY rowid""",(submission_ids,))
+        for (task,) in task_rows:
+            if 'score_cents' not in task:task['score_cents']=cents(task['score'])
+            completed_by_answer.setdefault((task['submission_id'],task['question_id']),[]).append(task)
+        for tasks in completed_by_answer.values():tasks.sort(key=lambda task:task['created_at'])
+        for sid,qid,final,subscores in db.execute('SELECT submission_id,question_id,final_cents,sub_scores_json FROM review_results WHERE submission_id=ANY(?)',(submission_ids,)):
+            finals_by_submission.setdefault(sid,{})[qid]=(final,json.loads(subscores) if subscores else None)
+    for submission in submissions:
         student=submission.get('student_snapshot') or require(db,submission['student_id'],'students')
         tid=submission['template_id']
         if tid not in versions:
@@ -1676,17 +1752,20 @@ def card_result_rows(db,group,convert_scores=True):
         questions=versions[tid]['questions']
         col_defs=cols_by_tid[tid]
         read_options=submission['status']!='absent' and any(q['type']!='subjective' and q.get('answer') and q['id'] not in submission.get('objective_overrides',{}) for q in questions)
-        selections=objective_selections(db,submission) if read_options else None
-        rr_rows={
-            r[0]: (r[1], json.loads(r[2]) if r[2] else None)
-            for r in db.execute('SELECT question_id, final_cents, sub_scores_json FROM review_results WHERE submission_id=?', (submission['id'],))
-        }
+        selections={}
+        if read_options:
+            for pid in submission.get('pages',[]):
+                if pid not in page_options:require(db,pid,'pages')
+                for qid,selected in page_options.get(pid,{}).items():selections.setdefault(qid,set()).update(selected)
+            selections.update({qid:set(selected) for qid,selected in submission.get('objective_overrides',{}).items()})
+        rr_rows=finals_by_submission.get(submission['id'],{})
         scores={}
         sub_scores_map={}
         for col in col_defs:
             if col['kind']=='question':
                 q_obj=col['question']
-                val=result_for(db,submission,q_obj,selections=selections)
+                val=result_for(db,submission,q_obj,selections=selections,
+                    completed_tasks=completed_by_answer.get((submission['id'],q_obj.get('anchor_id',q_obj['id'])),[]))
                 scores[col['label']]=val
                 rr=rr_rows.get(q_obj['id'])
                 if rr and rr[1] is not None:
@@ -1699,7 +1778,7 @@ def card_result_rows(db,group,convert_scores=True):
                     if rr_anchor and rr_anchor[1] and col['split_item_id'] in rr_anchor[1]:
                         val=rr_anchor[1][col['split_item_id']]
                     elif col.get('assignment') and (cfg:=pool_effective_config(versions[tid],col['assignment'])):
-                        sub_map = compute_final_pool_scores(cfg, completed(db, submission['id'], col['anchor_id']))[1]
+                        sub_map = compute_final_pool_scores(cfg, completed_by_answer.get((submission['id'],col['anchor_id']),[]))[1]
                         val=sub_map.get(col['split_item_id']) if isinstance(sub_map, dict) else None
                     elif col['question']['id'] != col['anchor_id'] and ':split:' not in str(col['question']['id']):
                         rr_direct=rr_rows.get(col['question']['id'])
@@ -1716,7 +1795,7 @@ def card_result_rows(db,group,convert_scores=True):
                     if rr_anchor and rr_anchor[0] is not None:
                         val=rr_anchor[0]
                     elif cfg:
-                        val=compute_final_pool_scores(cfg, completed(db, submission['id'], col['anchor_id']))[0]
+                        val=compute_final_pool_scores(cfg, completed_by_answer.get((submission['id'],col['anchor_id']),[]))[0]
                     else:
                         val=None
                     if rr_anchor and rr_anchor[1]:
@@ -1726,7 +1805,7 @@ def card_result_rows(db,group,convert_scores=True):
         scored_values=[v for v in scores.values() if v is not None]
         scored_total=0 if submission['status']=='absent' else (sum(scored_values)/100 if scored_values else None)
         row_status='absent' if submission['status']=='absent' else 'completed' if ready else 'pending'
-        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':student_view(db,student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),**projections_by_tid[tid], 'scores':{k:v/100 if v is not None else None for k,v in scores.items()},**({'sub_scores':sub_scores_map} if sub_scores_map else {}),'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(col_defs),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
+        output.append({**identity(student),'submission_id':submission['id'],'candidate_number':current_student_view(student)['candidate_number'] if live else submission['candidate_number'],'scanned_candidate_number':submission['candidate_number'],'room_tags':room_view(db,submission.get('room_tags',[])) if live else submission.get('room_tags',[]),**projections_by_tid[tid], 'scores':{k:v/100 if v is not None else None for k,v in scores.items()},**({'sub_scores':sub_scores_map} if sub_scores_map else {}),'total':sum(scores.values())/100 if ready else None,'scored_total':scored_total,'scored_questions':len(scored_values),'total_questions':len(col_defs),'partial':bool(row_status=='pending' and scored_total is not None),'published':is_published,'status':row_status})
     if members is not None:
         seen={r['student_id'] for r in output}
         template=get(db,group.get('template_id'),'templates') or {'questions':[]}
@@ -1737,6 +1816,8 @@ def card_result_rows(db,group,convert_scores=True):
         for student in members:
             if student['id'] not in seen:
                 output.append({**identity(student),'submission_id':None,'candidate_number':student['candidate_number'],'scores':dict(empty_scores),'total':None,'scored_total':None,'scored_questions':0,'total_questions':q_count,'partial':False,'published':is_published,'status':'unscanned'})
+    from .scan_identity import mask_result_rows
+    output = mask_result_rows(db, group, output)
     # Decide the official sample across the subject before conversion or any
     # class projection. Frozen snapshots returned above are never recalculated.
     from collections import Counter as _Counter

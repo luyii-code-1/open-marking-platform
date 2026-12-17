@@ -98,7 +98,7 @@ export function SingleSubjectOverview({
   const section = controlledSection ?? localSection
   const setSection = onSectionChange ?? setLocalSection
   const query = useMemo(() => {
-    const params = new URLSearchParams({ group_id: groupId })
+    const params = new URLSearchParams({ group_id: groupId, include_students: 'false' })
     if (includeAbsent) params.set('include_absent', 'true')
     if (classIds?.length) params.set('class_ids', classIds.join(','))
     if (schoolTags?.length) params.set('school_tags', schoolTags.join(','))

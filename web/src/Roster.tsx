@@ -64,6 +64,7 @@ export function Roster({ groupId, statistics = false }: { groupId?: string; stat
     setImportOpen(false)
     setAdding(false)
     setChecked([])
+    setRosterFilters({})
     setFile(undefined)
     setReport(undefined)
     setImportError('')
@@ -242,9 +243,17 @@ export function Roster({ groupId, statistics = false }: { groupId?: string; stat
             }
           >
             <Table<Row>
+              key={group}
               rowKey="id"
               loading={resource.loading}
               dataSource={rosterStudents}
+              toolbar={<Checkbox
+                checked={rosterFilters.status?.length === 1 && rosterFilters.status[0] === 'unscanned'}
+                onChange={event => {
+                  setRosterFilters(previous => ({ ...previous, status: event.target.checked ? ['unscanned'] : [] }))
+                  setChecked([])
+                }}
+              >仅看未扫描（{rosterStudents.filter(student => student.status === 'unscanned').length}）</Checkbox>}
               searchText={s => [s.grade, s.class_name, ...(s.tags || [])]}
               rowSelection={{
                 selectedRowKeys: checked,
