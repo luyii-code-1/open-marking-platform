@@ -36,8 +36,6 @@ const LEVEL_META: Record<ServerLoadLevel, { color: string; tagColor: string; dot
 type StoreSnapshot = { data: ServerLoadData | null; error: string; loading: boolean }
 let storeState: StoreSnapshot = { data: null, error: '', loading: false }
 const storeListeners = new Set<(snap: StoreSnapshot) => void>()
-let activeSubscribers = 0
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let inflight: Promise<void> | null = null
 let lastFetchedAt = 0
 
@@ -69,27 +67,6 @@ async function fetchServerLoad(force = false) {
   return inflight
 }
 
-function startPolling() {
-  if (pollTimer) return
-  void fetchServerLoad(true)
-  pollTimer = setInterval(() => {
-    void fetchServerLoad(false)
-  }, 20000)
-  window.addEventListener('focus', onWindowFocus)
-}
-
-function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-  window.removeEventListener('focus', onWindowFocus)
-}
-
-function onWindowFocus() {
-  void fetchServerLoad(true)
-}
-
 export function useServerLoad(enabled = true) {
   const [snap, setSnap] = useState<StoreSnapshot>(storeState)
   const [latency, setLatency] = useState<ClientLatencySnapshot>(getClientLatencySnapshot)
@@ -97,14 +74,10 @@ export function useServerLoad(enabled = true) {
   useEffect(() => {
     if (!enabled) return
     storeListeners.add(setSnap)
-    activeSubscribers++
-    if (activeSubscribers === 1) startPolling()
-    else if (!storeState.data) void fetchServerLoad(true)
+    if (!storeState.data) void fetchServerLoad(true)
     const unsubLatency = subscribeClientLatency(setLatency)
     return () => {
       storeListeners.delete(setSnap)
-      activeSubscribers = Math.max(0, activeSubscribers - 1)
-      if (activeSubscribers === 0) stopPolling()
       unsubLatency()
     }
   }, [enabled])

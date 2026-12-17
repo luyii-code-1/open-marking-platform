@@ -14,6 +14,7 @@
     "test:mobile-lesson": "node tools/test-mobile-lesson.mjs",
     "test:objective": "node tools/test-objective-layout.mjs",
     "test:review-interaction": "node tools/test-review-interaction.mjs",
+    "test:resource-refresh": "node tools/test-resource-refresh.mjs",
     "test:review-offline": "node tools/test-review-offline.mjs",
     "test:auto-update": "node tools/test-auto-update.mjs",
     "test:build-version": "node tools/test-build-version.mjs",

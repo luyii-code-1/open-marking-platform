@@ -2,6 +2,7 @@ import {resilientFetch} from './networkPolicy'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginMutation, hasPendingMutations, watchMutations } from './updatePolicy'
 import { ResourceReads } from './resourceReads'
+import { refreshResourceOnChange } from './resourceRefreshPolicy'
 import { SharedSession,sessionEndedMessage,sessionKey,sessionNoticeKey,type SessionLease } from './sharedSession'
 import { apiService } from './apiService'
 
@@ -333,7 +334,7 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
     return()=>{version.current++;clearTrailing()}
   }, [path,load,clearTrailing])
   useEffect(()=>watchChanges((roots,source)=>{
-    if(options.live===false||!path)return
+    if(!path||!refreshResourceOnChange(path,source,options.live))return
     if(roots&&!roots.includes(path.split('/')[1].split('?')[0]))return
     const effectiveInterval=overviewInterval>0
       ? overviewInterval

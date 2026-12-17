@@ -74,7 +74,8 @@ export function useStudentSheetMetadata(groupId?: string, studentId?: string, op
 
   useEffect(() => {
     if (!requestKey) return
-    return watchChanges(roots => {
+    return watchChanges((roots, source) => {
+      if (source === 'realtime') return
       if (!roots || roots.some(r => ['groups', 'classes', 'projects', 'results', 'submissions', 'pages'].includes(r))) {
         setVersion(n => n + 1)
       }
@@ -140,7 +141,8 @@ export function useProtectedSheetImage(imageUrl?: string, active = false) {
 
   useEffect(() => {
     if (!requestKey) return
-    return watchChanges(roots => {
+    return watchChanges((roots, source) => {
+      if (source === 'realtime') return
       if (!roots || roots.some(r => ['groups', 'classes', 'projects', 'results', 'submissions', 'pages'].includes(r))) {
         setVersion(n => n + 1)
       }

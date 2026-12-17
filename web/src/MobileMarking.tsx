@@ -81,12 +81,12 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   const busy = action.busy
   const { message } = App.useApp()
 
-  const templateResource = useResource<Template[]>('/templates', [])
+  const templateResource = useResource<Template[]>('/templates', [], { live: true })
   const templates = [...new Map([
     ...workspace.records.map(r => ({ ...r.template, questions: [r.question] } as Template)),
     ...templateResource.data,
   ].map(t => [t.id, t])).values()]
-  const groups = useResource<Row[]>('/groups', [])
+  const groups = useResource<Row[]>('/groups', [], { live: true })
   const subjects = useResource<Row[]>('/subjects', [])
   const projects = useResource<Row[]>('/projects', [])
 

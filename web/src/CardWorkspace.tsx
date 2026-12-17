@@ -59,17 +59,17 @@ function CardOverviewDashboard({
   const reprocessFailures: Row[] = recent?.result?.failed_pages || []
 
   useEffect(() => {
+    if (!active) return
     const timer = setInterval(
       () => {
         if (document.visibilityState === 'visible') {
-          void workflow.reload()
-          if (active) void jobs.reload()
+          void jobs.reload()
         }
       },
-      active ? 5000 : 15000,
+      5000,
     )
     return () => clearInterval(timer)
-  }, [active, workflow.reload, jobs.reload])
+  }, [active, jobs.reload])
 
   async function reprocess() {
     setReprocessing(true)

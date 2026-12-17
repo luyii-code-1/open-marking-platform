@@ -5,7 +5,7 @@ import { Button } from './Button'
 import { ErrorNotice } from './ErrorNotice'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
 import { currentSession, OVERVIEW_REFRESH_INTERVAL_MS, request, send, watchChanges, type Row } from './api'
-import { serviceIsSlow, setServiceSlow } from './networkPolicy'
+import { setServiceSlow } from './networkPolicy'
 import { dismissalStorageKey, noticeKey, readDismissals, saveDismissals, visibleNotices } from './workspaceNoticeState'
 import { supportsPasskeys } from './passkeys'
 
@@ -212,21 +212,11 @@ export function WorkspaceNotificationsProvider({ userId, isAdmin, offline = fals
         mounted.current = false
       }
     }
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout>
-    async function tick() {
-      if (document.visibilityState === 'visible' && navigator.onLine) await loadActivity()
-      if (!stopped) {
-        timer = setTimeout(tick, document.visibilityState === 'visible' ? (serviceIsSlow() ? 60000 : 30000) : 90000)
-      }
-    }
-    void tick()
+    void loadActivity()
     return () => {
       mounted.current = false
-      stopped = true
       templateRequest.current++
       activityRequest.current++
-      clearTimeout(timer)
       setServiceSlow(false)
     }
   }, [isAdmin, offline, loadActivity])

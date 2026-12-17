@@ -37,8 +37,7 @@ export function scorePresets(
     : minCents + (intervalCents - (minCents % intervalCents))
 
   const values: number[] = []
-  const MAX_SAFE_POINTS = 2000
-  for (let c = firstAligned; c <= maxCents && values.length < MAX_SAFE_POINTS; c += intervalCents) {
+  for (let c = firstAligned; c <= maxCents; c += intervalCents) {
     values.push(Number((c / 100).toFixed(2)))
   }
   const endScore = Number((maxCents / 100).toFixed(2))

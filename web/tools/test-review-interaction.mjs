@@ -15,6 +15,7 @@ assert.deepEqual(scorePresets(1,.3),[0,.3,.6,.9,1])
 assert.equal(scorePresets(20,.5).length,41,'All 41 score points in 0..20 step 0.5 are rendered without truncation')
 assert.deepEqual(scorePresets(20,1,{min:12,max:16}),[12,13,14,15,16])
 assert.equal(scorePresets(60,.5,{min:35,max:55}).length,41)
+assert.equal(scorePresets(30,.01).length,3001,'The complete range is retained beyond 2000 score cards')
 const rows=[{id:'recent'},{id:'middle'},{id:'first'}]
 assert.equal(previousReview(rows,'new')?.id,'recent')
 assert.equal(previousReview(rows,'recent')?.id,'middle')
