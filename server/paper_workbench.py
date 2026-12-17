@@ -22,6 +22,16 @@ from .statistics_sheet import uses_absence_mark, uses_candidate_number
 router = APIRouter(prefix='/api/v1/paper-workbench')
 
 
+def _pending_batch_pages(db, batch):
+    from .workflow import batch_admitted_pages
+    admitted = batch_admitted_pages(db, batch)
+    return [
+        p for p in find(db, 'pages', batch_id=batch['id'])
+        if not p.get('excluded') and not p.get('superseded')
+        and not p.get('linked_submission_id') and p['id'] not in admitted
+    ]
+
+
 def _unpaired_key(batch_id: str, sequence: int) -> str:
     return f'unpaired:{batch_id}:{sequence}'
 
@@ -404,6 +414,8 @@ def list_workbench_items(
             for pid in (sub.get('pages') or []):
                 paired_page_ids.add(pid)
                 page_to_sub[pid] = sub
+        for response in objects(db, 'statistics-responses'):
+            paired_page_ids.update(response.get('pages') or [])
         if focus_page_id and not focused_key and focus_page_id in page_to_sub:
             focused_key = _sub_key(page_to_sub[focus_page_id]['id'])
             if not effective_group_id:
@@ -680,9 +692,8 @@ def get_workbench_sheet(sheet_key: str, current=Depends(admin)):
             group = require(db, batch['group_id'], 'groups')
             template = require(db, group.get('template_id') or batch['template_id'], 'templates')
             raw_pages = [
-                p for p in find(db, 'pages', batch_id=batch['id'])
-                if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
-                and int(p.get('sequence') or 1) == seq
+                p for p in _pending_batch_pages(db, batch)
+                if int(p.get('sequence') or 1) == seq
             ]
             if not raw_pages:
                 raise HTTPException(404, '该待处理题卡已完成入库或已排除，请刷新队列')
@@ -1027,6 +1038,11 @@ def _reassign_submission_in_tx(
     actor_id: str,
 ) -> dict:
     """Atomically rebind an admitted submission to its true student owner inside an active write transaction."""
+    if group.get('frozen'):
+        raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+    writable(db, 'groups', group)
+    if not uses_candidate_number(template):
+        raise HTTPException(422, '统计题卡不支持改绑考生')
     if not valid_scan_number(new_candidate, template):
         raise HTTPException(422, f'目标准考证号「{new_candidate}」格式或位数不符（需 {template.get("candidate_length", 8)} 位数字）')
     student = resolve_scanned_students(db, group, [new_candidate], missing_status=422)[new_candidate]
@@ -1136,12 +1152,14 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
         sides_expected = int(template.get('sides') or 1)
 
         sheet_pages = [
-            p for p in find(db, 'pages', batch_id=batch['id'])
-            if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
-            and int(p.get('sequence') or 1) == seq
+            p for p in _pending_batch_pages(db, batch)
+            if int(p.get('sequence') or 1) == seq
         ]
         if not sheet_pages:
             raise HTTPException(404, '该待处理题卡已入库或已被排除，请刷新列表')
+        for side in ('front', 'back'):
+            if sum(p.get('side') == side for p in sheet_pages) > 1:
+                raise HTTPException(409, '同一纸张存在重复面，请先核对并排除重复扫描页')
 
         front = next((p for p in sheet_pages if p.get('side') == 'front'), None)
         back = next((p for p in sheet_pages if p.get('side') == 'back'), None)
@@ -1349,10 +1367,7 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
         check_submission(db, admitted_sub, current['id'])
 
         # Close scan-batch if all active pages in this batch are now paired/linked
-        rem_active = [
-            p for p in find(db, 'pages', batch_id=batch['id'])
-            if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
-        ]
+        rem_active = _pending_batch_pages(db, batch)
         rem_open_exc = [
             e for e in find(db, 'exceptions', batch_id=batch['id'], status='open')
             if e.get('kind') != 'excellent'
@@ -1423,9 +1438,7 @@ def exclude_unpaired_sheets(body: dict, current=Depends(admin)):
                 raise HTTPException(409, RESULTS_REVIEW_GUIDE)
             writable(db, 'scan-batches', batch)
             touched_batches.add(bid)
-            for p in find(db, 'pages', batch_id=bid):
-                if p.get('excluded') or p.get('superseded') or p.get('linked_submission_id'):
-                    continue
+            for p in _pending_batch_pages(db, batch):
                 if int(p.get('sequence') or 1) != seq:
                     continue
                 p['excluded'] = True
@@ -1441,10 +1454,7 @@ def exclude_unpaired_sheets(body: dict, current=Depends(admin)):
             batch = get(db, bid, 'scan-batches')
             if not batch or batch.get('status') == 'paired':
                 continue
-            rem_pages = [
-                p for p in find(db, 'pages', batch_id=bid)
-                if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
-            ]
+            rem_pages = _pending_batch_pages(db, batch)
             rem_excs = [
                 e for e in find(db, 'exceptions', batch_id=bid, status='open')
                 if e.get('kind') != 'excellent'
@@ -1488,7 +1498,8 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
             other_group = require(db, other_sub['group_id'], 'groups')
             if other_group.get('frozen'):
                 raise HTTPException(409, '对方答卷所在题卡成绩已发布锁定，无法互换')
-            if other_group.get('subject_id') != group.get('subject_id'):
+            writable(db, 'groups', other_group)
+            if not group.get('subject_id') or other_group.get('subject_id') != group.get('subject_id'):
                 raise HTTPException(422, '仅支持同科目内的两份已入库答卷互换考生绑定')
 
             cand_a, sid_a = submission.get('candidate_number') or '', submission.get('student_id') or ''
