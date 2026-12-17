@@ -1,3 +1,4 @@
+import { bjtFormatter } from './beijingTime'
 import { useMemo } from 'react'
 import { Card, Empty, Progress, Space, Tag } from 'antd'
 import { Table } from './DataTable'
@@ -15,7 +16,7 @@ const statusField: FilterField<Row> = {
   options: Object.entries(examStatuses).map(([value, status]) => ({ value, label: status.label })),
   values: row => [row.exam_status],
 }
-const examDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
+const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
 export function ExamResultsList({ projectId, admin }: { projectId?: string; admin: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])

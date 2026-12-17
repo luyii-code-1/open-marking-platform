@@ -1,3 +1,4 @@
+from ..beijing_time import bjt_iso
 import json
 
 from ..allocation import participants
@@ -155,7 +156,7 @@ def score_history(db, task_id):
             'actor_id': row['actor'], 'actor_name': row['actor_name'] or (
                 task.get('reviewer_name') if row['actor'] == task.get('user_id') else None),
             'reason': details.get('reason'),
-            'created': row['created'], 'can_restore': action != 'regrade' and score is not None,
+            'created': bjt_iso(row['created']), 'can_restore': action != 'regrade' and score is not None,
         })
         if action != 'regrade':
             previous = score

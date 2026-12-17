@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useState } from 'react'
 import { App, Card, Popconfirm, Space, Switch, Typography } from 'antd'
 import { Button } from './Button'
@@ -11,7 +12,7 @@ type Policy = { enabled: boolean; next_run: number | null }
 const origins: Record<string, string> = {
   manual: '手动备份', automatic: '自动备份', registered: '已登记备份', deployment: '发布前备份', external: '外部备份',
 }
-const date = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+const date = (seconds: number) => bjtDateTime(seconds * 1000, { timeZone: 'Asia/Shanghai', hour12: false }, 'milliseconds')
 
 export function DatabaseBackups() {
   const backups = useResource<Backup[]>('/system/backups', [], { live: false })

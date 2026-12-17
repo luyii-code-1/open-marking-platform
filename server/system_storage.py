@@ -1,3 +1,4 @@
+from .beijing_time import BJT, log_export_row
 """System disk usage summary and log retention/cleanup/packaging endpoints."""
 from datetime import datetime, timedelta, timezone
 import json
@@ -163,15 +164,16 @@ def export_logs(days: int = Query(30, ge=0, le=3650), current=Depends(system_adm
                 audit_rows = db.execute('SELECT * FROM audit ORDER BY rowid DESC').fetchall()
 
         with zipfile.ZipFile(tmp_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-            req_lines = '\n'.join(json.dumps(dict(r), ensure_ascii=False, default=str) for r in req_rows)
-            audit_lines = '\n'.join(json.dumps(dict(r), ensure_ascii=False, default=str) for r in audit_rows)
+            req_lines = '\n'.join(json.dumps(log_export_row(r), ensure_ascii=False, default=str) for r in req_rows)
+            audit_lines = '\n'.join(json.dumps(log_export_row(r), ensure_ascii=False, default=str) for r in audit_rows)
             zf.writestr('request_log.jsonl', req_lines.encode('utf-8'))
             zf.writestr('audit.jsonl', audit_lines.encode('utf-8'))
             zf.writestr(
                 'summary.json',
                 json.dumps({
-                    'exported_at': datetime.now(timezone.utc).isoformat(),
+                    'exported_at': datetime.now(BJT).isoformat(),
                     'days': days,
+                    'time_zone': 'Asia/Shanghai',
                     'request_log_rows': len(req_rows),
                     'audit_rows': len(audit_rows),
                     'truncated': False,
@@ -188,7 +190,7 @@ def export_logs(days: int = Query(30, ge=0, le=3650), current=Depends(system_adm
                         except OSError:
                             pass
 
-        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        stamp = datetime.now(BJT).strftime('%Y%m%d-%H%M%S')
         return FileResponse(
             tmp_path,
             media_type='application/zip',

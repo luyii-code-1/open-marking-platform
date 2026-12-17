@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import {
   isTemplateAdopted,
   statusMeta,
@@ -681,12 +682,7 @@ export function TeacherTemplates({
   const adoptedCount = visible.filter(r => isTemplateAdopted(r)).length
   const unadoptedCount = visible.length - adoptedCount
 
-  const formatCompactTime = (ts?: number) => {
-    if (!ts) return '—'
-    const d = new Date(ts * 1000)
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
+  const formatCompactTime = (ts?: number) => ts ? bjtDateTime(ts, { second: undefined }) : '—'
 
   const columns = [
     {
@@ -849,7 +845,7 @@ export function TeacherTemplates({
       title: '更新时间',
       dataIndex: 'updated_at',
       render: (v: number) => (
-        <Tooltip title={v ? new Date(v * 1000).toLocaleString() : ''}>
+        <Tooltip title={v ? bjtDateTime(v * 1000, {}, 'milliseconds') : ''}>
           <Text type="secondary" className="tpl-time">{formatCompactTime(v)}</Text>
         </Tooltip>
       ),

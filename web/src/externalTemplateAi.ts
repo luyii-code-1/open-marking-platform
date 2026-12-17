@@ -1,3 +1,4 @@
+import { bjtFormatter } from './beijingTime'
 import { useEffect, useRef, useState } from 'react'
 import { request, requestBlob, type Template } from './api'
 
@@ -23,7 +24,7 @@ export type ExternalTemplateAiSession = {
 export function templateAiAuthorization(session?: ExternalTemplateAiSession) {
   const expiresAt = session?.authorization_expires_at
   return expiresAt && expiresAt > Date.now() / 1000
-    ? new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(expiresAt * 1000)
+    ? bjtFormatter({ hour: '2-digit', minute: '2-digit', hour12: false }).format(expiresAt * 1000)
     : ''
 }
 

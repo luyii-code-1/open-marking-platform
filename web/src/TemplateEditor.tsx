@@ -1,3 +1,4 @@
+import { bjtTime } from './beijingTime'
 import { DraftSaver, type DraftConflictResolution } from './draftSaver'
 import { AnswerKeyPanel, AnswerStatusTag } from './AnswerKeyPanel'
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
@@ -699,7 +700,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
           {groupId && !onVersionChange && <Button disabled={switchBusy} onClick={backToList}>返回版式列表</Button>}
           <Text strong>{value.name || '未命名题卡'}</Text>
           <Tag color={readOnly ? statusMeta.color : saver.error ? 'error' : dirty ? 'orange' : 'blue'}>
-            {readOnly ? statusMeta.label : saveAction === 'navigate' ? '正在保存并切换…' : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + new Date(saver.savedAt).toLocaleTimeString() : '草稿'}
+            {readOnly ? statusMeta.label : saveAction === 'navigate' ? '正在保存并切换…' : saver.saving ? '正在保存…' : saver.error ? '保存失败' : dirty ? '等待自动保存' : saver.savedAt ? '已保存 ' + bjtTime(saver.savedAt, {}, 'milliseconds') : '草稿'}
           </Tag>
           {templateLocked && <Tag>正式版已锁定</Tag>}
           {calibrationPending && <Tag color="processing">有纸面待校准</Tag>}

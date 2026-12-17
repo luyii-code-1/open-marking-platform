@@ -1,3 +1,4 @@
+import { bjtFormatter } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { Drawer, Space, Table, Tag, Typography, type TableColumnsType } from 'antd'
 import { request } from './api'
@@ -60,7 +61,7 @@ const levels: Record<LogLevel, { text: string; color: string }> = {
   warning: { text: '警告', color: 'gold' },
   error: { text: '错误', color: 'red' },
 }
-const dates = new Intl.DateTimeFormat('zh-CN', {
+const dates = bjtFormatter({
   dateStyle: 'short',
   timeStyle: 'medium',
   hour12: false,

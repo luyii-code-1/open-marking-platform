@@ -1,3 +1,4 @@
+import { bjtFormatter } from './beijingTime'
 import { useState } from 'react'
 import { Alert, Card, Descriptions, Drawer, Input, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -43,7 +44,7 @@ type Props = {
 }
 
 type LogRange = { start: number; end: number }
-const logTime = new Intl.DateTimeFormat('zh-CN', {
+const logTime = bjtFormatter({
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })

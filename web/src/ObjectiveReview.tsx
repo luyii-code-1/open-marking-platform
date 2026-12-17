@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Card, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { ArrowRightOutlined, ExpandOutlined, EyeOutlined, ReloadOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
@@ -1142,7 +1143,7 @@ export function ObjectiveReview({
                       {
                         title: '发起时间',
                         dataIndex: 'created_at',
-                        render: (v: number) => (v ? new Date(v * 1000).toLocaleString('zh-CN') : '—'),
+                        render: (v: number) => (v ? bjtDateTime(v * 1000, {}, 'milliseconds') : '—'),
                       },
                       {
                         title: '重批范围',

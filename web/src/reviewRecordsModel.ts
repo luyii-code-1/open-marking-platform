@@ -1,3 +1,4 @@
+import { asInstant, bjtDateTime } from './beijingTime'
 export type ReviewRound = 1 | 2 | 3
 
 export type ReviewRecordOption = {
@@ -216,21 +217,8 @@ export function formatRecordResult(score: number | null | undefined, pendingRoun
 }
 
 export function formatRecordTimestamp(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === '') return '—'
-  if (typeof value === 'number') {
-    const ms = value > 1e12 ? value : value * 1000
-    return Number.isFinite(ms) ? new Date(ms).toLocaleString() : '—'
-  }
-  const raw = String(value).trim()
-  if (!raw) return '—'
-  if (/^\d+(\.\d+)?$/.test(raw)) {
-    const num = Number(raw)
-    const ms = num > 1e12 ? num : num * 1000
-    return Number.isFinite(ms) ? new Date(ms).toLocaleString() : raw
-  }
-  const normalized = raw.includes('T') || raw.endsWith('Z') ? raw : raw.replace(' ', 'T') + 'Z'
-  const parsed = new Date(normalized)
-  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString()
+  const instant = asInstant(value)
+  return instant ? bjtDateTime(instant) : typeof value === 'string' && value.trim() ? value : '—'
 }
 
 export function roundLabel(round: ReviewRound | null | undefined): { label: string; color?: string } {

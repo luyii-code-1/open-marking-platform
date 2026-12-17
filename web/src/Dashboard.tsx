@@ -1,3 +1,4 @@
+import { asInstant } from './beijingTime'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AuditOutlined,
@@ -155,7 +156,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   }, [events.length])
 
   const ago = (value: string) => {
-    const seconds = Math.max(0, Math.floor((clock - new Date(value.replace(' ', 'T') + 'Z').getTime()) / 1000))
+    const seconds = Math.max(0, Math.floor((clock - (asInstant(value)?.getTime() ?? NaN)) / 1000))
     return seconds < 60 ? `${seconds}秒前` : seconds < 3600 ? `${Math.floor(seconds / 60)}分钟前` : `${Math.floor(seconds / 3600)}小时前`
   }
 

@@ -1,3 +1,4 @@
+import { bjtDateTime, bjtTime } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { Card, Col, Empty, Input, Progress, Row as GridRow, Select, Space, Statistic, Typography } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
@@ -46,7 +47,7 @@ function Totals({ values }: { values: [string, number | undefined][] }) {
   return <GridRow gutter={[16, 16]}>{values.map(([title, value]) => <Col key={title} xs={12} sm={8} xl={4}><Statistic title={title} value={value ?? 0} /></Col>)}</GridRow>
 }
 function Updated({ stamp }: { stamp: number }) {
-  return <Typography.Text type="secondary">每15秒自动更新{stamp ? ` · ${new Date(stamp * 1000).toLocaleTimeString()} 更新` : ''}</Typography.Text>
+  return <Typography.Text type="secondary">每15秒自动更新{stamp ? ` · ${bjtTime(stamp * 1000, {}, 'milliseconds')} 更新` : ''}</Typography.Text>
 }
 function Percentage({ row }: { row: Row }) {
   return <Space direction="vertical" size={0} style={{ minWidth: 130 }}><span>{row.completed} / {row.eligible ?? row.total}</span>
@@ -117,7 +118,7 @@ export function ReviewStatistics() {
         { title: '评分操作', dataIndex: 'operations', sorter: false }, { title: '当前有效评阅', dataIndex: 'effective', sorter: false },
         { title: '有效仲裁', dataIndex: 'arbitration', sorter: false }, { title: '改分', dataIndex: 'changes', sorter: false }, { title: '恢复', dataIndex: 'restores', sorter: false },
         { title: '待回评', dataIndex: 'regrade_pending', sorter: false }, { title: '异常暂停', dataIndex: 'paused', sorter: false }, { title: '已作废', dataIndex: 'invalidated', sorter: false },
-        { title: '最近评分（北京）', dataIndex: 'last_scored_at', sorter: false, render: v => v ? new Date(v.replace(' ', 'T') + 'Z').toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '—' },
+        { title: '最近评分（北京）', dataIndex: 'last_scored_at', sorter: false, render: v => v ? bjtDateTime(v) : '—' },
       ]} /></Card>
   </Space>
 }

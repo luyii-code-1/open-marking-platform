@@ -1,3 +1,4 @@
+import { bjtFormatter, bjtIso } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { Card, Drawer, Empty, Input, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd'
 import { InfoCircleOutlined, SearchOutlined } from '@ant-design/icons'
@@ -104,8 +105,8 @@ export function AccountActivity({ hours, setHours, inspect }: {
   </Card>
 }
 
-const day = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })
-const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const day = bjtFormatter({ year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })
+const time = bjtFormatter({ hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 
 export function AccountHistory({ person, initialHours, close, showLog }: {
   person: Person; initialHours: number; close: () => void; showLog: (hours: number) => void
@@ -139,7 +140,7 @@ export function AccountHistory({ person, initialHours, close, showLog }: {
           return <div key={entry.id}>
             {(!index || date !== day.format(entries[index - 1].ts * 1000)) && <h3>{date}</h3>}
             <div className="account-history-row">
-              <time dateTime={new Date(entry.ts * 1000).toISOString()}>{time.format(entry.ts * 1000)}</time>
+              <time dateTime={bjtIso(entry.ts)}>{time.format(entry.ts * 1000)}</time>
               <span className="activity-page-name">{entry.title}</span>
               <Typography.Text type="secondary">{device(entry)}</Typography.Text>
             </div>

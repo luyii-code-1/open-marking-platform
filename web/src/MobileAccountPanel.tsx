@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { Button, Dialog, Empty, Input, List, NoticeBar, Popup, Selector, Space, Tag, Toast } from 'antd-mobile'
 import {
@@ -453,7 +454,7 @@ export function MobileAccountPanel({
                 <List.Item
                   key={row.id}
                   title={row.name || '通行密钥'}
-                  description={row.created_at ? new Date(row.created_at * 1000).toLocaleString() : ''}
+                  description={row.created_at ? bjtDateTime(row.created_at * 1000, {}, 'milliseconds') : ''}
                   extra={
                     <Button size="mini" color="danger" fill="outline" disabled={!verifyPassword.trim() || busy} onClick={() => void revokePasskey(row.id)}>
                       撤销

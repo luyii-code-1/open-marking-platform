@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useMemo, useState } from 'react'
 import { DeleteOutlined, EyeOutlined, SendOutlined, TeamOutlined } from '@ant-design/icons'
 import { Alert, App, Card, Form, Input, Modal, Popconfirm, Radio, Select, Space, Tag, Tooltip, Typography } from 'antd'
@@ -432,7 +433,7 @@ export default function SiteMessagesSettings() {
             {
               title: '发送时间',
               width: 155,
-              render: (_, row) => (row.created_at ? new Date(row.created_at * 1000).toLocaleString() : '—'),
+              render: (_, row) => (row.created_at ? bjtDateTime(row.created_at * 1000, {}, 'milliseconds') : '—'),
             },
             {
               title: '操作',

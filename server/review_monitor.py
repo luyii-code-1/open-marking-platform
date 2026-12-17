@@ -1,3 +1,4 @@
+from .beijing_time import bjt_iso
 """Read-only review workload and exam progress; aggregate responses contain no student marks."""
 from collections import defaultdict
 from datetime import datetime, time as day_time, timedelta, timezone
@@ -200,7 +201,7 @@ def _statistics(project_id,days,q):
             events=db.execute(cte+"SELECT actor,count(*),count(*) FILTER(WHERE action='review.change'),count(*) FILTER(WHERE action='review.restore'),max(created) FROM e WHERE created>=? GROUP BY actor",(gids,since))
             for uid,count,changes,restores,last in events:
                 if not uid:continue
-                teacher(uid).update(operations=count,changes=changes,restores=restores,last_scored_at=last)
+                teacher(uid).update(operations=count,changes=changes,restores=restores,last_scored_at=bjt_iso(last))
             aggregates=db.execute(cte+""", latest AS (SELECT DISTINCT ON(object_id) object_id,created FROM e ORDER BY object_id,rowid DESC)
                 SELECT t.d->>'user_id',
                 count(*) FILTER(WHERE t.d->>'status'='completed' AND t.sd->>'status'='ready' AND NOT(jsonb_exists(t.sd,'identity_review')) AND rq.task_id IS NULL AND (l.created>=? OR ?='')),

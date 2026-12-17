@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, App, Drawer, Empty, Progress, Space, Tag, Typography } from 'antd'
 import { BellOutlined, CloseOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
@@ -61,7 +62,7 @@ function formatJobTime(timestamp?: number) {
   if (seconds < 60) return '刚刚'
   if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
-  return new Date(timestamp * 1000).toLocaleString()
+  return bjtDateTime(timestamp * 1000, {}, 'milliseconds')
 }
 
 const fallbackContext: NotificationsContextValue = {

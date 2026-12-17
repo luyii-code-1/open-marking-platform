@@ -1,3 +1,4 @@
+from ..beijing_time import bjt_iso
 import json
 from fastapi import APIRouter,Depends,Query,Request
 from ..db import connect
@@ -30,7 +31,7 @@ def audits(before:int|None=Query(None,ge=1),limit:int=Query(50,ge=1,le=200),acto
     if kind:clauses.append('o.kind=?');params.append(kind)
     if action:clauses.append('a.action=?');params.append(action)
     if q.strip():
-        fields=['u.name', 'a.actor', 'a.object_id', 'o.kind', 'a.action', 'a.created']
+        fields=['u.name', 'a.actor', 'a.object_id', 'o.kind', 'a.action', "to_char(a.created::timestamp AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"]
         clauses.append('('+' OR '.join("instr(lower(COALESCE("+field+",'')),lower(?))>0" for field in fields)+')')
         params.extend([q.strip()]*len(fields))
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
@@ -41,7 +42,7 @@ def audits(before:int|None=Query(None,ge=1),limit:int=Query(50,ge=1,le=200),acto
             where+=(' AND ' if where else ' WHERE ')+'a.rowid<?'
             params.append(before)
         rows=db.execute('SELECT a.rowid AS cursor,a.*,o.kind,u.name AS actor_name FROM audit a LEFT JOIN objects o ON o.id=a.object_id LEFT JOIN users u ON u.id=a.actor'+where+' ORDER BY a.rowid DESC LIMIT ?',[*params,limit+1]).fetchall()
-    items=[{**dict(row),'body':redact(json.loads(row['body']))} for row in rows[:limit]]
+    items=[{**dict(row),'created':bjt_iso(row['created']),'body':redact(json.loads(row['body']))} for row in rows[:limit]]
     return {'items':items,'total':total,'next_before':items[-1]['cursor'] if len(rows)>limit else None}
 
 
@@ -51,7 +52,7 @@ def requests(request:Request,before:int|None=Query(None,ge=1),limit:int=Query(50
     clauses,params=filters(actor,object_id)
     if status is not None:clauses.append('a.status=?');params.append(status)
     if q.strip():
-        fields=['u.name', 'a.actor', 'a.object_id', 'a.route', 'a.method', 'a.status', 'a.created', 'a.peer', 'a.user_agent']
+        fields=['u.name', 'a.actor', 'a.object_id', 'a.route', 'a.method', 'a.status', "to_char(a.created::timestamptz AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')", 'a.peer', 'a.user_agent']
         clauses.append('('+' OR '.join("instr(lower(COALESCE(CAST("+field+" AS TEXT),'')),lower(?))>0" for field in fields)+')')
         params.extend([q.strip()]*len(fields))
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
@@ -62,5 +63,5 @@ def requests(request:Request,before:int|None=Query(None,ge=1),limit:int=Query(50
             where+=(' AND ' if where else ' WHERE ')+'a.seq<?'
             params.append(before)
         rows=db.execute('SELECT a.seq AS cursor,a.*,u.name AS actor_name FROM request_log a LEFT JOIN users u ON u.id=a.actor'+where+' ORDER BY a.seq DESC LIMIT ?',[*params,limit+1]).fetchall()
-    items=[dict(row) for row in rows[:limit]]
+    items=[{**dict(row),'created':bjt_iso(row['created'])} for row in rows[:limit]]
     return {'items':items,'total':total,'next_before':items[-1]['cursor'] if len(rows)>limit else None,'writer_errors':journal.errors,'queued':journal.queue.qsize()}

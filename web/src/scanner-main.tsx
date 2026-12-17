@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import {
   ArrowLeftOutlined, FileImageOutlined, PlayCircleOutlined, StopOutlined,
 } from '@ant-design/icons'
@@ -1540,7 +1541,7 @@ function Scanner() {
                       </Tag>
                     ),
                   },
-                  ...(updateInfo.checkedAt ? [{ key: 'time', label: '检查时间', children: new Date(updateInfo.checkedAt).toLocaleString() }] : []),
+                  ...(updateInfo.checkedAt ? [{ key: 'time', label: '检查时间', children: bjtDateTime(updateInfo.checkedAt, {}, 'milliseconds') }] : []),
                 ]}
               />
               {updateInfo.detail && <Alert type={updateInfo.kind === 'error' ? 'warning' : 'info'} showIcon message={updateInfo.detail} />}

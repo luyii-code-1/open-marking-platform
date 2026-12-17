@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useAction } from './useAction'
 import { Button } from './Button'
 import { useEffect, useState } from 'react'
@@ -230,7 +231,7 @@ export function ScannerDesk({ systemAdmin = false, logDeviceId, onLogClose }: Pr
             { title: '授权状态', render: (_: unknown, row: Row) => <Tag color={ownerActive(row) ? 'green' : 'default'}>{ownerActive(row) ? '已授权' : '已取消授权'}</Tag> },
             {
               title: '最近连接',
-              render: (_: unknown, row: Row) => (row.last_authenticated_at ? new Date(row.last_authenticated_at * 1000).toLocaleString() : '—'),
+              render: (_: unknown, row: Row) => (row.last_authenticated_at ? bjtDateTime(row.last_authenticated_at * 1000, {}, 'milliseconds') : '—'),
             },
             {
               title: '操作',

@@ -35,6 +35,7 @@ services:
     pull_policy: never
     command: ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log", "--backlog", "2048", "--timeout-keep-alive", "15", "--ws", "websockets-sansio", "--ws-max-size", "2048", "--ws-max-queue", "4", "--timeout-graceful-shutdown", "30"]
     environment:
+      TZ: Asia/Shanghai
       WEB_CONCURRENCY: "2"
       OMP_THREADPOOL_TOKENS: "32"
       OMP_DB_POOL_SIZE: "16"
@@ -57,12 +58,16 @@ services:
     cpus: 4.0
     logging: *production-logging
   worker:
+    environment:
+      TZ: Asia/Shanghai
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
     mem_limit: 2560m
     cpus: 4.0
     logging: *production-logging
   scheduler:
+    environment:
+      TZ: Asia/Shanghai
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
     mem_limit: 256m

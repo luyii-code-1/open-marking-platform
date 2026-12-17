@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useRef, useState } from 'react'
 import { App, Card, Form, Input, Modal, Segmented, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -53,7 +54,7 @@ export function Account({user,section,onProfile,onLogout}:{user:User;section?:st
       </Space>
       <Table rowKey="id" dataSource={passkeys.data} loading={passkeys.loading} columns={[
         {title:'名称',dataIndex:'name'},
-        {title:'创建时间',dataIndex:'created_at',render:value=>new Date(value*1000).toLocaleString()},
+        {title:'创建时间',dataIndex:'created_at',render:value=>bjtDateTime(value*1000, {}, 'milliseconds')},
         {title:'操作',width:100,render:(_,row)=><Button danger disabled={!password.trim()||action.busy||passwordAction.busy} loading={action.pending===`revoke:${row.id}`} onClick={()=>act(`revoke:${row.id}`,async()=>{await send(`/auth/passkeys/${row.id}/revoke`,{password});await passkeys.reload();message.success('密钥已撤销')})}>撤销</Button>},
       ]}/>
     </Card>

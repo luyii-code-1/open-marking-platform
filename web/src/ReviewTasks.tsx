@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { examProgressPath } from './examNavigation'
 import {useEffect,useMemo,useState} from 'react'
 import {Alert, Card, Progress, Segmented, Select, Space, Tag, Typography} from 'antd'
@@ -98,7 +99,7 @@ export function ReviewTasks({projectId,filter,onFilter,onProject,onOpen}:Props) 
         }},
         {title:'我的科目',render:(_,p)=>p.subjects.join('、')||'—'},
         {title:'分配题数',dataIndex:'question_count',width:100},
-        {title:'创建时间',dataIndex:'created_at',width:170,render:(v?:number|null)=>v?new Date(v*1000).toLocaleString():'—'},
+        {title:'创建时间',dataIndex:'created_at',width:170,render:(v?:number|null)=>v?bjtDateTime(v*1000, {}, 'milliseconds'):'—'},
         {title:'考试状态',width:110,render:(_,p)=><Status value={p.exam_status}/>},
       ]}/>
   </Card>

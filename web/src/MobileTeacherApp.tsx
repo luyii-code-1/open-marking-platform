@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { App as AntApp, ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -599,7 +600,7 @@ function MobileHome({
                 description={
                   <>
                     {p.subjects.length ? `${p.subjects.join('、')} · ` : ''}{p.question_count} 道分配题目
-                    {p.created_at ? ` · ${new Date(p.created_at * 1000).toLocaleString()}` : ''}
+                    {p.created_at ? ` · ${bjtDateTime(p.created_at * 1000, {}, 'milliseconds')}` : ''}
                   </>
                 }
                 extra={<StatusTag value={p.exam_status} />}

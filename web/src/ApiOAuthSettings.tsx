@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { App, Card, Descriptions, Input, Space, Tag, Typography } from 'antd'
 import { request, send, useResource } from './api'
@@ -23,7 +24,7 @@ type OAuthSettings = { client_id: string; scopes: Scope[]; grants: Grant[]; has_
 const root = '/system/oauth'
 const base = '/api/v1/assistant-oauth'
 const pageSize = 50
-const date = (value: number | null) => value ? new Date(value * 1000).toLocaleString() : '—'
+const date = (value: number | null) => value ? bjtDateTime(value * 1000, {}, 'milliseconds') : '—'
 
 export default function ApiOAuthSettings({ view }: { view: 'api' | 'oauth' }) {
   const { message, modal } = App.useApp()

@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 export const trafficApi = '/system/access'
 export type AccessEvent = {
   id: number; ts: number; ip: string; country: string; method: string; route: string
@@ -101,8 +102,8 @@ export function countryName(code: string) {
   return regionNames.of(code) || code
 }
 export function dateTime(seconds: number, compact = false) {
-  return new Date(seconds * 1000).toLocaleString('zh-CN', { year: compact ? undefined : 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: compact ? undefined : '2-digit', hour12: false })
+  return bjtDateTime(seconds * 1000, { year: compact ? undefined : 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: compact ? undefined : '2-digit', hour12: false }, 'milliseconds')
 }
 export function bytes(value: number) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']

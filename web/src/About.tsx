@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import {
   BookOutlined,
   BugOutlined,
@@ -56,7 +57,7 @@ const PROJECT_LINKS = [
 ] as const
 
 export function About() {
-  const builtTime = __OMP_BUILD__.built_at ? new Date(__OMP_BUILD__.built_at).toLocaleString('zh-CN') : ''
+  const builtTime = __OMP_BUILD__.built_at ? bjtDateTime(__OMP_BUILD__.built_at, {}, 'milliseconds') : ''
 
   return (
     <div className="about-page">
@@ -73,7 +74,7 @@ export function About() {
               </Tag>
             </div>
             <Paragraph type="secondary" style={{ margin: '6px 0 0' }}>
-              一套开源的全流程网上阅卷系统，涵盖考务管理、答题卡设计排版、扫描与本地识读、在线评阅仲裁、成绩统计与赋分。
+              一套开源的全流程网上阅卷系统，涵盖考务管理、答题卡设计排版、扫描与本地识读、在线评阅仲裁、成绩统计与赋分。时间统一显示为北京时间（BJT，UTC+8）。
             </Paragraph>
           </div>
         </div>

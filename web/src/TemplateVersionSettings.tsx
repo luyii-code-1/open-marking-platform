@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useCallback, useEffect, useState } from 'react'
 import {
   CopyOutlined,
@@ -98,12 +99,7 @@ const TARGET_STATUS_LABEL: Record<string, string> = {
   rejected: '已退回',
 }
 
-function formatTime(ts?: number): string {
-  if (!ts) return '—'
-  const d = new Date(ts * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
+function formatTime(ts?: number): string { return ts ? bjtDateTime(ts, { second: undefined }) : '—' }
 
 function displayCode(item: GlobalSnapshotItem): string {
   return item.version_code || item.id.replace(/-/g, '').slice(0, 8).toUpperCase()

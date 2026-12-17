@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 
-const source = await readFile(new URL('../src/siteTrafficData.ts', import.meta.url), 'utf8')
+const bjtSource = await readFile(new URL('../src/beijingTime.ts', import.meta.url), 'utf8')
+const bjtOutput = ts.transpileModule(bjtSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
+const bjtUrl = 'data:text/javascript;base64,' + Buffer.from(bjtOutput).toString('base64')
+const source = (await readFile(new URL('../src/siteTrafficData.ts', import.meta.url), 'utf8')).replace("from './beijingTime'", `from '${bjtUrl}'`)
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
 const { selectedSources, checkedLogRows, removeSelectedIp, formatRate, formatExpiry, summarizePerformance, connectionTime } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 assert.equal(connectionTime(2736657.01), '45 分 37 秒')

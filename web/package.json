@@ -27,7 +27,8 @@
     "test:session": "node tools/test-auth-session.mjs",
     "test:actions": "node tools/test-actions.mjs",
     "test:icons": "node tools/test-icons.mjs",
-    "test:site-traffic": "node tools/test-site-traffic.mjs"
+    "test:site-traffic": "node tools/test-site-traffic.mjs",
+    "test:beijing-time": "node tools/test-beijing-time.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.0.0",

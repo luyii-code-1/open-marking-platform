@@ -1,3 +1,4 @@
+import { bjtDate, bjtDateTime } from './beijingTime'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftOutlined, RightOutlined } from '@ant-design/icons'
 import { Alert, App, Breadcrumb, Card, Divider, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
@@ -505,7 +506,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                                 <span className="numeric-cell">
                                   {projectSubjects.length} 门科目 · {cardCount} 份题卡
                                   {Array.isArray(p.school_tags) && p.school_tags.length > 0 ? ` · ${p.school_tags.join('、')}` : ''}
-                                  {p.created_at ? ` · ${new Date(p.created_at * 1000).toLocaleDateString()}` : ''}
+                                  {p.created_at ? ` · ${bjtDate(p.created_at * 1000, {}, 'milliseconds')}` : ''}
                                 </span>
                                 <RightOutlined className="recent-exam-card-arrow" />
                               </div>
@@ -604,7 +605,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                         title: '创建时间',
                         dataIndex: 'created_at',
                         width: 170,
-                        render: (v: number | null | undefined) => (v ? new Date(v * 1000).toLocaleString() : '—'),
+                        render: (v: number | null | undefined) => (v ? bjtDateTime(v * 1000, {}, 'milliseconds') : '—'),
                       },
                       {
                         title: '后台任务',

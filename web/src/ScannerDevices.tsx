@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useState } from 'react'
 import { App, Card, Input, Modal, Popconfirm, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -77,7 +78,7 @@ export function ScannerDevices() {
           { title: '设备', dataIndex: 'label' },
           { title: '授权管理员', dataIndex: 'owner_id', render: id => users.data.find(u => u.id === id)?.name || '已失效' },
           { title: '状态', render: (_, row) => <Tag color={enabled(row) ? 'green' : 'red'}>{enabled(row) ? '已启用' : '已取消授权'}</Tag> },
-          { title: '最近连接', dataIndex: 'last_authenticated_at', render: value => value ? new Date(value * 1000).toLocaleString() : '—' },
+          { title: '最近连接', dataIndex: 'last_authenticated_at', render: value => value ? bjtDateTime(value * 1000, {}, 'milliseconds') : '—' },
           { title: '公钥指纹', dataIndex: 'fingerprint', render: value => <Typography.Text copyable ellipsis style={{ maxWidth: 220 }}>{value}</Typography.Text> },
           {
             title: '操作',

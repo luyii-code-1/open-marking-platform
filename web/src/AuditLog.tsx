@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useMemo, useState } from 'react'
 import { Alert, Card, Input, InputNumber, Modal, Radio, Select, Space, Tag, Tooltip, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -205,15 +206,7 @@ function summarizeUA(ua?: string): string {
   return `${os} · ${browser}`
 }
 
-function formatTs(ts?: number | string | null): string {
-  if (!ts) return '—'
-  if (typeof ts === 'number') {
-    const d = new Date(ts * 1000)
-    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false })
-  }
-  const d = new Date(ts)
-  return Number.isNaN(d.getTime()) ? String(ts) : d.toLocaleString('zh-CN', { hour12: false })
-}
+function formatTs(ts?: number | string | null): string { return ts ? bjtDateTime(ts) : '—' }
 
 export function AuditLog({ objectId = '' }: { objectId?: string }) {
   const initial = { ...emptyFilters, object_id: objectId }

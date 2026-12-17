@@ -1,3 +1,4 @@
+import { bjtTime } from './beijingTime'
 import { useEffect, useRef, useState } from 'react'
 import { Badge, Card, Input, List, Modal, Space, Tag, Typography, App } from 'antd'
 import { CopyOutlined, DownOutlined, RobotOutlined, UpOutlined } from '@ant-design/icons'
@@ -164,7 +165,7 @@ export function HomeAiAssistant({ portal, defaultExpanded = false }: { portal: H
             {current.data && (
               <>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  授权有效至 {new Date(current.data.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  授权有效至 {bjtTime(current.data.expires_at * 1000, { hour: '2-digit', minute: '2-digit' }, 'milliseconds')}
                 </Typography.Text>
                 <Button size="small" type="link" disabled={busy || !!deciding} onClick={() => void revoke()}>
                   撤销授权

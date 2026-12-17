@@ -1,3 +1,4 @@
+import { bjtTime } from './beijingTime'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError, request, type User } from './api'
 import { Brand } from './Brand'
@@ -132,7 +133,7 @@ export default function AssistantAuthorization({ code, home, mobile, offline, on
               <div><dt>授权账号</dt><dd>{user.name || user.username}</dd></div>
               <div><dt>访问范围</dt><dd>{permission.title}</dd></div>
               {verification.resource_label && <div><dt>授权对象</dt><dd>{verification.resource_label}</dd></div>}
-              <div><dt>申请有效至</dt><dd>{new Date(verification.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</dd></div>
+              <div><dt>申请有效至</dt><dd>{bjtTime(verification.expires_at * 1000, { hour: '2-digit', minute: '2-digit' }, 'milliseconds')}</dd></div>
             </dl>
             <p>{permission.description}{'review' in permission && <> {permission.review}</>}</p>
             <div className="assistant-authorization-actions">

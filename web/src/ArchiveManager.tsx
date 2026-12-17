@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useState } from 'react'
 import { Alert, App, Card, Checkbox, Descriptions, Empty, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
@@ -253,7 +254,7 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
                     </Space>
                   ),
                 },
-                { label: '核算时间', children: new Date(usage.data.checked_at * 1000).toLocaleString() },
+                { label: '核算时间', children: bjtDateTime(usage.data.checked_at * 1000, {}, 'milliseconds') },
               ]}
             />
           ) : (
@@ -307,7 +308,7 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
             {
               title: '创建时间',
               dataIndex: 'created_at',
-              render: value => (value ? new Date(value * 1000).toLocaleString() : '—'),
+              render: value => (value ? bjtDateTime(value * 1000, {}, 'milliseconds') : '—'),
             },
             {
               title: '归档大小',

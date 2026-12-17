@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useReviewLease, useReviewPoolArrival } from './useReviewLease'
 import { App } from 'antd'
@@ -1295,7 +1296,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 <List.Item
                   key={row.id}
                   title={`我的给分：${row.score} 分 · 最终：${row.final_score != null ? `${row.final_score} 分` : '待汇总'}`}
-                  description={`作答 #${String(row.id).slice(0, 8)} · ${new Date(row.created_at * 1000).toLocaleString()}`}
+                  description={`作答 #${String(row.id).slice(0, 8)} · ${bjtDateTime(row.created_at * 1000, {}, 'milliseconds')}`}
                   extra={
                     published ? (
                       <Tag color="danger">已锁定</Tag>

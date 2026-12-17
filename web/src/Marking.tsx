@@ -1,3 +1,4 @@
+import { bjtDateTime } from './beijingTime'
 import {examPath} from './examNavigation'
 import {questionLabel} from './mergeQuestions'
 import {ReviewImage} from './ReviewImage'
@@ -725,7 +726,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
             {title:'作答',dataIndex:'id',ellipsis:true},
             {title:'我的给分',dataIndex:'score'},
             {title:'实际给分',dataIndex:'final_score',render:v=>v??'待汇总'},
-            {title:'评分时间',dataIndex:'created_at',render:v=>new Date(v*1000).toLocaleString()},
+            {title:'评分时间',dataIndex:'created_at',render:v=>bjtDateTime(v*1000, {}, 'milliseconds')},
             {title:'操作',render:(_,row)=>published?<Tag color="red">成绩已锁定</Tag>:<Space>
               <Button disabled={workspace.offline||locked||record?.status==='queued'||record?.status==='conflict'} loading={action.pending===`history:${row.id}`} onClick={()=>reviewHistory(row)}>回评</Button>
               <Button disabled={workspace.offline||locked} onClick={()=>openRegrade(row.id)}>从此处重阅</Button>
