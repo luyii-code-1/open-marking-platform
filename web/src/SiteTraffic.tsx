@@ -28,6 +28,7 @@ import {
   type ErrorRouteStat,
 } from './siteTrafficData'
 import './site-traffic.css'
+const ReviewStatistics = lazy(() => import('./ReviewMonitor').then(m => ({ default: m.ReviewStatistics })))
 const SiteTrafficChart = lazy(() => import('./SiteTrafficChart'))
 
 type Bucket = { ts: number; requests: number; observed: number; blocked: number }
@@ -43,6 +44,7 @@ const views = [
   { key: 'overview', name: '访问概览', icon: <ApartmentOutlined /> },
   { key: 'traffic', name: '访问统计', icon: <BarChartOutlined /> },
   { key: 'accounts', name: '账号统计', icon: <TeamOutlined /> },
+  { key: 'review', name: '阅卷统计', icon: <ReadOutlined /> },
   { key: 'events', name: '访问日志', icon: <FileSearchOutlined /> },
   { key: 'performance', name: '接口性能', icon: <ReadOutlined /> },
 ] as const
@@ -50,7 +52,7 @@ const views = [
 const methodColors: Record<string, string> = { GET: 'blue', POST: 'green', PUT: 'gold', PATCH: 'orange', DELETE: 'red' }
 
 const pageNames: Record<string, string> = {
-  dashboard: '工作概览', scanner: '扫描台', 'subject-catalog': '科目管理', electives: '选科管理', exams: '考试项目', marking: '阅卷中心',
+  'exam-progress': '考试阅卷进度', dashboard: '工作概览', scanner: '扫描台', 'subject-catalog': '科目管理', electives: '选科管理', exams: '考试项目', marking: '阅卷中心',
   exceptions: '异常总览', results: '成绩分析', lesson: '讲评试卷', 'teacher-templates': '制卡中心', 'assistant-oauth': 'AI 助手授权',
   people: '人员与班级', conversions: '赋分方案', settings: '系统设置',
   account: '个人账号', login: '登录', 'login/admin': '管理员登录', 'login/marking': '教师端登录', archives: '归档文件',
@@ -634,6 +636,7 @@ export default function SiteTraffic({ view, onView, onExit, account }: { view: T
               openAccounts={() => onView('accounts')}
             />
           )}
+          {view === 'review' && <Suspense fallback={<Spin />}><ReviewStatistics /></Suspense>}
           {view === 'traffic' && <Suspense fallback={<Spin aria-label="加载访问统计" />}><SiteTrafficChart /></Suspense>}
           {view === 'accounts' && (
             <SiteTrafficAccounts

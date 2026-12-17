@@ -21,6 +21,7 @@ import type { Platform } from './mobilePlatform'
 import './styles.css'
 
 const { Text } = Typography
+const ExamReviewProgress = loadPage(() => import('./ReviewMonitor').then(m => ({ default: m.ExamReviewProgress })))
 const SiteTraffic = loadPage(() => import('./SiteTraffic'))
 const PaperWorkbench = loadPage(() => import('./PaperWorkbench'))
 const Dashboard = loadPage(() => import('./Dashboard').then(module => ({ default: module.Dashboard })))
@@ -93,6 +94,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       ...(!management ? [{ key: 'marking', icon: <AuditOutlined />, label: '阅卷中心' },{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '制卡中心' }] : []),
       ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }, { key: 'paper-workbench', icon: <ScanOutlined />, label: '答题卡纠错台' }] : []),
       { key: 'results', icon: <BarChartOutlined />, label: '成绩总览' },
+      { key: 'exam-progress', icon: <AuditOutlined />, label: '阅卷进度' },
       ...(management && user.role==='admin' ? [{key:'conversions',icon:<ReadOutlined/>,label:'赋分方案'}] : []),
     ] },
     ...(management ? [{ type: 'group' as const, key: 'management', label: '基础管理', children: [
@@ -134,6 +136,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'dashboard' && <Dashboard onNavigate={setPage} admin={management} aiPortal={offlineAccess ? undefined : management ? 'management' : user.role === 'teacher' ? undefined : 'teaching'} />}
         {page === 'electives'&&management&&<Personnel systemAdmin={user.role==='admin'} tab="tags" onTab={key=>navigate('#/people/'+key)}/>}
         {page === 'exams' && <Exams location={location} navigate={navigate} />}
+        {page === 'exam-progress' && <ExamReviewProgress key={location.projectId || 'all'} projectId={location.projectId} admin={management} onProject={id => navigate(id ? '#/exams/' + encodeURIComponent(id) + '/progress' : '#/exam-progress')} />}
         {page === 'teacher-templates' && <TeacherTemplates management={management} initialTemplateId={location.templateId} onNavigate={hash => navigate(hash)} />}
         {page === 'marking' && <ReviewTasks projectId={location.projectId} filter={reviewFilter} onFilter={setReviewFilter}
           onProject={id=>navigate(markingPath(id))} onOpen={(tid,qid)=>navigate(markingPath(location.projectId,tid,qid))}/>}

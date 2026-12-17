@@ -5,7 +5,7 @@ export type ActivityPage = { view: string; refs: Partial<Record<Ref, string>> }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const settings = ['login', 'title', 'domain', 'feedback', 'messages', 'api', 'oauth', 'devices', 'storage', 'space', 'backups', 'audit', 'logging']
-const traffic = ['overview', 'traffic', 'accounts', 'events', 'performance']
+const traffic = ['overview', 'traffic', 'accounts', 'events', 'performance', 'review']
 const people = ['users', 'grades', 'classes', 'students', 'tags']
 const projectSections = ['subjects', 'summary', 'sheets', 'storage', 'archives', 'conversions']
 const groupSections = ['overview', 'template', 'answers', 'roster', 'scans', 'sheets', 'marking', 'exceptions', 'results', 'conversions']
@@ -29,6 +29,7 @@ export function activityPage(location: Location, role: string, platform: 'deskto
     case 'assistant-oauth': return show('assistant-oauth')
     case 'account': return show('account')
     case 'about': return show('about')
+    case 'exam-progress': ref('project', projectId); return show('exam-progress')
     case 'marking':
       ref('project', projectId)
       if (templateId && questionId) {

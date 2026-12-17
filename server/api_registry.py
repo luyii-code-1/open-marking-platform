@@ -2,6 +2,8 @@
 
 
 def register_domain_routes(app):
+    from .review_monitor import router as review_monitor_router
+    app.include_router(review_monitor_router)
     from . import conversion_workbooks  # register workbook routes on the conversion router
     from .review import router as review_router
     app.include_router(review_router)

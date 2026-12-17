@@ -133,7 +133,7 @@ export function usePlatform() {
   return { platform, setPlatform }
 }
 
-const TEACHER_PAGES = new Set(['dashboard', 'marking', 'lesson', 'teacher-templates', 'results', 'account', 'about'])
+const TEACHER_PAGES = new Set(['dashboard', 'marking', 'lesson', 'teacher-templates', 'results', 'exam-progress', 'account', 'about'])
 
 export function canOpenWorkspacePage(page: string, role: User['role']) {
   return role === 'admin' ? page !== 'marking' && page !== 'lesson' : TEACHER_PAGES.has(page)

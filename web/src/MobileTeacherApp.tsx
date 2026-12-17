@@ -25,7 +25,7 @@ import admZhCN from 'antd-mobile/es/locales/zh-CN'
 import { AuditOutlined, BarChartOutlined, DesktopOutlined, ReadOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { useResource, watchChanges, type User } from './api'
 import { useSiteTitle } from './Brand'
-import { lessonPath, markingPath } from './examNavigation'
+import { examProgressPath, lessonPath, markingPath } from './examNavigation'
 import { HomeAiAssistant } from './HomeAiAssistant'
 import type { HomeAiPortal } from './homeAiPrompt'
 import { loadPage } from './loadPage'
@@ -48,6 +48,7 @@ import { WorkspaceFeedback } from './WorkspaceFeedback'
 import './mobile-teacher.css'
 import './mobile-adm.css'
 
+const ExamReviewProgress = loadPage(() => import('./ReviewMonitor').then(m => ({ default: m.ExamReviewProgress })))
 const MobilePaperLesson = loadPage(() => import('./MobilePaperLesson'))
 const MobileClassResults = loadPage(() => import('./MobileClassResults'))
 import type { TeacherWorkspaceData } from './TeacherWorkspacePanel'
@@ -322,6 +323,8 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
           }}
           onLogout={() => endSession(true)}
         />
+      ) : page === 'exam-progress' && !offline ? (
+        <div style={{ padding: 16 }}><ExamReviewProgress key={location.projectId || 'all'} projectId={location.projectId} onProject={id => navigate(examProgressPath(id))} /></div>
       ) : page === 'lesson' && !offline ? (
         <MobilePaperLesson
           initial={location.lessonScope ?? {}}
@@ -529,6 +532,7 @@ function MobileHome({
         }}
       >
       <main className="m-adm-body">
+          {!workspace.offline && <List mode="card"><List.Item title="考试阅卷进度" extra="查看全场" arrow onClick={() => onNavigate(examProgressPath())} /></List>}
         {workspace.offline && <NoticeBar color="info" wrap content="当前处于离线模式，仅展示本机已缓存的阅卷任务。" />}
         {workspace.pendingCount > 0 && (
           <NoticeBar
@@ -681,6 +685,7 @@ function MobileProjectQuestions({
 
         {!workspace.offline && project && project.id !== localProjectId && (
           <List mode="card">
+            <List.Item prefix={<ReadOutlined />} title="本场阅卷进度" extra="查看全场" arrow onClick={() => { window.location.hash = examProgressPath(projectId) }} />
             <List.Item prefix={<ReadOutlined />} title="本场试卷讲评" extra="查看统计" arrow onClick={onLesson} />
           </List>
         )}

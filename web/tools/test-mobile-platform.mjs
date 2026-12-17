@@ -152,3 +152,10 @@ for (const role of ['admin', 'manager', 'teacher']) {
 }
 
 console.log('Mobile platform & routing passed: query override, UA/CSS/landscape/tablet/narrow-desktop detection, and post-login deep-link restoration')
+
+for (const role of ['admin','manager','teacher']) {
+ assert.equal(canOpenWorkspacePage('exam-progress',role),true)
+ assert.equal(resolvePostLoginHash('#/exams/exam-1/progress',role,'mobile'),'#/exams/exam-1/progress')
+}
+assert.equal(resolvePostLoginHash('#/exams/exam-1', 'teacher', 'mobile'),'#/marking')
+assert.equal(resolvePostLoginHash('#/site-traffic/review', 'teacher', 'mobile'),'#/marking')

@@ -160,8 +160,8 @@ export function paperWorkbenchPath(options: {
   }
   return '#/paper-workbench' + (params.size ? `?${params}` : '')
 }
-const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'paper-workbench', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'about', 'login', 'archives', 'site-traffic', 'assistant-oauth'])
-export const trafficViews = ['overview', 'traffic', 'accounts', 'events', 'performance'] as const
+const pages = new Set(['dashboard', 'scanner', 'subject-catalog', 'electives', 'exams', 'teacher-templates', 'marking', 'exceptions', 'paper-workbench', 'objective-review', 'results', 'lesson', 'people', 'conversions', 'settings', 'account', 'about', 'login', 'archives', 'exam-progress', 'site-traffic', 'assistant-oauth'])
+export const trafficViews = ['overview', 'traffic', 'accounts', 'events', 'performance', 'review'] as const
 export type TrafficView = typeof trafficViews[number]
 export function trafficView(section?: string): TrafficView {
   return trafficViews.find(view => view === section) ?? 'overview'
@@ -193,6 +193,8 @@ export function examPath(location: ExamLocation = {}) {
   }
   return path
 }
+
+export function examProgressPath(projectId?: string) { return projectId ? examPath({ projectId, section: 'progress' }) : '#/exam-progress' }
 
 export function readLocation(hash: string): Location {
   try {
@@ -237,6 +239,8 @@ export function readLocation(hash: string): Location {
     if (page==='people' && ['users','grades','classes','teaching','students','tags'].includes(parts[1])) return {page,section:parts[1]}
     if (page === 'account' && parts.length === 2 && ['password', 'passkeys'].includes(parts[1])) return { page, section: parts[1] }
     if (page==='site-traffic') return {page,section:trafficView(parts[1])}
+    if (page==='exam-progress') return {page,projectId:parts[1]}
+    if (page==='exams' && parts[1] && parts[2]==='progress') return {page:'exam-progress',projectId:parts[1]}
     if (page==='settings' && parts[1]==='site-traffic') return {page:'site-traffic',section:'overview'}
     if (page==='settings' && ['login','title','domain','feedback','messages','api','oauth','devices','storage','space','backups','template-versions','audit','logging'].includes(parts[1])) {
       const id = new URLSearchParams(query).get('object_id')

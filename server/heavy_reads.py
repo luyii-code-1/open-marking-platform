@@ -4,7 +4,7 @@ import os
 from starlette.responses import JSONResponse
 
 PATHS = frozenset('/api/v1/'+p for p in (
-    'gradebook','comparison','analysis/group','analysis/project','analysis/project/class-summary',
+    'review-monitor/progress','review-monitor/questions','review-monitor/statistics','gradebook','comparison','analysis/group','analysis/project','analysis/project/class-summary',
     'analysis/overview','analysis/overview/detail','analysis/project-overview','analysis/reports',
     'analysis/reports/export','analysis/overview/export','analysis/group/export',
     'analysis/project/export','results/export'))

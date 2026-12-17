@@ -1,3 +1,4 @@
+import { examProgressPath } from './examNavigation'
 import {useEffect,useMemo,useState} from 'react'
 import {Alert, Card, Progress, Segmented, Select, Space, Tag, Typography} from 'antd'
 import {ArrowLeftOutlined} from '@ant-design/icons'
@@ -117,7 +118,7 @@ function ProjectTasks({projectId,project,cached,catalogPending,catalogError,onBa
   const pending=rows.reduce((sum,row)=>sum+(row.arbitration_pending||0),0)
   return <Card title={<Space><Button type="text" aria-label="返回考试列表" icon={<ArrowLeftOutlined/>} onClick={onBack}/>
     {project?.name||'考试阅卷任务'}{project&&<Status value={project.exam_status}/>}</Space>}
-    extra={path&&<Button onClick={progress.reload} loading={progress.loading}>刷新进度</Button>}>
+    extra={path&&<Space><Button href={examProgressPath(projectId)}>全场阅卷进度</Button><Button onClick={progress.reload} loading={progress.loading}>刷新进度</Button></Space>}>
     <ErrorNotice error={progress.error||catalogError}/>
     {pending>0&&<Alert type="warning" showIcon message={`本场有 ${pending} 份答卷待你仲裁`} style={{marginBottom:12}}/>}
     {hasTechSections&&<Space wrap style={{marginBottom:12}}><Typography.Text type="secondary">技术分科：</Typography.Text><Segmented<'all'|'it'|'gt'> aria-label="技术分科筛选" value={sectionFilter} onChange={setSectionFilter} options={[{value:'all',label:'全部'},{value:'it',label:'信息技术'},{value:'gt',label:'通用技术'}]}/></Space>}

@@ -9,6 +9,7 @@ PAGES = {
     'about': '关于',
     'assistant-oauth': '外部 AI 授权',
     'api-docs': 'API 文档',
+    'exam-progress': '考试阅卷进度',
     'marking': '阅卷中心',
     'marking/project': '阅卷任务',
     'marking/review': '在线阅卷',
@@ -65,6 +66,7 @@ PAGES = {
     'site-traffic/overview': '站点访问统计 · 访问概览',
     'site-traffic/traffic': '站点访问统计 · 访问统计',
     'site-traffic/accounts': '站点访问统计 · 账号统计',
+    'site-traffic/review': '站点访问统计 · 阅卷统计',
     'site-traffic/events': '站点访问统计 · 访问日志',
     'site-traffic/performance': '站点访问统计 · 接口性能',
 }

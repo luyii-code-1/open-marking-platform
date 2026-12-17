@@ -826,6 +826,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                   },
                 ]
               : [
+                  { key: 'progress', label: '阅卷进度', children: null },
                   { key: 'summary', label: '成绩总览', children: <Results key={project.id} admin projectId={project.id} /> },
                   {
                     key: 'conversions',

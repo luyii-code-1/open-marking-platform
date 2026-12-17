@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { apiDocsLoginPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { apiDocsLoginPath, examProgressPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 assert.deepEqual(readLocation(paperWorkbenchPath()), { page: 'paper-workbench', workbench: { view: 'pending' } })
 assert.deepEqual(
   readLocation(paperWorkbenchPath({ projectId: 'p1', groupId: 'g1', submissionId: 's-1', view: 'admitted', returnHash: '#/exceptions' })),
@@ -245,3 +245,8 @@ for(const key of ['Enter',' ']){
   assert.equal(opened,1);assert.equal(prevented,1)
 }
 console.log('Row actions passed: controls, action-cell gaps, portal dialogs and keyboard isolation')
+
+assert.equal(examProgressPath('exam-1'), '#/exams/exam-1/progress')
+assert.deepEqual(readLocation(examProgressPath('exam-1')), {page:'exam-progress',projectId:'exam-1'})
+assert.deepEqual(readLocation(examProgressPath()), {page:'exam-progress',projectId:undefined})
+assert.deepEqual(readLocation('#/site-traffic/review'), {page:'site-traffic',section:'review'})
