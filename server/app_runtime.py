@@ -46,9 +46,9 @@ async def lifespan(app):
     access.prepare_routes(app)
     await asyncio.to_thread(access.start)
     app.state.access_log = access
-    from .observability.syslog import Forwarder
-    app.state.log_forwarder = Forwarder(database.ROOT)
-    app.state.log_forwarder.start()
+    from .observability.retention import Retention
+    app.state.log_retention = Retention(database.ROOT)
+    app.state.log_retention.start()
     try:yield {'review_writer': review_writer}
     finally:
         stop.set()
@@ -57,6 +57,6 @@ async def lifespan(app):
         await app.state.event_hub.stop()
         await asyncio.to_thread(app.state.request_journal.close)
         await asyncio.to_thread(access.close)
-        await asyncio.to_thread(app.state.log_forwarder.close)
+        await asyncio.to_thread(app.state.log_retention.close)
         from .cache import close_cache
         close_cache()

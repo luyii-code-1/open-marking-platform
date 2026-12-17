@@ -762,15 +762,18 @@ def deploy_release(args, revision, ssh, ensure_owned):
         if command('readlink -f '+BASE+'/current')!=old:raise RuntimeError('Active release changed during preparation')
         changed=True
         command('install -d -m 0755 '+shlex.quote(shared_dir))
-        write(shared_dir+'/Caddyfile.next',content,0o644)
-        write(shared_dir+'/init-postgres.sql.next',init_sql_bytes,0o644)
         caddy_swapped=False
         init_sql_swapped=False
         expected_caddy_sha=hashlib.sha256(content).hexdigest()
-        caddy_swapped=True
-        command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
-        init_sql_swapped=True
-        command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
+        # Preserve unchanged bind-mounted inodes so code-only releases keep the proxy running.
+        if prev_shared_caddy != content:
+            write(shared_dir+'/Caddyfile.next',content,0o644)
+            caddy_swapped=True
+            command('mv -Tf '+shlex.quote(shared_dir+'/Caddyfile.next')+' '+shlex.quote(shared_dir+'/Caddyfile'))
+        if prev_shared_init_sql != init_sql_bytes:
+            write(shared_dir+'/init-postgres.sql.next',init_sql_bytes,0o644)
+            init_sql_swapped=True
+            command('mv -Tf '+shlex.quote(shared_dir+'/init-postgres.sql.next')+' '+shlex.quote(shared_dir+'/init-postgres.sql'))
         def _proxy_uses_shared_caddy():
             try:
                 mounts = command("docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' omp-production-proxy-1 2>/dev/null || true", timeout=20)

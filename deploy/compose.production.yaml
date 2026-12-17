@@ -33,15 +33,26 @@ services:
   api:
     image: ${OMP_IMAGE:?Set OMP_IMAGE to the verified application image}
     pull_policy: never
-    command: ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log", "--backlog", "2048", "--timeout-keep-alive", "15", "--ws", "websockets-sansio", "--ws-max-size", "2048", "--ws-max-queue", "4"]
+    command: ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log", "--backlog", "2048", "--timeout-keep-alive", "15", "--ws", "websockets-sansio", "--ws-max-size", "2048", "--ws-max-queue", "4", "--timeout-graceful-shutdown", "30"]
     environment:
-      WEB_CONCURRENCY: "4"
+      WEB_CONCURRENCY: "2"
+      OMP_THREADPOOL_TOKENS: "32"
+      OMP_DB_POOL_SIZE: "16"
+      OMP_L1_CACHE_MAX_BYTES: "25165824"
+      OMP_HEAVY_READ_CONCURRENCY: "2"
+      MALLOC_ARENA_MAX: "2"
       OMP_API_DOCS: "off"
       OMP_SCANNER_REQUIRE_WEBVIEW2: "1"
     ulimits:
       nofile:
         soft: 16384
         hard: 65536
+    stop_grace_period: 45s
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 12
     mem_limit: 2304m
     cpus: 4.0
     logging: *production-logging

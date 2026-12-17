@@ -35,6 +35,8 @@ if web_files is not None:
 from .paper_fonts import router as paper_fonts_router
 app.include_router(paper_fonts_router)
 from .observability.requests import RequestLogMiddleware
+from .heavy_reads import HeavyReadMiddleware
+app.add_middleware(HeavyReadMiddleware)
 app.add_middleware(RequestLogMiddleware)
 from .observability.access import AccessLogMiddleware
 app.add_middleware(AccessLogMiddleware)
