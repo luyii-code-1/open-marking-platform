@@ -87,7 +87,7 @@ export function ExamReviewProgress({ projectId, admin = false, onProject }: { pr
         <Typography.Paragraph type="secondary" style={{ marginBottom: 0, marginTop: 8 }}>完成率按已入库、可批阅答卷计算；缺考和异常暂停单列。双评须最终结分，待回评作答计入待评。展开题卡查看题目进度。</Typography.Paragraph></Card>
       <Card><Table<Row> rowKey="id" dataSource={data.data.rows} loading={data.loading} scroll={{ x: 'max-content' }}
         pagination={{ current: page, pageSize: 50, total: data.data.total, showSizeChanger: false, onChange: p => { setPage(p); setExpanded([]) } }}
-        expandable={{ expandedRowKeys: expanded, onExpandedRowsChange: keys => setExpanded([...keys]), expandedRowRender: row => <QuestionProgress key={row.id} groupId={row.id} /> }}
+        expandable={{ expandedRowKeys: expanded, onExpandedRowsChange: keys => setExpanded([...keys]), expandedRowRender: (row, _index, _indent, isExpanded) => isExpanded ? <QuestionProgress key={row.id} groupId={row.id} /> : null }}
         columns={[
           { title: '科目', dataIndex: 'subject_name', sorter: false }, { title: '年级', dataIndex: 'grade_name', sorter: false }, { title: '题卡', dataIndex: 'name', sorter: false },
           { title: '应考', dataIndex: 'expected', sorter: false, render: v => v ?? '未配置' }, { title: '未扫描', dataIndex: 'unscanned', sorter: false, render: v => v ?? '—' },
