@@ -32,7 +32,7 @@ def test_any_of_scoring_and_correctness():
 
 
 def test_any_of_template_validation():
-    region = {'page': 1, 'x': 12, 'y': 100, 'width': 60, 'height': 10}
+    region = {'page': 1, 'x': 12, 'y': 100, 'width': 60, 'height': 14}
     valid_single = {
         'id': 'q1',
         'number': 1,
