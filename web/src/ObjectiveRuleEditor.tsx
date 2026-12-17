@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRightOutlined } from '@ant-design/icons'
-import { Alert, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
+import { Alert, InputNumber, Modal, Select, Space, Switch, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import {
   PROPORTIONAL_ROUNDING_OPTIONS,
@@ -20,6 +20,25 @@ import {
 const { Text } = Typography
 
 const ANSWER_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'] as const
+
+const SINGLE_MODE_CARDS: {
+  mode: ObjectiveRuleMode
+  title: string
+  badge?: string
+  desc: string
+}[] = [
+  {
+    mode: 'exact',
+    title: '标准单选（唯一答案）',
+    desc: '与唯一标准答案一致得满分，多涂或错选 0 分',
+  },
+  {
+    mode: 'any_of',
+    title: '异常模式（多答案任一给分）',
+    badge: '异常多答',
+    desc: '允许设置多个可接受答案，单选其中任意一个即得满分；多涂或错选 0 分',
+  },
+]
 
 const MODE_CARDS: {
   mode: ObjectiveRuleMode
@@ -127,13 +146,26 @@ export function ObjectiveRuleEditor({
     return (
       <div className="obj-rule-single-bar">
         <div className="obj-rule-single-info">
-          <Text strong style={{ fontSize: 13 }}>全对得分</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>单选题默认与标准答案一致得满分 {formatScoreValue(safePoints)} 分</Text>
+          <Text strong style={{ fontSize: 13 }}>标准单选（唯一答案）</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>默认与标准答案一致得满分 {formatScoreValue(safePoints)} 分</Text>
         </div>
         {!readOnly && (
-          <Button size="small" type="link" style={{ paddingInline: 0 }} onClick={() => setSingleExpanded(true)}>
-            自定义规则
-          </Button>
+          <Space size={10} wrap>
+            <Space size={6}>
+              <Switch
+                size="small"
+                checked={false}
+                onChange={checked => {
+                  if (checked) onChange({ mode: 'any_of' })
+                }}
+                aria-label="开启单选题异常模式"
+              />
+              <Text style={{ fontSize: 12 }}>异常多答模式</Text>
+            </Space>
+            <Button size="small" type="link" style={{ paddingInline: 0 }} onClick={() => setSingleExpanded(true)}>
+              展开规则
+            </Button>
+          </Space>
         )}
       </div>
     )
@@ -165,10 +197,12 @@ export function ObjectiveRuleEditor({
 
   const simScore = scoreObjectiveLocal(simSelected, effectiveSimAnswer, safePoints, rule)
 
+  const visibleCards = questionType === 'single' ? SINGLE_MODE_CARDS : MODE_CARDS
+
   return (
     <div className={`obj-rule-editor${compact ? ' is-compact' : ''}`}>
-      <div className="obj-rule-cards" role="radiogroup" aria-label="多选题给分方式">
-        {MODE_CARDS.map(card => {
+      <div className="obj-rule-cards" role="radiogroup" aria-label={questionType === 'single' ? '单选题给分方式' : '多选题给分方式'}>
+        {visibleCards.map(card => {
           const active = rule.mode === card.mode
           return (
             <button
@@ -183,7 +217,7 @@ export function ObjectiveRuleEditor({
               <div className="obj-rule-card-head">
                 <span className="obj-rule-card-title">{card.title}</span>
                 {card.badge && (
-                  <Tag color={active ? 'blue' : 'default'} style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 5 }}>
+                  <Tag color={active ? (card.mode === 'any_of' ? 'orange' : 'blue') : 'default'} style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', paddingInline: 5 }}>
                     {card.badge}
                   </Tag>
                 )}
@@ -193,6 +227,15 @@ export function ObjectiveRuleEditor({
           )
         })}
       </div>
+
+      {rule.mode === 'any_of' && (
+        <div className="obj-rule-config-box">
+          <Text style={{ fontSize: 12.5, fontWeight: 500 }}>单选题异常多答案规则</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            开启后本题可设置多个可接受答案（如 A、C 或全部选项）。考生单选其中任意 1 项即得满分 {formatScoreValue(safePoints)} 分；同时填涂多项、错涂或未填涂得 0 分。
+          </Text>
+        </div>
+      )}
 
       {rule.mode === 'proportional' && (
         <div className="obj-rule-config-box">
@@ -420,7 +463,7 @@ export function ObjectiveRuleEditor({
                 })}
               </Space>
               <span className="obj-rule-sim-result">
-                标准答案 <b>{effectiveSimAnswer.join('')}</b> · 学生选{' '}
+                标准答案 <b>{rule.mode === 'any_of' && effectiveSimAnswer.length > 1 ? `${effectiveSimAnswer.join('/')}（任一）` : effectiveSimAnswer.join('')}</b> · 学生选{' '}
                 <b>{simSelected.length ? simSelected.join('') : '空白'}</b> <ArrowRightOutlined />{' '}
                 <Tag
                   color={simScore >= safePoints ? 'green' : simScore > 0 ? 'blue' : 'default'}

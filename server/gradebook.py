@@ -9,7 +9,7 @@ from .analysis import _mark_other_card_duplicates, project_result_groups
 from .review import objective_selections, results_for
 from .result_filters import selected, STATUS_NAMES, summary_school, unique_answer_rows, has_answer
 from .class_memberships import class_rows
-from .scoring import objective_score
+from .scoring import objective_is_correct, objective_score
 from .export_tables import ExportTable, FileFormat, table_response
 from .merged_questions import label as question_label
 from .subject_sections import (
@@ -119,7 +119,7 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
                             counts[ch] += 1
                 if answers:
                     score_sum += objective_score(chosen, answers, question['points'], question.get('rule'))
-                    if sorted(chosen) == sorted(answers):
+                    if objective_is_correct(chosen, answers, question.get('rule')):
                         correct_count += 1
 
             def fmt(cnt: int) -> str:
@@ -130,8 +130,8 @@ def _build_option_distribution(db, current, project, subjects, scope, groups, fi
                 'subject': subject['name'],
                 'group': g['name'],
                 'number': f"第 {question['number']} 题",
-                'question_type': '单选' if question.get('type') == 'single' else '多选',
-                'answer': ''.join(answers) if answers else '未设',
+                'question_type': '单选（异常多答）' if question.get('type') == 'single' and (question.get('rule') or {}).get('mode') == 'any_of' else ('单选' if question.get('type') == 'single' else '多选'),
+                'answer': ('/'.join(answers) if (question.get('rule') or {}).get('mode') == 'any_of' and len(answers) > 1 else ''.join(answers)) if answers else '未设',
                 'analyzed': analyzed,
                 'correct_rate': f'{round(correct_count * 100 / analyzed, 1)}%' if analyzed and answers else '—',
                 'average': round(score_sum / 100 / analyzed, 2) if analyzed and answers else '—',

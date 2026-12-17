@@ -146,3 +146,65 @@ def test_color_preservation_through_decode_and_align():
     assert omr.absent_mark(aligned, 'front', tpl) is False
     cand, sels = omr.recognize_normalized(aligned, tpl, 'front')
     assert sels == {}
+
+
+def test_16bit_grayscale_png_decode_align_and_jpeg():
+    """16-bit grayscale A3 PNG decodes to 8-bit for OMR & JPEG without altering original file bytes."""
+    from scanner_engine import main as worker_main
+
+    tpl = _make_template('A3')
+    base8, _ = _render_sheet(tpl, ppm=6, color=False)
+    img16 = base8.astype(np.uint16) * 257
+    ok, encoded = cv2.imencode('.png', img16)
+    assert ok
+    raw_bytes = encoded.tobytes()
+
+    # Original PNG remains true 16-bit on disk / bytes.
+    verify_raw = cv2.imdecode(np.frombuffer(raw_bytes, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert verify_raw.dtype == np.uint16
+
+    decoded, _ = omr.decode(raw_bytes, keep_color=True)
+    assert decoded.dtype == np.uint8 and decoded.ndim == 2
+    aligned = omr.align(decoded, tpl)
+    assert aligned.dtype == np.uint8 and aligned.shape == (297 * 4, 420 * 4)
+    assert _center_error_mm(aligned, tpl) < 0.5
+    jpg = worker_main._jpeg(aligned, 90)
+    assert len(jpg) > 1000 and jpg[:2] == b'\xff\xd8'
+
+
+def test_16bit_color_png_decode_align_and_jpeg():
+    """16-bit color A3 PNG preserves RGB color as 8-bit uint8, aligns accurately, and encodes JPEG cleanly."""
+    from scanner_engine import main as worker_main
+
+    tpl = _make_template('A3')
+    color8, _ = _render_sheet(tpl, ppm=10, color=True)
+    color16 = color8.astype(np.uint16) * 257
+    ok, encoded = cv2.imencode('.png', color16)
+    assert ok
+    raw_bytes = encoded.tobytes()
+
+    verify_raw = cv2.imdecode(np.frombuffer(raw_bytes, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert verify_raw.dtype == np.uint16 and verify_raw.ndim == 3
+
+    decoded, _ = omr.decode(raw_bytes, keep_color=True)
+    assert decoded.dtype == np.uint8 and decoded.ndim == 3 and decoded.shape[2] == 3
+    aligned = omr.align(decoded, tpl)
+    assert aligned.dtype == np.uint8 and aligned.shape == (297 * 4, 420 * 4, 3)
+    assert _center_error_mm(aligned, tpl) < 0.5
+    cy, cx = (297 * 4) // 2, (420 * 4) // 2
+    patch = aligned[cy - 3:cy + 4, cx - 3:cx + 4]
+    rb_diff = patch[:, :, 2].astype(np.int16) - patch[:, :, 0].astype(np.int16)
+    assert float(rb_diff.max()) > 150.0 and float(rb_diff.mean()) > 35.0
+    jpg = worker_main._jpeg(aligned, 90)
+    assert len(jpg) > 1000 and jpg[:2] == b'\xff\xd8'
+
+
+def test_16bit_direct_ndarray_align():
+    """Direct uint16 grayscale and color ndarrays passed to omr.align also normalize cleanly to uint8."""
+    tpl = _make_template('A3')
+    base8, _ = _render_sheet(tpl, ppm=6, color=False)
+    aligned_g = omr.align(base8.astype(np.uint16) * 257, tpl)
+    assert aligned_g.dtype == np.uint8 and _center_error_mm(aligned_g, tpl) < 0.5
+    color8, _ = _render_sheet(tpl, ppm=6, color=True)
+    aligned_c = omr.align(color8.astype(np.uint16) * 257, tpl)
+    assert aligned_c.dtype == np.uint8 and aligned_c.ndim == 3 and _center_error_mm(aligned_c, tpl) < 0.5

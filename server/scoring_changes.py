@@ -98,12 +98,20 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
         if not is_draft:
             if type(expected_rev) is not int or expected_rev != template.get('scoring_revision', 1):
                 raise HTTPException(409, '答案配置已在其他窗口更新，请刷新后再保存')
-        if has_rules and not is_draft:
-            raise HTTPException(409,'正式版题卡请使用「调整答案与评分」修改评分规则并预览影响')
         questions={q['id']:q for q in template['questions'] if q['type']!='subjective'}
+        initially_unanswered={qid for qid,q in questions.items() if not q.get('answer')}
         added={}
         updated_existing={}
         updated_rules={}
+        if has_rules:
+            for qid,rule_val in rules.items():
+                if qid not in questions or not isinstance(rule_val,dict):
+                    raise HTTPException(422,'题目或评分规则无效')
+                if (questions[qid].get('rule') or {'mode':'exact'}) != rule_val:
+                    if not is_draft and qid not in initially_unanswered:
+                        raise HTTPException(409,'正式版题卡已设答案的题目请使用「调整答案与评分」修改评分规则并预览影响')
+                    questions[qid]['rule'] = rule_val
+                    updated_rules[qid] = rule_val
         if has_answers:
             for qid,answer in answers.items():
                 if qid not in questions or not isinstance(answer,list):
@@ -121,13 +129,6 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
                 elif answer:
                     question['answer']=answer
                     added[qid]=answer
-        if is_draft and has_rules:
-            for qid,rule_val in rules.items():
-                if qid not in questions or not isinstance(rule_val,dict):
-                    raise HTTPException(422,'题目或评分规则无效')
-                if (questions[qid].get('rule') or {'mode':'exact'}) != rule_val:
-                    questions[qid]['rule'] = rule_val
-                    updated_rules[qid] = rule_val
         missing = [q['number'] for q in template['questions'] if q['type']!='subjective' and not q.get('answer')]
         prev_deferred = bool(template.get('answers_deferred'))
         next_deferred = (
@@ -148,8 +149,11 @@ def fill_answer_key(identifier:str,body:dict,current=Depends(system_admin)):
             else:
                 template['scoring_revision']=template.get('scoring_revision',1)+1
             put(db,'templates',template,current['id'])
-            if added and not is_draft:
-                put(db,'regrade-events',{'template_id':identifier,'reason':'设置客观题答案','answers':added,'at':time.time()},current['id'])
+            if (added or updated_rules) and not is_draft:
+                event_payload={'template_id':identifier,'reason':'设置客观题答案','answers':added,'at':time.time()}
+                if updated_rules:
+                    event_payload['rules']=updated_rules
+                put(db,'regrade-events',event_payload,current['id'])
                 from .anomalies import check_submission
                 for submission in find(db,'submissions',group_id=group['id']):
                     if submission.get('template_id') == identifier:

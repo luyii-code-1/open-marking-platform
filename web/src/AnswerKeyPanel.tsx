@@ -6,7 +6,7 @@ import { Button } from './Button'
 import { Table } from './DataTable'
 import { ScoringChanges } from './ScoringChanges'
 import { ObjectiveRuleModal } from './ObjectiveRuleEditor'
-import { formatRuleShortTag, formatRuleSummary, type ObjectiveRule } from './objectiveScoring'
+import { formatObjectiveAnswer, formatRuleShortTag, formatRuleSummary, isSingleAnomalyRule, type ObjectiveRule } from './objectiveScoring'
 import { ApiError, send, type Question, type QuestionNumber, type Template } from './api'
 import { compareQuestionNumbers } from './questionNumbers'
 
@@ -243,11 +243,25 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
         active={true}
         questions={objective}
         readOnly={readOnly}
-        onChange={next => {
-          const answers = new Map(next.map(q => [q.id, q.answer]))
+        onToggleRule={(question, nextRule) => {
           const nextQuestions = template.questions.map(q =>
-            answers.has(q.id) ? { ...q, answer: answers.get(q.id)! } : q,
+            q.id === question.id
+              ? { ...q, rule: nextRule, answer: question.answer }
+              : q,
           )
+          onChangeTemplate({ questions: nextQuestions })
+          message.success(
+            nextRule.mode === 'any_of'
+              ? `第 ${question.number} 题已开启异常模式，可勾选多个可接受答案`
+              : `第 ${question.number} 题已恢复普通单选模式`,
+          )
+        }}
+        onChange={next => {
+          const byId = new Map(next.map(q => [q.id, q]))
+          const nextQuestions = template.questions.map(q => {
+            const edited = byId.get(q.id)
+            return edited ? { ...q, answer: edited.answer, rule: edited.rule } : q
+          })
           const anySet = nextQuestions.some(q => q.type !== 'subjective' && q.answer?.length)
           const allSet = nextQuestions.filter(q => q.type !== 'subjective').every(q => !!q.answer?.length)
           onChangeTemplate({
@@ -300,7 +314,9 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
             title: '标准答案',
             render: (_: unknown, q: Question) =>
               q.answer?.length ? (
-                <Tag color="green" style={{ marginInlineEnd: 0 }}>{q.answer.join('')}</Tag>
+                <Tag color={isSingleAnomalyRule(q.rule) ? 'orange' : 'green'} style={{ marginInlineEnd: 0 }}>
+                  {formatObjectiveAnswer(q.answer, q.rule)}
+                </Tag>
               ) : (
                 <Tag color={meta.deferred ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
                   {meta.deferred ? '暂不设置' : '待设置'}
@@ -322,7 +338,13 @@ function LocalAnswerPanel({ template, readOnly = false, compact = false, onChang
           if (!ruleModalTarget) return
           const idSet = new Set(ruleModalTarget.questionIds)
           onChangeTemplate({
-            questions: template.questions.map(item => (idSet.has(item.id) ? { ...item, rule: nextRule } : item)),
+            questions: template.questions.map(item => {
+              if (!idSet.has(item.id)) return item
+              const trimmedAnswer = item.type === 'single' && nextRule.mode !== 'any_of' && item.answer.length > 1
+                ? item.answer.slice(0, 1)
+                : item.answer
+              return { ...item, rule: nextRule, answer: trimmedAnswer }
+            }),
           })
           setRuleModalTarget(null)
           message.success(`已更新 ${idSet.size} 道题的计分规则`)
@@ -346,6 +368,7 @@ function ServerAnswerPanel({
   const [ruleSaving, setRuleSaving] = useState(false)
   const [ruleModalTarget, setRuleModalTarget] = useState<RuleModalTarget | null>(null)
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string[]>>({})
+  const [draftRules, setDraftRules] = useState<Record<string, ObjectiveRule>>({})
   const [conflictMessage, setConflictMessage] = useState('')
   const { message } = App.useApp()
 
@@ -356,15 +379,18 @@ function ServerAnswerPanel({
   const multiObjective = useMemo(() => objectiveQuestions.filter(q => q.type === 'multiple'), [objectiveQuestions])
 
   const syncKey = `${template.id}:${template.scoring_revision ?? 1}:${template.draft_version ?? 0}:${template.answers_deferred ? 1 : 0}:${objectiveQuestions
-    .map(q => `${q.id}=${(q.answer || []).join('')}`)
+    .map(q => `${q.id}=${(q.answer || []).join('')}:${String(q.rule?.mode || 'exact')}`)
     .join(',')}`
 
   useEffect(() => {
     const initial: Record<string, string[]> = {}
+    const initialRules: Record<string, ObjectiveRule> = {}
     for (const q of objectiveQuestions) {
       initial[q.id] = [...(q.answer || [])]
+      initialRules[q.id] = (q.rule || { mode: 'exact' }) as ObjectiveRule
     }
     setDraftAnswers(initial)
+    setDraftRules(initialRules)
     setConflictMessage('')
   }, [syncKey])
 
@@ -381,8 +407,8 @@ function ServerAnswerPanel({
   )
 
   const entryQuestions = useMemo<Question[]>(
-    () => editableQuestions.map(q => ({ ...q, answer: draftAnswers[q.id] || [] })),
-    [editableQuestions, draftAnswers],
+    () => editableQuestions.map(q => ({ ...q, answer: draftAnswers[q.id] || [], rule: draftRules[q.id] || q.rule })),
+    [editableQuestions, draftAnswers, draftRules],
   )
 
   const pendingPayload = useMemo(() => {
@@ -399,7 +425,21 @@ function ServerAnswerPanel({
     return payload
   }, [editableQuestions, draftAnswers, isDraft])
 
-  const pendingCount = Object.keys(pendingPayload).length
+  const pendingRulesPayload = useMemo(() => {
+    const payload: Record<string, ObjectiveRule> = {}
+    for (const q of editableQuestions) {
+      const next = draftRules[q.id] || ({ mode: 'exact' } as ObjectiveRule)
+      const prev = (q.rule || { mode: 'exact' }) as ObjectiveRule
+      if (JSON.stringify(next) !== JSON.stringify(prev)) {
+        if (isDraft || (draftAnswers[q.id] || []).length > 0 || next.mode === 'any_of') {
+          payload[q.id] = next
+        }
+      }
+    }
+    return payload
+  }, [editableQuestions, draftRules, draftAnswers, isDraft])
+
+  const pendingCount = new Set([...Object.keys(pendingPayload), ...Object.keys(pendingRulesPayload)]).size
 
   async function saveAnswers() {
     if (!pendingCount || busy) return
@@ -409,10 +449,13 @@ function ServerAnswerPanel({
       const versionGuard = isDraft
         ? { expected_draft_version: template.draft_version ?? 0 }
         : { expected_scoring_revision: template.scoring_revision ?? 1 }
+      const body: Record<string, unknown> = { defer: false, ...versionGuard }
+      if (Object.keys(pendingPayload).length > 0) body.answers = pendingPayload
+      if (Object.keys(pendingRulesPayload).length > 0) body.rules = pendingRulesPayload
       const result = await send<{
         missing_answers?: number[]
         graded_submissions?: number
-      }>(`/templates/${template.id}/answer-key`, { answers: pendingPayload, defer: false, ...versionGuard }, 'PUT')
+      }>(`/templates/${template.id}/answer-key`, body, 'PUT')
       await onSaved()
       const remaining = result?.missing_answers?.length ?? 0
       if (isDraft) {
@@ -491,10 +534,22 @@ function ServerAnswerPanel({
     setConflictMessage('')
     try {
       const rules: Record<string, ObjectiveRule> = {}
-      for (const qid of ruleModalTarget.questionIds) rules[qid] = nextRule
+      const trimmedAnswers: Record<string, string[]> = {}
+      for (const qid of ruleModalTarget.questionIds) {
+        rules[qid] = nextRule
+        const q = objectiveQuestions.find(item => item.id === qid)
+        const curAns = draftAnswers[qid] || q?.answer || []
+        if (q?.type === 'single' && nextRule.mode !== 'any_of' && curAns.length > 1) {
+          trimmedAnswers[qid] = curAns.slice(0, 1)
+        }
+      }
+      const versionGuard = isDraft
+        ? { expected_draft_version: template.draft_version ?? 0 }
+        : { expected_scoring_revision: template.scoring_revision ?? 1 }
       await send(`/templates/${template.id}/answer-key`, {
         rules,
-        expected_draft_version: template.draft_version ?? 0,
+        ...(Object.keys(trimmedAnswers).length ? { answers: trimmedAnswers } : {}),
+        ...versionGuard,
       }, 'PUT')
       setRuleModalTarget(null)
       await onSaved()
@@ -701,6 +756,10 @@ function ServerAnswerPanel({
             active={true}
             questions={entryQuestions}
             readOnly={busy}
+            onToggleRule={(question, nextRule) => {
+              setDraftRules(prev => ({ ...prev, [question.id]: nextRule }))
+              setDraftAnswers(prev => ({ ...prev, [question.id]: question.answer }))
+            }}
             onChange={next => {
               setDraftAnswers(prev => {
                 const updated = { ...prev }
@@ -755,9 +814,11 @@ function ServerAnswerPanel({
                     title: '给分方式',
                     dataIndex: 'rule',
                     render: (rule: Record<string, unknown>, q: Question) => {
-                      const summary = formatRuleSummary(rule, q.points)
-                      if (isDraft && editableMode) {
-                        const tag = formatRuleShortTag(rule)
+                      const effectiveRule = draftRules[q.id] || rule
+                      const summary = formatRuleSummary(effectiveRule, q.points)
+                      const canEditRule = editableMode && (isDraft || !q.answer?.length)
+                      const tag = formatRuleShortTag(effectiveRule)
+                      if (canEditRule) {
                         return (
                           <Space size={6} wrap>
                             <Tag
@@ -768,7 +829,7 @@ function ServerAnswerPanel({
                                 setRuleModalTarget({
                                   title: `第 ${q.number} 题计分规则`,
                                   questionIds: [q.id],
-                                  initialRule: rule,
+                                  initialRule: effectiveRule,
                                   points: q.points,
                                   optionsCount: q.options,
                                   answer: draftAnswers[q.id] || q.answer || [],
@@ -784,7 +845,12 @@ function ServerAnswerPanel({
                           </Space>
                         )
                       }
-                      return <Typography.Text type="secondary">{summary}</Typography.Text>
+                      return (
+                        <Space size={6} wrap>
+                          {isSingleAnomalyRule(effectiveRule) && <Tag color={tag.color} style={{ marginInlineEnd: 0 }}>{tag.label}</Tag>}
+                          <Typography.Text type="secondary">{summary}</Typography.Text>
+                        </Space>
+                      )
                     },
                   },
                 ]
@@ -795,11 +861,16 @@ function ServerAnswerPanel({
               render: (_: unknown, q: Question) => {
                 const saved = q.answer || []
                 const pending = draftAnswers[q.id] || []
+                const effectiveRule = draftRules[q.id] || q.rule
                 if (saved.length > 0 && (!isDraft || JSON.stringify(saved) === JSON.stringify(pending))) {
-                  return <Tag color="green" style={{ marginInlineEnd: 0 }}>{saved.join('')}</Tag>
+                  return (
+                    <Tag color={isSingleAnomalyRule(effectiveRule) ? 'orange' : 'green'} style={{ marginInlineEnd: 0 }}>
+                      {formatObjectiveAnswer(saved, effectiveRule)}
+                    </Tag>
+                  )
                 }
                 if (pending.length > 0) {
-                  return <Tag color="processing" style={{ marginInlineEnd: 0 }}>{pending.join('')}（未保存）</Tag>
+                  return <Tag color="processing" style={{ marginInlineEnd: 0 }}>{formatObjectiveAnswer(pending, effectiveRule)}（未保存）</Tag>
                 }
                 return (
                   <Tag color={meta.deferred ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>

@@ -1,4 +1,4 @@
-export type ObjectiveRuleMode = 'exact' | 'proportional' | 'tiered' | 'partial' | 'per_option'
+export type ObjectiveRuleMode = 'exact' | 'any_of' | 'proportional' | 'tiered' | 'partial' | 'per_option'
 
 export type ProportionalRounding = 'exact' | 'floor_half' | 'floor_int' | 'round_half' | 'round_int'
 
@@ -37,7 +37,7 @@ export const PROPORTIONAL_ROUNDING_OPTIONS: { value: ProportionalRounding; label
   { value: 'round_int', label: '四舍五入至 1 分', shortLabel: '四舍五入至1分' },
 ]
 
-const VALID_MODES = new Set<ObjectiveRuleMode>(['exact', 'proportional', 'tiered', 'partial', 'per_option'])
+const VALID_MODES = new Set<ObjectiveRuleMode>(['exact', 'any_of', 'proportional', 'tiered', 'partial', 'per_option'])
 const VALID_ROUNDINGS = new Set<ProportionalRounding>(['exact', 'floor_half', 'floor_int', 'round_half', 'round_int'])
 const ANSWER_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'] as const
 
@@ -76,11 +76,41 @@ export function formatScoreValue(value: number): string {
   return String(Number(rounded.toFixed(2)))
 }
 
+export function isSingleAnomalyRule(raw?: Record<string, unknown> | null): boolean {
+  return normalizeObjectiveRule(raw).mode === 'any_of'
+}
+
+export function isObjectiveCorrect(
+  selected: string[],
+  answer: string[],
+  rawRule?: Record<string, unknown> | null,
+): boolean {
+  if (!answer.length) return false
+  const rule = normalizeObjectiveRule(rawRule)
+  const selectedSet = new Set(selected)
+  const answerSet = new Set(answer)
+  if (rule.mode === 'any_of') {
+    return selectedSet.size === 1 && [...selectedSet].every(item => answerSet.has(item))
+  }
+  return selectedSet.size === answerSet.size && [...selectedSet].every(item => answerSet.has(item))
+}
+
+export function formatObjectiveAnswer(
+  answer?: string[] | null,
+  rawRule?: Record<string, unknown> | null,
+): string {
+  const list = answer || []
+  if (!list.length) return ''
+  if (isSingleAnomalyRule(rawRule) && list.length > 1) return list.join('/')
+  return list.join('')
+}
+
 export function normalizeObjectiveRule(raw?: Record<string, unknown> | null): ObjectiveRule {
   if (!raw || typeof raw !== 'object') return { mode: 'exact' }
   const rawMode = String(raw.mode || 'exact') as ObjectiveRuleMode
   const mode: ObjectiveRuleMode = VALID_MODES.has(rawMode) ? rawMode : 'exact'
   if (mode === 'exact') return { mode: 'exact' }
+  if (mode === 'any_of') return { mode: 'any_of' }
   if (mode === 'proportional') {
     const rawRounding = String(raw.rounding || 'exact') as ProportionalRounding
     return {
@@ -135,6 +165,7 @@ export function buildDefaultTierScores(points: number, answerCount: number): Rec
 export function defaultRuleForMode(mode: ObjectiveRuleMode, points: number, answerCount?: number): ObjectiveRule {
   const safePoints = Number.isFinite(points) && points > 0 ? points : 6
   if (mode === 'exact') return { mode: 'exact' }
+  if (mode === 'any_of') return { mode: 'any_of' }
   if (mode === 'proportional') return { mode: 'proportional', rounding: 'exact' }
   if (mode === 'tiered') {
     const count = answerCount && answerCount >= 2 ? answerCount : 3
@@ -186,6 +217,9 @@ export function scoreObjectiveCents(
   if (rule.mode === 'exact') {
     return answerSet.size > 0 && exactMatch ? maximum : 0
   }
+  if (rule.mode === 'any_of') {
+    return answerSet.size > 0 && selectedSet.size === 1 && correctCount === 1 ? maximum : 0
+  }
   if (rule.mode === 'partial') {
     if (!answerSet.size || !selectedSet.size || wrongCount > 0) return 0
     if (exactMatch) return maximum
@@ -234,6 +268,10 @@ export function scoreObjectiveLocal(
 
 export function formatRuleSummary(rawRule?: Record<string, unknown> | null, points?: number): string {
   const rule = normalizeObjectiveRule(rawRule)
+  if (rule.mode === 'any_of') {
+    const fullNote = typeof points === 'number' && points > 0 ? `得 ${formatScoreValue(points)} 分` : '得满分'
+    return `异常模式：单选任意一个标准答案${fullNote}，多涂、错涂或留空零分`
+  }
   if (rule.mode === 'proportional') {
     const roundingMeta = PROPORTIONAL_ROUNDING_OPTIONS.find(item => item.value === (rule.rounding || 'exact'))
     const suffix = rule.rounding && rule.rounding !== 'exact' && roundingMeta ? `（${roundingMeta.shortLabel}）` : ''
@@ -261,6 +299,7 @@ export function formatRuleSummary(rawRule?: Record<string, unknown> | null, poin
 
 export function formatRuleShortTag(rawRule?: Record<string, unknown> | null): { label: string; color: string } {
   const rule = normalizeObjectiveRule(rawRule)
+  if (rule.mode === 'any_of') return { label: '异常多答', color: 'orange' }
   if (rule.mode === 'proportional') return { label: '按比例', color: 'blue' }
   if (rule.mode === 'tiered') return { label: '分档', color: 'purple' }
   if (rule.mode === 'partial') return { label: `漏选${formatScoreValue(rule.partial_points ?? 0)}`, color: 'cyan' }
@@ -281,6 +320,52 @@ function buildGroupForAnswer(
   const letters = ANSWER_LETTERS.slice(0, Math.max(3, Math.min(7, optionsCount)))
   const wrongLetter = letters.find(ch => !answer.includes(ch))
   const scenarios: ScoringScenario[] = []
+
+  if (rule.mode === 'any_of') {
+    for (const ch of answer) {
+      const score = scoreObjectiveLocal([ch], answer, points, rule)
+      scenarios.push({
+        key: `${key}-any-${ch}`,
+        label: `选 ${ch}（命中任一答案）`,
+        selected: [ch],
+        score,
+        ratio: Math.min(1, Math.max(0, score / safeMax)),
+        tone: score >= points ? 'full' : score > 0 ? 'partial' : 'zero',
+      })
+    }
+    if (answer.length > 1) {
+      const multiSample = answer.slice(0, 2)
+      const multiScore = scoreObjectiveLocal(multiSample, answer, points, rule)
+      scenarios.push({
+        key: `${key}-multi`,
+        label: `多涂（${multiSample.join('')}）`,
+        selected: multiSample,
+        score: multiScore,
+        ratio: Math.min(1, Math.max(0, multiScore / safeMax)),
+        tone: multiScore > 0 ? 'partial' : 'zero',
+      })
+    }
+    if (wrongLetter) {
+      const wrongScore = scoreObjectiveLocal([wrongLetter], answer, points, rule)
+      scenarios.push({
+        key: `${key}-wrong`,
+        label: `错选（${wrongLetter}）`,
+        selected: [wrongLetter],
+        score: wrongScore,
+        ratio: Math.min(1, Math.max(0, wrongScore / safeMax)),
+        tone: wrongScore > 0 ? 'partial' : 'zero',
+      })
+    }
+    scenarios.push({
+      key: `${key}-empty`,
+      label: '未填涂',
+      selected: [],
+      score: 0,
+      ratio: 0,
+      tone: 'zero',
+    })
+    return { key, title, answer, assumed, scenarios }
+  }
 
   for (let k = 1; k < answer.length; k += 1) {
     const selected = answer.slice(0, k)
@@ -340,15 +425,32 @@ export function buildScoringCaseGroups(
   const letters = ANSWER_LETTERS.slice(0, Math.max(3, Math.min(7, optionsCount)))
   const cleanAnswer = answer.filter(a => letters.includes(a as (typeof ANSWER_LETTERS)[number]))
   if (cleanAnswer.length > 0) {
+    const label = rule.mode === 'any_of' && cleanAnswer.length > 1
+      ? `按当前异常答案 ${cleanAnswer.join('/')}（任选其一给分）`
+      : `按当前答案 ${cleanAnswer.join('')}（${cleanAnswer.length} 项）`
     return [
       buildGroupForAnswer(
         'actual',
-        `按当前答案 ${cleanAnswer.join('')}（${cleanAnswer.length} 项）`,
+        label,
         cleanAnswer,
         optionsCount,
         points,
         rule,
         false,
+      ),
+    ]
+  }
+  if (rule.mode === 'any_of') {
+    const assumedAnswer = letters.slice(0, Math.min(2, letters.length))
+    return [
+      buildGroupForAnswer(
+        'assumed-any-2',
+        `示例：若设置 ${assumedAnswer.join('/')} 任一给分`,
+        assumedAnswer,
+        optionsCount,
+        points,
+        rule,
+        true,
       ),
     ]
   }

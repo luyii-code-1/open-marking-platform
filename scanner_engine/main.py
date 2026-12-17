@@ -16,7 +16,7 @@ import zipfile
 from scan_core.files import write_atomic
 import cv2
 import numpy as np
-from scan_core.omr import ENGINE_VERSION, absent_mark, code, decode, dimensions, recognize, manual_binding
+from scan_core.omr import ENGINE_VERSION, _to_uint8, absent_mark, code, decode, dimensions, recognize, manual_binding
 from scan_core import compatible_omr, statistics_sheet
 
 MAX_MESSAGE = 2 * 1024 * 1024
@@ -94,12 +94,14 @@ def _corrected_image(root, request):
     if digest(content) != request['normalized_sha256']: raise ValueError('本地校正图校验失败')
     image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_UNCHANGED)
     if image is None: raise ValueError('本地校正图无法解码')
+    image = _to_uint8(image)
     if image.ndim == 3 and image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
     return directory, image
 
 
 def _jpeg(image, quality):
+    image = _to_uint8(image)
     params = [cv2.IMWRITE_JPEG_QUALITY, quality, cv2.IMWRITE_JPEG_OPTIMIZE, 1]
     if image.ndim == 3 and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR') and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR_444'):
         params.extend([cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])

@@ -746,7 +746,37 @@ internal sealed class PersistentDeviceHost : IDisposable
                 }
 
                 receivedAnyPage = true;
-                await onPageFile(fullPath).ConfigureAwait(false);
+                try
+                {
+                    await onPageFile(fullPath).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Downstream ingestion cancelled or failed: preserve fullPath and any in-flight files in spoolDirectory,
+                    // halt the device host promptly, and drain until idle so the scanner does not stay busy.
+                    SendStopNow();
+                    try
+                    {
+                        using var drainCts = new CancellationTokenSource(DevicePlugin.DefaultGracefulStopTimeout);
+                        try { await SendAsync(proc, new { protocol = DevicePlugin.HostProtocol, command = "ack" }, drainCts.Token).ConfigureAwait(false); } catch { }
+                        while (await proc.StandardOutput.ReadLineAsync(drainCts.Token).ConfigureAwait(false) is string tail)
+                        {
+                            using var td = JsonDocument.Parse(tail);
+                            var tt = td.RootElement.GetProperty("type").GetString();
+                            if (tt == "page")
+                            {
+                                try { await SendAsync(proc, new { protocol = DevicePlugin.HostProtocol, command = "ack" }, drainCts.Token).ConfigureAwait(false); } catch { }
+                                continue;
+                            }
+                            if (tt is "stopped" or "done" or "error") break;
+                        }
+                    }
+                    catch
+                    {
+                        KillAndClear();
+                    }
+                    throw;
+                }
                 await SendAsync(proc, new { protocol = DevicePlugin.HostProtocol, command = "ack" }, CancellationToken.None).ConfigureAwait(false);
             }
         }

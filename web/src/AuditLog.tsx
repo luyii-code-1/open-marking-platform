@@ -131,6 +131,7 @@ const SCANNER_REASON_LABELS: Record<string, string> = {
   timeout: '等待超时',
   cancelled: '已取消',
   driver_error: '驱动错误',
+  disk_write_error: '本地写盘或入队失败',
   missing_binding: '缺少版式绑定',
   missing_qr: '未识别二维码',
   wrong_paper: '二维码与题卡不符',

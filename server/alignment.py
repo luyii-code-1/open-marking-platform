@@ -91,7 +91,10 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
             if page['status']=='received':raise HTTPException(425,'页面正在识别，请稍后再调整')
             if path.exists():
                 old_content=path.read_bytes();asset_id=str(uuid4());asset_path=local_path('assets/'+asset_id+'.png');asset_path.parent.mkdir(parents=True,exist_ok=True)
-                history_content=cv2.imencode('.png',cv2.imdecode(np.frombuffer(old_content,np.uint8),cv2.IMREAD_UNCHANGED))[1].tobytes() if suffix=='.jpg' else old_content
+                history_img=cv2.imdecode(np.frombuffer(old_content,np.uint8),cv2.IMREAD_UNCHANGED)
+                if history_img is not None and history_img.dtype==np.uint16:
+                    history_img=(history_img>>8).astype(np.uint8)
+                history_content=cv2.imencode('.png',history_img)[1].tobytes() if suffix=='.jpg' else old_content
                 asset_path.write_bytes(history_content)
                 old_asset=put(db,'assets',{'id':asset_id,'width':normalized.shape[1],'height':normalized.shape[0],'sha256':hashlib.sha256(history_content).hexdigest(),'purpose':'alignment_history','image_url':f'/api/v1/assets/{asset_id}'},current['id'])
             temporary.replace(path);replaced=True

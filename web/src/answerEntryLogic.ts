@@ -10,7 +10,8 @@ export function answerEntryKey(key:string,question:Pick<Question,'options'>):{le
 }
 
 export function chooseAnswer(question:Question,letter:string):Question{
-  const answer=question.type==='single'?letter:question.answer.includes(letter)?question.answer.filter(value=>value!==letter).join(''):[...question.answer,letter].join('')
+  const allowMultiple = question.type !== 'single' || String(question.rule?.mode || 'exact') === 'any_of'
+  const answer=!allowMultiple?letter:question.answer.includes(letter)?question.answer.filter(value=>value!==letter).join(''):[...question.answer,letter].join('')
   return {...question,answer:parseAnswer(question,answer)}
 }
 

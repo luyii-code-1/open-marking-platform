@@ -172,7 +172,16 @@ export function ObjectiveEditor({
     onChangeTemplate({
       questions: value.questions.map(q =>
         idSet.has(q.id)
-          ? { ...q, type: nextType, answer: nextType === 'single' ? q.answer.slice(0, 1) : q.answer }
+          ? {
+              ...q,
+              type: nextType,
+              rule: nextType === 'multiple' && String(q.rule?.mode || 'exact') === 'any_of'
+                ? { mode: 'exact' }
+                : nextType === 'single' && !['exact', 'any_of'].includes(String(q.rule?.mode || 'exact'))
+                  ? { mode: 'exact' }
+                  : q.rule,
+              answer: nextType === 'single' && String(q.rule?.mode || 'exact') !== 'any_of' ? q.answer.slice(0, 1) : q.answer,
+            }
           : q,
       ),
     })
@@ -520,7 +529,16 @@ export function ObjectiveEditor({
                           onChangeTemplate({
                             questions: value.questions.map(item =>
                               item.id === q.id
-                                ? { ...item, type: nextType, answer: nextType === 'single' ? item.answer.slice(0, 1) : item.answer }
+                                ? {
+                                    ...item,
+                                    type: nextType,
+                                    rule: nextType === 'multiple' && String(item.rule?.mode || 'exact') === 'any_of'
+                                      ? { mode: 'exact' }
+                                      : nextType === 'single' && !['exact', 'any_of'].includes(String(item.rule?.mode || 'exact'))
+                                        ? { mode: 'exact' }
+                                        : item.rule,
+                                    answer: nextType === 'single' && String(item.rule?.mode || 'exact') !== 'any_of' ? item.answer.slice(0, 1) : item.answer,
+                                  }
                                 : item,
                             ),
                           })
@@ -803,7 +821,13 @@ export function ObjectiveEditor({
           if (!ruleModalTarget) return
           const idSet = new Set(ruleModalTarget.questionIds)
           onChangeTemplate({
-            questions: value.questions.map(item => (idSet.has(item.id) ? { ...item, rule: nextRule } : item)),
+            questions: value.questions.map(item => {
+              if (!idSet.has(item.id)) return item
+              const trimmedAnswer = item.type === 'single' && nextRule.mode !== 'any_of' && item.answer.length > 1
+                ? item.answer.slice(0, 1)
+                : item.answer
+              return { ...item, rule: nextRule, answer: trimmedAnswer }
+            }),
           })
           setRuleModalTarget(null)
           message.success(`已更新 ${idSet.size} 道题的计分规则`)

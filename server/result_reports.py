@@ -307,7 +307,8 @@ def tables(data):
         values=[v for row in sample if (v:=score(row,q)) is not None]
         answers=[row['answers'][q['id']] for row in sample if q['id'] in row['answers']]
         average=mean(values)
-        value={'question':qtitle(q),'answer':''.join(q.get('answer',[])) or ('待录入' if q['type']!='subjective' else None),'points':q['points'],'analyzed':len(values),'respondents':len(answers) if q['type']!='subjective' else None,'maximum':max(values,default=None),'minimum':min(values,default=None),'average':average,'deviation':rounded(pstdev(values)) if values else None,'rate':percent(sum(values),len(values)*q['points']),'full_rate':percent(sum(v==q['points'] for v in values),len(values)),'zero_rate':percent(values.count(0),len(values)),'difficulty':rounded(sum(values)/(len(values)*q['points'])) if values and q['points'] else None}
+        answer_text = ('/'.join(q.get('answer',[])) if (q.get('rule') or {}).get('mode') == 'any_of' and len(q.get('answer',[])) > 1 else ''.join(q.get('answer',[])))
+        value={'question':qtitle(q),'answer':answer_text or ('待录入' if q['type']!='subjective' else None),'points':q['points'],'analyzed':len(values),'respondents':len(answers) if q['type']!='subjective' else None,'maximum':max(values,default=None),'minimum':min(values,default=None),'average':average,'deviation':rounded(pstdev(values)) if values else None,'rate':percent(sum(values),len(values)*q['points']),'full_rate':percent(sum(v==q['points'] for v in values),len(values)),'zero_rate':percent(values.count(0),len(values)),'difficulty':rounded(sum(values)/(len(values)*q['points'])) if values and q['points'] else None}
         if q['type']!='subjective':
             for option in [*options,'多选','留空']:
                 count=sum((len(a)>1 if option=='多选' else len(a)==0 if option=='留空' else option in a) for a in answers)

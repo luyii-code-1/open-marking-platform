@@ -1,12 +1,12 @@
 import {Fragment, useState} from 'react'
 import {ArrowRightOutlined} from '@ant-design/icons'
-import {Alert,App,Checkbox,Collapse,Form,Input,Modal,Select,Space,Typography} from 'antd'
+import {Alert,App,Checkbox,Collapse,Form,Input,Modal,Select,Space,Switch,Tag,Typography} from 'antd'
 import { Table } from './DataTable'
 import {Button} from './Button'
 import {AnswerEntry} from './AnswerEntry'
 import {answersComplete,completeAnswerMap} from './answerEntryLogic'
 import {ObjectiveRuleEditor} from './ObjectiveRuleEditor'
-import {formatRuleSummary} from './objectiveScoring'
+import {formatObjectiveAnswer,formatRuleSummary,isSingleAnomalyRule,type ObjectiveRule} from './objectiveScoring'
 import {send,type Row,type Template,type Question,type QuestionNumber} from './api'
 import {compareQuestionNumbers} from './questionNumbers'
 
@@ -22,7 +22,7 @@ type ScoringPreview = {
 }
 
 function keyDescription({answer,rule}:Omit<Key,'id'>){
-  return `${answer.join('')||'待录入'} · ${formatRuleSummary(rule)}`
+  return `${formatObjectiveAnswer(answer,rule)||'待录入'} · ${formatRuleSummary(rule)}`
 }
 
 function scoringBase(template:ScoringTemplate){
@@ -64,9 +64,18 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
   async function saveKey(){
     setBusy(true)
     try{
-      const keyed=missing.map(question=>({...question,answer:keyQuestions.find(candidate=>candidate.id===question.id)?.answer||[]}))
+      const keyed=missing.map(question=>{
+        const edited=keyQuestions.find(candidate=>candidate.id===question.id)
+        return {...question,answer:edited?.answer||[],rule:edited?.rule||question.rule}
+      })
       const answers=completeAnswerMap(keyed)
-      await send(`/templates/${template.id}/answer-key`,{answers},'PUT')
+      const rules:Record<string,ObjectiveRule>={}
+      for(const q of keyed){
+        const prevMode=String(missing.find(m=>m.id===q.id)?.rule?.mode||'exact')
+        const nextMode=String(q.rule?.mode||'exact')
+        if(nextMode!==prevMode&&q.rule)rules[q.id]=q.rule as ObjectiveRule
+      }
+      await send(`/templates/${template.id}/answer-key`,{answers,...(Object.keys(rules).length?{rules}:{}),expected_scoring_revision:template.scoring_revision??1},'PUT')
       setFilling(false);await onSaved();message.success('答案已保存，已扫描答卷已按答案计分')
     }catch(e){message.error((e as Error).message)}finally{setBusy(false)}
   }
@@ -106,7 +115,40 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
       <Space direction="vertical" size={20} style={{width:'100%'}}>
         <Typography.Paragraph>预览受影响的答卷及分数，确认后重新计分并进入待发布状态。</Typography.Paragraph>
         <Form layout="vertical" disabled={busy}><Form.Item label="题目"><Select value={questionId} onChange={setQuestionId} options={template.questions.filter(q=>q.type!=='subjective').map(q=>({value:q.id,label:`第 ${q.number} 题 · ${q.points} 分`}))}/></Form.Item>
-          {entry&&question&&<><Form.Item label="标准答案"><Select mode="multiple" value={entry.answer} options={'ABCDEFG'.slice(0,question.options||4).split('').map(value=>({label:value,value}))} onChange={answer=>patch({answer})}/></Form.Item>
+          {entry&&question&&<>
+          {question.type==='single'&&(
+            <Form.Item label="单选题异常模式">
+              <Space wrap size={10} align="center">
+                <Switch
+                  checked={isSingleAnomalyRule(rule)}
+                  disabled={busy}
+                  onChange={checked=>{
+                    const nextRule:ObjectiveRule = checked ? {mode:'any_of'} : {mode:'exact'}
+                    const nextAnswer = !checked && Array.isArray(entry.answer) && entry.answer.length>1 ? entry.answer.slice(0,1) : entry.answer
+                    patch({rule:nextRule,answer:nextAnswer})
+                  }}
+                />
+                <span>允许设置多个可接受答案，考生选涂任意一个即得满分</span>
+                {isSingleAnomalyRule(rule)&&<Tag color="orange" style={{marginInlineEnd:0}}>异常多答已开启</Tag>}
+              </Space>
+            </Form.Item>
+          )}
+          <Form.Item label={question.type==='single'&&isSingleAnomalyRule(rule)?'可接受标准答案（选涂任意一个即给满分）':'标准答案'}>
+            {question.type==='single'&&!isSingleAnomalyRule(rule)?(
+              <Select
+                value={(entry.answer||[])[0]}
+                options={'ABCDEFG'.slice(0,question.options||4).split('').map(value=>({label:value,value}))}
+                onChange={val=>patch({answer:val?[val]:[]})}
+              />
+            ):(
+              <Select
+                mode="multiple"
+                value={entry.answer}
+                options={'ABCDEFG'.slice(0,question.options||4).split('').map(value=>({label:value,value}))}
+                onChange={answer=>patch({answer:[...answer].sort()})}
+              />
+            )}
+          </Form.Item>
           <Form.Item
             label={
               <Space size={8}>
@@ -138,7 +180,12 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
               answer={entry.answer||[]}
               questionType={question.type==='multiple'?'multiple':'single'}
               readOnly={busy}
-              onChange={nextRule=>patch({rule:nextRule})}
+              onChange={nextRule=>{
+                const trimmed = question.type==='single' && nextRule.mode!=='any_of' && Array.isArray(entry.answer) && entry.answer.length>1
+                  ? entry.answer.slice(0,1)
+                  : entry.answer
+                patch({rule:nextRule,answer:trimmed})
+              }}
             />
           </Form.Item>
           </>}

@@ -87,6 +87,8 @@ internal sealed class ScannerDiagnostics
         if (message.Contains("未连接") || message.Contains("离线") || message.Contains("连接已中断") || message.Contains("未找到选中的扫描仪"))
             return "device_offline";
         if (message.Contains("忙") || message.Contains("占用")) return "device_busy";
+        if (error is IOException or UnauthorizedAccessException or SqliteException || message.Contains("写盘") || message.Contains("磁盘"))
+            return "disk_write_error";
         return "driver_error";
     }
 

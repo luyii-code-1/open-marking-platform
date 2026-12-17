@@ -9,9 +9,11 @@ const { outputText } = ts.transpileModule(source, {
 const {
   buildScoringCaseGroups,
   defaultRuleForMode,
+  formatObjectiveAnswer,
   formatRuleShortTag,
   formatRuleSummary,
   getRuleWarnings,
+  isObjectiveCorrect,
   normalizeObjectiveRule,
   scoreObjectiveCents,
   scoreObjectiveLocal,
@@ -70,4 +72,23 @@ assert.ok(getRuleWarnings(6, ['A', 'B', 'C'], { mode: 'per_option', correct_poin
 assert.ok(getRuleWarnings(6, ['A', 'B', 'C'], { mode: 'tiered', scores: { '1': 4, '2': 2 } }).length > 0)
 assert.equal(getRuleWarnings(6, ['A', 'B', 'C'], propRule).length, 0)
 
-console.log('Objective scoring unit tests passed: proportional rounding, tiered, scenario groups, and parity')
+// 6. Single-choice anomaly mode (any_of): any single acceptable option earns full score; multi-bubble/wrong/blank earn 0
+const anyOfRule = { mode: 'any_of' }
+assert.deepEqual(normalizeObjectiveRule(anyOfRule), anyOfRule)
+assert.equal(scoreObjectiveLocal(['A'], ['A', 'C'], 3, anyOfRule), 3)
+assert.equal(scoreObjectiveLocal(['C'], ['A', 'C'], 3, anyOfRule), 3)
+assert.equal(scoreObjectiveLocal(['A', 'C'], ['A', 'C'], 3, anyOfRule), 0)
+assert.equal(scoreObjectiveLocal(['B'], ['A', 'C'], 3, anyOfRule), 0)
+assert.equal(scoreObjectiveLocal([], ['A', 'C'], 3, anyOfRule), 0)
+assert.equal(isObjectiveCorrect(['A'], ['A', 'C'], anyOfRule), true)
+assert.equal(isObjectiveCorrect(['C'], ['A', 'C'], anyOfRule), true)
+assert.equal(isObjectiveCorrect(['A', 'C'], ['A', 'C'], anyOfRule), false)
+assert.equal(formatObjectiveAnswer(['A', 'C'], anyOfRule), 'A/C')
+assert.equal(formatRuleShortTag(anyOfRule).label, '异常多答')
+const anyGroups = buildScoringCaseGroups(3, 4, ['A', 'C'], anyOfRule)
+assert.equal(anyGroups.length, 1)
+assert.equal(anyGroups[0].scenarios.find(s => s.key.endsWith('any-A'))?.score, 3)
+assert.equal(anyGroups[0].scenarios.find(s => s.key.endsWith('any-C'))?.score, 3)
+assert.equal(anyGroups[0].scenarios.find(s => s.key.endsWith('multi'))?.score, 0)
+
+console.log('Objective scoring unit tests passed: proportional rounding, tiered, single anomaly any_of, scenario groups, and parity')

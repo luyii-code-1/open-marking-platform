@@ -129,6 +129,7 @@ public sealed class DesktopController : IDisposable
         _diagnostics=new ScannerDiagnostics(_queue.Root,_clientVersion,selfTest);
         _diagnostics.Select(_server);
         LoadPackages();
+        RecoverSpoolDirectories();
         _recognitionTask=Task.Run(ProcessRecognition);
     }
 
@@ -1416,7 +1417,243 @@ public sealed class DesktopController : IDisposable
         return created;
     }
 
-    private async Task<string?> CaptureFromHostAsync(
+    private const string SpoolManifestFileName = "spool-session.json";
+    private static readonly string[] SpoolImageExtensions = [".png", ".jpg", ".jpeg", ".tif", ".tiff"];
+
+    private sealed record SpoolSessionManifest(
+        int SchemaVersion,
+        string CreatedAt,
+        string ServerUrl,
+        string ProjectId,
+        string GroupId,
+        string LocalGroupId,
+        string BatchId,
+        string ActiveBatchId,
+        string TemplateId,
+        int TemplateRevision,
+        string ConfigSha256,
+        string Paper,
+        int Sides,
+        string CaptureMode,
+        string DuplexFirstSide,
+        string BackOrder,
+        string Side,
+        int JpegQuality,
+        string StatisticsGradeId,
+        string Label,
+        string Room,
+        int ExpectedCount,
+        string RoomTagsJson,
+        string TemplateJson,
+        bool SplitSheets,
+        bool ResumeInScope);
+
+    private static string[] ListSpoolImages(string spoolDir)
+    {
+        if (!Directory.Exists(spoolDir)) return [];
+        return Directory.EnumerateFiles(spoolDir)
+            .Where(path => SpoolImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static void SaveSpoolManifest(string spoolDir, BatchRow anchor, BatchRow active, string side, int jpegQuality, bool splitSheets, bool resumeInScope)
+    {
+        var manifest = new SpoolSessionManifest(
+            SchemaVersion: 1,
+            CreatedAt: DateTimeOffset.Now.ToString("O"),
+            ServerUrl: anchor.ServerUrl,
+            ProjectId: anchor.ProjectId,
+            GroupId: anchor.GroupId,
+            LocalGroupId: anchor.LocalGroupId,
+            BatchId: anchor.Id,
+            ActiveBatchId: active.Id,
+            TemplateId: anchor.TemplateId,
+            TemplateRevision: anchor.TemplateRevision,
+            ConfigSha256: anchor.ConfigSha256,
+            Paper: anchor.Paper,
+            Sides: anchor.Sides,
+            CaptureMode: anchor.CaptureMode,
+            DuplexFirstSide: active.DuplexFirstSide.Length > 0 ? active.DuplexFirstSide : anchor.DuplexFirstSide,
+            BackOrder: anchor.BackOrder,
+            Side: side,
+            JpegQuality: jpegQuality,
+            StatisticsGradeId: anchor.StatisticsGradeId,
+            Label: anchor.Label,
+            Room: anchor.Room,
+            ExpectedCount: anchor.ExpectedCount,
+            RoomTagsJson: anchor.RoomTagsJson,
+            TemplateJson: anchor.TemplateJson,
+            SplitSheets: splitSheets,
+            ResumeInScope: resumeInScope);
+        Save(Path.Combine(spoolDir, SpoolManifestFileName), JsonSerializer.Serialize(manifest));
+    }
+
+    private static void CleanupSpoolDirIfEmpty(string spoolDir)
+    {
+        if (!Directory.Exists(spoolDir)) return;
+        if (ListSpoolImages(spoolDir).Length > 0) return;
+        try
+        {
+            var manifestPath = Path.Combine(spoolDir, SpoolManifestFileName);
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            // Delete any stray incomplete .part files only when no completed images remain.
+            foreach (var part in Directory.EnumerateFiles(spoolDir, "*.part"))
+            {
+                try { File.Delete(part); } catch { }
+            }
+            if (!Directory.EnumerateFileSystemEntries(spoolDir).Any())
+                Directory.Delete(spoolDir, recursive: false);
+        }
+        catch { }
+    }
+
+    internal int RecoverSpoolDirectories()
+    {
+        var spoolRoot = Path.Combine(_queue.Root, "spool");
+        if (!Directory.Exists(spoolRoot)) return 0;
+        var recoveredTotal = 0;
+        var failedDirs = 0;
+        string? lastError = null;
+
+        foreach (var spoolDir in Directory.EnumerateDirectories(spoolRoot).OrderBy(d => Directory.GetCreationTimeUtc(d)).ThenBy(d => d, StringComparer.OrdinalIgnoreCase))
+        {
+            var manifestPath = Path.Combine(spoolDir, SpoolManifestFileName);
+            var images = ListSpoolImages(spoolDir);
+            if (images.Length == 0)
+            {
+                CleanupSpoolDirIfEmpty(spoolDir);
+                continue;
+            }
+            if (!File.Exists(manifestPath))
+            {
+                // Keep orphaned spool images intact so nothing is silently deleted.
+                failedDirs++;
+                lastError ??= "暂存目录缺少会话清单，已保留原图文件。";
+                continue;
+            }
+
+            SpoolSessionManifest? manifest;
+            try
+            {
+                manifest = JsonSerializer.Deserialize<SpoolSessionManifest>(File.ReadAllText(manifestPath));
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            {
+                failedDirs++;
+                lastError ??= ex.Message;
+                continue;
+            }
+            if (manifest is null) continue;
+
+            var anchor = _queue.FindBatch(manifest.BatchId, manifest.ServerUrl) ?? new BatchRow
+            {
+                Id = manifest.BatchId,
+                ServerUrl = manifest.ServerUrl,
+                ProjectId = manifest.ProjectId,
+                GroupId = manifest.GroupId,
+                LocalGroupId = manifest.LocalGroupId,
+                StatisticsGradeId = manifest.StatisticsGradeId,
+                Label = manifest.Label,
+                Room = manifest.Room,
+                ExpectedCount = manifest.ExpectedCount,
+                Paper = manifest.Paper,
+                Sides = manifest.Sides,
+                CaptureMode = manifest.CaptureMode,
+                DuplexFirstSide = manifest.DuplexFirstSide,
+                BackOrder = manifest.BackOrder,
+                TemplateId = manifest.TemplateId,
+                TemplateRevision = manifest.TemplateRevision,
+                ConfigSha256 = manifest.ConfigSha256,
+                RoomTagsJson = manifest.RoomTagsJson,
+                TemplateJson = manifest.TemplateJson,
+                Status = "open",
+            };
+
+            var expected = anchor.Sides == 2 && anchor.CaptureMode == "duplex" ? 2 : 1;
+            var splitSheets = manifest.SplitSheets;
+            BatchRow? session = null;
+            var collected = 0;
+            var freshUnit = true;
+
+            // Check if the interrupted active batch can accept the remaining face(s) of the in-progress sheet
+            // (even if face 1's async quality pre-check already marked it frozen).
+            var candidateId = !string.IsNullOrEmpty(manifest.ActiveBatchId) ? manifest.ActiveBatchId : manifest.BatchId;
+            var existingActive = !string.IsNullOrEmpty(candidateId) ? _queue.FindBatch(candidateId, manifest.ServerUrl) : null;
+            if (existingActive is not null && existingActive.Status is "open" or "frozen")
+            {
+                var existingCount = _queue.Pages(existingActive.Id).Count(p => p.Status != "excluded");
+                if (existingCount < expected)
+                {
+                    session = existingActive;
+                    collected = existingCount;
+                    freshUnit = false;
+                }
+            }
+            if (session is null) session = anchor;
+
+            var dirFailed = false;
+            foreach (var imgPath in images)
+            {
+                try
+                {
+                    if (collected == expected && IndependentCaptureUnits(anchor))
+                    {
+                        collected = 0;
+                        freshUnit = splitSheets;
+                    }
+                    if (freshUnit)
+                    {
+                        session = anchor.CopyForNextSheet();
+                        session.Id = Guid.NewGuid().ToString();
+                        session.Status = "open";
+                        session.Error = "";
+                        session.LocalPairsJson = "[]";
+                        if (anchor.CaptureMode == "duplex" && !string.IsNullOrEmpty(manifest.DuplexFirstSide))
+                            session.DuplexFirstSide = manifest.DuplexFirstSide;
+                        _queue.AddBatch(session);
+                        _queue.SaveDesktopBatch(session);
+                        freshUnit = false;
+                    }
+                    var page = _queue.AddPageFromFile(session, manifest.Side, imgPath, deferInspection: true, jpegQuality: manifest.JpegQuality, allowFrozenRecovery: true);
+                    collected++;
+                    recoveredTotal++;
+                    if (_packages.ContainsKey(session.ProjectId))
+                        EnqueueRecognition(session, page);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    dirFailed = true;
+                    failedDirs++;
+                    lastError ??= ex.Message;
+                    break;
+                }
+            }
+
+            if (!dirFailed && collected > 0 && collected < expected && session is not null)
+            {
+                try { _queue.MarkCaptureIncomplete(session.Id); } catch { }
+            }
+            if (!dirFailed)
+            {
+                CleanupSpoolDirIfEmpty(spoolDir);
+            }
+        }
+
+        if (recoveredTotal > 0)
+        {
+            _message = failedDirs > 0
+                ? $"已自动找回 {recoveredTotal} 张上次写盘中断保留的扫描原图，仍有部分暂存目录待空间恢复后重试（{lastError}）。"
+                : $"已自动找回 {recoveredTotal} 张上次写盘中断保留的扫描原图，可继续核对与上传。";
+        }
+        else if (failedDirs > 0)
+        {
+            _message = $"检测到上次中断保留的扫描原图暂未完成入队（{lastError}），原图文件已安全保留在本地 spool 目录。";
+        }
+        return recoveredTotal;
+    }
+
+    private Task<string?> CaptureFromHostAsync(
         BatchRow batch,
         string driver,
         string deviceId,
@@ -1424,7 +1661,35 @@ public sealed class DesktopController : IDisposable
         string side,
         bool resumeInScope = false)
     {
+        var spoolDir = Path.Combine(_queue.Root, "spool", Guid.NewGuid().ToString("N"));
+        return CaptureSpoolStreamAsync(
+            batch,
+            effectiveSettings,
+            side,
+            resumeInScope,
+            spoolDir,
+            (onPageFile, stopToken) => _deviceHost.AcquireAsync(
+                driver,
+                deviceId,
+                batch.Paper,
+                batch.CaptureMode == "duplex",
+                effectiveSettings,
+                spoolDir,
+                onPageFile,
+                stopToken));
+    }
+
+    internal async Task<string?> CaptureSpoolStreamAsync(
+        BatchRow batch,
+        ScanCaptureSettings effectiveSettings,
+        string side,
+        bool resumeInScope,
+        string spoolDir,
+        Func<Func<string, Task>, CancellationToken, Task<bool>> runProducer,
+        Func<BatchRow, string, string, bool, int, PageRow>? ingestFile = null)
+    {
         var capture = _captureCancel ??= new CancellationTokenSource();
+        using var ingestAbort = CancellationTokenSource.CreateLinkedTokenSource(capture.Token);
         _captureIssue = null;
         _captureFatalStopReason = null;
         _activeCapturePages.Clear();
@@ -1433,7 +1698,6 @@ public sealed class DesktopController : IDisposable
         var diagnosticScope = _diagnostics.ScopeFor(batch.ServerUrl);
         var expected = batch.Sides == 2 && batch.CaptureMode == "duplex" ? 2 : 1;
         var session = batch;
-        var spoolDir = Path.Combine(_queue.Root, "spool", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(spoolDir);
         _diagnostics.Record(diagnosticScope, "capture_started");
 
@@ -1446,51 +1710,82 @@ public sealed class DesktopController : IDisposable
 
         var freshUnit = resumeInScope && CheckCapture(batch, resumeInScope: true);
         var splitSheets = IndependentCaptureUnits(batch) && (!resumeInScope || batch.LocalGroupId.Length > 0);
+        SaveSpoolManifest(spoolDir, batch, session, side, effectiveSettings.JpegQuality, splitSheets, resumeInScope);
+
+        var doIngest = ingestFile ?? ((s, sd, path, defer, q) => _queue.AddPageFromFile(s, sd, path, defer, q));
+        Exception? ingestError = null;
+        var ingestFailed = 0;
 
         var ingestTask = Task.Run(async () =>
         {
-            await foreach (var spoolFile in ingestChannel.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+            try
             {
-                if (collected == expected && IndependentCaptureUnits(batch))
+                await foreach (var spoolFile in ingestChannel.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
                 {
-                    collected = 0;
-                    freshUnit = splitSheets;
+                    if (Volatile.Read(ref ingestFailed) != 0) break;
+                    if (collected == expected && IndependentCaptureUnits(batch))
+                    {
+                        collected = 0;
+                        freshUnit = splitSheets;
+                    }
+                    if (freshUnit)
+                    {
+                        session = batch.CopyForNextSheet();
+                        session.Id = Guid.NewGuid().ToString();
+                        session.Status = "open";
+                        session.Error = "";
+                        session.LocalPairsJson = "[]";
+                        _queue.AddBatch(session);
+                        _queue.SaveDesktopBatch(session);
+                        freshUnit = false;
+                    }
+                    var page = doIngest(session, side, spoolFile, true, effectiveSettings.JpegQuality);
+                    _activeCapturePages.TryAdd(page.CaptureId, 0);
+                    collected++;
+                    count++;
+                    if (count % 25 == 0) _diagnostics.Record(diagnosticScope, "capture_progress", pages: count);
+                    EnqueueRecognition(session, page);
+                    NotifyThrottled($"已采集 {count} 面，后台识读中…");
                 }
-                if (freshUnit)
-                {
-                    session = batch.CopyForNextSheet();
-                    session.Id = Guid.NewGuid().ToString();
-                    session.Status = "open";
-                    session.Error = "";
-                    session.LocalPairsJson = "[]";
-                    _queue.AddBatch(session);
-                    _queue.SaveDesktopBatch(session);
-                    freshUnit = false;
-                }
-                var page = _queue.AddPageFromFile(session, side, spoolFile, deferInspection: true, jpegQuality: effectiveSettings.JpegQuality);
-                _activeCapturePages.TryAdd(page.CaptureId, 0);
-                collected++;
-                count++;
-                if (count % 25 == 0) _diagnostics.Record(diagnosticScope, "capture_progress", pages: count);
-                EnqueueRecognition(session, page);
-                NotifyThrottled($"已采集 {count} 面，后台识读中…");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ingestError = ex;
+                Interlocked.Exchange(ref ingestFailed, 1);
+                _captureStopping = true;
+                try { ingestAbort.Cancel(); } catch (ObjectDisposedException) { }
+                try { capture.Cancel(); } catch (ObjectDisposedException) { }
             }
         });
 
+        string? ReportIngestFailure(Exception err)
+        {
+            var remaining = ListSpoolImages(spoolDir).Length;
+            try { SaveSpoolManifest(spoolDir, batch, session, side, effectiveSettings.JpegQuality, splitSheets, resumeInScope); } catch { }
+            var msg = remaining > 0
+                ? $"本地写盘或入队失败（{err.Message}），已立即停止扫描并保留 {remaining} 张暂存原图（重启扫描端后将自动找回入队）。"
+                : $"本地写盘或入队失败（{err.Message}），已立即停止扫描，请检查磁盘空间与权限。";
+            _diagnostics.Record(diagnosticScope, "capture_failed", "error", pages: count, failed: Math.Max(1, remaining), reason: "disk_write_error", detail: err.Message);
+            _captureIssue = new CaptureIssue(batch.GroupId, OnlineWorkspace.PoolScopeKey(batch.GroupId), msg);
+            Notify(msg);
+            return msg;
+        }
+
         try
         {
-            var completedNormally = await _deviceHost.AcquireAsync(
-                driver,
-                deviceId,
-                batch.Paper,
-                batch.CaptureMode == "duplex",
-                effectiveSettings,
-                spoolDir,
-                async filePath => await ingestChannel.Writer.WriteAsync(filePath, CancellationToken.None).ConfigureAwait(false),
-                capture.Token).ConfigureAwait(false);
+            var completedNormally = await runProducer(
+                async filePath =>
+                {
+                    ingestAbort.Token.ThrowIfCancellationRequested();
+                    await ingestChannel.Writer.WriteAsync(filePath, ingestAbort.Token).ConfigureAwait(false);
+                },
+                ingestAbort.Token).ConfigureAwait(false);
 
             ingestChannel.Writer.TryComplete();
             await ingestTask.ConfigureAwait(false);
+
+            if (ingestError is not null)
+                return ReportIngestFailure(ingestError);
 
             if (!completedNormally)
             {
@@ -1512,7 +1807,9 @@ public sealed class DesktopController : IDisposable
         catch (OperationCanceledException)
         {
             ingestChannel.Writer.TryComplete();
-            try { await ingestTask.ConfigureAwait(false); } catch { }
+            await ingestTask.ConfigureAwait(false);
+            if (ingestError is not null)
+                return ReportIngestFailure(ingestError);
             if (_captureFatalStopReason is { } fatalReason)
             {
                 _diagnostics.Record(diagnosticScope, "capture_stopped", "warning", pages: count, reason: "fatal_paper_error", detail: fatalReason);
@@ -1526,17 +1823,34 @@ public sealed class DesktopController : IDisposable
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             ingestChannel.Writer.TryComplete();
-            try { await ingestTask.ConfigureAwait(false); } catch { }
-            _diagnostics.Record(diagnosticScope, "capture_failed", "error", pages: count, reason: ScannerDiagnostics.CaptureFailure(error));
-            _captureIssue = new CaptureIssue(batch.GroupId, OnlineWorkspace.PoolScopeKey(batch.GroupId), error.Message);
-            Notify(error.Message);
-            return error.Message;
+            await ingestTask.ConfigureAwait(false);
+            if (ingestError is not null)
+                return ReportIngestFailure(ingestError);
+            var remaining = ListSpoolImages(spoolDir).Length;
+            if (remaining > 0)
+            {
+                try { SaveSpoolManifest(spoolDir, batch, session, side, effectiveSettings.JpegQuality, splitSheets, resumeInScope); } catch { }
+            }
+            var msg = remaining > 0
+                ? $"{error.Message}（已保留 {remaining} 张暂存原图，重启后自动找回）"
+                : error.Message;
+            _diagnostics.Record(diagnosticScope, "capture_failed", "error", pages: count, reason: ScannerDiagnostics.CaptureFailure(error), detail: error.Message);
+            _captureIssue = new CaptureIssue(batch.GroupId, OnlineWorkspace.PoolScopeKey(batch.GroupId), msg);
+            Notify(msg);
+            return msg;
         }
         finally
         {
+            var remainingImages = ListSpoolImages(spoolDir).Length;
             try
             {
-                if (collected > 0 && collected < expected) _queue.MarkCaptureIncomplete(session.Id);
+                // Only freeze an incomplete duplex sheet when no remaining spool images are waiting to complete it on recovery.
+                if (collected > 0 && collected < expected && remainingImages == 0)
+                    _queue.MarkCaptureIncomplete(session.Id);
+                else if (remainingImages > 0)
+                {
+                    try { SaveSpoolManifest(spoolDir, batch, session, side, effectiveSettings.JpegQuality, splitSheets, resumeInScope); } catch { }
+                }
             }
             finally
             {
@@ -1544,7 +1858,8 @@ public sealed class DesktopController : IDisposable
                 _captureCancel = null;
                 capture.Dispose();
                 _worker.SetConcurrency(ScanSettings.ResolveRecognitionTarget());
-                try { if (Directory.Exists(spoolDir)) Directory.Delete(spoolDir, recursive: true); } catch { }
+                if (ingestError is null)
+                    CleanupSpoolDirIfEmpty(spoolDir);
                 if (!Processing) FlushRecognitionDiagnostics();
                 Changed?.Invoke();
             }

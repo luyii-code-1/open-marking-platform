@@ -38,9 +38,25 @@ def bubbles(question,region):
     return [(chr(65+i),region['x']+12+i*spacing,region['y']+7) for i in range(count)]
 
 
+def _to_uint8(image):
+    """Normalize 16-bit/float decoded scan arrays to 8-bit uint8 for OMR and JPEG export without altering source files."""
+    if image is None or image.dtype == np.uint8:
+        return image
+    if image.dtype == np.uint16:
+        return (image >> 8).astype(np.uint8)
+    if np.issubdtype(image.dtype, np.floating):
+        finite = image[np.isfinite(image)]
+        scale = 255.0 if finite.size and float(finite.max()) <= 1.0 else 1.0
+        return np.clip(np.rint(np.nan_to_num(image, nan=255.0) * scale), 0, 255).astype(np.uint8)
+    return np.clip(image, 0, 255).astype(np.uint8)
+
+
 def _ensure_gray(image):
+    image = _to_uint8(image)
     if image is not None and image.ndim == 3:
-        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if image.shape[2] == 4:
+            return cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
+        return cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
     return image
 
 
@@ -83,6 +99,7 @@ def decode(data,template=None,*,keep_color=False):
     raw=cv2.imdecode(array,cv2.IMREAD_UNCHANGED if keep_color else cv2.IMREAD_GRAYSCALE)
     if raw is None or (raw.shape[0] * raw.shape[1]) > MAX_CAPTURE_PIXELS:
         raise ValueError('图片无效或尺寸不受支持')
+    raw = _to_uint8(raw)
     if keep_color and raw.ndim == 3:
         if raw.shape[2] == 4:
             raw = cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
@@ -286,6 +303,7 @@ def _refine_missing_fourth_corner(gray, corners, missing_idx, width, height, pix
 
 
 def align(image,template):
+    image = _to_uint8(image)
     gray = _ensure_gray(image)
     bitonal = _bitonal_image(gray)
     width,height=dimensions(template)
@@ -361,6 +379,7 @@ def align(image,template):
 
 
 def manual_align(image,template,corners):
+    image = _to_uint8(image)
     if not isinstance(corners,list) or len(corners)!=4:raise ValueError('请按左上、右上、右下、左下顺序选择四点')
     ih,iw=image.shape[:2]
     try:points=np.array([[p['x'],p['y']] for p in corners],dtype=np.float32)
@@ -423,6 +442,7 @@ def normalize_scan(image, template, side):
 
 def _bitonal_image(image):
     """Inspect the source levels before alignment interpolates black and white pixels."""
+    image = _to_uint8(image)
     step = max(1, min(image.shape[:2]) // 600)
     sample = np.ascontiguousarray(image[::step, ::step])
     # Compatible sheets can also supply a color image.
@@ -1149,6 +1169,7 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
 
 
 def recognize(image, template, side, corners=None):
+    image = _to_uint8(image)
     bitonal = _bitonal_image(image)
     if compatible_omr.profile(template):
         normalized = compatible_omr.normalize(image, template, side, corners)

@@ -272,13 +272,16 @@ def issues(template,complete=False,*,require_answers=True):
                     errors.append(label+'插图位置或尺寸无效')
         if q.get('type')!='subjective':
             answers=q.get('answer',[]);count=q.get('options',4)
+            rule=q.get('rule') if q.get('rule') is not None else {'mode':'exact'}
+            is_single_any_of = q.get('type')=='single' and isinstance(rule,dict) and rule.get('mode')=='any_of'
             if type(count) is not int or count not in (3,4,5,6,7):errors.append(label+'选项数量应为3至7项')
             elif not isinstance(answers,list) or any(not isinstance(a,str) or a not in 'ABCDEFG'[:count] or len(a)!=1 for a in answers):errors.append(label+'标准答案含无效选项')
-            elif len(set(answers))!=len(answers) or (q.get('type')=='single' and len(answers)>1):errors.append(label+'标准答案重复或单选题设置了多个答案')
+            elif len(set(answers))!=len(answers):errors.append(label+'标准答案重复')
+            elif q.get('type')=='single' and len(answers)>1 and not is_single_any_of:errors.append(label+'单选题未开启异常模式时只能设置一个标准答案')
             elif complete and require_answers and not answers:errors.append(label+'请设置标准答案')
-            rule=q.get('rule') if q.get('rule') is not None else {'mode':'exact'}
-            if not isinstance(rule,dict) or rule.get('mode','exact') not in ('exact','partial','per_option','proportional','tiered'):errors.append(label+'给分规则无效')
+            if not isinstance(rule,dict) or rule.get('mode','exact') not in ('exact','any_of','partial','per_option','proportional','tiered'):errors.append(label+'给分规则无效')
             else:
+                if rule.get('mode')=='any_of' and q.get('type')!='single':errors.append(label+'异常模式（任一答案给分）仅适用于单选题')
                 if rule.get('wrong_action','deduct') not in ('deduct','zero'):errors.append(label+'错选处理应为扣分或整题归零')
                 if rule.get('rounding','exact') not in ('exact','floor_half','floor_int','round_half','round_int'):errors.append(label+'比例给分取整方式无效')
                 allowed={'mode','partial_points','correct_points','wrong_penalty','wrong_action','rounding','scores'}

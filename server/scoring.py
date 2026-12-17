@@ -8,12 +8,24 @@ def cents(value):
     return int((amount * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
+def objective_is_correct(selected, answer, rule=None):
+    selected, answer = set(selected), set(answer)
+    if not answer:
+        return False
+    mode = (rule or {}).get('mode', 'exact')
+    if mode == 'any_of':
+        return len(selected) == 1 and selected <= answer
+    return selected == answer
+
+
 def objective_score(selected, answer, maximum, rule=None):
     selected, answer = set(selected), set(answer)
     rule = rule or {'mode': 'exact'}
     maximum = cents(maximum)
     if rule.get('mode','exact') == 'exact':
         return maximum if selected == answer else 0
+    if rule['mode'] == 'any_of':
+        return maximum if answer and len(selected) == 1 and selected <= answer else 0
     if rule['mode'] == 'partial':
         if selected - answer:
             return 0

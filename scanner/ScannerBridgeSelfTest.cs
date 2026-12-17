@@ -626,6 +626,7 @@ internal static class ScannerBridgeSelfTest
             Check(queue.LatestJpegSample(first,"project","group","template",batch.Id)?.CaptureId==page.CaptureId,"Current template's sample was not found.");
             Check(queue.LatestJpegSample(second,"project","group","template",batch.Id)==null,"Another server's sample leaked across scopes.");
             CheckQualityCornerFallback();
+            await CheckSpoolWriteFailureAndRecovery(settingsRoot);
         }
         finally{Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();System.IO.Directory.Delete(settingsRoot,true);}
         int? count=null;
@@ -697,6 +698,226 @@ internal static class ScannerBridgeSelfTest
             var rep = QualityInspector.Inspect(missing, batch, "front", opts);
             Check(!rep.Passed && rep.Corners == 3 && rep.Issues.Contains("missing_markers") && rep.Summary.Contains("TR"),
                 "Missing TR corner was not reliably rejected with TR diagnostic: " + rep.Summary);
+        }
+    }
+
+    private static async Task CheckSpoolWriteFailureAndRecovery(string settingsRoot)
+    {
+        static (string Path, string Sha256) WriteSpoolPage(string spoolDir, int ordinal)
+        {
+            var fileName = $"{ordinal:D6}_{Guid.NewGuid():N}.png";
+            var fullPath = Path.Combine(spoolDir, fileName);
+            using var bmp = new System.Drawing.Bitmap(48, 64, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            bmp.SetPixel(ordinal % 48, (ordinal / 48) % 64, System.Drawing.Color.FromArgb(10 + (ordinal * 5) % 200, 30, 60));
+            bmp.Save(fullPath, System.Drawing.Imaging.ImageFormat.Png);
+            using var stream = File.OpenRead(fullPath);
+            var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+            return (fullPath, sha);
+        }
+
+        // Case A: Write failure on page 3 while fast producer tries to push 40 pages (> 32 bounded channel).
+        // Must cancel promptly without deadlock, keep every un-ingested spool file on disk, and recover all on restart.
+        {
+            var root = Path.Combine(settingsRoot, "spool-fail-backpressure");
+            var queue = new LocalQueue(root);
+            const string server = "https://spool-a.example/api/v1/";
+            var anchor = new BatchRow
+            {
+                Id = Guid.NewGuid().ToString(),
+                LocalGroupId = OnlineWorkspace.PoolScopeKey("card-a"),
+                ServerUrl = server,
+                ProjectId = "proj-a",
+                GroupId = "card-a",
+                TemplateId = "tpl-a",
+                TemplateRevision = 1,
+                ConfigSha256 = "cfg-a",
+                Paper = "A3",
+                Sides = 2,
+                CaptureMode = "duplex",
+                DuplexFirstSide = "front",
+                BackOrder = "same",
+                Label = "写盘故障验证A",
+                TemplateJson = """{"layout_version":3,"sides":2}""",
+            };
+            queue.AddBatch(anchor);
+            queue.SaveDesktopBatch(anchor);
+
+            var spoolDir = Path.Combine(root, "spool", Guid.NewGuid().ToString("N"));
+            var expectedShas = new List<string>();
+            var ingestCalls = 0;
+            var producerCancelled = false;
+
+            using (var controller = new DesktopController(queue, selfTest: true))
+            {
+                try
+                {
+                    var runTask = controller.CaptureSpoolStreamAsync(
+                        anchor,
+                        new ScanCaptureSettings(),
+                        "auto",
+                        resumeInScope: true,
+                        spoolDir,
+                        async (onPageFile, stopToken) =>
+                        {
+                            for (var i = 1; i <= 40; i++)
+                            {
+                                if (stopToken.IsCancellationRequested)
+                                {
+                                    producerCancelled = true;
+                                    return false;
+                                }
+                                var (path, sha) = WriteSpoolPage(spoolDir, i);
+                                expectedShas.Add(sha);
+                                try
+                                {
+                                    await onPageFile(path).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    producerCancelled = true;
+                                    return false;
+                                }
+                            }
+                            return true;
+                        },
+                        ingestFile: (session, side, path, defer, quality) =>
+                        {
+                            var n = Interlocked.Increment(ref ingestCalls);
+                            if (n >= 3) throw new IOException("Simulated disk full");
+                            return queue.AddPageFromFile(session, side, path, defer, quality);
+                        });
+
+                    var error = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(error is not null && error.Contains("Simulated disk full", StringComparison.Ordinal),
+                        "Disk write failure was not surfaced to capture caller: " + (error ?? "<null>"));
+                    Check(producerCancelled && expectedShas.Count < 40,
+                        $"Producer did not stop promptly on ingest write failure (emitted {expectedShas.Count}/40).");
+                    Check(Directory.Exists(spoolDir) && File.Exists(Path.Combine(spoolDir, "spool-session.json")),
+                        "Spool directory or manifest was prematurely deleted after write failure.");
+                    var remainingFiles = Directory.GetFiles(spoolDir, "*.png");
+                    Check(remainingFiles.Length == expectedShas.Count - 2,
+                        $"Expected {expectedShas.Count - 2} preserved spool PNGs, found {remainingFiles.Length}.");
+                }
+                finally
+                {
+                    await controller.Close();
+                }
+            }
+
+            // Simulate full application restart: constructor must auto-recover all preserved spool files cleanly.
+            var reopenedQueue = new LocalQueue(root);
+            using (var restarted = new DesktopController(reopenedQueue, selfTest: true))
+            {
+                try
+                {
+                    Check(!Directory.Exists(spoolDir), "Recovered spool directory was not cleaned up after all images were ingested.");
+                    var batches = reopenedQueue.Batches(server, "proj-a").OrderBy(b => b.CreatedAt).ToArray();
+                    var recoveredPages = batches.SelectMany(b => reopenedQueue.Pages(b.Id)).ToArray();
+                    Check(recoveredPages.Length == expectedShas.Count,
+                        $"Restart recovery lost pages: expected {expectedShas.Count}, got {recoveredPages.Length}.");
+                    var recoveredShas = recoveredPages.Select(p => p.Sha256).ToHashSet(StringComparer.Ordinal);
+                    Check(expectedShas.All(sha => recoveredShas.Contains(sha)),
+                        "Restart recovery altered or missed one or more spooled page checksums.");
+                    Check(recoveredPages.All(p => File.Exists(p.Path)),
+                        "One or more recovered page files do not exist in queue storage.");
+                }
+                finally
+                {
+                    await restarted.Close();
+                }
+            }
+        }
+
+        // Case B: Mid-duplex write failure on page 2 (back face of sheet 1).
+        // Sheet 1 must stay open while back face remains in spool; restart completes sheet 1 with exact front+back pairing.
+        {
+            var root = Path.Combine(settingsRoot, "spool-fail-mid-duplex");
+            var queue = new LocalQueue(root);
+            const string server = "https://spool-b.example/api/v1/";
+            var anchor = new BatchRow
+            {
+                Id = Guid.NewGuid().ToString(),
+                LocalGroupId = OnlineWorkspace.PoolScopeKey("card-b"),
+                ServerUrl = server,
+                ProjectId = "proj-b",
+                GroupId = "card-b",
+                TemplateId = "tpl-b",
+                TemplateRevision = 1,
+                ConfigSha256 = "cfg-b",
+                Paper = "A3",
+                Sides = 2,
+                CaptureMode = "duplex",
+                DuplexFirstSide = "front",
+                BackOrder = "same",
+                Label = "写盘故障验证B",
+                TemplateJson = """{"layout_version":3,"sides":2}""",
+            };
+            queue.AddBatch(anchor);
+            queue.SaveDesktopBatch(anchor);
+
+            var spoolDir = Path.Combine(root, "spool", Guid.NewGuid().ToString("N"));
+            var shas = new List<string>();
+            var calls = 0;
+
+            using (var controller = new DesktopController(queue, selfTest: true))
+            {
+                try
+                {
+                    var err = await controller.CaptureSpoolStreamAsync(
+                        anchor,
+                        new ScanCaptureSettings(),
+                        "auto",
+                        resumeInScope: true,
+                        spoolDir,
+                        async (onPageFile, stopToken) =>
+                        {
+                            for (var i = 1; i <= 4; i++)
+                            {
+                                var (path, sha) = WriteSpoolPage(spoolDir, i);
+                                shas.Add(sha);
+                                await onPageFile(path).ConfigureAwait(false);
+                            }
+                            return true;
+                        },
+                        ingestFile: (session, side, path, defer, quality) =>
+                        {
+                            var n = Interlocked.Increment(ref calls);
+                            if (n == 2) throw new IOException("Simulated mid-duplex move error");
+                            return queue.AddPageFromFile(session, side, path, defer, quality);
+                        }).WaitAsync(TimeSpan.FromSeconds(5));
+
+                    Check(err is not null && err.Contains("Simulated mid-duplex move error", StringComparison.Ordinal),
+                        "Mid-duplex write error was not reported.");
+                    var savedAnchor = queue.FindBatch(anchor.Id, server)!;
+                    Check(savedAnchor.Error != "双面缺页，请核对原图" && queue.Pages(anchor.Id).Count == 1,
+                        "Mid-duplex failure prematurely marked sheet 1 incomplete instead of awaiting spool recovery.");
+                }
+                finally
+                {
+                    await controller.Close();
+                }
+            }
+
+            var reopenedQueue = new LocalQueue(root);
+            using (var restarted = new DesktopController(reopenedQueue, selfTest: true))
+            {
+                try
+                {
+                    Check(!Directory.Exists(spoolDir), "Mid-duplex spool directory was not removed after full recovery.");
+                    var sheet1Pages = reopenedQueue.Pages(anchor.Id);
+                    Check(sheet1Pages.Count == 2
+                        && sheet1Pages.Any(p => p.Side == "front" && p.Sha256 == shas[0])
+                        && sheet1Pages.Any(p => p.Side == "back" && p.Sha256 == shas[1]),
+                        "Restart recovery did not pair recovered back face into sheet 1.");
+                    var totalPages = reopenedQueue.Batches(server, "proj-b").SelectMany(b => reopenedQueue.Pages(b.Id)).ToArray();
+                    Check(totalPages.Length == shas.Count && shas.All(s => totalPages.Any(p => p.Sha256 == s)),
+                        "Mid-duplex restart recovery lost pages.");
+                }
+                finally
+                {
+                    await restarted.Close();
+                }
+            }
         }
     }
 }

@@ -13,7 +13,7 @@ from .omr import dimensions
 from .review_images import manifest_for, proxy_for
 from .scan_files import normalized_relative
 from .school import entity_school_tags, school_tag_names, student_view
-from .scoring import objective_score
+from .scoring import objective_is_correct, objective_score
 from .storage import expected_hash
 
 router = APIRouter(prefix='/api/v1')
@@ -227,7 +227,7 @@ def _build_objective_review(
                     st['score_sum_cents'] += cents
                     pts = cents / 100
                     score_map[qid] = pts
-                    if sorted(eff_sel) == sorted(answer):
+                    if objective_is_correct(eff_sel, answer, score_item.get('rule')):
                         st['correct_count'] += 1
                     else:
                         wrong_count += 1

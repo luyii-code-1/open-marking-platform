@@ -5,12 +5,13 @@ import { compareQuestionNumbers, formatQuestionRanges, parseFlexibleQuestionNumb
 export const answerLetters = 'ABCDEFG'
 export { parseQuestionNumbers, formatQuestionRanges }
 
-export function parseAnswer(question: Pick<Question, 'number' | 'type' | 'options'>, input: string, allowEmpty = true) {
+export function parseAnswer(question: Pick<Question, 'number' | 'type' | 'options' | 'rule'>, input: string, allowEmpty = true) {
   const value = input.trim().toUpperCase()
   if (!value && allowEmpty) return []
   if (!value || [...value].some(letter => !answerLetters.slice(0, question.options).includes(letter))) throw new Error(`第${question.number}题只能填写 ${answerLetters.slice(0, question.options)} 中的选项`)
   if (new Set(value).size !== value.length) throw new Error(`第${question.number}题答案重复`)
-  if (question.type === 'single' && value.length !== 1) throw new Error(`第${question.number}题是单选题，只能填写一个答案`)
+  const allowMultiSingle = question.type === 'single' && String(question.rule?.mode || 'exact') === 'any_of'
+  if (question.type === 'single' && !allowMultiSingle && value.length !== 1) throw new Error(`第${question.number}题是单选题，未开启异常模式时只能填写一个答案`)
   return [...value].sort()
 }
 
@@ -36,7 +37,7 @@ export function applyAnswers(questions: Question[], input: string) {
     }
     if (answers.size !== objective.length) throw new Error(`需要${objective.length}题答案，当前仅匹配${answers.size}题`)
   } else {
-    const values = /^[A-G]+$/.test(source) && objective.every(q => q.type === 'single') ? [...source] : source.split(/[\s,，;；]+/).filter(Boolean)
+    const values = /^[A-G]+$/.test(source) && objective.every(q => q.type === 'single' && String(q.rule?.mode || 'exact') !== 'any_of') ? [...source] : source.split(/[\s,，;；]+/).filter(Boolean)
     if (values.length !== objective.length) throw new Error(`需要${objective.length}题答案，当前有${values.length}项；多选题答案请用空格或换行分隔`)
     objective.forEach((q, index) => answers.set(q.id, parseAnswer(q, values[index], false)))
   }

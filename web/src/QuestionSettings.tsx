@@ -158,7 +158,7 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
           </Space>
         </Form.Item>
       ) : <><div className="editor-form-grid"><Form.Item label="题号" extra="支持 1、1.1 或 26(1)"><Input value={numberDraft} onChange={e => setNumberDraft(e.target.value)} onBlur={() => commitQuestionNumber(numberDraft)} onPressEnter={() => commitQuestionNumber(numberDraft)} /></Form.Item><Form.Item label="分值" extra={q.scoring_points?.length ? '由得分点合计' : undefined}><InputNumber disabled={!!q.scoring_points?.length} min={0.01} precision={2} value={q.points} onChange={points => points !== null && onChange({ points })} /></Form.Item></div>
-      {!q.print_parts&&<Form.Item label="题型"><TagPicker compact disabled={readOnly} value={q.type} options={[{ label: '单选题', value: 'single' }, { label: '多选题', value: 'multiple' }, { label: '主观题', value: 'subjective' }]} onChange={type => type && onChange({ type, answer: [], ...(type === 'subjective' ? { show_number: q.show_number ?? false, style: q.style || 'line', line_fill: true, line_spacing: 8.5, choice_group: undefined, shared_choice_frame: undefined, choice_style: undefined } : { scoring_points: undefined }) })} /></Form.Item>}
+      {!q.print_parts&&<Form.Item label="题型"><TagPicker compact disabled={readOnly} value={q.type} options={[{ label: '单选题', value: 'single' }, { label: '多选题', value: 'multiple' }, { label: '主观题', value: 'subjective' }]} onChange={type => type && onChange({ type, answer: [], ...(type === 'subjective' ? { show_number: q.show_number ?? false, style: q.style || 'line', line_fill: true, line_spacing: 8.5, choice_group: undefined, shared_choice_frame: undefined, choice_style: undefined } : { scoring_points: undefined, ...(type === 'multiple' && String(q.rule?.mode || 'exact') === 'any_of' ? { rule: { mode: 'exact' } } : type === 'single' && !['exact', 'any_of'].includes(String(q.rule?.mode || 'exact')) ? { rule: { mode: 'exact' } } : {}) }) })} /></Form.Item>}
       </>}
       {q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length && (
         <Form.Item label="大题内得分点（分步给分）">
@@ -206,7 +206,10 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
             answer={q.answer}
             questionType={q.type === 'multiple' ? 'multiple' : 'single'}
             readOnly={readOnly}
-            onChange={nextRule => onChange({ rule: nextRule })}
+            onChange={nextRule => onChange({
+              rule: nextRule,
+              ...(q.type === 'single' && nextRule.mode !== 'any_of' && q.answer.length > 1 ? { answer: q.answer.slice(0, 1) } : {}),
+            })}
           />
         </Form.Item>
         <Button type="link" className="table-name-link" onClick={() => { setRuleText(JSON.stringify(rule, null, 2)); setRuleOpen(true) }}>高级给分规则</Button>
@@ -354,6 +357,6 @@ export function QuestionSettings({ template, question: q, open, readOnly, onClos
       </div>
     )}
     <Popconfirm title={`删除第 ${q.number} 题及其答题区域？`} onConfirm={onDelete}><Button className="question-delete" disabled={readOnly} danger icon={<DeleteOutlined />}>删除本题</Button></Popconfirm>
-    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule });setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode 支持 exact、proportional（取整 rounding）、tiered（分档 scores）、partial（漏选 partial_points）与 per_option（correct_points、wrong_penalty、wrong_action）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
+    <Modal title="高级给分规则" open={ruleOpen} onCancel={() => setRuleOpen(false)} onOk={async () => { try { const rule = JSON.parse(ruleText); if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('规则须为JSON对象');const checked=await request<{valid:boolean;issues:string[]}>('/templates/check',{method:'POST',body:JSON.stringify({name:'规则校验',paper:'A4',sides:1,questions:[{...q,rule,regions:q.regions.length?q.regions:[{page:1,x:12,y:100,width:60,height:10}]}]})});if(!checked.valid)throw new Error(checked.issues.join('；'));onChange({ rule, ...(q.type === 'single' && String(rule.mode || 'exact') !== 'any_of' && q.answer.length > 1 ? { answer: q.answer.slice(0, 1) } : {}) });setRuleOpen(false) } catch (e) { message.error((e as Error).message) } }}><Typography.Paragraph>mode 支持 exact、any_of（单选异常多答任一给分）、proportional（取整 rounding）、tiered（分档 scores）、partial（漏选 partial_points）与 per_option（correct_points、wrong_penalty、wrong_action）。</Typography.Paragraph><Input.TextArea rows={12} value={ruleText} onChange={event => setRuleText(event.target.value)} className="code-input" /></Modal>
   </Drawer>
 }

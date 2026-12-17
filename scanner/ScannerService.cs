@@ -108,37 +108,49 @@ public sealed class ScannerService : IDisposable
             FullMode = BoundedChannelFullMode.Wait,
         });
         using var encodeLimit = new SemaphoreSlim(2, 2);
+        using var encodeAbort = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        var pageIndex = 0;
 
         var emitter = Task.Run(async () =>
         {
-            await foreach (var saveTask in encodeQueue.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+            try
             {
-                var fileName = await saveTask.ConfigureAwait(false);
-                if (!cancel.IsCancellationRequested)
+                await foreach (var saveTask in encodeQueue.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
                 {
-                    await onPageSaved(fileName).ConfigureAwait(false);
+                    var fileName = await saveTask.ConfigureAwait(false);
+                    if (!encodeAbort.IsCancellationRequested)
+                    {
+                        await onPageSaved(fileName).ConfigureAwait(false);
+                    }
+                    else if (cancel.IsCancellationRequested)
+                    {
+                        try { File.Delete(Path.Combine(outputDirectory, fileName)); }
+                        catch { }
+                    }
                 }
-                else
-                {
-                    try { File.Delete(Path.Combine(outputDirectory, fileName)); }
-                    catch { }
-                }
+            }
+            catch
+            {
+                try { encodeAbort.Cancel(); } catch (ObjectDisposedException) { }
+                throw;
             }
         });
 
         Exception? scanError = null;
         try
         {
-            await foreach (var scanned in _controller.Scan(options, cancel).ConfigureAwait(false))
+            await foreach (var scanned in _controller.Scan(options, encodeAbort.Token).ConfigureAwait(false))
             {
-                if (cancel.IsCancellationRequested)
+                if (encodeAbort.IsCancellationRequested)
                 {
                     scanned.Dispose();
                     continue;
                 }
                 var owned = scanned;
-                var fileName = Guid.NewGuid().ToString("N") + ".png";
+                var ordinal = Interlocked.Increment(ref pageIndex);
+                var fileName = $"{ordinal:D6}_{Guid.NewGuid():N}.png";
                 var finalPath = Path.Combine(outputDirectory, fileName);
+                var partPath = finalPath + ".part";
                 var saveTask = Task.Run(async () =>
                 {
                     await encodeLimit.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -146,21 +158,35 @@ public sealed class ScannerService : IDisposable
                     {
                         using (owned)
                         {
-                            owned.Save(finalPath, ImageFileFormat.Png);
+                            owned.Save(partPath, ImageFileFormat.Png);
                         }
+                        File.Move(partPath, finalPath, overwrite: true);
                         return fileName;
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                        throw;
                     }
                     finally
                     {
                         encodeLimit.Release();
                     }
                 });
-                await encodeQueue.Writer.WriteAsync(saveTask, CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    await encodeQueue.Writer.WriteAsync(saveTask, encodeAbort.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (encodeAbort.IsCancellationRequested)
+                {
+                    _ = saveTask.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
+                    break;
+                }
             }
         }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        catch (OperationCanceledException) when (encodeAbort.IsCancellationRequested)
         {
-            // Normal graceful stop after TWAIN finishes TransferReady(CancelAll=true) -> SourceDisabled.
+            // Normal graceful stop or downstream encode/write abort after TWAIN finishes CancelAll.
         }
         catch (Exception ex)
         {

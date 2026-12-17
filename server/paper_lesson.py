@@ -162,7 +162,8 @@ def class_questions(db,questions,rows,submissions,template,holds,grade_averages=
                 if option in buckets:buckets[option].append(row['name'])
             if actual.get('answer'):
                 graded+=1
-                correct+=selected==set(actual['answer'])
+                from .scoring import objective_is_correct
+                correct+=objective_is_correct(selected,actual['answer'],actual.get('rule'))
         ratio=score_ratio(values,q['points'])
         grade_ratio=(grade_ratios or {}).get(q['id'])
         sec = question_section(template, q)

@@ -7,6 +7,7 @@ import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { objectiveReviewPath } from './examNavigation'
 import { request, requestBlob, send, useResource, type Row } from './api'
+import { formatObjectiveAnswer, isObjectiveCorrect, isSingleAnomalyRule } from './objectiveScoring'
 import { validatePage } from './reviewImages'
 
 type SheetPageItem = {
@@ -426,8 +427,8 @@ function StudentObjectiveDrawer({
                 },
                 {
                   title: '标准答案',
-                  width: 76,
-                  render: (_, q) => q.answer?.length ? <Tag color="green">{q.answer.join('')}</Tag> : <Tag>未设</Tag>,
+                  width: 84,
+                  render: (_, q) => q.answer?.length ? <Tag color={isSingleAnomalyRule(q.rule) ? 'orange' : 'green'}>{formatObjectiveAnswer(q.answer, q.rule)}</Tag> : <Tag>未设</Tag>,
                 },
                 {
                   title: '原读',
@@ -978,7 +979,7 @@ export function ObjectiveReview({
                               const ans: string[] = q.answer || []
                               const sc = r.scores?.[q.id]
                               const isOverride = q.id in (r.overrides || {})
-                              const isCorrect = ans.length > 0 && eff.join(',') === [...ans].sort().join(',')
+                              const isCorrect = isObjectiveCorrect(eff, ans, q.rule)
                               return (
                                 <div
                                   key={q.id}
@@ -1011,7 +1012,7 @@ export function ObjectiveReview({
                                   </div>
                                   {ans.length > 0 && (
                                     <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                      标准答案：{ans.join('')}
+                                      标准答案：{formatObjectiveAnswer(ans, q.rule)}{isSingleAnomalyRule(q.rule) && ans.length > 1 ? '（任一）' : ''}
                                     </Typography.Text>
                                   )}
                                 </div>
@@ -1097,12 +1098,12 @@ export function ObjectiveReview({
                     scroll={{ x: 'max-content' }}
                     columns={[
                       { title: '题号', dataIndex: 'number' },
-                      { title: '题型', dataIndex: 'type', render: t => (t === 'single' ? '单选' : '多选') },
+                      { title: '题型', dataIndex: 'type', render: (t, q) => (t === 'single' ? (isSingleAnomalyRule(q.rule) ? '单选（异常多答）' : '单选') : '多选') },
                       { title: '满分', dataIndex: 'points', align: 'right' },
                       {
                         title: '标准答案',
                         dataIndex: 'answer',
-                        render: (ans: string[]) => (ans?.length ? <Tag color="green">{ans.join('')}</Tag> : <Tag>未设</Tag>),
+                        render: (ans: string[], q) => (ans?.length ? <Tag color={isSingleAnomalyRule(q.rule) ? 'orange' : 'green'}>{formatObjectiveAnswer(ans, q.rule)}</Tag> : <Tag>未设</Tag>),
                       },
                       { title: '有效人数', dataIndex: 'analyzed', align: 'right' },
                       { title: '正确率', dataIndex: 'correct_rate', align: 'right', render: v => (v == null ? '—' : `${v}%`) },

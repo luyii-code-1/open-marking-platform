@@ -321,10 +321,10 @@ public sealed partial class LocalQueue
         return new PageRow { CaptureId = captureId, BatchId = batch.Id, Side = side, Sequence = sequence, Path = original, Sha256 = sha, QualityJson = quality, JpegQuality = jpegQuality, Status = report.Passed ? "pending" : "blocked", Error = report.Passed ? "" : report.Summary, CreatedAt = capturedAt };
     }
 
-    public PageRow AddPageFromFile(BatchRow batch, string side, string sourceFilePath, bool deferInspection = true, int jpegQuality = 80)
+    public PageRow AddPageFromFile(BatchRow batch, string side, string sourceFilePath, bool deferInspection = true, int jpegQuality = 80, bool allowFrozenRecovery = false)
     {
         ScanCaptureSettings.CheckJpegQuality(jpegQuality);
-        if (batch.Status != "open") throw new InvalidOperationException("当前扫描单元已关闭或冻结。");
+        if (batch.Status != "open" && !(allowFrozenRecovery && batch.Status == "frozen")) throw new InvalidOperationException("当前扫描单元已关闭或冻结。");
         var automatic = side == "auto";
         if ((automatic && batch.CaptureMode != "duplex") || (!automatic && batch.CaptureMode == "duplex")) throw new InvalidOperationException("采集方式与题卡模式不一致。");
         if (automatic && (batch.Sides != 2 || batch.BackOrder != "same")) throw new InvalidOperationException("自动双面要求双面题卡及同序配对。");
@@ -370,8 +370,29 @@ public sealed partial class LocalQueue
             }
             tx.Commit();
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
-        File.Move(sourceFilePath, original, overwrite: true);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+            File.Move(sourceFilePath, original, overwrite: true);
+        }
+        catch
+        {
+            // If moving out of spool failed while sourceFilePath is still intact and destination was not written,
+            // roll back the reserved placeholder DB row so restart spool recovery re-ingests cleanly without ghost rows.
+            if (File.Exists(sourceFilePath) && !File.Exists(original))
+            {
+                try
+                {
+                    using var cleanup = db.CreateCommand();
+                    cleanup.CommandText = "DELETE FROM pages WHERE capture_id=$id AND batch_id=$batch AND capture_state<>''";
+                    cleanup.Parameters.AddWithValue("$id", captureId);
+                    cleanup.Parameters.AddWithValue("$batch", batch.Id);
+                    cleanup.ExecuteNonQuery();
+                }
+                catch { }
+            }
+            throw;
+        }
         string sha;
         using (var file = File.OpenRead(original))
         {
