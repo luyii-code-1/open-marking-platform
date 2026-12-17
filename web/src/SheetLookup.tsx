@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { DeleteOutlined, EditOutlined, EyeOutlined, IdcardOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, App, Card, Form, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd'
+import { Alert, App, Card, Form, Input, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
 import { MultipleRecordSelect } from './RecordSelect'
-import { announceChanges, send, useResource, type Row } from './api'
+import { announceChanges, request, send, useResource, type Row } from './api'
 import { ErrorNotice } from './EntityTable'
 import { FullscreenSheetModal, type LazySheetPage } from './LazySheetModal'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
@@ -61,6 +61,54 @@ export function SheetLookup({
   const [candidateInput, setCandidateInput] = useState('')
   const [candidateReason, setCandidateReason] = useState('')
   const [savingCandidate, setSavingCandidate] = useState(false)
+  const [candidateSearch, setCandidateSearch] = useState('')
+  const [candidateChoices, setCandidateChoices] = useState<Row[]>([])
+  const [candidateChoice, setCandidateChoice] = useState<Row | null>(null)
+  const [candidateCheck, setCandidateCheck] = useState<Row | null>(null)
+  const [candidateLoading, setCandidateLoading] = useState(false)
+  const [candidateChecking, setCandidateChecking] = useState(false)
+  const [candidateError, setCandidateError] = useState('')
+
+  useEffect(() => {
+    if (!candidateTarget || !candidateSearch.trim()) {
+      setCandidateChoices([])
+      setCandidateLoading(false)
+      return
+    }
+    let cancelled = false
+    setCandidateChoices([])
+    setCandidateLoading(true)
+    setCandidateError('')
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ q: candidateSearch.trim(), limit: '30' })
+        const value = await request<{ items: Row[] }>(`/paper-workbench/groups/${candidateTarget.group_id}/students?${params}`)
+        if (!cancelled) setCandidateChoices(value.items)
+      } catch (e) {
+        if (!cancelled) setCandidateError((e as Error).message)
+      } finally {
+        if (!cancelled) setCandidateLoading(false)
+      }
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [candidateTarget, candidateSearch])
+
+  useEffect(() => {
+    setCandidateCheck(null)
+    if (!candidateTarget || !candidateChoice) {
+      setCandidateChecking(false)
+      return
+    }
+    let cancelled = false
+    setCandidateChecking(true)
+    setCandidateError('')
+    const params = new URLSearchParams({ candidate_number: candidateInput, exclude_submission_id: candidateTarget.id })
+    void request<Row>(`/paper-workbench/groups/${candidateTarget.group_id}/check-candidate?${params}`)
+      .then(value => { if (!cancelled) setCandidateCheck(value) })
+      .catch(e => { if (!cancelled) setCandidateError((e as Error).message) })
+      .finally(() => { if (!cancelled) setCandidateChecking(false) })
+    return () => { cancelled = true }
+  }, [candidateTarget, candidateChoice, candidateInput])
 
   useEffect(() => {
     setTerm(initialQuery)
@@ -121,7 +169,8 @@ export function SheetLookup({
   }
 
   async function saveCandidateNumber() {
-    if (!candidateTarget || savingCandidate) return
+    if (!candidateTarget || savingCandidate || candidateChecking || !candidateChoice
+      || candidateCheck?.status !== 'available' || candidateCheck.student?.id !== candidateChoice.id) return
     const nextCandidate = candidateInput.trim()
     if (!/^\d+$/.test(nextCandidate)) {
       message.warning('请输入纯数字准考证号')
@@ -133,6 +182,9 @@ export function SheetLookup({
         `/submissions/${candidateTarget.id}/candidate-number`,
         {
           candidate_number: nextCandidate,
+          target_student_id: candidateChoice.id,
+          expected_candidate_number: candidateTarget.candidate_number || '',
+          ...(candidateTarget.student_id ? { expected_student_id: candidateTarget.student_id } : {}),
           reason: candidateReason.trim() || '在答题卡查询中修改准考证号并重绑考生',
         },
         'PUT',
@@ -140,10 +192,11 @@ export function SheetLookup({
       setCandidateTarget(null)
       setCandidateInput('')
       setCandidateReason('')
-      announceChanges(['submissions', 'pages', 'rosters', 'exceptions', 'results', 'review-progress'])
+      announceChanges(['submissions', 'pages', 'rosters', 'groups', 'analysis', 'dashboard', 'exceptions', 'results', 'tasks', 'review-progress'])
       await result.reload()
       const displayName = updated?.student_name || updated?.student_snapshot?.name || nextCandidate
-      message.success(`已将题卡重新绑定至「${displayName}（${nextCandidate}）」`)
+      const released = updated?.released_student
+      message.success(`题卡已归入「${displayName}（${nextCandidate}）」${released?.status === 'unscanned' ? `，${released.name}已恢复未扫描` : ''}`)
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -325,7 +378,11 @@ export function SheetLookup({
                     <ListActionButton
                       onClick={() => {
                         setCandidateTarget(row)
-                        setCandidateInput(String(row.candidate_number || ''))
+                        setCandidateInput('')
+                        setCandidateSearch('')
+                        setCandidateChoice(null)
+                        setCandidateCheck(null)
+                        setCandidateError('')
                         setCandidateReason('')
                       }}
                     >
@@ -375,13 +432,15 @@ export function SheetLookup({
       />
 
       <Modal
-        title="修改准考证号并重绑考生"
+        title="快捷改号 · 更正题卡归属"
         open={!!candidateTarget}
         confirmLoading={savingCandidate}
         maskClosable={!savingCandidate}
         closable={!savingCandidate}
         keyboard={!savingCandidate}
-        okText="保存并重绑考生"
+        okText="确认题卡归属"
+        okButtonProps={{ disabled: !candidateChoice || candidateChecking || candidateCheck?.status !== 'available'
+          || candidateCheck.student?.id !== candidateChoice.id || candidateChoice.id === candidateTarget?.student_id }}
         onCancel={() => {
           if (!savingCandidate) setCandidateTarget(null)
         }}
@@ -395,7 +454,7 @@ export function SheetLookup({
               message={`当前绑定：${candidateTarget.name || '未匹配姓名'}（${candidateTarget.candidate_number || '无考号'}）`}
               description={[
                 [candidateTarget.grade, candidateTarget.class_name, candidateTarget.subject, candidateTarget.card].filter(Boolean).join(' · '),
-                '修改准考证号后将自动匹配对应考生，已有主观题评分与客观题识读同步归属新考生；若目标考生在本科目已有答卷则会拦截提示。',
+                '选择实际作答考生后，整份题卡连同识读、评分转归该考生。原考生释放这份题卡的扫描占位，保留应考名单；本科目没有其他答卷时恢复未扫描。',
               ].filter(Boolean).join(' — ')}
               action={
                 !purged && candidateTarget.image_status === 'available' && candidateTarget.pages?.length ? (
@@ -406,17 +465,50 @@ export function SheetLookup({
               }
             />
             <Form layout="vertical">
-              <Form.Item label="新准考证号" required>
-                <Input
-                  value={candidateInput}
+              <Form.Item label="实际作答考生" required>
+                <Select
+                  showSearch
+                  allowClear
+                  filterOption={false}
+                  value={candidateChoice?.id}
                   disabled={savingCandidate}
-                  placeholder="请输入正确的数字准考证号"
-                  maxLength={32}
+                  loading={candidateLoading}
+                  placeholder="输入姓名或准考证号，选择实际作答考生"
+                  notFoundContent={candidateLoading ? '正在查询考生…' : candidateSearch ? '未找到匹配考生' : '请输入姓名或准考证号'}
+                  options={[...new Map([...(candidateChoice ? [candidateChoice] : []), ...candidateChoices].map(row => [row.id, row])).values()].map(row => ({
+                    value: row.id,
+                    label: `${row.name}（${row.candidate_number}） · ${row.class_name || '未分班'} · ${row.occupancy === 'none' ? '未扫描' : '已有答卷'}`,
+                  }))}
                   autoFocus
-                  onChange={e => setCandidateInput(e.target.value.replace(/\s+/g, ''))}
-                  onPressEnter={() => void saveCandidateNumber()}
+                  onSearch={value => {
+                    setCandidateSearch(value)
+                    if (value) {
+                      setCandidateChoice(null)
+                      setCandidateInput('')
+                      setCandidateCheck(null)
+                    }
+                  }}
+                  onChange={id => {
+                    const choice = candidateChoices.find(row => row.id === id) || (candidateChoice?.id === id ? candidateChoice : null)
+                    setCandidateChoice(choice)
+                    setCandidateInput(choice?.candidate_number || '')
+                    setCandidateCheck(null)
+                    setCandidateError('')
+                  }}
                 />
               </Form.Item>
+              {candidateError && <Alert type="error" showIcon message={candidateError} style={{ marginBottom: 16 }} />}
+              {candidateChoice && <Alert
+                style={{ marginBottom: 16 }}
+                showIcon
+                type={candidateChecking ? 'info' : candidateCheck?.status === 'available' ? 'success' : 'warning'}
+                message={candidateChecking ? '正在核对本科目扫描状态…' : candidateCheck?.status === 'available'
+                  ? `题卡将归入：${candidateChoice.name}（${candidateInput}）`
+                  : candidateCheck?.message || '请重新选择考生'}
+                description={candidateCheck?.status === 'available'
+                  ? `${candidateTarget.name}（${candidateTarget.candidate_number}）将释放这份题卡的扫描占位。`
+                  : undefined}
+              />}
               <Form.Item label="更正说明（选填）" style={{ marginBottom: 0 }}>
                 <Input.TextArea
                   rows={2}

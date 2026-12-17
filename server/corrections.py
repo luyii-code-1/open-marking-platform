@@ -537,6 +537,12 @@ def update_submission_candidate_number(identifier: str, body: dict, current=Depe
         student = resolve_scanned_students(db, group, [candidate], missing_status=422)[candidate]
         old_candidate = submission.get('candidate_number') or ''
         old_student_id = submission.get('student_id') or ''
+        old_student = submission.get('student_snapshot') or get(db, old_student_id, 'students') or {}
+        if ('expected_candidate_number' in body and body['expected_candidate_number'] != old_candidate
+                or 'expected_student_id' in body and body['expected_student_id'] != old_student_id):
+            raise HTTPException(409, '这份题卡的考生归属已被更正，请刷新后重新核对')
+        if 'target_student_id' in body and body['target_student_id'] != student['id']:
+            raise HTTPException(409, '目标考生资料已变化，请重新选择归属考生')
         if old_candidate == candidate and old_student_id == student['id']:
             return submission
         subject_id = group.get('subject_id')
@@ -547,7 +553,7 @@ def update_submission_candidate_number(identifier: str, body: dict, current=Depe
                     other_sub.get('candidate_number') == candidate
                     or other_sub.get('student_id') == student['id']
                 ):
-                    raise HTTPException(409, f'同科目已有考生「{student.get("name") or candidate}（{candidate}）」的已入库答卷，请先核对或删除冲突答卷后再修改')
+                    raise HTTPException(409, f'考生「{student.get("name") or candidate}（{candidate}）」在本科目已有答卷，请到纠错工作台核对归属')
         enroll_students_in_group(db, group, [student], current['id'])
         from .school import student_view
         snapshot_student = student_view(db, student)
@@ -574,6 +580,20 @@ def update_submission_candidate_number(identifier: str, body: dict, current=Depe
         from .anomalies import check_submission
         check_submission(db, submission, current['id'])
         updated = put(db, 'submissions', submission, current['id'])
+        for task in find(db, 'tasks', submission_id=identifier):
+            if task.get('student_id') != student['id']:
+                task['student_id'] = student['id']
+                put(db, 'tasks', task, current['id'])
+        remaining = [
+            other for gid in subject_group_ids for other in find(db, 'submissions', group_id=gid)
+            if other['id'] != identifier and other.get('student_id') == old_student_id
+        ]
+        released_student = None if old_student_id == student['id'] else {
+            'id': old_student_id,
+            'name': old_student.get('name') or '',
+            'candidate_number': old_candidate,
+            'status': 'scanned' if remaining else 'unscanned',
+        }
         db.execute(
             'INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
             (
@@ -589,6 +609,7 @@ def update_submission_candidate_number(identifier: str, body: dict, current=Depe
                     'new_student_id': student['id'],
                     'student_name': student.get('name') or '',
                     'reason': note or '在答题卡查询中修改准考证号并重绑考生',
+                    'released_student': released_student,
                 }, ensure_ascii=False),
             ),
         )
@@ -596,6 +617,7 @@ def update_submission_candidate_number(identifier: str, body: dict, current=Depe
             **updated,
             'student_name': snapshot_student.get('name') or student.get('name') or '',
             'class_name': snapshot_student.get('class_name') or '',
+            'released_student': released_student,
         }
 
 

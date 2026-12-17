@@ -988,7 +988,7 @@ def scanned_sheets(identifier:str,q:str='',group_id:str|None=None,page:int=1,
             if template_id and template_id not in template_sides:
                 template_sides[template_id]=(get(db,template_id,'templates') or {}).get('sides',1)
             sides=max(template_sides.get(template_id) or 1,2 if any(p['side']=='back' for p in pages) else 1)
-            items.append({'id':row['id'],'name':row['name'],'sides':sides,
+            items.append({'id':row['id'],'name':row['name'],'student_id':sub.get('student_id'),'sides':sides,
                           'candidate_number':sub['candidate_number'],**{key:row[key] for key in ('subject','subject_id','card','group_id','grade','grade_id','class_id','class_name')},'pages':pages,
                           'image_status':row['image_status']})
         return {'items':items,'total':total,'page':page,'options':{name:sorted(values.values(),key=lambda row:(row['name'] or '',row['id'])) for name,values in options.items()},
