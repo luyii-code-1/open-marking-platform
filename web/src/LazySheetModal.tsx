@@ -58,7 +58,22 @@ export function FullscreenSheetModal({
   const [blobUrl, setBlobUrl] = useState('')
   const [reviewSheet, setReviewSheet] = useState<ReviewSheet | null>(null)
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
   const urlCache = useRef<Map<string, string>>(new Map())
+
+  useEffect(() => {
+    if (!open) return
+    const el = viewportRef.current
+    if (!el) return
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const delta = e.deltaY < 0 ? 0.2 : -0.2
+      setZoom(z => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((z + delta).toFixed(2)))))
+    }
+    el.addEventListener('wheel', onNativeWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onNativeWheel)
+  }, [open])
 
   useEffect(() => {
     if (!open) {
@@ -207,11 +222,13 @@ export function FullscreenSheetModal({
       </div>
 
       <div
+        ref={viewportRef}
         style={{
           flex: 1,
           minHeight: 'calc(100vh - 126px)',
           position: 'relative',
           overflow: 'hidden',
+          overscrollBehavior: 'contain',
           borderRadius: 8,
           background: '#0f172a',
           display: 'flex',
@@ -220,11 +237,6 @@ export function FullscreenSheetModal({
           cursor: drag.current ? 'grabbing' : 'grab',
           userSelect: 'none',
           touchAction: 'none',
-        }}
-        onWheel={e => {
-          e.preventDefault()
-          const delta = e.deltaY < 0 ? 0.2 : -0.2
-          setZoom(z => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((z + delta).toFixed(2)))))
         }}
         onPointerDown={e => {
           drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }

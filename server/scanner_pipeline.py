@@ -205,6 +205,7 @@ def project_package(identifier: str, capability: str = '', current=Depends(scan_
                              'scored_candidates':sorted({s['candidate_number'] for s in valid if mark_stats.get(s['id'], 0) > 0}),
                              'confirmed_students':len({s['student_id'] for s in valid}),
                              'confirmed_sheets':sum(bool(s.get('pages')) for s in valid),
+                             'roster_expected_count': len(current_ids) if mode != 'open' and current_ids else 0,
                              'unassigned_sheets':sum(bool(s.get('pages')) and not s.get('room_tags') for s in valid),
                              'roster': [{'id': s['id'], 'candidate_number': s['candidate_number'],
                                          'extra_candidate_numbers': list(s.get('extra_candidate_numbers') or []),
@@ -433,7 +434,8 @@ def verify_result(template, side, result, original, normalized, cuts):
     checks = (('normalized_sha256', normalized),) if result.get('upload_format') == 'jpeg-sheet-1' else (('source_sha256', original), ('normalized_sha256', normalized), ('local_cuts_sha256', cuts))
     if any(result.get(key) != checksum(data) for key, data in checks): raise HTTPException(422, '上传文件与本地识读校验值不一致')
     candidate = result.get('candidate_number')
-    if side == 'front' and not anonymous and (not isinstance(candidate, str) or len(candidate) != template.get('candidate_length', 8) or any(c not in '0123456789?' for c in candidate)): raise HTTPException(422, '本地考号识读结果无效')
+    if side == 'front' and not anonymous and (not isinstance(candidate, str) or len(candidate) != template.get('candidate_length', 8) or any(c not in '0123456789' for c in candidate)):
+        raise HTTPException(422, '准考证号未完整识读或位数不符，请在扫描端本地核对修正后再上传')
     if (side == 'back' or anonymous) and candidate is not None: raise HTTPException(422, '扫描面不接受考号')
     if not isinstance(result.get('absent_mark'), bool): raise HTTPException(422, '缺考识读结果无效')
     if anonymous and result['absent_mark']: raise HTTPException(422, '统计答卷不接受缺考标记')
@@ -685,6 +687,8 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
     page_status = 'recognized'
     dual_meta = {}
     dual_exception = None
+    final_candidate = result['candidate_number']
+    final_selections = {k: list(v) for k, v in (result.get('selections') or {}).items()}
     verified_abs = result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected)
     if manual_override:
         dual_meta = {'dual_recognition': 'local_override'}
@@ -702,9 +706,15 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         mismatches = []
         mismatch_labels = []
         if side == 'front' and statistics_sheet.uses_candidate_number(template):
-            if (cloud_candidate or '') != (result.get('candidate_number') or ''):
-                mismatches.append({'field': 'candidate_number', 'local': result.get('candidate_number'), 'cloud': cloud_candidate})
+            local_cand = (result.get('candidate_number') or '').strip()
+            cloud_cand = (cloud_candidate or '').strip()
+            local_valid = bool(local_cand) and '?' not in local_cand
+            cloud_valid = bool(cloud_cand) and '?' not in cloud_cand
+            if local_valid and cloud_valid and local_cand != cloud_cand:
+                mismatches.append({'field': 'candidate_number', 'local': local_cand, 'cloud': cloud_cand})
                 mismatch_labels.append('准考证号')
+            elif not local_valid and cloud_valid:
+                final_candidate = cloud_cand
         if side == 'front' and statistics_sheet.uses_absence_mark(template):
             if bool(cloud_absent) != bool(result.get('absent_mark')):
                 mismatches.append({'field': 'absent_mark', 'local': bool(result.get('absent_mark')), 'cloud': bool(cloud_absent)})
@@ -719,7 +729,14 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         for qid, qnum in q_numbers.items():
             lval = sorted(set(local_sel.get(qid) or []))
             cval = sorted(set(cloud_selections.get(qid) or []))
-            if lval != cval:
+            if lval == cval:
+                final_selections[qid] = lval
+            elif not lval and cval:
+                final_selections[qid] = cval
+            elif lval and not cval:
+                final_selections[qid] = lval
+            else:
+                final_selections[qid] = lval
                 mismatches.append({'field': 'selection', 'question_id': qid, 'number': qnum, 'local': lval, 'cloud': cval})
                 mismatch_labels.append(f'第{qnum}题')
         if mismatches:
@@ -754,7 +771,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
                                'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
                                **({'upload_format': 'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts': result['cuts']}),
                                **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
-                               'candidate_number': result['candidate_number'], 'selections': result['selections'],
+                               'candidate_number': final_candidate, 'selections': final_selections,
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
                                    'correction_reason': review['reason']} if review else {}),
                                'absent_mark': verified_abs,

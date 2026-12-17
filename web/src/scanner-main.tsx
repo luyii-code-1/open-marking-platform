@@ -670,16 +670,12 @@ function Scanner() {
       const anchorId = started.batch_id || ''
       const activeScope = started.scope_key || targetScope
       setScopeKey(activeScope)
-      setScanRun(prev =>
-        prev && prev.groupId === group.id
-          ? prev
-          : {
-              anchorId,
-              previousIds: priorBatchIds,
-              groupId: group.id,
-              scopeKey: activeScope,
-            },
-      )
+      setScanRun({
+        anchorId,
+        previousIds: priorBatchIds,
+        groupId: group.id,
+        scopeKey: activeScope,
+      })
       setScanView('run')
     }
   }
@@ -1172,6 +1168,14 @@ function Scanner() {
             groupFrozen={!!group.frozen}
             anonymous={anonymous}
             candidateLength={candidateLength}
+            rosterExpectedCount={
+              typeof group.roster_expected_count === 'number' && group.roster_expected_count > 0
+                ? group.roster_expected_count
+                : (group.roster_mode && group.roster_mode !== 'open' && Array.isArray(group.roster)
+                    ? group.roster.filter((r: Row) => r.in_roster).length
+                    : 0)
+            }
+            rosterConfirmedCount={typeof group.confirmed_students === 'number' ? group.confirmed_students : undefined}
             papers={deskPapers}
             questions={group.template?.questions}
             reviewing={!!drawerPaperId}
@@ -1275,7 +1279,7 @@ function Scanner() {
                             onClick={() => void action('stop')}>停止扫描</Button>
                         : <Button type="primary" icon={<PlayCircleOutlined />} loading={busyKey.startsWith('start:')}
                             disabled={deskLocked || !!group.frozen || !canCapture}
-                            onClick={() => void startScan()}>{newScanCount > 0 ? '继续本轮扫描' : '开始扫描'}</Button>}
+                            onClick={() => void startScan()}>开始新扫描</Button>}
                     <Button icon={<FileImageOutlined />} disabled={deskLocked || !!group.frozen || !canCapture}
                       onClick={() => void importImages()}>导入图像</Button>
                   </>

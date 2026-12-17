@@ -129,6 +129,16 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
   )
 
   const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
+  const [quickMarking, setQuickMarking] = useState(() => {
+    try { return localStorage.getItem('omp-quick-marking') === 'true' } catch { return false }
+  })
+  const quickTimerRef = useRef<number | null>(null)
+  function clearQuickTimer() {
+    if (quickTimerRef.current !== null) {
+      window.clearTimeout(quickTimerRef.current)
+      quickTimerRef.current = null
+    }
+  }
   const [activeSplitId, setActiveSplitId] = useState<string>('')
   const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 1 ? task.split_items : []
   const isSplit = splitItems.length >= 1
@@ -422,19 +432,24 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     else void next()
   }, [initialTemplateId, initialQuestionId, template?.id, question?.id, workspace.ready, workspace.offline, workspace.updateLocked, workspace.storageError, workspace.records, groups.loaded, published])
 
-  function editScore(text: string) {
+  useEffect(() => {
+    clearQuickTimer()
+    return clearQuickTimer
+  }, [task?.id, quickMarking])
+
+  function editScore(text: string, opts?: { immediate?: boolean }) {
     if (!task || !editable) return
+    clearQuickTimer()
     const raw = text.trim()
     const score = raw && Number.isFinite(Number(raw)) ? Number(raw) : null
     setScoreText(text)
     setSkipWarn(false)
     setFeedback('')
     setSaveState('正在保存本地草稿')
-    if (isExceptionScoreInput(text)) {
-      setScoreError('已输入 -1：按 Enter 或提交将弹出异常报告挂起整道题')
-    } else {
-      setScoreError(raw && question ? scoreInputError(text, effectivePoints, effectiveStep) : '')
-    }
+    const errText = isExceptionScoreInput(text)
+      ? '已输入 -1：按 Enter 或提交将弹出异常报告挂起整道题'
+      : (raw && question ? scoreInputError(text, effectivePoints, effectiveStep) : '')
+    setScoreError(errText)
     const version = ++saveVersion.current
     void saveReviewDraft(workspace.user.id, task.id, isExceptionScoreInput(text) ? null : score, text, task.score_revision ?? 0)
       .then(saved => {
@@ -448,10 +463,21 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
           setError((e as Error).message)
         }
       })
+    if (quickMarking && raw && !isExceptionScoreInput(text) && !errText && score !== null) {
+      if (opts?.immediate) {
+        void submit({ scoreText: text })
+      } else {
+        quickTimerRef.current = window.setTimeout(() => {
+          quickTimerRef.current = null
+          void submit({ scoreText: text })
+        }, 1000)
+      }
+    }
   }
 
-  function editSplitScore(itemId: string, text: string) {
+  function editSplitScore(itemId: string, text: string, opts?: { immediate?: boolean }) {
     if (!task || !editable || !isSplit) return
+    clearQuickTimer()
     const nextSub = { ...subScoresText, [itemId]: text }
     setSubScoresText(nextSub)
     setSkipWarn(false)
@@ -473,6 +499,22 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
           setError((e as Error).message)
         }
       })
+    if (quickMarking && check.valid && !check.exceptionTriggered && check.total !== null) {
+      if (opts?.immediate) {
+        void submit({ subScoresText: nextSub })
+      } else {
+        quickTimerRef.current = window.setTimeout(() => {
+          quickTimerRef.current = null
+          void submit({ subScoresText: nextSub })
+        }, 1000)
+      }
+    } else if (quickMarking && opts?.immediate) {
+      const nextEmpty = splitItems.find(it => !(nextSub[it.id] ?? '').trim())
+      if (nextEmpty) {
+        setActiveSplitId(nextEmpty.id)
+        document.getElementById(`m-marking-split-${nextEmpty.id}`)?.focus()
+      }
+    }
   }
 
   function triggerExceptionModalFromInput() {
@@ -486,12 +528,15 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
     setReportTaskId(task.id)
   }
 
-  async function submit() {
+  async function submit(override?: { scoreText?: string; subScoresText?: Record<string, string> }) {
+    clearQuickTimer()
     if (!task || !editable || savingDraft || submitted.current || !question) return
-    let finalValue = value
+    const curScoreText = override?.scoreText ?? scoreText
+    const curSubScores = override?.subScoresText ?? subScoresText
+    let finalValue = curScoreText.trim() !== '' && Number.isFinite(Number(curScoreText.trim())) ? Number(curScoreText.trim()) : null
     let numericSub: Record<string, number> | undefined
     if (isSplit) {
-      const check = validateSplitScores(splitItems, subScoresText)
+      const check = validateSplitScores(splitItems, curSubScores)
       if (check.exceptionTriggered) {
         triggerExceptionModalFromInput()
         return
@@ -503,11 +548,11 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
       finalValue = check.total
       numericSub = check.numeric
     } else {
-      if (isExceptionScoreInput(scoreText)) {
+      if (isExceptionScoreInput(curScoreText)) {
         triggerExceptionModalFromInput()
         return
       }
-      const issue = scoreInputError(scoreText, effectivePoints, effectiveStep)
+      const issue = scoreInputError(curScoreText, effectivePoints, effectiveStep)
       if (issue || finalValue === null) {
         setScoreError(issue)
         return
@@ -965,14 +1010,31 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 {reported && <Tag color="warning">已报告异常</Tag>}
                 {published && <Tag color="danger">已锁定</Tag>}
               </div>
-              {!reported && <button
-                type="button"
-                className="m-link-btn"
-                aria-expanded={presetsOpen}
-                onClick={() => setPresetsOpen(v => !v)}
-              >
-                {presetsOpen ? '收起选分' : '展开选分'}
-              </button>}
+              {!reported && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="m-link-btn"
+                    aria-pressed={quickMarking}
+                    style={quickMarking ? { fontWeight: 600, color: '#1677ff' } : undefined}
+                    onClick={() => {
+                      const nextVal = !quickMarking
+                      setQuickMarking(nextVal)
+                      try { localStorage.setItem('omp-quick-marking', String(nextVal)) } catch {}
+                    }}
+                  >
+                    {quickMarking ? '快速阅卷：开' : '快速阅卷：关'}
+                  </button>
+                  <button
+                    type="button"
+                    className="m-link-btn"
+                    aria-expanded={presetsOpen}
+                    onClick={() => setPresetsOpen(v => !v)}
+                  >
+                    {presetsOpen ? '收起选分' : '展开选分'}
+                  </button>
+                </div>
+              )}
             </div>
 
             {!reported && presetsOpen && (
@@ -985,8 +1047,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                   options={presets.map(n => ({ label: String(n), value: String(n) }))}
                   onChange={arr => {
                     if (arr[0] === undefined) return
-                    if (activeSplitItem) editSplitScore(activeSplitItem.id, arr[0])
-                    else editScore(arr[0])
+                    if (activeSplitItem) editSplitScore(activeSplitItem.id, arr[0], { immediate: true })
+                    else editScore(arr[0], { immediate: true })
                   }}
                 />
               </div>

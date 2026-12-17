@@ -378,7 +378,7 @@ export function ScannerSettings({
                 disabled={locked}
                 onChange={setEditingProfile}
                 options={[
-                  { value: 'exam', label: `考试项目（默认 300 DPI 彩色 · Q90）${activeProfile === 'exam' ? ' · 当前' : ''}` },
+                  { value: 'exam', label: `考试项目（默认 300 DPI 灰度 · Q90）${activeProfile === 'exam' ? ' · 当前' : ''}` },
                   { value: 'statistics', label: `统计项目（默认 300 DPI 灰度 · Q60）${activeProfile === 'statistics' ? ' · 当前' : ''}` },
                 ]}
               />
@@ -409,7 +409,7 @@ export function ScannerSettings({
               value={color}
               disabled={locked}
               options={[
-                { value: 'color', label: editingProfile === 'exam' ? '彩色（推荐）' : '彩色' },
+                { value: 'color', label: '彩色' },
                 { value: 'gray', label: editingProfile === 'statistics' ? '灰度（推荐）' : '灰度' },
                 { value: 'bw', label: '黑白' },
               ]}
@@ -589,7 +589,7 @@ export function ScannerSettings({
 
   const navItems: { key: 'device' | 'quality' | 'performance' | 'storage'; label: string; desc: string; icon: React.ReactNode }[] = [
     { key: 'device', label: '设备与驱动', desc: '扫描仪、双面顺序与传输', icon: <ScanOutlined /> },
-    { key: 'quality', label: '画质与预设', desc: '考试彩色 / 统计灰度档位', icon: <PictureOutlined /> },
+    { key: 'quality', label: '画质与预设', desc: '考试灰度 Q90 / 统计灰度 Q60', icon: <PictureOutlined /> },
     { key: 'performance', label: '并发与性能', desc: '识读与上传并发策略', icon: <ThunderboltOutlined /> },
     ...(supportsCleanup || supportsReset
       ? [{ key: 'storage' as const, label: '存储与维护', desc: '空间占用、清理与重置', icon: <DatabaseOutlined /> }]

@@ -237,10 +237,54 @@ def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
                 if issue['kind'] == 'recognition' and issue['status'] == 'open':
                     issue.update(status='resolved', resolution=note or '人工核对确认', resolved_at=time.time())
                     put(db, 'exceptions', issue, current['id'])
+        if page.get('excluded'):
+            for issue in find(db, 'exceptions', page_id=identifier):
+                if issue.get('status') == 'open' and issue.get('kind') != 'excellent':
+                    issue.update(status='resolved', resolution=note or '页面已排除', resolved_at=time.time())
+                    put(db, 'exceptions', issue, current['id'])
+        elif body.get('resolve_exceptions') is True:
+            if page.get('status') in ('needs_review', 'quarantined'):
+                page['status'] = 'recognized'
+            page.pop('exception_reason', None)
+            for issue in find(db, 'exceptions', page_id=identifier):
+                if issue.get('status') == 'open' and issue.get('kind') in ('scan_quality', 'recognition', 'wrong_paper'):
+                    issue.update(status='resolved', resolution=note or '网页端人工核对修正', resolved_at=time.time())
+                    put(db, 'exceptions', issue, current['id'])
         page['correction_reason']=note
         from .anomalies import check_candidate
         check_candidate(db,page,current['id'])
-        return put(db,'pages',page,current['id'])
+        saved = put(db,'pages',page,current['id'])
+        if batch.get('status') == 'frozen':
+            remaining_open = [
+                e for e in find(db, 'exceptions', batch_id=batch['id'], status='open')
+                if e.get('kind') != 'excellent'
+            ]
+            if not remaining_open:
+                batch['status'] = 'front'
+                put(db, 'scan-batches', batch, current['id'])
+        remaining_active = [
+            p for p in find(db, 'pages', batch_id=batch['id'])
+            if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
+        ]
+        if page.get('excluded') and not remaining_active and batch.get('status') != 'paired':
+            batch['status'] = 'paired'
+            put(db, 'scan-batches', batch, current['id'])
+        should_auto_pair = (
+            not saved.get('excluded')
+            and not saved.get('linked_submission_id')
+            and saved.get('status') == 'recognized'
+            and batch.get('status') != 'paired'
+        )
+        batch_id = batch['id']
+        overwrite_flag = bool(body.get('overwrite_existing') is True)
+    if should_auto_pair:
+        from .main import pair as pair_batch
+        try:
+            pair_batch(batch_id, {'overwrite_existing': overwrite_flag}, current)
+            saved = {**saved, 'auto_paired': True}
+        except HTTPException as err:
+            saved = {**saved, 'auto_paired': False, 'auto_pair_error': err.detail}
+    return saved
 
 
 @router.post('/groups/{identifier}/submissions/batch-delete')

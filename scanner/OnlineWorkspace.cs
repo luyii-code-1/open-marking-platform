@@ -1198,7 +1198,7 @@ internal static class OnlineWorkspace
             if(active.Any(f=>f.CloudReviewPending))
                 return ("blocked", "云端待处理", "orange", detail, "请在管理后台的异常卷中查看和处理", "", false, false);
             var rejected = detail.StartsWith("同步被服务器拒绝");
-            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "查看原图核对、重识读或上传云端待审查", "", false, false);
+            return ("blocked", "需人工核对", "orange", detail, rejected ? "核对考号或学生档案后重传" : "请在本机查看原图核对并修正后再上传", "", false, false);
         }
 
         if (missingFace)
@@ -1212,15 +1212,14 @@ internal static class OnlineWorkspace
             return (active.All(f => f.Synced) ? "received" : "preparing", serverProc ? "已上传 · 云端识读中" : "正在识读", "blue", "", serverProc ? "等待服务端识别完成" : "后台识读中，请稍候", "", false, false);
         }
 
-        if (active.Any(f=>f.SingleOvermark)) return ("blocked","单选多涂","orange","单选题识别到多个选项","查看识别结果并核对原图", "", false, false);
         var candidate = front?.Candidate ?? "";
         if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
         {
-            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "请核对原图并更正考号，或上传云端待审查", "", false, false);
+            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符（需本地修正后方可上传）", "请核对原图并在本地更正准考证号后上传", "", false, false);
         }
         if (!anonymous && hasSchoolDirectory && front is not null && !front.InSchoolDirectory)
         {
-            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "请核对原图更正考号，或上传云端待审查", "", false, false);
+            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "请核对原图更正考号或维护学生档案后再上传", "", false, false);
         }
         if (!anonymous && subjectIndex is not null)
         {
@@ -1416,7 +1415,6 @@ internal static class OnlineWorkspace
 
             var unitReasons = new List<string>();
             if (batchBlocker.Length > 0) unitReasons.Add(batchBlocker);
-            if (papers.Any(p=>p.Front is { Excluded:false,SingleOvermark:true } || p.Back is { Excluded:false,SingleOvermark:true })) unitReasons.Add("单选题多涂，待核对");
 
             if (batchBlocker.Length == 0)
             {
@@ -1476,7 +1474,7 @@ internal static class OnlineWorkspace
                         }
                         if (schoolDirectory.Count > 0 && !schoolDirectory.ContainsKey(cand))
                         {
-                            unitReasons.Add($"准考证号 {cand} 未在全校学生库中匹配到，请核对考号或送云端审查");
+                            unitReasons.Add($"准考证号 {cand} 未在全校学生库中匹配到，请在本地核对更正考号后再上传");
                             continue;
                         }
                         if (!batchSeenCandidates.Add(cand))

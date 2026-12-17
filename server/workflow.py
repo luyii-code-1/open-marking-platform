@@ -655,16 +655,16 @@ def compute_project_status_overview(db, identifier: str) -> dict:
                 'section': 'marking',
                 'action_label': '查看阅卷',
             })
-        if open_batches > 0 or unpaired_pages > 0:
+        if unpaired_pages > 0:
             todos.append({
                 **base_todo,
                 'key': f'{gid}:batches',
                 'severity': 'high',
                 'category': 'exceptions',
-                'title': f"{scope_label} 存在未完成扫描批次或未入库页",
-                'detail': f'未完成批次 {open_batches} 个，未配对页 {unpaired_pages} 页',
+                'title': f"{scope_label} 存在 {unpaired_pages} 页未入库扫描页",
+                'detail': '尚有已上传但未入库的扫描页，请在异常审查中核对准考证号并入库，或清理无效页',
                 'section': 'exceptions',
-                'action_label': '检查扫描',
+                'action_label': '核对入库',
             })
         if active_objective_reprocess:
             todos.append({

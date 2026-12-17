@@ -6,6 +6,7 @@ import { TagPicker } from './TagPicker'
 import { ApiError, announceChanges, describeStatus, download, send, useResource, type Row } from './api'
 import { LazySheetTrigger } from './LazySheetModal'
 import { AlignmentEditor } from './AlignmentEditor'
+import { WebPaperCorrectionModal } from './WebPaperCorrectionModal'
 import { ErrorNotice } from './EntityTable'
 import { ExceptionCorrectionModal, type ExceptionCorrectionTarget } from './Corrections'
 import { ObjectiveReview, ObjectiveSubmissionQuickDrawer } from './ObjectiveReview'
@@ -32,6 +33,71 @@ type ReviewAction = keyof typeof reviewActions
 const taskLabels: Record<string, string> = {
   reported: '待核查', skipped: '已跳过', assigned: '待阅卷', claimed: '评阅中',
   expired: '待领取', completed: '已评分', invalidated: '已失效',
+}
+const qualityIssueLabels: Record<string, string> = {
+  missing_binding: '缺少题卡二维码绑定',
+  missing_qr: '未识别到题卡二维码',
+  wrong_paper: '二维码与所选考卷或正反面不符',
+  multiple_qr: '检测到多个题卡二维码（疑似重张）',
+  missing_markers: '四角定位标记缺失',
+  low_dpi: '扫描分辨率不足',
+  blurry: '图像模糊、清晰度不足',
+  blank_page: '空白页',
+}
+
+function formatEvidenceLines(evidence: unknown): string[] {
+  if (!evidence || typeof evidence !== 'object') return []
+  const ev = evidence as Record<string, unknown>
+  const lines: string[] = []
+  if (Array.isArray(ev.issues)) {
+    const names = ev.issues.map(code => qualityIssueLabels[String(code)] || String(code))
+    lines.push(names.length ? `检测问题：${names.join('、')}` : '纸张物理质检：未发现图像质量缺陷')
+  }
+  const metrics: string[] = []
+  const opts = ev.options && typeof ev.options === 'object' ? (ev.options as Record<string, unknown>) : null
+  if (typeof ev.dpi === 'number') {
+    const minDpi = opts && typeof opts.minDpi === 'number' ? `（最低要求 ${opts.minDpi} DPI）` : ''
+    metrics.push(`分辨率 ${Math.round(ev.dpi)} DPI${minDpi}`)
+  }
+  if (typeof ev.sharpness === 'number') {
+    const minSharp = opts && typeof opts.minSharpness === 'number' ? `（最低要求 ${opts.minSharpness}）` : ''
+    metrics.push(`清晰度 ${Math.round(ev.sharpness)}${minSharp}`)
+  }
+  if (typeof ev.corners === 'number') {
+    metrics.push(`识别到 ${ev.corners} 个定位角标`)
+  }
+  if (metrics.length) lines.push(`采集指标：${metrics.join('，')}`)
+  if (typeof ev.candidate_number === 'string') {
+    lines.push(`当前识读准考证号：${ev.candidate_number || '空白'}`)
+  }
+  if (Array.isArray(ev.question_numbers) && ev.question_numbers.length) {
+    const thr = typeof ev.threshold === 'number' ? `（阈值 ${ev.threshold}）` : ''
+    lines.push(`涉及题号：第 ${ev.question_numbers.join('、')} 题${thr}`)
+  }
+  if (Array.isArray(ev.mismatches) && ev.mismatches.length) {
+    const items = ev.mismatches.slice(0, 8).map((m: unknown) => {
+      if (!m || typeof m !== 'object') return String(m)
+      const row = m as Record<string, unknown>
+      if (row.field === 'candidate_number') return `准考证号（本地 ${row.local || '空'} / 云端 ${row.cloud || '空'}）`
+      if (row.field === 'absent_mark') return `缺考标记（本地 ${row.local ? '缺考' : '正常'} / 云端 ${row.cloud ? '缺考' : '正常'}）`
+      if (row.field === 'selection') {
+        const l = Array.isArray(row.local) && row.local.length ? row.local.join('') : '空'
+        const c = Array.isArray(row.cloud) && row.cloud.length ? row.cloud.join('') : '空'
+        return `第 ${row.number || row.question_id} 题（本地 ${l} / 云端 ${c}）`
+      }
+      return String(row.field || '')
+    })
+    lines.push(`双端识读差异：${items.join('；')}${ev.mismatches.length > 8 ? ` 等共 ${ev.mismatches.length} 项` : ''}`)
+  }
+  if (Array.isArray(ev.runs) && ev.runs.length) {
+    const runsText = ev.runs.map((r: unknown) => {
+      const obj = r as Record<string, unknown>
+      const qs = Array.isArray(obj.question_numbers) ? obj.question_numbers.join('、') : ''
+      return `连续选 ${obj.answer}（第 ${qs} 题）`
+    })
+    lines.push(`连续相同选项：${runsText.join('；')}`)
+  }
+  return lines
 }
 
 export function Exceptions({
@@ -72,9 +138,7 @@ export function Exceptions({
   const [savingRules, setSavingRules] = useState(false)
   const [correctionTarget, setCorrectionTarget] = useState<ExceptionCorrectionTarget | null>(null)
   const [objectiveTarget, setObjectiveTarget] = useState<{ groupId: string; submissionId: string } | null>(null)
-  const [resumeOpen, setResumeOpen] = useState(false)
-  const [resumeReason, setResumeReason] = useState('')
-  const [resuming, setResuming] = useState(false)
+  const [webCorrectionOpen, setWebCorrectionOpen] = useState(false)
   const [manualAlignPageId, setManualAlignPageId] = useState('')
   const [manualEditPageId, setManualEditPageId] = useState('')
   const [manualCandidate, setManualCandidate] = useState('')
@@ -122,7 +186,6 @@ export function Exceptions({
     setReviewAction(action)
     setReviewVersion(action ? details.data?.context.review_version : undefined)
     setReviewScore(null)
-    setResumeOpen(false)
     setManualAlignPageId('')
     setManualEditPageId('')
     setReviewer(undefined)
@@ -165,21 +228,6 @@ export function Exceptions({
       message.error((e as Error).message)
     } finally {
       setBusy(false)
-    }
-  }
-
-  async function submitBatchResume(batchId: string) {
-    if (resuming) return
-    setResuming(true)
-    try {
-      await send(`/scan-batches/${batchId}/resume`, { reason: resumeReason.trim() })
-      setResumeOpen(false)
-      message.success('已恢复该批次扫描')
-      await refreshExceptionContext()
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setResuming(false)
     }
   }
 
@@ -542,7 +590,6 @@ export function Exceptions({
                   <Typography.Text strong>处理</Typography.Text>
                   {isFrozen && <Tag color="blue">成绩已锁定</Tag>}
                   {isPurged && <Tag color="orange">原卷文件已清理</Tag>}
-                  {scope?.batch_status && !isPairedBatch && <Tag>{describeStatus(scope.batch_status)}</Tag>}
                   {scope?.task_status && taskLabels[scope.task_status] &&
                     <Tag color={item.status === 'open' ? 'orange' : undefined}>{item.status === 'open' && ['reported', 'skipped'].includes(scope.task_status) ? '待核查' : taskLabels[scope.task_status]}</Tag>}
                 </Space>
@@ -637,21 +684,13 @@ export function Exceptions({
                   </Button>
                 )}
 
-                {canResumeBatch && (
+                {Array.isArray(details.data.pages) && details.data.pages.length > 0 && !isPurged && (
                   <Button
+                    type="primary"
                     disabled={busy}
-                    onClick={() => {
-                      setResumeReason(item?.reason || '核查后恢复批次扫描')
-                      setResumeOpen(true)
-                    }}
+                    onClick={() => setWebCorrectionOpen(true)}
                   >
-                    恢复该批次扫描
-                  </Button>
-                )}
-
-                {hasBatchWork && (correctionPath || batchScansPath) && (
-                  <Button type="link" href={correctionPath || batchScansPath} onClick={() => setDetailId('')}>
-                    扫描批次
+                    打开纠错工作台
                   </Button>
                 )}
 
@@ -689,13 +728,24 @@ export function Exceptions({
               </div>}
             </div>
 
-            {item.evidence && (
-              <Alert
-                type="info"
-                message="触发依据"
-                description={<pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{JSON.stringify(item.evidence, null, 2)}</pre>}
-              />
-            )}
+            {item.evidence && (() => {
+              const lines = formatEvidenceLines(item.evidence)
+              return (
+                <Alert
+                  type="info"
+                  message="触发依据"
+                  description={
+                    lines.length > 0 ? (
+                      <Space direction="vertical" size={4}>
+                        {lines.map((line, i) => <Typography.Text key={i}>{line}</Typography.Text>)}
+                      </Space>
+                    ) : (
+                      <Typography.Text type="secondary">系统自动记录的核查依据（无额外明细）</Typography.Text>
+                    )
+                  }
+                />
+              )
+            })()}
             {details.data.answer_image_url && (
               <LazySheetTrigger
                 title="异常题目作答原图"
@@ -989,27 +1039,19 @@ export function Exceptions({
         <Input.TextArea rows={4} value={resolution} onChange={e => setResolution(e.target.value)} placeholder="核查说明（选填）" />
       </Modal>
 
-      <Modal
-        title="恢复该批次扫描"
-        open={resumeOpen}
-        onCancel={() => !resuming && setResumeOpen(false)}
-        confirmLoading={resuming}
-        okButtonProps={{ disabled: !effectiveBatchId }}
-        onOk={() => void submitBatchResume(effectiveBatchId)}
-      >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
-          <Typography.Text type="secondary">
-            恢复后可继续补扫或配对入库。
-          </Typography.Text>
-          <Input.TextArea
-            rows={3}
-            value={resumeReason}
-            disabled={resuming}
-            onChange={e => setResumeReason(e.target.value)}
-            placeholder="恢复说明（选填）"
-          />
-        </Space>
-      </Modal>
+      <WebPaperCorrectionModal
+        open={webCorrectionOpen}
+        title={`答题卡纠错工作台 · ${scope?.student_name || scope?.candidate_number || '未识别准考证'}`}
+        pages={Array.isArray(details.data?.pages) ? details.data.pages : []}
+        objectiveQuestions={Array.isArray(details.data?.objective_questions) ? details.data.objective_questions : []}
+        initialPageId={item?.page_id || undefined}
+        initialReason={resolution || item?.reason || ''}
+        frozen={isFrozen}
+        onClose={() => setWebCorrectionOpen(false)}
+        onSaved={async () => {
+          await refreshExceptionContext()
+        }}
+      />
 
       <ExceptionCorrectionModal
         target={correctionTarget}

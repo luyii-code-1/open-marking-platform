@@ -229,7 +229,7 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
           {canRetry && <Button disabled={locked} icon={<ReloadOutlined />}
             onClick={() => confirmFaceAction('retryPage', '重新识别当前面？', '重新识别')}>重新识别当前面</Button>}
           {sendBlockedByIncomplete && <Alert type="warning" showIcon message="该题卡页面不完整（缺正面或背面），不允许上传云端，请删除后重扫整张题卡。" />}
-          {canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
+          {anonymous && canSend && <Button disabled={locked || !online} icon={<AuditOutlined />}
             onClick={() => confirmFaceAction('sendForReview', '上传整张异常题卡原图到云端待审查？', '上传云端待审查', '将上传该张题卡全部扫描面原图，管理员在云端核查处理后再入库。')}>上传云端待审查</Button>}
           {canDelete && <Button danger disabled={locked || (paper.stage_group === 'uploaded' && !online)} icon={<DeleteOutlined />}
             onClick={() => confirmFaceAction('exclude', `删除第 ${paper.number} 张扫描记录？`,

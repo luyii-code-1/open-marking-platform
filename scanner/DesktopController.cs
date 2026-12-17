@@ -195,6 +195,18 @@ public sealed class DesktopController : IDisposable
         return Capturing ? Math.Max(1, Math.Min(2, target / 2)) : target;
     }
     private void Freeze(BatchRow batch,string message){_queue.BatchStatus(batch.Id,"frozen",message);Notify(message);}
+    private static bool IsAnonymousBatch(BatchRow batch)
+    {
+        if (string.IsNullOrWhiteSpace(batch.TemplateJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(batch.TemplateJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("statistics_sheet", out var ss)
+                && ss.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
 
     private object State(JsonElement args)
     {
@@ -1061,6 +1073,8 @@ public sealed class DesktopController : IDisposable
                 return State(args);
             case "sendForReview":
                 var reviewBatch=Batch(Text(args,"batch_id"));
+                if(!IsAnonymousBatch(reviewBatch))
+                    throw new InvalidOperationException("无正常准考证号的题卡禁止上传云端待审查，请在本地核对修正准考证号后再上传。");
                 var allReviewPages=_queue.Pages(reviewBatch.Id);
                 var reviewPage=allReviewPages.First(p=>p.CaptureId==Text(args,"page_id"));
                 var completeSheetPages=ResolveCompleteSheetPagesForReview(reviewBatch,allReviewPages,[reviewPage],null);
@@ -3242,7 +3256,11 @@ public sealed class DesktopController : IDisposable
                         }
                         else if(operation=="sendForReview")
                         {
-                            if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("送人工核查需要在线连接服务器。");
+                            if(!IsAnonymousBatch(batch))
+                            {
+                                itemStatus="skipped";itemReason="需准考证号的题卡禁止直接上传云端待审查，请在本地修正考号后上传";
+                            }
+                            else if(!_online||_api?.LoggedIn!=true||_revoked)throw new InvalidOperationException("送人工核查需要在线连接服务器。");
                             if(selectedPages.All(p=>p.Status=="excluded"))
                             {
                                 itemStatus="skipped";itemReason="已排除页不送人工核查";
@@ -3386,8 +3404,15 @@ public sealed class DesktopController : IDisposable
         var isPoolUpload = OnlineWorkspace.IsPoolScope(uploadScopeKey, uploadGroupId);
         var projectBatches=_queue.Batches(_server,_project).ToArray();
         if (!Capturing && !Processing)
+        {
             foreach(var ob in projectBatches.Where(b=>b.GroupId==uploadGroupId&&(isPoolUpload||OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey)&&b.Status=="open"))
                 TryPairRecognized(ob);
+        }
+        else if (automatic)
+        {
+            foreach(var ob in projectBatches.Where(b=>b.GroupId==uploadGroupId&&(isPoolUpload||OnlineWorkspace.ScopeKeyForLocal(b)==uploadScopeKey)&&b.Status=="open"&&b.LocalGroupId.Length>0&&IndependentCaptureUnits(b)))
+                TryPairRecognized(ob);
+        }
         projectBatches=_queue.Batches(_server,_project).ToArray();
 
         var activePkgNullable=_packages.TryGetValue(_project,out var pkgVal)?pkgVal:(JsonElement?)null;

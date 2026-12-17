@@ -209,6 +209,8 @@ type Props = {
   groupFrozen: boolean
   anonymous: boolean
   candidateLength?: number
+  rosterExpectedCount?: number
+  rosterConfirmedCount?: number
   papers: DeskPaper[]
   questions?: ScanQuestion[]
   reviewing?: boolean
@@ -559,7 +561,7 @@ export function ScanDesk(p: Props) {
   const autoRequest = useRef({ ids: uploadIds, allowed: false, start: p.onStartNormalUpload })
   autoRequest.current = {
     ids: uploadIds,
-    allowed: p.hostCaps.normalUpload && p.online && !p.groupFrozen && !p.capturing && !p.stopping && !p.processing && !p.syncing
+    allowed: p.hostCaps.normalUpload && p.online && !p.groupFrozen && !p.stopping && !p.syncing
       && !p.batchJobRunning && !p.busy && !p.reviewing && !submittingBatch && !confirmOpen && !normalConfirmOpen,
     start: p.onStartNormalUpload,
   }
@@ -602,6 +604,11 @@ export function ScanDesk(p: Props) {
             <Tag>{p.batchSpec}</Tag>
             {p.gradeTags?.map(grade => <Tag color="blue" key={grade.id}>{grade.name}</Tag>)}
             {p.batchGradeName && <Tag>批次年级 · {p.batchGradeName}</Tag>}
+            {p.rosterExpectedCount && p.rosterExpectedCount > 0 ? (
+              <Tag color="geekblue">
+                应考 {p.rosterExpectedCount} · 已入库 {p.rosterConfirmedCount ?? p.counts.confirmed} · 待扫 {Math.max(0, p.rosterExpectedCount - (p.rosterConfirmedCount ?? p.counts.confirmed))} 人次
+              </Tag>
+            ) : null}
             <Badge status={!p.online ? 'error' : p.capturing || p.processing || p.syncing ? 'processing' : p.needsReview ? 'warning' : 'success'} text={p.liveLabel} />
           </Space>
           <Space wrap size={6}>
@@ -620,7 +627,7 @@ export function ScanDesk(p: Props) {
                 核对并覆盖 ({latestOverwritableByCandidate.length})
               </Button>
             )}
-            {pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
+            {p.anonymous && pendingReviewCount > 0 && <Button icon={<AuditOutlined />} disabled={!canOperateBatch || p.processing || submittingBatch}
               onClick={() => openBatchConfirm('sendForReview', pendingReviewPapers)}>问题卷上传云端后处理 ({pendingReviewCount})</Button>}
             {statisticsProblems.length > 0 && (
               <Tooltip title="删除当前可处理的问题题卡记录以便重扫">
@@ -667,7 +674,7 @@ export function ScanDesk(p: Props) {
                 const enabled = event.target.checked
                 setAutoUpload(enabled)
                 try { localStorage.setItem('omp-pool-auto-upload', String(enabled)) } catch {}
-              }}>自动上传正常题卡（默认关闭，仅空闲且在线时触发）</Checkbox>
+              }}>自动上传正常题卡（扫描与识读并行，无考号异常即直接上传）</Checkbox>
             )}
           </Space>
         )}
@@ -717,8 +724,8 @@ export function ScanDesk(p: Props) {
           <Space wrap size={6}>
             <Button size="small" icon={<ReloadOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('retry', selectedPapers)}>重新识别</Button>
-            <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
-              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>
+            {p.anonymous && <Button size="small" icon={<AuditOutlined />} disabled={!canOperateBatch || !p.online}
+              onClick={() => openBatchConfirm('sendForReview', selectedPapers)}>上传云端待处理</Button>}
             <Button size="small" danger icon={<DeleteOutlined />} disabled={!canOperateBatch}
               onClick={() => openBatchConfirm('exclude', selectedPapers)}>删除记录重扫</Button>
           </Space>

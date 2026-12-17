@@ -4,10 +4,10 @@ namespace OMP.Scanner;
 
 public sealed record ScanProfilePreset(
     int Dpi = 300,
-    string Color = "color",
+    string Color = "gray",
     int JpegQuality = 90)
 {
-    public static ScanProfilePreset ExamDefault => new(300, "color", 90);
+    public static ScanProfilePreset ExamDefault => new(300, "gray", 90);
     public static ScanProfilePreset StatisticsDefault => new(300, "gray", 60);
 
     public ScanProfilePreset Validate()
@@ -25,7 +25,7 @@ public sealed record ScanProfilePreset(
 
 public sealed record ScanCaptureSettings(
     int Dpi = 300,
-    string Color = "color",
+    string Color = "gray",
     int JpegQuality = 90,
     string ThreadMode = "auto",
     int UploadThreads = 4,
@@ -34,7 +34,7 @@ public sealed record ScanCaptureSettings(
     ScanProfilePreset? ExamPreset = null,
     ScanProfilePreset? StatisticsPreset = null,
     string TransferMode = "memory",
-    int SchemaVersion = 2,
+    int SchemaVersion = 3,
     bool StopOnFatalError = false)
 {
     public static int CheckJpegQuality(int value) => value is 60 or 80 or 90
@@ -86,13 +86,14 @@ public sealed record ScanCaptureSettings(
                 ? ScanProfilePreset.ExamDefault
                 : new ScanProfilePreset(normalizedDpi, normalizedColor, parsed.JpegQuality);
         }
-        else if (schemaVersion < 2 && examPreset is not null)
+        else if (schemaVersion < 3 && examPreset is not null)
         {
-            var isV1UntouchedExamDefault =
+            var isPrevUntouchedExamDefault =
                 examPreset.Dpi == 300 &&
-                string.Equals(examPreset.Color, "gray", StringComparison.Ordinal) &&
+                (string.Equals(examPreset.Color, "color", StringComparison.Ordinal) ||
+                 string.Equals(examPreset.Color, "gray", StringComparison.Ordinal)) &&
                 examPreset.JpegQuality == 90;
-            if (isV1UntouchedExamDefault)
+            if (isPrevUntouchedExamDefault)
                 examPreset = ScanProfilePreset.ExamDefault;
         }
 
@@ -107,7 +108,7 @@ public sealed record ScanCaptureSettings(
             JpegQuality = examPreset.JpegQuality,
             ExamPreset = examPreset,
             StatisticsPreset = statsPreset,
-            SchemaVersion = 2,
+            SchemaVersion = 3,
         }).Validate();
     }
 

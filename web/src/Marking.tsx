@@ -27,6 +27,16 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
   const [templateId, setTemplateId] = useState(initialTemplateId || ''), [questionId, setQuestionId] = useState(initialQuestionId || ''), [task, setTask] = useState<Row | null>(null), [history, setHistory] = useState<Row[]>([])
   const [scoreText,setScoreText]=useState(''),[scoreError,setScoreError]=useState('')
   const [subScoresText, setSubScoresText] = useState<Record<string, string>>({})
+  const [quickMarking, setQuickMarking] = useState(() => {
+    try { return localStorage.getItem('omp-quick-marking') === 'true' } catch { return false }
+  })
+  const quickTimerRef = useRef<number | null>(null)
+  function clearQuickTimer() {
+    if (quickTimerRef.current !== null) {
+      window.clearTimeout(quickTimerRef.current)
+      quickTimerRef.current = null
+    }
+  }
   const [activeSplitId, setActiveSplitId] = useState<string>('')
   const splitItems: SplitItem[] = task?.scoring_mode === 'split' && Array.isArray(task?.split_items) && task.split_items.length >= 1 ? task.split_items : []
   const isSplit = splitItems.length >= 1
@@ -101,7 +111,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     }
     setSaveState('本地草稿已保存');setSkipWarn(false);setPan({x:0,y:0});setZoom(1)
   }
-  function clearTask(){++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setSubScoresText({});setActiveSplitId('');setScoreError('');setSkipWarn(false);setSaveState('')}
+  function clearTask(){clearQuickTimer();++saveVersion.current;displayedDraft.current=null;setTask(null);setReportedRecord(null);setScoreText('');setSubScoresText({});setActiveSplitId('');setScoreError('');setSkipWarn(false);setSaveState('')}
   function showReported(id:string){
     if(task?.id!==id||!record)return
     ++saveVersion.current
@@ -184,24 +194,39 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     entered.current=true
     if(published)openHistory();else void next()
   },[initialTemplateId,initialQuestionId,template?.id,question?.id,workspace.ready,workspace.offline,workspace.updateLocked,workspace.storageError,workspace.records,groups.loaded,published])
-  function editScore(text:string) {
+  useEffect(() => {
+    clearQuickTimer()
+    return clearQuickTimer
+  }, [task?.id, quickMarking])
+  function editScore(text:string, opts?: { immediate?: boolean }) {
     if(!task||!editable)return
+    clearQuickTimer()
     const raw=text.trim(),score=raw&&Number.isFinite(Number(raw))?Number(raw):null
     setScoreText(text);setSkipWarn(false);setSaveState('正在保存本地草稿')
-    if (isExceptionScoreInput(text)) {
-      setScoreError('已输入 -1：按 Enter 或点击评分将触发异常卷挂起确认')
-    } else {
-      setScoreError(raw&&question?scoreInputError(text,effectivePoints,effectiveStep):'')
-    }
+    const errText = isExceptionScoreInput(text)
+      ? '已输入 -1：按 Enter 或点击评分将触发异常卷挂起确认'
+      : (raw&&question?scoreInputError(text,effectivePoints,effectiveStep):'')
+    setScoreError(errText)
     const version=++saveVersion.current
     void saveReviewDraft(workspace.user.id,task.id,isExceptionScoreInput(text)?null:score,text,task.score_revision??0).then(saved=>{
       if(version===saveVersion.current){displayedDraft.current=saved;setSaveState('本地草稿已保存')}
     }).catch(e=>{
       if(version===saveVersion.current){setSaveState(e instanceof ReviewStateError?'':'本地保存失败');setError((e as Error).message)}
     })
+    if (quickMarking && raw && !isExceptionScoreInput(text) && !errText && score !== null) {
+      if (opts?.immediate) {
+        void submit({ scoreText: text })
+      } else {
+        quickTimerRef.current = window.setTimeout(() => {
+          quickTimerRef.current = null
+          void submit({ scoreText: text })
+        }, 1000)
+      }
+    }
   }
-  function editSplitScore(itemId: string, text: string) {
+  function editSplitScore(itemId: string, text: string, opts?: { immediate?: boolean }) {
     if (!task || !editable || !isSplit) return
+    clearQuickTimer()
     const nextSub = { ...subScoresText, [itemId]: text }
     setSubScoresText(nextSub)
     setSkipWarn(false)
@@ -215,6 +240,22 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     }).catch(e => {
       if (version === saveVersion.current) { setSaveState(e instanceof ReviewStateError ? '' : '本地保存失败'); setError((e as Error).message) }
     })
+    if (quickMarking && check.valid && !check.exceptionTriggered && check.total !== null) {
+      if (opts?.immediate) {
+        void submit({ subScoresText: nextSub })
+      } else {
+        quickTimerRef.current = window.setTimeout(() => {
+          quickTimerRef.current = null
+          void submit({ subScoresText: nextSub })
+        }, 1000)
+      }
+    } else if (quickMarking && opts?.immediate) {
+      const nextEmpty = splitItems.find(it => !(nextSub[it.id] ?? '').trim())
+      if (nextEmpty) {
+        setActiveSplitId(nextEmpty.id)
+        document.getElementById(`marking-split-${nextEmpty.id}`)?.focus()
+      }
+    }
   }
   function triggerExceptionModalFromInput() {
     if (!task) return
@@ -226,20 +267,23 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
     setReportQuickTrigger(true)
     setReportTaskId(task.id)
   }
-  async function submit() {
+  async function submit(override?: { scoreText?: string; subScoresText?: Record<string, string> }) {
+    clearQuickTimer()
     if(!task||!editable||submitted.current===task.id)return
     if(!question)return
-    let finalValue = value
+    const curScoreText = override?.scoreText ?? scoreText
+    const curSubScores = override?.subScoresText ?? subScoresText
+    let finalValue = curScoreText.trim() !== '' && Number.isFinite(Number(curScoreText.trim())) ? Number(curScoreText.trim()) : null
     let numericSub: Record<string, number> | undefined
     if (isSplit) {
-      const check = validateSplitScores(splitItems, subScoresText)
+      const check = validateSplitScores(splitItems, curSubScores)
       if (check.exceptionTriggered) {
         triggerExceptionModalFromInput()
         return
       }
       if (!check.valid || check.total === null || !check.numeric) {
         setScoreError(check.summaryError)
-        const bad = splitItems.find(it => check.itemErrors[it.id] || !(subScoresText[it.id] ?? '').trim())
+        const bad = splitItems.find(it => check.itemErrors[it.id] || !(curSubScores[it.id] ?? '').trim())
         if (bad) {
           setActiveSplitId(bad.id)
           document.getElementById(`marking-split-${bad.id}`)?.focus()
@@ -249,11 +293,11 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       finalValue = check.total
       numericSub = check.numeric
     } else {
-      if (isExceptionScoreInput(scoreText)) {
+      if (isExceptionScoreInput(curScoreText)) {
         triggerExceptionModalFromInput()
         return
       }
-      const issue=scoreInputError(scoreText,effectivePoints,effectiveStep)
+      const issue=scoreInputError(curScoreText,effectivePoints,effectiveStep)
       if(issue||finalValue===null){setScoreError(issue);refocusScore();return}
     }
     await action.run('score',async()=>{setError('')
@@ -515,12 +559,14 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
                       disabled={!editable}
                       onClick={() => {
                         if (activeItem) {
-                          editSplitScore(activeItem.id, String(n))
-                          const el = document.getElementById(`marking-split-${activeItem.id}`) as HTMLInputElement | null
-                          el?.focus()
+                          editSplitScore(activeItem.id, String(n), { immediate: true })
+                          if (!quickMarking) {
+                            const el = document.getElementById(`marking-split-${activeItem.id}`) as HTMLInputElement | null
+                            el?.focus()
+                          }
                         } else {
-                          editScore(String(n))
-                          refocusScore()
+                          editScore(String(n), { immediate: true })
+                          if (!quickMarking) refocusScore()
                         }
                       }}
                     >
@@ -528,8 +574,16 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
                     </Button>
                   ))}
                 </div>
-                <Checkbox checked={automatic} onChange={e => { setAutomatic(e.target.checked); refocusScore() }}>评分后自动下一份</Checkbox>
-                <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending === 'score'} onClick={submit}>评分 / Enter</Button>
+                <Space direction="vertical" size={4}>
+                  <Checkbox checked={automatic} onChange={e => { setAutomatic(e.target.checked); refocusScore() }}>评分后自动下一份</Checkbox>
+                  <Checkbox checked={quickMarking} onChange={e => {
+                    const nextVal = e.target.checked
+                    setQuickMarking(nextVal)
+                    try { localStorage.setItem('omp-quick-marking', String(nextVal)) } catch {}
+                    refocusScore()
+                  }}>快速阅卷（点分卡即提交 / 输完 1 秒提交）</Checkbox>
+                </Space>
+                <Button className="marking-submit" block type="primary" size="large" disabled={!editable} loading={action.pending === 'score'} onClick={() => void submit()}>评分 / Enter</Button>
               </>
             )
           })()}

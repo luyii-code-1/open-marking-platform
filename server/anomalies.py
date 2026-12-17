@@ -58,39 +58,8 @@ def check_candidate(db,page,actor=None):
 
 
 def check_submission(db,submission,actor=None):
-    group=get(db,submission['group_id'],'groups')
-    template=get(db,submission['template_id'],'templates')
-    rules=validate_rules(group.get('anomaly_rules',{}))
-    questions=[q for q in template['questions'] if q['type']!='subjective']
-    selected={q['id']:set() for q in questions}
-    for pid in submission['pages']:
-        page=get(db,pid,'pages')
-        for qid,answers in page.get('selections',{}).items():
-            if qid in selected:selected[qid].update(answers)
-    for qid,answers in submission.get('objective_overrides',{}).items():
-        if qid in selected:selected[qid]=set(answers)
-    issues={}
-    context={'group_id':group['id'],'template_id':template['id']}
-    if submission['status']!='absent':
-        blanks=[q['number'] for q in questions if not selected[q['id']]]
-        if rules['blank_answers']['enabled'] and len(blanks)>=rules['blank_answers']['min_count']:
-            issues['blank_answers']={**context,'reason':f'客观题留空{len(blanks)}题，达到检查阈值','evidence':{'question_numbers':blanks,'threshold':rules['blank_answers']['min_count']}}
-        invalid=[q['number'] for q in questions if q['type']=='single' and len(selected[q['id']])>1]
-        if rules['invalid_single']['enabled'] and invalid:
-            issues['invalid_single']={**context,'reason':'单选题出现多选填涂','evidence':{'question_numbers':invalid}}
-        runs=[];run=[];previous=None
-        for q in questions:
-            answers=selected[q['id']]
-            answer=next(iter(answers)) if q['type']=='single' and len(answers)==1 else None
-            if not answer or answer!=previous:
-                if len(run)>=rules['same_answer_run']['min_run']:runs.append({'answer':previous,'question_numbers':run})
-                run=[]
-            if answer:run.append(q['number'])
-            previous=answer
-        if len(run)>=rules['same_answer_run']['min_run']:runs.append({'answer':previous,'question_numbers':run})
-        if rules['same_answer_run']['enabled'] and runs:
-            issues['same_answer_run']={**context,'reason':'连续相同选项达到检查阈值','evidence':{'runs':runs,'threshold':rules['same_answer_run']['min_run']}}
-    sync(db,('submission_id',submission['id']),issues,actor)
+    # Objective blank/overmark/run patterns are treated as normal answer outcomes rather than system exceptions.
+    sync(db,('submission_id',submission['id']),{},actor)
 
 
 @router.get('/groups/{identifier}/anomaly-rules')

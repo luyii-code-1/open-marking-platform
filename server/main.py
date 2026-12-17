@@ -602,6 +602,8 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         if batch['status']=='paired' or (batch['status']=='frozen' and not pending_review):
             raise HTTPException(409,'批次已冻结或已确认')
         template=require(db,batch['template_id'],'templates')
+        if pending_review and statistics_sheet.uses_candidate_number(template):
+            raise HTTPException(422,'无正常准考证号识读结果的题卡禁止上传云端，请在扫描端本地核对修正后再上传')
         try:image,value=paper.decode(data,template)
         except ValueError as error:raise HTTPException(422,str(error))
         if side=='back' and template['sides']==1: raise HTTPException(422,'单面题卡不需要背面')
@@ -696,10 +698,6 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             backs=[back_by_seq[seq] for seq in front_seqs]
         if any(p['status']=='received' for p in page_list):raise HTTPException(425,'页面正在后台识别，请稍后重试')
         if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
-        if body and body.get('normal_only') is True:
-            from .scanner_reviews import has_single_overmark
-            if has_single_overmark(template,page_list):
-                raise HTTPException(409,'单选题存在多涂，请核对后再确认正常卷')
         if anonymous:
             from .statistics_projects import confirm
             page_sets=[[front]+([backs[i]] if template['sides']==2 else []) for i,front in enumerate(fronts)]
