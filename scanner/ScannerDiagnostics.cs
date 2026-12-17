@@ -268,11 +268,42 @@ internal sealed class ScannerDiagnostics
                     deadline.CancelAfter(TimeSpan.FromSeconds(8));
                     api ??= new ApiClient(scope.Server, _deviceRoot, selfTest: _selfTest);
                     if (!api.LoggedIn) await api.ConnectDevice(deadline.Token);
-                    if (_online == scope && await api.SubmitScannerDiagnostics(scope.DeviceId, batch.Version, batch.Events, deadline.Token))
+                    if (_online == scope)
                     {
-                        Acknowledge(scope, batch.Events);
-                        failures = 0;
-                        continue;
+                        var result = await api.SubmitScannerDiagnostics(scope.DeviceId, batch.Version, batch.Events, deadline.Token);
+                        if (result == ApiClient.DiagnosticSubmitResult.Accepted)
+                        {
+                            Acknowledge(scope, batch.Events);
+                            failures = 0;
+                            continue;
+                        }
+                        if (result == ApiClient.DiagnosticSubmitResult.Rejected)
+                        {
+                            if (batch.Events.Length == 1)
+                            {
+                                Acknowledge(scope, batch.Events);
+                                failures = 0;
+                                continue;
+                            }
+                            var retryLater = false;
+                            foreach (var single in batch.Events)
+                            {
+                                if (_online != scope) { retryLater = true; break; }
+                                var one = new[] { single };
+                                var singleResult = await api.SubmitScannerDiagnostics(scope.DeviceId, batch.Version, one, deadline.Token);
+                                if (singleResult == ApiClient.DiagnosticSubmitResult.RetryLater)
+                                {
+                                    retryLater = true;
+                                    break;
+                                }
+                                Acknowledge(scope, one);
+                            }
+                            if (!retryLater)
+                            {
+                                failures = 0;
+                                continue;
+                            }
+                        }
                     }
                 }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested) { break; }

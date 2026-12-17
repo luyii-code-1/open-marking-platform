@@ -31,7 +31,7 @@ Reason = Literal[
     'timeout', 'cancelled', 'driver_error', 'disk_write_error', 'missing_binding', 'missing_qr',
     'wrong_paper', 'multiple_qr', 'missing_markers', 'low_resolution', 'blur',
     'too_large', 'recognition_error', 'candidate_issue', 'fatal_paper_error',
-    'offline', 'server_rejected', 'upload_error',
+    'offline', 'server_rejected', 'upload_error', 'storage_error', 'transient_error',
 ]
 PageCount = Annotated[int, Field(ge=0, le=100000)]
 

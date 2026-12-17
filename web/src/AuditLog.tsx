@@ -146,6 +146,8 @@ const SCANNER_REASON_LABELS: Record<string, string> = {
   offline: '网络离线',
   server_rejected: '服务端拒收',
   upload_error: '上传失败',
+  storage_error: '对象存储写入失败',
+  transient_error: '服务端暂时繁忙',
 }
 
 const ROLE_LABELS: Record<string, string> = {

@@ -120,9 +120,11 @@ public sealed partial class ApiClient : IDisposable
         return (status, manifest.RootElement.Clone());
     }
 
-    internal async Task<bool> SubmitScannerDiagnostics(Guid deviceId, string version, ScannerDiagnosticEvent[] events, CancellationToken cancel)
+    internal enum DiagnosticSubmitResult { Accepted, Rejected, RetryLater }
+
+    internal async Task<DiagnosticSubmitResult> SubmitScannerDiagnostics(Guid deviceId, string version, ScannerDiagnosticEvent[] events, CancellationToken cancel)
     {
-        if (RegisteredDeviceId != deviceId) return false;
+        if (RegisteredDeviceId != deviceId) return DiagnosticSubmitResult.RetryLater;
         await EnsureIdentity(cancel);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(ServerUrl), "scanner/diagnostic-logs"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
@@ -130,10 +132,15 @@ public sealed partial class ApiClient : IDisposable
         using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
         if (RequiresRenewal(response.StatusCode)) _renewAt = 0;
         if (response.StatusCode == HttpStatusCode.Forbidden) LoggedIn = false;
-        if (!response.IsSuccessStatusCode) return false;
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge
+            or HttpStatusCode.UnsupportedMediaType or HttpStatusCode.UnprocessableEntity)
+            return DiagnosticSubmitResult.Rejected;
+        if (!response.IsSuccessStatusCode) return DiagnosticSubmitResult.RetryLater;
         await response.Content.LoadIntoBufferAsync(4096, cancel);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancel);
-        return AcknowledgesDiagnostics(body, events.Length);
+        return AcknowledgesDiagnostics(body, events.Length)
+            ? DiagnosticSubmitResult.Accepted
+            : DiagnosticSubmitResult.RetryLater;
     }
 
     internal static bool AcknowledgesDiagnostics(JsonElement body, int batchSize) =>
