@@ -236,8 +236,10 @@ def _diagnose_sheet(
 
     for p in pages:
         side_label = '正面' if p.get('side') == 'front' else '背面'
+        if p.get('status') == 'received':
+            add_diag('info', f'云端识读（{side_label}）', '后台尚未生成识读结果，请完成后刷新；当前不判定为空白答题或未涂考号')
         if p.get('scanner_error'):
-            add_diag('warning', f'扫描端上报（{side_label}）', str(p['scanner_error']))
+            add_diag('info', f'扫描端原始上报（{side_label}）', str(p['scanner_error']))
         q_issues, q_metrics = _format_quality_summary(p.get('scanner_quality'))
         if q_issues:
             suffix = f'（{q_metrics}）' if q_metrics else ''
@@ -259,7 +261,7 @@ def _diagnose_sheet(
             add_diag('warning', f'双端识读差异（{side_label}）', diff_text or '本地扫描端与云端二次识读不一致')
 
     occupying_info = None
-    if not anonymous and front is not None:
+    if not anonymous and front is not None and front.get('status') != 'received':
         raw_cand = str(front.get('candidate_number') or '').strip()
         cand_len = template.get('candidate_length')
         if not raw_cand or set(raw_cand) <= {'?'}:
@@ -416,7 +418,7 @@ def list_workbench_items(
                 page_to_sub[pid] = sub
         for response in objects(db, 'statistics-responses'):
             paired_page_ids.update(response.get('pages') or [])
-        if focus_page_id and not focused_key and focus_page_id in page_to_sub:
+        if focus_page_id and focus_page_id in page_to_sub:
             focused_key = _sub_key(page_to_sub[focus_page_id]['id'])
             if not effective_group_id:
                 effective_group_id = page_to_sub[focus_page_id].get('group_id')
@@ -560,8 +562,13 @@ def list_workbench_items(
                     stu_name = (matched_stu or {}).get('name') or ''
                     cls_name = (matched_stu or {}).get('class_name') or ''
                     primary_issue = diags[0]['message'] if diags else '待核对配对入库'
+                    if (matched_stu and occ_info is None and all(p.get('status') == 'recognized' for p in ordered_pages)
+                            and not any(d['level'] == 'error' for d in diags)):
+                        primary_issue = f"考号已匹配 {stu_name}，请核对客观题后入库"
 
-                    if not raw_cand or set(raw_cand) <= {'?'}:
+                    if any(p.get('status') == 'received' for p in ordered_pages):
+                        stage_label, stage_color = '云端识读中', 'processing'
+                    elif not raw_cand or set(raw_cand) <= {'?'}:
                         stage_label, stage_color = '未涂考号', 'red'
                     elif '?' in raw_cand or not valid_scan_number(raw_cand, tpl):
                         stage_label, stage_color = '考号缺位', 'red'
@@ -1037,78 +1044,21 @@ def _reassign_submission_in_tx(
     note: str,
     actor_id: str,
 ) -> dict:
-    """Atomically rebind an admitted submission to its true student owner inside an active write transaction."""
+    """Use the same whole-paper transfer as the quick correction entry point."""
     if group.get('frozen'):
         raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-    writable(db, 'groups', group)
-    if not uses_candidate_number(template):
-        raise HTTPException(422, '统计题卡不支持改绑考生')
-    if not valid_scan_number(new_candidate, template):
-        raise HTTPException(422, f'目标准考证号「{new_candidate}」格式或位数不符（需 {template.get("candidate_length", 8)} 位数字）')
-    student = resolve_scanned_students(db, group, [new_candidate], missing_status=422)[new_candidate]
-    old_candidate = submission.get('candidate_number') or ''
-    old_student_id = submission.get('student_id') or ''
-    if old_candidate == new_candidate and old_student_id == student['id']:
-        return submission
-
-    subject_id = group.get('subject_id')
-    subject_gids = [g['id'] for g in find(db, 'groups', subject_id=subject_id)] if subject_id else [group['id']]
-    for ogid in subject_gids:
-        for osub in find(db, 'submissions', group_id=ogid):
-            if osub['id'] != submission['id'] and (osub.get('pages') or osub.get('status') == 'absent'):
-                if osub.get('student_id') == student['id'] or osub.get('candidate_number') == new_candidate:
-                    raise HTTPException(
-                        409,
-                        f'目标考生「{student.get("name") or new_candidate}（{new_candidate}）」在本科目也已有入库答卷，请先核查该考号或使用双卷互换',
-                    )
-
-    enroll_students_in_group(db, group, [student], actor_id)
-    snap = student_view(db, student)
-    submission['candidate_number'] = new_candidate
-    submission['student_id'] = student['id']
-    submission['student_name'] = student['name']
-    submission['student_snapshot'] = snap
-    submission.setdefault('candidate_history', []).append({
-        'old_candidate_number': old_candidate,
-        'new_candidate_number': new_candidate,
-        'old_student_id': old_student_id,
-        'new_student_id': student['id'],
-        'reason': note or '网页端异常处理工作台纠正易名登记',
-        'actor': actor_id,
-        'at': time.time(),
-    })
-    for pid in (submission.get('pages') or []):
-        p = get(db, pid, 'pages')
-        if p and p.get('side') == 'front':
-            p['candidate_number'] = new_candidate
-            if note:
-                p['correction_reason'] = note
-            put(db, 'pages', p, actor_id)
-    from .anomalies import check_submission
-    check_submission(db, submission, actor_id)
-    saved_sub = put(db, 'submissions', submission, actor_id)
-    db.execute(
-        'INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
-        (
-            str(uuid4()),
-            actor_id,
-            'submission_reassign_candidate',
-            submission['id'],
-            json.dumps({
-                'group_id': group['id'],
-                'old_candidate_number': old_candidate,
-                'new_candidate_number': new_candidate,
-                'old_student_id': old_student_id,
-                'new_student_id': student['id'],
-                'student_name': student.get('name') or '',
-                'reason': note or '网页端异常处理工作台纠正易名登记',
-            }, ensure_ascii=False),
-        ),
-    )
-    return saved_sub
+    from .corrections import reassign_submission_candidate
+    reassign_submission_candidate(db, submission['id'], {
+        'candidate_number': new_candidate, 'reason': note,
+        'expected_student_id': submission.get('student_id') or '',
+        'expected_candidate_number': submission.get('candidate_number') or '',
+    }, {'id': actor_id, 'role': 'admin'})
+    return require(db, submission['id'], 'submissions')
 
 
 def _validate_and_apply_page_selections(page: dict, raw_selections: dict, template: dict, anonymous: bool):
+    if page.get('status') == 'received' and raw_selections:
+        raise HTTPException(409, '该页面正在后台识读，请读取完成后再核对客观题')
     side_num = 1 if page.get('side') == 'front' else 2
     by_id = {
         q['id']: q for q in (template.get('questions') or [])
@@ -1189,12 +1139,15 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
 
         # 2) Update front candidate_number, absent_mark, and per-page objective selections
         page_selections_map = body.get('page_selections') if isinstance(body.get('page_selections'), dict) else {}
+        if any(p.get('status') == 'received' and page_selections_map.get(p['id']) for p in sheet_pages):
+            raise HTTPException(409, '该页面正在后台识读，请读取完成后再核对客观题')
         if front is not None and not anonymous and 'candidate_number' in body:
             cand = str(body.get('candidate_number') or '').strip()
             if not valid_scan_number(cand, template):
                 raise HTTPException(422, f'请填写 {template.get("candidate_length", 8)} 位纯数字准考证号')
             resolve_scanned_students(db, group, [cand], missing_status=422)
             front['candidate_number'] = cand
+            front['candidate_number_corrected'] = True
         if front is not None and attendance and 'absent_mark' in body:
             if type(body['absent_mark']) is not bool:
                 raise HTTPException(422, '缺考标记须为布尔值')
@@ -1486,6 +1439,7 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
 
         swapped_info = None
         reassigned_occupying = None
+        released_student = None
 
         # Option A: Atomic swap of two admitted submissions whose candidates filled each other's numbers!
         swap_sub_id = str(body.get('swap_with_submission_id') or '').strip()
@@ -1589,7 +1543,13 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
             if not anonymous and 'candidate_number' in body:
                 next_cand = str(body.get('candidate_number') or '').strip()
                 if next_cand and next_cand != (submission.get('candidate_number') or ''):
-                    submission = _reassign_submission_in_tx(db, submission, group, template, next_cand, note, current['id'])
+                    from .corrections import reassign_submission_candidate
+                    transferred = reassign_submission_candidate(db, submission['id'], {
+                        'candidate_number': next_cand, 'reason': note,
+                        **{k: body[k] for k in ('expected_student_id', 'expected_candidate_number', 'target_student_id') if k in body},
+                    }, current)
+                    released_student = transferred.get('released_student')
+                    submission = require(db, submission['id'], 'submissions')
 
         # Attendance change
         if attendance and 'absent_mark' in body:
@@ -1656,4 +1616,5 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
             'student_name': snap.get('name') or saved.get('student_name') or '',
             'swapped': swapped_info,
             'reassigned_occupying': reassigned_occupying,
+            'released_student': released_student,
         }

@@ -28,6 +28,7 @@ type Answer = {
 }
 type ReviewProps = {
   reviewApi: boolean
+  onOpenWorkbench?: (paper: DeskPaper) => void
   scopeKey: string
   paper: DeskPaper
   group: Group
@@ -389,6 +390,8 @@ export function ScanPaperDrawer(props: DrawerProps) {
       <Space wrap size={8}>
         <FileSearchOutlined />
         <span>异常纠正与核对工作台</span>
+        {props.onOpenWorkbench && <Button type="primary" size="small" disabled={!online || locked}
+          onClick={() => props.onOpenWorkbench?.(paper)}>完整纠错台</Button>}
         <Tag color="blue">第 {paper.number} 张</Tag>
         <Typography.Text type="secondary" style={{ fontSize: 13 }}>
           {props.anonymous ? '统计答卷' : paper.front?.candidate || '考号待识读'}

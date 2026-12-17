@@ -346,10 +346,13 @@ export function PaperWorkbench({
         const wantedKey = preferKey || (!activeKey && res.focused_key ? String(res.focused_key) : activeKey)
         if (wantedKey && nextItems.some(it => it.sheet_key === wantedKey)) {
           setActiveKey(wantedKey)
+          return wantedKey
         } else if (res.focused_key && nextItems.some(it => it.sheet_key === res.focused_key)) {
           setActiveKey(String(res.focused_key))
+          return String(res.focused_key)
         } else if (nextItems.length > 0) {
           setActiveKey(String(nextItems[0].sheet_key))
+          return String(nextItems[0].sheet_key)
         } else {
           setActiveKey('')
           setSheet(null)
@@ -623,7 +626,8 @@ export function PaperWorkbench({
       const payload: Record<string, unknown> = {
         batch_id: sheet.batch_id,
         sequence: sheet.sequence,
-        page_selections: pageSelections,
+        page_selections: Object.fromEntries(Object.entries(pageSelections).filter(([id]) =>
+          !(sheet.pages || []).some((p: Row) => p.id === id && p.status === 'received'))),
         overwrite_existing: Boolean(options.overwriteExisting),
         confirm_invalidate_marks: confirmInvalidateMarks,
         reason:
@@ -695,6 +699,9 @@ export function PaperWorkbench({
               : '网页端异常处理工作台更正已入库答卷'),
       }
       if (!anonymous) {
+        payload.expected_candidate_number = sheet.candidate_number || ''
+        if (sheet.bound_student?.id) payload.expected_student_id = sheet.bound_student.id
+        if (candCheck?.student?.id) payload.target_student_id = candCheck.student.id
         payload.absent_mark = absent
         if (options.swapWithOccupying && activeOccupying?.submission_id) {
           payload.swap_with_submission_id = activeOccupying.submission_id
@@ -715,7 +722,7 @@ export function PaperWorkbench({
       } else if (res.reassigned_occupying) {
         message.success(`已链式改绑：占用卷 → ${res.reassigned_occupying.new_student_name}，本卷 → ${res.student_name}`)
       } else {
-        message.success(`已保存更正：${res.student_name || res.candidate_number || '已更新'}`)
+        message.success(`整份题卡已归入「${res.student_name || res.candidate_number || '已更新'}」${res.released_student?.status === 'unscanned' ? `，${res.released_student.name}已恢复未扫描` : ''}`)
       }
       const nextKey = options.advance ? pickNextPendingKey(sheet.sheet_key) : sheet.sheet_key
       await loadQueue(nextKey)
@@ -859,7 +866,10 @@ export function PaperWorkbench({
           >
             下一张
           </Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={queueLoading || sheetLoading} onClick={() => void loadQueue(activeKey)}>
+          <Button size="small" icon={<ReloadOutlined />} loading={queueLoading || sheetLoading} onClick={async () => {
+            const selected = await loadQueue(activeKey)
+            if (selected && selected === activeKey) await loadSheetDetail(selected)
+          }}>
             刷新
           </Button>
         </Space>
@@ -1269,6 +1279,10 @@ export function PaperWorkbench({
                             </Tag>
                           </div>
                         )}
+                        {sheet.kind === 'submission' && candidate !== sheet.candidate_number
+                          && candCheck?.status === 'available' && <Alert type="info" showIcon style={{ marginTop: 8 }}
+                            message={`整份题卡将转给 ${candCheck.student?.name || candidate}`}
+                            description="原考生释放这份题卡的扫描占位，保留应考名单；本科目没有其他答卷时恢复未扫描，原卷和评分随题卡保留。" />}
                       </div>
 
                       {/* Mis-registration / Occupied Candidate Dedicated Panel */}
@@ -1507,7 +1521,8 @@ export function PaperWorkbench({
                   size="small"
                   title={`客观题填涂核对 · ${currentPage?.side === 'back' ? '背面' : '正面'}（${currentPageQuestions.length} 题）`}
                 >
-                  {currentPageQuestions.length === 0 ? (
+                  {currentPage?.status === 'received' ? <Alert type="info" showIcon
+                    message="客观题尚在云端识读，请完成后刷新" description="识读完成后显示选项，再核对并保存。" /> : currentPageQuestions.length === 0 ? (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       当前扫描面无客观题区域
                     </Typography.Text>
@@ -1529,7 +1544,7 @@ export function PaperWorkbench({
                               mode="multiple"
                               allowClear
                               placeholder="空白"
-                              disabled={frozen || saving}
+                              disabled={frozen || saving || currentPage?.status === 'received'}
                               value={curVals}
                               options={Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.slice(0, q.options || 4), v => ({
                                 label: v,

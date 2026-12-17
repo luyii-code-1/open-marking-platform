@@ -11,6 +11,8 @@ assert.deepEqual(
   { page: 'paper-workbench', projectId: 'p1', groupId: 'g1', submissionId: 's-1', workbench: { view: 'admitted', returnHash: '#/exceptions' } },
 )
 assert.equal(readLocation('#/paper-workbench?return=https://evil.example').workbench?.returnHash, undefined)
+assert.deepEqual(readLocation(paperWorkbenchPath({ projectId: 'p1', groupId: 'g1', pageId: 'page-1', batchId: 'batch-1', view: 'all' })),
+  { page: 'paper-workbench', projectId: 'p1', groupId: 'g1', workbench: { pageId: 'page-1', batchId: 'batch-1', view: 'all' } })
 assert.deepEqual(readLocation(examResultsPath('exam-1')), { page: 'results', resultProjectId: 'exam-1' })
 assert.deepEqual(readLocation(examResultsPath()), { page: 'results' })
 assert.deepEqual(readLocation('#/teacher-templates/card-1'), { page: 'teacher-templates', templateId: 'card-1' })

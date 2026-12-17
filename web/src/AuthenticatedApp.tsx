@@ -75,7 +75,10 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         initialBatchId={location.workbench?.batchId}
         initialView={location.workbench?.view}
         returnHash={location.workbench?.returnHash}
-        onExit={target => navigate(target && target.startsWith('#/') ? target : '#/exceptions')}
+        onExit={target => {
+          if (window.parent !== window) window.parent.postMessage({ type: 'omp-paper-workbench-close' }, window.location.origin)
+          else navigate(target && target.startsWith('#/') ? target : '#/exceptions')
+        }}
         onSyncUrl={next => {
           const nextHash = paperWorkbenchPath(next)
           if (window.location.hash !== nextHash) navigate(nextHash, true)

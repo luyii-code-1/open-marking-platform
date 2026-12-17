@@ -34,7 +34,7 @@ import { hasScannerHost, scannerCall, watchScanner, watchPendingTasks, watchExit
 import { useScannerInterfaceUpdate } from './scannerInterfaceUpdate'
 import { uiTheme } from './uiTheme'
 import { Brand } from './Brand'
-import { cardName } from './examNavigation'
+import { cardName, paperWorkbenchPath } from './examNavigation'
 import { scannerRoomState, type Paper, type ScanRun } from './scannerRoomPages'
 import { summarizeScannerUpdate } from './scannerUpdate'
 import {
@@ -159,6 +159,8 @@ function Scanner() {
   const [autoUpdatingUi, setAutoUpdatingUi] = useState(false)
 
   const [drawerPaperId, setDrawerPaperId] = useState('')
+  const [cloudWorkbenchUrl, setCloudWorkbenchUrl] = useState('')
+  const cloudWorkbenchFrame = useRef<HTMLIFrameElement | null>(null)
   const [drawerListIds, setDrawerListIds] = useState<string[]>([])
   const [overwriteRequest, setOverwriteRequest] = useState<{ batchIds: string[]; seq: number } | null>(null)
   const [exitCheck, setExitCheck] = useState<ExitCheckPayload | null>(null)
@@ -683,7 +685,49 @@ function Scanner() {
   function openPaperDrawer(paper: DeskPaper, list: DeskPaper[]) {
     setDrawerListIds(list.map(item => item.id))
     setDrawerPaperId(paper.id)
+    const faces = [paper.front, paper.back].filter(Boolean) as DeskFace[]
+    if (online && !working && faces.length && faces.every(face => face.synced)) void openCloudWorkbench(paper)
   }
+
+  async function openCloudWorkbench(paper: DeskPaper) {
+    if (!online || working || !group) return
+    const faces = [paper.front, paper.back].filter(Boolean) as DeskFace[]
+    const first = faces[0]
+    if (!first) return
+    const open = async () => {
+      if (faces.some(face => !face.synced)) {
+        const result = await action('sendForReview', { batch_id: first.batch_id, page_id: first.id })
+        if (!result) return
+      }
+      const url = new URL('/', window.location.href)
+      url.hash = paperWorkbenchPath({ projectId: state.project_id, groupId: group.id, pageId: first.id,
+        batchId: first.batch_id, view: 'all' })
+      setCloudWorkbenchUrl(url.toString())
+    }
+    if (faces.some(face => !face.synced)) {
+      modal.confirm({ title: '上传整份题卡并进入纠错台？',
+        content: '原卷与本机识读记录将送至云端，随后核对考生、定位和客观题选项。缺少考号的题卡可在纠错台补录。',
+        okText: '上传并进入', onOk: open })
+    } else await open()
+  }
+
+  const closeCloudWorkbench = useCallback(async () => {
+    setCloudWorkbenchUrl('')
+    if (groupId && online) {
+      try { await scannerCall('syncGroup', { group_id: groupId, scope_key: scopeKey, force: true }); await reload() }
+      catch (e) { message.error((e as Error).message) }
+    }
+  }, [groupId, online, scopeKey, reload, message])
+
+  useEffect(() => {
+    if (!cloudWorkbenchUrl) return
+    const close = (event: MessageEvent) => {
+      if (event.origin === window.location.origin && event.source === cloudWorkbenchFrame.current?.contentWindow
+        && event.data?.type === 'omp-paper-workbench-close') void closeCloudWorkbench()
+    }
+    window.addEventListener('message', close)
+    return () => window.removeEventListener('message', close)
+  }, [cloudWorkbenchUrl, closeCloudWorkbench])
 
   async function importImages() {
     if (!group) return
@@ -1372,6 +1416,7 @@ function Scanner() {
           </Modal>
           {drawerPaper && group && sessionOpen && inProject && deskScope && (
             <ScanPaperDrawer
+              onOpenWorkbench={paper => void openCloudWorkbench(paper)}
               reviewApi={pack?.recognition_review === true}
               scopeKey={deskScope}
               paper={drawerPaper}
@@ -1394,6 +1439,13 @@ function Scanner() {
               onClose={() => setDrawerPaperId('')}
             />
           )}
+
+          <Modal open={!!cloudWorkbenchUrl} title="题卡纠错" footer={null} width="98vw" centered
+            destroyOnHidden maskClosable={false} onCancel={() => void closeCloudWorkbench()}
+            styles={{ body: { height: '86vh', padding: 0 } }}>
+            {cloudWorkbenchUrl && <iframe ref={cloudWorkbenchFrame} title="题卡纠错工作台" src={cloudWorkbenchUrl}
+              style={{ width: '100%', height: '100%', border: 0 }} />}
+          </Modal>
 
           <Modal
             open={!!exitCheck}

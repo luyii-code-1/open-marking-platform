@@ -98,6 +98,59 @@ class CandidateReassignmentTests(unittest.TestCase):
             self.transfer()
         self.assertEqual(error.exception.status_code, 409)
 
+    def test_workbench_uses_the_same_whole_paper_transfer(self):
+        from server.paper_workbench import save_admitted_submission
+        result = save_admitted_submission(self.submission['id'], {
+            'candidate_number': self.new['candidate_number'], 'reason': 'workbench transfer',
+            'expected_student_id': self.old['id'], 'target_student_id': self.new['id'],
+        }, self.actor)
+        self.assertEqual(result['released_student']['status'], 'unscanned')
+        with db.connect() as con:
+            self.assertEqual(db.get(con, self.task['id'], 'tasks')['student_id'], self.new['id'])
+            self.assertEqual(db.get(con, self.submission['id'], 'submissions')['pages'], [self.page['id']])
+
+    def test_pending_page_cannot_save_default_blank_answers(self):
+        from server.paper_workbench import _validate_and_apply_page_selections
+        page = {'status': 'received', 'side': 'front'}
+        with self.assertRaises(HTTPException) as error:
+            _validate_and_apply_page_selections(page, {self.qid: []}, {'questions': []}, False)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertNotIn('selections', page)
+
+    def test_pending_recognition_is_not_diagnosed_as_missing_bubbles(self):
+        from server.paper_workbench import _diagnose_sheet
+        diagnostics, _ = _diagnose_sheet([{'id': 'pending', 'side': 'front', 'status': 'received'}], [],
+                                         {'sides': 1, 'candidate_length': 9, 'questions': []}, False, {}, {}, {})
+        self.assertFalse(any(d['source'] == '准考证号核验' for d in diagnostics))
+
+    def test_cloud_recognition_keeps_manual_identity_and_absence(self):
+        import numpy as np
+        from server import jobs
+        from unittest.mock import patch
+        qid = str(uuid4())
+        with db.connect() as con:
+            template = db.get(con, self.group['template_id'], 'templates')
+            template['questions'].append({'id': qid, 'number': 2, 'type': 'single', 'points': 2, 'options': 4, 'answer': ['A'], 'regions': [{'page': 1}]})
+            db.put(con, 'templates', template)
+            page = db.put(con, 'pages', {'batch_id': self.page['batch_id'], 'side': 'front', 'sequence': 2,
+                'status': 'received', 'review_upload': True, 'candidate_number': self.new['candidate_number'],
+                'candidate_number_corrected': True, 'absent_mark': True, 'absent_mark_corrected': True})
+        image = np.zeros((50, 50), dtype=np.uint8)
+        raw = Path(self.directory.name) / 'raw.image'; raw.write_bytes(b'fixture')
+        (Path(self.directory.name) / 'pages').mkdir(exist_ok=True)
+        with patch('server.paper.decode', return_value=(image, {})), \
+             patch('server.paper.recognize', return_value=(image, self.old['candidate_number'], {qid: ['B']})), \
+             patch('server.paper.absent_mark', return_value=False), \
+             patch('server.storage.materialize', return_value=raw), patch('server.storage.mirror'):
+            jobs.process_page(page['id'])
+        with db.connect() as con:
+            after = db.get(con, page['id'], 'pages')
+            self.assertEqual(after['status'], 'recognized')
+            self.assertEqual(after['candidate_number'], self.new['candidate_number'])
+            self.assertTrue(after['absent_mark'])
+            self.assertEqual(after['selections'][qid], ['B'])
+            self.assertEqual(after['cloud_recognition']['candidate_number'], self.old['candidate_number'])
+
 
 if __name__ == '__main__':
     unittest.main()

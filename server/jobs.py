@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from celery import Celery
 from . import db as database
-from .db import connect,get,objects,put,initialize
+from .db import connect,get,objects,put,initialize,find
 
 logger=logging.getLogger(__name__)
 celery=Celery('omp',broker=os.getenv('OMP_REDIS_URL','redis://127.0.0.1:6379/0'))
@@ -113,8 +113,13 @@ def process_page(identifier,ownership=None):
         page=get(db,identifier,'pages')
         if not page:return
         if page['status']=='received':
-            page.update(status='needs_review' if uncertain else 'recognized',candidate_number=candidate,selections=selections,
-                        absent_mark=absent_mark(normalized,page['side'],template),normalized_sha256=normalized_digest)
+            cloud_absent = absent_mark(normalized,page['side'],template)
+            page['cloud_recognition'] = {'candidate_number': candidate, 'selections': selections, 'absent_mark': cloud_absent}
+            effective_candidate = page.get('candidate_number') if page.get('candidate_number_corrected') else candidate
+            page.update(status='needs_review' if uncertain else 'recognized',candidate_number=effective_candidate,
+                        selections={**selections, **(page.get('manual_selections') or {})},
+                        absent_mark=page.get('absent_mark') if page.get('absent_mark_corrected') else cloud_absent,
+                        normalized_sha256=normalized_digest)
             if uncertain:
                 page['external_mark_review']={'questions':uncertain.questions,'absent':uncertain.absent_uncertain}
                 put(db,'exceptions',{'batch_id':page['batch_id'],'page_id':identifier,'kind':'recognition','status':'open','reason':str(uncertain)})
@@ -231,6 +236,7 @@ def execute(identifier):
             else:raise ValueError('任务类型无效')
     except LostLease:return
     except Exception as error:
+        logger.exception('后台任务执行失败：%s %s', job.get('kind'), identifier)
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             job=get(db,identifier,'jobs')
