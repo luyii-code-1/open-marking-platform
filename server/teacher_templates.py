@@ -475,49 +475,55 @@ def _notice_key(row, kind):
 
 @router.get('/teacher-templates/notifications')
 def template_notifications(current=Depends(user)):
-    with connect() as db:
-        rows = _visible_cards(db, current, notices=True)
-    items = []
-    is_admin = current['role']=='admin'
-    for r in rows:
-        authors = '、'.join(_names(r))
-        shared = bool(r.get('collaborator_ids'))
-        if (current['id'] in _members(r) and r.get('status') in EDITABLE
-                and (r.get('assigned_by') or shared or r['status'] == 'rejected')):
-            scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name'), r.get('target_grade_name'), r.get('target_group_name')) if v)
-            detail = r.get('review_note') or r.get('description') or ''
-            if shared:
-                progress = f"已确认 {len(r.get('confirmed_ids', []))}/{len(_members(r))} 人"
-                detail = f"{authors} 共同制卡，{progress}。{detail}"
-            items.append({
-                'id': r['id'],
-                'kind': 'assigned_template',
-                'notice_key': _notice_key(r, 'assigned_template'),
-                'status': r['status'],
-                'title': f"{'协作制卡' if shared else '制卡任务'}：{r.get('name', '未命名题卡')}",
-                'scope': scope,
-                'detail': detail or '完成制卡后请推送给管理员。',
-                'created_at': r.get('updated_at') or r.get('assigned_at') or r.get('created_at'),
-                'href': f"#/teacher-templates/{r['id']}",
-                'action_label': '一键进入制卡',
-            })
-        elif is_admin and r.get('status') in PENDING:
-            scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name') or r.get('subject_name'), r.get('target_grade_name')) if v)
-            updated = r.get('source_id') or r.get('submission_count', 0) > 1
-            items.append({
-                'id': r['id'],
-                'kind': 'submitted_template',
-                'notice_key': _notice_key(r, 'submitted_template'),
-                'status': r['status'],
-                'title': f"{'题卡更新' if updated else '教师推送题卡'}：{r.get('name', '未命名题卡')}",
-                'scope': scope or f"制作教师：{authors}",
-                'detail': f"{authors} 已{'更新' if updated else '推送'}题卡，请核对后采用。",
-                'created_at': r.get('submitted_at') or r.get('updated_at') or r.get('created_at'),
-                'href': f"#/teacher-templates/{r['id']}",
-                'action_label': '一键进入审核',
-            })
-    items.sort(key=lambda item: item.get('created_at') or 0, reverse=True)
-    return items
+    from .cache import cached_json
+
+    def _compute():
+        with connect() as db:
+            rows = _visible_cards(db, current, notices=True)
+        items = []
+        is_admin = current['role']=='admin'
+        for r in rows:
+            authors = '、'.join(_names(r))
+            shared = bool(r.get('collaborator_ids'))
+            if (current['id'] in _members(r) and r.get('status') in EDITABLE
+                    and (r.get('assigned_by') or shared or r['status'] == 'rejected')):
+                scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name'), r.get('target_grade_name'), r.get('target_group_name')) if v)
+                detail = r.get('review_note') or r.get('description') or ''
+                if shared:
+                    progress = f"已确认 {len(r.get('confirmed_ids', []))}/{len(_members(r))} 人"
+                    detail = f"{authors} 共同制卡，{progress}。{detail}"
+                items.append({
+                    'id': r['id'],
+                    'kind': 'assigned_template',
+                    'notice_key': _notice_key(r, 'assigned_template'),
+                    'status': r['status'],
+                    'title': f"{'协作制卡' if shared else '制卡任务'}：{r.get('name', '未命名题卡')}",
+                    'scope': scope,
+                    'detail': detail or '完成制卡后请推送给管理员。',
+                    'created_at': r.get('updated_at') or r.get('assigned_at') or r.get('created_at'),
+                    'href': f"#/teacher-templates/{r['id']}",
+                    'action_label': '一键进入制卡',
+                })
+            elif is_admin and r.get('status') in PENDING:
+                scope = ' · '.join(v for v in (r.get('target_project_name'), r.get('target_subject_name') or r.get('subject_name'), r.get('target_grade_name')) if v)
+                updated = r.get('source_id') or r.get('submission_count', 0) > 1
+                items.append({
+                    'id': r['id'],
+                    'kind': 'submitted_template',
+                    'notice_key': _notice_key(r, 'submitted_template'),
+                    'status': r['status'],
+                    'title': f"{'题卡更新' if updated else '教师推送题卡'}：{r.get('name', '未命名题卡')}",
+                    'scope': scope or f"制作教师：{authors}",
+                    'detail': f"{authors} 已{'更新' if updated else '推送'}题卡，请核对后采用。",
+                    'created_at': r.get('submitted_at') or r.get('updated_at') or r.get('created_at'),
+                    'href': f"#/teacher-templates/{r['id']}",
+                    'action_label': '一键进入审核',
+                })
+        items.sort(key=lambda item: item.get('created_at') or 0, reverse=True)
+        return items
+
+    domains = ('teacher-templates', 'users', 'projects', 'subjects', 'groups', 'grades', 'templates')
+    return cached_json('teacher-tpl-notif-v1', f"{current['role']}:{current['id']}", domains, 180, _compute)
 
 
 @router.post('/teacher-templates/assign', status_code=201)

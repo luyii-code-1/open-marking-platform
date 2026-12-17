@@ -1,8 +1,7 @@
 """Resolve the class/subject pairs visible through assignments and staff tags."""
 from dataclasses import dataclass
-import hashlib
 from .cache import cached_json
-from .db import database_url, get, objects
+from .db import get, objects
 from .tags import permission_rules, summarize_scope
 from .subject_scope import covers_subject, matches_teaching_class, subject_labels
 
@@ -284,9 +283,8 @@ class _VisibilitySnapshot:
         self.submissions_meta = [
             (row[0], row[1], row[2])
             for row in db.execute(
-                "SELECT json_extract(body,'$.group_id'), json_extract(body,'$.student_id'), "
-                "json_extract(body,'$.student_snapshot.class_id') "
-                "FROM objects WHERE kind='submissions' AND deleted=0"
+                "SELECT j->>'group_id', j->>'student_id', j#>>'{student_snapshot,class_id}' "
+                "FROM (SELECT body::jsonb AS j FROM objects WHERE kind='submissions' AND deleted=0) s"
             )
         ]
         self._snapshots: dict[str, dict | None] = {}
@@ -475,18 +473,12 @@ def result_groups(db, user_id, ctx: PermissionContext | None = None):
                 visible.add(gid)
         return sorted(visible)
 
-    def _audit_epoch() -> int:
-        row = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM audit').fetchone()
-        return int(row[0]) if row else 0
-
     skip = ctx is not None or bool(getattr(db, '_touched_domains', None))
-    db_sig = hashlib.sha256(database_url().encode()).hexdigest()[:12]
     return set(cached_json(
         'result-groups-v1',
-        f'{db_sig}:{user_id}',
+        str(user_id),
         _RESULT_GROUP_DOMAINS,
-        30,
+        180,
         _compute,
         skip=skip,
-        epoch_fn=_audit_epoch,
     ))

@@ -241,23 +241,38 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
             my_progress = min(progress_limit, round(100 * my_completed / my_total, 1)) if my_total else 0
         my_completed_scores = [task['score_cents'] for task in completed_tasks if task.get('score_cents') is not None]
         my_average=round(sum(my_completed_scores)/len(my_completed_scores)/100,2) if my_completed_scores else None
-        all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
-            FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.template_id')=?
-            AND json_extract(body,'$.question_id')=? AND json_extract(body,'$.status')='completed'""",(template_id,target_qid)).fetchall()
-        sub_task_scores={}
-        for sid_val,cents_val in all_tasks_rows:
-            if sid_val and cents_val is not None:sub_task_scores.setdefault(sid_val,[]).append(cents_val)
-        final_rows=db.execute("""SELECT r.submission_id, r.final_cents
-            FROM review_results r JOIN objects s ON s.id=r.submission_id AND s.kind='submissions' AND s.deleted=0
-            WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=? AND r.final_cents IS NOT NULL""",(template_id,target_qid)).fetchall()
-        sub_final={sid_val:cents_val for sid_val,cents_val in final_rows if sid_val}
-        overall_values=[]
-        for sid_val in set(sub_task_scores)|set(sub_final):
-            if sid_val in sub_final:overall_values.append(sub_final[sid_val])
-            else:
-                vals=sub_task_scores[sid_val]
-                if vals:overall_values.append(sum(vals)/len(vals))
-        overall_average=round(sum(overall_values)/len(overall_values)/100,2) if overall_values else None
+        from .cache import cached_json
+
+        def _compute_overall():
+            all_tasks_rows=db.execute("""SELECT json_extract(body,'$.submission_id') AS sid, CAST(json_extract(body,'$.score_cents') AS INTEGER) AS cents
+                FROM objects WHERE kind='tasks' AND deleted=0 AND json_extract(body,'$.template_id')=?
+                AND json_extract(body,'$.question_id')=? AND json_extract(body,'$.status')='completed'""",(template_id,target_qid)).fetchall()
+            sub_task_scores={}
+            for sid_val,cents_val in all_tasks_rows:
+                if sid_val and cents_val is not None:sub_task_scores.setdefault(sid_val,[]).append(cents_val)
+            final_rows=db.execute("""SELECT r.submission_id, r.final_cents
+                FROM review_results r JOIN objects s ON s.id=r.submission_id AND s.kind='submissions' AND s.deleted=0
+                WHERE json_extract(s.body,'$.template_id')=? AND r.question_id=? AND r.final_cents IS NOT NULL""",(template_id,target_qid)).fetchall()
+            sub_final={sid_val:cents_val for sid_val,cents_val in final_rows if sid_val}
+            overall_values=[]
+            for sid_val in set(sub_task_scores)|set(sub_final):
+                if sid_val in sub_final:overall_values.append(sub_final[sid_val])
+                else:
+                    vals=sub_task_scores[sid_val]
+                    if vals:overall_values.append(sum(vals)/len(vals))
+            avg=round(sum(overall_values)/len(overall_values)/100,2) if overall_values else None
+            return {'count': len(overall_values), 'avg': avg}
+
+        overall_stats = cached_json(
+            'review-progress-overall-v1',
+            f'{template_id}:{target_qid}',
+            ('tasks', 'review_results', 'submissions'),
+            15,
+            _compute_overall,
+            skip=bool(getattr(db, '_touched_domains', None)),
+        )
+        overall_scored_count = overall_stats['count']
+        overall_average = overall_stats['avg']
         can_arbitrate=bool(assignments and current['id'] in pools(assignments[-1])[1]) or personal.get('arbitration_total',0)>0
         return {
             **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_arbitration_pending')},
@@ -278,7 +293,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
             'my_in_progress': sum(t['status'] == 'claimed' and t['expires_at'] > time.time() for t in mine),
             'my_scored_count': len(my_completed_scores),
             'my_average': my_average,
-            'overall_scored_count': len(overall_values),
+            'overall_scored_count': overall_scored_count,
             'overall_average': overall_average,
             'total_submissions': count,
             'question_completed': finalized,

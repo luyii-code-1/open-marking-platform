@@ -14,7 +14,8 @@ from urllib.parse import urlparse, urlunparse
 logger = logging.getLogger(__name__)
 
 _L1_LOCK = threading.RLock()
-_L1: OrderedDict[tuple[str, str], tuple[float, tuple, bytes, bool]] = OrderedDict()
+_L1: OrderedDict[tuple[str, str], tuple[float, tuple, frozenset[str], bytes, bool]] = OrderedDict()
+_L1_BYTES = 0
 _LOCAL_VERSIONS: dict[str, int] = {}
 _PENDING_REDIS_BUMPS: set[str] = set()
 _REDIS_LOCK = threading.Lock()
@@ -22,17 +23,40 @@ _REDIS_CLIENT = None
 _REDIS_DISABLED_UNTIL = 0.0
 _ZLIB_MAGIC = b'\x78\x9c'
 _COMPRESS_THRESHOLD = 4096
+_MAX_L1_ITEM_BYTES = 4 * 1024 * 1024
+_DB_SCOPE_CACHE: tuple[str, str] = ('', '')
+_STATS = {'l1_hits': 0, 'l2_hits': 0, 'misses': 0, 'coalesced': 0}
+
+
+class _InFlightCall:
+    __slots__ = ('event', 'payload', 'compressed', 'has_result', 'error')
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.payload: bytes | None = None
+        self.compressed = False
+        self.has_result = False
+        self.error: BaseException | None = None
+
+
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT: dict[tuple[str, str, tuple], _InFlightCall] = {}
 
 
 def _after_fork() -> None:
-    global _L1_LOCK, _L1, _LOCAL_VERSIONS, _PENDING_REDIS_BUMPS, _REDIS_LOCK, _REDIS_CLIENT, _REDIS_DISABLED_UNTIL
+    global _L1_LOCK, _L1, _L1_BYTES, _LOCAL_VERSIONS, _PENDING_REDIS_BUMPS
+    global _REDIS_LOCK, _REDIS_CLIENT, _REDIS_DISABLED_UNTIL, _INFLIGHT_LOCK, _INFLIGHT, _STATS
     _L1_LOCK = threading.RLock()
     _L1 = OrderedDict()
+    _L1_BYTES = 0
     _LOCAL_VERSIONS = {}
     _PENDING_REDIS_BUMPS = set()
     _REDIS_LOCK = threading.Lock()
     _REDIS_CLIENT = None
     _REDIS_DISABLED_UNTIL = 0.0
+    _INFLIGHT_LOCK = threading.Lock()
+    _INFLIGHT = {}
+    _STATS = {'l1_hits': 0, 'l2_hits': 0, 'misses': 0, 'coalesced': 0}
 
 
 if hasattr(os, 'register_at_fork'):
@@ -45,9 +69,48 @@ def _enabled() -> bool:
 
 def _l1_max_size() -> int:
     try:
-        return max(32, int(os.getenv('OMP_L1_CACHE_SIZE', '512')))
+        return max(32, int(os.getenv('OMP_L1_CACHE_SIZE', '2048')))
     except ValueError:
-        return 512
+        return 2048
+
+
+def _l1_max_bytes() -> int:
+    try:
+        return max(4 * 1024 * 1024, int(os.getenv('OMP_L1_CACHE_MAX_BYTES', str(48 * 1024 * 1024))))
+    except ValueError:
+        return 48 * 1024 * 1024
+
+
+def _db_scope() -> str:
+    global _DB_SCOPE_CACHE
+    raw = os.getenv('OMP_DATABASE_URL', '')
+    if not raw:
+        return 'default'
+    cached_raw, cached_sig = _DB_SCOPE_CACHE
+    if raw == cached_raw and cached_sig:
+        return cached_sig
+    sig = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
+    _DB_SCOPE_CACHE = (raw, sig)
+    return sig
+
+
+def _l1_store(l1_key: tuple[str, str], expires_at: float, full_versions: tuple, domains: frozenset[str], payload_bytes: bytes, compressed: bool) -> None:
+    global _L1_BYTES
+    size = len(payload_bytes)
+    if size > _MAX_L1_ITEM_BYTES:
+        return
+    with _L1_LOCK:
+        old = _L1.pop(l1_key, None)
+        if old is not None:
+            _L1_BYTES = max(0, _L1_BYTES - len(old[3]))
+        _L1[l1_key] = (expires_at, full_versions, domains, payload_bytes, compressed)
+        _L1_BYTES += size
+        _L1.move_to_end(l1_key)
+        max_size = _l1_max_size()
+        max_bytes = _l1_max_bytes()
+        while _L1 and (len(_L1) > max_size or _L1_BYTES > max_bytes):
+            _, evicted = _L1.popitem(last=False)
+            _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
 
 
 def _redis_url() -> str | None:
@@ -97,7 +160,7 @@ def _redis():
 
 
 def close_cache() -> None:
-    global _REDIS_CLIENT
+    global _REDIS_CLIENT, _L1_BYTES
     with _REDIS_LOCK:
         client, _REDIS_CLIENT = _REDIS_CLIENT, None
     if client is not None:
@@ -107,6 +170,7 @@ def close_cache() -> None:
             pass
     with _L1_LOCK:
         _L1.clear()
+        _L1_BYTES = 0
 
 
 def _mark_redis_down() -> None:
@@ -155,13 +219,23 @@ def has_pending_bumps(*domains: str) -> bool:
 
 def bump(*domains: str) -> None:
     """Atomically increment local and Redis domain versions so all workers drop stale entries."""
+    global _L1_BYTES
     unique = [d for d in dict.fromkeys(domains) if d]
     if not unique:
         return
+    touched = set(unique)
     with _L1_LOCK:
         for domain in unique:
             _LOCAL_VERSIONS[domain] = _LOCAL_VERSIONS.get(domain, 0) + 1
-        _L1.clear()
+        if 'objects_all' in touched:
+            _L1.clear()
+            _L1_BYTES = 0
+        else:
+            stale = [k for k, entry in _L1.items() if not entry[2].isdisjoint(touched)]
+            for k in stale:
+                evicted = _L1.pop(k, None)
+                if evicted is not None:
+                    _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
     client = _redis()
     if client is None:
         with _L1_LOCK:
@@ -227,26 +301,32 @@ def _redis_key(namespace: str, key: str, versions: tuple) -> str:
 
 
 def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: bool = False, epoch_fn=None):
-    """Fetch JSON-serializable data from L1 LRU -> L2 Redis -> compute fallback."""
+    """Fetch JSON-serializable data from L1 LRU -> L2 Redis -> singleflight compute fallback."""
+    global _L1_BYTES
     if skip or not _enabled() or ttl <= 0:
         return compute()
     normalized = _normalized_domains(domains)
+    domain_set = frozenset(normalized)
     versions, redis_usable = _version_token(normalized)
     epoch = epoch_fn() if epoch_fn is not None else None
     full_versions = (*versions, ('e', epoch)) if epoch is not None else versions
-    l1_key = (namespace, key)
+    scoped_key = f'{_db_scope()}:{key}'
+    l1_key = (namespace, scoped_key)
     now = time.monotonic()
 
     with _L1_LOCK:
         entry = _L1.get(l1_key)
         if entry is not None:
-            expires_at, cached_versions, payload, compressed = entry
+            expires_at, cached_versions, _entry_domains, payload, compressed = entry
             if cached_versions == full_versions and expires_at > now:
                 _L1.move_to_end(l1_key)
+                _STATS['l1_hits'] += 1
                 return _decode_payload(payload, compressed)
-            _L1.pop(l1_key, None)
+            evicted = _L1.pop(l1_key, None)
+            if evicted is not None:
+                _L1_BYTES = max(0, _L1_BYTES - len(evicted[3]))
 
-    r_key = _redis_key(namespace, key, full_versions)
+    r_key = _redis_key(namespace, scoped_key, full_versions)
     client = _redis() if redis_usable else None
     if client is not None:
         try:
@@ -256,39 +336,65 @@ def cached_json(namespace: str, key: str, domains, ttl: int, compute, *, skip: b
                 compressed = raw_bytes.startswith(b'Z:')
                 payload_bytes = raw_bytes[2:] if (compressed or raw_bytes.startswith(b'R:')) else raw_bytes
                 result = _decode_payload(payload_bytes, compressed)
+                _l1_store(l1_key, now + min(ttl, 120), full_versions, domain_set, payload_bytes, compressed)
                 with _L1_LOCK:
-                    _L1[l1_key] = (now + min(ttl, 45), full_versions, payload_bytes, compressed)
-                    _L1.move_to_end(l1_key)
-                    max_size = _l1_max_size()
-                    while len(_L1) > max_size:
-                        _L1.popitem(last=False)
+                    _STATS['l2_hits'] += 1
                 return result
         except Exception:
             _mark_redis_down()
 
-    result = compute()
-    # Re-check versions & epoch before storing in case a concurrent write occurred while computing.
-    latest_versions, latest_redis_usable = _version_token(normalized)
-    latest_epoch = epoch_fn() if epoch_fn is not None else None
-    latest_full = (*latest_versions, ('e', latest_epoch)) if latest_epoch is not None else latest_versions
-    if latest_full != full_versions:
+    # Singleflight: coalesce simultaneous cache misses for the exact same key & version token.
+    sf_key = (namespace, scoped_key, full_versions)
+    with _INFLIGHT_LOCK:
+        existing = _INFLIGHT.get(sf_key)
+        if existing is None:
+            call = _InFlightCall()
+            _INFLIGHT[sf_key] = call
+            leader = True
+        else:
+            call = existing
+            leader = False
+
+    if not leader:
+        call.event.wait()
+        if call.has_result and call.payload is not None:
+            with _L1_LOCK:
+                _STATS['coalesced'] += 1
+            return _decode_payload(call.payload, call.compressed)
+        if call.error is not None:
+            raise call.error
+        return compute()
+
+    try:
+        with _L1_LOCK:
+            _STATS['misses'] += 1
+        result = compute()
+        payload_bytes, compressed = _encode_payload(result)
+        call.payload = payload_bytes
+        call.compressed = compressed
+        call.has_result = True
+
+        # Re-check versions & epoch before storing in case a concurrent write occurred while computing.
+        latest_versions, latest_redis_usable = _version_token(normalized)
+        latest_epoch = epoch_fn() if epoch_fn is not None else None
+        latest_full = (*latest_versions, ('e', latest_epoch)) if latest_epoch is not None else latest_versions
+        if latest_full == full_versions:
+            _l1_store(l1_key, time.monotonic() + min(ttl, 120), full_versions, domain_set, payload_bytes, compressed)
+            if client is not None and latest_redis_usable:
+                try:
+                    wire = (b'Z:' if compressed else b'R:') + payload_bytes
+                    client.set(r_key, wire, ex=ttl)
+                except Exception:
+                    _mark_redis_down()
         return result
-
-    payload_bytes, compressed = _encode_payload(result)
-    with _L1_LOCK:
-        _L1[l1_key] = (time.monotonic() + min(ttl, 45), full_versions, payload_bytes, compressed)
-        _L1.move_to_end(l1_key)
-        max_size = _l1_max_size()
-        while len(_L1) > max_size:
-            _L1.popitem(last=False)
-
-    if client is not None and latest_redis_usable:
-        try:
-            wire = (b'Z:' if compressed else b'R:') + payload_bytes
-            client.set(r_key, wire, ex=ttl)
-        except Exception:
-            _mark_redis_down()
-    return result
+    except BaseException as exc:
+        call.error = exc
+        raise
+    finally:
+        with _INFLIGHT_LOCK:
+            if _INFLIGHT.get(sf_key) is call:
+                _INFLIGHT.pop(sf_key, None)
+        call.event.set()
 
 
 def mark_db_dirty(db, *domains: str) -> None:
@@ -328,6 +434,8 @@ def discard_db_dirty(db) -> None:
 def cache_stats() -> dict:
     with _L1_LOCK:
         l1_size = len(_L1)
+        l1_bytes = _L1_BYTES
+        stats = dict(_STATS)
     client = _redis()
     redis_ok = False
     redis_keys = None
@@ -342,6 +450,9 @@ def cache_stats() -> dict:
         'enabled': _enabled(),
         'l1_entries': l1_size,
         'l1_capacity': _l1_max_size(),
+        'l1_bytes': l1_bytes,
+        'l1_max_bytes': _l1_max_bytes(),
         'redis_connected': redis_ok,
         'redis_db_keys': redis_keys,
+        **stats,
     }

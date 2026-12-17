@@ -98,12 +98,12 @@ window.addEventListener('storage',event=>{
     if(next!==sessionNotice){sessionNotice=next;emitSessionNotice()}
   }
 })
-export function setToken(value:string,lease?:SessionLease){if(value){clearSessionNotice();session.login(value,lease)}else session.clear()}
+export function setToken(value:string,lease?:SessionLease){resourceReads.invalidate();if(value){clearSessionNotice();session.login(value,lease)}else session.clear()}
 export const currentToken=()=>session.token()
 export const currentSession=()=>session.snapshot()
 export const watchSession=(listener:Parameters<SharedSession['subscribe']>[0])=>session.subscribe(listener)
 export const updateSession=(token:string,lease:SessionLease)=>session.update(token,lease)
-export const clearSession=(expected?:string)=>session.clear(expected)
+export const clearSession=(expected?:string)=>{const cleared=session.clear(expected);if(cleared)resourceReads.invalidate();return cleared}
 export type AuthSession=SessionLease&{user:User;token?:string}
 
 function expired(response:Response,path:string,authorization:string|null){
@@ -134,7 +134,7 @@ function recordClientLatency(ms: number) {
   clientLatency = { lastMs: rounded, avgMs: avg, updatedAt: Date.now() }
   for (const listener of latencyListeners) listener(clientLatency)
 }
-export function announceChanges(roots?:string[]){resourceReads.invalidate();resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
+export function announceChanges(roots?:string[]){resourceReads.invalidate(roots);resourceEvents.dispatchEvent(new CustomEvent('change',{detail:roots}))}
 export function watchChanges(callback:(roots?:string[])=>void){const handler=(event:Event)=>callback((event as CustomEvent<string[]|undefined>).detail);resourceEvents.addEventListener('change',handler);return()=>resourceEvents.removeEventListener('change',handler)}
 export class ApiError extends Error { constructor(message: string, public status: number, public code: string | null = null) { super(message) } }
 async function apiFailure(response: Response, path: string, authorization: string | null) {
@@ -159,13 +159,32 @@ export function apiResponse(path: string, init: ApiInit = {}) {
   return { response: send(), authorization }
 }
 
-export async function request<T = any>(path: string, init: ApiInit = {}): Promise<T> {
-  const finish=beginMutation(init.method)
-  const t0 = performance.now()
+function isBackgroundTelemetryPath(path: string): boolean {
+  const clean = path.split('?')[0]
+  return clean === '/auth/activity' || clean.startsWith('/telemetry/')
+}
+
+function readCacheTtlMs(path: string): number {
+  const clean = path.split('?')[0]
+  if (clean === '/public/site-title' || clean === '/review/offline-capabilities') return 15000
+  if (clean === '/grades' || clean === '/tags') return 8000
+  if (
+    clean === '/groups' || clean === '/subjects' || clean === '/projects'
+    || clean === '/templates' || clean === '/classes' || clean === '/students'
+    || clean === '/assignments' || clean === '/site-messages/inbox'
+    || clean === '/teacher-templates/notifications' || clean === '/room-tags'
+  ) return 4000
+  return 0
+}
+
+async function rawRequest<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+  const finish = isBackgroundTelemetryPath(path) ? () => {} : beginMutation(init.method)
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
   try{
     const call = apiResponse(path, init)
     const response = await call.response
-    recordClientLatency(performance.now() - t0)
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    recordClientLatency(now - t0)
     if (!response.ok) {
       const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
@@ -174,6 +193,20 @@ export async function request<T = any>(path: string, init: ApiInit = {}): Promis
     if (response.status === 204) return undefined as T
     return await response.json()
   }finally{finish()}
+}
+
+export async function request<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+  const method = (init.method || 'GET').toUpperCase()
+  const coalescable = method === 'GET'
+    && !init.body
+    && !init.signal
+    && !init.headers
+    && init.cache !== 'no-store'
+    && !hasPendingMutations()
+  if (coalescable) {
+    return resourceReads.read(currentToken(), path, () => rawRequest<T>(path, init), false, readCacheTtlMs(path))
+  }
+  return rawRequest<T>(path, init)
 }
 export const send = <T = any>(path: string, value?: unknown, method = 'POST') => request<T>(path, { method, body: value === undefined ? undefined : JSON.stringify(value) })
 export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promise<{blob:Blob;headers:Headers}> {
@@ -209,8 +242,8 @@ export function useResource<T>(path: string | null, initial: T, options:{live?:b
     const active=()=>sequence===version.current&&path===currentPath.current&&currentToken()===owner
     setLoading(true); setError('')
     try {
-      const fetchData=()=>request<T>(path, {timeoutMs: options.timeoutMs})
-      const next=await (hasPendingMutations()?fetchData():resourceReads.read(owner,path,fetchData,refresh))
+      const fetchData=()=>rawRequest<T>(path, {timeoutMs: options.timeoutMs})
+      const next=await (hasPendingMutations()?fetchData():resourceReads.read(owner,path,fetchData,refresh,readCacheTtlMs(path)))
       if(active())setData(next)
     } catch(e) {
       if(active()){setError(e instanceof Error?e.message:'请求失败');if(e instanceof ApiError&&[401,403,404].includes(e.status))setData(initialData.current)}

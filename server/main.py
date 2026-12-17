@@ -169,6 +169,29 @@ KINDS={'projects':(), 'subjects':('project_id','projects'), 'groups':('subject_i
 from .exam_status import ExamStatusFilter, STATUS_FIELDS, project_views, filter_projects
 
 
+_VISIBILITY_LIST_DOMAINS = (
+    'groups', 'subjects', 'projects', 'grades', 'scanned_groups', 'templates',
+    'assignments', 'delegated-tasks', 'classes', 'students', 'rosters',
+    'submissions', 'result-snapshots', 'tags', 'tag-meta', 'teacher-profiles',
+    'users', 'deletion_locks',
+)
+_LIST_CACHE_DOMAINS = {
+    'projects': _VISIBILITY_LIST_DOMAINS,
+    'subjects': _VISIBILITY_LIST_DOMAINS,
+    'groups': _VISIBILITY_LIST_DOMAINS,
+    'templates': ('templates', 'assignments', 'delegated-tasks'),
+    'assignments': ('assignments',),
+    'classes': ('classes',),
+    'students': ('students',),
+    'score-conversions': ('score-conversions',),
+}
+_DASHBOARD_CACHE_DOMAINS = (
+    'projects', 'subjects', 'groups', 'templates', 'students', 'exceptions',
+    'submissions', 'tasks', 'assignments', 'review_results', 'review_allocations',
+    'regrade_queue', 'deletion_locks',
+)
+
+
 def list_route(kind):
     if kind=='scan-batches':
         def batches_endpoint(response:Response,group_id:str|None=None,include_receipts:bool=False,current=Depends(scan_admin)):
@@ -187,42 +210,52 @@ def list_route(kind):
         return batches_endpoint
 
     def endpoint(current=Depends(scan_user if kind in ('projects','subjects','groups','templates') else user)):
-        with connect() as db:
-            if kind=='projects':db.execute('BEGIN')
-            values=objects(db,kind)
-            if kind=='projects':values=project_views(db,values)
-            if kind=='groups':
-                grades={g['id']:g['name'] for g in objects(db,'grades')}
-                scanned={r[0] for r in db.execute('SELECT group_id FROM scanned_groups')}
-                statistics_projects={p['id'] for p in find(db,'projects',category='statistics')}
-                statistics_subjects={s['id'] for s in objects(db,'subjects') if s.get('project_id') in statistics_projects}
-                values=[{**v,'grade_name':grades.get(v.get('grade_id'),''),'template_locked':v['id'] in scanned,
-                         'statistics_mode':v.get('subject_id') in statistics_subjects} for v in values]
-            if current['role']=='admin':
-                return values
-            if current['role']=='scanner':
-                if kind=='templates':return [{k:v[k] for k in ('id','name','group_id','paper','sides','status','revision','layout_version') if k in v} for v in values]
-                fields={'projects':('id','name','status',*STATUS_FIELDS),'subjects':('id','name','project_id'),'groups':('id','name','subject_id','template_id','frozen','grade_id','grade_name')}
-                return [{k:v[k] for k in fields[kind] if k in v} for v in values]
-            assigned=[a for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))]
-            templates={a['template_id'] for a in assigned}
-            if kind=='assignments': return assigned
-            from .review import delegated_questions
-            delegated=delegated_questions(db,current['id'])
-            if kind=='templates':
-                allowed_ids={tid for tid,_ in delegated}
-                return [t if t['id'] in templates else {**t,'questions':[q for q in t['questions']
-                        if (t['id'],q['id']) in delegated]} for t in values if t['id'] in templates or t['id'] in allowed_ids]
-            templates.update(tid for tid,_ in delegated)
-            groups={t['group_id'] for t in objects(db,'templates') if t['id'] in templates}
-            from .visibility import result_groups
-            groups.update(result_groups(db,current['id']))
-            if kind=='groups': return [g for g in values if g['id'] in groups]
-            subjects={g['subject_id'] for g in objects(db,'groups') if g['id'] in groups and 'subject_id' in g}
-            if kind=='subjects': return [s for s in values if s['id'] in subjects]
-            projects={s['project_id'] for s in objects(db,'subjects') if s['id'] in subjects}
-            if kind=='projects': return [p for p in values if p['id'] in projects]
-            raise HTTPException(403,'需要管理员权限')
+        role = current['role']
+        if role not in ('admin', 'scanner') and kind not in ('assignments', 'templates', 'groups', 'subjects', 'projects'):
+            raise HTTPException(403, '需要管理员权限')
+
+        def _compute():
+            with connect() as db:
+                if kind=='projects':db.execute('BEGIN')
+                values=objects(db,kind)
+                if kind=='projects':values=project_views(db,values)
+                if kind=='groups':
+                    grades={g['id']:g['name'] for g in objects(db,'grades')}
+                    scanned={r[0] for r in db.execute('SELECT group_id FROM scanned_groups')}
+                    statistics_projects={p['id'] for p in find(db,'projects',category='statistics')}
+                    statistics_subjects={s['id'] for s in objects(db,'subjects') if s.get('project_id') in statistics_projects}
+                    values=[{**v,'grade_name':grades.get(v.get('grade_id'),''),'template_locked':v['id'] in scanned,
+                             'statistics_mode':v.get('subject_id') in statistics_subjects} for v in values]
+                if role=='admin':
+                    return values
+                if role=='scanner':
+                    if kind=='templates':return [{k:v[k] for k in ('id','name','group_id','paper','sides','status','revision','layout_version') if k in v} for v in values]
+                    fields={'projects':('id','name','status',*STATUS_FIELDS),'subjects':('id','name','project_id'),'groups':('id','name','subject_id','template_id','frozen','grade_id','grade_name')}
+                    return [{k:v[k] for k in fields[kind] if k in v} for v in values]
+                assigned=[a for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))]
+                templates={a['template_id'] for a in assigned}
+                if kind=='assignments': return assigned
+                from .review import delegated_questions
+                delegated=delegated_questions(db,current['id'])
+                if kind=='templates':
+                    allowed_ids={tid for tid,_ in delegated}
+                    return [t if t['id'] in templates else {**t,'questions':[q for q in t['questions']
+                            if (t['id'],q['id']) in delegated]} for t in values if t['id'] in templates or t['id'] in allowed_ids]
+                templates.update(tid for tid,_ in delegated)
+                groups={t['group_id'] for t in objects(db,'templates') if t['id'] in templates}
+                from .visibility import result_groups
+                groups.update(result_groups(db,current['id']))
+                if kind=='groups': return [g for g in values if g['id'] in groups]
+                subjects={g['subject_id'] for g in objects(db,'groups') if g['id'] in groups and 'subject_id' in g}
+                if kind=='subjects': return [s for s in values if s['id'] in subjects]
+                projects={s['project_id'] for s in objects(db,'subjects') if s['id'] in subjects}
+                if kind=='projects': return [p for p in values if p['id'] in projects]
+                raise HTTPException(403,'需要管理员权限')
+
+        from .cache import cached_json
+        domains = _LIST_CACHE_DOMAINS.get(kind, (kind,))
+        cache_key = f'role:{role}' if role in ('admin', 'scanner') else f'user:{current["id"]}:{role}'
+        return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute)
     if kind=='projects':
         def projects_endpoint(exam_status:ExamStatusFilter='all',school_tag:str|None=None,current=Depends(scan_user)):
             return filter_projects(endpoint(current),exam_status,school_tag=school_tag)
@@ -464,26 +497,32 @@ def delete_assignment(identifier: str, current=Depends(admin)):
 
 @app.get('/api/v1/dashboard')
 def dashboard(current=Depends(user)):
+    from .cache import cached_json
     from .workspace_activity import pending_review_cards
-    with connect() as db:
-        if current['role'] != 'admin':
-            assigned={a['template_id'] for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))}
-            templates=[t for t in objects(db,'templates') if t['id'] in assigned]
-            pending=sum(row['pending'] for row in pending_review_cards(db,current['id']))
-            return {'groups':len({t['group_id'] for t in templates}),'pending_tasks':pending}
-        counts=dict(db.execute("""SELECT kind,COUNT(*) FROM objects WHERE deleted=0 AND
-                   (kind IN ('projects','groups','students') OR (kind='exceptions' AND
-                   json_extract(body,'$.status')='open' AND COALESCE(json_extract(body,'$.kind'),'')!='excellent'))
-                   GROUP BY kind""").fetchall())
-        pending_cards=pending_review_cards(db)
-        return {
-            'projects':counts.get('projects',0),
-            'groups':counts.get('groups',0),
-            'students':counts.get('students',0),
-            'exceptions':counts.get('exceptions',0),
-            'pending_tasks':sum(card['pending'] for card in pending_cards),
-            'pending_card':pending_cards[0] if pending_cards else None,
-        }
+
+    def _compute():
+        with connect() as db:
+            if current['role'] != 'admin':
+                assigned={a['template_id'] for a in objects(db,'assignments') if current['id'] in (a.get('user_ids',[])+a.get('arbitrator_ids',[]))}
+                templates=[t for t in objects(db,'templates') if t['id'] in assigned]
+                pending=sum(row['pending'] for row in pending_review_cards(db,current['id']))
+                return {'groups':len({t['group_id'] for t in templates}),'pending_tasks':pending}
+            counts=dict(db.execute("""SELECT kind,COUNT(*) FROM objects WHERE deleted=0 AND
+                       (kind IN ('projects','groups','students') OR (kind='exceptions' AND
+                       json_extract(body,'$.status')='open' AND COALESCE(json_extract(body,'$.kind'),'')!='excellent'))
+                       GROUP BY kind""").fetchall())
+            pending_cards=pending_review_cards(db)
+            return {
+                'projects':counts.get('projects',0),
+                'groups':counts.get('groups',0),
+                'students':counts.get('students',0),
+                'exceptions':counts.get('exceptions',0),
+                'pending_tasks':sum(card['pending'] for card in pending_cards),
+                'pending_card':pending_cards[0] if pending_cards else None,
+            }
+
+    cache_key = 'role:admin' if current['role'] == 'admin' else f"user:{current['id']}:{current['role']}"
+    return cached_json('dashboard-v1', cache_key, _DASHBOARD_CACHE_DOMAINS, 30, _compute)
 
 
 @app.get('/api/v1/scan-batches/{identifier}')

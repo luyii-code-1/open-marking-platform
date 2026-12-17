@@ -25,8 +25,14 @@ def read_title(db):
 @router.get('/public/site-title')
 @router.get('/system/site-title', dependencies=[Depends(system_admin)])
 def site_title():
-    with connect() as db:
-        return JSONResponse({'title': read_title(db)}, headers=_HEADERS)
+    from .cache import cached_json
+
+    def _compute():
+        with connect() as db:
+            return {'title': read_title(db)}
+
+    payload = cached_json('site-title-v1', 'public', (_KIND,), 300, _compute)
+    return JSONResponse(payload, headers=_HEADERS)
 
 
 @router.put('/system/site-title')

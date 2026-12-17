@@ -275,17 +275,17 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
         'room_tag_id': room_tag_id or '',
         'section': (section or '').strip(),
         'filters': filter_payload,
-        'uid': current['id'],
+        'uid': 'admin' if current['role'] == 'admin' else current['id'],
         'role': current['role'],
     }, sort_keys=True, ensure_ascii=False)
-    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
+    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'regrade_queue', 'score-conversions', 'conversion-bindings', 'result-snapshots', 'room-tags', 'tags', 'tag-meta', 'users', 'teacher-profiles', 'assignments', 'rosters', 'deletion_locks')
 
     def _compute():
         with connect() as db:
             db.execute('BEGIN')
             return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
 
-    return cached_json('analysis-group-v4', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('analysis-group-v4', cache_key, domains, 300, _compute)
 
 
 def project_result_groups(db,identifier,current):
@@ -607,10 +607,10 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
         'grade_id': grade_id or '',
         'class_id': class_id or '',
         'include_absent': include_absent,
-        'uid': current['id'],
+        'uid': 'admin' if current['role'] == 'admin' else current['id'],
         'role': current['role'],
     }, sort_keys=True, ensure_ascii=False)
-    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'score-conversions', 'tags', 'users', 'teacher-profiles', 'assignments', 'rosters')
+    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages', 'classes', 'students', 'tasks', 'review_results', 'regrade_queue', 'score-conversions', 'conversion-bindings', 'result-snapshots', 'room-tags', 'tags', 'tag-meta', 'users', 'teacher-profiles', 'assignments', 'rosters', 'deletion_locks')
 
     def _compute():
         from .class_memberships import class_rows
@@ -700,7 +700,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                 },
             }
 
-    return cached_json('project-overview-v4', cache_key, domains, 120, _compute, epoch_fn=db_audit_epoch)
+    return cached_json('project-overview-v4', cache_key, domains, 300, _compute)
 
 
 @router.get('/analysis/overview/export')

@@ -220,7 +220,9 @@ def overview(db,group,current):
 WORKFLOW_CACHE_DOMAINS = (
     'groups', 'subjects', 'projects', 'grades', 'templates', 'rosters', 'students',
     'classes', 'scan-batches', 'pages', 'submissions', 'exceptions', 'room-tags',
-    'tasks', 'review_results', 'regrade_queue', 'statistics-responses', 'assignments',
+    'tasks', 'review_results', 'review_allocations', 'regrade_queue',
+    'statistics-responses', 'assignments', 'result-snapshots', 'deletion_locks',
+    'scanned_groups',
 )
 
 
@@ -699,13 +701,13 @@ def project_status_overview(identifier: str, current=Depends(grade_admin)):
             db.execute('BEGIN')
             return compute_project_status_overview(db, identifier)
 
+    role_scope = 'admin' if current['role'] == 'admin' else f"{current['id']}:{current['role']}"
     return cached_json(
         'project-status-overview',
-        f"{identifier}:{current['id']}:{current['role']}",
+        f"{identifier}:{role_scope}",
         WORKFLOW_CACHE_DOMAINS,
-        30,
+        60,
         _compute,
-        epoch_fn=db_audit_epoch,
     )
 
 
@@ -723,7 +725,8 @@ def workflow(identifier:str,current=Depends(grade_admin)):
                 return {'group_id':identifier,'batches':[{**batch,**progress[batch['id']]} for batch in batches]}
             return overview(db,group,current)
 
-    return cached_json('group-workflow', f"{identifier}:{current['id']}:{current['role']}", domains, 60, _compute, epoch_fn=db_audit_epoch)
+    role_scope = 'admin' if current['role'] == 'admin' else f"{current['id']}:{current['role']}"
+    return cached_json('group-workflow', f"{identifier}:{role_scope}", domains, 120, _compute)
 
 
 @router.get('/groups/{identifier}/roster/changes')

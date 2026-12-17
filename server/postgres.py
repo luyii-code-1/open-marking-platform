@@ -225,9 +225,17 @@ class Connection:
                         mark_db_dirty(self, 'users')
                     if 'SESSIONS' in command:
                         mark_db_dirty(self, 'sessions')
-                    if any(t in command for t in ('REVIEW_RESULTS', 'REGRADE_QUEUE', 'SCORES', 'REVIEW_ALLOCATIONS', 'ALLOCATION_STATE')):
+                    if 'SCANNED_GROUPS' in command:
+                        mark_db_dirty(self, 'scanned_groups', 'groups')
+                    if 'DELETION_LOCKS' in command:
+                        mark_db_dirty(self, 'deletion_locks', 'projects')
+                    if 'REVIEW_ALLOCATIONS' in command or 'ALLOCATION_STATE' in command:
+                        mark_db_dirty(self, 'review_allocations', 'review_results')
+                    if 'REGRADE_QUEUE' in command:
+                        mark_db_dirty(self, 'regrade_queue', 'review_results')
+                    if 'REVIEW_RESULTS' in command or 'SCORES' in command:
                         mark_db_dirty(self, 'review_results')
-                    if 'OBJECTS' in command and 'INTO AUDIT' not in command:
+                    if 'OBJECTS' in command and 'INTO AUDIT' not in command and not getattr(self, '_putting_object', False):
                         mark_db_dirty(self, 'objects_all')
         cursor = self.raw.execute(_sql(statement, bool(params)), params or None)
         if verb in ('INSERT', 'UPDATE', 'DELETE') and not self.in_transaction:
@@ -237,9 +245,17 @@ class Connection:
     def executemany(self, statement, parameters):
         self._begin_write()
         command = statement.strip().upper()
-        if 'OBJECTS' in command:
+        if 'OBJECTS' in command and not getattr(self, '_putting_object', False):
             mark_db_dirty(self, 'objects_all')
-        if any(t in command for t in ('REVIEW_RESULTS', 'REGRADE_QUEUE', 'SCORES', 'REVIEW_ALLOCATIONS', 'ALLOCATION_STATE')):
+        if 'SCANNED_GROUPS' in command:
+            mark_db_dirty(self, 'scanned_groups', 'groups')
+        if 'DELETION_LOCKS' in command:
+            mark_db_dirty(self, 'deletion_locks', 'projects')
+        if 'REVIEW_ALLOCATIONS' in command or 'ALLOCATION_STATE' in command:
+            mark_db_dirty(self, 'review_allocations', 'review_results')
+        if 'REGRADE_QUEUE' in command:
+            mark_db_dirty(self, 'regrade_queue', 'review_results')
+        if 'REVIEW_RESULTS' in command or 'SCORES' in command:
             mark_db_dirty(self, 'review_results')
         cursor = self.raw.cursor()
         cursor.executemany(_sql(statement, True), parameters)

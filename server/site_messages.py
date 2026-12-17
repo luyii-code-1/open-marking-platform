@@ -222,30 +222,35 @@ def delete_site_message(identifier: str, current=Depends(admin)):
 
 @router.get('/site-messages/inbox')
 def site_message_inbox(current=Depends(user)):
+    from .cache import cached_json
     uid = current['id']
-    with connect() as db:
-        all_msgs = objects(db, 'site-messages')
-        rec = next(iter(find(db, 'site-message-reads', user_id=uid)), None)
-        read_ids = set(rec.get('read_ids', [])) if rec else set()
 
-    inbox = []
-    for msg in all_msgs:
-        if uid in msg.get('recipient_ids', []) or (msg.get('scope') or {}).get('mode') == 'all':
-            inbox.append({
-                'id': msg['id'],
-                'kind': 'site_message',
-                'notice_key': f"site-msg:{msg['id']}",
-                'title': msg['title'],
-                'content': msg['content'],
-                'level': msg.get('level', 'info'),
-                'href': msg.get('href', ''),
-                'scope_label': msg.get('scope_label', ''),
-                'sender_name': msg.get('sender_name', '管理员'),
-                'created_at': msg.get('created_at', 0),
-                'read': msg['id'] in read_ids,
-            })
-    inbox.sort(key=lambda item: item.get('created_at', 0), reverse=True)
-    return inbox
+    def _compute():
+        with connect() as db:
+            all_msgs = objects(db, 'site-messages')
+            rec = next(iter(find(db, 'site-message-reads', user_id=uid)), None)
+            read_ids = set(rec.get('read_ids', [])) if rec else set()
+
+        inbox = []
+        for msg in all_msgs:
+            if uid in msg.get('recipient_ids', []) or (msg.get('scope') or {}).get('mode') == 'all':
+                inbox.append({
+                    'id': msg['id'],
+                    'kind': 'site_message',
+                    'notice_key': f"site-msg:{msg['id']}",
+                    'title': msg['title'],
+                    'content': msg['content'],
+                    'level': msg.get('level', 'info'),
+                    'href': msg.get('href', ''),
+                    'scope_label': msg.get('scope_label', ''),
+                    'sender_name': msg.get('sender_name', '管理员'),
+                    'created_at': msg.get('created_at', 0),
+                    'read': msg['id'] in read_ids,
+                })
+        inbox.sort(key=lambda item: item.get('created_at', 0), reverse=True)
+        return inbox
+
+    return cached_json('site-messages-inbox-v1', uid, ('site-messages', 'site-message-reads'), 180, _compute)
 
 
 @router.post('/site-messages/{identifier}/read')

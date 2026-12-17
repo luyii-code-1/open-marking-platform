@@ -35,14 +35,13 @@ def group_objective_review(
         return _build_objective_review(group_id, None, None, '', 'all', submission_id=submission_id)
 
     cache_key = f'{group_id}:{school_tag or ""}:{class_id or ""}:{q.strip()}:{filter_mode}'
-    domains = ('groups', 'subjects', 'projects', 'templates', 'submissions', 'scan-batches', 'pages', 'classes', 'students', 'tags', 'jobs')
+    domains = ('groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'scan-batches', 'pages', 'classes', 'students', 'tags', 'tag-meta', 'jobs', 'result-snapshots')
     return cached_json(
         'objective-review',
         cache_key,
         domains,
-        60,
+        180,
         lambda: _build_objective_review(group_id, school_tag, class_id, q, filter_mode),
-        epoch_fn=db_audit_epoch,
     )
 
 

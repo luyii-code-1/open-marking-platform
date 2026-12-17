@@ -90,14 +90,15 @@ def put(db, kind, body, actor=None, *, audit_action=None, audit_details=None):
     if old and (old['kind'] != kind or old['deleted']):
         from .identifiers import IdentifierConflict
         raise IdentifierConflict('编号已被使用，不能复用')
+    old_body = json.loads(old['body']) if old else None
     from .lifecycle import writable
-    if old: writable(db, kind, json.loads(old['body']))
+    if old_body is not None: writable(db, kind, old_body)
     writable(db, kind, body)
     from .identifiers import canonical,template_questions
     canonical(body['id'])
     if kind=='templates':
-        template_questions(db,body,json.loads(old['body']) if old else None)
-        previous=json.loads(old['body']) if old else {}
+        template_questions(db,body,old_body)
+        previous=old_body or {}
         if (previous.get('subject_sections') != body.get('subject_sections')
                 or [(q.get('id'),q.get('number'),q.get('group_items')) for q in previous.get('questions',[])] != [(q.get('id'),q.get('number'),q.get('group_items')) for q in body.get('questions',[])]):
             from copy import deepcopy
@@ -105,14 +106,21 @@ def put(db, kind, body, actor=None, *, audit_action=None, audit_details=None):
             for assignment in find(db,'assignments',template_id=body['id']):
                 validate_pool_assignment(db,body,deepcopy(assignment))
     encoded=json.dumps(body,ensure_ascii=False)
-    if old:
-        db.execute('UPDATE objects SET body=? WHERE id=?',(encoded,body['id']))
-    else:
-        db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)',(body['id'],kind,encoded))
+    prev_putting = getattr(db, '_putting_object', False)
+    db._putting_object = True
+    try:
+        if old:
+            db.execute('UPDATE objects SET body=? WHERE id=?',(encoded,body['id']))
+        else:
+            db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)',(body['id'],kind,encoded))
+    finally:
+        db._putting_object = prev_putting
     if audit_details is None:
         db.execute('INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
                    (str(uuid4()), actor, audit_action or ('update' if old else 'create'), body['id'], encoded))
     else:
         add_audit(db, actor, audit_action or ('update' if old else 'create'), body['id'], {**body, **audit_details})
     mark_db_dirty(db, kind)
+    if kind == 'tasks' and (body.get('exception_assignment') or (old_body and old_body.get('exception_assignment'))):
+        mark_db_dirty(db, 'delegated-tasks')
     return body

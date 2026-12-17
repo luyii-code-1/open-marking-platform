@@ -294,7 +294,13 @@ def statistics_grade_assignment(db, group, body, *, retain=()):
 
 @router.get('/grades')
 def grades(current=Depends(admin)):
-    with connect() as db:return objects(db,'grades')
+    from .cache import cached_json
+
+    def _compute():
+        with connect() as db:
+            return objects(db, 'grades')
+
+    return cached_json('grades-list-v1', 'all', ('grades',), 300, _compute)
 
 
 @router.post('/grades')

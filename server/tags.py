@@ -518,8 +518,8 @@ def list_tags(category: str | None = None, current=Depends(user)):
                 return [t for t in catalog if t.get('category') == cat]
             return catalog
 
-    domains = ('tags', 'grades', 'classes', 'students', 'projects', 'users', 'teacher-profiles', 'electives', 'subject-tags')
-    return cached_json('tags-list', f'{role_bucket}:{cat or "all"}', domains, 180, _compute, epoch_fn=db_audit_epoch)
+    domains = ('tags', 'tag-meta', 'grades', 'classes', 'students', 'projects', 'users', 'teacher-profiles', 'electives', 'subject-tags')
+    return cached_json('tags-list', f'{role_bucket}:{cat or "all"}', domains, 300, _compute)
 
 
 @router.get('/tags/student-map')

@@ -745,23 +745,43 @@ def build_teacher_workspace(db, user_id: str) -> dict:
     }
 
 
+_MY_PERMISSIONS_DOMAINS = ('classes', 'grades', 'tags', 'tag-meta', 'teacher-profiles', 'users')
+_MY_WORKSPACE_DOMAINS = (
+    'groups', 'subjects', 'projects', 'grades', 'classes', 'students', 'rosters',
+    'submissions', 'result-snapshots', 'tags', 'tag-meta', 'teacher-profiles',
+    'users', 'templates', 'assignments', 'tasks', 'review_results',
+    'review_allocations', 'regrade_queue', 'score-conversions', 'deletion_locks',
+    'electives',
+)
+
+
 @router.get('/my-permissions')
 def my_permissions(current=Depends(user)):
+    from .cache import cached_json
     from .visibility import resolve_teacher_permissions
-    with connect() as db:
-        db.execute('BEGIN')
-        ctx = resolve_teacher_permissions(db, current['id'])
-        return {
-            'school_tags': ctx.teacher_schools,
-            'permission_tags': ctx.permission_tags,
-        }
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            ctx = resolve_teacher_permissions(db, current['id'])
+            return {
+                'school_tags': ctx.teacher_schools,
+                'permission_tags': ctx.permission_tags,
+            }
+
+    return cached_json('my-permissions-v1', current['id'], _MY_PERMISSIONS_DOMAINS, 180, _compute)
 
 
 @router.get('/my-workspace')
 def my_workspace(current=Depends(user)):
-    with connect() as db:
-        db.execute('BEGIN')
-        return build_teacher_workspace(db, current['id'])
+    from .cache import cached_json
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            return build_teacher_workspace(db, current['id'])
+
+    return cached_json('my-workspace-v1', current['id'], _MY_WORKSPACE_DOMAINS, 60, _compute)
 
 
 @router.get('/my-workspace/classes/{class_id}/students')

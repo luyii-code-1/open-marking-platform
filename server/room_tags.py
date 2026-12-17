@@ -98,20 +98,34 @@ def exception_source(db,value):
 def exception_tags(db,value):return view(db,exception_source(db,value).get('room_tags',[]))
 
 
+_ROOM_TAG_DOMAINS = (
+    'room-tags', 'projects', 'groups', 'subjects', 'grades', 'scan-batches',
+    'pages', 'submissions', 'exceptions', 'classes', 'students', 'rosters',
+    'result-snapshots', 'tags', 'tag-meta', 'teacher-profiles', 'users',
+)
+
+
 @router.get('/room-tags')
 def listing(project_id:str|None=None,group_id:str|None=None,grade_id:str|None=None,current=Depends(scan_user)):
-    with connect() as db:
-        values=find(db,'room-tags',project_id=project_id) if project_id else objects(db,'room-tags')
-        statistics={p['id'] for p in find(db,'projects',category='statistics')}
-        values=[v for v in values if v['project_id'] not in statistics]
-        values=[v for v in values if (not group_id or v.get('group_id')==group_id) and (not grade_id or v.get('grade_id')==grade_id)]
-        if not (is_manager(current) or current['role']=='scanner'):
-            from .visibility import result_groups
-            groups={g['id']:g for g in objects(db,'groups')};subjects={s['id']:s for s in objects(db,'subjects')}
-            visible=result_groups(db,current['id'])
-            projects={subjects.get(groups.get(g,{}).get('subject_id'),{}).get('project_id') for g in visible}
-            values=[v for v in values if v.get('group_id') in visible or not v.get('group_id') and v['project_id'] in projects]
-        return [{**view(db,[v])[0],**progress(db,v)} for v in values]
+    from .cache import cached_json
+    role_key = f"role:{current['role']}" if (is_manager(current) or current['role']=='scanner') else f"user:{current['id']}"
+    cache_key = f"{role_key}:{project_id or ''}:{group_id or ''}:{grade_id or ''}"
+
+    def _compute():
+        with connect() as db:
+            values=find(db,'room-tags',project_id=project_id) if project_id else objects(db,'room-tags')
+            statistics={p['id'] for p in find(db,'projects',category='statistics')}
+            values=[v for v in values if v['project_id'] not in statistics]
+            values=[v for v in values if (not group_id or v.get('group_id')==group_id) and (not grade_id or v.get('grade_id')==grade_id)]
+            if not (is_manager(current) or current['role']=='scanner'):
+                from .visibility import result_groups
+                groups={g['id']:g for g in objects(db,'groups')};subjects={s['id']:s for s in objects(db,'subjects')}
+                visible=result_groups(db,current['id'])
+                projects={subjects.get(groups.get(g,{}).get('subject_id'),{}).get('project_id') for g in visible}
+                values=[v for v in values if v.get('group_id') in visible or not v.get('group_id') and v['project_id'] in projects]
+            return [{**view(db,[v])[0],**progress(db,v)} for v in values]
+
+    return cached_json('room-tags-list-v1', cache_key, _ROOM_TAG_DOMAINS, 60, _compute)
 
 
 def validate_room(db,project_id,body,old=None):
