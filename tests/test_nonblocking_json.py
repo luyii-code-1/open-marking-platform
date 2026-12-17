@@ -22,6 +22,9 @@ class ResponseEncodingTests(unittest.TestCase):
         self.assertEqual(client.get('/api/v1/paper-workbench/items').status_code,401)
         self.assertEqual(client.post('/api/v1/tasks/release',json={}).status_code,401)
         self.assertEqual(client.post('/api/v1/score-conversions/workbook-columns').status_code,401)
+        schema=app.openapi()
+        self.assertIn('200',schema['paths']['/api/v1/health']['get']['responses'])
+        self.assertIn('/api/v1/tasks/release',schema['paths'])
 
     def test_headers_status_cookies_validation_and_background_tasks(self):
         app = FastAPI()
@@ -53,6 +56,10 @@ class ResponseEncodingTests(unittest.TestCase):
         self.assertEqual(done, ['ran'])
         self.assertEqual(client.get('/direct').text, 'plain')
         self.assertEqual(client.get('/empty').content, b'')
+        schema=app.openapi()
+        self.assertIn('201',schema['paths']['/value']['get']['responses'])
+        self.assertIn('200',schema['paths']['/direct']['get']['responses'])
+        self.assertIn('204',schema['paths']['/empty']['get']['responses'])
 
     def test_encoding_occurs_outside_event_loop_thread(self):
         async def check():

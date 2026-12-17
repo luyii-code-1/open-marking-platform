@@ -6,9 +6,9 @@ from starlette.responses import JSONResponse
 
 
 class NonBlockingJSONResponse(JSONResponse):
-    def __init__(self, content, *args, **kwargs):
+    def __init__(self, content, status_code: int = 200, *args, **kwargs):
         self._payload = content
-        super().__init__(content, *args, **kwargs)
+        super().__init__(content, status_code, *args, **kwargs)
 
     def render(self, content):
         # FastAPI has already applied response-model validation. Encoding waits
