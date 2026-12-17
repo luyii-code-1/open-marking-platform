@@ -64,7 +64,7 @@ def validated_changes(template, side, body):
             q = questions.get(qid)
             if (not q or not isinstance(answers, list) or any(not isinstance(v, str) or len(v) != 1
                     or v not in ascii_uppercase[:q.get('options', 4)] for v in answers)
-                    or len(answers) != len(set(answers)) or q['type'] == 'single' and len(answers) > 1):
+                    or len(answers) != len(set(answers))):
                 raise HTTPException(422, '请核对题目所在面、题型和选项')
     return changes
 

@@ -59,6 +59,10 @@ public partial class DesktopWindow : Window
             Browser.CoreWebView2.NavigationCompleted+=(_,e)=>
             {
                 if((!e.IsSuccess||e.HttpStatusCode>=400)&&Browser.Source?.GetLeftPart(UriPartial.Path)!=LocalPage){Browser.CoreWebView2.Navigate(LocalPage);return;}
+                if(e.IsSuccess && Browser.Source?.GetLeftPart(UriPartial.Path)!=LocalPage)
+                {
+                    _controller.MarkWebBuildLoaded();
+                }
                 LoadingText.Visibility=Visibility.Collapsed;
             };
             Browser.CoreWebView2.WebMessageReceived+=Message;

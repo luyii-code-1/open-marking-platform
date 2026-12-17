@@ -340,7 +340,7 @@ function Scanner() {
   const stopping = !!state?.stopping
   const locked = busy || !!state?.capturing || stopping || !!state?.syncing
   const working = locked || !!state?.processing || !!state?.batch_job?.running
-  const newInterface = useScannerInterfaceUpdate(online, state?.server_url)
+  const newInterface = useScannerInterfaceUpdate(online, state?.server_url) || Boolean(state?.web_update?.available)
   const pendingLink = useRef(() => {})
   pendingLink.current = () => { void showPending(true) }
   useEffect(() => watchPendingTasks(() => pendingLink.current()), [])

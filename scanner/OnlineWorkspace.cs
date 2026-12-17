@@ -1117,7 +1117,6 @@ internal static class OnlineWorkspace
                 faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error)) ||
                 (batchStatus == "frozen" && !IsDuplicateBlockError(batchError)) ||
                 faces.Any(f => !f.Excluded && !f.Recognized) ||
-                faces.Any(f => !f.Excluded && f.SingleOvermark) ||
                 (!anonymous && (!ValidCandidateNumber(front?.Candidate ?? "", candidateLength) || (hasSchoolDirectory && front is not null && !front.InSchoolDirectory)));
 
             result.Add(new MergedPaperInternal(

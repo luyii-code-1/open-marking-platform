@@ -85,7 +85,9 @@ public sealed class DesktopController : IDisposable
     private sealed record CaptureIssue(string GroupId,string ScopeKey,string Message);
     private volatile CaptureIssue? _captureIssue;
     private bool _online,_tickRunning,_revoked,_disposed,_connecting,_recoveryOnly;
-    private long _projectEpoch,_lastOnlineProbeAt,_lastUpdateCheckAt;
+    private long _projectEpoch,_lastOnlineProbeAt,_lastUpdateCheckAt,_lastWebBuildCheckAt;
+    private string _loadedWebBuild="",_latestWebBuild="",_latestWebBuildNumber="";
+    private int _checkingWebBuild;
     private readonly ConcurrentDictionary<string,RemoteGroupSnapshot> _remoteGroups=new();
     private readonly ConcurrentDictionary<string,byte> _deletedServerBatches=new();
     private readonly object _batchJobLock=new();
@@ -300,7 +302,7 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
-        return new{device_preferences=new{driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.HostProtocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=false,duplicate_overwrite=true,passwordless_review=true,pool_mode=true,graceful_stop=true,all_state_review=true,delete_rescan=true,fatal_error_auto_stop=true},client_update=SnapshotUpdateState(),update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,stopping=Stopping,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
+        return new{device_preferences=new{driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.HostProtocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,auto_pwa_update=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=false,duplicate_overwrite=true,passwordless_review=true,pool_mode=true,graceful_stop=true,all_state_review=true,delete_rescan=true,fatal_error_auto_stop=true},client_update=SnapshotUpdateState(),web_update=new{available=WebUpdateAvailable,current_build=_loadedWebBuild,latest_build=_latestWebBuild,build_number=_latestWebBuildNumber},update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,stopping=Stopping,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
@@ -733,7 +735,7 @@ public sealed class DesktopController : IDisposable
                 }
                 if(_defaultServer.Length==0||args.TryGetProperty("set_default",out var defaultServer)&&defaultServer.ValueKind==JsonValueKind.True)_defaultServer=_server;
                 SaveSettings();
-                _online=true;_diagnostics.SetOnline(_server,_api.RegisteredDeviceId);_sessionOpen=true;_recoveryOnly=false;_lastOnlineProbeAt=Environment.TickCount64;ResumeRecognition();TriggerUpdateCheck();Notify("设备已连接，请直接选择考试项目。");return new{page_url=PageUrl()};
+                _online=true;_diagnostics.SetOnline(_server,_api.RegisteredDeviceId);_sessionOpen=true;_recoveryOnly=false;_lastOnlineProbeAt=Environment.TickCount64;_loadedWebBuild="";_latestWebBuild="";_latestWebBuildNumber="";ResumeRecognition();TriggerUpdateCheck();TriggerWebBuildCheck();Notify("设备已连接，请直接选择考试项目。");return new{page_url=PageUrl()};
                 }
                 finally{_connecting=false;}
             case "refreshCatalog":
@@ -1147,6 +1149,7 @@ public sealed class DesktopController : IDisposable
             case "onlinePage":
                 if(Capturing || Processing || _uploadGate.CurrentCount==0 || _batchJobTask is { IsCompleted:false })
                     throw new InvalidOperationException("请等待采集、识读和上传完成后更新工作台。");
+                MarkWebBuildLoaded();
                 return new{page_url=PageUrl()};
             case "checkUpdate":return TriggerUpdateCheck();
             default:throw new InvalidOperationException("不支持的客户端命令。");
@@ -2288,7 +2291,7 @@ public sealed class DesktopController : IDisposable
                     if(_diagnostics.ScopeFor(_server)?.DeviceId!=_api.RegisteredDeviceId)
                         _diagnostics.Select(_server,_api.RegisteredDeviceId);
                     _online=true;_revoked=false;_lastOnlineProbeAt=Environment.TickCount64;
-                    if(!wasOnline){TriggerUpdateCheck();_ = ReconcileOnReconnectAsync();}
+                    if(!wasOnline){TriggerUpdateCheck();TriggerWebBuildCheck();_ = ReconcileOnReconnectAsync();}
                 }
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();if(requested is not null)throw;return;}
                 catch(Exception error)when(error is not OutOfMemoryException){_online=false;if(requested is not null)throw new InvalidOperationException("暂时无法连接服务器，本地数据保留。",error);return;}
@@ -2305,6 +2308,8 @@ public sealed class DesktopController : IDisposable
                     _lastOnlineProbeAt=Environment.TickCount64;
                     if (Environment.TickCount64 - _lastUpdateCheckAt >= 60_000)
                         TriggerUpdateCheck();
+                    if (Environment.TickCount64 - _lastWebBuildCheckAt >= 25_000)
+                        TriggerWebBuildCheck();
                 }
                 catch(ApiException error)when(error.StatusCode==403){_revoked=true;_online=false;_captureCancel?.Cancel();_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:"server_rejected");return;}
                 catch(Exception error)when(!_lifetime.IsCancellationRequested){_online=false;_diagnostics.Record(_diagnostics.ScopeFor(_server),"connection_failed","warning",reason:ScannerDiagnostics.NetworkFailure(error,"offline"));return;}
@@ -2712,6 +2717,61 @@ public sealed class DesktopController : IDisposable
         cancellation?.Cancel();
         cancellation?.Dispose();
         return running;
+    }
+
+    private bool WebUpdateAvailable =>
+        _online && _loadedWebBuild.Length > 0 && _latestWebBuild.Length > 0 &&
+        !string.Equals(_loadedWebBuild, _latestWebBuild, StringComparison.Ordinal);
+
+    public void MarkWebBuildLoaded()
+    {
+        if (_latestWebBuild.Length > 0)
+        {
+            _loadedWebBuild = _latestWebBuild;
+            Changed?.Invoke();
+        }
+        else
+        {
+            TriggerWebBuildCheck();
+        }
+    }
+
+    private void TriggerWebBuildCheck()
+    {
+        var api = _api;
+        var server = _server;
+        if (!_online || _revoked || api is null || server.Length == 0 || _disposed) return;
+        if (Interlocked.CompareExchange(ref _checkingWebBuild, 1, 0) != 0) return;
+        _lastWebBuildCheckAt = Environment.TickCount64;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                cts.CancelAfter(TimeSpan.FromSeconds(6));
+                var info = await api.FetchSystemBuildAsync(cts.Token);
+                if (info is null || _disposed || server != _server) return;
+                var fp = info.Fingerprint;
+                if (fp.Length == 0) return;
+                var changed = false;
+                if (_loadedWebBuild.Length == 0)
+                {
+                    _loadedWebBuild = fp;
+                }
+                if (!string.Equals(_latestWebBuild, fp, StringComparison.Ordinal))
+                {
+                    _latestWebBuild = fp;
+                    _latestWebBuildNumber = info.BuildNumber;
+                    changed = true;
+                }
+                if (changed) Changed?.Invoke();
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _checkingWebBuild, 0);
+            }
+        });
     }
 
     private object TriggerUpdateCheck()

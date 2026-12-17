@@ -147,6 +147,27 @@ public sealed partial class ApiClient : IDisposable
         body.ValueKind == JsonValueKind.Object && body.TryGetProperty("accepted", out var accepted) &&
         accepted.ValueKind == JsonValueKind.Number && accepted.TryGetInt32(out var count) && count == batchSize;
 
+    internal sealed record SystemBuildInfo(string Commit, string ShellVersion, string BuildNumber)
+    {
+        public string Fingerprint => $"{Commit}|{ShellVersion}";
+    }
+
+    internal async Task<SystemBuildInfo?> FetchSystemBuildAsync(CancellationToken cancel = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(ServerUrl), "system/build"));
+        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+        using var response = await ReleaseHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        if (!response.IsSuccessStatusCode) return null;
+        await response.Content.LoadIntoBufferAsync(8192, cancel);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancel);
+        if (body.ValueKind != JsonValueKind.Object) return null;
+        var commit = body.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
+        var shell = body.TryGetProperty("shell_version", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? "" : "";
+        var buildNumber = body.TryGetProperty("build_number", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString() ?? "" : "";
+        if (commit.Length == 0 && shell.Length == 0) return null;
+        return new SystemBuildInfo(commit, shell, buildNumber);
+    }
+
     public async Task<JsonElement> Get(string route, CancellationToken cancel = default)
     {
         await EnsureIdentity(cancel);

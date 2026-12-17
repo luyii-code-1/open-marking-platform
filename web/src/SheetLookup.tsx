@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { DeleteOutlined, EditOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, App, Card, Input, Popconfirm, Space, Tag, Typography } from 'antd'
+import { DeleteOutlined, EditOutlined, EyeOutlined, IdcardOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Card, Form, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { ListActionButton, ListActionGroup } from './ListActions'
 import { Table } from './DataTable'
@@ -56,6 +56,10 @@ export function SheetLookup({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [deleting, setDeleting] = useState(false)
   const [correctionTarget, setCorrectionTarget] = useState<ExceptionCorrectionTarget | null>(null)
+  const [candidateTarget, setCandidateTarget] = useState<Row | null>(null)
+  const [candidateInput, setCandidateInput] = useState('')
+  const [candidateReason, setCandidateReason] = useState('')
+  const [savingCandidate, setSavingCandidate] = useState(false)
 
   useEffect(() => {
     setTerm(initialQuery)
@@ -112,6 +116,37 @@ export function SheetLookup({
       message.error((e as Error).message)
     } finally {
       setDeleting(false)
+    }
+  }
+
+  async function saveCandidateNumber() {
+    if (!candidateTarget || savingCandidate) return
+    const nextCandidate = candidateInput.trim()
+    if (!/^\d+$/.test(nextCandidate)) {
+      message.warning('请输入纯数字准考证号')
+      return
+    }
+    setSavingCandidate(true)
+    try {
+      const updated = await send<Row>(
+        `/submissions/${candidateTarget.id}/candidate-number`,
+        {
+          candidate_number: nextCandidate,
+          reason: candidateReason.trim() || '在答题卡查询中修改准考证号并重绑考生',
+        },
+        'PUT',
+      )
+      setCandidateTarget(null)
+      setCandidateInput('')
+      setCandidateReason('')
+      announceChanges(['submissions', 'pages', 'rosters', 'exceptions', 'results', 'review-progress'])
+      await result.reload()
+      const displayName = updated?.student_name || updated?.student_snapshot?.name || nextCandidate
+      message.success(`已将题卡重新绑定至「${displayName}（${nextCandidate}）」`)
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSavingCandidate(false)
     }
   }
 
@@ -258,6 +293,18 @@ export function SheetLookup({
                   >
                     查看原卷
                   </ListActionButton>
+                  {!frozen && (
+                    <ListActionButton
+                      icon={<IdcardOutlined />}
+                      onClick={() => {
+                        setCandidateTarget(row)
+                        setCandidateInput(String(row.candidate_number || ''))
+                        setCandidateReason('')
+                      }}
+                    >
+                      改考号
+                    </ListActionButton>
+                  )}
                   {!frozen && !purged && (
                     <ListActionButton
                       icon={<EditOutlined />}
@@ -299,6 +346,64 @@ export function SheetLookup({
         pages={buildSheetPages(sheet)}
         onClose={() => setSheet(null)}
       />
+
+      <Modal
+        title="修改准考证号并重绑考生"
+        open={!!candidateTarget}
+        confirmLoading={savingCandidate}
+        maskClosable={!savingCandidate}
+        closable={!savingCandidate}
+        keyboard={!savingCandidate}
+        okText="保存并重绑考生"
+        onCancel={() => {
+          if (!savingCandidate) setCandidateTarget(null)
+        }}
+        onOk={() => void saveCandidateNumber()}
+      >
+        {candidateTarget && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Alert
+              type="info"
+              showIcon
+              message={`当前绑定：${candidateTarget.name || '未匹配姓名'}（${candidateTarget.candidate_number || '无考号'}）`}
+              description={[
+                [candidateTarget.grade, candidateTarget.class_name, candidateTarget.subject, candidateTarget.card].filter(Boolean).join(' · '),
+                '修改准考证号后将自动匹配对应考生，已有主观题评分与客观题识读同步归属新考生；若目标考生在本科目已有答卷则会拦截提示。',
+              ].filter(Boolean).join(' — ')}
+              action={
+                !purged && candidateTarget.image_status === 'available' && candidateTarget.pages?.length ? (
+                  <Button size="small" icon={<EyeOutlined />} onClick={() => setSheet(candidateTarget)}>
+                    查看原卷
+                  </Button>
+                ) : undefined
+              }
+            />
+            <Form layout="vertical">
+              <Form.Item label="新准考证号" required>
+                <Input
+                  value={candidateInput}
+                  disabled={savingCandidate}
+                  placeholder="请输入正确的数字准考证号"
+                  maxLength={32}
+                  autoFocus
+                  onChange={e => setCandidateInput(e.target.value.replace(/\s+/g, ''))}
+                  onPressEnter={() => void saveCandidateNumber()}
+                />
+              </Form.Item>
+              <Form.Item label="更正说明（选填）" style={{ marginBottom: 0 }}>
+                <Input.TextArea
+                  rows={2}
+                  value={candidateReason}
+                  disabled={savingCandidate}
+                  placeholder="例如：原涂卡错位，核对原卷后更正为正确考生"
+                  maxLength={200}
+                  onChange={e => setCandidateReason(e.target.value)}
+                />
+              </Form.Item>
+            </Form>
+          </Space>
+        )}
+      </Modal>
 
       <ExceptionCorrectionModal
         target={correctionTarget}
