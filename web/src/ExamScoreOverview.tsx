@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert, Card, Checkbox, Col, Empty, Row as AntRow, Select, Space, Statistic, Tag, Typography } from 'antd'
 import { Table } from './DataTable'
 import { ErrorNotice } from './EntityTable'
 import { ExamName } from './ExamName'
 import { Button } from './Button'
-import { ListActionButton, ListActionGroup } from './ListActions'
+import { ListActionButton } from './ListActions'
 import { cardMetrics, SingleSubjectOverview } from './SingleSubjectOverview'
 import { useResource, type Row } from './api'
 
@@ -119,14 +119,20 @@ function SchoolComparison({ data }: { data: OverviewPayload }) {
 export function ExamScoreOverview({
   projectId,
   onOpenCard,
+  initialGroupId,
+  onFocusGroup,
 }: {
   projectId: string
+  initialGroupId?: string
+  onFocusGroup?: (id?: string) => void
   onOpenCard?: (projectId: string, groupId: string) => void
 }) {
   const [schoolFilter, setSchoolFilter] = useState('')
   const [gradeId, setGradeId] = useState('')
   const [classId, setClassId] = useState('')
-  const [focusGroupId, setFocusGroupId] = useState('')
+  const [focusGroupId, setLocalFocus] = useState(initialGroupId || '')
+  useEffect(() => setLocalFocus(initialGroupId || ''), [initialGroupId])
+  const setFocusGroupId = (id: string) => { setLocalFocus(id); onFocusGroup?.(id || undefined) }
   const [includeAbsent, setIncludeAbsent] = useState(false)
   const query = useMemo(() => {
     if (!projectId) return null
@@ -179,7 +185,7 @@ export function ExamScoreOverview({
           </Space>
         </Card>
       )}
-      {focused ? (
+      {initialGroupId && data && !focused ? <Empty description="此题卡不存在或不在当前可查看范围，请返回考试总览" /> : focused ? (
         <SingleSubjectOverview key={focused.group_id} groupId={focused.group_id} title={cardName(focused)}
           includeAbsent={includeAbsent} onIncludeAbsentChange={setIncludeAbsent}
           classIds={classId ? [classId] : undefined} schoolTags={schoolFilter ? [schoolFilter] : undefined}
@@ -189,28 +195,18 @@ export function ExamScoreOverview({
           <ExamProgress data={data} filtered={filtered} refresh={() => void overview.reload()} />
           {data.subjects.length > 0 && (
             <Card size="small" title="分科成绩与批阅进度">
-              <Table<Row> rowKey="group_id" loading={overview.loading} dataSource={data.subjects}
-                pagination={false} scroll={{ x: 'max-content' }}
-                columns={[
-                  { title: '科目', dataIndex: 'subject_name', fixed: 'left' },
-                  { title: '年级', dataIndex: 'grade_name', render: v => v || '—' },
-                  { title: '题卡', dataIndex: 'group_name' },
-                  { title: '状态', render: (_, r) => <Tag color={r.published ? 'green' : 'orange'}>{r.published ? '已发布' : '未发布'}</Tag> },
-                  { title: '满分', dataIndex: 'full_score', align: 'right' },
-                  ...cardMetrics(data.subjects),
-                  {
-                    title: '操作', className: 'row-actions',
-                    render: (_, row) => (
-                      <ListActionGroup>
-                        <ListActionButton onClick={() => setFocusGroupId(row.group_id)}>单科总览</ListActionButton>
-                        {onOpenCard && <ListActionButton onClick={() => onOpenCard(data.project_id, row.group_id)}>项目明细</ListActionButton>}
-                      </ListActionGroup>
-                    ),
-                  },
-                ]} />
+              <div className="results-subject-grid">
+                {data.subjects.map(row => <article key={row.group_id} className="results-subject-card">
+                  <div className="results-subject-title"><h3>{row.subject_name}<small>{row.grade_name}</small></h3><Tag color={row.published ? 'green' : 'orange'}>{row.published ? '已发布' : '未发布'}</Tag></div>
+                  <p>{row.group_name}</p>
+                  <dl className="results-metrics"><div><dt>平均分</dt><dd>{row.average ?? '—'}<small> / {row.full_score}</small></dd></div><div><dt>已结分 / 应考</dt><dd>{row.completed} / {row.records}</dd></div><div><dt>批阅中</dt><dd>{row.pending}</dd></div><div><dt>未扫描 / 缺考</dt><dd>{row.unscanned} / {row.absent}</dd></div></dl>
+                  <details><summary>更多统计</summary><dl className="results-metrics">{[['中位数', row.median], ['最高分', row.maximum], ['最低分', row.minimum], ['统计样本', row.analyzed], ['标准差', row.standard_deviation], ['及格率', row.pass_rate == null ? null : row.pass_rate + '%']].map(([label, value]) => <div key={String(label)}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}</dl></details>
+                  <ListActionButton onClick={() => setFocusGroupId(row.group_id)}>查看单科详情 →</ListActionButton>
+                </article>)}
+              </div>
             </Card>
           )}
-          <SchoolComparison data={data} />
+          <details className="results-school-comparison"><summary>分校成绩对比</summary><SchoolComparison data={data} /></details>
         </>
       ) : !overview.error && <Card loading />}
     </Space>

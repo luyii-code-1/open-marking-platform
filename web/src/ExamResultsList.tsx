@@ -1,12 +1,11 @@
 import { bjtFormatter } from './beijingTime'
-import { useMemo } from 'react'
-import { Card, Empty, Progress, Space, Tag } from 'antd'
-import { Table } from './DataTable'
+import { useMemo, useState } from 'react'
+import { Card, Empty, Input, Progress, Select, Space, Tag } from 'antd'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
 import { ExamScoreOverview } from './ExamScoreOverview'
 import { ListActionButton } from './ListActions'
-import { examPath, examResultsPath, examStatuses, examStatusMeta } from './examNavigation'
+import { examPath, examResultsPath, resultViewPath, examStatuses, examStatusMeta } from './examNavigation'
 import { useResource, type Row } from './api'
 import type { FilterField } from './recordFilters'
 
@@ -18,53 +17,41 @@ const statusField: FilterField<Row> = {
 }
 const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
-export function ExamResultsList({ projectId, admin }: { projectId?: string; admin: boolean }) {
+export function ExamResultsList({ projectId, groupId, admin }: { projectId?: string; groupId?: string; admin: boolean }) {
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('')
   const projects = useResource<Row[]>('/analysis/exams', [])
   const exams = useMemo(() => [...projects.data].sort((a, b) =>
     examStatusMeta(a.exam_status).order - examStatusMeta(b.exam_status).order || (b.created_at || 0) - (a.created_at || 0)
   ), [projects.data])
-  const schoolField: FilterField<Row> = {
-    key: 'school_tags',
-    label: '所属学校',
-    options: [...new Set<string>(exams.flatMap(exam => exam.school_tags || []))].sort().map(value => ({ value, label: value })),
-    values: row => row.school_tags || [],
-  }
   const project = exams.find(exam => exam.id === projectId)
   return (
     <>
       <ErrorNotice error={projects.error} retry={projects.reload} />
-      <div hidden={!!projectId}>
-        <Card title="考试列表" extra={<ListActionButton onClick={projects.reload} loading={projects.loading}>刷新</ListActionButton>}>
-          <Table<Row>
-            rowKey="id"
-            loading={projects.loading}
-            dataSource={exams}
-            filterFields={schoolField.options.length ? [statusField, schoolField] : [statusField]}
-            locale={{ emptyText: '暂无可查看的考试' }}
-            columns={[
-              { title: '考试名称', dataIndex: 'name', render: (name, row) => <a href={examResultsPath(row.id)}><ExamName name={name} id={row.id} /></a> },
-              { title: '所属学校', dataIndex: 'school_tags', render: (tags: string[]) => tags.join('、') || '—' },
-              { title: '考试状态', dataIndex: 'exam_status', render: status => {
-                const meta = examStatusMeta(status)
-                return <Tag color={meta.color}>{meta.label}</Tag>
-              } },
-              { title: '题卡成绩发布', width: 220, render: (_, row) => row.cards > 0 ? (
-                <Progress size="small" percent={Math.round(row.published * 100 / row.cards)} format={() => `${row.published} / ${row.cards}`} />
-              ) : '尚无题卡' },
-              { title: '创建时间', dataIndex: 'created_at', render: value => value ? examDate.format(new Date(value * 1000)) : '—' },
-              { title: '操作', className: 'row-actions', render: (_, row) => <ListActionButton href={examResultsPath(row.id)}>查看成绩</ListActionButton> },
-            ]}
-          />
-        </Card>
-      </div>
+      {!projectId && <>
+        <div className="results-list-toolbar"><Input.Search aria-label="搜索考试" placeholder="搜索考试名称或学校" allowClear value={search} onChange={event => setSearch(event.target.value)} /><Select aria-label="考试状态" placeholder="全部状态" allowClear value={status || undefined} onChange={value => setStatus(value || '')} options={statusField.options} /><ListActionButton onClick={projects.reload} loading={projects.loading}>刷新</ListActionButton></div>
+        {projects.loading && !projects.loaded && <Card loading aria-label="正在加载考试" />}
+        <div className="results-exam-grid" aria-busy={projects.loading}>
+          {exams.filter(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))).map(exam => <Card key={exam.id} className="results-exam-card">
+            <Tag color={examStatusMeta(exam.exam_status).color}>{examStatusMeta(exam.exam_status).label}</Tag>
+            <h2><a href={examResultsPath(exam.id)}><ExamName name={exam.name} id={exam.id} /></a></h2>
+            <p>{(exam.school_tags || []).join(' · ') || '考试成绩'}</p>
+            <Progress percent={exam.cards ? Math.round(exam.published * 100 / exam.cards) : 0} format={() => `${exam.published} / ${exam.cards}`} />
+            <p>题卡成绩发布 · {exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : '—'}</p>
+            <ListActionButton href={examResultsPath(exam.id)}>查看成绩 →</ListActionButton>
+          </Card>)}
+        </div>
+        {!projects.loading && !exams.some(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))) && !projects.error && <Empty description={search || status ? '没有匹配的考试，请调整搜索或筛选条件' : '暂无可查看的考试'} />}
+      </>}
       {projectId && (
         <div>
-          <Space style={{ marginBottom: 12 }}>
+          <Space wrap style={{ marginBottom: 12 }}>
             <ListActionButton href={examResultsPath()}>返回考试列表</ListActionButton>
+            {project && <ListActionButton href={resultViewPath('details', project.id)}>成绩明细与导出</ListActionButton>}
             {admin && project && <ListActionButton href={examPath({ projectId: project.id })}>打开考试项目</ListActionButton>}
           </Space>
           {project ? (
-            <ExamScoreOverview key={project.id} projectId={project.id}
+            <ExamScoreOverview key={project.id} projectId={project.id} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
               onOpenCard={admin ? () => { window.location.hash = examPath({ projectId: project.id, section: 'summary' }) } : undefined} />
           ) : projects.loaded && !projects.error && <Empty description="暂无此考试的可见成绩" />}
         </div>

@@ -105,7 +105,7 @@ export function App() {
     home={workspaceHome(user.role, platform)}
     onCode={code => navigate(assistantOAuthPath(code), true)} />
   if (location.apiDocs) return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />
-  if (platform === 'mobile' && !management) {
+  if (platform === 'mobile' && (!management || page === 'results')) {
     return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
       page={page} location={location} navigate={navigate}
       acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />

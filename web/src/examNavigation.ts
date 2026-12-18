@@ -86,7 +86,8 @@ export type WorkbenchLocation = {
   view?: 'pending' | 'admitted' | 'all'
   returnHash?: string
 }
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
+export type ResultView = 'class' | 'compare' | 'export' | 'details'
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
 
 export function apiDocsLoginPath(target: ApiDocsPath) {
   return `#/login?${new URLSearchParams({ apiDocs: target })}`
@@ -117,8 +118,12 @@ export function lessonPath(scope: LessonScope = {}, reviewProject?: string) {
 export function classResultsPath(scope: LessonScope = {}, lessonCard?: string) {
   return scopedPath('results', scope, lessonCard)
 }
-export function examResultsPath(projectId?: string) {
-  return projectId ? '#/results/exams/' + encodeURIComponent(projectId) : '#/results'
+export function examResultsPath(projectId?: string, groupId?: string) {
+  const path = projectId ? '#/results/exams/' + encodeURIComponent(projectId) : '#/results'
+  return projectId && groupId ? path + '/cards/' + encodeURIComponent(groupId) : path
+}
+export function resultViewPath(view: ResultView, projectId?: string) {
+  return view === 'details' && projectId ? examResultsPath(projectId) + '/details' : '#/results/' + view
 }
 export function markingPath(projectId?: string, templateId?: string, questionId?: string) {
   let path = '#/marking'
@@ -208,8 +213,14 @@ export function readLocation(hash: string): Location {
       const assistantUserCode = codes.length === 1 ? normalizeAssistantUserCode(codes[0]) : undefined
       return assistantUserCode ? { page, assistantUserCode } : { page }
     }
-    if (page === 'results' && parts[1] === 'exams' && parts.length === 3) {
-      return { page, resultProjectId: parts[2] }
+    if (page === 'results' && parts[1] === 'exams') {
+      if (parts.length === 3) return { page, resultProjectId: parts[2] }
+      if (parts.length === 4 && parts[3] === 'details') return { page, resultProjectId: parts[2], resultView: 'details' }
+      if (parts.length === 5 && parts[3] === 'cards') return { page, resultProjectId: parts[2], resultGroupId: parts[4] }
+      return { page }
+    }
+    if (page === 'results' && parts.length === 2 && ['class', 'compare', 'export'].includes(parts[1])) {
+      return { page, resultView: parts[1] as ResultView }
     }
     if ((page === 'lesson' || page === 'results') && query) {
       const params = new URLSearchParams(query), lessonScope: LessonScope = {}

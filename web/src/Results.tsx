@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { loadPage } from './loadPage'
+import './results-workspace.css'
+const MobileClassResults = loadPage(() => import('./MobileClassResults'))
 import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
@@ -7,10 +9,11 @@ import { ExamResultsList } from './ExamResultsList'
 import { Gradebook } from './Gradebook'
 import { ResultOverview } from './ResultOverview'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
-import { examPath, examResultsPath } from './examNavigation'
+import { examResultsPath, resultViewPath } from './examNavigation'
 
 type ResultsProps = {
   admin: boolean
+  mobile?: boolean
   projectId?: string
   subjectId?: string
   gradeId?: string
@@ -18,7 +21,7 @@ type ResultsProps = {
   navigation?: ClassNavigation
 }
 
-export function Results({ admin, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
+export function Results({ admin, mobile, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
   if (projectId || groupId) {
     return (
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -47,53 +50,22 @@ export function Results({ admin, projectId, subjectId, gradeId, groupId, navigat
     )
   }
 
-  return <GlobalResults admin={admin} navigation={navigation} />
+  return <GlobalResults admin={admin} mobile={mobile} navigation={navigation} />
 }
 
-function GlobalResults({ admin, navigation }: ResultsProps) {
-  const [activeTab, setActiveTab] = useState('overview')
+function GlobalResults({ admin, navigation, mobile }: ResultsProps) {
   const location = navigation?.location
-  const routeTab = location?.resultProjectId ? 'overview' : location?.lessonScope || location?.lessonCard ? 'class' : null
-  const overviewTab = {
-    key: 'overview',
-    label: '成绩总览',
-    children: <ExamResultsList projectId={location?.resultProjectId} admin={admin} />,
-  }
-
-  const classTab = {
-    key: 'class',
-    label: '班级成绩',
-    children: <ClassLessonReports admin={admin} navigation={navigation}/>,
-  }
-
-  const compareTab = {
-    key: 'compare',
-    label: '多次对比',
-    children: <ResultOverview onOpenExam={id => {
-      if (admin) {
-        window.location.hash = examPath({ projectId: id, section: 'summary' })
-      } else {
-        navigation?.navigate(examResultsPath(id))
-        setActiveTab('overview')
-      }
-    }} />,
-  }
-
-  const exportTab = {
-    key: 'export',
-    label: '成绩导出',
-    children: <Gradebook />,
-  }
-
-  return (
-    <Tabs
-      destroyOnHidden
-      activeKey={routeTab || activeTab}
-      onChange={key => {
-        if (routeTab && key !== routeTab) navigation?.navigate('#/results')
-        setActiveTab(key)
-      }}
-      items={admin ? [overviewTab, compareTab, classTab, exportTab] : [overviewTab, classTab, compareTab, exportTab]}
-    />
-  )
+  const view = location?.resultView || (location?.lessonCard || Object.keys(location?.lessonScope || {}).length ? 'class' : 'overview')
+  const projectId = location?.resultProjectId
+  return <section className="results-workspace">
+    <header className="results-heading"><div><h1>成绩总览</h1><p>选择考试，查看单科统计与学生成绩。</p></div></header>
+    <nav className="results-navigation" aria-label="成绩页面">
+      {([['overview', '考试成绩'], ['class', '班级成绩'], ['compare', '多次对比'], ['export', '成绩导出']] as const).map(([key, label]) =>
+        <a key={key} href={key === 'overview' ? examResultsPath() : resultViewPath(key)} aria-current={view === key || view === 'details' && key === 'overview' ? 'page' : undefined}>{label}</a>)}
+    </nav>
+    {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
+      : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
+      : view === 'export' || view === 'details' ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} /></>
+      : <ExamResultsList key={projectId || 'list'} projectId={projectId} groupId={location?.resultGroupId} admin={admin} />}
+  </section>
 }

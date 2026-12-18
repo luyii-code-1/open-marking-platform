@@ -51,7 +51,7 @@ import './mobile-adm.css'
 
 const ExamReviewProgress = loadPage(() => import('./ReviewMonitor').then(m => ({ default: m.ExamReviewProgress })))
 const MobilePaperLesson = loadPage(() => import('./MobilePaperLesson'))
-const MobileClassResults = loadPage(() => import('./MobileClassResults'))
+const Results = loadPage(() => import('./Results').then(m => ({ default: m.Results })))
 import type { TeacherWorkspaceData } from './TeacherWorkspacePanel'
 
 type Props = ReturnType<typeof useNavigation> & {
@@ -319,7 +319,6 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
           onSwitchDesktop={() => onSwitchPlatform('desktop')}
           onViewResults={() => {
             if (!confirmLeaving()) return
-            onSwitchPlatform('desktop')
             navigate('#/results')
           }}
           onLogout={() => endSession(true)}
@@ -335,7 +334,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
           onScopeChange={scope => navigate(lessonPath(scope, location.reviewProject), true)}
         />
       ) : page === 'results' && !offline ? (
-        <MobileClassResults location={location} navigate={navigate} onSwitchDesktop={() => onSwitchPlatform('desktop')} />
+        <Results mobile admin={user.role === 'admin'} navigation={{ location, navigate }} />
       ) : page === 'dashboard' || page === 'marking' || (isLessonSection && offline) ? (
         <MobileHome
           projectId={location.projectId}

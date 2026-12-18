@@ -231,3 +231,26 @@ assert.match(badGradeHtml, /重新选择班级/)
 assert.deepEqual(invalidDetailCalls, [], 'Mismatched grade+cls must not fetch student details')
 customUseResource = null
 console.log('Mobile lesson passed: native route, scoped catalog and statistics, drawer controls, classroom privacy, class comparison, class results/reports/export, and offline guard')
+
+const originalResource = modules.get('./api').useResource
+modules.get('./api').useResource = (path, initial) => {
+  const counts = { records: 10, papers: 10, completed: 8, pending: 2, partial_count: 0, analyzed: 8, unscanned: 0, absent: 0, duplicate: 0 }
+  let data
+  if (path === '/analysis/exams') data = [{ id: 'exam', name: '指定考试', school_tags: [], exam_status: 'marking', cards: 1, published: 1 }]
+  else if (path?.startsWith('/analysis/project-overview?')) data = { project_id: 'exam', project_name: '指定考试', school_tags: [], card_count: 1, subject_count: 1, unpublished_count: 0, total_summary: counts, filter_options: { schools: [], grades: [], classes: [] }, subjects: [{ ...counts, group_id: 'card', group_name: '试卷甲', subject_name: '历史', full_score: 100, average: 70, published: true }], schools: [] }
+  else if (path?.startsWith('/analysis/group?')) data = { summary: counts, classes: [], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
+  else return originalResource(path, initial)
+  requests.push(path)
+  return { data, loaded: true, loading: false, error: '', reload: () => {} }
+}
+const Results = load('./Results').Results
+requests.length = 0
+const overviewHtml = await render(Results, { mobile: true, admin: false, navigation: { location: readLocation('#/results/exams/exam'), navigate: () => {} } })
+assert.match(overviewHtml, /指定考试/)
+assert.match(overviewHtml, /历史/)
+assert.match(overviewHtml, /查看单科详情/)
+assert.ok(requests.some(path => path?.includes('project_id=exam')))
+assert.ok(!requests.includes('/analysis/class-catalog'), 'Exam deep link must not fall into the class catalog')
+const directCard = await render(Results, { mobile: true, admin: false, navigation: { location: readLocation('#/results/exams/exam/cards/card'), navigate: () => {} } })
+assert.match(directCard, /返回项目总览/)
+console.log('Responsive results passed: exam ID retained, native overview and direct card route')

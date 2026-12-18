@@ -250,3 +250,11 @@ assert.equal(examProgressPath('exam-1'), '#/exams/exam-1/progress')
 assert.deepEqual(readLocation(examProgressPath('exam-1')), {page:'exam-progress',projectId:'exam-1'})
 assert.deepEqual(readLocation(examProgressPath()), {page:'exam-progress',projectId:undefined})
 assert.deepEqual(readLocation('#/site-traffic/review'), {page:'site-traffic',section:'review'})
+
+for (const id of ['exam-1', '期中考试']) {
+  const base = '#/results/exams/' + encodeURIComponent(id)
+  assert.deepEqual(readLocation(base + '/details'), { page: 'results', resultProjectId: id, resultView: 'details' })
+  assert.deepEqual(readLocation(base + '/cards/card-1'), { page: 'results', resultProjectId: id, resultGroupId: 'card-1' })
+}
+for (const view of ['class', 'compare', 'export']) assert.equal(readLocation('#/results/' + view).resultView, view)
+console.log('Results routes passed: overview, card, details and standalone views')
