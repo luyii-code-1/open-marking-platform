@@ -276,21 +276,29 @@ const teacherList = await teacherResults('#/results')
 assert.match(teacherList, /href="#\/results\/exams\/exam"[^>]*>.*查看成绩/)
 requests.length = 0
 const single = await teacherResults('#/results/exams/exam')
-assert.match(single, /历史.*请选择班级/)
+assert.match(single, /历史.*选择班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
 assert.doesNotMatch(single, /本班学生/)
 visibleClasses = [{id:'b',name:'2班',grade:'高三'}]
-assert.match(await teacherResults('#/results/exams/exam'), /请选择班级/)
+assert.match(await teacherResults('#/results/exams/exam'), /选择班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
 visibleClasses = [{id:'c',name:'10班',grade:'高三'}, {id:'b',name:'2班',grade:'高三'}, {id:'d',name:'3班',grade:'高三'}]
 assert.doesNotMatch(single, />科目<|返回考试总览|考试进度与统计/)
 extraCards = [{group_id:'chemistry', subject_id:'chemistry-id', subject_name:'化学', group_name:'试卷乙'}]
 const multi = await teacherResults('#/results/exams/exam', false)
-assert.match(multi, /subject-results-picker.*<select.*>历史<\/option>.*>化学<\/option>.*请选择班级/)
+assert.match(multi, /subject-results-picker.*<select.*>历史<\/option>.*>化学<\/option>.*选择班级/)
 const active = await teacherResults('#/results/exams/exam/cards/chemistry')
 assert.match(active, /value="chemistry" selected="">化学/)
 assert.match(active, /cards\/chemistry\/averages/)
-assert.match(single, /subject-results-picker.*班级.*请选择班级.*2班.*3班.*10班/)
+assert.match(single, /teacher-class-grid.*2班.*3班.*10班/)
+assert.match(single, /href="#\/results\/exams\/exam\/cards\/card\?cls=b"/)
+assert.match(single, /高三/)
+const previousClasses = visibleClasses
+visibleClasses = Array.from({ length: 8 }, (_, index) => ({ id: 'class-' + index, name: index + 1 + '班', grade: '高三', schools: ['高风中学'] }))
+const searchable = await teacherResults('#/results/exams/exam')
+assert.match(searchable, /aria-label="搜索班级"/)
+assert.match(searchable, /高风中学/)
+visibleClasses = previousClasses
 const selectedClass = await teacherResults('#/results/exams/exam/cards/chemistry?cls=c')
 assert.match(selectedClass, /value="c" selected="">高三 · 10班/)
 assert.match(selectedClass, /十班学生/)

@@ -100,22 +100,77 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
   )
   if (!classes.length) return <Empty description="此科目暂无可查看的班级成绩" />
   const selected = classes.find(cls => cls.id === classId)
+  if (!selected) {
+    return <TeacherClassPicker classes={classes} projectId={projectId} groupId={card.group_id}
+      unavailable={!!classId} />
+  }
   return <>
     <div className="subject-results-heading">
       <label className="subject-results-picker">
         <span>班级</span>
-        <select value={selected?.id || ''} onChange={event => {
+        <select value={selected.id} onChange={event => {
           window.location.hash = examResultsPath(projectId, card.group_id, false, event.target.value || undefined)
         }}>
-          <option value="">请选择班级</option>
+          <option value="">查看班级列表</option>
           {classes.map(cls => (
             <option key={cls.id} value={cls.id}>{[cls.grade, cls.name].filter(Boolean).join(' · ')}</option>
           ))}
         </select>
       </label>
     </div>
-    {selected ? (
-      <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
-    ) : <Empty description={classId ? '请选择当前可查看的班级' : '选择班级后查看成绩'} />}
+    <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
   </>
+}
+
+function TeacherClassPicker({ classes, projectId, groupId, unavailable }: {
+  classes: Row[]
+  projectId: string
+  groupId: string
+  unavailable: boolean
+}) {
+  const [search, setSearch] = useState('')
+  const term = search.trim().toLocaleLowerCase()
+  const grades = new Map<string, Row[]>()
+  for (const cls of classes) {
+    const grade = cls.grade || '其他班级'
+    const schools: string[] = cls.schools || []
+    const label = [cls.name, grade, ...schools].join(' ').toLocaleLowerCase()
+    if (term && !label.includes(term)) continue
+    const entries = grades.get(grade)
+    if (entries) entries.push(cls)
+    else grades.set(grade, [cls])
+  }
+
+  return <section className="teacher-class-panel" aria-labelledby="teacher-class-heading">
+    <div className="teacher-class-panel-heading">
+      <div>
+        <h2 id="teacher-class-heading">选择班级</h2>
+        <p>可查看 {classes.length} 个班级</p>
+      </div>
+      {classes.length >= 8 && (
+        <Input type="search" aria-label="搜索班级" placeholder="搜索班级、年级或学校" allowClear
+          value={search} onChange={event => setSearch(event.target.value)} />
+      )}
+    </div>
+    {unavailable && <p className="teacher-class-notice" role="status">请选择当前可查看的班级</p>}
+    {[...grades].map(([grade, entries]) => (
+      <section key={grade} className="teacher-class-group" aria-label={grade}>
+        <h3>{grade}</h3>
+        <ul className="teacher-class-grid">
+          {entries.map(cls => (
+            <li key={cls.id}>
+              <a href={examResultsPath(projectId, groupId, false, cls.id)} className="teacher-class-link">
+                <span>
+                  <strong>{cls.name}</strong>
+                  {!!cls.schools?.length && <small>{cls.schools.join(' · ')}</small>}
+                </span>
+                <span className="teacher-class-arrow" aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))}
+    {!grades.size && <Empty description="没有匹配的班级" />}
+  </section>
 }
