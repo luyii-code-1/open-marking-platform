@@ -471,6 +471,49 @@ def _ink_crop(page, x, y, radius, half_height=0.75):
     return page[y0:y1, x0:x1]
 
 
+def _registered_choice_bubbles(page, question, region):
+    """Locate compact rows from printed brackets, independently of pencil darkness.
+
+    Historical printouts can have a different row pitch from the saved layout.
+    Require several intact brackets to agree; uncertain rows retain their layout.
+    The search is shorter than half a compact row so it cannot jump to a neighbour.
+    """
+    options = bubbles(question, region)
+    if question.get('choice_style') != 'compact' or len(options) < 3:
+        return options
+    offsets = []
+    labels = set()
+    height, width = page.shape[:2]
+    for label, x, y in options:
+        cy = round(y * 4)
+        for direction in (-1, 1):
+            cx = round((x + direction * 2) * 4)
+            x0, x1 = max(0, cx - 2), min(width, cx + 3)
+            y0, y1 = max(0, cy - 14), min(height, cy + 15)
+            roi = page[y0:y1, x0:x1]
+            if not roi.size:
+                continue
+            count, _, stats, _ = cv2.connectedComponentsWithStats((roi < 160).astype(np.uint8), 8)
+            candidates = []
+            for left, top, w, h, area in stats[1:count]:
+                delta = y0 + top + (h - 1) / 2 - cy
+                if 7 <= h <= 13 and area >= 7 and top > 0 and top + h < roi.shape[0] and abs(delta) <= 7:
+                    candidates.append(float(delta))
+            if len(candidates) == 1:
+                offsets.append(candidates[0])
+                labels.add(label)
+    if len(offsets) < 3 or len(labels) < 3:
+        return options
+    shift = float(np.median(offsets))
+    agreed = [delta for delta in offsets if abs(delta - shift) <= 1.5]
+    if len(agreed) < 3 or len(agreed) < len(offsets) * .75:
+        return options
+    shift = float(np.median(agreed)) / 4
+    if abs(shift) < .5:
+        return options
+    return [(label, x, y + shift) for label, x, y in options]
+
+
 def _crop_entropy(dark_map):
     """Compute 8-bin Shannon entropy of normalized pixel darkness (0..1)."""
     if not dark_map.size:
@@ -1037,7 +1080,7 @@ def _select_contrast_marks(metrics_by_label, *, single, profile, bitonal, ordere
     return sorted(selected)
 
 
-def recognize_normalized(normalized, template, side, *, bitonal=None):
+def _read_normalized(normalized, template, side, *, bitonal=None, register_rows=False):
     """Recognize candidate number and objective selections from an already-aligned 4 px/mm page."""
     normalized = _ensure_gray(normalized)
     if compatible_omr.profile(template):
@@ -1120,7 +1163,7 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
             style = question.get('choice_style')
             radius = 2.6 if style == 'bracket' else 1.5 if style == 'compact' else 1.1
             half_h = 0.85 if style in ('compact', 'bracket') else 0.75
-            options = bubbles(question, region)
+            options = _registered_choice_bubbles(normalized, question, region) if register_rows else bubbles(question, region)
             crops = {}
             for label, x, y in options:
                 crop = _ink_crop(normalized, x, y, radius, half_height=half_h)
@@ -1165,6 +1208,34 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
             if question['type'] == 'multiple' or len(weak) == 1:
                 selected = sorted(selected + weak)
         selections[question['id']] = selected
+    return candidate, selections
+
+
+def recognize_normalized(normalized, template, side, *, bitonal=None):
+    """Read the saved geometry, then recover blank compact rows from print anchors.
+
+    Registration only supplies missing selections. Existing marks, candidate IDs,
+    bitonal recovery and non-compact layouts retain their original interpretation.
+    """
+    candidate, selections = _read_normalized(normalized, template, side, bitonal=bitonal)
+    is_bitonal = _bitonal_image(normalized) if bitonal is None else bool(bitonal)
+    recoverable = {
+        q['id'] for q in template.get('questions', [])
+        if q.get('choice_style') == 'compact' and selections.get(q['id']) == []
+    }
+    if is_bitonal or not recoverable or compatible_omr.profile(template):
+        return candidate, selections
+    gray = _ensure_gray(normalized)
+    page_number = 1 if side == 'front' else 2
+    anchored = {
+        q['id'] for q in template['questions'] if q['id'] in recoverable
+        for region in q['regions'] if int(region['page']) == page_number
+        and _registered_choice_bubbles(gray, q, region) != bubbles(q, region)
+    }
+    if anchored:
+        _, recovered = _read_normalized(gray, template, side, bitonal=False, register_rows=True)
+        for identifier in anchored:
+            selections[identifier] = recovered[identifier]
     return candidate, selections
 
 
