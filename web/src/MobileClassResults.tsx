@@ -128,7 +128,9 @@ function MobileClassSummary({
                     <div className="m-adm-tag-row">
                       <strong>{stu.name}</strong>
                       <Tag color="primary" fill="outline">第 {display(stu.class_rank)} 名</Tag>
-                      <Tag fill="outline">{cls.class_type === 'teaching' ? '科目成绩' : cls.all_subjects ? '总分' : '任教合计'} {display(stu.total)}</Tag>
+                      {(cls.class_type === 'teaching' || cls.all_subjects) && (
+                        <Tag fill="outline">{cls.class_type === 'teaching' ? '科目成绩' : '总分'} {display(stu.total)}</Tag>
+                      )}
                     </div>
                   }
                   description={

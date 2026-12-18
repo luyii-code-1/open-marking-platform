@@ -94,24 +94,28 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
   )
   if (options.error) return <ErrorNotice error={options.error} retry={options.reload} />
   if (!options.loaded) return <Card loading aria-label="正在加载可见班级" />
-  const classes = options.data.classes
-  const selected = classes.find(cls => cls.id === classId) || classes[0]
-  if (!selected) return <Empty description="此科目暂无可查看的班级成绩" />
+  const classes = [...options.data.classes].sort((a, b) =>
+    String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true }) ||
+    String(a.grade || '').localeCompare(String(b.grade || ''), 'zh-CN', { numeric: true }),
+  )
+  if (!classes.length) return <Empty description="此科目暂无可查看的班级成绩" />
+  const selected = classes.find(cls => cls.id === classId)
   return <>
     <div className="subject-results-heading">
-      {classes.length > 1 ? (
-        <label className="subject-results-picker">
-          <span>班级</span>
-          <select value={selected.id} onChange={event => {
-            window.location.hash = examResultsPath(projectId, card.group_id, false, event.target.value)
-          }}>
-            {classes.map(cls => (
-              <option key={cls.id} value={cls.id}>{[cls.grade, cls.name].filter(Boolean).join(' · ')}</option>
-            ))}
-          </select>
-        </label>
-      ) : <strong>{[selected.grade, selected.name].filter(Boolean).join(' · ')}</strong>}
+      <label className="subject-results-picker">
+        <span>班级</span>
+        <select value={selected?.id || ''} onChange={event => {
+          window.location.hash = examResultsPath(projectId, card.group_id, false, event.target.value || undefined)
+        }}>
+          <option value="">请选择班级</option>
+          {classes.map(cls => (
+            <option key={cls.id} value={cls.id}>{[cls.grade, cls.name].filter(Boolean).join(' · ')}</option>
+          ))}
+        </select>
+      </label>
     </div>
-    <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
+    {selected ? (
+      <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
+    ) : <Empty description={classId ? '请选择当前可查看的班级' : '选择班级后查看成绩'} />}
   </>
 }

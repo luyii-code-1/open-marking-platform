@@ -112,7 +112,7 @@ function ClassTotals({admin,project,cls,cards,onCard}:{admin:boolean;project:Row
     <Table<Row> bordered columnChooser={false} rowKey="student_id" loading={data.loading} dataSource={data.data?.students||[]} scroll={{x:'max-content',y:'max(180px, calc(100dvh - 400px))'}} columns={[
       {title:'姓名',dataIndex:'name',width:92,fixed:'left'},{title:'准考证号',dataIndex:'candidate_number',width:122},
       {title:cls.all_subjects||cls.class_type==='teaching'?'班内名次':'合计班内名次',dataIndex:'class_rank',width:94,render:display,defaultSortOrder:'ascend',sorter:(a,b)=>(a.class_rank??Infinity)-(b.class_rank??Infinity)},
-      {title:cls.class_type==='teaching'?'科目成绩':cls.all_subjects?'总分':'任教科目合计',dataIndex:'total',width:100,render:display},...columns,
+      ...(cls.class_type==='teaching'||cls.all_subjects ? [{title:cls.class_type==='teaching'?'科目成绩':'总分',dataIndex:'total',width:100,render:display}] : []),...columns,
       {title:'状态',dataIndex:'status',width:108,render:(s:string)=>resultState[s]||s},
     ]}/>
   </section>
