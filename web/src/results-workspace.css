@@ -11,3 +11,9 @@
 .subject-results-picker span{flex:none}
 .subject-results-picker select{min-width:0;max-width:100%;min-height:44px;padding:0 10px;font:inherit;color:inherit;background:var(--app-surface,Canvas);border:1px solid var(--app-border,#aab3c0);border-radius:6px}
 @media(max-width:600px){.subject-results-picker{flex:1 1 160px}.subject-results-picker select{flex:1;width:100%;font-size:16px}}
+
+.results-workspace-wide{max-width:none}
+.gradebook-detail-table .ant-table-tbody > tr.ant-table-row > td{padding-block:5px;font-variant-numeric:tabular-nums}
+.gradebook-detail-table .ant-table-tbody > tr.gradebook-row-alt > td{background:var(--surface-muted)}
+.gradebook-detail-table .ant-table-tbody > tr.ant-table-row:hover > td,
+.gradebook-detail-table .ant-table-tbody > tr.ant-table-row > td.ant-table-cell-row-hover{background:color-mix(in srgb,var(--surface) 87%,#3478da)}

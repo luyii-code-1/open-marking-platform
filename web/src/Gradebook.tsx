@@ -256,13 +256,13 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
         dataIndex: c.key,
         sorter: false as const,
         fixed: pinIdentity && identity ? ('left' as const) : undefined,
-        width: c.key === 'candidate_number' ? 132 : c.key === 'name' ? 104 : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
+        width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
         align: !isMeta && c.key !== 'note' ? ('right' as const) : ('left' as const),
         ellipsis: c.key === 'note',
         render: (value: unknown, row: Row) => formatCell(value, row, c.key, activeMetric),
       }
     })
-  }, [data.data.columns, activeMetric])
+  }, [data.data.columns, activeMetric, compact])
 
   const searchPending = text.trim() !== q.trim()
 
@@ -274,7 +274,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     const tagNames = [...(filters.class_tags || []), ...(filters.tags || [])]
     const subjectNames = pickNames(filters.subject_ids?.length ? filters.subject_ids : subjectId ? [subjectId] : [], opts.subjects)
     const cardName = opts.groups?.find(card => card.id === groupId)?.name
-    const classNames = pickNames(filters.class_ids, opts.classes)
+    const classNames = pickNames(classId ? [classId] : filters.class_ids, opts.classes)
     const viewLabel =
       view === 'options'
         ? '选项分布'
@@ -294,7 +294,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
       viewLabel,
     ].filter(Boolean)
     return parts.join('-') || '成绩'
-  }, [data.data.options, filters, gradeId, subjectId, groupId, projectName, view, activeMetric, section])
+  }, [data.data.options, filters, gradeId, subjectId, groupId, classId, projectName, view, activeMetric, section])
 
   const searchInput = (
     <Input.Search
@@ -500,6 +500,9 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
                 : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分按每个评分单元统计原始得分，同分并列跳号。'}
           </Typography.Text>}
           <Table
+          className={compact ? 'gradebook-detail-table' : undefined}
+          rowClassName={compact ? (_, index) => index % 2 ? 'gradebook-row-alt' : '' : undefined}
+          viewportBottomGap={compact ? 8 : undefined}
           query=""
           columnChooser
           exportable={false}

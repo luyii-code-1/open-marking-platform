@@ -32,8 +32,8 @@ function readPath(row:Record<string,unknown>,dataIndex:unknown):unknown{
   }
   return undefined
 }
-type Props<T extends object>=TableProps<T>&{totalRows?:number;searchText?:(row:T)=>unknown;query?:string;filterFields?:FilterField<T>[];filterValues?:FilterValues;onFilterValuesChange?:(next:FilterValues)=>void;columnChooser?:boolean;exportable?:boolean|{filename?:string};serverSort?:boolean;toolbar?:ReactNode;fitParent?:boolean}
-export function Table<T extends object = any>({totalRows,pagination,footer,searchText,query,filterFields=[],filterValues,onFilterValuesChange,columnChooser=true,exportable=true,serverSort=false,toolbar,fitParent=false,...props}:Props<T>){
+type Props<T extends object>=TableProps<T>&{totalRows?:number;searchText?:(row:T)=>unknown;query?:string;filterFields?:FilterField<T>[];filterValues?:FilterValues;onFilterValuesChange?:(next:FilterValues)=>void;columnChooser?:boolean;exportable?:boolean|{filename?:string};serverSort?:boolean;toolbar?:ReactNode;fitParent?:boolean;viewportBottomGap?:number}
+export function Table<T extends object = any>({totalRows,pagination,footer,searchText,query,filterFields=[],filterValues,onFilterValuesChange,columnChooser=true,exportable=true,serverSort=false,toolbar,fitParent=false,viewportBottomGap=34,...props}:Props<T>){
   const [text,setText]=useState(''),[internalFilters,setInternalFilters]=useState<FilterValues>({}),[searchField,setSearchField]=useState(''),[hidden,setHidden]=useState<string[]>([])
   const [exportBusy,setExportBusy]=useState(false)
   const [pageSize,setPageSize]=useState<number>(()=>(pagination&&typeof pagination==='object'?(pagination.pageSize??pagination.defaultPageSize):undefined)??50)
@@ -75,7 +75,7 @@ export function Table<T extends object = any>({totalRows,pagination,footer,searc
       if(rect.width===0&&rect.height===0)return
       const thead=el.querySelector('.ant-table-thead')
       const headH=thead?thead.getBoundingClientRect().height:39
-      const reserve=headH+58+34
+      const reserve=headH+58+viewportBottomGap
       const next=Math.max(220,Math.floor(window.innerHeight-rect.top-reserve))
       setAutoY(prev=>(prev!==undefined&&Math.abs(prev-next)<=2?prev:next))
     }
@@ -90,7 +90,7 @@ export function Table<T extends object = any>({totalRows,pagination,footer,searc
       if(fitParent)for(const child of parent.children)ro.observe(child)
     }
     return ()=>{cancelAnimationFrame(raf);clearTimeout(timer);window.removeEventListener('resize',compute);ro?.disconnect()}
-  },[explicitY,hasPager,fitParent,filterFields.length,Object.keys(filters).length])
+  },[explicitY,hasPager,fitParent,viewportBottomGap,filterFields.length,Object.keys(filters).length])
   const options=pagination||{}
   const term=(query??text).trim().toLocaleLowerCase()
   const active=term||Object.values(filters).some(ids=>ids.length)
