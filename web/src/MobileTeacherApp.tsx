@@ -334,7 +334,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
           onScopeChange={scope => navigate(lessonPath(scope, location.reviewProject), true)}
         />
       ) : page === 'results' && !offline ? (
-        <Results mobile admin={user.role === 'admin'} navigation={{ location, navigate }} />
+        <Results mobile teacher={user.role === 'teacher'} admin={user.role === 'admin'} navigation={{ location, navigate }} />
       ) : page === 'dashboard' || page === 'marking' || (isLessonSection && offline) ? (
         <MobileHome
           projectId={location.projectId}

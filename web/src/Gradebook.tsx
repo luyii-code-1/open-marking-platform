@@ -11,7 +11,7 @@ import { ClassTags, DEFAULT_CLASS_TAGS, gradeColor } from './SchoolTags'
 import { MultiTagPicker } from './TagPicker'
 import { useResource, type Row } from './api'
 
-type Scope = { projectId?: string; subjectId?: string; gradeId?: string; groupId?: string }
+type Scope = { projectId?: string; subjectId?: string; gradeId?: string; groupId?: string; classId?: string }
 type Report = {
   rows: Row[]
   columns: ReportColumn[]
@@ -88,7 +88,7 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
   return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>
 }
 
-export function Gradebook({ projectId, subjectId, gradeId, groupId, compact }: Scope & { compact?: boolean }) {
+export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact }: Scope & { compact?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
   const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
@@ -143,12 +143,13 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId, compact }: S
       )}
       {project ? (
         <GradebookScope
-          key={[project, subjectId, gradeId, groupId].join(':')}
+          key={[project, subjectId, gradeId, groupId, classId].join(':')}
           projectId={project}
           projectName={projectName}
           subjectId={subjectId}
           gradeId={gradeId}
           groupId={groupId}
+          classId={classId}
           compact={compact}
         />
       ) : (
@@ -166,7 +167,7 @@ function summarizeNames(names: string[], limit = 2) {
   return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
 }
 
-function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, compact }: Scope & { projectName?: string; compact?: boolean }) {
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact }: Scope & { projectName?: string; compact?: boolean }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [section, setSection] = useState('')
@@ -189,8 +190,9 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     Object.entries(filters).forEach(([key, ids]) => {
       if (ids.length) params.set(key, ids.join(','))
     })
+    if (classId) params.set('class_ids', classId)
     return params
-  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, section, filters])
+  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, classId, section, filters])
 
   const queryParams = new URLSearchParams(baseParams)
   const readSnapshot = useMemo(() => crypto.randomUUID(), [baseParams, refreshKey])
@@ -319,7 +321,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
   const filterPanel = (
     <Card size="small">
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
-        {(data.data.options.schools || []).length > 0 && (
+        {!classId && (data.data.options.schools || []).length > 0 && (
           <Space wrap align="center">
             <Typography.Text type="secondary">学校</Typography.Text>
             <MultiTagPicker
@@ -331,7 +333,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             />
           </Space>
         )}
-        {!gradeId && (data.data.options.grades || []).length > 0 && (
+        {!classId && !gradeId && (data.data.options.grades || []).length > 0 && (
           <Space wrap align="center">
             <Typography.Text type="secondary">年级</Typography.Text>
             <MultiTagPicker
@@ -389,7 +391,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
           </Space>
         )}
         <Space wrap align="start">
-          <MultipleRecordSelect
+          {!classId && <><MultipleRecordSelect
             title="班级"
             records={data.data.options.classes || []}
             value={filters.class_ids}
@@ -428,7 +430,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             records={data.data.options.students || []}
             value={filters.student_ids}
             onChange={ids => change('student_ids', ids)}
-          />
+          /></>}
           {!groupId && (
             <MultipleRecordSelect
               title="题卡"
@@ -458,7 +460,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     <Space direction="vertical" size={compact ? 6 : 12} style={{ width: '100%' }}>
       {compact && <div className="subject-results-tools">
         {searchInput}
-        <Select
+        {!classId && <Select
           mode="multiple"
           allowClear
           optionFilterProp="label"
@@ -467,7 +469,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
           value={filters.class_ids || []}
           options={(data.data.options.classes || []).map(c => ({ value: c.id, label: c.name }))}
           onChange={ids => change('class_ids', ids)}
-        />
+        />}
       </div>}
       {compact ? (
         <details className="score-fold">

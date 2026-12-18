@@ -118,14 +118,16 @@ function SchoolComparison({ data }: { data: OverviewPayload }) {
 
 export function ExamScoreOverview({
   projectId,
+  detailsFirst,
   renderCard,
   initialGroupId,
   onFocusGroup,
 }: {
   projectId: string
+  detailsFirst?: boolean
   initialGroupId?: string
   onFocusGroup?: (id?: string) => void
-  renderCard?: (card: Row) => ReactNode
+  renderCard?: (card: Row, cards: Row[]) => ReactNode
 }) {
   const [schoolFilter, setSchoolFilter] = useState('')
   const [gradeId, setGradeId] = useState('')
@@ -147,6 +149,14 @@ export function ExamScoreOverview({
   const filters = data?.filter_options
   const focused = data?.subjects.find(row => row.group_id === focusGroupId)
   const filtered = !!(schoolFilter || gradeId || classId)
+
+  if (detailsFirst) {
+    if (overview.error) return <ErrorNotice error={overview.error} retry={overview.reload} />
+    if (!data) return <Card loading aria-label="正在加载可见科目" />
+    const card = initialGroupId ? data.subjects.find(row => row.group_id === initialGroupId) : data.subjects[0]
+    if (!card) return <Empty description={initialGroupId ? '此题卡不在当前可查看范围' : '此考试暂无可查看的科目'} />
+    return renderCard?.(card, data.subjects)
+  }
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -186,7 +196,7 @@ export function ExamScoreOverview({
         </details>
       )}
       {initialGroupId && data && !focused ? <Empty description="此题卡不存在或不在当前可查看范围，请返回考试总览" /> : focused ? (
-        renderCard ? renderCard(focused) : <SingleSubjectOverview key={focused.group_id} groupId={focused.group_id} title={cardName(focused)}
+        renderCard ? renderCard(focused, data?.subjects || []) : <SingleSubjectOverview key={focused.group_id} groupId={focused.group_id} title={cardName(focused)}
           includeAbsent={includeAbsent} onIncludeAbsentChange={setIncludeAbsent}
           classIds={classId ? [classId] : undefined} schoolTags={schoolFilter ? [schoolFilter] : undefined}
           onBack={() => setFocusGroupId('')} />

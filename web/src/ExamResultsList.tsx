@@ -19,7 +19,7 @@ const statusField: FilterField<Row> = {
 }
 const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
-export function ExamResultsList({ projectId, groupId, averages }: { projectId?: string; groupId?: string; averages?: boolean }) {
+export function ExamResultsList({ projectId, groupId, classId, averages, teacher }: { projectId?: string; groupId?: string; classId?: string; averages?: boolean; teacher?: boolean }) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const projects = useResource<Row[]>('/analysis/exams', [])
@@ -47,22 +47,37 @@ export function ExamResultsList({ projectId, groupId, averages }: { projectId?: 
       {projectId && (
         <div>
           <Space wrap style={{ marginBottom: 12 }}>
-            <ListActionButton href={examResultsPath(groupId ? projectId : undefined)}>{groupId ? '返回考试总览' : '返回考试列表'}</ListActionButton>
-            {project && !groupId && <ListActionButton href={resultViewPath('details', project.id)}>查看全科成绩</ListActionButton>}
+            <ListActionButton href={examResultsPath(!teacher && groupId ? projectId : undefined)}>{!teacher && groupId ? '返回考试总览' : '返回考试列表'}</ListActionButton>
+            {project && !teacher && !groupId && <ListActionButton href={resultViewPath('details', project.id)}>查看全科成绩</ListActionButton>}
             {project && <strong>{project.name}</strong>}
           </Space>
           {project ? (
-            <ExamScoreOverview key={project.id} projectId={project.id} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
-              renderCard={card => (
+            <ExamScoreOverview key={project.id} projectId={project.id} detailsFirst={teacher} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
+              renderCard={(card, cards) => (
                 <section>
                   <div className="subject-results-heading">
-                    <h2>{cardName(card)}</h2>
-                    <ListActionButton href={examResultsPath(project.id, card.group_id, !averages)}>
+                    {teacher && cards.length > 1 ? (
+                      <label className="subject-results-picker">
+                        <span>科目</span>
+                        <select value={card.group_id} onChange={event => {
+                          window.location.hash = examResultsPath(project.id, event.target.value, averages)
+                        }}>
+                          {cards.map(option => (
+                            <option key={option.group_id} value={option.group_id}>
+                              {cards.some(other => other.group_id !== option.group_id && other.subject_name === option.subject_name)
+                                ? cardName(option) : option.subject_name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : <h2>{cardName(card)}</h2>}
+                    <ListActionButton href={examResultsPath(project.id, card.group_id, !averages, classId)}>
                       {averages ? '查看成绩明细' : '查看班均分'}
                     </ListActionButton>
                   </div>
                   {averages ? <SingleSubjectOverview key={card.group_id} groupId={card.group_id} title="班均分与统计" />
-                    : <Gradebook key={card.group_id} projectId={project.id} subjectId={card.subject_id} groupId={card.group_id} compact />}
+                    : teacher ? <TeacherClassGradebook key={card.group_id} projectId={project.id} card={card} classId={classId} />
+                      : <Gradebook key={card.group_id} projectId={project.id} subjectId={card.subject_id} groupId={card.group_id} compact />}
                 </section>
               )} />
           ) : projects.loaded && !projects.error && <Empty description="暂无此考试的可见成绩" />}
@@ -70,4 +85,33 @@ export function ExamResultsList({ projectId, groupId, averages }: { projectId?: 
       )}
     </>
   )
+}
+
+function TeacherClassGradebook({ projectId, card, classId }: { projectId: string; card: Row; classId?: string }) {
+  const options = useResource<{ classes: Row[] }>(
+    '/analysis/filter-options?' + new URLSearchParams({ group_id: card.group_id }),
+    { classes: [] },
+  )
+  if (options.error) return <ErrorNotice error={options.error} retry={options.reload} />
+  if (!options.loaded) return <Card loading aria-label="正在加载可见班级" />
+  const classes = options.data.classes
+  const selected = classes.find(cls => cls.id === classId) || classes[0]
+  if (!selected) return <Empty description="此科目暂无可查看的班级成绩" />
+  return <>
+    <div className="subject-results-heading">
+      {classes.length > 1 ? (
+        <label className="subject-results-picker">
+          <span>班级</span>
+          <select value={selected.id} onChange={event => {
+            window.location.hash = examResultsPath(projectId, card.group_id, false, event.target.value)
+          }}>
+            {classes.map(cls => (
+              <option key={cls.id} value={cls.id}>{[cls.grade, cls.name].filter(Boolean).join(' · ')}</option>
+            ))}
+          </select>
+        </label>
+      ) : <strong>{[selected.grade, selected.name].filter(Boolean).join(' · ')}</strong>}
+    </div>
+    <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
+  </>
 }

@@ -6,3 +6,8 @@
 .subject-results-heading h2{margin:0;font-size:1.125rem;overflow-wrap:anywhere}
 .subject-results-tools .ant-select{min-width:160px}
 @media(max-width:600px){.subject-results-tools>*{flex:1 1 135px}.subject-results-heading .list-action-btn{min-height:44px}}
+
+.subject-results-picker{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.subject-results-picker span{flex:none}
+.subject-results-picker select{min-width:0;max-width:100%;min-height:44px;padding:0 10px;font:inherit;color:inherit;background:var(--app-surface,Canvas);border:1px solid var(--app-border,#aab3c0);border-radius:6px}
+@media(max-width:600px){.subject-results-picker{flex:1 1 160px}.subject-results-picker select{flex:1;width:100%;font-size:16px}}

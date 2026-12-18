@@ -148,7 +148,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
             onTabChange={tab => navigate(tab === 'objective' ? objectiveReviewPath(location.groupId) : '#/exceptions', true)}
           />
         )}
-        {page === 'results' && <Results admin={management} navigation={{location, navigate}} />}
+        {page === 'results' && <Results admin={management} teacher={user.role === 'teacher'} navigation={{location, navigate}} />}
         {page === 'lesson' && !management && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
         {page === 'conversions' && management && (user.role === 'admin'
           ? <Conversions systemAdmin />

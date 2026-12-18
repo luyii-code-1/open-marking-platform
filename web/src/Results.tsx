@@ -13,6 +13,7 @@ import { examResultsPath, resultViewPath } from './examNavigation'
 
 type ResultsProps = {
   admin: boolean
+  teacher?: boolean
   mobile?: boolean
   projectId?: string
   subjectId?: string
@@ -21,7 +22,7 @@ type ResultsProps = {
   navigation?: ClassNavigation
 }
 
-export function Results({ admin, mobile, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
+export function Results({ admin, teacher, mobile, projectId, subjectId, gradeId, groupId, navigation }: ResultsProps) {
   if (projectId || groupId) {
     return (
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -50,10 +51,10 @@ export function Results({ admin, mobile, projectId, subjectId, gradeId, groupId,
     )
   }
 
-  return <GlobalResults admin={admin} mobile={mobile} navigation={navigation} />
+  return <GlobalResults admin={admin} teacher={teacher} mobile={mobile} navigation={navigation} />
 }
 
-function GlobalResults({ admin, navigation, mobile }: ResultsProps) {
+function GlobalResults({ admin, teacher, navigation, mobile }: ResultsProps) {
   const location = navigation?.location
   const view = location?.resultView || (location?.lessonCard || Object.keys(location?.lessonScope || {}).length ? 'class' : 'overview')
   const projectId = location?.resultProjectId
@@ -65,7 +66,7 @@ function GlobalResults({ admin, navigation, mobile }: ResultsProps) {
     </nav>}
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
       : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
-      : view === 'export' || view === 'details' ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
-      : <ExamResultsList key={projectId || 'list'} projectId={projectId} groupId={location?.resultGroupId} averages={location?.resultAverages} />}
+      : view === 'export' || view === 'details' && !teacher ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
+      : <ExamResultsList key={projectId || 'list'} projectId={projectId} teacher={teacher} groupId={location?.resultGroupId} classId={location?.resultClassId} averages={location?.resultAverages} />}
   </section>
 }
