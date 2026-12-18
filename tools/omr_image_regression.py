@@ -28,10 +28,10 @@ def load_baseline(path):
 def recognize(engine, image, template, page):
     start = time.perf_counter()
     try:
-        # Uploaded corrected external sheets bypass anchor normalization in the
-        # production objective-reprocess path as well.
-        if page.get('upload_format') == 'jpeg-sheet-1' and engine.compatible_omr.profile(template):
-            candidate, selections = engine.compatible_omr.read(image, template, page['side'])
+        # Match upload-time cloud verification: JPEG sheets are already aligned.
+        # A second perspective warp changes edge pixels and invalidates replay.
+        if page.get('upload_format') == 'jpeg-sheet-1':
+            candidate, selections = engine.recognize_normalized(image, template, page['side'])
         else:
             _, candidate, selections = engine.recognize(image, template, page['side'])
         return {'candidate': candidate, 'selections': selections,
