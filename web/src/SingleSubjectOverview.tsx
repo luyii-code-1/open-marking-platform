@@ -9,16 +9,22 @@ import { useResource, type Row } from './api'
 const fmt = (value: unknown, suffix = '') =>
   value === null || value === undefined || value === '' ? '—' : `${value}${suffix}`
 
-function ClassAverages({ rows, data, filtered }: { rows: Row[]; data: Row; filtered: boolean }) {
+type GradeAverages = { grade: string; average: number | null; classes: Row[] }
+
+function ClassAverages({ rows, mean, fullScore, label, grade }: {
+  rows: Row[]
+  mean: number | null
+  fullScore: number
+  label: string
+  grade?: string
+}) {
   const ordered = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true }))
-  const mean = data.summary.average
-  const scale = Math.max(1, data.full_score || 0, mean || 0, ...rows.map(row => row.average || 0))
-  const label = filtered ? '筛选范围均分' : data.rank_scope === 'group' ? '年级平均分' : '可见范围均分'
+  const scale = Math.max(1, fullScore || 0, mean || 0, ...rows.map(row => row.average || 0))
   return <figure className="class-averages">
-    <figcaption><strong>各班平均分</strong><span>{label} {fmt(mean)}</span></figcaption>
+    <figcaption><strong>{grade ? grade + ' · ' : ''}各班平均分</strong><span>{label} {fmt(mean)}</span></figcaption>
     <div className="class-scroll" tabIndex={0} role="region" aria-label="班级均分柱状图">
       <div className="class-plot" style={{ minWidth: ordered.length * 72 }}>
-        {ordered.map(row => <div key={row.id}>
+        {ordered.map((row, index) => <div key={row.id ?? index}>
           <div className="class-column">
             <b>{fmt(row.average)}</b>
             {row.average != null && <i style={{ height: (100 * row.average / scale) + '%' }} />}
@@ -131,6 +137,7 @@ export function SingleSubjectOverview({
   const res = useResource<Row | null>(query, null)
   const data = res.error ? null : res.data
   const classes: Row[] = data?.classes || []
+  const gradeAverages: GradeAverages[] = data?.grade_averages || []
   const schools: Row[] = data?.schools || []
   const subjectSections: Row[] = data?.subject_sections || []
   const sectionSubtotals: Row[] = data?.section_subtotals || []
@@ -180,7 +187,18 @@ export function SingleSubjectOverview({
         }
       >
         <ErrorNotice error={res.error} retry={res.reload} />
-        {data && classes.length > 0 && <ClassAverages rows={classes} data={data} filtered={!!(classIds?.length || schoolTags?.length)} />}
+        {data && (gradeAverages.length > 0 ? (
+          <>
+            {gradeAverages.map((cohort, index) => <ClassAverages key={index} rows={cohort.classes}
+              mean={cohort.average} fullScore={data.full_score} grade={cohort.grade} label="年级平均分" />)}
+            {(classIds?.length || schoolTags?.length || includeAbsent) ? (
+              <Typography.Text type="secondary">图表按全年级统计，缺考不计入均分。</Typography.Text>
+            ) : null}
+          </>
+        ) : classes.length > 0 && (
+          <ClassAverages rows={classes} mean={data.summary.average} fullScore={data.full_score}
+            label={classIds?.length || schoolTags?.length ? '筛选范围均分' : data.rank_scope === 'group' ? '年级平均分' : '可见范围均分'} />
+        ))}
         {data && <details className="score-fold"><summary>统计指标与批阅进度</summary><SingleSubjectSummary summary={data.summary} fullScore={data.full_score} includeAbsent={data.include_absent} /></details>}
         {!section && sectionSubtotals.length > 0 && (
           <AntRow gutter={[12, 12]} style={{ marginTop: 12 }}>

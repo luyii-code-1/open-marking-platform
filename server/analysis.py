@@ -3,7 +3,7 @@ from .question_numbers import major_question_key, question_all_numbers, question
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median, pstdev
 from typing import Literal
@@ -14,7 +14,7 @@ from .db import connect, find, get, objects
 from .dependencies import user, require
 from .exam_status import project_views
 from .export_tables import ExportTable, FileFormat, table_response, ranking_response
-from .review import results_for
+from .review import card_result_rows, results_for
 from .room_tags import includes
 from .result_filters import (STATUS_NAMES, ResultFilters, result_filter_query, filter_rows,
                              filter_options, summary_school, unique_answer_rows, has_answer)
@@ -50,12 +50,15 @@ def _mark_other_card_duplicates(db, group, current, rows):
         return rows
     siblings = [g for g in find(db, 'groups', subject_id=group['subject_id'])
                 if g['id'] != group['id'] and g.get('template_id')] if group.get('subject_id') else []
-    if siblings and current['role'] not in ('admin', 'manager'):
+    if siblings and current is not None and current['role'] not in ('admin', 'manager'):
         from .visibility import result_groups
         visible = result_groups(db, current['id'])
         siblings = [g for g in siblings if g['id'] in visible]
-    elsewhere = {r['student_id'] for g in siblings
-                 for r in results_for(db, g['id'], current, convert_scores=False) if _actual_answer(r)}
+    elsewhere = set()
+    for sibling in siblings:
+        sibling_rows = (card_result_rows(db, sibling, convert_scores=False) if current is None
+                        else results_for(db, sibling['id'], current, convert_scores=False))
+        elsewhere.update(r['student_id'] for r in sibling_rows if _actual_answer(r))
     # Older published snapshots may contain raw marks for same-card duplicates.
     counts = Counter(r['student_id'] for r in rows if _actual_answer(r))
     return [
@@ -66,7 +69,55 @@ def _mark_other_card_duplicates(db, group, current, rows):
     ]
 
 
-def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,excellent_ratio=.85,room_tag_id=None,filters=None,section=None):
+def _grade_class_averages(db, group, scope_rows):
+    """Publish a fixed aggregate for grades already visible to this teacher."""
+    from .class_memberships import class_rows, score_rows
+    from .paper_lesson import grade_key
+
+    classes = {cls['id']: cls for cls in objects(db, 'classes')}
+
+    def grade_of(row):
+        return grade_key(classes.get(row['class_id'], row))
+
+    visible_grades = {grade_of(row) for row in class_rows(scope_rows, expand=True)}
+    if not visible_grades:
+        return []
+
+    base = card_result_rows(db, group, convert_scores=False)
+    base = _mark_other_card_duplicates(db, group, None, base)
+    cohorts = defaultdict(list)
+    for row in class_rows(score_rows(db, group, base), expand=True):
+        grade = grade_of(row)
+        if grade in visible_grades:
+            cohorts[grade].append(row)
+
+    def average(rows):
+        scores = []
+        for row in unique_answer_rows(rows):
+            if row['status'] in ('absent', 'duplicate_subject'):
+                continue
+            score = row.get('total')
+            if score is None:
+                score = row.get('scored_total')
+            if score is not None:
+                scores.append(Decimal(str(score)))
+        return rounded(sum(scores) / len(scores)) if scores else None
+
+    output = []
+    for grade, rows in sorted(cohorts.items()):
+        by_class = defaultdict(list)
+        for row in rows:
+            by_class[row['class_id']].append(row)
+        output.append({
+            'grade': classes.get(rows[0]['class_id'], {}).get('grade') or rows[0].get('grade') or '',
+            'average': average(rows),
+            'classes': [{'name': cohort[0]['class_name'], 'average': average(cohort)}
+                        for cohort in by_class.values()],
+        })
+    return output
+
+
+def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,excellent_ratio=.85,room_tag_id=None,filters=None,section=None,include_grade_averages=False):
     if metric not in ('raw','converted') or not math.isfinite(pass_ratio) or not math.isfinite(excellent_ratio) or not 0<=pass_ratio<=excellent_ratio<=1:raise HTTPException(422,'统计口径或比例无效')
     group=require(db,group_id,'groups')
     template=require(db,group.get('template_id'),'templates')
@@ -80,6 +131,9 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
         active_questions = template['questions']
     from .gradebook import published_rows
     scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
+    grade_averages = []
+    if include_grade_averages and current['role'] == 'teacher' and metric == 'raw' and not section_key:
+        grade_averages = _grade_class_averages(db, group, scope_rows)
     scope_rows = _mark_other_card_duplicates(db, group, current, scope_rows)
     if section_key:
         scope_rows = [project_row_to_section(r, active_questions, section_key) for r in scope_rows]
@@ -253,7 +307,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
                 **describe(sec_vals, sec_full, pass_ratio, excellent_ratio),
             })
     is_pub=bool(group.get('frozen'))
-    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','subject_sections':configured_sections,'active_section':section_key,'section_subtotals':section_subtotals,'summary':summary,'schools':schools_summary,'classes':by_class,'questions':questions,'question_groups':question_groups,'distribution':distribution,'students':ranked}
+    return {'room_tag_id':room_tag_id,'group_id':group_id,'group_name':group['name'],'subject_name':subject.get('name',''),'published':is_pub,'conversion_enabled':conversion_enabled,'in_progress':bool(not is_pub or summary['pending']>0),'school_tags':sorted({sc for r in scope_rows for sc in (r.get('school_tags') or [])}|set(project_schools)),'roster_configured':bool(group.get('roster_id') or group.get('grade_id')),'metric':metric,'full_score':maximum,'include_absent':include_absent,'pass_ratio':pass_ratio,'excellent_ratio':excellent_ratio,'rank_scope':'group' if current['role'] in ('admin','manager') else 'assigned_classes','subject_sections':configured_sections,'active_section':section_key,'section_subtotals':section_subtotals,'summary':summary,'grade_averages':grade_averages,'schools':schools_summary,'classes':by_class,'questions':questions,'question_groups':question_groups,'distribution':distribution,'students':ranked}
 
 
 @router.get('/analysis/group')
@@ -284,9 +338,9 @@ def group_analysis(group_id:str,metric:str='raw',include_absent:bool=False,pass_
     def _compute():
         with connect() as db:
             db.execute('BEGIN')
-            return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section)
+            return analyze(db,group_id,current,metric,include_absent,pass_ratio,excellent_ratio,room_tag_id,filters,section=section,include_grade_averages=True)
 
-    data=cached_json('analysis-group-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
+    data=cached_json('analysis-group-v5', cache_key, domains, 300, _compute, min_fresh_seconds=5)
     all_students=data.get('students',[])
     data['students_total']=len(all_students)
     if not include_students:data['students']=[]

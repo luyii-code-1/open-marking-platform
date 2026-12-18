@@ -75,6 +75,19 @@ def test_analysis_statistics_rank_scope_conversion_and_exports(tmp_path,monkeypa
         assert visible['rank_scope']=='assigned_classes' and len(visible['students'])==3
         assert [r['scope_rank'] for r in visible['students']]==[1,3,1]
         assert visible['summary']['average']==8 and len(visible['classes'])==1
+        grade = {'grade': '', 'average': 7.2, 'classes': [
+            {'name': '一班', 'average': 8}, {'name': '二班', 'average': 6},
+        ]}
+        assert len(visible['grade_averages']) == 1
+        visible_grade = visible['grade_averages'][0]
+        assert sorted(visible_grade['classes'], key=lambda c: c['name']) == grade['classes']
+        assert visible_grade['average'] == grade['average']
+        filtered = client.get(path, params={**params, 'class_ids': cls2['id'],
+                                            'include_absent': True, 'q': '丁'},
+                              headers=teacher_headers).json()
+        assert filtered['grade_averages'] == visible['grade_averages']
+        assert filtered['students'] == [] and filtered['classes'] == []
+
         cross=client.get('/api/v1/analysis/project',params={'project_id':project['id']},headers=teacher_headers).json()
         assert {c['id'] for c in cross['columns']}=={g['id'] for g in groups}
         assert len(cross['students'])==3 and all(s['class_id']==cls1['id'] for s in cross['students'])

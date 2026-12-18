@@ -238,7 +238,7 @@ modules.get('./api').useResource = (path, initial) => {
   let data
   if (path === '/analysis/exams') data = [{ id: 'exam', name: '指定考试', school_tags: [], exam_status: 'marking', cards: 1, published: 1 }]
   else if (path?.startsWith('/analysis/project-overview?')) data = { project_id: 'exam', project_name: '指定考试', school_tags: [], card_count: 1, subject_count: 1, unpublished_count: 0, total_summary: counts, filter_options: { schools: [], grades: [], classes: [] }, subjects: [{ ...counts, group_id: 'card', group_name: '试卷甲', subject_name: '历史', full_score: 100, average: 70, published: true }], schools: [] }
-  else if (path?.startsWith('/analysis/group?')) data = { summary: {...counts, average: 76}, rank_scope: 'group', classes: [{id:'a',name:'10班',average:80},{id:'b',name:'2班',average:60},{id:'c',name:'3班',average:null}], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
+  else if (path?.startsWith('/analysis/group?')) data = { summary: {...counts, average: 60}, rank_scope: 'assigned_classes', classes: [{id:'b',name:'2班',average:60}], grade_averages: [{grade:'高三',average:76,classes:[{name:'10班',average:80},{name:'2班',average:60},{name:'3班',average:null}]}], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
   else return originalResource(path, initial)
   requests.push(path)
   return { data, loaded: true, loading: false, error: '', reload: () => {} }
