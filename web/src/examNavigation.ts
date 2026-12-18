@@ -87,7 +87,7 @@ export type WorkbenchLocation = {
   returnHash?: string
 }
 export type ResultView = 'class' | 'compare' | 'export' | 'details'
-export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
+export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultAverages?: boolean; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
 
 export function apiDocsLoginPath(target: ApiDocsPath) {
   return `#/login?${new URLSearchParams({ apiDocs: target })}`
@@ -118,9 +118,9 @@ export function lessonPath(scope: LessonScope = {}, reviewProject?: string) {
 export function classResultsPath(scope: LessonScope = {}, lessonCard?: string) {
   return scopedPath('results', scope, lessonCard)
 }
-export function examResultsPath(projectId?: string, groupId?: string) {
+export function examResultsPath(projectId?: string, groupId?: string, averages = false) {
   const path = projectId ? '#/results/exams/' + encodeURIComponent(projectId) : '#/results'
-  return projectId && groupId ? path + '/cards/' + encodeURIComponent(groupId) : path
+  return projectId && groupId ? path + '/cards/' + encodeURIComponent(groupId) + (averages ? '/averages' : '') : path
 }
 export function resultViewPath(view: ResultView, projectId?: string) {
   return view === 'details' && projectId ? examResultsPath(projectId) + '/details' : '#/results/' + view
@@ -216,6 +216,7 @@ export function readLocation(hash: string): Location {
     if (page === 'results' && parts[1] === 'exams') {
       if (parts.length === 3) return { page, resultProjectId: parts[2] }
       if (parts.length === 4 && parts[3] === 'details') return { page, resultProjectId: parts[2], resultView: 'details' }
+      if (parts.length === 6 && parts[3] === 'cards' && parts[5] === 'averages') return { page, resultProjectId: parts[2], resultGroupId: parts[4], resultAverages: true }
       if (parts.length === 5 && parts[3] === 'cards') return { page, resultProjectId: parts[2], resultGroupId: parts[4] }
       return { page }
     }

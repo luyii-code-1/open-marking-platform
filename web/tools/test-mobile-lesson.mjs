@@ -238,6 +238,7 @@ modules.get('./api').useResource = (path, initial) => {
   let data
   if (path === '/analysis/exams') data = [{ id: 'exam', name: '指定考试', school_tags: [], exam_status: 'marking', cards: 1, published: 1 }]
   else if (path?.startsWith('/analysis/project-overview?')) data = { project_id: 'exam', project_name: '指定考试', school_tags: [], card_count: 1, subject_count: 1, unpublished_count: 0, total_summary: counts, filter_options: { schools: [], grades: [], classes: [] }, subjects: [{ ...counts, group_id: 'card', group_name: '试卷甲', subject_name: '历史', full_score: 100, average: 70, published: true }], schools: [] }
+  else if (path?.startsWith('/gradebook?')) data = { total: 1, rows: [{student_id:'own',name:'本班学生'}], columns: [{key:'name',title:'姓名'}], options: { classes: [] }, all_published:true }
   else if (path?.startsWith('/analysis/group?')) data = { summary: {...counts, average: 60}, rank_scope: 'assigned_classes', classes: [{id:'b',name:'2班',average:60}], grade_averages: [{grade:'高三',average:76,classes:[{name:'10班',average:80},{name:'2班',average:60},{name:'3班',average:null}]}], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
   else return originalResource(path, initial)
   requests.push(path)
@@ -248,12 +249,21 @@ requests.length = 0
 const overviewHtml = await render(Results, { mobile: true, admin: false, navigation: { location: readLocation('#/results/exams/exam'), navigate: () => {} } })
 assert.match(overviewHtml, /指定考试/)
 assert.match(overviewHtml, /历史/)
-assert.match(overviewHtml, /查看单科详情/)
+assert.match(overviewHtml, /查看成绩明细/)
 assert.ok(requests.some(path => path?.includes('project_id=exam')))
 assert.ok(!requests.includes('/analysis/class-catalog'), 'Exam deep link must not fall into the class catalog')
 const directCard = await render(Results, { mobile: true, admin: false, navigation: { location: readLocation('#/results/exams/exam/cards/card'), navigate: () => {} } })
-assert.match(directCard, /返回项目总览/)
-assert.match(directCard, /年级平均分.*76/)
-assert.match(directCard, /class-mean" style="top:24%/)
-assert.match(directCard, /height:60%.*2班.*3班.*height:80%.*10班/)
+assert.match(directCard, /返回考试总览/)
+assert.match(directCard, /学生总分/)
+assert.match(directCard, /本班学生/)
+assert.ok(requests.some(path => path?.startsWith('/gradebook?') && new URLSearchParams(path.split('?')[1]).get('group_id') === 'card'))
+assert.match(directCard, /小题得分/)
+assert.match(directCard, /查看班均分/)
+assert.doesNotMatch(directCard, /class-mean|先选科目/)
+const averagesRoute = readLocation('#/results/exams/exam/cards/card/averages')
+assert.equal(averagesRoute.resultAverages, true)
+const averages = await render(Results, { mobile: true, admin: false, navigation: { location: averagesRoute, navigate: () => {} } })
+assert.match(averages, /年级平均分.*76/)
+assert.match(averages, /class-mean" style="top:24%/)
+assert.match(averages, /height:60%.*2班.*3班.*height:80%.*10班/)
 console.log('Responsive results passed: exam ID retained, native overview and direct card route')

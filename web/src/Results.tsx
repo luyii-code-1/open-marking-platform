@@ -28,21 +28,21 @@ export function Results({ admin, mobile, projectId, subjectId, gradeId, groupId,
         {admin && groupId && <CardWorkflow groupId={groupId} />}
         <Tabs
           destroyOnHidden
-          defaultActiveKey="overview"
+          defaultActiveKey={groupId ? "gradebook" : "overview"}
           items={[
             {
+              key: 'gradebook',
+              label: '成绩明细',
+              children: <Gradebook projectId={projectId} subjectId={subjectId} gradeId={gradeId} groupId={groupId} compact />,
+            },
+            {
               key: 'overview',
-              label: groupId ? '单科成绩总览' : '成绩总览',
+              label: groupId ? '班均分与统计' : '成绩总览',
               children: groupId ? (
                 <SingleSubjectOverview groupId={groupId} />
               ) : (
                 <ExamScoreOverview projectId={projectId!} />
               ),
-            },
-            {
-              key: 'gradebook',
-              label: '成绩明细与导出',
-              children: <Gradebook projectId={projectId} subjectId={subjectId} gradeId={gradeId} groupId={groupId} />,
             },
           ]}
         />
@@ -65,7 +65,7 @@ function GlobalResults({ admin, navigation, mobile }: ResultsProps) {
     </nav>}
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
       : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
-      : view === 'export' || view === 'details' ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} /></>
-      : <ExamResultsList key={projectId || 'list'} projectId={projectId} groupId={location?.resultGroupId} admin={admin} />}
+      : view === 'export' || view === 'details' ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
+      : <ExamResultsList key={projectId || 'list'} projectId={projectId} groupId={location?.resultGroupId} averages={location?.resultAverages} />}
   </section>
 }

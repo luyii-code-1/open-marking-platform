@@ -88,9 +88,9 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
   return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>
 }
 
-export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
+export function Gradebook({ projectId, subjectId, gradeId, groupId, compact }: Scope & { compact?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
-  const schoolTags = useResource<Row[]>('/tags?category=school', [])
+  const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
   const [chosen, setChosen] = useState('')
   const selectable = useMemo(() => projects.data.filter(
@@ -149,6 +149,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId }: Scope) {
           subjectId={subjectId}
           gradeId={gradeId}
           groupId={groupId}
+          compact={compact}
         />
       ) : (
         <Card>
@@ -165,7 +166,7 @@ function summarizeNames(names: string[], limit = 2) {
   return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
 }
 
-function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }: Scope & { projectName?: string }) {
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, compact }: Scope & { projectName?: string; compact?: boolean }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [section, setSection] = useState('')
@@ -293,163 +294,189 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
     return parts.join('-') || '成绩'
   }, [data.data.options, filters, gradeId, subjectId, groupId, projectName, view, activeMetric, section])
 
-  return (
-    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <Card size="small">
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
-          {(data.data.options.schools || []).length > 0 && (
-            <Space wrap align="center">
-              <Typography.Text type="secondary">学校</Typography.Text>
-              <MultiTagPicker
-                compact
-                aria-label="学校"
-                options={(data.data.options.schools || []).map(s => ({ value: s.id, label: s.name, color: 'geekblue' }))}
-                value={filters.school_tags || []}
-                onChange={ids => change('school_tags', ids)}
-              />
-            </Space>
-          )}
-          {!gradeId && (data.data.options.grades || []).length > 0 && (
-            <Space wrap align="center">
-              <Typography.Text type="secondary">年级</Typography.Text>
-              <MultiTagPicker
-                compact
-                aria-label="年级"
-                options={(data.data.options.grades || []).map(g => ({ value: g.id, label: g.name, color: gradeColor(g.name) }))}
-                value={filters.grade_ids}
-                onChange={ids => change('grade_ids', ids)}
-              />
-            </Space>
-          )}
-          {!subjectId && (data.data.options.subjects || []).length > 0 && (
-            <Space wrap align="center">
-              <Typography.Text type="secondary">科目</Typography.Text>
-              <MultiTagPicker
-                compact
-                showSelectAll
-                aria-label="科目"
-                options={(data.data.options.subjects || []).map(s => ({ value: s.id, label: s.name }))}
-                value={filters.subject_ids}
-                onChange={ids => change('subject_ids', ids)}
-              />
-            </Space>
-          )}
-          {(data.data.options.subject_sections || []).length > 0 && (
-            <Space wrap align="center">
-              <Typography.Text type="secondary">技术分科</Typography.Text>
-              <Segmented
-                aria-label="技术分科"
-                value={section}
-                onChange={v => {
-                  const next = String(v || '')
-                  setSection(next)
-                  if (next) setMetric('raw')
-                  setPage(1)
-                }}
-                options={[
-                  { value: '', label: '全卷' },
-                  ...(data.data.options.subject_sections || []).map(s => ({ value: s.id, label: s.name })),
-                ]}
-              />
-              {section && <Typography.Text type="secondary" style={{ fontSize: 12 }}>分科统计按原始分计，赋分仅针对技术总分</Typography.Text>}
-            </Space>
-          )}
-          {(data.data.options.statuses || []).length > 0 && (
-            <Space wrap align="center">
-              <Typography.Text type="secondary">成绩状态</Typography.Text>
-              <MultiTagPicker
-                compact
-                aria-label="成绩状态"
-                options={(data.data.options.statuses || []).map(r => ({ value: r.id, label: r.name }))}
-                value={filters.statuses || []}
-                onChange={ids => change('statuses', ids)}
-              />
-            </Space>
-          )}
-          <Space wrap align="start">
-            <MultipleRecordSelect
-              title="班级"
-              records={data.data.options.classes || []}
-              value={filters.class_ids}
-              onChange={ids => change('class_ids', ids)}
-              fields={[
-                {
-                  key: 'grade',
-                  label: '年级',
-                  options: [...new Set((data.data.options.classes || []).map(c => String(c.grade_name || '')).filter(Boolean))].map(value => ({
-                    value,
-                    label: value,
-                  })),
-                  values: c => [c.grade_name || ''],
-                },
-                {
-                  key: 'tag',
-                  label: '班级标签',
-                  options: [
-                    ...new Set(
-                      [...DEFAULT_CLASS_TAGS, ...(data.data.options.classes || []).flatMap(c => (Array.isArray(c.tags) ? c.tags.map(String) : []))].filter(
-                        Boolean,
-                      ),
-                    ),
-                  ].map(value => ({ value, label: value })),
-                  values: c => c.tags || [],
-                },
-              ]}
-              columns={[
-                { title: '班级', render: (_, c) => c.class_name || c.name },
-                { title: '年级', render: (_, c) => c.grade_name || '—' },
-                { title: '标签', render: (_, c) => <ClassTags tags={c.tags} /> },
-              ]}
+  const searchInput = (
+    <Input.Search
+      aria-label="搜索考生"
+      placeholder="姓名或准考证号"
+      style={{ width: 230 }}
+      value={text}
+      onChange={e => {
+        const next = e.target.value
+        setText(next)
+        if (!next && q) {
+          setQ('')
+          setPage(1)
+        }
+      }}
+      onSearch={value => {
+        setQ(value)
+        setPage(1)
+      }}
+      allowClear
+    />
+  )
+
+  const filterPanel = (
+    <Card size="small">
+      <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        {(data.data.options.schools || []).length > 0 && (
+          <Space wrap align="center">
+            <Typography.Text type="secondary">学校</Typography.Text>
+            <MultiTagPicker
+              compact
+              aria-label="学校"
+              options={(data.data.options.schools || []).map(s => ({ value: s.id, label: s.name, color: 'geekblue' }))}
+              value={filters.school_tags || []}
+              onChange={ids => change('school_tags', ids)}
             />
-            <MultipleRecordSelect
-              title="学生"
-              records={data.data.options.students || []}
-              value={filters.student_ids}
-              onChange={ids => change('student_ids', ids)}
+          </Space>
+        )}
+        {!gradeId && (data.data.options.grades || []).length > 0 && (
+          <Space wrap align="center">
+            <Typography.Text type="secondary">年级</Typography.Text>
+            <MultiTagPicker
+              compact
+              aria-label="年级"
+              options={(data.data.options.grades || []).map(g => ({ value: g.id, label: g.name, color: gradeColor(g.name) }))}
+              value={filters.grade_ids}
+              onChange={ids => change('grade_ids', ids)}
             />
-            {!groupId && (
-              <MultipleRecordSelect
-                title="题卡"
-                records={data.data.options.groups || []}
-                value={filters.group_ids}
-                onChange={ids => change('group_ids', ids)}
-              />
-            )}
-            <Input.Search
-              aria-label="搜索考生"
-              placeholder="姓名或准考证号"
-              style={{ width: 230 }}
-              value={text}
-              onChange={e => {
-                const next = e.target.value
-                setText(next)
-                if (!next && q) {
-                  setQ('')
-                  setPage(1)
-                }
-              }}
-              onSearch={value => {
-                setQ(value)
+          </Space>
+        )}
+        {!subjectId && (data.data.options.subjects || []).length > 0 && (
+          <Space wrap align="center">
+            <Typography.Text type="secondary">科目</Typography.Text>
+            <MultiTagPicker
+              compact
+              showSelectAll
+              aria-label="科目"
+              options={(data.data.options.subjects || []).map(s => ({ value: s.id, label: s.name }))}
+              value={filters.subject_ids}
+              onChange={ids => change('subject_ids', ids)}
+            />
+          </Space>
+        )}
+        {(data.data.options.subject_sections || []).length > 0 && (
+          <Space wrap align="center">
+            <Typography.Text type="secondary">技术分科</Typography.Text>
+            <Segmented
+              aria-label="技术分科"
+              value={section}
+              onChange={v => {
+                const next = String(v || '')
+                setSection(next)
+                if (next) setMetric('raw')
                 setPage(1)
               }}
-              allowClear
+              options={[
+                { value: '', label: '全卷' },
+                ...(data.data.options.subject_sections || []).map(s => ({ value: s.id, label: s.name })),
+              ]}
             />
-            {searchPending && (
-              <Button type="primary" onClick={() => { setQ(text); setPage(1) }}>
-                查询
-              </Button>
-            )}
-            {filterChips.length > 0 && <Button onClick={resetAll}>重置条件</Button>}
+            {section && <Typography.Text type="secondary" style={{ fontSize: 12 }}>分科统计按原始分计，赋分仅针对技术总分</Typography.Text>}
           </Space>
-          <FilterSummaryBar
-            chips={filterChips}
-            onReset={resetAll}
-            summary={data.loaded ? (view === 'options' ? `共 ${data.data.total} 道客观题` : `共 ${data.data.total} 名学生`) : undefined}
+        )}
+        {(data.data.options.statuses || []).length > 0 && (
+          <Space wrap align="center">
+            <Typography.Text type="secondary">成绩状态</Typography.Text>
+            <MultiTagPicker
+              compact
+              aria-label="成绩状态"
+              options={(data.data.options.statuses || []).map(r => ({ value: r.id, label: r.name }))}
+              value={filters.statuses || []}
+              onChange={ids => change('statuses', ids)}
+            />
+          </Space>
+        )}
+        <Space wrap align="start">
+          <MultipleRecordSelect
+            title="班级"
+            records={data.data.options.classes || []}
+            value={filters.class_ids}
+            onChange={ids => change('class_ids', ids)}
+            fields={[
+              {
+                key: 'grade',
+                label: '年级',
+                options: [...new Set((data.data.options.classes || []).map(c => String(c.grade_name || '')).filter(Boolean))].map(value => ({
+                  value,
+                  label: value,
+                })),
+                values: c => [c.grade_name || ''],
+              },
+              {
+                key: 'tag',
+                label: '班级标签',
+                options: [
+                  ...new Set(
+                    [...DEFAULT_CLASS_TAGS, ...(data.data.options.classes || []).flatMap(c => (Array.isArray(c.tags) ? c.tags.map(String) : []))].filter(
+                      Boolean,
+                    ),
+                  ),
+                ].map(value => ({ value, label: value })),
+                values: c => c.tags || [],
+              },
+            ]}
+            columns={[
+              { title: '班级', render: (_, c) => c.class_name || c.name },
+              { title: '年级', render: (_, c) => c.grade_name || '—' },
+              { title: '标签', render: (_, c) => <ClassTags tags={c.tags} /> },
+            ]}
           />
+          <MultipleRecordSelect
+            title="学生"
+            records={data.data.options.students || []}
+            value={filters.student_ids}
+            onChange={ids => change('student_ids', ids)}
+          />
+          {!groupId && (
+            <MultipleRecordSelect
+              title="题卡"
+              records={data.data.options.groups || []}
+              value={filters.group_ids}
+              onChange={ids => change('group_ids', ids)}
+            />
+          )}
+          {!compact && searchInput}
+          {!compact && searchPending && (
+            <Button type="primary" onClick={() => { setQ(text); setPage(1) }}>
+              查询
+            </Button>
+          )}
+          {filterChips.length > 0 && <Button onClick={resetAll}>重置条件</Button>}
         </Space>
-      </Card>
+        <FilterSummaryBar
+          chips={filterChips}
+          onReset={resetAll}
+          summary={data.loaded ? (view === 'options' ? `共 ${data.data.total} 道客观题` : `共 ${data.data.total} 名学生`) : undefined}
+        />
+      </Space>
+    </Card>
+  )
 
-      <Card>
+  return (
+    <Space direction="vertical" size={compact ? 6 : 12} style={{ width: '100%' }}>
+      {compact && <div className="subject-results-tools">
+        {searchInput}
+        <Select
+          mode="multiple"
+          allowClear
+          optionFilterProp="label"
+          aria-label="筛选班级"
+          placeholder="全部可见班级"
+          value={filters.class_ids || []}
+          options={(data.data.options.classes || []).map(c => ({ value: c.id, label: c.name }))}
+          onChange={ids => change('class_ids', ids)}
+        />
+      </div>}
+      {compact ? (
+        <details className="score-fold">
+          <summary>更多筛选{filterChips.length > 0 ? '（已筛选）' : ''}</summary>
+          {filterPanel}
+        </details>
+      ) : filterPanel}
+
+      <Card size={compact ? "small" : "default"}>
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <ErrorNotice error={data.error} retry={data.reload} />
           {data.loaded && (data.data.in_progress || data.data.all_published === false) && (
@@ -463,13 +490,13 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
               }
             />
           )}
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+          {!compact && <Typography.Text type="secondary" style={{ fontSize: 13 }}>
             {view === 'options'
               ? '按当前可见班级与筛选条件统计各客观题选项分布及正答率（绿色高亮为标准答案选项）。'
               : groupId
                 ? '当前题卡自身成绩，总分按可见范围混合排名；默认裸分，小题分按每个评分单元统计原始得分，同分并列跳号。'
                 : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分按每个评分单元统计原始得分，同分并列跳号。'}
-          </Typography.Text>
+          </Typography.Text>}
           <Table
           query=""
           columnChooser
@@ -497,8 +524,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId }:
                   setPage(1)
                 }}
                 items={[
-                  { key: 'totals', label: groupId ? (metric === 'converted' ? '总分（赋分）' : '总分（裸分）') : '概览成绩' },
-                  { key: 'items', label: itemsScoped ? '小题分' : '小题分（先选科目）', disabled: !itemsScoped },
+                  { key: 'totals', label: groupId ? '学生总分' : '学生成绩' },
+                  ...(itemsScoped ? [{ key: 'items', label: '小题得分' }] : []),
                 ]}
               />
               <Space wrap>

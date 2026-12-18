@@ -3,9 +3,11 @@ import { useMemo, useState } from 'react'
 import { Card, Empty, Input, Select, Space, Tag } from 'antd'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
-import { ExamScoreOverview } from './ExamScoreOverview'
+import { Gradebook } from './Gradebook'
+import { SingleSubjectOverview } from './SingleSubjectOverview'
+import { cardName, ExamScoreOverview } from './ExamScoreOverview'
 import { ListActionButton } from './ListActions'
-import { examPath, examResultsPath, resultViewPath, examStatuses, examStatusMeta } from './examNavigation'
+import { examResultsPath, resultViewPath, examStatuses, examStatusMeta } from './examNavigation'
 import { useResource, type Row } from './api'
 import type { FilterField } from './recordFilters'
 
@@ -17,7 +19,7 @@ const statusField: FilterField<Row> = {
 }
 const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
-export function ExamResultsList({ projectId, groupId, admin }: { projectId?: string; groupId?: string; admin: boolean }) {
+export function ExamResultsList({ projectId, groupId, averages }: { projectId?: string; groupId?: string; averages?: boolean }) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const projects = useResource<Row[]>('/analysis/exams', [])
@@ -45,13 +47,24 @@ export function ExamResultsList({ projectId, groupId, admin }: { projectId?: str
       {projectId && (
         <div>
           <Space wrap style={{ marginBottom: 12 }}>
-            <ListActionButton href={examResultsPath()}>返回考试列表</ListActionButton>
-            {project && <ListActionButton href={resultViewPath('details', project.id)}>成绩明细与导出</ListActionButton>}
+            <ListActionButton href={examResultsPath(groupId ? projectId : undefined)}>{groupId ? '返回考试总览' : '返回考试列表'}</ListActionButton>
+            {project && !groupId && <ListActionButton href={resultViewPath('details', project.id)}>查看全科成绩</ListActionButton>}
             {project && <strong>{project.name}</strong>}
           </Space>
           {project ? (
             <ExamScoreOverview key={project.id} projectId={project.id} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
-              onOpenCard={admin ? () => { window.location.hash = examPath({ projectId: project.id, section: 'summary' }) } : undefined} />
+              renderCard={card => (
+                <section>
+                  <div className="subject-results-heading">
+                    <h2>{cardName(card)}</h2>
+                    <ListActionButton href={examResultsPath(project.id, card.group_id, !averages)}>
+                      {averages ? '查看成绩明细' : '查看班均分'}
+                    </ListActionButton>
+                  </div>
+                  {averages ? <SingleSubjectOverview key={card.group_id} groupId={card.group_id} title="班均分与统计" />
+                    : <Gradebook key={card.group_id} projectId={project.id} subjectId={card.subject_id} groupId={card.group_id} compact />}
+                </section>
+              )} />
           ) : projects.loaded && !projects.error && <Empty description="暂无此考试的可见成绩" />}
         </div>
       )}
