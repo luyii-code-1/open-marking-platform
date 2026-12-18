@@ -1,6 +1,6 @@
 import { bjtFormatter } from './beijingTime'
 import { useMemo, useState } from 'react'
-import { Card, Empty, Input, Progress, Select, Space, Tag } from 'antd'
+import { Card, Empty, Input, Select, Space, Tag } from 'antd'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
 import { ExamScoreOverview } from './ExamScoreOverview'
@@ -36,8 +36,7 @@ export function ExamResultsList({ projectId, groupId, admin }: { projectId?: str
             <Tag color={examStatusMeta(exam.exam_status).color}>{examStatusMeta(exam.exam_status).label}</Tag>
             <h2><a href={examResultsPath(exam.id)}><ExamName name={exam.name} id={exam.id} /></a></h2>
             <p>{(exam.school_tags || []).join(' · ') || '考试成绩'}</p>
-            <Progress percent={exam.cards ? Math.round(exam.published * 100 / exam.cards) : 0} format={() => `${exam.published} / ${exam.cards}`} />
-            <p>题卡成绩发布 · {exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : '—'}</p>
+            <p>已发布 {exam.published}/{exam.cards} · {exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : '—'}</p>
             <ListActionButton href={examResultsPath(exam.id)}>查看成绩 →</ListActionButton>
           </Card>)}
         </div>
@@ -48,7 +47,7 @@ export function ExamResultsList({ projectId, groupId, admin }: { projectId?: str
           <Space wrap style={{ marginBottom: 12 }}>
             <ListActionButton href={examResultsPath()}>返回考试列表</ListActionButton>
             {project && <ListActionButton href={resultViewPath('details', project.id)}>成绩明细与导出</ListActionButton>}
-            {admin && project && <ListActionButton href={examPath({ projectId: project.id })}>打开考试项目</ListActionButton>}
+            {project && <strong>{project.name}</strong>}
           </Space>
           {project ? (
             <ExamScoreOverview key={project.id} projectId={project.id} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}

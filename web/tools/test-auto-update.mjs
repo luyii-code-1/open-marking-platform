@@ -4,7 +4,9 @@ import ts from 'typescript'
 
 const source=await readFile(new URL('../src/updatePolicy.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {canAutomaticallyUpdate,beginMutation,hasPendingMutations,automaticPwaUpdates}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {isWorkPage,canAutomaticallyUpdate,beginMutation,hasPendingMutations,automaticPwaUpdates}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+for (const route of ['marking/review/t/q','marking/projects/p/review/t/q','exams/p/subjects/s/grades/g/cards/c/answers','teacher-templates','scanner','paper-workbench','objective-review']) assert.ok(isWorkPage('#/'+route+'?tab=a'))
+for (const route of ['dashboard','results/exams/p','exams','exams/p/subjects/s/grades/g/cards/c/results']) assert.equal(isWorkPage('#/'+route),false)
 const idle={now:5000,lastActivity:0,editing:false,mutating:false,dirty:false}
 assert.ok(canAutomaticallyUpdate(idle))
 for(const blocked of [{now:1999},{editing:true},{mutating:true},{dirty:true}])assert.equal(canAutomaticallyUpdate({...idle,...blocked}),false)

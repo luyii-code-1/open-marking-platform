@@ -1,7 +1,7 @@
 import { workerBuild } from './buildVersion'
 import { lockReviewUpdate, settleReviewWrites } from './reviewStore'
 import { hasUnsavedChanges } from './useNavigation'
-import { canAutomaticallyUpdate, hasPendingMutations, watchMutations } from './updatePolicy'
+import { isWorkPage, canAutomaticallyUpdate, hasPendingMutations, watchMutations } from './updatePolicy'
 
 let committing = false
 let prepareTimer: ReturnType<typeof setTimeout> | undefined
@@ -30,7 +30,21 @@ function cancelPreparation() {
   lockReviewUpdate(false)
 }
 
+export const workPageActive = () => isWorkPage(window.location.hash)
+
+window.addEventListener('hashchange', () => {
+  lastActivity = Date.now()
+  if (!workPageActive()) return
+  if (committing) {
+    committing = false
+    lockReviewUpdate(false)
+    emitState(true)
+  }
+  cancelPreparation()
+})
+
 export function canPreparePwaUpdate() {
+  if (workPageActive()) return false
   for (const form of editedForms) if (!form.isConnected) editedForms.delete(form)
   const focused = document.activeElement as HTMLElement | null
   const editing = !!focused && (focused.matches('input,textarea,select,[role="textbox"]') || focused.isContentEditable)
@@ -87,14 +101,16 @@ async function waitForInstalled(worker: ServiceWorker): Promise<void> {
 }
 
 export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'committed' | 'deferred' | 'reloading' | 'unavailable'> {
-  if (hasUnsavedChanges() || hasPendingMutations()) return 'deferred'
+  if (workPageActive() || hasUnsavedChanges() || hasPendingMutations()) return 'deferred'
   await settleReviewWrites()
   if (!('serviceWorker' in navigator)) {
+    if (workPageActive()) return 'deferred'
     window.location.reload()
     return 'reloading'
   }
   const registration = await navigator.serviceWorker.getRegistration()
   if (!registration) {
+    if (workPageActive()) return 'deferred'
     window.location.reload()
     return 'reloading'
   }
@@ -106,6 +122,7 @@ export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'co
       const version = await workerBuild(waiting).catch(() => '')
       if (version && version !== expectedVersion) return 'unavailable'
     }
+    if (workPageActive()) return 'deferred'
     lastActivity = 0
     editedForms.clear()
     const outcome = new Promise<'committed' | 'deferred'>(resolve => {
@@ -128,6 +145,7 @@ export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'co
     waiting.postMessage({ type: 'PREPARE_UPDATE' })
     return await outcome
   }
+  if (workPageActive()) return 'deferred'
   window.location.reload()
   return 'reloading'
 }
@@ -137,18 +155,20 @@ export async function forceReloadClient(): Promise<void> {
     await settleReviewWrites()
   } catch {}
   try {
+    if (workPageActive()) return
     if ('caches' in window) {
       const keys = await caches.keys()
       await Promise.all(keys.filter(key => key.startsWith('omp-shell-')).map(key => caches.delete(key)))
     }
   } catch {}
   try {
+    if (workPageActive()) return
     if ('serviceWorker' in navigator) {
       const registrations = await navigator.serviceWorker.getRegistrations()
       await Promise.all(registrations.map(reg => reg.unregister()))
     }
   } catch {}
-  window.location.reload()
+  if (!workPageActive()) window.location.reload()
 }
 
 if ('serviceWorker' in navigator) {
@@ -180,13 +200,15 @@ if ('serviceWorker' in navigator) {
       emitState(true)
     } else if (value?.type === 'UPDATE_COMMIT') {
       clearTimeout(prepareTimer)
+      if (workPageActive()) { cancelPreparation(); return }
       committing = true
       preparing = undefined
       emitState(false)
     }
   })
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (committing) location.reload()
+    if (committing && !workPageActive()) location.reload()
+    else if (committing) { committing = false; lockReviewUpdate(false); emitState(true) }
     else reportPwaReady()
   })
   reportPwaReady()

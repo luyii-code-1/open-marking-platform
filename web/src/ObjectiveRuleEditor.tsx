@@ -518,7 +518,7 @@ export function ObjectiveRuleModal({
       width={660}
       confirmLoading={confirmLoading}
       okText="应用规则"
-      onCancel={() => !confirmLoading && onCancel()}
+      onCancel={() => !confirmLoading && window.confirm('确定取消计分规则设置？本次修改将不会保存。') && onCancel()}
       onOk={() => void onConfirm(draft)}
     >
       <ObjectiveRuleEditor

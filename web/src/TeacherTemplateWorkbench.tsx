@@ -1383,7 +1383,7 @@ export function TeacherTemplateWorkbench({
         </Drawer>
       )}
       {value.external_sheet && (
-        <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => setAnswersDrawerOpen(false)}>
+        <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => { if (window.confirm('确定关闭设答案？请先保存需要保留的修改。')) setAnswersDrawerOpen(false) }}>
           <AnswerKeyPanel
             mode="local"
             compact

@@ -647,7 +647,7 @@ function ServerAnswerPanel({
                   继续设置答案
                 </Button>
               ) : (
-                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
+                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => { if (window.confirm('确定暂不设置答案？未保存的答案将被清除。')) void deferAnswers() }}>
                   暂不设置
                 </Button>
               )
@@ -736,7 +736,7 @@ function ServerAnswerPanel({
                   继续设置答案
                 </Button>
               ) : (
-                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => void deferAnswers()}>
+                <Button size={compact ? 'small' : 'middle'} disabled={busy} onClick={() => { if (window.confirm('确定暂不设置答案？未保存的答案将被清除。')) void deferAnswers() }}>
                   暂不设置
                 </Button>
               )}

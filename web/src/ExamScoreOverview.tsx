@@ -152,7 +152,7 @@ export function ExamScoreOverview({
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       <ErrorNotice error={overview.error} retry={overview.reload} />
       {(!data || data.card_count > 0 || filtered) && (
-        <Card size="small">
+        <details className="score-fold"><summary>筛选范围{filtered ? "（已筛选）" : ""}</summary>
           <Space wrap size={10}>
             <Select allowClear showSearch placeholder="全部学校" aria-label="学校" style={{ minWidth: 150 }}
               value={schoolFilter || undefined} options={filters?.schools.map(value => ({ value, label: value }))}
@@ -183,7 +183,7 @@ export function ExamScoreOverview({
               </>
             )}
           </Space>
-        </Card>
+        </details>
       )}
       {initialGroupId && data && !focused ? <Empty description="此题卡不存在或不在当前可查看范围，请返回考试总览" /> : focused ? (
         <SingleSubjectOverview key={focused.group_id} groupId={focused.group_id} title={cardName(focused)}
@@ -192,14 +192,14 @@ export function ExamScoreOverview({
           onBack={() => setFocusGroupId('')} />
       ) : data ? (
         <>
-          <ExamProgress data={data} filtered={filtered} refresh={() => void overview.reload()} />
+          <details className="score-fold"><summary>考试进度与统计</summary><ExamProgress data={data} filtered={filtered} refresh={() => void overview.reload()} /></details>
           {data.subjects.length > 0 && (
-            <Card size="small" title="分科成绩与批阅进度">
+            <Card size="small" title="分科成绩">
               <div className="results-subject-grid">
                 {data.subjects.map(row => <article key={row.group_id} className="results-subject-card">
                   <div className="results-subject-title"><h3>{row.subject_name}<small>{row.grade_name}</small></h3><Tag color={row.published ? 'green' : 'orange'}>{row.published ? '已发布' : '未发布'}</Tag></div>
                   <p>{row.group_name}</p>
-                  <dl className="results-metrics"><div><dt>平均分</dt><dd>{row.average ?? '—'}<small> / {row.full_score}</small></dd></div><div><dt>已结分 / 应考</dt><dd>{row.completed} / {row.records}</dd></div><div><dt>批阅中</dt><dd>{row.pending}</dd></div><div><dt>未扫描 / 缺考</dt><dd>{row.unscanned} / {row.absent}</dd></div></dl>
+                  <dl className="results-metrics"><div><dt>平均分</dt><dd>{row.average ?? '—'}<small> / {row.full_score}</small></dd></div><div><dt>已结分 / 应考</dt><dd>{row.completed} / {row.records}</dd></div></dl>
                   <details><summary>更多统计</summary><dl className="results-metrics">{[['中位数', row.median], ['最高分', row.maximum], ['最低分', row.minimum], ['统计样本', row.analyzed], ['标准差', row.standard_deviation], ['及格率', row.pass_rate == null ? null : row.pass_rate + '%']].map(([label, value]) => <div key={String(label)}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}</dl></details>
                   <ListActionButton onClick={() => setFocusGroupId(row.group_id)}>查看单科详情 →</ListActionButton>
                 </article>)}

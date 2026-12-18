@@ -58,11 +58,11 @@ function GlobalResults({ admin, navigation, mobile }: ResultsProps) {
   const view = location?.resultView || (location?.lessonCard || Object.keys(location?.lessonScope || {}).length ? 'class' : 'overview')
   const projectId = location?.resultProjectId
   return <section className="results-workspace">
-    <header className="results-heading"><div><h1>成绩总览</h1><p>选择考试，查看单科统计与学生成绩。</p></div></header>
-    <nav className="results-navigation" aria-label="成绩页面">
+    {!projectId && <header className="results-heading"><h1>成绩总览</h1></header>}
+    {!projectId && <nav className="results-navigation" aria-label="成绩页面">
       {([['overview', '考试成绩'], ['class', '班级成绩'], ['compare', '多次对比'], ['export', '成绩导出']] as const).map(([key, label]) =>
         <a key={key} href={key === 'overview' ? examResultsPath() : resultViewPath(key)} aria-current={view === key || view === 'details' && key === 'overview' ? 'page' : undefined}>{label}</a>)}
-    </nav>
+    </nav>}
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
       : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
       : view === 'export' || view === 'details' ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} /></>

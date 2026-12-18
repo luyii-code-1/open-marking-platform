@@ -54,7 +54,7 @@ export function ReviewFrameEditor({ template, question, onSave, onClose }: {
     return {page, x:Math.min(a.x,b.x), y:Math.min(a.y,b.y), width:Math.abs(a.x-b.x), height:Math.abs(a.y-b.y)}
   }
   function end() { start.current = undefined; setDraft(undefined) }
-  return <Modal open width={850} title="阅卷显示范围" okText="应用" cancelText="取消" onCancel={onClose}
+  return <Modal open width={850} title="阅卷显示范围" okText="应用" cancelText="取消" onCancel={() => { if (window.confirm('确定取消本次阅卷显示范围修改？')) onClose() }}
     onOk={() => onSave(frames.filter(r => pages.includes(r.page)))}>
     <Space direction="vertical" style={{width:'100%'}}>
       <Space wrap>

@@ -106,12 +106,12 @@ function ScoringDialog({template,onSaved,hideFillButton=false}:Props){
     }catch(e){message.error((e as Error).message);setReport(undefined)}finally{setBusy(false)}
   }
   return <>{!hideFillButton&&missing.length>0&&<Button type="primary" onClick={()=>{setKeyQuestions(missing.map(question=>({...question,answer:[]})));setFilling(true)}}>补录客观题答案（{missing.length}）</Button>}
-    <Modal title="补录客观题答案" open={filling} onCancel={()=>!busy&&setFilling(false)} onOk={saveKey} okText="保存并计分" confirmLoading={busy} okButtonProps={{disabled:!answersComplete(keyQuestions)}} width={620}>
+    <Modal title="补录客观题答案" open={filling} onCancel={()=>!busy&&window.confirm('确定取消补录答案？本次修改将不会保存。')&&setFilling(false)} onOk={saveKey} okText="保存并计分" confirmLoading={busy} okButtonProps={{disabled:!answersComplete(keyQuestions)}} width={620}>
       <Typography.Paragraph>逐题选择待补录的标准答案，填写完整后保存并计分。</Typography.Paragraph>
       <AnswerEntry active={filling} questions={keyQuestions} onChange={setKeyQuestions} readOnly={busy}/>
     </Modal>
     {template.status==='published'&&!missing.length&&<Button disabled={busy||!template.questions.some(q=>q.type!=='subjective')} onClick={openReview}>调整答案与评分</Button>}
-    <Modal width={850} title="答案与评分复核" open={!!base} onCancel={()=>!busy&&setBase(undefined)} footer={<Space><Button disabled={busy} onClick={()=>setBase(undefined)}>取消</Button><Button loading={busy} onClick={()=>run()}>预览影响</Button><Button type="primary" loading={busy} disabled={!report||!confirmed} onClick={()=>run(true)}>确认复核并重新计分</Button></Space>}>
+    <Modal width={850} title="答案与评分复核" open={!!base} onCancel={()=>!busy&&window.confirm('确定取消答案与评分复核？本次修改将不会保存。')&&setBase(undefined)} footer={<Space><Button disabled={busy} onClick={()=>window.confirm('确定取消答案与评分复核？本次修改将不会保存。')&&setBase(undefined)}>取消</Button><Button loading={busy} onClick={()=>run()}>预览影响</Button><Button type="primary" loading={busy} disabled={!report||!confirmed} onClick={()=>run(true)}>确认复核并重新计分</Button></Space>}>
       <Space direction="vertical" size={20} style={{width:'100%'}}>
         <Typography.Paragraph>预览受影响的答卷及分数，确认后重新计分并进入待发布状态。</Typography.Paragraph>
         <Form layout="vertical" disabled={busy}><Form.Item label="题目"><Select value={questionId} onChange={setQuestionId} options={template.questions.filter(q=>q.type!=='subjective').map(q=>({value:q.id,label:`第 ${q.number} 题 · ${q.points} 分`}))}/></Form.Item>

@@ -948,7 +948,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       </Drawer>
     )}
     {value.external_sheet && !statistics && (
-      <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => setAnswersDrawerOpen(false)}>
+      <Drawer title="设答案" width={640} open={answersDrawerOpen} onClose={() => { if (window.confirm('确定关闭设答案？请先保存需要保留的修改。')) setAnswersDrawerOpen(false) }}>
         {!readOnly ? (
           <AnswerKeyPanel mode="local" compact template={value} readOnly={saving} onChangeTemplate={patch => change(patch)} />
         ) : (

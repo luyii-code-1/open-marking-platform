@@ -215,7 +215,7 @@ workerEvents.controller={postMessage(value){replies.push(value)}}
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{serviceWorker:workerEvents}})
 globalThis.window=windowEvents
 globalThis.document={activeElement:null,querySelector(){return {getAttribute(){return 'test-build'}}}}
-globalThis.location={reload(){reloaded++}}
+windowEvents.location=globalThis.location={hash:'#/dashboard',reload(){reloaded++}}
 const navigationUrl='data:text/javascript,export const hasUnsavedChanges=()=>globalThis.testDirty()'
 globalThis.testDirty=()=>dirty
 const policyUrl=await sourceUrl('updatePolicy.ts'),policy=await import(policyUrl)
@@ -229,6 +229,21 @@ await import(await sourceUrl('pwaCoordinator.ts',{
 clock+=16000
 const source={postMessage(value){replies.push(value)}}
 function message(data){const event=new Event('message');event.data=data;event.source=source;workerEvents.dispatchEvent(event)}
+message({type:'CHECK_UPDATE',requestId:'entering'})
+windowEvents.location.hash='#/marking/review/t/q'
+windowEvents.dispatchEvent(new Event('hashchange'))
+assert.ok(replies.some(r=>r.type==='UPDATE_CANCEL'&&r.requestId==='entering'))
+for (const hash of ['#/marking/review/t/q','#/exams/p/subjects/s/grades/g/cards/c/answers']) {
+  windowEvents.location.hash=hash
+  clock+=60000
+  message({type:'CHECK_UPDATE',requestId:hash})
+  assert.ok(replies.some(r=>r.requestId===hash&&r.ready===false))
+  message({type:'UPDATE_COMMIT'})
+  workerEvents.dispatchEvent(new Event('controllerchange'))
+  assert.equal(reloaded,0)
+  assert.equal(store.isReviewUpdateLocked(),false)
+}
+windowEvents.location.hash='#/dashboard'
 dirty=true;message({type:'CHECK_UPDATE',requestId:'dirty'})
 await new Promise(resolve=>setTimeout(resolve,10))
 assert.equal(store.isReviewUpdateLocked(),false);assert.ok(replies.some(r=>r.requestId==='dirty'&&!r.ready))

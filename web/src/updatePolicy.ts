@@ -1,3 +1,9 @@
+export function isWorkPage(hash: string) {
+  const [page, project, ...parts] = hash.split('?')[0].split('/').filter(part => part && part !== '#')
+  if (page === 'exams') return !!project && parts.at(-1) !== 'results' && parts[0] !== 'progress'
+  return ['marking', 'teacher-templates', 'paper-workbench', 'objective-review', 'exceptions', 'scanner', 'conversions', 'lesson'].includes(page)
+}
+
 type Activity = { now:number; lastActivity:number; editing:boolean; mutating:boolean; dirty:boolean }
 
 export function canAutomaticallyUpdate(value:Activity){

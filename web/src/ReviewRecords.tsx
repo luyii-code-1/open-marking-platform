@@ -227,6 +227,10 @@ export function ReviewRecords({
     }
   }
 
+  function cancelOperation() {
+    if (!opBusy && window.confirm('确定取消本次评分操作？未提交的修改将被清除。')) closeOperation()
+  }
+
   function closeOperation() {
     if (opBusy) return
     setOperation(null)
@@ -909,7 +913,7 @@ export function ReviewRecords({
         maskClosable={!opBusy}
         closable={!opBusy}
         keyboard={!opBusy}
-        onCancel={closeOperation}
+        onCancel={cancelOperation}
         footer={
           !operation ? null : preview ? (
             <Space>
@@ -924,7 +928,7 @@ export function ReviewRecords({
               >
                 上一步修改
               </Button>
-              <Button disabled={opBusy} onClick={closeOperation}>
+              <Button disabled={opBusy} onClick={cancelOperation}>
                 取消
               </Button>
               <Button type="primary" danger={resetting} loading={applying} disabled={opBusy || opConflict} onClick={() => void applyOperation()}>
@@ -933,7 +937,7 @@ export function ReviewRecords({
             </Space>
           ) : (
             <Space>
-              <Button disabled={opBusy} onClick={closeOperation}>
+              <Button disabled={opBusy} onClick={cancelOperation}>
                 取消
               </Button>
               <Button

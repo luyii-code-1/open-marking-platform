@@ -238,7 +238,7 @@ modules.get('./api').useResource = (path, initial) => {
   let data
   if (path === '/analysis/exams') data = [{ id: 'exam', name: '指定考试', school_tags: [], exam_status: 'marking', cards: 1, published: 1 }]
   else if (path?.startsWith('/analysis/project-overview?')) data = { project_id: 'exam', project_name: '指定考试', school_tags: [], card_count: 1, subject_count: 1, unpublished_count: 0, total_summary: counts, filter_options: { schools: [], grades: [], classes: [] }, subjects: [{ ...counts, group_id: 'card', group_name: '试卷甲', subject_name: '历史', full_score: 100, average: 70, published: true }], schools: [] }
-  else if (path?.startsWith('/analysis/group?')) data = { summary: counts, classes: [], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
+  else if (path?.startsWith('/analysis/group?')) data = { summary: {...counts, average: 76}, rank_scope: 'group', classes: [{id:'a',name:'10班',average:80},{id:'b',name:'2班',average:60},{id:'c',name:'3班',average:null}], schools: [], full_score: 100, subject_name: '历史', group_name: '试卷甲', published: true }
   else return originalResource(path, initial)
   requests.push(path)
   return { data, loaded: true, loading: false, error: '', reload: () => {} }
@@ -253,4 +253,7 @@ assert.ok(requests.some(path => path?.includes('project_id=exam')))
 assert.ok(!requests.includes('/analysis/class-catalog'), 'Exam deep link must not fall into the class catalog')
 const directCard = await render(Results, { mobile: true, admin: false, navigation: { location: readLocation('#/results/exams/exam/cards/card'), navigate: () => {} } })
 assert.match(directCard, /返回项目总览/)
+assert.match(directCard, /年级平均分.*76/)
+assert.match(directCard, /class-mean" style="top:24%/)
+assert.match(directCard, /height:60%.*2班.*3班.*height:80%.*10班/)
 console.log('Responsive results passed: exam ID retained, native overview and direct card route')
