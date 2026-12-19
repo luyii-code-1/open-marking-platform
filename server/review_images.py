@@ -8,6 +8,7 @@ from .dependencies import require
 from .storage import expected_hash,for_reference,materialize
 from .scan_files import normalized_relative
 from .review_layout import display_sources, pixel_box
+from . import ros_review_images
 
 
 def sources(identifier,current):
@@ -45,7 +46,11 @@ def answer_sources(db,submission,template,question,answer,*,member_questions=Non
             expected=source.get('normalized_sha256')
             if expected and page.get('normalized_sha256')!=expected:raise HTTPException(409,'答卷图片已更新，请重新领取任务')
             x,y,right,bottom=pixel_box(region)
-            rows.append({'relative':normalized_relative(page),'rect':[x,y,right-x,bottom-y],'width':width*4,'height':height*4,'masks':source.get('masks',[])})
+            masks = list(source.get('masks', []))
+            if page.get('ros_scan_only'):
+                masks.extend(full_sheet_redact_boxes(template, index + 1))
+            rows.append({'relative':normalized_relative(page),'rect':[x,y,right-x,bottom-y],'width':width*4,'height':height*4,'masks':masks,
+                         'ros_scan_only': page.get('ros_scan_only'), 'project_id': project['id']})
     if not rows:raise HTTPException(409,'题目没有答题区')
     for row in rows:row['sha256']=expected_hash(db,row['relative'])
     return mode,rows
@@ -59,6 +64,24 @@ def manifest(identifier,current):
 def manifest_for(mode,rows,base,source_suffix='/image-source'):
     pages=[];regions=[];indexes={}
     for row in rows:
+        if row.get('ros_scan_only'):
+            identity = ros_review_images.crop_id(row)
+            key = (identity, row['sha256'])
+            if key not in indexes:
+                index = len(pages)
+                indexes[key] = index
+                _, _, width, height = row.get('rect') or (0, 0, row['width'], row['height'])
+                item = {'key': identity, 'width': width, 'height': height,
+                        'proxy_url': f"{base}{source_suffix}/{index}?version={identity}"}
+                if mode == 'direct':
+                    try:
+                        item.update(ros_review_images.direct(row))
+                    except Exception:
+                        # A failed ROS write or signing must not issue a full-page URL.
+                        pass
+                pages.append(item)
+            regions.append({'page': indexes[key], 'rect': None})
+            continue
         key=(row['relative'],row['sha256'])
         if key not in indexes:
             index=len(pages);indexes[key]=index
@@ -86,9 +109,17 @@ def proxy(identifier,index,version,current):
 
 
 def proxy_for(rows,index,version):
-    unique=list({(r['relative'],r['sha256']):r for r in rows}.values())
+    unique=list({(ros_review_images.crop_id(r) if r.get('ros_scan_only') else r['relative'], r['sha256']):r for r in rows}.values())
     if index<0 or index>=len(unique):raise HTTPException(404,'题图不存在')
     row=unique[index]
+    if row.get('ros_scan_only'):
+        if version != ros_review_images.crop_id(row):
+            raise HTTPException(409, '答卷图片已更新，请重新加载')
+        try:
+            content = ros_review_images.render(row)
+        except (FileNotFoundError, ValueError):
+            raise HTTPException(409, 'ROS 题图尚未就绪') from None
+        return Response(content, media_type='image/png', headers={'Cache-Control': 'private, no-store'})
     if version!=(row['sha256'] or ''):raise HTTPException(409,'答卷图片已更新，请重新加载')
     try:path=materialize(row['relative'])
     except FileNotFoundError:raise HTTPException(409,'校正图尚未就绪')
@@ -194,6 +225,8 @@ def _full_sheet_sources(identifier, current):
                 'side': page.get('side') or ('front' if page_num == 1 else 'back'),
                 'page_num': page_num,
                 'redact_boxes': full_sheet_redact_boxes(template, page_num),
+                'ros_scan_only': page.get('ros_scan_only'),
+                'project_id': project['id'],
             })
         if not rows:
             raise HTTPException(409, '该答卷暂无扫描页')
@@ -212,6 +245,8 @@ def full_sheet_manifest(identifier, current):
 
 def full_sheet_proxy(identifier, index, version, current):
     _, rows = _full_sheet_sources(identifier, current)
+    if any(row.get('ros_scan_only') for row in rows):
+        return proxy_for(rows,index,version)
     unique = list({(r['relative'], r['sha256']): r for r in rows}.values())
     if index < 0 or index >= len(unique):
         raise HTTPException(404, '题图不存在')

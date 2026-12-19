@@ -19,7 +19,19 @@ def reprocess_page_omr(page, template, alignment=None):
 
     alignment = alignment or {}
     sheet_only = page.get('upload_format') == 'jpeg-sheet-1'
-    image, _ = decode(materialize(normalized_relative(page) if sheet_only else 'pages/' + page['id'] + '.image').read_bytes(), template)
+    relative = normalized_relative(page) if sheet_only else 'pages/' + page['id'] + '.image'
+    if page.get('ros_scan_only'):
+        from .ros_review_images import read_scan
+        from .omr import recognize_normalized
+        with connect() as db:
+            batch = require(db, page['batch_id'], 'scan-batches')
+            group = require(db, batch['group_id'], 'groups')
+            project = require(db, group['subject_id'], 'subjects')['project_id']
+        image, _ = decode(read_scan(relative, page['normalized_sha256'], project), template)
+        if compatible_omr.profile(template):
+            return compatible_omr.read(image, template, page['side'])[1]
+        return recognize_normalized(image, template, page['side'])[1]
+    image, _ = decode(materialize(relative).read_bytes(), template)
     if not sheet_only and alignment.get('rotation'):
         image = np.ascontiguousarray(np.rot90(image, -alignment['rotation']))
     if sheet_only and compatible_omr.profile(template):

@@ -669,6 +669,11 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
     if batch['status'] in ('paired', 'frozen'): raise HTTPException(409, '批次已确认或冻结')
     if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)): raise HTTPException(409, '该顺序已有页面，请先排除原页面')
     subject = require(db, group['subject_id'], 'subjects')
+    project = require(db, subject['project_id'], 'projects')
+    ros_only = bool(project.get('ros_scan_only'))
+    if ros_only and (not direct_asset or direct_asset['backend'] != 'ros'
+                     or direct_asset['connection_id'] != project.get('storage_connection_id')):
+        raise HTTPException(503, '本考试仅接受登记的 ROS 直传，待传文件已保留')
     if direct_asset is not None:
         old_asset = next((r for r in find(db, 'storage-assets', relative=direct_asset['relative']) if r.get('connection_id') == direct_asset['connection_id'] and r.get('location') == direct_asset['location']), {})
         put(db, 'storage-assets', {**old_asset, **direct_asset, 'size': len(corrected), 'sha256': result['normalized_sha256'], 'status': 'stored'}, current['id'])
@@ -763,9 +768,11 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         else:
             dual_meta = {'dual_recognition': 'matched'}
 
+    # Enable the new read/cleanup behavior only on newly admitted ROS pages.
     page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': page_status,
                                'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
                                **({'upload_format': 'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts': result['cuts']}),
+                               **({'ros_scan_only': True} if ros_only else {}),
                                **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
                                'candidate_number': final_candidate, 'selections': final_selections,
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
@@ -842,6 +849,8 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         subject = require(db, group['subject_id'], 'subjects')
         project_id = subject['project_id']
         provider = Storage(project_id=project_id)
+        if require(db, project_id, 'projects').get('ros_scan_only') and provider.kind != 'ros':
+            raise HTTPException(503, '本考试的 ROS 连接不可用')
         if not provider.supports_direct_upload:
             return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
         relative = f'pages/{capture_id}.jpg'
@@ -1038,6 +1047,9 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
     try:
         with connect() as db:
             db.execute('BEGIN IMMEDIATE'); batch, group, template = batch_context(db, identifier, current)
+            subject = require(db, group['subject_id'], 'subjects')
+            if require(db, subject['project_id'], 'projects').get('ros_scan_only') and not get(db, capture_id, 'pages'):
+                raise HTTPException(503, '本考试仅接受 ROS 直传，请开启扫描端 ROS 直传后重试')
             width, height = dimensions(template)
             if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')
             sheet_only = result.get('upload_format') == 'jpeg-sheet-1'

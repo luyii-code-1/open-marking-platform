@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
-from server import db, jobs, scanner_pipeline as pipeline
+from server import db, jobs, review_images, ros_review_images, scanner_pipeline as pipeline, workflow
 from server.review import save_review_score
 
 
@@ -31,11 +31,17 @@ class Store:
     def read_bytes(self, key):
         return self.blobs[key]
 
-    def put_bytes(self, key, data, **kwargs):
+    def put_bytes(self, key, data, content_type=None, **kwargs):
         self.blobs[key] = data
 
     def delete_object(self, key):
         self.blobs.pop(key, None)
+
+    delete = delete_object
+
+    def signed_url(self, key, expires):
+        assert key in self.blobs
+        return 'https://ros.example.test/' + key
 
 
 @pytest.fixture
@@ -50,6 +56,7 @@ def scan(tmp_path, monkeypatch):
         return store
 
     monkeypatch.setattr(pipeline, 'for_reference', locate)
+    monkeypatch.setattr(ros_review_images, 'for_reference', locate)
     now = SimpleNamespace(value=time.time())
     monkeypatch.setattr(pipeline, 'time', SimpleNamespace(time=lambda: now.value, monotonic=time.monotonic))
     actor = {'id': str(uuid4()), 'role': 'scanner'}
@@ -87,7 +94,51 @@ def scan(tmp_path, monkeypatch):
             return db.objects(cx, kind)
 
     return SimpleNamespace(store=store, now=now, register=register, commit=commit, records=records,
-                           capture=capture, data=data)
+                           capture=capture, data=data, project=project, batch=batch)
+
+
+def test_ros_admission_keeps_only_remote_jpeg_and_delivers_masked_crop(scan, monkeypatch, tmp_path):
+    with db.connect() as cx:
+        db.put(cx, 'projects', {**scan.project, 'storage_connection_id': 'fake', 'ros_scan_only': True})
+    ticket = scan.register()
+    page = scan.commit(ticket)
+    assert page['ros_scan_only']
+    assert scan.commit(ticket)['id'] == page['id']
+    with db.connect() as cx:
+        assert 'ros_admitted_sha256' not in workflow.batch_progress(cx, scan.batch, include_receipts=True)
+    recognized = {**page, 'status': 'recognized', 'linked_submission_id': str(uuid4())}
+    receipt = workflow._page_progress([recognized], set(), True)
+    assert receipt['ros_admitted_sha256'] == {page['id']: page['normalized_sha256']}
+    assert 'ros_admitted_sha256' not in workflow._page_progress([{**recognized, 'excluded': True}], set(), True)
+    asset, = scan.records('storage-assets')
+    assert not (tmp_path / asset['relative']).exists()
+    row = {'relative': asset['relative'], 'sha256': asset['sha256'], 'project_id': scan.project['id'],
+           'ros_scan_only': True, 'width': 840, 'height': 1188, 'rect': [100, 200, 30, 40],
+           'masks': [[105, 206, 10, 11]]}
+    picture = BytesIO()
+    Image.new('RGB', (840, 1188), 'black').save(picture, format='JPEG')
+    with db.connect() as cx:
+        data = picture.getvalue()
+        row['sha256'] = pipeline.checksum(data)
+        db.put(cx, 'storage-assets', {**asset, 'sha256': row['sha256']})
+    scan.store.blobs[asset['key']] = data
+    delivered = review_images.manifest_for('direct', [row], '/tasks/test')
+    direct, = delivered['pages']
+    assert direct['direct_url'].startswith('https://ros.example.test/') and '/review-cache/' in direct['direct_url']
+    assert delivered['regions'] == [{'page': 0, 'rect': None}]
+    cached, = scan.records(ros_review_images.KIND)
+    rendered = scan.store.blobs[cached['key']]
+    with Image.open(BytesIO(rendered)) as crop:
+        assert crop.size == (30, 40)
+        assert crop.getpixel((5, 6)) == (255, 255, 255)
+        assert crop.getpixel((4, 6)) == (0, 0, 0)
+    assert review_images.proxy_for([row], 0, direct['key']).body == rendered
+    assert review_images.manifest_for('direct', [row], '/tasks/test') == delivered
+    monkeypatch.setattr(ros_review_images, 'time', SimpleNamespace(time=lambda: cached['expires_at'] + 1))
+    ros_review_images.sweep()
+    assert cached['key'] not in scan.store.blobs
+    assert asset['key'] in scan.store.blobs
+    assert not scan.records(ros_review_images.KIND)
 
 
 @pytest.mark.parametrize('written', [False, True])

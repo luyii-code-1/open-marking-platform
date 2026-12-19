@@ -1395,6 +1395,20 @@ def render_answer_image(submission,template,question,answer,*,member_questions=N
         if page>=len(submission['pages']): raise HTTPException(409,'答卷缺页')
         with connect() as db:
             page_obj = get(db,source.get('page_id',submission['pages'][page]),'pages') or {}
+            if page_obj.get('ros_scan_only'):
+                from .lifecycle import project_for
+                project_id = project_for(db, 'pages', page_obj)
+        if page_obj.get('ros_scan_only'):
+            from .ros_review_images import read_page
+            from .review_images import full_sheet_redact_boxes
+            from PIL import ImageDraw
+            with Image.open(io.BytesIO(read_page(page_obj, project_id))) as full:
+                image = full.convert('RGB')
+                draw = ImageDraw.Draw(image)
+                for x, y, width, height in full_sheet_redact_boxes(template, page + 1):
+                    draw.rectangle((x, y, x + width - 1, y + height - 1), fill='white')
+                pieces.append(image.crop(pixel_box(region)))
+            continue
         if page_obj.get('upload_format')=='jpeg-sheet-1':
             from .storage import materialize
             from .scan_files import normalized_relative

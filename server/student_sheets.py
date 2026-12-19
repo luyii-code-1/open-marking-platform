@@ -1,6 +1,6 @@
 """Protected read-only access to student answer-sheet scans for authorized teachers."""
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .class_memberships import class_type, memberships
 from .db import connect, find, get
@@ -298,13 +298,19 @@ def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, curr
         ]
 
     for source_kind, relative in candidates:
+        remote = page.get('ros_scan_only')
         try:
-            path = materialize(relative)
+            if remote:
+                from .ros_review_images import read_page
+                content = read_page(page, project['id'])
+                mime = 'image/jpeg'
+            else:
+                path = materialize(relative)
+                mime = _detect_safe_image_mime(path)
         except HTTPException as exc:
             _deny(exc.status_code, str(exc.detail), exc.headers)
         except FileNotFoundError:
             continue
-        mime = _detect_safe_image_mime(path)
         if mime not in BROWSER_SAFE_MIMES:
             continue
         # Re-verify authorization and page validity after retrieval before streaming bytes.
@@ -316,10 +322,14 @@ def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, curr
                 _deny(410, '该考试的扫描文件已清理，保留成绩查询与导出')
             if status2 == 'duplicate_submissions':
                 _deny(409, '该学生在本题卡存在多份异常答卷，无法直接展示原卡')
-            if status2 != 'available' or not any(p['id'] == page_id for p in pages2):
+            if status2 != 'available' or not any(
+                p['id'] == page_id and (not remote or p.get('normalized_sha256') == page['normalized_sha256'])
+                for p in pages2
+            ):
                 _deny(404, '该扫描页已不可用')
-        return FileResponse(
-            path,
+        response_type, image = (Response, content) if remote else (FileResponse, path)
+        return response_type(
+            image,
             media_type=mime,
             headers={
                 'Cache-Control': 'private, no-store',

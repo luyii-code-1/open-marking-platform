@@ -609,6 +609,9 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
                 return JSONResponse(status_code=409,content={**existing,'detail':'该页已隔离，批次冻结'})
             return existing
         group=require(db,batch['group_id'],'groups')
+        subject=require(db,group['subject_id'],'subjects')
+        if require(db,subject['project_id'],'projects').get('ros_scan_only'):
+            raise HTTPException(503,'本考试仅接受 ROS 直传，请使用支持直传的扫描台')
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if group.get('template_id')!=batch['template_id']:raise HTTPException(409,'本批次题卡已更换，请使用当前正式题卡新建批次')
         if batch['status']=='paired' or (batch['status']=='frozen' and not pending_review):
@@ -688,7 +691,14 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
 
 @app.get('/api/v1/pages/{identifier}/image')
 def page_image(identifier:str,current=Depends(admin)):
-    with connect() as db: page=require(db,identifier,'pages')
+    with connect() as db:
+        page=require(db,identifier,'pages')
+        if page.get('ros_scan_only'):
+            from .lifecycle import project_for
+            project_id=project_for(db,'pages',page)
+    if page.get('ros_scan_only'):
+        from .ros_review_images import read_page
+        return Response(read_page(page,project_id),media_type='image/jpeg',headers={'Cache-Control':'private, no-store'})
     from .storage import materialize
     from .scan_files import normalized_relative
     try:path=materialize(normalized_relative(page))

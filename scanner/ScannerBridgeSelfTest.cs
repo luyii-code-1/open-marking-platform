@@ -627,6 +627,21 @@ internal static class ScannerBridgeSelfTest
             bitmap.Save(System.IO.Path.Combine(folder,"normalized.png"),System.Drawing.Imaging.ImageFormat.Png);
             Check(queue.LatestJpegSample(first,"project","group","template",batch.Id)?.CaptureId==page.CaptureId,"Current template's sample was not found.");
             Check(queue.LatestJpegSample(second,"project","group","template",batch.Id)==null,"Another server's sample leaked across scopes.");
+            var receipt = new Dictionary<string, string> { [page.CaptureId] = jpeg };
+            queue.PageUploaded(page.CaptureId, page.CaptureId);
+            queue.PageUploaded(legacy.CaptureId, legacy.CaptureId);
+            queue.ReleaseConfirmedRosImages(batch.Id, receipt);
+            Check(File.Exists(page.Path), "Upload without admission removed the original.");
+            queue.ApplyAdmissionReceipt(batch.Id, [page.CaptureId, legacy.CaptureId], [], true);
+            queue.ReleaseConfirmedRosImages(batch.Id, new Dictionary<string, string> { [page.CaptureId] = normalized });
+            Check(File.Exists(page.Path) && Directory.Exists(folder), "Mismatched JPEG receipt removed local files.");
+            using (File.Open(page.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+                queue.ReleaseConfirmedRosImages(batch.Id, receipt);
+            Check(File.Exists(page.Path), "A locked file unexpectedly disappeared.");
+            queue = new LocalQueue(settingsRoot);
+            queue.ReleaseConfirmedRosImages(batch.Id, receipt);
+            Check(!File.Exists(page.Path) && !Directory.Exists(folder) && File.Exists(legacy.Path)
+                && queue.Pages(batch.Id).All(p => p.Admitted), "ROS cleanup touched unmarked files or lost the admission record.");
             CheckQualityCornerFallback();
             await CheckSpoolWriteFailureAndRecovery(settingsRoot);
         }

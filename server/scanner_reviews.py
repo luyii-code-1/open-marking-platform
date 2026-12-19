@@ -6,7 +6,7 @@ from string import ascii_uppercase
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from .candidate_numbers import valid_scan_number, resolve_scanned_students
 from .db import connect, get
@@ -26,10 +26,17 @@ def page_preview(batch_id: UUID, page_id: UUID, corrected: bool = True, current=
         page = require(db, str(page_id), 'pages')
         if page.get('batch_id') != str(batch_id):
             raise HTTPException(404, '此批次没有该页面')
+        if page.get('ros_scan_only'):
+            from .lifecycle import project_for
+            project_id = project_for(db, 'pages', page)
         candidates = [(normalized_relative(page), True)] if corrected else []
         candidates.append(('pages/' + str(page_id) + '.image', False))
         if not corrected and page.get('upload_format') == 'jpeg-sheet-1':
             candidates.append((normalized_relative(page), True))
+    if page.get('ros_scan_only'):
+        from .ros_review_images import read_page
+        return Response(read_page(page, project_id), media_type='image/jpeg',
+                        headers={'Cache-Control': 'private, no-store', 'X-OMP-Corrected': '1'})
     for relative, normalized in candidates:
         try:
             path = materialize(relative)

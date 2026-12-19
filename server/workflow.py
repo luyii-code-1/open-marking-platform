@@ -46,10 +46,11 @@ def batches_progress(db, batches, *, include_receipts=False):
         return {}
     ids = list(by_batch)
     query = """SELECT id, json_extract(body,'$.batch_id'), json_extract(body,'$.side'), json_extract(body,'$.status'),
-                      json_extract(body,'$.excluded'), json_extract(body,'$.linked_submission_id'), json_extract(body,'$.superseded')
+                      json_extract(body,'$.excluded'), json_extract(body,'$.linked_submission_id'), json_extract(body,'$.superseded'),
+                      json_extract(body,'$.ros_scan_only'), json_extract(body,'$.normalized_sha256')
                FROM objects WHERE kind='pages' AND deleted=0 AND json_extract(body,'$.batch_id')=ANY(?) ORDER BY rowid"""
-    for pid, batch_id, side, status, excluded, submission, superseded in db.execute(query, (ids,)):
-        by_batch[batch_id].append({'id':pid, 'side':side, 'status':status, 'excluded':excluded=='true', 'linked_submission_id':submission, 'superseded':superseded=='true'})
+    for pid, batch_id, side, status, excluded, submission, superseded, ros_only, digest in db.execute(query, (ids,)):
+        by_batch[batch_id].append({'id':pid, 'side':side, 'status':status, 'excluded':excluded=='true', 'linked_submission_id':submission, 'superseded':superseded=='true','ros_scan_only':ros_only=='true','normalized_sha256':digest})
     records = db.execute("""SELECT json_extract(body,'$.pages') FROM objects WHERE deleted=0 AND
                             ((kind='statistics-responses' AND json_extract(body,'$.batch_id')=ANY(?))
                              OR (kind='submissions' AND json_extract(body,'$.group_id')=ANY(?)))""",
@@ -62,6 +63,13 @@ def _page_progress(rows, linked, include_receipts):
     pages=[p for p in rows if not p.get('excluded') and not p.get('superseded')]
     admitted=[p['id'] for p in pages if p['id'] in linked or p.get('linked_submission_id')]
     receipts={'admitted_page_ids':admitted,'excluded_page_ids':[p['id'] for p in rows if p.get('excluded') or p.get('superseded')]} if include_receipts else {}
+    if include_receipts:
+        admitted_ids = set(admitted)
+        hashes = {p['id']: p['normalized_sha256'] for p in pages
+                  if p['id'] in admitted_ids and p.get('status') == 'recognized'
+                  and p.get('ros_scan_only') and p.get('normalized_sha256')}
+        if hashes:
+            receipts['ros_admitted_sha256'] = hashes
     return {**receipts,'received_pages':len(pages),'processing_pages':sum(p.get('status')=='received' for p in pages),
             'recognized_pages':sum(p.get('status')=='recognized' for p in pages),
             'exception_pages':sum(p.get('status') not in ('received','recognized') for p in pages),

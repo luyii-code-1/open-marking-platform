@@ -175,6 +175,9 @@ def remove(identifier:str,current=Depends(system_admin)):
 def bind(identifier:str,body:dict,current=Depends(admin)):
     connection_id=body.get('connection_id')
     delivery=body.get('review_image_delivery')
+    ros_only=body.get('ros_scan_only') if 'ros_scan_only' in body else None
+    if 'ros_scan_only' in body and not isinstance(ros_only, bool):
+        raise HTTPException(422,'ROS 扫描模式无效')
     mode=body.get('storage_mode','connection' if connection_id else 'default')
     if mode not in ('default','local','connection'):raise HTTPException(422,'存储方式无效')
     if mode=='connection' and not connection_id:raise HTTPException(422,'请选择存储连接')
@@ -182,7 +185,11 @@ def bind(identifier:str,body:dict,current=Depends(admin)):
     if delivery is not None and delivery not in ('direct','proxy'):raise HTTPException(422,'图片访问方式无效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE');project=require(db,identifier,'projects')
-        if connection_id:require(db,connection_id,'storage-connections')
+        connection=require(db,connection_id,'storage-connections') if connection_id else None
+        effective_ros_only = project.get('ros_scan_only', False) if ros_only is None else ros_only
+        if effective_ros_only and (not connection or connection.get('kind') != 'ros'):
+            raise HTTPException(422,'仅存 ROS 需要选择明确的 ROS 存储连接')
+        project['ros_scan_only'] = effective_ros_only
         project['storage_connection_id']=connection_id or None
         project['storage_mode']=mode
         if delivery is not None:project['review_image_delivery']=delivery

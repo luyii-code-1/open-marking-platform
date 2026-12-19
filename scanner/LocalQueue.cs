@@ -50,6 +50,7 @@ public sealed partial class LocalQueue
         EnsureColumn(db, "pages", "jpeg_quality", "INTEGER");
         EnsureColumn(db, "pages", "upload_sha256", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "pages", "upload_normalized_sha256", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(db, "pages", "ros_release_sha256", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "pages", "created_at", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(db, "pages", "capture_state", "TEXT NOT NULL DEFAULT ''");
         cmd.CommandText = """
@@ -60,6 +61,7 @@ public sealed partial class LocalQueue
         cmd.ExecuteNonQuery();
         RecoverCaptures(db);
         FinishFileRemovals(db);
+        FinishRosImageRemovals(db);
     }
 
     private static void EnsureColumn(SqliteConnection db, string table, string name, string definition)
@@ -222,6 +224,81 @@ public sealed partial class LocalQueue
             cmd.ExecuteNonQuery();
         }
         tx.Commit();
+    }
+
+    internal void ReleaseConfirmedRosImages(string batchId, IReadOnlyDictionary<string, string> receipts)
+    {
+        if (receipts.Count == 0) return;
+        using var db = Open();
+        using (var tx = db.BeginTransaction())
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE pages SET ros_release_sha256=upload_sha256
+                WHERE batch_id=$batch AND capture_id=$id AND admitted=1 AND status='uploaded'
+                AND length(upload_sha256)=64 AND upload_sha256=$hash COLLATE NOCASE
+                AND EXISTS(SELECT 1 FROM batches WHERE id=$batch AND status='paired')
+                """;
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            var id = cmd.Parameters.Add("$id", SqliteType.Text);
+            var hash = cmd.Parameters.Add("$hash", SqliteType.Text);
+            foreach (var (captureId, digest) in receipts)
+            {
+                id.Value = captureId;
+                hash.Value = digest;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        FinishRosImageRemovals(db);
+    }
+
+    private void FinishRosImageRemovals(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.batch_id,p.capture_id,p.path,p.ros_release_sha256
+            FROM pages p JOIN batches b ON b.id=p.batch_id
+            WHERE p.ros_release_sha256<>'' AND p.ros_release_sha256=p.upload_sha256
+            AND p.admitted=1 AND p.status='uploaded' AND b.status='paired'
+            """;
+        var pending = new List<(string Batch, string Capture, string Path, string Sha)>();
+        using (var rows = cmd.ExecuteReader())
+            while (rows.Read())
+                pending.Add((rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3)));
+        cmd.CommandText = "UPDATE pages SET ros_release_sha256='' WHERE capture_id=$id AND ros_release_sha256=$hash";
+        var id = cmd.Parameters.Add("$id", SqliteType.Text);
+        var hash = cmd.Parameters.Add("$hash", SqliteType.Text);
+        foreach (var page in pending)
+        {
+            try
+            {
+                var original = CapturePath(page.Batch, page.Capture);
+                if (!string.Equals(Path.GetFullPath(page.Path), original, StringComparison.OrdinalIgnoreCase)) continue;
+                var images = CheckQueueFolder("processed", page.Capture);
+                if (Directory.Exists(images))
+                {
+                    foreach (var path in Directory.EnumerateFiles(images))
+                        DeleteScanFile(path);
+                    if (!Directory.EnumerateFileSystemEntries(images).Any()) Directory.Delete(images);
+                }
+                if (File.Exists(original)) DeleteScanFile(original);
+                id.Value = page.Capture;
+                hash.Value = page.Sha;
+                cmd.ExecuteNonQuery();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // A restart or another receipt retries locked files.
+            }
+        }
+    }
+
+    private static void DeleteScanFile(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
+        File.Delete(path);
     }
 
     internal void PageReceived(string id, bool review) => Execute("""

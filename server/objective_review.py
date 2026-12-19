@@ -545,6 +545,8 @@ def _submission_sheet_rows(db, submission_id):
             'width': width * 4,
             'height': height * 4,
             'rect': [0, 0, width * 4, height * 4],
+            'ros_scan_only': page.get('ros_scan_only'),
+            'project_id': project['id'],
             'side': page.get('side') or ('front' if page_num == 1 else 'back'),
             'page_num': page_num,
         })

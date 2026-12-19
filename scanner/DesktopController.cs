@@ -1135,7 +1135,8 @@ public sealed class DesktopController : IDisposable
                 var path=corrected?correctedPath:original.Path;
                 var mime=Path.GetExtension(path)==".png"?"image/png":"image/jpeg";
                 return new{url=$"data:{mime};base64,"+Convert.ToBase64String(await File.ReadAllBytesAsync(path)),corrected};
-            case "preview":return Preview(Text(args,"batch_id"),Text(args,"page_id"),Text(args,"question_id"));
+            case "preview":
+                return await Preview(Text(args,"batch_id"),Text(args,"page_id"),Text(args,"question_id"));
             case "pendingTasks":
                 var pendingCounts = _queue.PendingByBatch();
                 return _queue.Batches(summaries:true,unfinished:true).Where(b => pendingCounts.ContainsKey(b.Id))
@@ -2439,8 +2440,11 @@ public sealed class DesktopController : IDisposable
             var confirmed=await api.Post($"scan-batches/{batch.Id}/pair",pairPayload,cancel);
             if(Text(confirmed,"status")!="paired")return false;
             if(confirmed.TryGetProperty("admitted_page_ids",out var ids))
+            {
                 _queue.ApplyAdmissionReceipt(batch.Id,ids.EnumerateArray().Select(v=>v.GetString()!),
                     confirmed.GetProperty("excluded_page_ids").EnumerateArray().Select(v=>v.GetString()!),true);
+                ReleaseRosImages(batch.Id,confirmed);
+            }
             else await ReadClosedBatchReceipt(api,batch,cancel);
         }
         else
@@ -2467,6 +2471,22 @@ public sealed class DesktopController : IDisposable
             .Select(p=>Text(p,"id"));
         var excluded=pages.Where(p=>p.TryGetProperty("excluded",out var ex) && ex.ValueKind==JsonValueKind.True).Select(p=>Text(p,"id"));
         _queue.ApplyAdmissionReceipt(batchId,admitted,excluded,paired);
+        if (paired)
+        {
+            var receipts = pages.Where(p => p.TryGetProperty("ros_scan_only",out var flag) && flag.ValueKind==JsonValueKind.True
+                && p.TryGetProperty("admitted",out var admittedFlag) && admittedFlag.ValueKind==JsonValueKind.True
+                && Text(p,"status")=="recognized")
+                .ToDictionary(p => Text(p,"id"), p => Text(p,"normalized_sha256"));
+            _queue.ReleaseConfirmedRosImages(batchId,receipts);
+        }
+    }
+
+    private void ReleaseRosImages(string batchId, JsonElement receipt)
+    {
+        if (!receipt.TryGetProperty("ros_admitted_sha256", out var hashes) || hashes.ValueKind != JsonValueKind.Object) return;
+        _queue.ReleaseConfirmedRosImages(batchId,hashes.EnumerateObject()
+            .Where(item => item.Value.ValueKind == JsonValueKind.String)
+            .ToDictionary(item => item.Name,item => item.Value.GetString()!));
     }
 
     private string SheetPath(PageRow page) => Path.Combine(_queue.Root, "processed", page.CaptureId, "sheet.jpg");
@@ -2731,9 +2751,11 @@ public sealed class DesktopController : IDisposable
         _queue.BatchStatus(batch.Id,"open");Notify("批次状态已更新。");
     }
 
-    private object Preview(string batchId,string pageId,string questionId)
+    private async Task<object> Preview(string batchId,string pageId,string questionId)
     {
         var page=_queue.Pages(Batch(batchId).Id).First(p=>p.CaptureId==pageId);byte[]? content=null;
+        if (!File.Exists(page.Path) && page.Admitted && _api is { } api)
+            return await api.CloudPagePreview(Guid.Parse(batchId),Guid.Parse(pageId),true,_lifetime.Token);
         if(questionId.Length>0&&Guid.TryParse(questionId,out _)&&page.RecognitionJson!="{}")
         {
             var entries=Json(page.RecognitionJson).GetProperty("cuts").EnumerateArray().Where(e=>Text(e,"question_id")==questionId).ToArray();
@@ -3072,6 +3094,7 @@ public sealed class DesktopController : IDisposable
                     && localPages.Values.All(p=>p.Status=="excluded" || admitted.Contains(p.CaptureId));
                 if(localPages is not null && hasReceipt && (localBatch!.Status!="paired" || localPages.Values.Any(p=>!p.Admitted && p.Status!="excluded")))
                     _queue.ApplyAdmissionReceipt(bid,admitted,excluded,rbStatus=="paired");
+                if (localPages is not null && rbStatus=="paired") ReleaseRosImages(bid,rb);
                 IReadOnlyList<JsonElement> pages;
                 if(!inTargetScope || settledLocal || rbReceived==0 && excluded.Count==0 && hasReceipt)
                 {

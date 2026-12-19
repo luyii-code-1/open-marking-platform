@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, App, Card, Collapse, Drawer, Empty, Form, Input, Popconfirm, Select, Space, Spin, Switch, Tag, Typography } from 'antd'
+import { Alert, App, Card, Checkbox, Collapse, Drawer, Empty, Form, Input, Popconfirm, Select, Space, Spin, Switch, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
 import { ListActionButton, ListActionGroup } from './ListActions'
@@ -306,6 +306,8 @@ export function ProjectStorage({ project, onSaved }: { project: Row; onSaved: ()
   const [saving, setSaving] = useState(false)
   const { message } = App.useApp()
   const [delivery, setDelivery] = useState('direct')
+  const [rosOnly, setRosOnly] = useState(false)
+  useEffect(() => setRosOnly(!!project.ros_scan_only), [project.id, project.ros_scan_only])
 
   useEffect(() => setDelivery(project.review_image_delivery || 'direct'), [project.id, project.review_image_delivery])
   useEffect(
@@ -322,6 +324,7 @@ export function ProjectStorage({ project, onSaved }: { project: Row; onSaved: ()
           connection_id: selected === '__local__' ? null : selected || null,
           storage_mode: selected === '__local__' ? 'local' : selected ? 'connection' : 'default',
           review_image_delivery: delivery,
+          ros_scan_only: rosOnly,
         },
         'PUT',
       )
@@ -354,6 +357,10 @@ export function ProjectStorage({ project, onSaved }: { project: Row; onSaved: ()
             ]}
           />
         </div>
+        <Checkbox checked={rosOnly} onChange={event => setRosOnly(event.target.checked)}>
+          新扫描仅存 ROS
+        </Checkbox>
+        {rosOnly && <Text type="secondary">需要选择 ROS 连接并开启扫描端直传。正式入库后自动清理本地待传图片。</Text>}
         <Text type="secondary">新同步的文件使用所选连接，已有远端文件保留原存储归属。连接在系统设置中维护。</Text>
         <div>
           <Text>阅卷图片访问</Text>

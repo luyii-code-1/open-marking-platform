@@ -295,8 +295,9 @@ def recover():
         logger.warning('清理过期扫描设备日志失败，稍后重试', exc_info=True)
     if os.getenv('OMP_TASK_MODE', 'inline') == 'inline':
         from .scanner_pipeline import _due_upload_intents
+        from .ros_review_images import due
         with connect() as db:
-            if _due_upload_intents(db, 1):
+            if _due_upload_intents(db, 1) or due(db, 1):
                 local_workers.submit(cleanup_scanner_uploads)
 
 
@@ -308,6 +309,8 @@ def cleanup_scanner_uploads():
     with connect() as db, db.service_lock(1330466821) as acquired:
         if acquired:
             _sweep_expired_staging_intents(db, None, limit=200)
+            from .ros_review_images import sweep
+            sweep()
 
 
 @celery.task(name='omp.compatible_ai.cleanup')
