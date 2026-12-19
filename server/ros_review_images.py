@@ -124,6 +124,8 @@ def direct(row):
 def _save_cache_entry(entry):
     # This is a derived cache lease and can be rebuilt from the source page.
     with connect() as db:
+        # Use the same write guard as db.put without invalidating business views.
+        db._putting_object = True
         result = db.execute(
             'INSERT INTO objects(id,kind,body) VALUES(?,?,?) '
             'ON CONFLICT(id) DO UPDATE SET body=excluded.body '
@@ -158,4 +160,5 @@ def sweep():
             except Exception:
                 continue
             with connect() as db:
+                db._putting_object = True
                 db.execute('DELETE FROM objects WHERE id=? AND kind=?', (identifier, KIND))
