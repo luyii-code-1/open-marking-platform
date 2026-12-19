@@ -987,8 +987,9 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         {published && <NoticeBar color="alert" wrap content="成绩已锁定：题卡已发布，仅可查看历史记录，不可改分或回评。" />}
         {reopened && <NoticeBar color="info" wrap content="复核中 · 可回评：当前可继续评分、回评或从指定份起顺序重阅。" />}
         {workspace.offline && <NoticeBar color="info" wrap content="离线评阅：评分保存在本机，联网后自动补传。" />}
-        <ReviewProgressBar total={isFreeMode ? poolTotal : myTotal} done={isFreeMode ? poolCompleted : myCompleted}
-          active={isFreeMode ? progress.data.pool_in_progress : progress.data.my_in_progress} />
+        <ReviewProgressBar total={isFreeMode ? poolTotal : progress.data.total_submissions || 0}
+          done={isFreeMode ? poolCompleted : progress.data.question_completed || 0}
+          active={isFreeMode ? progress.data.pool_in_progress : progress.data.question_in_progress} />
         <div ref={workspace.setQueueTarget} className="m-queue-slot" />
       </div>
 

@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from fastapi.testclient import TestClient
@@ -108,18 +109,25 @@ def test_personal_review_projects_and_scoped_progress(tmp_path, monkeypatch):
         assert client.get('/api/v1/review-task-progress', headers=unassigned[1], params={'project_id':first}).json() == []
 
         with db.connect() as conn:
+            submission = db.find(conn, 'submissions', template_id=first_scope['template_id'])[0]
+            db.put(conn, 'tasks', {**first_scope, 'submission_id': submission['id'],
+                                  'user_id': second[0], 'status': 'claimed', 'expires_at': time.time() + 120})
+        progress = client.get('/api/v1/review-progress', headers=reviewer[1], params=first_scope).raise_for_status().json()
+        assert progress['question_in_progress'] == 1 and progress['my_in_progress'] == 0
+
+        with db.connect() as conn:
             db.put(conn, 'groups', {**db.get(conn, group_id), 'frozen': True})
             hidden_subject = db.put(conn, 'subjects', {'name':'语文', 'project_id':first})
         # The teacher's own card is published, but a subject outside their pool is still open.
         assert catalog(reviewer[1])[first]['exam_status'] == 'in_progress'
         with db.connect() as conn:
             db.put(conn, 'groups', {'subject_id':hidden_subject['id'], 'frozen':True})
-        assert catalog(reviewer[1])[first]['exam_status'] == 'pending_review'
-        for mode, expected in [('in_progress','in_progress'), ('auto','pending_review')]:
+        assert catalog(reviewer[1])[first]['exam_status'] == 'completed'
+        for mode, expected in [('archived','archived'), ('auto','completed')]:
             client.put(f'/api/v1/projects/{first}/exam-status', headers=admin, json={'mode':mode}).raise_for_status()
             assert catalog(reviewer[1])[first]['exam_status'] == expected
-        client.put(f'/api/v1/projects/{other}/exam-status', headers=admin, json={'mode':'completed'}).raise_for_status()
-        assert catalog(reviewer[1])[other]['exam_status'] == 'completed'
+        client.put(f'/api/v1/projects/{other}/exam-status', headers=admin, json={'mode':'archived'}).raise_for_status()
+        assert catalog(reviewer[1])[other]['exam_status'] == 'archived'
 
 
 def test_hot_progress_reads_and_equal_size_roster_change(tmp_path, monkeypatch):

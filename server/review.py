@@ -220,6 +220,21 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         if assignment:
             prepare(db, template, effective_q, assignment)
         count, finalized, all_final = shared.counts(db)
+        active_submissions = 0
+        if assignment and allocation_mode(assignment) != 'free':
+            active_submissions = db.execute("""
+                SELECT count(DISTINCT s.id)
+                FROM objects task
+                JOIN objects s ON s.id=json_extract(task.body,'$.submission_id')
+                  AND s.deleted=0 AND json_extract(s.body,'$.status')='ready'
+                LEFT JOIN review_results r ON r.submission_id=s.id AND r.question_id=?
+                WHERE task.kind='tasks' AND task.deleted=0
+                  AND json_extract(task.body,'$.template_id')=?
+                  AND json_extract(task.body,'$.question_id')=?
+                  AND json_extract(task.body,'$.status')='claimed'
+                  AND COALESCE(json_extract(task.body,'$.expires_at')::double precision,0)>?
+                  AND r.final_cents IS NULL
+            """, (target_qid, template_id, target_qid, time.time())).fetchone()[0]
         mine=find(db,'tasks',user_id=current['id'],template_id=template_id,question_id=target_qid)
         regrade_ids = {row[0] for row in db.execute(
             'SELECT task_id FROM regrade_queue WHERE user_id=? AND template_id=? AND question_id=?',
@@ -298,6 +313,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
             'overall_average': overall_average,
             'total_submissions': count,
             'question_completed': finalized,
+            'question_in_progress': active_submissions,
             'question_progress': round(100 * finalized / count, 1) if count else 0,
             'paper_progress': round(100 * (all_final + objective * count) / (len(template['questions']) * count), 1)
             if count and template['questions'] else 0,

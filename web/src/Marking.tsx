@@ -707,10 +707,12 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
       <div className="marking-progress-summary">
         {isFreeMode
           ? <strong>自由模式 · 总池进度 <b>{poolCompleted}</b> / {poolTotal} 份（我已批 {myCompleted} 份，余 {poolPending}）</strong>
-          : <strong>任务模式 · 个人进度 <b>{myCompleted}</b> / {myTotal} 份</strong>}
-        <span>{myProgress}%</span>
+          : <strong>任务模式 · 本题全员进度 <b>{progress.data.question_completed || 0}</b> / {progress.data.total_submissions || 0} 份（我已批 {myCompleted} / {myTotal}）</strong>}
+        <span>{isFreeMode ? myProgress : progress.data.question_progress || 0}%</span>
       </div>
-      <ReviewProgressBar total={isFreeMode ? poolTotal : myTotal} done={isFreeMode ? poolCompleted : myCompleted} active={isFreeMode ? progress.data.pool_in_progress : progress.data.my_in_progress}/>
+      <ReviewProgressBar total={isFreeMode ? poolTotal : progress.data.total_submissions || 0}
+        done={isFreeMode ? poolCompleted : progress.data.question_completed || 0}
+        active={isFreeMode ? progress.data.pool_in_progress : progress.data.question_in_progress}/>
       <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>
