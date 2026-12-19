@@ -77,6 +77,10 @@ public sealed class DesktopController : IDisposable
     private volatile bool _captureStopping;
     private volatile bool _captureStopOnFatalError;
     private volatile string? _captureFatalStopReason;
+    private volatile CaptureCapacity? _captureCapacity;
+    private volatile string? _captureCapacityError;
+    private readonly object _captureCapacityLock = new();
+    private long _lastCapacityCheck;
     private readonly ConcurrentDictionary<string, byte> _activeCapturePages = new();
     private sealed class CandidateRecognitionIssueException(string message) : InvalidOperationException(message);
     private long _lastThrottledNotifyAt;
@@ -302,8 +306,11 @@ public sealed class DesktopController : IDisposable
                 selectedGroupId,selectedScopeKey,batches,ReadPages,remoteSnapshot,activeGroupPkg,activePkgNullable,_remoteGroups,deletedIds,existingCandidateIndex:subjectIndex);
         }
         var captureIssue=_captureIssue;
+        var capacity = _captureCapacity;
         return new{device_preferences=new{driver=_driver,plugins=_prefs.Plugins.Select(p=>new{id=p.Id,name=Path.GetFileName(p.Path),available=File.Exists(p.Path)}),plugin_id=_prefs.PluginId,device=_prefs.Device,devices=_devices},review_edit=true,room_review=true,manual_room_upload=true,local_batch_groups=true,device_protocol=DevicePlugin.HostProtocol,scan_settings=CaptureSettingsView(),protocol=Protocol,capabilities=new{recognition_review=true,live_normal_upload=true,update_check=true,auto_pwa_update=true,online_workflow=true,paper_batch_actions=true,server_authoritative=true,normal_upload=true,statistics_grade_scope=true,statistics_unit_pool=true,resume_acquisition=true,duplex_order_at_start=true,exit_offline=true,storage_cleanup=true,factory_reset=true,profile_presets=true,mandatory_update=true,offline_capture=false,duplicate_overwrite=true,passwordless_review=true,pool_mode=true,graceful_stop=true,all_state_review=true,delete_rescan=true,fatal_error_auto_stop=true},client_update=SnapshotUpdateState(),web_update=new{available=WebUpdateAvailable,current_build=_loadedWebBuild,latest_build=_latestWebBuild,build_number=_latestWebBuildNumber},update_required=UpdateRequired,download_page_url=DownloadPageUrl(),server_url=_server,default_server_url=_defaultServer,storage_path=_queue.Root,servers=SavedServers,cached_servers=SavedServers.Where(HasOfflineProjects).ToArray(),session_open=_sessionOpen,online=_online,recovery_only=_recoveryOnly,revoked=_revoked,capturing=Capturing,stopping=Stopping,processing=Processing,processing_remaining=Volatile.Read(ref _processingCount),syncing=_uploadGate.CurrentCount==0,message=_message,project_id=_project,
             capture_issue=captureIssue is null?null:new{group_id=captureIssue.GroupId,scope_key=captureIssue.ScopeKey,message=captureIssue.Message},
+            capture_capacity=new{pending_bytes=capacity?.PendingBytes,limit_bytes=CaptureCapacity.Limit,
+                pause_reason=_captureCapacityError ?? capacity?.PauseReason(completingBack:false)},
             projects,catalog=catalogJson,
             package=_packages.TryGetValue(_project,out var package)?package:Json("null"),
             local_recovery=localRecovery,
@@ -942,6 +949,7 @@ public sealed class DesktopController : IDisposable
                 await EnsureGroupWritableOnlineAsync(scanBatch.GroupId,scanBatch,opensFreshUnit);
                 if(Capturing||Stopping)throw new InvalidOperationException("扫描正在进行或停止中。");
                 var side=scanBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
+                EnsureCaptureCapacity(side);
                 var stopOnFatalArg = args.TryGetProperty("stop_on_fatal_error", out var startStopEl) &&
                                      startStopEl.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? startStopEl.ValueKind == JsonValueKind.True
@@ -958,9 +966,7 @@ public sealed class DesktopController : IDisposable
                 var effectiveCapture = EffectiveSettings(scanBatch);
                 var startExe = Executable();
                 _worker.SetConcurrency(ActiveRecognitionConcurrency());
-                _capture = startExe is null
-                    ? CaptureFromHostAsync(scanBatch,_driver,deviceId,effectiveCapture,side,resumeInScope:true)
-                    : Capture(scanBatch,receive=>DevicePlugin.Acquire(startExe,_driver,deviceId,scanBatch.Paper,scanBatch.CaptureMode=="duplex",effectiveCapture,receive,scanCancel.Token),side,resumeInScope:true);
+                _capture = CaptureFromHostAsync(scanBatch,_driver,deviceId,effectiveCapture,side,startExe,resumeInScope:true);
                 Notify("正在启动扫描仪…");
                 return new{started=true,batch_id=scanBatch.Id,scope_key=OnlineWorkspace.PoolScopeKey(scanBatch.GroupId)};
             case "stop":
@@ -1001,8 +1007,10 @@ public sealed class DesktopController : IDisposable
                     DuplexOrder.BindCapture(importBatch, Text(args,"first_side","front"), impOpensFresh||_queue.Pages(importBatch.Id).Count==0);
                 await EnsureGroupWritableOnlineAsync(importBatch.GroupId,importBatch,impOpensFresh);
                 if(Capturing||Stopping)throw new InvalidOperationException("请先停止扫描。");
+                var importSide=importBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");
+                EnsureCaptureCapacity(importSide);
                 var dialog=new FileDialog{Multiselect=true,Filter="扫描图像|*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp"};if(dialog.ShowDialog()!=true)return null;
-                var importSide=importBatch.CaptureMode=="duplex"?"auto":Text(args,"side","front");var files=dialog.FileNames.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToArray();
+                var files=dialog.FileNames.OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToArray();
                 _captureStopping=false;
                 _captureCancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _capture=Capture(importBatch,async receive=>
@@ -1434,7 +1442,7 @@ public sealed class DesktopController : IDisposable
     }
 
     private const string SpoolManifestFileName = "spool-session.json";
-    private static readonly string[] SpoolImageExtensions = [".png", ".jpg", ".jpeg", ".tif", ".tiff"];
+    private static readonly string[] SpoolImageExtensions = [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"];
 
     private sealed record SpoolSessionManifest(
         int SchemaVersion,
@@ -1675,6 +1683,7 @@ public sealed class DesktopController : IDisposable
         string deviceId,
         ScanCaptureSettings effectiveSettings,
         string side,
+        string? external,
         bool resumeInScope = false)
     {
         var spoolDir = Path.Combine(_queue.Root, "spool", Guid.NewGuid().ToString("N"));
@@ -1684,7 +1693,10 @@ public sealed class DesktopController : IDisposable
             side,
             resumeInScope,
             spoolDir,
-            (onPageFile, stopToken) => _deviceHost.AcquireAsync(
+            (onPageFile, stopToken) => external is not null
+                ? DevicePlugin.AcquireToSpool(external, driver, deviceId, batch.Paper, batch.CaptureMode == "duplex",
+                    effectiveSettings, spoolDir, onPageFile, stopToken)
+                : _deviceHost.AcquireAsync(
                 driver,
                 deviceId,
                 batch.Paper,
@@ -1695,6 +1707,45 @@ public sealed class DesktopController : IDisposable
                 stopToken));
     }
 
+    private void RefreshCaptureCapacity(bool force = false)
+    {
+        lock (_captureCapacityLock)
+        {
+            var now = Environment.TickCount64;
+            if (!force && now - _lastCapacityCheck < 500) return;
+            _lastCapacityCheck = now;
+            try
+            {
+                _captureCapacity = _queue.ReadCaptureCapacity();
+                _captureCapacityError = null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                _captureCapacityError = "暂时无法核对待传队列空间，请检查扫描磁盘后重试。";
+            }
+        }
+    }
+
+    private string? CapacityPauseReason(string side, long limit = CaptureCapacity.Limit) =>
+        _captureCapacityError ?? _captureCapacity?.PauseReason(side == "back", limit);
+
+    private void EnsureCaptureCapacity(string side)
+    {
+        RefreshCaptureCapacity(force:true);
+        if (CapacityPauseReason(side) is { } reason)
+        {
+            Notify(reason);
+            throw new InvalidOperationException(reason);
+        }
+    }
+
+    private void PauseCaptureForCapacity(CancellationTokenSource capture, string reason)
+    {
+        _captureStopping = true;
+        Notify($"正在暂停进纸。{reason}");
+        capture.Cancel();
+    }
+
     internal async Task<string?> CaptureSpoolStreamAsync(
         BatchRow batch,
         ScanCaptureSettings effectiveSettings,
@@ -1702,15 +1753,19 @@ public sealed class DesktopController : IDisposable
         bool resumeInScope,
         string spoolDir,
         Func<Func<string, Task>, CancellationToken, Task<bool>> runProducer,
-        Func<BatchRow, string, string, bool, int, PageRow>? ingestFile = null)
+        Func<BatchRow, string, string, bool, int, PageRow>? ingestFile = null,
+        long pendingByteLimit = CaptureCapacity.Limit)
     {
         var capture = _captureCancel ??= new CancellationTokenSource();
-        using var ingestAbort = CancellationTokenSource.CreateLinkedTokenSource(capture.Token);
+        using var ingestAbort = new CancellationTokenSource();
         _captureIssue = null;
         _captureFatalStopReason = null;
         _activeCapturePages.Clear();
         var collected = 0;
         var count = 0;
+        var produced = 0;
+        string? capacityPause = null;
+        var offered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var diagnosticScope = _diagnostics.ScopeFor(batch.ServerUrl);
         var expected = batch.Sides == 2 && batch.CaptureMode == "duplex" ? 2 : 1;
         var session = batch;
@@ -1792,17 +1847,33 @@ public sealed class DesktopController : IDisposable
             var completedNormally = await runProducer(
                 async filePath =>
                 {
-                    ingestAbort.Token.ThrowIfCancellationRequested();
+                    if (!offered.Add(filePath)) return;
                     await ingestChannel.Writer.WriteAsync(filePath, ingestAbort.Token).ConfigureAwait(false);
+                    produced++;
+                    if (capture.IsCancellationRequested || produced % expected != 0) return;
+                    RefreshCaptureCapacity(force:pendingByteLimit != CaptureCapacity.Limit);
+                    if (CapacityPauseReason(side, pendingByteLimit) is not { } reason) return;
+                    capacityPause = reason;
+                    PauseCaptureForCapacity(capture, reason);
                 },
-                ingestAbort.Token).ConfigureAwait(false);
+                capture.Token).ConfigureAwait(false);
 
+            // A stopped external plugin may finish writing trailing files after its final notification.
+            foreach (var filePath in ListSpoolImages(spoolDir))
+                if (offered.Add(filePath))
+                    await ingestChannel.Writer.WriteAsync(filePath, ingestAbort.Token).ConfigureAwait(false);
             ingestChannel.Writer.TryComplete();
             await ingestTask.ConfigureAwait(false);
 
             if (ingestError is not null)
                 return ReportIngestFailure(ingestError);
 
+            if (capacityPause is not null)
+            {
+                _diagnostics.Record(diagnosticScope, "capture_stopped", pages: count, reason: "queue_capacity");
+                Notify($"进纸已暂停，已采集页面已保留。{capacityPause}");
+                return null;
+            }
             if (!completedNormally)
             {
                 if (_captureFatalStopReason is { } fatalReason)
@@ -1826,6 +1897,12 @@ public sealed class DesktopController : IDisposable
             await ingestTask.ConfigureAwait(false);
             if (ingestError is not null)
                 return ReportIngestFailure(ingestError);
+            if (capacityPause is not null)
+            {
+                _diagnostics.Record(diagnosticScope, "capture_stopped", pages: count, reason: "queue_capacity");
+                Notify($"进纸已暂停，已采集页面已保留。{capacityPause}");
+                return null;
+            }
             if (_captureFatalStopReason is { } fatalReason)
             {
                 _diagnostics.Record(diagnosticScope, "capture_stopped", "warning", pages: count, reason: "fatal_paper_error", detail: fatalReason);
@@ -2016,6 +2093,7 @@ public sealed class DesktopController : IDisposable
         _activeCapturePages.Clear();
         var collected=0;
         var count=0;
+        string? capacityPause=null;
         var diagnosticScope=_diagnostics.ScopeFor(batch.ServerUrl);
         var expected=batch.Sides==2&&batch.CaptureMode=="duplex"?2:1;
         var session=batch;
@@ -2046,16 +2124,33 @@ public sealed class DesktopController : IDisposable
                 count++;
                 if(count%25==0)_diagnostics.Record(diagnosticScope,"capture_progress",pages:count);
                 EnqueueRecognition(session,page);
+                if (count % expected == 0)
+                {
+                    RefreshCaptureCapacity();
+                    if (CapacityPauseReason(side) is { } reason)
+                    {
+                        capacityPause = reason;
+                        PauseCaptureForCapacity(capture, reason);
+                        return Task.CompletedTask;
+                    }
+                }
                 Notify("图像已保存在本机，后台识读中。");
                 return Task.CompletedTask;
             }));
             if(count==0)_diagnostics.Record(diagnosticScope,"capture_failed","warning",pages:0,reason:"no_pages");
             else _diagnostics.Record(diagnosticScope,"capture_completed",pages:count);
-            Notify(Processing?"进纸已结束，正在完成后台识读。":"采集完成，答卷已保存在本机。");
+            Notify(capacityPause is not null ? $"导入已暂停。{capacityPause}"
+                : Processing?"进纸已结束，正在完成后台识读。":"采集完成，答卷已保存在本机。");
             return null;
         }
         catch(OperationCanceledException)
         {
+            if (capacityPause is not null)
+            {
+                _diagnostics.Record(diagnosticScope,"capture_stopped",pages:count,reason:"queue_capacity");
+                Notify($"导入已暂停。{capacityPause}");
+                return null;
+            }
             if(_captureFatalStopReason is { } fatalReason)
             {
                 _diagnostics.Record(diagnosticScope,"capture_stopped","warning",pages:count,reason:"fatal_paper_error",detail:fatalReason);
@@ -2268,6 +2363,13 @@ public sealed class DesktopController : IDisposable
     public Task Tick()=>Tick(null);
     private async Task Tick(BatchRow[]? requested)
     {
+        if (requested is null && !_disposed && _sessionOpen)
+        {
+            var previous = _captureCapacity;
+            var error = _captureCapacityError;
+            await Task.Run(() => RefreshCaptureCapacity()).ConfigureAwait(true);
+            if (previous != _captureCapacity || error != _captureCapacityError) Changed?.Invoke();
+        }
         if(_connecting||_tickRunning||_disposed||string.IsNullOrEmpty(_server)||requested is null&&!_sessionOpen)
         {
             if(requested is not null)throw new InvalidOperationException("同步尚未就绪，请稍后重试。");

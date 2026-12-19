@@ -195,21 +195,10 @@ internal static class DevicePlugin
                             var feeder = await scanner.UseFeeder(device, duplex);
                             await scanner.AcquireToDirectory(device, paper, feeder, folder, async fileName =>
                             {
-                                if (scanCts.IsCancellationRequested)
-                                {
-                                    try { File.Delete(Path.Combine(folder, fileName)); } catch { }
-                                    return;
-                                }
                                 try { await window.WaitAsync(scanCts.Token).ConfigureAwait(false); }
                                 catch (OperationCanceledException) when (scanCts.IsCancellationRequested)
                                 {
-                                    try { File.Delete(Path.Combine(folder, fileName)); } catch { }
-                                    return;
-                                }
-                                if (scanCts.IsCancellationRequested)
-                                {
-                                    try { File.Delete(Path.Combine(folder, fileName)); } catch { }
-                                    return;
+                                    // The file is complete. Deliver it while the driver drains.
                                 }
                                 Emit(new { type = "page", file = fileName });
                             }, scanCts.Token, duplex, settings);
@@ -432,29 +421,22 @@ internal static class DevicePlugin
         }
     }
 
-    public static async Task Acquire(string? exe, string driver, string id, string paper, bool duplex, ScanCaptureSettings settings, Func<Image, Task> receive, CancellationToken cancel)
+    public static async Task<bool> AcquireToSpool(string exe, string driver, string id, string paper, bool duplex,
+        ScanCaptureSettings settings, string directory, Func<string, Task> receive, CancellationToken cancel)
     {
-        var directory = Directory.CreateTempSubdirectory("omp-device-");
         try
         {
-            await Run(exe, new { protocol = Protocol, command = "scan", driver, device_id = id, paper, duplex, dpi = settings.Dpi, color = settings.Color, transfer_mode = settings.TransferMode, directory = directory.FullName }, async msg =>
+            await Run(exe, new { protocol = Protocol, command = "scan", driver, device_id = id, paper, duplex, dpi = settings.Dpi, color = settings.Color, transfer_mode = settings.TransferMode, directory }, async msg =>
             {
                 var file = msg.GetProperty("file").GetString()!;
                 if (Path.GetFileName(file) != file || file.Length == 0) throw new IOException("插件返回的文件名无效");
-                var path = Path.Combine(directory.FullName, file);
-                using (var image = Image.FromFile(path)) { image.Tag = new ScannerImageFile(path); await receive(image); }
-                File.Delete(path);
+                await receive(Path.Combine(directory, file));
             }, cancel, gracefulStop: true, outputTimeout: InterPageTimeout, firstPageTimeout: FirstPageTimeout, gracefulStopTimeout: DefaultGracefulStopTimeout);
+            return true;
         }
-        catch (Exception error) when (error is not OutOfMemoryException && directory.EnumerateFileSystemInfos().Any())
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            throw new IOException($"采集未完成，请先核对本地记录和保留的设备原图，再补扫缺页。原图目录 {directory.FullName}。{error.Message}", error);
-        }
-        finally
-        {
-            try { directory.Delete(recursive: false); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            return false;
         }
     }
 }
@@ -737,14 +719,6 @@ internal sealed class PersistentDeviceHost : IDisposable
                 var file = msg.GetProperty("file").GetString()!;
                 if (Path.GetFileName(file) != file || file.Length == 0) throw new IOException("设备返回的文件名无效。");
                 var fullPath = Path.Combine(spoolDirectory, file);
-                if (stopSignal.IsCancellationRequested)
-                {
-                    // Discard trailing pages after stop was requested and acknowledge so driver finishes draining cleanly.
-                    try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
-                    try { await SendAsync(proc, new { protocol = DevicePlugin.HostProtocol, command = "ack" }, CancellationToken.None).ConfigureAwait(false); } catch { }
-                    continue;
-                }
-
                 receivedAnyPage = true;
                 try
                 {

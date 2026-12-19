@@ -644,6 +644,7 @@ internal static class ScannerBridgeSelfTest
                 && queue.Pages(batch.Id).All(p => p.Admitted), "ROS cleanup touched unmarked files or lost the admission record.");
             CheckQualityCornerFallback();
             await CheckSpoolWriteFailureAndRecovery(settingsRoot);
+            await CheckCaptureCapacity(settingsRoot);
         }
         finally{Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();System.IO.Directory.Delete(settingsRoot,true);}
         int? count=null;
@@ -716,6 +717,67 @@ internal static class ScannerBridgeSelfTest
             Check(!rep.Passed && rep.Corners == 3 && rep.Issues.Contains("missing_markers") && rep.Summary.Contains("TR"),
                 "Missing TR corner was not reliably rejected with TR diagnostic: " + rep.Summary);
         }
+    }
+
+    private static async Task CheckCaptureCapacity(string settingsRoot)
+    {
+        var root = Path.Combine(settingsRoot, "capacity-pause");
+        var queue = new LocalQueue(root);
+        var anchor = new BatchRow
+        {
+            Id = Guid.NewGuid().ToString(), GroupId = "capacity", ProjectId = "capacity",
+            LocalGroupId = OnlineWorkspace.PoolScopeKey("capacity"), Sides = 2,
+            CaptureMode = "duplex", BackOrder = "same", DuplexFirstSide = "front",
+            TemplateJson = """{"layout_version":3,"sides":2}""",
+        };
+        queue.AddBatch(anchor);
+        queue.SaveDesktopBatch(anchor);
+        var spool = Path.Combine(root, "spool", Guid.NewGuid().ToString("N"));
+        var shas = new List<string>();
+        string WritePage(int ordinal)
+        {
+            using var bitmap = new Bitmap(48, 64);
+            bitmap.SetPixel(ordinal, ordinal, Color.Blue);
+            var path = Path.Combine(spool, $"{ordinal:D6}_{Guid.NewGuid():N}.png");
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            shas.Add(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
+            return path;
+        }
+        using (var controller = new DesktopController(queue, selfTest: true))
+        {
+            var result = await controller.CaptureSpoolStreamAsync(anchor, new ScanCaptureSettings(), "auto",
+                resumeInScope: true, spool, async (onPage, stop) =>
+                {
+                    await onPage(WritePage(1));
+                    Check(!stop.IsCancellationRequested, "Capacity interrupted the first half of a duplex sheet.");
+                    await onPage(WritePage(2));
+                    Check(stop.IsCancellationRequested, "Full queue did not signal the feeder.");
+                    await onPage(WritePage(3));
+                    WritePage(4); // Simulate a completed plugin file with no final acknowledgement.
+                    return false;
+                }, pendingByteLimit: 1).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(result is null && !Directory.Exists(spool), "Completed trailing files did not drain to the queue.");
+            await controller.Close();
+        }
+        queue = new LocalQueue(root);
+        const long testLimit = 1;
+        Check(queue.ReadCaptureCapacity().PauseReason(false, testLimit) is not null, "Restart forgot the existing backlog.");
+        var batches = queue.Batches().ToArray();
+        var pages = batches.SelectMany(b => queue.Pages(b.Id)).ToArray();
+        Check(batches.Length == 2 && pages.Length == 4 && shas.ToHashSet().SetEquals(pages.Select(p => p.Sha256)),
+            "Capacity stop lost or duplicated image bytes.");
+        Check(pages.All(p => File.Exists(p.Path)), "A capacity stop deleted an original image.");
+        foreach (var batch in batches)
+        {
+            var faces = queue.Pages(batch.Id);
+            foreach (var page in faces) queue.PageUploaded(page.CaptureId, page.CaptureId);
+            Check(queue.ReadCaptureCapacity().PauseReason(false, testLimit) is not null, "Upload alone released an unconfirmed page.");
+            queue.ApplyAdmissionReceipt(batch.Id, faces.Select(p => p.CaptureId), [], true);
+        }
+        Check(queue.ReadCaptureCapacity().PauseReason(false, testLimit) is null && pages.All(p => File.Exists(p.Path)),
+            "Admission did not reopen the queue or deleted files outside ROS cleanup.");
+        Check(new CaptureCapacity(1, 160 * CaptureCapacity.MiB, 8 * CaptureCapacity.MiB * 1024)
+              .PauseReason(true, testLimit + 1) is null, "Back-face completion was blocked by its own reserve.");
     }
 
     private static async Task CheckSpoolWriteFailureAndRecovery(string settingsRoot)

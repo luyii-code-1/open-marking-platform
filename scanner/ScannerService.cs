@@ -87,7 +87,7 @@ public sealed class ScannerService : IDisposable
     /// Decoupled, order-preserving parallel file acquisition:
     /// - Pulls scanned pages from NAPS2 immediately so TWAIN never stalls on PNG encoding or downstream SQLite I/O.
     /// - Encodes up to 2 pages concurrently while preserving exact page emission order for duplex pairing.
-    /// - When cancelled, immediately drains/disposes trailing frames so TWAIN reaches TransferReady(CancelAll=true) -> SourceDisabled cleanly.
+    /// - A stop cancels the feeder and drains completed frames to disk in their original order.
     /// </summary>
     public async Task AcquireToDirectory(
         ScanDevice device,
@@ -109,6 +109,7 @@ public sealed class ScannerService : IDisposable
         });
         using var encodeLimit = new SemaphoreSlim(2, 2);
         using var encodeAbort = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        using var emitterFailed = new CancellationTokenSource();
         var pageIndex = 0;
 
         var emitter = Task.Run(async () =>
@@ -118,19 +119,12 @@ public sealed class ScannerService : IDisposable
                 await foreach (var saveTask in encodeQueue.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
                 {
                     var fileName = await saveTask.ConfigureAwait(false);
-                    if (!encodeAbort.IsCancellationRequested)
-                    {
-                        await onPageSaved(fileName).ConfigureAwait(false);
-                    }
-                    else if (cancel.IsCancellationRequested)
-                    {
-                        try { File.Delete(Path.Combine(outputDirectory, fileName)); }
-                        catch { }
-                    }
+                    await onPageSaved(fileName).ConfigureAwait(false);
                 }
             }
             catch
             {
+                emitterFailed.Cancel();
                 try { encodeAbort.Cancel(); } catch (ObjectDisposedException) { }
                 throw;
             }
@@ -141,11 +135,6 @@ public sealed class ScannerService : IDisposable
         {
             await foreach (var scanned in _controller.Scan(options, encodeAbort.Token).ConfigureAwait(false))
             {
-                if (encodeAbort.IsCancellationRequested)
-                {
-                    scanned.Dispose();
-                    continue;
-                }
                 var owned = scanned;
                 var ordinal = Interlocked.Increment(ref pageIndex);
                 var fileName = $"{ordinal:D6}_{Guid.NewGuid():N}.png";
@@ -160,6 +149,8 @@ public sealed class ScannerService : IDisposable
                         {
                             owned.Save(partPath, ImageFileFormat.Png);
                         }
+                        using (var stream = File.Open(partPath, FileMode.Open, FileAccess.Write, FileShare.Read))
+                            stream.Flush(flushToDisk: true);
                         File.Move(partPath, finalPath, overwrite: true);
                         return fileName;
                     }
@@ -175,12 +166,12 @@ public sealed class ScannerService : IDisposable
                 });
                 try
                 {
-                    await encodeQueue.Writer.WriteAsync(saveTask, encodeAbort.Token).ConfigureAwait(false);
+                    await encodeQueue.Writer.WriteAsync(saveTask, emitterFailed.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (encodeAbort.IsCancellationRequested)
+                catch (OperationCanceledException) when (emitterFailed.IsCancellationRequested)
                 {
-                    _ = saveTask.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
-                    break;
+                    // The driver may still yield completed frames after cancellation.
+                    await saveTask.ConfigureAwait(false);
                 }
             }
         }
@@ -205,6 +196,11 @@ public sealed class ScannerService : IDisposable
         catch (Exception ex)
         {
             scanError ??= ex;
+        }
+        while (encodeQueue.Reader.TryRead(out var remaining))
+        {
+            try { await remaining.ConfigureAwait(false); }
+            catch (Exception ex) { scanError ??= ex; }
         }
 
         if (scanError is not null)

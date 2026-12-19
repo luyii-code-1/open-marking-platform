@@ -925,6 +925,9 @@ function Scanner() {
   const poolScannedCount = poolPapers.filter(p => p.stage_group !== 'excluded').length
   const newScanCount = newScanPapers.filter(p => p.stage_group !== 'excluded').length
   const stopOnFatalError = state?.scan_settings?.stop_on_fatal_error === true
+  const capacity = state?.capture_capacity
+  const capacityHint = capacity?.pause_reason
+  const pendingGiB = typeof capacity?.pending_bytes === 'number' ? (capacity.pending_bytes / (1024 ** 3)).toFixed(1) : null
   const liveLabel = stopping ? '正在停止扫描仪…' : state?.capturing ? '采集中' : state?.processing ? `识读中 · 剩余 ${state.processing_remaining || 0} 面`
     : state?.syncing ? '同步中' : !online ? (revoked ? '授权失效' : '已离线') : needsReview ? '需核对' : '就绪'
   const deskScope = scopeKey || (group ? poolScopeKey(group.id) : '')
@@ -1347,6 +1350,8 @@ function Scanner() {
             }
             feedbackBanner={<>
               {stopping && <Alert type="info" showIcon message="正在等待扫描仪停止输稿，请勿重复点击开始扫描；通常需要 5～7 秒确认停纸。" />}
+              {capacityHint && <Alert type="warning" showIcon message={capacityHint}
+                description={pendingGiB !== null ? `本机待传图片 ${pendingGiB} GiB。已采集的页面会继续识读和等待入库。` : undefined} />}
               {captureIssue && <Alert type="warning" showIcon message="扫描中断" description={captureIssue}
                 action={<Button size="small" type="link" onClick={() => setDeviceOpen(true)}>扫描设置</Button>} />}
               {!group.frozen && !deviceReady && <Alert type="warning" showIcon message="未选择扫描仪"
