@@ -7,7 +7,7 @@ import { ErrorNotice } from './EntityTable'
 import { useFileJobs } from './FileJobs'
 import { downloadArchive, request, send, useResource, type Row } from './api'
 import { readExamContext, rememberExamContext } from './examNavigation'
-import { saveObjectArchive, verifySavedArchive, type ObjectArchivePlan } from './objectArchive'
+import { saveObjectArchive, verifySavedArchive, type ObjectArchivePlan, type ObjectArchiveScope } from './objectArchive'
 import { useAction } from './useAction'
 
 const bytes = (value: number) => (value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`)
@@ -124,13 +124,13 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
     await enqueue('archive', `/projects/${effectiveProject}/archive-jobs`)
   }
 
-  async function archiveObjects() {
+  async function archiveObjects(scope: ObjectArchiveScope) {
     setArchiveStage('准备浏览器归档')
     setObjectPlan(null)
     setObjectHashes(null)
     try {
-      const filename = projectName(effectiveProject).replace(/[\\/:*?"<>|]/g, '-') + '-对象归档.zip'
-      setObjectPlan(await saveObjectArchive(effectiveProject, filename, setArchiveStage))
+      const filename = projectName(effectiveProject).replace(/[\\/:*?"<>|]/g, '-') + (scope === 'ros_originals' ? '-ROS扫描原图.zip' : '-对象归档.zip')
+      setObjectPlan(await saveObjectArchive(effectiveProject, filename, setArchiveStage, scope))
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) message.error((error as Error).message)
     } finally {
@@ -221,8 +221,11 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
                 <Button type="primary" loading={action.pending === 'archive'} disabled={busy || !effectiveProject || jobs.active || purged} onClick={create}>
                   生成可下载项目包
                 </Button>
-                <Button disabled={busy || !effectiveProject || jobs.active || purged} loading={!!archiveStage} onClick={archiveObjects}>
+                <Button disabled={busy || !effectiveProject || jobs.active || purged} loading={!!archiveStage} onClick={() => void archiveObjects('all_objects')}>
                   浏览器打包对象存储
+                </Button>
+                <Button disabled={busy || !effectiveProject || jobs.active || purged} onClick={() => void archiveObjects('ros_originals')}>
+                  释放 ROS 扫描原图
                 </Button>
                 {archiveStage && <span role="status">{archiveStage}</span>}
               </>
@@ -401,17 +404,19 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
       </Card>
 
       <Modal
-        title="校验对象归档"
+        title={objectPlan?.archive_scope === 'ros_originals' ? '校验 ROS 扫描原图归档' : '校验对象归档'}
         open={!!objectPlan}
         onCancel={() => !busy && setObjectPlan(null)}
         maskClosable={false}
-        okText="确认清理远端对象"
+        okText={objectPlan?.archive_scope === 'ros_originals' ? '确认释放 ROS 原图' : '确认清理远端对象'}
         cancelText="稍后处理"
         okButtonProps={{ danger: true, disabled: !objectHashes || busy || jobs.active }}
         onOk={releaseObjects}
       >
         <Space direction="vertical">
-          <Alert type="info" showIcon message="选取刚保存的 ZIP 文件。校验全部对象后可清理云端副本。考试记录和本地文件保留。" />
+          <Alert type="info" showIcon message={objectPlan?.archive_scope === 'ros_originals'
+            ? '选回保存的 ZIP。校验后只释放 ROS 上独立保存的扫描原图，校正图、切片和本地副本保留。'
+            : '选取刚保存的 ZIP 文件。校验全部对象后可清理云端副本。考试记录和本地文件保留。'} />
           <input type="file" accept=".zip,application/zip" aria-label="选择已保存的 ZIP" disabled={busy}
             onChange={event => {
               const file = event.currentTarget.files?.[0]

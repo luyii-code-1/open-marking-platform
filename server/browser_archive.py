@@ -1,6 +1,7 @@
 """Download a project object manifest for packaging in the administrator's browser."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 import re
 import time
 
@@ -15,21 +16,33 @@ from .release import scope
 from .storage import for_reference, safe_key
 
 
-def object_manifest(db, project_id):
-    scope(db, project_id)
+ArchiveScope = Literal['all_objects', 'ros_originals']
+
+
+def object_manifest(db, project_id, archive_scope: ArchiveScope = 'all_objects'):
+    pages = scope(db, project_id)
+    originals = {
+        f"pages/{page['id']}.image" for page in pages
+        if page.get('upload_format') != 'jpeg-sheet-1'
+    } if archive_scope == 'ros_originals' else set()
     refs = [r for r in objects(db, 'storage-assets') if r.get('status') == 'stored' and r.get('backend') != 'local']
     by_location = {}
     for ref in refs:
         key = (ref.get('location'), ref.get('key'))
-        by_location.setdefault(key, set()).add(ref.get('project_id'))
+        by_location.setdefault(key, []).append(ref)
     items = []
     for ref in refs:
         if ref.get('project_id') != project_id:
             continue
+        if archive_scope == 'ros_originals' and (ref.get('backend') != 'ros' or ref.get('relative') not in originals):
+            continue
         if not re.fullmatch(r'[a-f0-9]{64}', ref.get('sha256') or ''):
             raise HTTPException(409, '有对象缺少完整性摘要，请先核对存储记录')
         key = (ref.get('location'), ref.get('key'))
-        if by_location[key] != {project_id}:
+        if any(other.get('project_id') != project_id or
+               (archive_scope == 'ros_originals' and
+                (other.get('backend') != 'ros' or other.get('relative') not in originals))
+               for other in by_location[key]):
             raise HTTPException(409, '存在共用的远端对象，请先核对存储记录')
         path = safe_key(ref['relative'])
         items.append({'relative': path, 'remote_id': ref['id'], 'sha256': ref['sha256'],
@@ -44,21 +57,22 @@ def check_browser_plan(db, plan):
     if not plan.get('browser_confirmed_at'):
         raise HTTPException(409, '请先下载并确认浏览器归档')
     planned = {entry['remote_id']: entry for entry in plan['files']}
-    for entry in object_manifest(db, plan['project_id']):
+    for entry in object_manifest(db, plan['project_id'], plan.get('archive_scope', 'all_objects')):
         if planned.get(entry['remote_id']) != entry:
             raise HTTPException(409, '对象清单已变化，请重新下载归档')
 
 
-def create_browser_plan(identifier: str, current=Depends(admin)):
+def create_browser_plan(identifier: str, archive_scope: ArchiveScope = 'all_objects', current=Depends(admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        files = object_manifest(db, identifier)
+        files = object_manifest(db, identifier, archive_scope)
         if not files:
-            raise HTTPException(409, '本考试没有可归档的远端对象')
+            raise HTTPException(409, '本考试没有单独存放在 ROS 的扫描原图' if archive_scope == 'ros_originals'
+                                else '本考试没有可归档的远端对象')
         plan = put(db, 'release-plans', {'project_id': identifier, 'actor': current['id'],
-            'action': 'browser-archive', 'mode': 'remote', 'files': files,
+            'action': 'browser-archive', 'mode': 'remote', 'archive_scope': archive_scope, 'files': files,
             'expires_at': time.time() + 86400, 'status': 'preview'}, current['id'])
-    return {'id': plan['id'], 'files': [{k: entry[k] for k in ('remote_id', 'archive_path', 'sha256', 'size')} for entry in files]}
+    return {'id': plan['id'], 'archive_scope': archive_scope, 'files': [{k: entry[k] for k in ('remote_id', 'archive_path', 'sha256', 'size')} for entry in files]}
 
 
 def download_browser_object(identifier: str, plan_id: str, asset_id: str, current=Depends(admin)):
@@ -103,7 +117,7 @@ def confirm_browser_archive(identifier: str, body: BrowserArchiveConfirmation, c
             raise HTTPException(409, '请重新生成当前归档清单')
         if body.files != {entry['remote_id']: entry['sha256'] for entry in plan['files']}:
             raise HTTPException(409, '浏览器校验结果与对象清单不一致')
-        if object_manifest(db, identifier) != plan['files']:
+        if object_manifest(db, identifier, plan.get('archive_scope', 'all_objects')) != plan['files']:
             raise HTTPException(409, '对象清单已变化，请重新下载归档')
         plan['browser_confirmed_at'] = time.time()
         put(db, 'release-plans', plan, current['id'])

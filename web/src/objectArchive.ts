@@ -1,7 +1,8 @@
 import { BlobReader, BlobWriter, TextReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js'
 import { requestBlob, send } from './api'
 
-export type ObjectArchivePlan = { id: string; files: { remote_id: string; archive_path: string; sha256: string; size?: number }[] }
+export type ObjectArchiveScope = 'all_objects' | 'ros_originals'
+export type ObjectArchivePlan = { id: string; archive_scope: ObjectArchiveScope; files: { remote_id: string; archive_path: string; sha256: string; size?: number }[] }
 type WritableFile = { createWritable: () => Promise<WritableStream<Uint8Array>> }
 type SaveWindow = Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<WritableFile> }
 
@@ -9,11 +10,11 @@ async function sha256(data: ArrayBuffer) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export async function saveObjectArchive(projectId: string, filename: string, update: (text: string) => void) {
+export async function saveObjectArchive(projectId: string, filename: string, update: (text: string) => void, scope: ObjectArchiveScope = 'all_objects') {
   const savePicker = (window as SaveWindow).showSaveFilePicker
   const target = savePicker ? await savePicker.call(window, { suggestedName: filename }) : null
   const endpoint = `/projects/${projectId}/browser-archive`
-  const plan = await send<ObjectArchivePlan>(endpoint)
+  const plan = await send<ObjectArchivePlan>(endpoint + '?' + new URLSearchParams({ archive_scope: scope }))
   const limit = 384 * 1024 * 1024
   if (!target && plan.files.reduce((bytes, item) => bytes + (item.size || 0), 0) > limit) {
     throw new Error('此归档体积较大，请使用支持直接保存 ZIP 的桌面浏览器')

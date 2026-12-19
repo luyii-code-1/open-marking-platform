@@ -87,9 +87,13 @@ def test_archive_pdf_assets_release_guards_lazy_access_and_restore(tmp_path,monk
         with db.connect() as connection:assert db.get(connection,task['id'],'tasks')['score_cents']==800
 
 
-def test_browser_archive_requires_verified_objects_and_preserves_local_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('backend', 'scope', 'planned_count'), [
+    ('s3', 'all_objects', 2),
+    ('ros', 'ros_originals', 1),
+])
+def test_browser_archive_requires_verified_objects_and_preserves_local_files(tmp_path, monkeypatch, backend, scope, planned_count):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
-    monkeypatch.setenv('OMP_STORAGE', 's3')
+    monkeypatch.setenv('OMP_STORAGE', backend)
     monkeypatch.setenv('OMP_S3_BUCKET', 'test')
     monkeypatch.setenv('OMP_TASK_MODE', 'celery')
     monkeypatch.setattr(jobs.run, 'apply_async', lambda *args, **kwargs: None)
@@ -120,10 +124,13 @@ def test_browser_archive_requires_verified_objects_and_preserves_local_files(tmp
         assert len(remote) == 2
         project_url = f"/api/v1/projects/{project['id']}"
         url = project_url + '/browser-archive'
-        response = client.post(url, headers=headers)
+        response = client.post(url, params={'archive_scope': scope}, headers=headers)
         assert response.status_code == 200, response.text
         plan = response.json()
-        assert len(plan['files']) == 2
+        assert plan['archive_scope'] == scope
+        assert len(plan['files']) == planned_count
+        if scope == 'ros_originals':
+            assert all(entry['archive_path'].endswith('.image') for entry in plan['files'])
         body = {'plan_id': plan['id'], 'confirm': True}
         assert client.post(project_url + '/release-jobs', json=body, headers=headers).status_code == 409
         assert client.post(url + '/confirm', json={**body, 'files': {}}, headers=headers).status_code == 409
@@ -134,17 +141,20 @@ def test_browser_archive_requires_verified_objects_and_preserves_local_files(tmp
             assert asset.status_code == 200, asset.text
             files[entry['remote_id']] = hashlib.sha256(asset.content).hexdigest()
             assert files[entry['remote_id']] == entry['sha256']
-        failures.add(next(iter(remote)))
+        failures.add(next(key for key in remote if key.endswith('.image')))
         queued = client.post(url + '/confirm', json={**body, 'files': files}, headers=headers)
         assert queued.status_code == 202, queued.text
         jobs.execute(queued.json()['id'])
         first = client.get('/api/v1/jobs/' + queued.json()['id'], headers=headers).json()
-        assert first['result']['status'] == 'partial' and len(remote) == 1
+        assert first['result']['status'] == 'partial' and len(remote) == 2 - (planned_count - 1)
         retry = client.post(project_url + '/release-jobs', json=body, headers=headers)
         assert retry.status_code == 202, retry.text
         jobs.execute(retry.json()['id'])
         result = client.get('/api/v1/jobs/' + retry.json()['id'], headers=headers).json()
-        assert result['result']['status'] == 'completed' and not remote
+        assert result['result']['status'] == 'completed'
+        assert len(remote) == 2 - planned_count
+        if scope == 'ros_originals':
+            assert all(key.endswith('.png') for key in remote)
         assert (tmp_path / 'pages' / (page['id'] + '.image')).is_file()
         assert (tmp_path / 'pages' / (page['id'] + '.png')).is_file()
         with db.connect() as connection:
