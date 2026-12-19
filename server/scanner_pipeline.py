@@ -636,8 +636,18 @@ def _sweep_expired_staging_intents(db, current_id, limit=20):
                                                        'reclaim_after': time.time() + _CLEANUP_RETRY}, current_id)
 
 
+def _cloud_read(template, side, corrected):
+    decoded = cv2.imdecode(np.frombuffer(corrected, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if decoded is None:
+        raise HTTPException(422, '校正图无法解码')
+    from .omr import recognize_normalized, absent_mark
+    candidate, selections = recognize_normalized(decoded, template, side)
+    absent = side == 'front' and statistics_sheet.uses_absence_mark(template) and bool(absent_mark(decoded, side, template))
+    return candidate, selections, absent
+
+
 def _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, result, corrected, current, *,
-                sheet_only=True, original=None, packed=b'', written=None, jobs=None, direct_asset=None):
+                sheet_only=True, original=None, packed=b'', written=None, jobs=None, direct_asset=None, cloud_read=None):
     try: verify_result(template, side, result, original, corrected, packed)
     except (TypeError, KeyError, cv2.error): raise HTTPException(422, '本地识读清单结构无效')
     existing = get(db, capture_id, 'pages')
@@ -694,16 +704,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
     if manual_override:
         dual_meta = {'dual_recognition': 'local_override'}
     else:
-        decoded_norm = cv2.imdecode(np.frombuffer(corrected, np.uint8), cv2.IMREAD_GRAYSCALE)
-        if decoded_norm is None:
-            raise HTTPException(422, '校正图无法解码')
-        from .omr import recognize_normalized, absent_mark as omr_absent_mark
-        cloud_candidate, cloud_selections = recognize_normalized(decoded_norm, template, side)
-        cloud_absent = (
-            bool(omr_absent_mark(decoded_norm, side, template))
-            if (side == 'front' and statistics_sheet.uses_absence_mark(template))
-            else False
-        )
+        cloud_candidate, cloud_selections, cloud_absent = cloud_read if cloud_read is not None else _cloud_read(template, side, corrected)
         mismatches = []
         mismatch_labels = []
         if side == 'front' and statistics_sheet.uses_candidate_number(template):
@@ -955,6 +956,16 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
     except Exception:
         _cleanup_ros_keys(provider, [source_key, *stale_keys])
         raise
+    cloud_read = None
+    read_template = template
+    if intent.get('backend') == 'ros' and not {'operator_correction', 'recognition_review_id'}.intersection(manifest):
+        # Perform CPU work before opening a write transaction. Admission
+        # checks the current template under the lock before applying the result.
+        try:
+            verify_result(template, side, manifest, None, corrected, b'')
+        except (TypeError, KeyError, cv2.error):
+            raise HTTPException(422, '本地识读清单结构无效') from None
+        cloud_read = _cloud_read(template, side, corrected)
     # Registrations from earlier releases may already contain the legacy key.
     final_key = intent['object_key'] if intent.get('staging_key') else f"projects/{intent['project_id']}/pages/{capture_id}-{digest}.jpg"
     commit_token = uuid4().hex
@@ -987,6 +998,8 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
                                for l in latest.get('active_commits') or [])
                     or (latest.get('status', 'registered') != 'registered' and not get(db, capture_id, 'pages'))):
                 raise HTTPException(409, '该直传凭据已被新的上传注册替换或失效，请重新提交')
+            if cloud_read is not None and template != read_template:
+                raise HTTPException(409, '题卡配置已变化，请重新下载配置后上传')
             direct_asset = {
                 'relative': intent['relative'],
                 'key': final_key,
@@ -996,7 +1009,7 @@ def commit_page_upload(identifier: str, body: dict, current=Depends(scan_admin))
                 'location': intent['location'],
             }
             page = _admit_page(db, identifier, batch, group, template, capture_id, side, sequence, manifest, corrected, current,
-                               sheet_only=True, direct_asset=direct_asset)
+                               sheet_only=True, direct_asset=direct_asset, cloud_read=cloud_read)
             # A parallel multipart upload may already own the page. Retain the
             # candidate until the sweeper checks the actual stored reference.
             put(db, 'scanner-upload-intents', {

@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
-from server import db, jobs, review_images, ros_review_images, scanner_pipeline as pipeline, workflow
+from server import db, jobs, review_images, ros_review_images, scanner_pipeline as pipeline, storage, workflow
 from server.review import save_review_score
 
 
@@ -139,6 +139,41 @@ def test_ros_admission_keeps_only_remote_jpeg_and_delivers_masked_crop(scan, mon
     assert cached['key'] not in scan.store.blobs
     assert asset['key'] in scan.store.blobs
     assert not scan.records(ros_review_images.KIND)
+
+
+def test_ros_recognition_releases_database_write_lock_before_omr(scan, monkeypatch):
+    original = pipeline._cloud_read
+    calls = []
+
+    def read(template, side, data):
+        with db.connect() as cx:
+            can_write, = cx.execute(
+                'SELECT pg_try_advisory_xact_lock(1330466817, hashtext(current_schema()::text))'
+            ).fetchone()
+        assert can_write
+        calls.append(side)
+        return original(template, side, data)
+
+    monkeypatch.setattr(pipeline, '_cloud_read', read)
+    ticket = scan.register()
+    page = scan.commit(ticket)
+    assert page['status'] == 'recognized'
+    assert scan.commit(ticket)['id'] == page['id']
+    assert calls == ['back']
+
+
+def test_ros_reuses_client_until_connection_credentials_change(monkeypatch):
+    settings = {'kind': 'ros', 'bucket': 'fake', 'endpoint': 'https://ros.example.test',
+                'access_key': 'fake-key', 'secret_key': 'fake-secret'}
+    monkeypatch.setattr(storage, '_make_s3_client', lambda *args, **kwargs: object())
+    storage._ros_client.cache_clear()
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            clients = list(pool.map(lambda _: storage.Storage(settings=settings).s3(), range(8)))
+        assert all(client is clients[0] for client in clients)
+        assert storage.Storage(settings={**settings, 'secret_key': 'changed'}).s3() is not clients[0]
+    finally:
+        storage._ros_client.cache_clear()
 
 
 @pytest.mark.parametrize('written', [False, True])

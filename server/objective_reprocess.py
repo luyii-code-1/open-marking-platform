@@ -1,6 +1,7 @@
 """Re-read objective bubbles concurrently while preserving identities and manual scoring."""
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from itertools import islice
 import numpy as np
 from fastapi import HTTPException
 from .answer_slices import sync as sync_answer_slices
@@ -21,13 +22,22 @@ def reprocess_page_omr(page, template, alignment=None):
     sheet_only = page.get('upload_format') == 'jpeg-sheet-1'
     relative = normalized_relative(page) if sheet_only else 'pages/' + page['id'] + '.image'
     if page.get('ros_scan_only'):
+        from botocore.exceptions import BotoCoreError
         from .ros_review_images import read_scan
         from .omr import recognize_normalized
         with connect() as db:
             batch = require(db, page['batch_id'], 'scan-batches')
             group = require(db, batch['group_id'], 'groups')
             project = require(db, group['subject_id'], 'subjects')['project_id']
-        image, _ = decode(read_scan(relative, page['normalized_sha256'], project), template)
+        try:
+            data = read_scan(relative, page['normalized_sha256'], project)
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            raise FileNotFoundError('ROS 扫描图暂不可用') from error
+        except BotoCoreError as error:
+            raise FileNotFoundError('ROS 扫描图读取失败') from error
+        image, _ = decode(data, template)
         if compatible_omr.profile(template):
             return compatible_omr.read(image, template, page['side'])[1]
         return recognize_normalized(image, template, page['side'])[1]
@@ -221,7 +231,8 @@ def perform(job, progress):
     pending_updates = []
     pending_count = affected_subs = 0
     processed = 0
-    max_workers = max(1, min(total, int(os.getenv('OMP_OBJECTIVE_WORKERS', str(min(8, max(4, (os.cpu_count() or 4) * 2)))))))
+    default_workers = 4 if any(page.get('ros_scan_only') for page in pages) else min(8, max(4, (os.cpu_count() or 4) * 2))
+    max_workers = max(1, min(total, int(os.getenv('OMP_OBJECTIVE_WORKERS', str(default_workers)))))
 
     def _run_one(items):
         computed, errors = [], []
@@ -234,23 +245,33 @@ def perform(job, progress):
         return computed, errors
 
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='omp-omr') as pool:
-        futures = {pool.submit(_run_one, items): sid for (sid, _), items in work_items.items()}
-        for future in as_completed(futures):
-            computed, errors = future.result()
-            processed += len(computed) + len(errors)
-            failed.extend(errors)
-            if computed:
-                pending_updates.append((futures[future], computed))
-                pending_count += len(computed)
-            if pending_count >= 20 or (pending_count and processed == total):
-                pages_written, subs_written = _flush_page_updates(
-                    ownership, group_id, job['actor'], pending_updates, failed, clear_overrides, cursor,
-                )
-                updated += pages_written
-                affected_subs += subs_written
-                pending_updates.clear()
-                pending_count = 0
-            progress(processed, total, '多线程重新识别客观题填涂')
+        remaining = iter(work_items.items())
+        # Bound the number of queued submissions. A worker reads one face
+        # at a time and returns selections, then its image buffers go out of scope.
+        futures = {pool.submit(_run_one, items): sid for (sid, _), items in islice(remaining, max_workers * 2)}
+        while futures:
+            ready, _ = wait(futures, return_when=FIRST_COMPLETED)
+            for future in ready:
+                sid = futures.pop(future)
+                computed, errors = future.result()
+                processed += len(computed) + len(errors)
+                failed.extend(errors)
+                if computed:
+                    pending_updates.append((sid, computed))
+                    pending_count += len(computed)
+                if pending_count >= 20 or (pending_count and processed == total):
+                    pages_written, subs_written = _flush_page_updates(
+                        ownership, group_id, job['actor'], pending_updates, failed, clear_overrides, cursor,
+                    )
+                    updated += pages_written
+                    affected_subs += subs_written
+                    pending_updates.clear()
+                    pending_count = 0
+                progress(processed, total, '分批重新识别客观题填涂')
+                item = next(remaining, None)
+                if item is not None:
+                    (next_sid, _), items = item
+                    futures[pool.submit(_run_one, items)] = next_sid
 
     return {
         'updated_pages': updated,

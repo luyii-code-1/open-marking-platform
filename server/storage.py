@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 import threading
+from functools import lru_cache
 from uuid import uuid4
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
@@ -63,6 +64,28 @@ def location():
     return hashlib.sha256(json.dumps({k:os.getenv(k,'') for k in keys},sort_keys=True).encode()).hexdigest()
 
 
+def _make_s3_client(endpoint, region, access_key, secret_key, addressing, *, isolated=False):
+    import boto3
+    from botocore.config import Config
+    factory = boto3.session.Session().client if isolated else boto3.client
+    return factory(
+        's3', endpoint_url=endpoint, region_name=region,
+        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+        config=Config(signature_version='s3v4', s3={'addressing_style': addressing},
+                      connect_timeout=10, read_timeout=30, retries={'max_attempts': 2}),
+    )
+
+
+# ROS requests use a bounded set of botocore pools keyed by current endpoint
+# and credentials. A changed connection automatically selects a different pool.
+_ros_client_lock = threading.Lock()
+
+
+@lru_cache(maxsize=8)
+def _ros_client(endpoint, region, access_key, secret_key, addressing):
+    return _make_s3_client(endpoint, region, access_key, secret_key, addressing, isolated=True)
+
+
 class Storage:
     def __init__(self,project_id=None,connection_id=None,settings=None):
         if project_id and not connection_id:
@@ -101,9 +124,17 @@ class Storage:
         return hashlib.sha256(json.dumps({k:self.settings.get(k) for k in ('kind','endpoint','bucket','prefix')},sort_keys=True).encode()).hexdigest()
     def key(self,key):return '/'.join(filter(None,[self.prefix,safe_key(key)]))
     def s3(self):
-        import boto3
-        from botocore.config import Config
-        return boto3.client('s3',endpoint_url=self.settings.get('endpoint',os.getenv('OMP_S3_ENDPOINT')) or None,region_name=self.settings.get('region',os.getenv('OMP_S3_REGION','us-east-1')),aws_access_key_id=self.settings.get('access_key') or os.environ['OMP_S3_ACCESS_KEY'],aws_secret_access_key=self.settings.get('secret_key') or os.environ['OMP_S3_SECRET_KEY'],config=Config(signature_version='s3v4',s3={'addressing_style':self.settings.get('addressing',os.getenv('OMP_S3_ADDRESSING','path'))},connect_timeout=10,read_timeout=30,retries={'max_attempts':2}))
+        settings = (
+            self.settings.get('endpoint', os.getenv('OMP_S3_ENDPOINT')) or None,
+            self.settings.get('region', os.getenv('OMP_S3_REGION', 'us-east-1')),
+            self.settings.get('access_key') or os.environ['OMP_S3_ACCESS_KEY'],
+            self.settings.get('secret_key') or os.environ['OMP_S3_SECRET_KEY'],
+            self.settings.get('addressing', os.getenv('OMP_S3_ADDRESSING', 'path')),
+        )
+        if self.kind == 'ros':
+            with _ros_client_lock:
+                return _ros_client(*settings)
+        return _make_s3_client(*settings)
     def dav(self):
         return httpx.Client(auth=(os.environ['OMP_WEBDAV_USER'],os.environ['OMP_WEBDAV_PASSWORD']),timeout=60,follow_redirects=False)
     def ssh(self):
