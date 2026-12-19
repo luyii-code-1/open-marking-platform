@@ -84,6 +84,40 @@ def test_two_classes_share_one_paper_in_scope_ranking_and_report_aggregates(publ
         assert detail['respondents'] == 2 and detail['counts']['B'] == 1
 
 
+def test_combined_rank_breaks_ties_by_math_and_preserves_rank_on_search(published_card, exam):
+    get, project, _, primary, walk, _, _, snapshot = published_card
+    with db.connect() as conn:
+        subject = db.put(conn, 'subjects', {'project_id': project, 'name': '语文'})
+        add_published_card(conn, subject['id'], snapshot['rows'], [10, 30])
+    rows = get('gradebook', project_id=project, class_ids=primary).json()['rows']
+    assert [(row['candidate_number'], row['total'], row['rank']) for row in rows] == [
+        (snapshot['rows'][0]['candidate_number'], 90, 1), ('124', 90, 2),
+    ]
+    rows = get('gradebook', project_id=project, class_ids=primary, q='124').json()['rows']
+    assert [(row['total'], row['rank']) for row in rows] == [(90, 2)]
+    walking = get('gradebook', project_id=project, class_ids=walk).json()
+    assert [(row['total'], row['rank']) for row in walking['rows']] == [(80, 1)]
+    assert '语文' not in [column['label'] for column in walking['columns']]
+    request = exam['request']
+    credentials = {'username': 'math-teacher', 'password': 'math-teacher-password', 'name': '教师'}
+    teacher = request('POST', 'users', credentials)
+    auth = {'Authorization': 'Bearer ' + request('POST', 'auth/login', credentials)['token']}
+    relation = {'teacher_id': teacher['id'], 'class_id': primary, 'subjects': ['数学']}
+    request('PUT', 'teaching/relation', relation)
+    def teacher_totals():
+        return request('GET', f'gradebook?project_id={project}&class_ids={primary}', auth=auth)
+    limited = teacher_totals()
+    assert [row['total'] for row in limited['rows']] == [80, 60]
+    assert '语文' not in [column['label'] for column in limited['columns']]
+    homeroom_credentials = {**credentials, 'username': 'homeroom-teacher'}
+    homeroom = request('POST', 'users', homeroom_credentials)
+    request('PUT', 'teaching/relation', {**relation, 'teacher_id': homeroom['id'], 'homeroom': True})
+    homeroom_auth = {'Authorization': 'Bearer ' + request('POST', 'auth/login', homeroom_credentials)['token']}
+    full = request('GET', f'gradebook?project_id={project}&class_ids={primary}', auth=homeroom_auth)
+    assert [row['total'] for row in full['rows']] == [90, 90]
+
+
+
 def test_walk_class_rank_is_not_mixed_with_two_subject_totals(published_card):
     get, project, _, primary, walk, _, _, snapshot = published_card
     with db.connect() as conn:

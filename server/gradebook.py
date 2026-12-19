@@ -1,7 +1,7 @@
 """Scoped result tables. Preview and download share columns, rows and a content digest."""
 import hashlib
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, get, objects
 from .dependencies import user, require
@@ -28,17 +28,30 @@ def published_rows(db, group, current):
     return results_for(db, group['id'], current)
 
 
-def _rank_students(rows):
-    """Within one expected set of subjects a pupil can have several class rows."""
-    scores = {row['student_id']: row['total'] for row in rows}
-    counts = Counter(scores.values())
+SUBJECT_RANK_ORDER = ('数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理', '政治', '技术')
+
+
+def _rank_students(rows, subject_columns):
+    priorities = {name: index for index, name in enumerate(SUBJECT_RANK_ORDER)}
+
+    def subject_order(sid):
+        name = subject_columns[sid].split('（', 1)[0].strip()
+        name = {'思想政治': '政治', '道德与法治': '政治', '外语': '英语',
+                '生物学': '生物'}.get(name, name)
+        return priorities.get(name, len(priorities)), name, sid
+
+    subject_ids = sorted(subject_columns, key=subject_order)
+
+    def rank_key(row):
+        scores = tuple((row.get(sid) is None, -(row.get(sid) or 0)) for sid in subject_ids)
+        return -row['total'], scores, str(row.get('candidate_number') or ''), row['student_id']
+
     ranks = {}
-    rank = 1
-    for score in sorted(counts, reverse=True):
-        ranks[score] = rank
-        rank += counts[score]
-    for row in rows:
-        row['rank'] = ranks[row['total']]
+    for row in sorted(rows, key=rank_key):
+        student_id = row['student_id']
+        if student_id not in ranks:
+            ranks[student_id] = len(ranks) + 1
+        row['rank'] = ranks[student_id]
 
 
 def _build_option_distribution(db, current, project, subjects, scope, groups, filters, q, choices, section=''):
@@ -233,6 +246,8 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         # A restricted view may omit the other half of a historical conflict.
         if is_pub and (group_id or grade_id or filters['groups'] or filters['grades']):
             rows = _mark_other_card_duplicates(db, g, current, rows)
+        if filters['classes'] and not class_rows(rows, filters['classes']):
+            continue
         tpl = group_templates.get(g['id'])
         if section_key and tpl:
             sec_qs = questions_for_section(tpl, section_key)
@@ -275,6 +290,8 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     'schools':cls_schools,
                 })
             choices['students'].append({'id':row['student_id'],'name':row['name']+' · '+str(row.get('candidate_number',''))})
+            if filters['classes'] and row['class_id'] not in filters['classes']:
+                continue
             is_actual = bool(row.get('submission_id') or row.get('status') != 'unscanned')
             priority = (2 if is_actual else 0) + (1 if is_pub else 0)
             cohort = row['class_id'] if filters['classes'] and row.get('class_type') == 'teaching' else None
@@ -381,24 +398,34 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         if student['status'] == 'pending' and student['total'] is not None:
             student['note'] += ('；' if student['note'] else '')+'按目前已评分题目累计'
         student['rank'] = None
-        if student['status'] in ('completed', 'pending') and student['total'] is not None:
-            ranking_scopes[frozenset(scores)].append(student)
+        student["_rank_subjects"] = frozenset(scores)
         output.append(student)
-    for cohort in ranking_scopes.values():
-        _rank_students(cohort)
-    # Rank against the full selected paper scope, before student/class search.
+    # Class, school and grade select the ranking population. Search and pagination
+    # only narrow the displayed rows.
     output = [r for r in output if (not filters['classes'] or r['class_id'] in filters['classes'])
               and (not grade_id or not r.get('grade_id') or r.get('grade_id') == grade_id)
               and (not filters['grades'] or not r.get('grade_id') or r.get('grade_id') in filters['grades'])
-              and (not filters['students'] or r['student_id'] in filters['students'])
+              and (not filters['schools'] or summary_school(r, project_schools) in filters['schools'])]
+    for row in output:
+        if row['status'] in ('completed', 'pending') and row['total'] is not None:
+            ranking_scopes[row["_rank_subjects"]].append(row)
+    for cohort in ranking_scopes.values():
+        _rank_students(cohort, subject_columns)
+    if view == 'totals' and len(ranking_scopes) > 1:
+        rank_index = next(i for i, col in enumerate(columns) if col['key'] == 'rank')
+        columns.insert(rank_index + 1, {'key': 'rank_subjects', 'label': '排名科目'})
+        for row in output:
+            if row['rank'] is not None:
+                row['rank_subjects'] = '、'.join(sorted(subject_columns[sid] for sid in row["_rank_subjects"]))
+    output = [r for r in output if (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
-              and (not filters['schools'] or summary_school(r, project_schools) in filters['schools'])
               and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
     output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,str(r.get('candidate_number') or ''),r['student_id']))
     partial_rows = sum(1 for r in output if r['status'] == 'pending' and r.get('total') is not None)
     pending_rows = sum(1 for r in output if r['status'] == 'pending')
     for row in output:
         row['status'] = STATUS_NAMES.get(row['status'],row['status'])
+        row.pop('_rank_subjects', None)
         row.pop('school_tags', None)
         row.pop('class_tags', None)
     for key,values in choices.items():choices[key] = list({r['id']:r for r in values}.values())
@@ -424,7 +451,7 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
         # A manually refreshed report keeps one ranking scope across its pages.
         # Permission, publication and identity-review changes still invalidate it.
         domains=('users','teacher-profiles','classes','students','grades','subject-tags','room-tags','tags','tag-meta','electives','subjects','projects','groups','templates','assignments','delegated-tasks','rosters','exceptions','deletion_locks','score-conversions','conversion-bindings')
-        data=cached_json('gradebook-paged-v1',cache_key,domains,180,compute)
+        data=cached_json('gradebook-paged-v2',cache_key,domains,180,compute)
     else:data=compute()
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')

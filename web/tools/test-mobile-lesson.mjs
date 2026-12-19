@@ -313,4 +313,14 @@ requests.length = 0
 assert.match(await teacherResults('#/results/exams/exam/cards/hidden'), /不在当前可查看范围/)
 assert.match(await teacherResults('#/results/exams/exam/cards/chemistry?cls=hidden'), /请选择当前可查看的班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
+assert.match(single, /href="#\/results\/exams\/exam\/combined"[^>]*>.*?查看总成绩/)
+assert.match(await teacherResults('#/results/exams/exam/combined'), /选择班级/)
+assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
+const combined = await teacherResults('#/results/exams/exam/combined?cls=c')
+assert.match(combined, /总成绩.*十班学生/)
+assert.ok(requests.some(path => {
+  if (!path?.startsWith('/gradebook?')) return false
+  const params = new URLSearchParams(path.split('?')[1])
+  return params.get('class_ids') === 'c' && !params.has('group_id') && !params.has('subject_id')
+}))
 console.log('Responsive results passed: direct teacher entry, subject selection, deep links, and authorized cards')

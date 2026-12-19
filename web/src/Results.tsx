@@ -58,7 +58,7 @@ function GlobalResults({ admin, teacher, navigation, mobile }: ResultsProps) {
   const location = navigation?.location
   const view = location?.resultView || (location?.lessonCard || Object.keys(location?.lessonScope || {}).length ? 'class' : 'overview')
   const projectId = location?.resultProjectId
-  const showWideTable = !!(projectId && !location?.resultAverages && (teacher || location?.resultGroupId || view === 'details'))
+  const showWideTable = !!(projectId && !location?.resultAverages && (teacher || location?.resultGroupId || view === 'details' || view === 'combined'))
   return <section className={showWideTable ? 'results-workspace results-workspace-wide' : 'results-workspace'}>
     {!projectId && <header className="results-heading"><h1>成绩总览</h1></header>}
     {!projectId && <nav className="results-navigation" aria-label="成绩页面">
@@ -68,6 +68,6 @@ function GlobalResults({ admin, teacher, navigation, mobile }: ResultsProps) {
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
       : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
       : view === 'export' || view === 'details' && !teacher ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
-      : <ExamResultsList key={projectId || 'list'} projectId={projectId} teacher={teacher} groupId={location?.resultGroupId} classId={location?.resultClassId} averages={location?.resultAverages} />}
+      : <ExamResultsList key={projectId || 'list'} projectId={projectId} teacher={teacher} combined={view === 'combined'} groupId={location?.resultGroupId} classId={location?.resultClassId} averages={location?.resultAverages} />}
   </section>
 }

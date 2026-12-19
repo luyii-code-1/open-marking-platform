@@ -88,7 +88,7 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
   return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>
 }
 
-export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact }: Scope & { compact?: boolean }) {
+export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact, combined }: Scope & { compact?: boolean; combined?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
   const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
@@ -151,6 +151,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, com
           groupId={groupId}
           classId={classId}
           compact={compact}
+          combined={combined}
         />
       ) : (
         <Card>
@@ -167,7 +168,7 @@ function summarizeNames(names: string[], limit = 2) {
   return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
 }
 
-function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact }: Scope & { projectName?: string; compact?: boolean }) {
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact, combined }: Scope & { projectName?: string; compact?: boolean; combined?: boolean }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [section, setSection] = useState('')
@@ -249,7 +250,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     const pinIdentity = cols.length > 7
     return cols.map(c => {
       const identity = c.key === 'candidate_number' || c.key === 'name' || c.key === 'subject' || c.key === 'number'
-      const isMeta = identity || c.key === 'grade' || c.key === 'class_name' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer'
+      const isMeta = identity || c.key === 'grade' || c.key === 'class_name' || c.key === 'rank_subjects' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer'
       return {
         key: c.key,
         title: c.label,
@@ -345,7 +346,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             />
           </Space>
         )}
-        {!subjectId && (data.data.options.subjects || []).length > 0 && (
+        {!combined && !subjectId && (data.data.options.subjects || []).length > 0 && (
           <Space wrap align="center">
             <Typography.Text type="secondary">科目</Typography.Text>
             <MultiTagPicker
@@ -358,7 +359,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             />
           </Space>
         )}
-        {(data.data.options.subject_sections || []).length > 0 && (
+        {!combined && (data.data.options.subject_sections || []).length > 0 && (
           <Space wrap align="center">
             <Typography.Text type="secondary">技术分科</Typography.Text>
             <Segmented
@@ -431,7 +432,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             value={filters.student_ids}
             onChange={ids => change('student_ids', ids)}
           /></>}
-          {!groupId && (
+          {!combined && !groupId && (
             <MultipleRecordSelect
               title="题卡"
               records={data.data.options.groups || []}
@@ -492,12 +493,13 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
               }
             />
           )}
+          {combined && <Typography.Text type="secondary">汇总当前班级内你可查看的科目。</Typography.Text>}
           {!compact && <Typography.Text type="secondary" style={{ fontSize: 13 }}>
             {view === 'options'
               ? '按当前可见班级与筛选条件统计各客观题选项分布及正答率（绿色高亮为标准答案选项）。'
               : groupId
-                ? '当前题卡自身成绩，总分按可见范围混合排名；默认裸分，小题分按每个评分单元统计原始得分，同分并列跳号。'
-                : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分按每个评分单元统计原始得分，同分并列跳号。'}
+                ? '当前题卡自身成绩，总分按可见范围混合排名；默认裸分，小题分按每个评分单元统计原始得分，同分按单科得分顺序区分。'
+                : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分按每个评分单元统计原始得分，同分按单科得分顺序区分。'}
           </Typography.Text>}
           <Table
           className={compact ? 'gradebook-detail-table' : undefined}
@@ -529,7 +531,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
                   setPage(1)
                 }}
                 items={[
-                  { key: 'totals', label: groupId ? '学生总分' : '学生成绩' },
+                  { key: 'totals', label: combined ? '总成绩' : groupId ? '学生总分' : '学生成绩' },
                   ...(itemsScoped ? [{ key: 'items', label: '小题得分' }] : []),
                 ]}
               />

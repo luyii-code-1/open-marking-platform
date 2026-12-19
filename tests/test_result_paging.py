@@ -36,7 +36,7 @@ class ResultPagingTests(unittest.TestCase):
         data=first.json()
         self.assertEqual(data['total'],62)
         self.assertEqual(len(data['rows']),5)
-        self.assertTrue(all(row['rank']==1 for row in data['rows']))
+        self.assertEqual([row['rank'] for row in data['rows']], list(range(1, 6)))
         last_scored=self.client.get('/api/v1/gradebook',params={**params,'page':3}).json()['rows'][0]
         self.assertEqual(last_scored['rank'],11)
         self.assertFalse(any(key.startswith(self.group['id']+':') for key in data['rows'][0]))

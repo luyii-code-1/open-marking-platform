@@ -86,7 +86,7 @@ export type WorkbenchLocation = {
   view?: 'pending' | 'admitted' | 'all'
   returnHash?: string
 }
-export type ResultView = 'class' | 'compare' | 'export' | 'details'
+export type ResultView = 'class' | 'compare' | 'export' | 'details' | 'combined'
 export type Location = ExamLocation & { page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultClassId?: string; resultAverages?: boolean; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation }
 
 export function apiDocsLoginPath(target: ApiDocsPath) {
@@ -122,8 +122,11 @@ export function examResultsPath(projectId?: string, groupId?: string, averages =
   const path = projectId ? '#/results/exams/' + encodeURIComponent(projectId) : '#/results'
   return projectId && groupId ? path + '/cards/' + encodeURIComponent(groupId) + (averages ? '/averages' : '') + (classId ? '?' + new URLSearchParams({ cls: classId }) : '') : path
 }
-export function resultViewPath(view: ResultView, projectId?: string) {
-  return view === 'details' && projectId ? examResultsPath(projectId) + '/details' : '#/results/' + view
+export function resultViewPath(view: ResultView, projectId?: string, classId?: string) {
+  if (projectId && (view === 'details' || view === 'combined')) {
+    return examResultsPath(projectId) + '/' + view + (classId ? '?' + new URLSearchParams({ cls: classId }) : '')
+  }
+  return '#/results/' + view
 }
 export function markingPath(projectId?: string, templateId?: string, questionId?: string) {
   let path = '#/marking'
@@ -215,6 +218,10 @@ export function readLocation(hash: string): Location {
     }
     if (page === 'results' && parts[1] === 'exams') {
       if (parts.length === 3) return { page, resultProjectId: parts[2] }
+      if (parts.length === 4 && parts[3] === 'combined') {
+        const resultClassId = new URLSearchParams(query).get('cls')
+        return { page, resultProjectId: parts[2], resultView: 'combined', ...(resultClassId ? { resultClassId } : {}) }
+      }
       if (parts.length === 4 && parts[3] === 'details') return { page, resultProjectId: parts[2], resultView: 'details' }
       if (parts[3] === 'cards' && (parts.length === 5 || parts.length === 6 && parts[5] === 'averages')) {
         const resultClassId = new URLSearchParams(query).get('cls')

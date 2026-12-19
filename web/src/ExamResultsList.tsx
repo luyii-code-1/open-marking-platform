@@ -19,7 +19,7 @@ const statusField: FilterField<Row> = {
 }
 const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
-export function ExamResultsList({ projectId, groupId, classId, averages, teacher }: { projectId?: string; groupId?: string; classId?: string; averages?: boolean; teacher?: boolean }) {
+export function ExamResultsList({ projectId, groupId, classId, averages, teacher, combined }: { projectId?: string; combined?: boolean; groupId?: string; classId?: string; averages?: boolean; teacher?: boolean }) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const projects = useResource<Row[]>('/analysis/exams', [])
@@ -50,8 +50,16 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
             <ListActionButton href={examResultsPath(!teacher && groupId ? projectId : undefined)}>{!teacher && groupId ? '返回考试总览' : '返回考试列表'}</ListActionButton>
             {project && !teacher && !groupId && <ListActionButton href={resultViewPath('details', project.id)}>查看全科成绩</ListActionButton>}
             {project && <strong>{project.name}</strong>}
+            {project && <ListActionButton href={combined ? examResultsPath(project.id) : resultViewPath('combined', project.id, classId)}>
+              {combined ? '查看单科成绩' : '查看总成绩'}
+            </ListActionButton>}
           </Space>
-          {project ? (
+          {project && combined ? (
+            <section aria-label="总成绩">
+              <div className="subject-results-heading"><h2>总成绩</h2></div>
+              <TeacherClassGradebook projectId={project.id} classId={classId} />
+            </section>
+          ) : project ? (
             <ExamScoreOverview key={project.id} projectId={project.id} detailsFirst={teacher} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
               renderCard={(card, cards) => (
                 <section>
@@ -87,9 +95,12 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
   )
 }
 
-function TeacherClassGradebook({ projectId, card, classId }: { projectId: string; card: Row; classId?: string }) {
+function TeacherClassGradebook({ projectId, card, classId }: { projectId: string; card?: Row; classId?: string }) {
+  const classPath = (id?: string) => card
+    ? examResultsPath(projectId, card.group_id, false, id)
+    : resultViewPath('combined', projectId, id)
   const options = useResource<{ classes: Row[] }>(
-    '/analysis/filter-options?' + new URLSearchParams({ group_id: card.group_id }),
+    '/analysis/filter-options?' + new URLSearchParams(card ? { group_id: card.group_id } : { project_id: projectId }),
     { classes: [] },
   )
   if (options.error) return <ErrorNotice error={options.error} retry={options.reload} />
@@ -98,10 +109,10 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
     String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true }) ||
     String(a.grade || '').localeCompare(String(b.grade || ''), 'zh-CN', { numeric: true }),
   )
-  if (!classes.length) return <Empty description="此科目暂无可查看的班级成绩" />
+  if (!classes.length) return <Empty description="此范围暂无可查看的班级成绩" />
   const selected = classes.find(cls => cls.id === classId)
   if (!selected) {
-    return <TeacherClassPicker classes={classes} projectId={projectId} groupId={card.group_id}
+    return <TeacherClassPicker classes={classes} classPath={classPath}
       unavailable={!!classId} />
   }
   return <>
@@ -109,7 +120,7 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
       <label className="subject-results-picker">
         <span>班级</span>
         <select value={selected.id} onChange={event => {
-          window.location.hash = examResultsPath(projectId, card.group_id, false, event.target.value || undefined)
+          window.location.hash = classPath(event.target.value || undefined)
         }}>
           <option value="">查看班级列表</option>
           {classes.map(cls => (
@@ -118,14 +129,13 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
         </select>
       </label>
     </div>
-    <Gradebook projectId={projectId} subjectId={card.subject_id} groupId={card.group_id} classId={selected.id} compact />
+    <Gradebook projectId={projectId} subjectId={card?.subject_id} groupId={card?.group_id} classId={selected.id} combined={!card} compact />
   </>
 }
 
-function TeacherClassPicker({ classes, projectId, groupId, unavailable }: {
+function TeacherClassPicker({ classes, classPath, unavailable }: {
   classes: Row[]
-  projectId: string
-  groupId: string
+  classPath: (id: string) => string
   unavailable: boolean
 }) {
   const [search, setSearch] = useState('')
@@ -159,7 +169,7 @@ function TeacherClassPicker({ classes, projectId, groupId, unavailable }: {
         <ul className="teacher-class-grid">
           {entries.map(cls => (
             <li key={cls.id}>
-              <a href={examResultsPath(projectId, groupId, false, cls.id)} className="teacher-class-link">
+              <a href={classPath(cls.id)} className="teacher-class-link">
                 <span>
                   <strong>{cls.name}</strong>
                   {!!cls.schools?.length && <small>{cls.schools.join(' · ')}</small>}
