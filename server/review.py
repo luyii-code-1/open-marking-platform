@@ -275,7 +275,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         overall_average = overall_stats['avg']
         can_arbitrate=bool(assignments and current['id'] in pools(assignments[-1])[1]) or personal.get('arbitration_total',0)>0
         return {
-            **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_arbitration_pending')},
+            **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_in_progress', 'pool_arbitration_pending')},
             'allocation_mode': alloc_mode,
             'scoring_mode': effective_q.get('scoring_mode', 'unified'),
             'split_items': effective_q.get('split_items', []),
@@ -283,6 +283,7 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
                 'pool_total': personal.get('pool_total', 0),
                 'pool_completed': personal.get('pool_completed', 0),
                 'pool_pending': personal.get('pool_pending', 0),
+                'pool_in_progress': personal.get('pool_in_progress', 0),
                 'pool_arbitration_pending': personal.get('pool_arbitration_pending', 0),
             } if alloc_mode == 'free' else {}),
             'can_arbitrate': can_arbitrate,
@@ -338,6 +339,7 @@ def allocation_summary(template_id:str,current=Depends(grade_admin)):
                     'pool_total': teachers[0].get('pool_total', 0),
                     'pool_completed': teachers[0].get('pool_completed', 0),
                     'pool_pending': teachers[0].get('pool_pending', 0),
+                    'pool_in_progress': teachers[0].get('pool_in_progress', 0),
                     'pool_arbitration_pending': teachers[0].get('pool_arbitration_pending', 0),
                 }
             from .review_pools import pool_has_scores
@@ -441,7 +443,7 @@ def apply_assignment_plan(plan: AssignmentPlan, current=Depends(admin)):
                 raise HTTPException(422, '请为双评题指定仲裁教师')
             preserved = {}
             if prev:
-                for key in ('question_ids', 'pool_name', 'scoring_mode', 'split_items', 'review_mode', 'threshold', 'threshold_inclusive'):
+                for key in ('question_ids', 'pool_name', 'scoring_mode', 'scoring_point_source', 'split_items', 'review_mode', 'threshold', 'threshold_inclusive'):
                     if key in prev:
                         preserved[key] = prev[key]
             value = {

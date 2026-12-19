@@ -62,3 +62,41 @@ def test_workflow_page_progress_ignores_superseded_pages():
     assert prog['exception_pages'] == 0
     assert set(prog['admitted_page_ids']) == {'p3', 'p4'}
     assert set(prog['excluded_page_ids']) == {'p1', 'p2'}
+
+
+def test_scoring_point_source_preserves_legacy_and_supports_off_template_and_custom():
+    from server.review_pools import pool_effective_config
+    template = {'id': 't', 'questions': [{
+        'id': 'q', 'number': 1, 'type': 'subjective', 'points': 2,
+        'scoring_points': [{'id': 'sp', 'label': '步骤', 'max_points': 2, 'step': .5}],
+    }]}
+    assignment = {'id': 'a', 'question_id': 'q', 'template_id': 't'}
+    assert pool_effective_config(template, assignment)['scoring_mode'] == 'split'
+    off = pool_effective_config(template, {**assignment, 'scoring_point_source': 'off'})
+    assert off['scoring_mode'] == 'unified' and off['split_items'] == []
+    inherited = pool_effective_config(template, {**assignment, 'scoring_point_source': 'template'})
+    assert inherited['split_items'][0]['label'] == '步骤'
+    items = [{'id': 'first', 'label': '第一步', 'max_points': 1, 'step': .5},
+             {'id': 'second', 'label': '第二步', 'max_points': 1, 'step': .5}]
+    customized = pool_effective_config(template, {**assignment, 'scoring_point_source': 'custom',
+                                                   'scoring_mode': 'split', 'split_items': items})
+    assert customized['split_items'] == items
+
+
+def test_free_progress_separates_active_claims_from_finished_reviews(monkeypatch):
+    class Connection:
+        def execute(self, *_):
+            return self
+
+        def fetchall(self):
+            return [('active', False, False), ('finished', False, True), ('expired', False, False)]
+
+    monkeypatch.setattr(allocation.time, 'time', lambda: 100)
+    monkeypatch.setattr(allocation, 'find', lambda *_args, **_kwargs: [
+        {'submission_id': 'active', 'user_id': 'a', 'status': 'claimed', 'expires_at': 120},
+        {'submission_id': 'finished', 'user_id': 'a', 'status': 'completed'},
+        {'submission_id': 'expired', 'user_id': 'b', 'status': 'claimed', 'expires_at': 80},
+    ])
+    assignment = {'allocation_mode': 'free', 'user_ids': ['a', 'b']}
+    rows = allocation._free_mode_progress(Connection(), 'template', 'question', assignment)
+    assert {(row['pool_total'], row['pool_completed'], row['pool_in_progress']) for row in rows} == {(3, 1, 1)}

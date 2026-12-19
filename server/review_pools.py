@@ -117,7 +117,7 @@ def pool_effective_config(template, assignment):
     if scoring_mode not in ('unified', 'split'):
         scoring_mode = 'unified'
     split_items = list(assignment.get('split_items') or []) if scoring_mode == 'split' else []
-    if scoring_mode == 'unified' or not split_items:
+    if assignment.get('scoring_point_source') != 'off' and (scoring_mode == 'unified' or not split_items):
         auto_items = _auto_split_items_for_members(members)
         if auto_items:
             scoring_mode = 'split'
@@ -294,6 +294,19 @@ def validate_pool_assignment(db, template, assignment):
     scoring_mode = assignment.get('scoring_mode', 'unified')
     if scoring_mode not in ('unified', 'split'):
         raise HTTPException(422, '给分方式无效')
+    source = assignment.get('scoring_point_source')
+    if source not in (None, 'off', 'template', 'custom'):
+        raise HTTPException(422, '分点给分来源无效')
+    if source == 'off':
+        scoring_mode = 'unified'
+    elif source == 'template':
+        items = _auto_split_items_for_members(members)
+        if not items:
+            raise HTTPException(422, '所选题目没有题卡得分点')
+        assignment['split_items'] = items
+        scoring_mode = 'split'
+    elif source == 'custom':
+        scoring_mode = 'split'
     assignment['scoring_mode'] = scoring_mode
 
     from .subject_sections import question_sections

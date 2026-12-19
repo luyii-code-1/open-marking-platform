@@ -41,5 +41,9 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(self.client.put(url,json={'revision':0,'request_retention_days':1}).status_code,409)
         self.assertEqual(self.client.put(url,json={'revision':1,'request_retention_days':30,'syslog':{}}).status_code,422)
         self.assertNotIn('/api/v1/system/logging/syslog/test',app.openapi()['paths'])
+        storage = self.client.get(url + '/storage')
+        self.assertEqual(storage.status_code, 200, storage.text)
+        self.assertEqual(storage.json()['request_retention_days'], 30)
+        self.assertIn('request_log', {row['relname'] for row in storage.json()['tables']})
         app.dependency_overrides[user]=lambda:{'id':self.actor['id'],'role':'teacher'}
         self.assertEqual(self.client.get(url).status_code,403)

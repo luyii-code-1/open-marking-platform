@@ -378,7 +378,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
 
 function StatusTag({ value }: { value: string }) {
   if (value === 'cached') return <Tag fill="outline">本机缓存</Tag>
-  if (value === 'pending_review') return <Tag color="warning">待复核</Tag>
+  if (value === 'archived') return <Tag>已归档</Tag>
   return value === 'completed' ? <Tag fill="outline">已结束</Tag> : <Tag color="primary">进行中</Tag>
 }
 
@@ -418,8 +418,8 @@ function MobileHome({
   )
   const { projects, cached } = withCachedProjects(catalog.data, workspace.records)
   const currentProject = projects.find(p => p.id === projectId)
-  const isInProgress = (p: ReviewProject & { recently_completed?: boolean }) =>
-    p.exam_status === 'in_progress' || p.exam_status === 'cached' || p.exam_status === 'pending_review' || (p.exam_status === 'completed' && !!p.recently_completed)
+  const isInProgress = (p: ReviewProject) =>
+    p.exam_status === 'in_progress' || p.exam_status === 'cached'
   const inProgressProjects = projects.filter(isInProgress)
   const firstActiveProject = inProgressProjects[0]
   const firstActivePath = !projectId && !workspace.offline && firstActiveProject && firstActiveProject.id !== localProjectId
@@ -488,11 +488,12 @@ function MobileHome({
   const counts = {
     in_progress: inProgressProjects.length,
     completed: projects.filter(p => p.exam_status === 'completed').length,
-    all: projects.length,
+    archived: projects.filter(p => p.exam_status === 'archived').length,
+    all: projects.filter(p => p.exam_status !== 'archived').length,
   }
   const term = search.trim().toLocaleLowerCase()
   const visible = projects
-    .filter(p => filter === 'all' || (filter === 'in_progress' ? isInProgress(p) : p.exam_status === filter))
+    .filter(p => (filter === 'all' && p.exam_status !== 'archived') || (filter === 'in_progress' ? isInProgress(p) : p.exam_status === filter))
     .filter(p => !term || `${p.name} ${p.subjects.join(' ')}`.toLocaleLowerCase().includes(term))
 
   return (
@@ -568,8 +569,9 @@ function MobileHome({
 
         <CapsuleTabs activeKey={filter} onChange={key => onFilter(key as ProjectFilter)}>
           <CapsuleTabs.Tab title={`进行中 (${counts.in_progress})`} key="in_progress" />
-          <CapsuleTabs.Tab title={`已结束 (${counts.completed})`} key="completed" />
+          <CapsuleTabs.Tab title={`已完成 (${counts.completed})`} key="completed" />
           <CapsuleTabs.Tab title={`全部 (${counts.all})`} key="all" />
+          <CapsuleTabs.Tab title={`已归档 (${counts.archived})`} key="archived" />
         </CapsuleTabs>
 
         {projects.length > 0 && (

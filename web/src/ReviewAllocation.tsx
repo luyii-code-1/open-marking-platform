@@ -1,3 +1,4 @@
+import { ReviewProgressBar } from './ReviewProgressBar'
 import { useEffect, useMemo, useState } from 'react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Tag, Typography } from 'antd'
@@ -128,6 +129,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
   const [defaultAllocationMode, setDefaultAllocationMode] = useState<'equal' | 'free'>('equal')
   const [switchingMode, setSwitchingMode] = useState(false)
   const [modalThreshold, setModalThreshold] = useState<number>(2)
+  const [scoringPointSource, setScoringPointSource] = useState<'off' | 'template' | 'custom'>('off')
   const [modalScoringMode, setModalScoringMode] = useState<'unified' | 'split'>('unified')
   const [modalSplitItems, setModalSplitItems] = useState<SplitItem[]>([])
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([])
@@ -293,7 +295,9 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
       ? existing.review_mode
       : ordered[0].review_mode
     const hasSp = ordered.some(q => !!q.scoring_points?.length)
-    const scoringMode: 'unified' | 'split' = existing?.scoring_mode === 'split' || hasSp ? 'split' : 'unified'
+    const source = existing?.scoring_point_source ?? (existing?.scoring_mode === 'split' ? 'custom' : hasSp ? 'template' : 'off')
+    const scoringMode = source === 'off' ? 'unified' : 'split'
+    setScoringPointSource(source)
     const existingSplit: SplitItem[] = Array.isArray(existing?.split_items) && existing.split_items.length >= 1
       ? existing.split_items.map((it: SplitItem) => ({ ...it }))
       : hasSp
@@ -394,6 +398,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
         arbitrator_weights: Object.fromEntries(arbIds.map(id => [id, existing?.arbitrator_weights?.[id] === 0 ? 0 : 1])),
         allocation_mode: modalAllocationMode,
         scoring_mode: modalScoringMode,
+        scoring_point_source: scoringPointSource,
         ...(modalScoringMode === 'split' ? { split_items: modalSplitItems } : {}),
         ...(qids.length > 1 ? { review_mode: modalReviewMode, threshold: modalThreshold, threshold_inclusive: false } : {}),
       }
@@ -428,9 +433,6 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
     question_id: q.question_id,
     pool_label: q.pool_label,
     allocation_mode: q.allocation_mode || teacher.allocation_mode || 'equal',
-    pool_total: q.pool_total ?? teacher.pool_total,
-    pool_completed: q.pool_completed ?? teacher.pool_completed,
-    pool_pending: q.pool_pending ?? teacher.pool_pending,
     ordinaryDone: Math.max(0, teacher.ordinary_completed - (teacher.ordinary_regrade_pending || 0)),
     arbitrationDone: Math.max(0, teacher.arbitration_completed - (teacher.arbitration_regrade_pending || 0)),
     regradePending: (teacher.ordinary_regrade_pending || 0) + (teacher.arbitration_regrade_pending || 0),
@@ -612,6 +614,18 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
           ]}
         />
         <div>
+          {summary.data.some(q => q.allocation_mode === 'free') && (
+            <Card size="small" title="自由阅卷共享池" style={{ marginBottom: 12 }}>
+              <Table<Row> rowKey="question_id" dataSource={summary.data.filter(q => q.allocation_mode === 'free')}
+                pagination={false} columnChooser={false} exportable={false} columns={[
+                  { title: '题目', dataIndex: 'pool_label' },
+                  { title: '共享进度', render: (_, row) => <ReviewProgressBar total={row.pool_total || 0}
+                    done={row.pool_completed || 0} active={row.pool_in_progress} /> },
+                  { title: '待领取', render: (_, row) => Math.max(0, (row.pool_pending || 0) - (row.pool_in_progress || 0)) },
+                  { title: '待仲裁', dataIndex: 'pool_arbitration_pending' },
+                ]} />
+            </Card>
+          )}
           <Space wrap style={{ marginBottom: 12 }}>
             <Typography.Text strong>教师任务与进度</Typography.Text>
             <Select
@@ -646,7 +660,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
               {
                 title: '阅卷',
                 render: (_, r) => r.allocation_mode === 'free'
-                  ? `已批 ${r.ordinaryDone} 份（全题 ${r.pool_completed ?? 0} / ${r.pool_total ?? 0}）`
+                  ? `已批 ${r.ordinaryDone} 份`
                   : `${r.ordinaryDone} / ${r.ordinary_total} 份`,
               },
               {
@@ -659,12 +673,7 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
               {
                 title: '进度',
                 render: (_, r) => {
-                  if (r.allocation_mode === 'free') {
-                    const total = r.pool_total || 0
-                    const done = r.pool_completed || 0
-                    const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done / total * 1000) / 10) : 0
-                    return <Progress percent={percent} size="small" style={{ minWidth: 140 }} />
-                  }
+                  if (r.allocation_mode === 'free') return '共享池'
                   const total = r.ordinary_total + r.arbitration_total
                   const done = r.ordinaryDone + r.arbitrationDone
                   const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done / total * 1000) / 10) : 0
@@ -709,8 +718,14 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
                   setModalReviewMode(nextMembers[0].review_mode)
                   setModalThreshold(nextMembers[0].threshold ?? 2)
                 }
-                if (modalScoringMode === 'split' && nextMembers.length > 1) {
-                  setModalSplitItems(makeSplitFromQuestions(nextMembers))
+                if (scoringPointSource === 'template') {
+                  if (nextMembers.some(q => q.scoring_points?.length)) setModalSplitItems(makeSplitFromScoringPoints(nextMembers))
+                  else {
+                    setScoringPointSource('off')
+                    setModalScoringMode('unified')
+                  }
+                } else if (modalScoringMode === 'split') {
+                  setModalSplitItems(nextMembers.length > 1 ? makeSplitFromQuestions(nextMembers) : makeSplitFromGroupItems(nextMembers))
                 }
               }}
               options={questions.map(q => ({
@@ -753,26 +768,28 @@ export function ReviewAllocation({ templateId, frozen, systemAdmin = false, onOp
             )}
             <Radio.Group
               disabled={editingScoringLocked}
-              value={modalScoringMode}
+              value={scoringPointSource}
               onChange={e => {
-                const nextMode = e.target.value as 'unified' | 'split'
-                setModalScoringMode(nextMode)
-                if (nextMode === 'split' && modalSplitItems.length < 2) {
-                  setModalSplitItems(
-                    modalMembers.length > 1
-                      ? makeSplitFromQuestions(modalMembers)
-                      : makeSplitFromGroupItems(modalMembers),
-                  )
+                const source = e.target.value as 'off' | 'template' | 'custom'
+                setScoringPointSource(source)
+                setModalScoringMode(source === 'off' ? 'unified' : 'split')
+                if (source === 'template') setModalSplitItems(makeSplitFromScoringPoints(modalMembers))
+                if (source === 'custom' && modalSplitItems.length < 2 && !modalSplitItems.some(item => item.scoring_point_id)) {
+                  setModalSplitItems(modalMembers.length > 1 ? makeSplitFromQuestions(modalMembers) : makeSplitFromGroupItems(modalMembers))
                 }
               }}
               options={[
-                { label: '统一给分（1 个总分框）', value: 'unified' },
-                { label: '独立分项给分（多个给分框，可灵活组合）', value: 'split' },
+                { label: '关闭', value: 'off' },
+                ...(modalMembers.some(q => q.scoring_points?.length) ? [{ label: '使用题卡设置', value: 'template' }] : []),
+                { label: '自定义设置', value: 'custom' },
               ]}
             />
           </Form.Item>
 
-          {modalScoringMode === 'split' && (
+          {scoringPointSource === 'template' && (
+            <Alert type="info" style={{ marginBottom: 12 }} message={modalSplitItems.map(item => `${item.label} ${item.max_points} 分`).join(' · ')} />
+          )}
+          {scoringPointSource === 'custom' && (
             <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 12, marginBottom: 16 }}>
               <Space wrap style={{ justifyContent: 'space-between', width: '100%', marginBottom: 10 }}>
                 <Space wrap size={6}>

@@ -87,35 +87,68 @@ def test_archive_pdf_assets_release_guards_lazy_access_and_restore(tmp_path,monk
         with db.connect() as connection:assert db.get(connection,task['id'],'tasks')['score_cents']==800
 
 
-def test_remote_release_partial_retry_and_archive_fallback(tmp_path,monkeypatch):
-    monkeypatch.setattr(db,'ROOT',tmp_path)
-    monkeypatch.setenv('OMP_STORAGE','s3');monkeypatch.setenv('OMP_S3_BUCKET','test')
-    remote={};failures=set();deleted=[]
+def test_browser_archive_requires_verified_objects_and_preserves_local_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'ROOT', tmp_path)
+    monkeypatch.setenv('OMP_STORAGE', 's3')
+    monkeypatch.setenv('OMP_S3_BUCKET', 'test')
+    monkeypatch.setenv('OMP_TASK_MODE', 'celery')
+    monkeypatch.setattr(jobs.run, 'apply_async', lambda *args, **kwargs: None)
+    remote = {}
+    failures = set()
+
     class S3:
-        def upload_file(self,path,bucket,key):remote[key]=open(path,'rb').read()
-        def delete_object(self,**kwargs):
-            key=kwargs['Key']
-            if key in failures:failures.remove(key);raise OSError('temporary failure')
-            remote.pop(key,None);deleted.append(key)
-        def download_file(self,bucket,key,target):
+        def upload_file(self, path, bucket, key):
+            from pathlib import Path
+            remote[key] = Path(path).read_bytes()
+
+        def delete_object(self, **kwargs):
+            key = kwargs['Key']
+            if key in failures:
+                failures.remove(key)
+                raise OSError('temporary failure')
+            remote.pop(key, None)
+
+        def download_file(self, bucket, key, target):
             from pathlib import Path
             Path(target).write_bytes(remote[key])
-    monkeypatch.setattr(storage.Storage,'s3',lambda self:S3())
+
+    monkeypatch.setattr(storage.Storage, 's3', lambda self: S3())
     with TestClient(app) as client:
-        headers,project,page,task,template,asset,content=seed(client,tmp_path)
-        for suffix in ('.image','.png'):storage.mirror('pages/'+page['id']+suffix,project['id'])
+        headers, project, page, task, *_ = seed(client, tmp_path)
+        for suffix in ('.image', '.png'):
+            storage.mirror('pages/' + page['id'] + suffix, project['id'])
+        assert len(remote) == 2
+        project_url = f"/api/v1/projects/{project['id']}"
+        url = project_url + '/browser-archive'
+        response = client.post(url, headers=headers)
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert len(plan['files']) == 2
+        body = {'plan_id': plan['id'], 'confirm': True}
+        assert client.post(project_url + '/release-jobs', json=body, headers=headers).status_code == 409
+        assert client.post(url + '/confirm', json={**body, 'files': {}}, headers=headers).status_code == 409
+        assert len(remote) == 2
+        files = {}
+        for entry in plan['files']:
+            asset = client.get(f"{url}/{plan['id']}/objects/{entry['remote_id']}", headers=headers)
+            assert asset.status_code == 200, asset.text
+            files[entry['remote_id']] = hashlib.sha256(asset.content).hexdigest()
+            assert files[entry['remote_id']] == entry['sha256']
         failures.add(next(iter(remote)))
-        archive=client.post(f"/api/v1/projects/{project['id']}/archive",headers=headers).json()
-        base=f"/api/v1/projects/{project['id']}"
-        plan=client.post(base+'/release-preview',json={'archive_id':archive['id'],'mode':'all'},headers=headers).json()
-        assert plan['remote_files']==2
-        body={'plan_id':plan['id'],'confirm':True}
-        partial=client.post(base+'/release',json=body,headers=headers)
-        assert partial.status_code==200 and partial.json()['status']=='partial' and len(partial.json()['failed'])==1
-        retry=client.post(base+'/release',json=body,headers=headers)
-        assert retry.json()['status']=='completed' and not remote
-        assert storage.materialize('pages/'+page['id']+'.image').read_bytes()==content
-        assert len(deleted)==2
+        queued = client.post(url + '/confirm', json={**body, 'files': files}, headers=headers)
+        assert queued.status_code == 202, queued.text
+        jobs.execute(queued.json()['id'])
+        first = client.get('/api/v1/jobs/' + queued.json()['id'], headers=headers).json()
+        assert first['result']['status'] == 'partial' and len(remote) == 1
+        retry = client.post(project_url + '/release-jobs', json=body, headers=headers)
+        assert retry.status_code == 202, retry.text
+        jobs.execute(retry.json()['id'])
+        result = client.get('/api/v1/jobs/' + retry.json()['id'], headers=headers).json()
+        assert result['result']['status'] == 'completed' and not remote
+        assert (tmp_path / 'pages' / (page['id'] + '.image')).is_file()
+        assert (tmp_path / 'pages' / (page['id'] + '.png')).is_file()
+        with db.connect() as connection:
+            assert db.get(connection, task['id'], 'tasks')['score_cents'] == 800
 
 
 def test_durable_storage_jobs_deduplicate_and_recover_without_duplicate_archive(tmp_path,monkeypatch):
@@ -209,22 +242,22 @@ def test_archive_commit_is_fenced_after_worker_ownership_changes(tmp_path,monkey
         assert not (tmp_path/'archives'/(queued['payload']['new_archive_id']+'.zip')).exists()
 
 
-def test_sync_release_serializes_package_delete_through_unlink(tmp_path, monkeypatch):
-    from server import archive, file_management, release
+def test_sync_release_holds_project_file_lock_through_unlink(tmp_path, monkeypatch):
+    from server import archive, release
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         _, project, page, task, _, _, content = seed(client, tmp_path)
         current = {'id':task['user_id']}
         saved = archive.create(project['id'], current['id'])
         plan = release.prepare(project['id'], {'archive_id':saved['id']}, current)
-        deletion = {'confirm':True, 'sha256':saved['sha256']}
         verify = release.verify
         attempts = []
 
         def interleave(*args):
             result = verify(*args)
             with pytest.raises(HTTPException) as caught:
-                file_management.delete_package(saved['id'], deletion, current)
+                with archive.file_operation(project['id']):
+                    pytest.fail('release must hold the project file lock')
             attempts.append(caught.value.status_code)
             return result
 
@@ -232,14 +265,11 @@ def test_sync_release_serializes_package_delete_through_unlink(tmp_path, monkeyp
         body = {'plan_id':plan['id'], 'confirm':True}
         assert release.execute_release(project['id'], body, current)['status'] == 'completed'
         assert attempts == [409]
-        with pytest.raises(HTTPException) as caught:
-            file_management.delete_package(saved['id'], deletion, current)
-        assert caught.value.status_code == 409
         for suffix in ('.image','.png'):
             relative = 'pages/' + page['id'] + suffix
             assert not storage.local_path(relative).exists()
             assert storage.materialize(relative).read_bytes() == content
-        assert file_management.delete_package(saved['id'], deletion, current)['deleted']
+        assert archive.package_path(saved['id']).exists()
         assert release.execute_release(project['id'], body, current)['status'] == 'completed'
         assert all((tmp_path/'pages'/(page['id']+suffix)).is_file() for suffix in ('.image','.png'))
 

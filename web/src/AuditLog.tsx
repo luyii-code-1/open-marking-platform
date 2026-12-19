@@ -420,11 +420,12 @@ export function AuditLog({ objectId = '' }: { objectId?: string }) {
 
   return (
     <Card
-      title="综合日志与操作记录查询"
+      title="日志查询"
       extra={
-        <Button onClick={() => void (view === 'user_agents' ? uaResource.reload() : resource.reload())}>
-          刷新
-        </Button>
+        <Space wrap>
+          <Button href="#/settings/logging">存储与保留策略</Button>
+          <Button onClick={() => void (view === 'user_agents' ? uaResource.reload() : resource.reload())}>刷新</Button>
+        </Space>
       }
     >
       <Space direction="vertical" style={{ width: '100%' }} size="small">
@@ -434,15 +435,19 @@ export function AuditLog({ objectId = '' }: { objectId?: string }) {
           buttonStyle="solid"
           size="small"
           onChange={e => {
-            setView(e.target.value as LogView)
+            const next = e.target.value as LogView
+            setView(next)
+            const nextFilters = { ...emptyFilters, object_id: next === 'review' ? objectId : '' }
+            setDraft(nextFilters)
+            setApplied(nextFilters)
             resetPage()
           }}
           options={[
             { label: '业务审计', value: 'audit' },
             { label: '阅卷操作', value: 'review' },
-            { label: 'HTTP 访问与 UA', value: 'requests' },
-            { label: '扫描客户端日志', value: 'scanner' },
-            { label: '用户终端与 UA', value: 'user_agents' },
+            { label: 'HTTP 访问', value: 'requests' },
+            { label: '扫描诊断', value: 'scanner' },
+            { label: '账号终端', value: 'user_agents' },
           ]}
         />
 

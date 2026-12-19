@@ -64,7 +64,7 @@ function QuestionProgress({ groupId }: { groupId: string }) {
   ]} locale={{ emptyText: '本题卡无需主观评阅或尚未设置题目' }} /></>
 }
 
-export function ExamReviewProgress({ projectId, admin = false, onProject }: { projectId?: string; admin?: boolean; onProject?: (id: string) => void }) {
+export function ExamReviewProgress({ projectId, admin = false, onProject, embedded }: { projectId?: string; admin?: boolean; onProject?: (id: string) => void; embedded?: boolean }) {
   const [subject, setSubject] = useState(''), [grade, setGrade] = useState(''), [page, setPage] = useState(1)
   const [query, setQuery] = useState(''), [expanded, setExpanded] = useState<React.Key[]>([])
   useEffect(() => { setSubject(''); setGrade(''); setPage(1); setExpanded([]) }, [projectId])
@@ -72,16 +72,21 @@ export function ExamReviewProgress({ projectId, admin = false, onProject }: { pr
   const data = useMonitor(projectId ? `/review-monitor/progress?${params}` : null), summary = data.data.summary
   function select(id: string) { if (onProject) onProject(id); else window.location.hash = examProgressPath(id) }
   return <Space direction="vertical" size={16} style={{ width: '100%' }}>
-    <Space wrap><Button icon={<ArrowLeftOutlined />} onClick={() => { window.location.hash = admin ? examPath({ projectId }) : markingPath(projectId) }}>返回{admin ? '考试项目' : '阅卷中心'}</Button>
-      <Typography.Title level={3} style={{ margin: 0 }}>阅卷进度{data.data.project ? ` · ${data.data.project.name}` : ''}</Typography.Title></Space>
-    <Card><Space wrap><ProjectSelect value={projectId} onChange={select} />
+    {!embedded && <Space wrap><Button icon={<ArrowLeftOutlined />} onClick={() => { window.location.hash = admin ? examPath({ projectId }) : markingPath(projectId) }}>返回{admin ? '考试项目' : '阅卷中心'}</Button>
+      <Typography.Title level={3} style={{ margin: 0 }}>阅卷进度{data.data.project ? ` · ${data.data.project.name}` : ''}</Typography.Title></Space>}
+    <Card><Space wrap>{!embedded && <ProjectSelect value={projectId} onChange={select} />}
       <Select allowClear aria-label="科目" placeholder="全部科目" value={subject || undefined} options={data.data.subjects || []} style={{ minWidth: 130 }} onChange={v => { setSubject(v || ''); setPage(1); setExpanded([]) }} />
       <Select allowClear aria-label="年级" placeholder="全部年级" value={grade || undefined} options={data.data.grades || []} style={{ minWidth: 130 }} onChange={v => { setGrade(v || ''); setPage(1); setExpanded([]) }} />
       <Input.Search aria-label="查找题卡" placeholder="查找题卡" allowClear onSearch={v => { setQuery(v); setPage(1); setExpanded([]) }} style={{ width: 180 }} />
       <Button onClick={data.reload} disabled={!projectId} loading={data.loading}>刷新</Button><Updated stamp={data.data.updated_at} /></Space></Card>
     {!projectId ? <Empty description="选择考试项目查看阅卷进度" /> : <>
       <ErrorNotice error={data.error} retry={data.reload} />
-      <Card><Totals values={[
+      <Card><Space wrap size={20} style={{ marginBottom: 18 }}>
+        <Progress type="circle" size={76} percent={summary.percent || 0} strokeColor="#1677ff" />
+        <div><Typography.Text strong>全卷结分进度</Typography.Text><br />
+          <Typography.Text type="secondary">{summary.completed || 0} / {summary.eligible || 0} 份有效答卷</Typography.Text>
+        </div>
+      </Space><Totals values={[
         ['应考份次', summary.expected], ['未扫描', summary.unscanned], ['已入库', summary.scanned], ['已结分', summary.completed], ['待评答卷', summary.pending], ['异常暂停', (summary.paused ?? 0) + (summary.scan_exceptions ?? 0)],
       ]} /><Space wrap style={{ marginTop: 16 }}><Typography.Text>待入库 {summary.pending_scan ?? 0}（其中待核查 {summary.scan_exceptions ?? 0}） · 缺考 {summary.absent ?? 0} · 待仲裁 {summary.arbitration_pending ?? 0} · 待回评 {summary.regrade_pending ?? 0}</Typography.Text>
         {!!summary.unknown_roster && <Typography.Text type="warning">{summary.unknown_roster} 个题卡未配置应考名单</Typography.Text>}</Space>

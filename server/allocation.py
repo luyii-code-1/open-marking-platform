@@ -361,6 +361,8 @@ def _free_mode_progress(db, template_id, question_id, assignment, user_id=None, 
     finalized_ids = {r[0] for r in ready_rows if r[2] or r[1]}
 
     tasks = find(db, 'tasks', template_id=template_id, question_id=question_id)
+    claims_by_sub: dict[str, set[str]] = {}
+    now = time.time()
     ord_done_by_sub: dict[str, set[str]] = {}
     blocked_by_sub: dict[str, set[str]] = {}
     ord_done_by_user: dict[str, set[str]] = {}
@@ -373,6 +375,8 @@ def _free_mode_progress(db, template_id, question_id, assignment, user_id=None, 
         uid = task.get('user_id')
         status = task.get('status')
         rnd = task.get('review_round')
+        if status == 'claimed' and rnd != 3 and (task.get('expires_at') or 0) > now:
+            claims_by_sub.setdefault(sid, set()).add(uid)
         if status == 'completed':
             blocked_by_sub.setdefault(sid, set()).add(uid)
             if rnd == 3:
@@ -388,6 +392,10 @@ def _free_mode_progress(db, template_id, question_id, assignment, user_id=None, 
     pool_total = len(active_ids) * slots
     pool_completed = sum(min(slots, len(ord_done_by_sub.get(sid, ()))) for sid in active_ids)
     pool_pending = max(0, pool_total - pool_completed)
+    pool_in_progress = sum(
+        min(max(0, slots - len(ord_done_by_sub.get(sid, ()))), len(claims_by_sub.get(sid, ())))
+        for sid in active_ids - finalized_ids
+    )
     arb_subs = [
         sid for sid in active_ids
         if review_mode == 'double' and sid not in finalized_ids and len(ord_done_by_sub.get(sid, ())) >= 2
@@ -431,6 +439,7 @@ def _free_mode_progress(db, template_id, question_id, assignment, user_id=None, 
             'pool_total': pool_total,
             'pool_completed': pool_completed,
             'pool_pending': pool_pending,
+            'pool_in_progress': pool_in_progress,
             'pool_arbitration_pending': pool_arb_pending,
         })
     return records

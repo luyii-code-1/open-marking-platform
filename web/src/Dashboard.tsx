@@ -203,13 +203,10 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   const progressError = canViewActivity ? activityError : managerExams.error
   const progressLoading = canViewActivity ? activityLoading : managerExams.loading
   const reloadProgress = canViewActivity ? reloadActivity : managerExams.reload
-  const activeExams = [
-    ...progressExams.filter(e => e.exam_status === 'pending_review'),
-    ...progressExams.filter(e => e.exam_status === 'in_progress'),
-  ]
+  const activeExams = progressExams.filter(e => e.exam_status === 'in_progress')
   const teacherOngoingExams = !admin
     ? teacherReviewProjects.data.filter(
-        p => p.exam_status === 'in_progress' || p.exam_status === 'pending_review' || Number(p.pending_count || 0) > 0,
+        p => p.exam_status === 'in_progress',
       )
     : []
   const ongoingList = admin ? activeExams : teacherOngoingExams

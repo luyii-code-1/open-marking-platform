@@ -7,6 +7,7 @@ import { ErrorNotice } from './EntityTable'
 import { useFileJobs } from './FileJobs'
 import { downloadArchive, request, send, useResource, type Row } from './api'
 import { readExamContext, rememberExamContext } from './examNavigation'
+import { saveObjectArchive, verifySavedArchive, type ObjectArchivePlan } from './objectArchive'
 import { useAction } from './useAction'
 
 const bytes = (value: number) => (value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`)
@@ -30,7 +31,6 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
   const archives = useResource<Row[]>('/archives', [])
   const [selectedProject, setSelectedProject] = useState(() => projectId || readExamContext().projectId || '')
   const project = projectId || selectedProject
-  const [mode, setMode] = useState('all')
   const [plan, setPlan] = useState<Row | null>(null)
   const [outcome, setOutcome] = useState<any>(null)
   const { message } = App.useApp()
@@ -57,16 +57,20 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
   }, [projectId, projects.loaded, archives.loaded, selectedProject, projectExists])
 
   const usage = useResource<any>(effectiveProject ? `/projects/${effectiveProject}/files` : null, null)
-  const [deleting, setDeleting] = useState<any>(null)
   const jobs = useFileJobs(effectiveProject)
   const action = useAction()
-  const busy = action.busy
+  const [objectPlan, setObjectPlan] = useState<ObjectArchivePlan | null>(null)
+  const [objectHashes, setObjectHashes] = useState<Record<string, string> | null>(null)
+  const [archiveStage, setArchiveStage] = useState('')
+  const busy = action.busy || !!archiveStage
   const [acknowledged, setAcknowledged] = useState(false)
   const purged = !!projects.data.find(p => p.id === effectiveProject)?.scans_purged
 
   useEffect(() => {
     setPlan(null)
     setOutcome(null)
+    setObjectPlan(null)
+    setObjectHashes(null)
     setAcknowledged(false)
   }, [effectiveProject])
 
@@ -87,6 +91,11 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
     } else if (job.kind === 'release-project') {
       void request<Row>(`/release-plans/${job.payload.plan_id}`)
         .then(value => {
+          if (value.action === 'browser-archive') {
+            if (job.result?.status === 'completed') message.success(`已清理 ${job.result.released_files} 个远端对象`)
+            else message.warning('部分远端对象未清理，请查看文件任务结果')
+            return
+          }
           setPlan(value)
           setOutcome(job.result)
         })
@@ -115,15 +124,40 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
     await enqueue('archive', `/projects/${effectiveProject}/archive-jobs`)
   }
 
-  async function preview(id: string, targetProject = effectiveProject) {
-    if (!targetProject) return
-    setOutcome(null)
-    await enqueue(`preview:${id}`, `/projects/${targetProject}/release-preview-jobs`, { archive_id: id, mode })
+  async function archiveObjects() {
+    setArchiveStage('准备浏览器归档')
+    setObjectPlan(null)
+    setObjectHashes(null)
+    try {
+      const filename = projectName(effectiveProject).replace(/[\\/:*?"<>|]/g, '-') + '-对象归档.zip'
+      setObjectPlan(await saveObjectArchive(effectiveProject, filename, setArchiveStage))
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) message.error((error as Error).message)
+    } finally {
+      setArchiveStage('')
+    }
   }
 
-  async function previewPurge() {
-    setOutcome(null)
-    await enqueue('purge-preview', `/projects/${effectiveProject}/release-preview-jobs`, { action: 'purge', mode: 'all' })
+  async function verifyObjects(file?: File) {
+    if (!file || !objectPlan) return
+    setObjectHashes(null)
+    setArchiveStage('准备校验 ZIP')
+    try {
+      setObjectHashes(await verifySavedArchive(file, objectPlan, setArchiveStage))
+    } catch (error) {
+      message.error((error as Error).message)
+    } finally {
+      setArchiveStage('')
+    }
+  }
+
+  async function releaseObjects() {
+    if (!objectPlan || !objectHashes || busy) return
+    await enqueue('release', `/projects/${effectiveProject}/browser-archive/confirm`, {
+      plan_id: objectPlan.id, files: objectHashes, confirm: true,
+    })
+    setObjectPlan(null)
+    setObjectHashes(null)
   }
 
   async function release() {
@@ -185,27 +219,12 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
             {!projectDeleted && (
               <>
                 <Button type="primary" loading={action.pending === 'archive'} disabled={busy || !effectiveProject || jobs.active || purged} onClick={create}>
-                  生成项目归档
+                  生成可下载项目包
                 </Button>
-                <Select
-                  aria-label="释放范围"
-                  style={{ width: 240, maxWidth: '100%' }}
-                  disabled={busy || purged}
-                  value={mode}
-                  onChange={setMode}
-                  options={[
-                    { label: '释放本地及远端扫描文件', value: 'all' },
-                    { label: '仅释放本地活动扫描文件', value: 'local' },
-                  ]}
-                />
-                <Button
-                  danger
-                  disabled={busy || !effectiveProject || jobs.active || purged}
-                  loading={action.pending === 'purge-preview'}
-                  onClick={previewPurge}
-                >
-                  直接清理扫描文件
+                <Button disabled={busy || !effectiveProject || jobs.active || purged} loading={!!archiveStage} onClick={archiveObjects}>
+                  浏览器打包对象存储
                 </Button>
+                {archiveStage && <span role="status">{archiveStage}</span>}
               </>
             )}
             <Button disabled={busy} loading={archives.loading || projects.loading} onClick={refreshAll}>
@@ -214,7 +233,7 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
           </Space>
 
           {!effectiveProject && (
-            <Alert type="info" showIcon message="请选择上方考试项目以核算空间、生成归档、预览释放或清理扫描文件；下方展示已有归档记录。" />
+            <Alert type="info" showIcon message="选择考试项目查看文件用量或下载归档。" />
           )}
           {purged && <Alert type="info" showIcon message="本考试扫描文件已清理，成绩查询、统计与导出保留。已有归档仍可下载。" />}
           {projectDeleted && <Alert type="info" showIcon message="原考试项目已删除，已有归档保留，可在此下载。" />}
@@ -359,16 +378,6 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
                     </Button>
                     {!rowDeleted && (
                       <>
-                        <Button
-                          disabled={busy || jobs.active || rowDeleted || rowPurged}
-                          loading={action.pending === `preview:${row.id}`}
-                          onClick={() => {
-                            if (!project) setProject(row.project_id)
-                            void preview(row.id, row.project_id)
-                          }}
-                        >
-                          预览释放
-                        </Button>
                         <Popconfirm
                           title="从此归档恢复扫描文件？"
                           description="逐项校验；现有文件与归档不一致时不会覆盖，当前评分记录保留。"
@@ -383,19 +392,6 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
                         </Popconfirm>
                       </>
                     )}
-                    <Button
-                      danger
-                      disabled={busy || jobs.active}
-                      onClick={async () => {
-                        try {
-                          setDeleting(await send(`/archives/${row.id}/delete-preview`))
-                        } catch (e) {
-                          message.error((e as Error).message)
-                        }
-                      }}
-                    >
-                      删除归档包
-                    </Button>
                   </Space>
                 )
               },
@@ -405,49 +401,26 @@ export function ArchiveManager({ projectId }: { projectId?: string }) {
       </Card>
 
       <Modal
-        title="核对归档包删除"
-        open={!!deleting}
-        onCancel={() => !busy && setDeleting(null)}
-        confirmLoading={action.pending === 'delete-archive'}
-        okText="确认删除归档包"
-        cancelText="取消"
-        okButtonProps={{ danger: true, disabled: !deleting }}
-        cancelButtonProps={{ disabled: busy }}
-        maskClosable={!busy}
-        onOk={async () => {
-          if (!deleting) return
-          await action.run('delete-archive', async () => {
-            try {
-              await send(`/archives/${deleting.id}/package`, { confirm: true, sha256: deleting.sha256 }, 'DELETE')
-              setDeleting(null)
-              await Promise.all([archives.reload(), usage.reload()])
-              message.success('归档包已删除')
-            } catch (e) {
-              message.error((e as Error).message)
-            }
-          })
-        }}
+        title="校验对象归档"
+        open={!!objectPlan}
+        onCancel={() => !busy && setObjectPlan(null)}
+        maskClosable={false}
+        okText="确认清理远端对象"
+        cancelText="稍后处理"
+        okButtonProps={{ danger: true, disabled: !objectHashes || busy || jobs.active }}
+        onOk={releaseObjects}
       >
-        {deleting && (
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            <Alert
-              type="warning"
-              showIcon
-              message="删除后将移除该归档 ZIP 包"
-              description="评分和成绩保留；若当前考试仍依赖此归档进行原卷回取，需先恢复或清理原卷。"
-            />
-            <Descriptions
-              size="small"
-              column={1}
-              bordered
-              items={[
-                { label: '所属考试', children: projectName(deleting.project_id) },
-                { label: '释放大小', children: <span className="numeric-cell">{bytes(deleting.size || 0)}</span> },
-                { label: 'SHA-256 摘要', children: deleting.sha256 ? <Typography.Text code>{deleting.sha256}</Typography.Text> : '—' },
-              ]}
-            />
-          </Space>
-        )}
+        <Space direction="vertical">
+          <Alert type="info" showIcon message="选取刚保存的 ZIP 文件。校验全部对象后可清理云端副本。考试记录和本地文件保留。" />
+          <input type="file" accept=".zip,application/zip" aria-label="选择已保存的 ZIP" disabled={busy}
+            onChange={event => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              void verifyObjects(file)
+            }} />
+          {archiveStage && <span role="status">{archiveStage}</span>}
+          {objectHashes && <Alert type="success" showIcon message={`已校验 ${Object.keys(objectHashes).length} 个对象`} />}
+        </Space>
       </Modal>
 
       <Modal

@@ -26,6 +26,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
   const exams = useMemo(() => [...projects.data].sort((a, b) =>
     examStatusMeta(a.exam_status).order - examStatusMeta(b.exam_status).order || (b.created_at || 0) - (a.created_at || 0)
   ), [projects.data])
+  const listedExams = status === 'archived' ? exams : exams.filter(exam => exam.exam_status !== 'archived')
   const project = exams.find(exam => exam.id === projectId)
   return (
     <>
@@ -34,7 +35,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
         <div className="results-list-toolbar"><Input.Search aria-label="搜索考试" placeholder="搜索考试名称或学校" allowClear value={search} onChange={event => setSearch(event.target.value)} /><Select aria-label="考试状态" placeholder="全部状态" allowClear value={status || undefined} onChange={value => setStatus(value || '')} options={statusField.options} /><ListActionButton onClick={projects.reload} loading={projects.loading}>刷新</ListActionButton></div>
         {projects.loading && !projects.loaded && <Card loading aria-label="正在加载考试" />}
         <div className="results-exam-grid" aria-busy={projects.loading}>
-          {exams.filter(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))).map(exam => <Card key={exam.id} className="results-exam-card">
+          {listedExams.filter(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))).map(exam => <Card key={exam.id} className="results-exam-card">
             <Tag color={examStatusMeta(exam.exam_status).color}>{examStatusMeta(exam.exam_status).label}</Tag>
             <h2><a href={examResultsPath(exam.id)}><ExamName name={exam.name} id={exam.id} /></a></h2>
             <p>{(exam.school_tags || []).join(' · ') || '考试成绩'}</p>
@@ -42,7 +43,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
             <ListActionButton href={examResultsPath(exam.id)}>查看成绩 →</ListActionButton>
           </Card>)}
         </div>
-        {!projects.loading && !exams.some(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))) && !projects.error && <Empty description={search || status ? '没有匹配的考试，请调整搜索或筛选条件' : '暂无可查看的考试'} />}
+        {!projects.loading && !listedExams.some(exam => (!status || exam.exam_status === status) && (!search.trim() || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))) && !projects.error && <Empty description={search || status ? '没有匹配的考试，请调整搜索或筛选条件' : '暂无可查看的考试'} />}
       </>}
       {projectId && (
         <div>
@@ -57,7 +58,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
           {project && combined ? (
             <section aria-label="总成绩">
               <div className="subject-results-heading"><h2>总成绩</h2></div>
-              <TeacherClassGradebook projectId={project.id} classId={classId} />
+              <TeacherClassGradebook teacher={teacher} projectId={project.id} classId={classId} />
             </section>
           ) : project ? (
             <ExamScoreOverview key={project.id} projectId={project.id} detailsFirst={teacher} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
@@ -84,7 +85,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
                     </ListActionButton>
                   </div>
                   {averages ? <SingleSubjectOverview key={card.group_id} groupId={card.group_id} title="班均分与统计" />
-                    : teacher ? <TeacherClassGradebook key={card.group_id} projectId={project.id} card={card} classId={classId} />
+                    : teacher ? <TeacherClassGradebook teacher key={card.group_id} projectId={project.id} card={card} classId={classId} />
                       : <Gradebook key={card.group_id} projectId={project.id} subjectId={card.subject_id} groupId={card.group_id} compact />}
                 </section>
               )} />
@@ -95,7 +96,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
   )
 }
 
-function TeacherClassGradebook({ projectId, card, classId }: { projectId: string; card?: Row; classId?: string }) {
+function TeacherClassGradebook({ projectId, card, classId, teacher }: { projectId: string; card?: Row; classId?: string; teacher?: boolean }) {
   const classPath = (id?: string) => card
     ? examResultsPath(projectId, card.group_id, false, id)
     : resultViewPath('combined', projectId, id)
@@ -129,7 +130,7 @@ function TeacherClassGradebook({ projectId, card, classId }: { projectId: string
         </select>
       </label>
     </div>
-    <Gradebook projectId={projectId} subjectId={card?.subject_id} groupId={card?.group_id} classId={selected.id} combined={!card} compact />
+    <Gradebook projectId={projectId} subjectId={card?.subject_id} groupId={card?.group_id} classId={selected.id} combined={!card} compact teacher={teacher} />
   </>
 }
 

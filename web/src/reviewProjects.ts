@@ -2,7 +2,7 @@ import type {ReviewRecord} from './reviewStore'
 import {questionLabel} from './mergeQuestions'
 import {compareQuestionLabels} from './questionNumbers'
 
-export type ProjectFilter = 'in_progress' | 'pending_review' | 'completed' | 'all'
+export type ProjectFilter = 'in_progress' | 'archived' | 'completed' | 'all'
 export type ReviewProject = {
   id:string; name:string; exam_status:string; subjects:string[]; template_ids:string[]; question_count:number; created_at?:number|null
 }

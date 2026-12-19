@@ -384,7 +384,9 @@ def _visible_cards(db, current, *, notices=False):
     if current['role'] != 'admin':
         query += " AND (body::jsonb->>'owner_id'=? OR jsonb_exists(body::jsonb->'collaborator_ids',?))"
         params = [current['id'], current['id']]
-    return [json.loads(row[0]) for row in db.execute(query, params)]
+    archived = {p['id'] for p in objects(db, 'projects') if p.get('exam_status_mode') == 'archived'}
+    cards = [json.loads(row[0]) for row in db.execute(query, params)]
+    return [r for r in cards if not archived.intersection((r.get('target_project_id'), r.get('adopted_project_id')))]
 
 
 @router.get('/teacher-templates')

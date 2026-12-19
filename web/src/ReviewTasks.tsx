@@ -30,7 +30,7 @@ function useReviewList<T>(path:string|null, changes:string[], interval:number) {
 
 function Status({value}:{value:string}) {
   if (value==='cached') return <Tag>本机缓存</Tag>
-  if (value==='pending_review') return <Tag color="warning">待复核</Tag>
+  if (value==='archived') return <Tag>已归档</Tag>
   return value==='completed'?<Tag>已结束</Tag>:<Tag color="processing">进行中</Tag>
 }
 
@@ -69,14 +69,15 @@ export function ReviewTasks({projectId,filter,onFilter,onProject,onOpen}:Props) 
     catalogPending={!workspace.offline&&!catalog.loaded} catalogError={catalog.error} onBack={()=>onProject()} onOpen={onOpen}/>
 
   const schoolScoped=schoolFilter?projects.filter(p=>((p as ReviewProject&{school_tags?:string[]}).school_tags||[]).includes(schoolFilter)):projects
-  const isInProgress = (p: ReviewProject & { recently_completed?: boolean }) =>
-    p.exam_status === 'in_progress' || p.exam_status === 'cached' || p.exam_status === 'pending_review' || (p.exam_status === 'completed' && !!p.recently_completed)
+  const isInProgress = (p: ReviewProject) =>
+    p.exam_status === 'in_progress' || p.exam_status === 'cached'
   const counts = {
     in_progress: schoolScoped.filter(isInProgress).length,
     completed: schoolScoped.filter(p => p.exam_status === 'completed').length,
-    all: schoolScoped.length,
+    archived: schoolScoped.filter(p => p.exam_status === 'archived').length,
+    all: schoolScoped.filter(p => p.exam_status !== 'archived').length,
   }
-  const visible=schoolScoped.filter(p=>filter==='all'||(filter==='in_progress'?isInProgress(p):p.exam_status===filter))
+  const visible=schoolScoped.filter(p=>(filter==='all'&&p.exam_status!=='archived')||(filter==='in_progress'?isInProgress(p):p.exam_status===filter))
   const emptyText=schoolScoped.length?<span>此状态下暂无考试。<Button type="link" onClick={()=>onFilter('all')}>查看全部考试</Button></span>
     :projects.length?<span>当前学校筛选下暂无考试。<Button type="link" onClick={()=>setSchoolFilter('')}>清除学校筛选</Button></span>
     :workspace.offline?'本机暂无缓存的阅卷任务。联网后可在阅卷中心领取作答。'
@@ -86,7 +87,7 @@ export function ReviewTasks({projectId,filter,onFilter,onProject,onOpen}:Props) 
     <ErrorNotice error={catalog.error}/>
     <Space wrap style={{marginBottom:12}}>
       <Segmented<ProjectFilter> aria-label="考试状态" value={filter} onChange={onFilter} options={[
-        {value:'in_progress',label:`进行中 (${counts.in_progress})`},{value:'completed',label:`已结束 (${counts.completed})`},{value:'all',label:`全部 (${counts.all})`},
+        {value:'in_progress',label:`进行中 (${counts.in_progress})`},{value:'completed',label:`已完成 (${counts.completed})`},{value:'all',label:`全部 (${counts.all})`},{value:'archived',label:`已归档 (${counts.archived})`},
       ]}/>
       {schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:150}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>setSchoolFilter(v||'')}/>}
     </Space>

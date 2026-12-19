@@ -1,0 +1,6 @@
+.unpublished-results-notice .ant-modal{top:0;max-width:none;width:100%!important;margin:0;padding-bottom:0}
+.unpublished-results-notice .ant-modal-content{min-height:100dvh;display:flex;flex-direction:column;justify-content:center;align-items:center;border-radius:0;text-align:center}
+.unpublished-results-notice .ant-modal-body,.unpublished-results-notice .ant-modal-header{max-width:36rem}
+.unpublished-results-notice .ant-modal-title{font-size:clamp(20px,4vw,30px)}
+.unpublished-results-icon{color:#b46a00;font-size:32px;margin:12px 0}
+.unpublished-results-notice .ant-modal-footer button{min-height:44px}

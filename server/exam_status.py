@@ -9,9 +9,9 @@ from .db import connect, objects, put
 from .dependencies import admin, require
 
 router = APIRouter(prefix='/api/v1')
-ExamStatus = Literal['in_progress', 'pending_review', 'completed']
-ExamStatusFilter = Literal['all', 'in_progress', 'pending_review', 'completed']
-ExamStatusMode = Literal['auto', 'in_progress', 'pending_review', 'completed']
+ExamStatus = Literal['in_progress', 'completed', 'archived']
+ExamStatusFilter = Literal['all', 'in_progress', 'pending_review', 'completed', 'archived']
+ExamStatusMode = Literal['auto', 'archived']
 RECENT_COMPLETED_SECONDS = 7 * 86400
 STATUS_FIELDS = ('exam_status', 'exam_status_mode', 'auto_exam_status', 'created_at', 'completed_at', 'recently_completed', 'school_tags')
 
@@ -75,9 +75,11 @@ def project_views(db, projects, subjects=None, groups=None):
     result = []
     for project in projects:
         publications = project_subjects.get(project['id'], [])
-        automatic = ('completed' if project.get('category')=='statistics' else 'pending_review') if publications and all(publications) else 'in_progress'
+        automatic = 'completed' if publications and all(publications) else 'in_progress'
         mode = project.get('exam_status_mode', 'auto')
-        status = automatic if mode == 'auto' else mode
+        if mode not in ('auto', 'archived'):
+            mode = 'auto'
+        status = 'archived' if mode == 'archived' else automatic
         created_at = _timestamp(project.get('created_at')) or created_map.get(project['id'])
         if status == 'completed':
             pub_times = project_published.get(project['id'], [])
@@ -106,7 +108,7 @@ def filter_projects(projects, status, school_tag=None):
     if status == 'all':
         return projects
     if status == 'in_progress':
-        return [p for p in projects if p['exam_status'] == 'in_progress' or p.get('recently_completed')]
+        return [p for p in projects if p['exam_status'] == 'in_progress']
     return [p for p in projects if p['exam_status'] == status]
 
 
@@ -123,11 +125,8 @@ class ProjectSchoolTagsUpdate(BaseModel):
 
 
 def _set_exam_status_mode(project, mode):
-    project['exam_status_mode'] = mode
-    if mode == 'completed':
-        project['completed_at'] = time.time()
-    else:
-        project.pop('completed_at', None)
+    project['exam_status_mode'] = 'archived' if mode == 'archived' else 'auto'
+    project.pop('completed_at', None)
 
 
 @router.put('/projects/{identifier}')

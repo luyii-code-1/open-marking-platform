@@ -727,7 +727,7 @@ def workflow(identifier:str,current=Depends(grade_admin)):
             return overview(db,group,current)
 
     role_scope = 'admin' if current['role'] == 'admin' else f"{current['id']}:{current['role']}"
-    return cached_json('group-workflow', f"{identifier}:{role_scope}", domains, 120, _compute, min_fresh_seconds=5)
+    return cached_json('group-workflow', f"{identifier}:{role_scope}", domains, 120, _compute)
 
 
 @router.get('/groups/{identifier}/roster/changes')

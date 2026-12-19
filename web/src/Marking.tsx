@@ -1,3 +1,4 @@
+import { ReviewProgressBar } from './ReviewProgressBar'
 import { bjtDateTime } from './beijingTime'
 import {examPath} from './examNavigation'
 import {questionLabel} from './mergeQuestions'
@@ -709,7 +710,7 @@ export function Marking({ admin, groupId, initialProjectId, initialTemplateId, i
           : <strong>任务模式 · 个人进度 <b>{myCompleted}</b> / {myTotal} 份</strong>}
         <span>{myProgress}%</span>
       </div>
-      <Progress percent={myProgress} showInfo={false} size="small"/>
+      <ReviewProgressBar total={isFreeMode ? poolTotal : myTotal} done={isFreeMode ? poolCompleted : myCompleted} active={isFreeMode ? progress.data.pool_in_progress : progress.data.my_in_progress}/>
       <div className="marking-session"><span>本次完成 {count} 份 · 平均 {count?(seconds/count).toFixed(1):'—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size="small" type="text" icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question||workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
       <div ref={workspace.setQueueTarget} className="marking-queue-slot"/>
     </footer>

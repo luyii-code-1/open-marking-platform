@@ -5,7 +5,7 @@ export const groupSections = [
   ['scans', '扫描与答卷'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
 export const examStatuses = {
-  pending_review: { label: '待复核', color: 'warning', order: 0 },
+  archived: { label: '已归档', color: 'default', order: 3 },
   in_progress: { label: '进行中', color: 'processing', order: 1 },
   completed: { label: '已完成', color: 'default', order: 2 },
 } as const
@@ -202,7 +202,7 @@ export function examPath(location: ExamLocation = {}) {
   return path
 }
 
-export function examProgressPath(projectId?: string) { return projectId ? examPath({ projectId, section: 'progress' }) : '#/exam-progress' }
+export function examProgressPath(projectId?: string) { return projectId ? '#/exam-progress/' + encodeURIComponent(projectId) : '#/exam-progress' }
 
 export function readLocation(hash: string): Location {
   try {
@@ -265,7 +265,7 @@ export function readLocation(hash: string): Location {
     if (page === 'account' && parts.length === 2 && ['password', 'passkeys'].includes(parts[1])) return { page, section: parts[1] }
     if (page==='site-traffic') return {page,section:trafficView(parts[1])}
     if (page==='exam-progress') return {page,projectId:parts[1]}
-    if (page==='exams' && parts[1] && parts[2]==='progress') return {page:'exam-progress',projectId:parts[1]}
+    if (page==='exams' && parts[1] && parts[2]==='progress') return {page,projectId:parts[1],section:'progress'}
     if (page==='settings' && parts[1]==='site-traffic') return {page:'site-traffic',section:'overview'}
     if (page==='settings' && ['login','title','domain','feedback','messages','api','oauth','devices','storage','space','backups','template-versions','audit','logging'].includes(parts[1])) {
       const id = new URLSearchParams(query).get('object_id')

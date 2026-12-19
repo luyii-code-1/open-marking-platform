@@ -16,7 +16,7 @@ def exam(tmp_path, monkeypatch):
             assert response.status_code == status, response.text
             return response.json()
 
-        project = request('POST', 'projects', {'name': '状态考试', 'exam_status_mode': 'completed', 'exam_status': 'completed'})
+        project = request('POST', 'projects', {'name': '状态考试', 'exam_status_mode': 'archived', 'exam_status': 'completed'})
         subject = request('POST', 'subjects', {'name': '数学', 'project_id': project['id']})
         classroom = request('POST', 'classes', {'name': '一班'})
         student = request('POST', 'students', {'name': '学生', 'class_id': classroom['id'], 'candidate_number': '123'})
@@ -55,61 +55,57 @@ def test_all_subjects_and_cards_publish_reopen_and_legacy_records(exam):
     r('POST','results/publish',{'group_id':second['id']})
     assert f['view']()['exam_status']=='in_progress'
     r('POST','results/publish',{'group_id':third['id']})
-    assert f['view']()['exam_status']=='pending_review'
+    assert f['view']()['exam_status']=='completed'
     overview = next(item for item in r('GET', 'analysis/exams') if item['id'] == project['id'])
-    assert (overview['exam_status'], overview['published'], overview['cards']) == ('pending_review', 3, 3)
+    assert (overview['exam_status'], overview['published'], overview['cards']) == ('completed', 3, 3)
     home = next(item for item in r('GET', 'workspace/activity')['exams'] if item['id'] == project['id'])
     assert home['exam_status'] == overview['exam_status']
     r('POST','groups/'+group['id']+'/reopen',{'reason':'成绩复核'})
     assert f['view']()['exam_status']=='in_progress'
     assert next(item for item in r('GET', 'analysis/exams') if item['id'] == project['id'])['published'] == 2
     r('POST','results/publish',{'group_id':group['id']})
-    assert f['view']()['exam_status']=='pending_review'
+    assert f['view']()['exam_status']=='completed'
     with db.connect() as connection:
         legacy=db.put(connection,'projects',{'name':'旧归档考试','status':'archived'})
     old=next(p for p in r('GET','projects') if p['id']==legacy['id'])
     assert old['status']=='archived' and old['exam_status']=='in_progress' and old['exam_status_mode']=='auto'
 
 
-def test_manual_override_persists_and_reset_tracks_current_publication(exam):
+def test_archived_override_persists_and_reset_tracks_current_publication(exam):
     f=exam; r=f['request']; path='projects/'+f['project']['id']+'/exam-status'
     group,_=f['card']()
-    manual=r('PUT',path,{'mode':'completed'})
-    assert manual['exam_status']=='completed' and manual['auto_exam_status']=='in_progress'
     r('POST','results/publish',{'group_id':group['id']})
+    assert f['view']()['exam_status']=='completed'
+    assert r('GET','projects?exam_status=in_progress') == []
+    archived=r('PUT',path,{'mode':'archived'})
+    assert archived['exam_status']=='archived' and archived['auto_exam_status']=='completed'
+    assert r('GET','projects?exam_status=completed') == []
+    assert [p['id'] for p in r('GET','projects?exam_status=archived')] == [f['project']['id']]
     r('POST','groups/'+group['id']+'/reopen',{'reason':'复核'})
-    assert f['view']()['exam_status']=='completed' and f['view']()['exam_status_mode']=='completed'
-    r('PUT',path,{'mode':'auto'})
-    assert f['view']()['exam_status']=='in_progress'
+    assert f['view']()['exam_status']=='archived'
+    assert r('PUT',path,{'mode':'auto'})['exam_status']=='in_progress'
     r('POST','results/publish',{'group_id':group['id']})
-    manual=r('PUT',path,{'mode':'in_progress'})
-    assert manual['exam_status']=='in_progress' and manual['auto_exam_status']=='pending_review'
-    assert r('PUT',path,{'mode':'auto'})['exam_status']=='pending_review'
-    for body in ({}, {'mode':'draft'}, {'mode':None}, {'mode':'auto','exam_status':'completed'}):
+    assert f['view']()['exam_status']=='completed'
+    for body in ({}, {'mode':'completed'}, {'mode':None}, {'mode':'auto','exam_status':'completed'}):
         r('PUT',path,body,422)
     r('PUT','projects/missing/exam-status',{'mode':'auto'},404)
-    with db.connect() as connection:
-        saved=db.get(connection,f['project']['id'],'projects')
-        assert saved['exam_status_mode']=='auto' and 'exam_status' not in saved
-        assert connection.execute("SELECT COUNT(*) FROM audit WHERE object_id=? AND actor=? AND action='update'",
-            (saved['id'],f['actor'])).fetchone()[0]==4
 
 
 def test_project_editor_saves_identity_and_status_together(exam):
     request = exam['request']
     path = 'projects/' + exam['project']['id']
-    saved = request('PUT', path, {'name': '期末考试', 'school_tags': ['一中'], 'exam_status_mode': 'completed'})
-    assert (saved['name'], saved['school_tags'], saved['exam_status_mode']) == ('期末考试', ['一中'], 'completed')
-    assert saved['completed_at'] is not None
+    saved = request('PUT', path, {'name': '期末考试', 'school_tags': ['一中'], 'exam_status_mode': 'archived'})
+    assert (saved['name'], saved['school_tags'], saved['exam_status_mode']) == ('期末考试', ['一中'], 'archived')
+    assert saved['exam_status'] == 'archived'
 
     request('PUT', path, {'name': '未保存', 'school_tags': ['校' * 41], 'exam_status_mode': 'auto'}, 422)
     current = exam['view']()
-    assert (current['name'], current['school_tags'], current['exam_status_mode']) == ('期末考试', ['一中'], 'completed')
+    assert (current['name'], current['school_tags'], current['exam_status_mode']) == ('期末考试', ['一中'], 'archived')
 
-    renamed = request('PUT', path, {'name': '期末联考', 'school_tags': ['一中'], 'exam_status_mode': 'completed'})
+    renamed = request('PUT', path, {'name': '期末联考', 'school_tags': ['一中'], 'exam_status_mode': 'archived'})
     assert renamed['completed_at'] == saved['completed_at']
     legacy = request('PUT', path + '/school-tags', {'school_tags': ['二中']})
-    assert (legacy['name'], legacy['school_tags'], legacy['exam_status_mode']) == ('期末联考', ['二中'], 'completed')
+    assert (legacy['name'], legacy['school_tags'], legacy['exam_status_mode']) == ('期末联考', ['二中'], 'archived')
     reset = request('PUT', path, {'school_tags': ['二中'], 'exam_status_mode': 'auto'})
     assert reset['exam_status_mode'] == 'auto' and reset['completed_at'] is None
 
@@ -158,25 +154,25 @@ def test_publication_blockers_have_scoped_destinations():
 def test_catalog_filtering_and_scanner_read_only_status(exam):
     f=exam; r=f['request']; project=f['project']; group,_=f['card']()
     other=r('POST','projects',{'name':'进行中的另一考试'})
-    r('PUT','projects/'+project['id']+'/exam-status',{'mode':'completed'})
-    assert {p['id'] for p in r('GET','projects?exam_status=completed')}=={project['id']}
-    assert {p['id'] for p in r('GET','projects?exam_status=in_progress')}=={other['id'],project['id']}
+    r('PUT','projects/'+project['id']+'/exam-status',{'mode':'archived'})
+    assert {p['id'] for p in r('GET','projects?exam_status=archived')}=={project['id']}
+    assert {p['id'] for p in r('GET','projects?exam_status=in_progress')}=={other['id']}
     key,device,_=enroll(f['client'],f['headers']); scanner,_=scanner_connect(f['client'],key,device)
     for auth in (f['headers'],scanner):
         view=f['view'](auth)
-        catalog=r('GET','scanner/catalog?exam_status=completed',auth=auth)
+        catalog=r('GET','scanner/catalog?exam_status=archived',auth=auth)
         assert [p['id'] for p in catalog['projects']]==[project['id']]
         assert [s['id'] for s in catalog['subjects']]==[f['subject']['id']]
         assert [g['id'] for g in catalog['groups']]==[group['id']]
-        assert catalog['projects'][0]['exam_status']==view['exam_status']=='completed'
+        assert catalog['projects'][0]['exam_status']==view['exam_status']=='archived'
         package=r('GET','scanner/projects/'+project['id']+'/package',auth=auth)
-        assert package['project']['exam_status_mode']=='completed'
+        assert package['project']['exam_status_mode']=='archived'
         assert package['project']['auto_exam_status']=='in_progress'
         assert package['groups'][0]['frozen'] is False
         assert len(r('GET','scanner/catalog',auth=auth)['projects'])==2
-    rows=r('GET','exam-catalog?exam_status=completed')
-    assert rows[0]['project_exam_status']=='completed' and rows[0]['project_exam_status_mode']=='completed'
-    assert {row['project_id'] for row in r('GET','exam-catalog?exam_status=in_progress')}=={project['id']}
+    rows=r('GET','exam-catalog?exam_status=archived')
+    assert rows[0]['project_exam_status']=='archived' and rows[0]['project_exam_status_mode']=='archived'
+    assert {row['project_id'] for row in r('GET','exam-catalog?exam_status=in_progress')}==set()
     r('PUT','projects/'+project['id']+'/exam-status',{'mode':'auto'},401,auth=scanner)
     for endpoint in ('projects','scanner/catalog','exam-catalog'):
         r('GET',endpoint+'?exam_status=invalid',status=422)
@@ -222,9 +218,9 @@ def test_teacher_filter_preserves_visibility_and_uses_whole_exam(exam):
     r('PUT','teaching/relation',{'teacher_id':teacher['id'],'class_id':f['classroom']['id'],'subjects':['数学']})
     r('POST','results/publish',{'group_id':group['id']})
     hidden=r('POST','projects',{'name':'不可见考试'})
-    r('PUT','projects/'+hidden['id']+'/exam-status',{'mode':'completed'})
-    assert [p['id'] for p in r('GET','projects?exam_status=pending_review',auth=auth)]==[f['project']['id']]
+    r('PUT','projects/'+hidden['id']+'/exam-status',{'mode':'archived'})
+    assert [p['id'] for p in r('GET','projects?exam_status=completed',auth=auth)]==[f['project']['id']]
     f['card']()  # An unpublished card outside the teacher's results keeps the exam open.
     assert r('GET','projects?exam_status=completed',auth=auth)==[]
     assert f['view'](auth)['exam_status']=='in_progress'
-    r('PUT','projects/'+f['project']['id']+'/exam-status',{'mode':'completed'},403,auth=auth)
+    r('PUT','projects/'+f['project']['id']+'/exam-status',{'mode':'archived'},403,auth=auth)

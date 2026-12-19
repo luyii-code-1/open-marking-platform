@@ -6,6 +6,11 @@ from .dependencies import admin,require
 from .jobs import create_job,dispatch
 
 router=APIRouter(prefix='/api/v1')
+from .browser_archive import create_browser_plan, download_browser_object, confirm_browser_archive
+
+router.add_api_route('/projects/{identifier}/browser-archive', create_browser_plan, methods=['POST'])
+router.add_api_route('/projects/{identifier}/browser-archive/{plan_id}/objects/{asset_id}', download_browser_object, methods=['GET'])
+router.add_api_route('/projects/{identifier}/browser-archive/confirm', confirm_browser_archive, methods=['POST'], status_code=202)
 KINDS={'archive-project','preview-release','release-project','restore-archive'}
 
 
@@ -25,6 +30,8 @@ def submit(project_id,kind,payload,current):
             if plan.get('invalidated_by_deletion'):raise HTTPException(409,'考试层级已变化，请重新预览释放清单')
             if plan['project_id']!=project_id or plan['actor']!=current['id']:raise HTTPException(403,'释放清单不属于当前操作')
             if plan['status']=='preview' and plan['expires_at']<time.time():raise HTTPException(409,'释放清单已过期，请重新预览')
+            if plan.get('action') == 'browser-archive' and not plan.get('browser_confirmed_at'):
+                raise HTTPException(409,'请先保存并核对浏览器归档')
             if plan['status']!='completed':
                 plan.update(status='queued',confirmed_at=time.time());put(db,'release-plans',plan,current['id'])
         if kind=='release-project' and plan.get('action')=='purge':
@@ -42,9 +49,8 @@ def archive_job(identifier:str,current=Depends(admin)):
 
 @router.post('/projects/{identifier}/release-preview-jobs',status_code=202)
 def preview_job(identifier:str,body:dict,current=Depends(admin)):
-    if body.get('action')=='purge':
-        if body.get('mode','all')!='all':raise HTTPException(422,'直接清理需同时清理本地及远端扫描文件')
-        return submit(identifier,'preview-release',{'action':'purge','mode':'all'},current)
+    if body.get('action') == 'purge' or body.get('mode') == 'all':
+        raise HTTPException(422, '请通过浏览器对象归档释放远端文件，删除考试数据请从考试项目办理')
     with connect() as db:
         archive=require(db,body.get('archive_id'),'archives')
         if archive['project_id']!=identifier:raise HTTPException(422,'归档不属于该考试')

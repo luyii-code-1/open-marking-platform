@@ -271,7 +271,7 @@ def list_route(kind):
             return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute)
         domains = _LIST_CACHE_DOMAINS.get(kind, (kind,))
         cache_key = f'user:{current["id"]}:{role}'
-        min_fresh = 5 if kind in ('groups', 'subjects', 'projects') else 0
+        min_fresh = 5 if kind in ('groups', 'subjects') else 0
         return cached_json(f'list-{kind}-v1', cache_key, domains, 180, _compute, min_fresh_seconds=min_fresh)
     if kind=='projects':
         def projects_endpoint(exam_status:ExamStatusFilter='all',school_tag:str|None=None,current=Depends(scan_user)):

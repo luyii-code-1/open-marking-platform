@@ -1,4 +1,5 @@
 import { bjtDate, bjtDateTime } from './beijingTime'
+import { ExamReviewProgress } from './ReviewMonitor'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftOutlined, RightOutlined } from '@ant-design/icons'
 import { Alert, App, Breadcrumb, Card, Divider, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
@@ -101,7 +102,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const [editingProject, setEditingProject] = useState<Row | null>(null)
   const [editingName, setEditingName] = useState('')
   const [editingSchools, setEditingSchools] = useState<string[]>([])
-  const [editingStatusMode, setEditingStatusMode] = useState<'auto' | 'in_progress' | 'pending_review' | 'completed'>('auto')
+  const [editingStatusMode, setEditingStatusMode] = useState<'auto' | 'archived'>('auto')
   const [savingProject, setSavingProject] = useState(false)
   const { message } = App.useApp()
 
@@ -132,7 +133,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
     setEditingSchools(Array.isArray(row.school_tags) ? row.school_tags.map(String) : [])
     const mode = row.exam_status_mode
     setEditingStatusMode(
-      mode === 'in_progress' || mode === 'pending_review' || mode === 'completed' ? mode : 'auto',
+      mode === 'archived' ? mode : 'auto',
     )
   }
 
@@ -192,7 +193,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
     setRecent(ids)
   }, [ready, recentKey, project?.id, invalid])
 
-  const recentProjects = recent.flatMap(id => projects.data.filter(p => p.id === id))
+  const recentProjects = recent.flatMap(id => projects.data.filter(p => p.id === id && p.exam_status !== 'archived'))
   const schoolTagOptions = [
     ...new Set(
       [
@@ -208,17 +209,17 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
     ? projects.data.filter(p => Array.isArray(p.school_tags) && p.school_tags.includes(schoolFilter))
     : projects.data
   const isInProgressProject = (p: Row) =>
-    (p.exam_status || 'in_progress') === 'in_progress' || (p.exam_status === 'completed' && !!p.recently_completed)
+    (p.exam_status || 'in_progress') === 'in_progress'
   const statusCounts = {
     in_progress: schoolScopedProjects.filter(isInProgressProject).length,
-    pending_review: schoolScopedProjects.filter(p => (p.exam_status || 'in_progress') === 'pending_review').length,
+    archived: schoolScopedProjects.filter(p => p.exam_status === 'archived').length,
     completed: schoolScopedProjects.filter(p => (p.exam_status || 'in_progress') === 'completed').length,
-    all: schoolScopedProjects.length,
+    all: schoolScopedProjects.filter(p => p.exam_status !== 'archived').length,
   }
   const filteredProjects = {
     ...projects,
     data: schoolScopedProjects.filter(p => {
-      if (statusFilter === 'all') return true
+      if (statusFilter === 'all') return p.exam_status !== 'archived'
       if (statusFilter === 'in_progress') return isInProgressProject(p)
       return (p.exam_status || 'in_progress') === statusFilter
     }),
@@ -496,10 +497,10 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                                   <ExamName name={p.name} id={p.id} />
                                 </span>
                                 <Tag
-                                  color={p.exam_status === 'completed' ? 'default' : p.exam_status === 'pending_review' ? 'warning' : 'processing'}
+                                  color={p.exam_status === 'completed' ? 'default' : 'processing'}
                                   style={{ marginInlineEnd: 0 }}
                                 >
-                                  {p.exam_status === 'completed' ? '已完成' : p.exam_status === 'pending_review' ? '待复核' : '进行中'}
+                                  {p.exam_status === 'completed' ? '已完成' : '进行中'}
                                 </Tag>
                               </div>
                               <div className="recent-exam-card-meta">
@@ -537,7 +538,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                           onChange={setStatusFilter}
                           options={[
                             { value: 'in_progress', label: `进行中 (${statusCounts.in_progress})` },
-                            { value: 'pending_review', label: `待复核 (${statusCounts.pending_review})` },
+                            { value: 'archived', label: `已归档 (${statusCounts.archived})` },
                             { value: 'completed', label: `已完成 (${statusCounts.completed})` },
                             { value: 'all', label: `全部 (${statusCounts.all})` },
                           ]}
@@ -705,11 +706,9 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                               options={[
                                 {
                                   value: 'auto',
-                                  label: `自动判断（当前自动：${editingProject.auto_exam_status === 'pending_review' ? '待复核' : '进行中'}）`,
+                                  label: `自动判断（当前：${editingProject.auto_exam_status === 'completed' ? '已完成' : '进行中'}）`,
                                 },
-                                { value: 'in_progress', label: '手动设为进行中' },
-                                { value: 'pending_review', label: '手动设为待复核' },
-                                { value: 'completed', label: '手动结束（标记为已完成）' },
+                                { value: 'archived', label: '标记为已归档' },
                               ]}
                             />
                           </Form.Item>
@@ -827,7 +826,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                   },
                 ]
               : [
-                  { key: 'progress', label: '阅卷进度', children: null },
+                  { key: 'progress', label: '阅卷进度', children: <ExamReviewProgress key={project.id} projectId={project.id} admin embedded /> },
                   { key: 'summary', label: '成绩总览', children: <Results key={project.id} admin projectId={project.id} /> },
                   {
                     key: 'conversions',

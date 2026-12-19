@@ -1,3 +1,4 @@
+import { UnpublishedResultsNotice } from './UnpublishedResultsNotice'
 import { useEffect, useState } from 'react'
 import {
   Button,
@@ -474,6 +475,8 @@ export default function MobileClassResults({
               </>
             ) : (
               <>
+                <UnpublishedResultsNotice key={[project.id, cls.id, card?.id].join(':')}
+                  incomplete={card ? card.published === false : cards.some(c => c.published === false)} />
                 {cards.length > 0 && (
                   <List mode="card" header="总表 / 单科切换">
                     <List.Item>

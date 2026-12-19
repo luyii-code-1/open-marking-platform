@@ -84,11 +84,9 @@ def test_conversion_inheritance_local_override_and_archive_removal(tmp_path,monk
         with db.connect() as connection:
             archive=db.put(connection,'archives',{'project_id':project['id'],'status':'verified'})
             path=package_path(archive['id']);path.parent.mkdir(exist_ok=True);path.write_bytes(b'archive')
-        preview=client.post('/api/v1/archives/'+archive['id']+'/delete-preview',headers=headers).json()
-        assert client.request('DELETE','/api/v1/archives/'+archive['id']+'/package',json={'confirm':True,'sha256':'changed'},headers=headers).status_code==409
+        assert client.post('/api/v1/archives/'+archive['id']+'/delete-preview',headers=headers).status_code in (404, 405)
+        assert client.request('DELETE','/api/v1/archives/'+archive['id']+'/package',json={'confirm':True},headers=headers).status_code in (404, 405)
         assert path.exists()
-        assert client.request('DELETE','/api/v1/archives/'+archive['id']+'/package',json={'confirm':True,'sha256':preview['sha256']},headers=headers).status_code==200
-        assert not path.exists()
         with db.connect() as connection:assert db.get(connection,project['id'],'projects')
 
 

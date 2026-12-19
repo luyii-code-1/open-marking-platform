@@ -58,7 +58,8 @@ def prepare(identifier,body,current,progress=None,plan_id=None,ownership=None):
         with connect() as db:
             existing=get(db,plan_id,'release-plans')
             if existing:return summary(existing,current)
-    if body.get('action')=='purge':return prepare_purge(identifier,current,progress,plan_id,ownership)
+    if body.get('action')=='purge' or body.get('mode')=='all':
+        raise HTTPException(422,'请通过浏览器对象归档释放远端文件')
     archive_id=body.get('archive_id');mode=body.get('mode','local')
     if mode not in ('local','all'):raise HTTPException(422,'释放范围无效')
     try:archive,manifest,_=verify(archive_id,progress)
@@ -195,14 +196,15 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
         if plan['status']=='preview' and plan['expires_at']<time.time():raise HTTPException(409,'释放清单已过期，请重新预览')
         if plan['status']=='running' and plan.get('lease_until',0)>time.time():raise Busy('该释放操作仍在运行')
     purge=plan.get('action')=='purge'
-    if not purge:
+    browser_archive = plan.get('action') == 'browser-archive'
+    if not purge and not browser_archive:
         try:archive,_,_=verify(plan['archive_id'],progress)
         except (ValueError,FileNotFoundError,zipfile.BadZipFile) as error:raise HTTPException(409,str(error))
     # Validate every local byte before removing the first file.
     for index,entry in enumerate(plan['files']):
         if progress:progress(index,len(plan['files']),'核对释放内容')
         path=local_path(entry['relative'])
-        if path.exists() and checksum(path)!=entry['sha256']:raise HTTPException(409,'文件变化，释放清单已失效')
+        if not browser_archive and path.exists() and checksum(path)!=entry['sha256']:raise HTTPException(409,'文件变化，释放清单已失效')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         from .jobs import guard
@@ -218,6 +220,9 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
                     rel='pages/'+p['id']+suffix
                     if (local_path(rel).exists() or rel in stored_rels) and rel not in planned_relatives:
                         raise HTTPException(409,'扫描文件状态已变化（可能已从归档回填），请重新预览直接清理清单')
+        elif browser_archive:
+            from .browser_archive import check_browser_plan
+            check_browser_plan(db, plan)
         else:
             _check_archive(db,identifier,archive)
             from .scan_files import hash_field
@@ -259,10 +264,18 @@ def _execute_release(identifier,body,current,progress=None,ownership=None):
                     if reference['status']=='stored':
                         if not purge and reference.get('sha256') and entry.get('sha256') and reference['sha256']!=entry['sha256']:
                             raise HTTPException(409,'远端扫描文件版本与所选归档不一致，已停止删除：'+entry['relative'])
+                        if browser_archive and (reference.get('project_id') != identifier or any(
+                                reference.get(field) != entry[field] for field in
+                                ('key', 'location', 'backend', 'connection_id', 'sha256'))):
+                            raise HTTPException(409,'远端对象与浏览器归档清单不一致')
                         for_reference(reference).delete(reference['key'])
                         with connect() as db:
-                            reference.update(status='purged' if purge else 'archived',archive_id=plan.get('archive_id'));put(db,'storage-assets',reference,current['id'])
-                path.unlink(missing_ok=True)
+                            reference.update(status='purged' if purge else 'archived', archive_id=plan.get('archive_id'))
+                            if browser_archive:
+                                reference['browser_archive_plan_id'] = plan['id']
+                            put(db,'storage-assets',reference,current['id'])
+                if not browser_archive:
+                    path.unlink(missing_ok=True)
                 if purge:_record_purge_progress(plan,entry,'deleted',ownership)
                 released+=1
             except Exception as error:failed.append({'relative':entry['relative'],'error':type(error).__name__})

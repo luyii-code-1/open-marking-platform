@@ -246,9 +246,10 @@ for(const key of ['Enter',' ']){
 }
 console.log('Row actions passed: controls, action-cell gaps, portal dialogs and keyboard isolation')
 
-assert.equal(examProgressPath('exam-1'), '#/exams/exam-1/progress')
+assert.equal(examProgressPath('exam-1'), '#/exam-progress/exam-1')
 assert.deepEqual(readLocation(examProgressPath('exam-1')), {page:'exam-progress',projectId:'exam-1'})
 assert.deepEqual(readLocation(examProgressPath()), {page:'exam-progress',projectId:undefined})
+assert.deepEqual(readLocation('#/exams/exam-1/progress'), {page:'exams',projectId:'exam-1',section:'progress'})
 assert.deepEqual(readLocation('#/site-traffic/review'), {page:'site-traffic',section:'review'})
 
 for (const id of ['exam-1', '期中考试']) {

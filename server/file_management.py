@@ -1,10 +1,10 @@
 """Project file accounting and removal of generated archive packages."""
 import time
 from fastapi import APIRouter, Depends, HTTPException
-from .db import connect, get, objects, find, put
-from .dependencies import admin, require
+from .db import connect, get, objects, find
+from .dependencies import admin
 from .storage import local_path
-from .archive import package_path, checksum, file_operation
+from .archive import package_path
 
 router=APIRouter(prefix='/api/v1')
 
@@ -64,41 +64,3 @@ def files(identifier:str,current=Depends(admin)):
                     entries[key]={'id':key,'name':key,'kind':'题卡资产（可能共享）','local_bytes':path.stat().st_size,'remote_bytes':0}
     rows=list(entries.values())
     return {'items':rows,'local_bytes':sum(r['local_bytes'] for r in rows),'remote_bytes':sum(r['remote_bytes'] for r in rows),'checked_at':time.time(),'unknown_remote_files':unknown_remote}
-
-
-@router.post('/archives/{identifier}/delete-preview')
-def delete_preview(identifier:str,current=Depends(admin)):
-    with connect() as db:archive=require(db,identifier,'archives')
-    path=package_path(archive['id'])
-    return {'id':identifier,'size':path.stat().st_size if path.is_file() else 0,'sha256':checksum(path) if path.is_file() else None,'project_id':archive['project_id']}
-
-
-@router.delete('/archives/{identifier}/package')
-def delete_package(identifier:str,body:dict,current=Depends(admin)):
-    with connect() as db:
-        project_id=require(db,identifier,'archives')['project_id']
-    with file_operation(project_id), connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        archive=require(db,identifier,'archives')
-        if body.get('confirm') is not True:raise HTTPException(422,'请先核对归档包删除预览')
-        if any(j.get('status') in ('pending','running') and j.get('project_id')==archive['project_id'] for j in objects(db,'jobs')):raise HTTPException(409,'项目文件任务执行中，稍后重试')
-        # An active project may still use this package as the sole copy of a scan.
-        project=get(db,archive['project_id'],'projects')
-        if project and project.get('storage_operation',{}).get('until',0)>time.time():
-            raise HTTPException(409,'项目正在释放扫描文件，稍后重试')
-        if project and not project.get('scans_purged'):
-            for entry in find(db,'archive-files',archive_id=identifier):
-                relative=entry.get('relative') or entry.get('path')
-                if relative and relative.startswith('pages/') and get(db,relative.split('/')[1].split('.')[0],'pages'):
-                    lp=local_path(relative)
-                    if not lp.is_file() or (entry.get('sha256') and checksum(lp)!=entry['sha256']):
-                        raise HTTPException(409,'此归档仍用于原卷回取（本地副本缺失或已损坏），请先恢复扫描文件或明确清理原卷')
-        path=package_path(archive['id'])
-        digest=checksum(path) if path.is_file() else None
-        if body.get('sha256')!=digest:raise HTTPException(409,'归档已变化，请重新预览')
-        if path.is_file():path.unlink()
-        archive.update(package_deleted_at=time.time(),status='deleted')
-        put(db,'archives',archive,current['id'])
-        db.execute('UPDATE objects SET deleted=1 WHERE id=?',(identifier,))
-        for entry in find(db,'archive-files',archive_id=identifier):db.execute('UPDATE objects SET deleted=1 WHERE id=?',(entry['id'],))
-    return {'deleted':True}

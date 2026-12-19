@@ -29,7 +29,7 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
   const mode = row.exam_status_mode || 'auto'
   const autoText = examStatusMeta(row.auto_exam_status).label
 
-  async function update(nextMode: 'auto' | 'in_progress' | 'pending_review' | 'completed') {
+  async function update(nextMode: 'auto' | 'archived') {
     if (busy || nextMode === mode) return
     setBusy(true)
     try {
@@ -39,11 +39,7 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
       message.success(
         nextMode === 'auto'
           ? '已恢复自动判断考试状态'
-          : nextMode === 'completed'
-            ? '已手动结束并标记为已完成'
-            : nextMode === 'pending_review'
-              ? '已设为待复核'
-              : '已设为进行中',
+          : '已标记为归档',
       )
     } catch (e) {
       message.error((e as Error).message)
@@ -58,9 +54,7 @@ export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Prom
         selectedKeys: [mode],
         items: [
           { key: 'auto', label: `自动判断（当前自动：${autoText}）`, onClick: () => void update('auto') },
-          { key: 'in_progress', label: '手动设为进行中', onClick: () => void update('in_progress') },
-          { key: 'pending_review', label: '手动设为待复核', onClick: () => void update('pending_review') },
-          { key: 'completed', label: '手动结束（标记为已完成）', onClick: () => void update('completed') },
+          { key: 'archived', label: '标记为已归档', onClick: () => void update('archived') },
         ],
       }}
     >

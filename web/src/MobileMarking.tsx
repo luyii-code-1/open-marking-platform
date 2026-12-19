@@ -1,3 +1,4 @@
+import { ReviewProgressBar } from './ReviewProgressBar'
 import { bjtDateTime } from './beijingTime'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useReviewLease, useReviewPoolArrival } from './useReviewLease'
@@ -986,6 +987,8 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
         {published && <NoticeBar color="alert" wrap content="成绩已锁定：题卡已发布，仅可查看历史记录，不可改分或回评。" />}
         {reopened && <NoticeBar color="info" wrap content="复核中 · 可回评：当前可继续评分、回评或从指定份起顺序重阅。" />}
         {workspace.offline && <NoticeBar color="info" wrap content="离线评阅：评分保存在本机，联网后自动补传。" />}
+        <ReviewProgressBar total={isFreeMode ? poolTotal : myTotal} done={isFreeMode ? poolCompleted : myCompleted}
+          active={isFreeMode ? progress.data.pool_in_progress : progress.data.my_in_progress} />
         <div ref={workspace.setQueueTarget} className="m-queue-slot" />
       </div>
 
@@ -1404,7 +1407,7 @@ export function MobileMarking({ initialProjectId, initialTemplateId, initialQues
                 title="待处理与总量"
                 description={`正在评阅 ${progress.data.my_in_progress || 0} · 待重阅 ${progress.data.my_regrade_pending || 0}${(progress.data.my_arbitration_pending || 0) > 0 ? ` · 待仲裁 ${progress.data.my_arbitration_pending}` : ''} · 本题总作答 ${progress.data.total_submissions || 0}`}
               />
-              <List.Item title={isFreeMode ? '总池进度（自由模式）' : '个人进度（任务模式）'} extra={`${myProgress}%`} description={<ProgressBar percent={myProgress} style={{ marginTop: 6 }} />} />
+              <List.Item title={isFreeMode ? '总池进度（自由模式）' : '个人进度（任务模式）'} extra={`${myProgress}%`} description={<ReviewProgressBar total={isFreeMode ? poolTotal : myTotal} done={isFreeMode ? poolCompleted : myCompleted} active={isFreeMode ? progress.data.pool_in_progress : progress.data.my_in_progress} />} />
               <List.Item title="本题全员进度" extra={`${Math.round(Number(progress.data.question_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.question_progress || 0))} style={{ marginTop: 6 }} />} />
               <List.Item title="本卷全员进度" extra={`${Math.round(Number(progress.data.paper_progress || 0))}%`} description={<ProgressBar percent={Math.round(Number(progress.data.paper_progress || 0))} style={{ marginTop: 6 }} />} />
             </List>

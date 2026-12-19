@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRightOutlined } from '@ant-design/icons'
 import { Alert, Card, Empty, Input, Segmented, Select, Space, Tabs, Tag, Typography } from 'antd'
+import { UnpublishedResultsNotice } from './UnpublishedResultsNotice'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
@@ -88,7 +89,7 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
   return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>
 }
 
-export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact, combined }: Scope & { compact?: boolean; combined?: boolean }) {
+export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact, combined, teacher }: Scope & { compact?: boolean; combined?: boolean; teacher?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
   const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
@@ -152,6 +153,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, com
           classId={classId}
           compact={compact}
           combined={combined}
+          teacher={teacher}
         />
       ) : (
         <Card>
@@ -168,7 +170,7 @@ function summarizeNames(names: string[], limit = 2) {
   return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
 }
 
-function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact, combined }: Scope & { projectName?: string; compact?: boolean; combined?: boolean }) {
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact, combined, teacher }: Scope & { projectName?: string; compact?: boolean; combined?: boolean; teacher?: boolean }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [section, setSection] = useState('')
@@ -459,6 +461,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
 
   return (
     <Space direction="vertical" size={compact ? 6 : 12} style={{ width: '100%' }}>
+      {teacher && <UnpublishedResultsNotice incomplete={data.loaded && !data.error && data.data.all_published === false} />}
       {compact && <div className="subject-results-tools">
         {searchInput}
         {!classId && <Select

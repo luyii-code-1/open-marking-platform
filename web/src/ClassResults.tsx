@@ -1,3 +1,4 @@
+import { UnpublishedResultsNotice } from './UnpublishedResultsNotice'
 import {useEffect,useRef,useState} from 'react'
 import {Alert,Drawer,Empty,Input,Select,Space,Spin,Tag,Typography} from 'antd'
 import {ArrowLeftOutlined,ReadOutlined} from '@ant-design/icons'
@@ -149,6 +150,8 @@ export function ClassResults({admin,projectId,groupId,initialProject,refreshKey,
   if(catalog.error)return <Alert type="error" message={catalog.error} action={<Button onClick={catalog.reload}>重试</Button>}/>
   if(!catalog.loaded)return <Spin/>
   return <section className="class-results">
+    {!admin && cls && <UnpublishedResultsNotice key={[project?.id, cls.id, card?.id].join(':')}
+      incomplete={card ? card.published === false : cards.some(c => c.published === false)} />}
     <div className="class-results-heading">
       {!projectId&&!groupId&&schoolOptions.length>0&&<Select allowClear placeholder="全部学校" style={{minWidth:140}} value={schoolFilter||undefined} options={schoolOptions} onChange={v=>{setSchoolFilter(v||'');selectScope({});setManaging(false)}}/>}
       {!projectId&&!groupId&&<Select aria-label="成绩考试" showSearch optionFilterProp="searchText" value={project?.id} placeholder="选择考试" options={projects.map(examOption)} onChange={id=>{selectScope({project:id});setManaging(false);onProjectChange?.(id)}}/>}
