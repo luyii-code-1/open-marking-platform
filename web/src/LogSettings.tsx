@@ -10,7 +10,7 @@ type LogStorage = {
   scanner_max_per_device: number
 }
 const logNames: Record<string, string> = {
-  audit: '业务审计', request_log: 'HTTP 访问日志', scanner_diagnostic_logs: '扫描设备诊断', score_history: '评分流水',
+  audit: '业务审计', request_log: 'HTTP 访问日志', scanner_diagnostic_logs: '扫描设备诊断', scores: '评分记录',
 }
 const number = new Intl.NumberFormat('zh-CN')
 

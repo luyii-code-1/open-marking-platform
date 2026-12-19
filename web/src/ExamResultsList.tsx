@@ -4,6 +4,7 @@ import { Card, Empty, Input, Select, Space, Tag } from 'antd'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
 import { Gradebook } from './Gradebook'
+import { UnpublishedResultsNotice } from './UnpublishedResultsNotice'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
 import { cardName, ExamScoreOverview } from './ExamScoreOverview'
 import { ListActionButton } from './ListActions'
@@ -64,6 +65,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
             <ExamScoreOverview key={project.id} projectId={project.id} detailsFirst={teacher} initialGroupId={groupId} onFocusGroup={id => { window.location.hash = examResultsPath(project.id, id) }}
               renderCard={(card, cards) => (
                 <section>
+                  {teacher && averages && <UnpublishedResultsNotice key={card.group_id} incomplete={card.published === false} />}
                   <div className="subject-results-heading">
                     {teacher && cards.length > 1 ? (
                       <label className="subject-results-picker">

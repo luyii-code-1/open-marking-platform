@@ -44,6 +44,7 @@ class RetentionTests(unittest.TestCase):
         storage = self.client.get(url + '/storage')
         self.assertEqual(storage.status_code, 200, storage.text)
         self.assertEqual(storage.json()['request_retention_days'], 30)
-        self.assertIn('request_log', {row['relname'] for row in storage.json()['tables']})
+        self.assertEqual({row['relname'] for row in storage.json()['tables']},
+                         {'audit', 'request_log', 'scanner_diagnostic_logs', 'scores'})
         app.dependency_overrides[user]=lambda:{'id':self.actor['id'],'role':'teacher'}
         self.assertEqual(self.client.get(url).status_code,403)

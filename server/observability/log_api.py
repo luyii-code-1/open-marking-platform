@@ -25,7 +25,7 @@ def logging_storage(response: Response, current: Admin):
                 FROM pg_class c
                 JOIN pg_namespace n ON n.oid=c.relnamespace AND n.nspname=current_schema()
                 LEFT JOIN pg_stat_user_tables s ON s.relid=c.oid
-                WHERE c.relname IN ('audit','request_log','scanner_diagnostic_logs','score_history')
+                WHERE c.relname IN ('audit','request_log','scanner_diagnostic_logs','scores')
                 ORDER BY c.relname""").fetchall()
         from ..scanner_diagnostics import RETENTION_SECONDS, MAX_PER_DEVICE
         return {
