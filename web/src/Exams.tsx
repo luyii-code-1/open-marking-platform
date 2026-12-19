@@ -36,7 +36,7 @@ import {
 } from './examNavigation'
 import { jobDetailText, jobKindLabel, jobStatusColor, jobStatusLabel } from './jobDisplay'
 import { loadPage } from './loadPage'
-import type { ProjectFilter } from './reviewProjects'
+import { matchesProjectArchive, projectArchiveFilters, type ProjectArchiveFilter } from './examNavigation'
 import { announceChanges, send, useResource, type Row } from './api'
 import './cardFlow.css'
 
@@ -97,7 +97,7 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const groups = useResource<Row[]>('/groups', [])
   const grades = useResource<Row[]>('/grades', [])
   const backgroundJobs = useResource<Row[]>('/jobs', [])
-  const [statusFilter, setStatusFilter] = useState<ProjectFilter>('in_progress')
+  const [statusFilter, setStatusFilter] = useState<ProjectArchiveFilter>('current')
   const [schoolFilter, setSchoolFilter] = useState('')
   const [editingProject, setEditingProject] = useState<Row | null>(null)
   const [editingName, setEditingName] = useState('')
@@ -208,21 +208,13 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
   const schoolScopedProjects = schoolFilter
     ? projects.data.filter(p => Array.isArray(p.school_tags) && p.school_tags.includes(schoolFilter))
     : projects.data
-  const isInProgressProject = (p: Row) =>
-    (p.exam_status || 'in_progress') === 'in_progress'
-  const statusCounts = {
-    in_progress: schoolScopedProjects.filter(isInProgressProject).length,
-    archived: schoolScopedProjects.filter(p => p.exam_status === 'archived').length,
-    completed: schoolScopedProjects.filter(p => (p.exam_status || 'in_progress') === 'completed').length,
-    all: schoolScopedProjects.filter(p => p.exam_status !== 'archived').length,
-  }
+  const projectOptions = projectArchiveFilters.map(option => ({
+    ...option,
+    label: `${option.label} (${schoolScopedProjects.filter(p => matchesProjectArchive(option.value, p.exam_status === 'archived')).length})`,
+  }))
   const filteredProjects = {
     ...projects,
-    data: schoolScopedProjects.filter(p => {
-      if (statusFilter === 'all') return p.exam_status !== 'archived'
-      if (statusFilter === 'in_progress') return isInProgressProject(p)
-      return (p.exam_status || 'in_progress') === statusFilter
-    }),
+    data: schoolScopedProjects.filter(p => matchesProjectArchive(statusFilter, p.exam_status === 'archived')),
   }
 
   const returnKey = `omp-designer-return:${location.groupId}`
@@ -532,16 +524,11 @@ export function Exams({ location, navigate }: { location: ExamLocation; navigate
                           options={schoolTagOptions}
                           onChange={val => setSchoolFilter(val || '')}
                         />
-                        <Segmented<ProjectFilter>
+                        <Segmented<ProjectArchiveFilter>
                           aria-label="考试状态"
                           value={statusFilter}
                           onChange={setStatusFilter}
-                          options={[
-                            { value: 'in_progress', label: `进行中 (${statusCounts.in_progress})` },
-                            { value: 'archived', label: `已归档 (${statusCounts.archived})` },
-                            { value: 'completed', label: `已完成 (${statusCounts.completed})` },
-                            { value: 'all', label: `全部 (${statusCounts.all})` },
-                          ]}
+                          options={projectOptions}
                         />
                       </Space>
                     }

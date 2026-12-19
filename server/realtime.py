@@ -25,7 +25,7 @@ ADMIN_ROOTS={
     'assignments':{'assignments','templates','groups','subjects','projects','review-progress','dashboard'},
     'groups':{'groups','projects','exam-catalog','results','analysis','gradebook','comparison','workspace','conversion-bindings','review-progress','dashboard'},
     'subjects':{'subjects','projects','exam-catalog','gradebook','comparison','conversion-bindings'},
-    'projects':{'projects','exam-catalog','gradebook','comparison','workspace','conversion-bindings'},
+    'projects':{'projects','exam-catalog','gradebook','comparison','workspace','conversion-bindings','teacher-templates'},
     'pages':{'scan-batches','submissions','exceptions','review-progress','results','analysis','gradebook','comparison','workspace','conversion-bindings','dashboard'},
     'scan-batches':{'scan-batches','dashboard'},
     'submissions':{'submissions','scan-batches','exceptions','review-progress','results','analysis','gradebook','comparison','workspace','conversion-bindings','dashboard'},

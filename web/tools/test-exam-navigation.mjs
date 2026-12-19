@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { apiDocsLoginPath, examProgressPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { matchesProjectArchive, projectArchiveFilters, apiDocsLoginPath, examProgressPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 assert.deepEqual(readLocation(paperWorkbenchPath()), { page: 'paper-workbench', workbench: { view: 'pending' } })
 assert.deepEqual(
   readLocation(paperWorkbenchPath({ projectId: 'p1', groupId: 'g1', submissionId: 's-1', view: 'admitted', returnHash: '#/exceptions' })),
@@ -259,3 +259,9 @@ for (const id of ['exam-1', '期中考试']) {
 }
 for (const view of ['class', 'compare', 'export']) assert.equal(readLocation('#/results/' + view).resultView, view)
 console.log('Results routes passed: overview, card, details and standalone views')
+
+
+assert.deepEqual(projectArchiveFilters.map(option => option.value), ['current', 'archived', 'all'])
+assert.deepEqual(['current', 'archived', 'all'].map(filter =>
+  [false, true].filter(archived => matchesProjectArchive(filter, archived))),
+  [[false], [true], [false, true]])

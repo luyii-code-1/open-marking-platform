@@ -4,6 +4,16 @@ export const groupSections = [
   ['overview', '工作台'], ['template', '制版工作台'], ['answers', '答案设置'], ['roster', '应考名单'],
   ['scans', '扫描与答卷'], ['marking', '阅卷分配'], ['exceptions', '异常核查'], ['results', '成绩'], ['conversions', '赋分'],
 ] as const
+export type ProjectArchiveFilter = 'current' | 'archived' | 'all'
+export const projectArchiveFilters: { value: ProjectArchiveFilter; label: string }[] = [
+  { value: 'current', label: '已完成 / 进行中' },
+  { value: 'archived', label: '已归档' },
+  { value: 'all', label: '全部' },
+]
+export function matchesProjectArchive(filter: ProjectArchiveFilter, archived: boolean) {
+  return filter === 'all' || (filter === 'archived') === archived
+}
+
 export const examStatuses = {
   archived: { label: '已归档', color: 'default', order: 3 },
   in_progress: { label: '进行中', color: 'processing', order: 1 },

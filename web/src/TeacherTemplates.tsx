@@ -41,7 +41,7 @@ import { GRADE_PRESETS, MultiTagPicker, SUBJECT_PRESETS, TagPicker } from './Tag
 import { AdoptTargetFields, buildAdoptPayload, createInitialAdoptTarget, type AdoptTargetValue } from './AdoptTargetFields'
 import { compatibleSourceOptions } from './TemplateCreationField'
 import { ApiError, announceChanges, request, send, useResource, type ExternalMode, type Row, type Template } from './api'
-import { examPath } from './examNavigation'
+import { examPath, matchesProjectArchive, projectArchiveFilters, type ProjectArchiveFilter } from './examNavigation'
 
 const { Text } = Typography
 const isShared = (row: TeacherTemplateRow) => !!row.collaborator_ids?.length
@@ -77,7 +77,7 @@ export function TeacherTemplates({
   initialTemplateId?: string
   onNavigate: (hash: string) => void
 }) {
-  const list = useResource<TeacherTemplateRow[]>('/teacher-templates', [])
+  const list = useResource<TeacherTemplateRow[]>('/teacher-templates?include_archived=true', [])
   const templateOptions = useResource<TemplateOptions>(
     '/teacher-templates/options',
     { projects: [], grades: [], subjects: [], tag_colors: {} },
@@ -138,6 +138,7 @@ export function TeacherTemplates({
     }))
   }, [templateOptions.data.custom_tags, list.data, tagColors])
 
+  const [projectFilter, setProjectFilter] = useState<ProjectArchiveFilter>('current')
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [adoptionFilter, setAdoptionFilter] = useState<'all' | 'adopted' | 'unadopted'>('all')
   const [examFilter, setExamFilter] = useState<string>('all')
@@ -605,7 +606,7 @@ export function TeacherTemplates({
     )
   }
 
-  const visible = list.data.filter(row => row.status !== 'superseded')
+  const visible = list.data.filter(row => row.status !== 'superseded' && matchesProjectArchive(projectFilter, !!row.project_archived))
   const subjectsInList = [...new Set(visible.map(r => r.subject_name).filter((s): s is string => !!s))]
   const gradesInList = [...new Set(visible.map(r => r.grade_name).filter((g): g is string => !!g))]
   const tagsInList = [...new Set(visible.flatMap(r => r.tags || []).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
@@ -657,6 +658,7 @@ export function TeacherTemplates({
 
   const hasActiveFilters =
     !!query ||
+    projectFilter !== 'current' ||
     statusFilter !== 'all' ||
     adoptionFilter !== 'all' ||
     examFilter !== 'all' ||
@@ -666,6 +668,7 @@ export function TeacherTemplates({
 
   const resetFilters = () => {
     setSearchText('')
+    setProjectFilter('current')
     setStatusFilter('all')
     setAdoptionFilter('all')
     setExamFilter('all')
@@ -1037,6 +1040,15 @@ export function TeacherTemplates({
             </Space>
           </div>
           <div className="tpl-filter-row">
+            <Segmented<ProjectArchiveFilter>
+              aria-label="按项目状态筛选"
+              value={projectFilter}
+              options={projectArchiveFilters}
+              onChange={value => {
+                setProjectFilter(value)
+                setExamFilter('all')
+              }}
+            />
             <Input.Search
               allowClear
               placeholder="搜索标题 / 考试 / 学科 / 年级 / 教师"
@@ -1161,6 +1173,7 @@ export function TeacherTemplates({
                     <Tag color={group.assigned ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
                       {group.name}
                     </Tag>
+                    {group.items[0]?.project_archived && <Tag>已归档</Tag>}
                     <Badge count={group.items.length} showZero color="#1677ff" />
                     {adoptedInGroup > 0 && (
                       <Tag color="green" style={{ marginInlineEnd: 0 }}>已采用 {adoptedInGroup}</Tag>

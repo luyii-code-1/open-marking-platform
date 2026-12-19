@@ -245,3 +245,30 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     assert client.get(url, headers=admin).json()['status'] == 'approved'
     with db.connect() as connection:
         assert db.get(connection, adopted['template']['id'], 'templates')['name'] == '定稿'
+
+
+def test_project_archive_filter_keeps_standalone_cards_and_account_scope(workspace):
+    client, admin, make_teacher, _ = workspace
+    owner, auth = make_teacher('template-owner')
+    other, other_auth = make_teacher('another-owner')
+    with db.connect() as connection:
+        archived = db.put(connection, 'projects', {'name': '归档考试', 'exam_status_mode': 'archived'})
+        current = db.put(connection, 'projects', {'name': '当前考试'})
+        draft = {'owner_id': owner, 'status': 'draft', 'definition': DEFINITION, 'name': '题卡', 'share_token': 'test'}
+        own_current = db.put(connection, 'teacher-templates', {**draft, 'target_project_id': current['id']})
+        own_archived = db.put(connection, 'teacher-templates', {**draft, 'target_project_id': archived['id']})
+        standalone = db.put(connection, 'teacher-templates', draft)
+        adopted = db.put(connection, 'teacher-templates', {
+            **draft, 'target_project_id': archived['id'], 'adopted_project_id': current['id'],
+        })
+        foreign = db.put(connection, 'teacher-templates', {
+            **draft, 'owner_id': other, 'target_project_id': archived['id'],
+        })
+    path = '/api/v1/teacher-templates'
+    default = client.get(path, headers=auth).raise_for_status().json()
+    assert {card['id'] for card in default} == {own_current['id'], standalone['id'], adopted['id']}
+    all_cards = client.get(path, params={'include_archived': True}, headers=auth).raise_for_status().json()
+    assert {card['id'] for card in all_cards if card['project_archived']} == {own_archived['id']}
+    assert len(all_cards) == 4
+    other_cards = client.get(path, params={'include_archived': True}, headers=other_auth).raise_for_status().json()
+    assert [card['id'] for card in other_cards] == [foreign['id']]

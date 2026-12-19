@@ -336,9 +336,11 @@ def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None
     grade_name = row.get('grade_name') or adopted_grade_name or row.get('target_grade_name') or ''
     exam_project_id = adopted_project_id or target_project_id or None
     exam_project_name = adopted_project_name or target_project_name or ''
+    exam_project = adopted_project if adopted_project_id else target_project
 
     return {
         **row,
+        'project_archived': bool(exam_project and exam_project.get('exam_status_mode') == 'archived'),
         'version': row.get('version', 1),
         'author_names': _names(row),
         'confirmed_ids': row.get('confirmed_ids', []),
@@ -376,7 +378,7 @@ def _check_read_access(row: dict, current: dict):
         raise HTTPException(403, '无权访问他人的独立题卡')
 
 
-def _visible_cards(db, current, *, notices=False):
+def _visible_cards(db, current, *, notices=False, include_archived=False):
     # Changes trigger frequent refreshes. Notification clients only need card metadata.
     fields = "(body::jsonb - 'definition')::text" if notices else "body"
     query = f"SELECT {fields} FROM objects WHERE kind='teacher-templates' AND deleted=0"
@@ -384,20 +386,23 @@ def _visible_cards(db, current, *, notices=False):
     if current['role'] != 'admin':
         query += " AND (body::jsonb->>'owner_id'=? OR jsonb_exists(body::jsonb->'collaborator_ids',?))"
         params = [current['id'], current['id']]
-    archived = {p['id'] for p in objects(db, 'projects') if p.get('exam_status_mode') == 'archived'}
     cards = [json.loads(row[0]) for row in db.execute(query, params)]
-    return [r for r in cards if not archived.intersection((r.get('target_project_id'), r.get('adopted_project_id')))]
+    if include_archived:
+        return cards
+    archived = {p['id'] for p in objects(db, 'projects') if p.get('exam_status_mode') == 'archived'}
+    return [r for r in cards if (r.get('adopted_project_id') or r.get('target_project_id')) not in archived]
 
 
 @router.get('/teacher-templates')
-def list_teacher_templates(status: str = '', current=Depends(user)):
+def list_teacher_templates(status: str = '', include_archived: bool = False, current=Depends(user)):
     with connect() as db:
-        rows = _visible_cards(db, current)
+        rows = _visible_cards(db, current, include_archived=True)
         if status and status != 'all':
             rows = [r for r in rows if r.get('status') == status]
         rows.sort(key=lambda r: r.get('updated_at') or r.get('created_at') or 0, reverse=True)
         context = _load_card_context(db)
-        return [_serialize(r, current, context=context) for r in rows]
+        cards = [_serialize(r, current, context=context) for r in rows]
+        return [card for card in cards if include_archived or not card['project_archived']]
 
 
 @router.get('/teacher-templates/options')
