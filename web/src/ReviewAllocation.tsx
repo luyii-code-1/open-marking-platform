@@ -1,7 +1,7 @@
 import { ReviewProgressBar } from './ReviewProgressBar'
 import { useEffect, useMemo, useState } from 'react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, App, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Tag, Typography } from 'antd'
+import { Alert, App, Card, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Segmented, Select, Space, Tag, Typography } from 'antd'
 import { Button } from './Button'
 import { Table } from './DataTable'
 import { ListActionButton } from './ListActions'
