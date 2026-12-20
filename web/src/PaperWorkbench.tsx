@@ -720,7 +720,7 @@ export function PaperWorkbench({
       if (res.swapped) {
         message.success(`已完成双卷互换：本卷归属「${res.swapped.this_new_name}（${res.swapped.this_new_candidate}）」，对方卷归属「${res.swapped.other_new_name}（${res.swapped.other_new_candidate}）」`)
       } else if (res.reassigned_occupying) {
-        message.success(`已链式改绑：占用卷 → ${res.reassigned_occupying.new_student_name}，本卷 → ${res.student_name}`)
+        message.success(`已链式改绑：占用卷改至 ${res.reassigned_occupying.new_student_name}，本卷改至 ${res.student_name}`)
       } else {
         message.success(`整份题卡已归入「${res.student_name || res.candidate_number || '已更新'}」${res.released_student?.status === 'unscanned' ? `，${res.released_student.name}已恢复未扫描` : ''}`)
       }
@@ -1504,7 +1504,7 @@ export function PaperWorkbench({
                               <strong>历史改绑记录：</strong>
                               {sheet.candidate_history.map((h: Row, i: number) => (
                                 <div key={i}>
-                                  {h.old_candidate_number || '无'} → <b>{h.new_candidate_number}</b>
+                                  {h.old_candidate_number || '无'} <ArrowRightOutlined /> <b>{h.new_candidate_number}</b>
                                   {h.reason ? `（${h.reason}）` : ''}
                                 </div>
                               ))}

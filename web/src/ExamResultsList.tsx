@@ -1,5 +1,6 @@
 import { bjtFormatter } from './beijingTime'
 import { useMemo, useState } from 'react'
+import { ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { Card, Empty, Input, Segmented, Space, Tag } from 'antd'
 import { ErrorNotice } from './ErrorNotice'
 import { ExamName } from './ExamName'
@@ -106,7 +107,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
                   </a>
                 </h2>
                 <p>{[(exam.school_tags || []).join(' · '), exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : ''].filter(Boolean).join(' · ') || '考试成绩'}</p>
-                <ListActionButton type="primary" href={examResultsPath(exam.id)}>查看成绩 →</ListActionButton>
+                <ListActionButton type="primary" href={examResultsPath(exam.id)} icon={<ArrowRightOutlined />} iconPosition="end">查看成绩</ListActionButton>
               </Card>
             )
           })}
@@ -215,7 +216,7 @@ function TeacherExamWorkspace({
     return (
       <div>
         <div className="results-exam-topbar">
-          <ListActionButton href={examResultsPath()}>← 返回考试列表</ListActionButton>
+          <ListActionButton href={examResultsPath()} icon={<ArrowLeftOutlined />}>返回考试列表</ListActionButton>
         </div>
         <Empty description="暂无此考试的可见成绩" />
       </div>
@@ -236,7 +237,7 @@ function TeacherExamWorkspace({
       />
 
       <header className="results-exam-topbar">
-        <ListActionButton href={examResultsPath()}>← 返回考试列表</ListActionButton>
+        <ListActionButton href={examResultsPath()} icon={<ArrowLeftOutlined />}>返回考试列表</ListActionButton>
         <div className="results-exam-title">
           <h2>{payload?.project_name || project?.name || '考试成绩'}</h2>
           {payload && (

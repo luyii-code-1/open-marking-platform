@@ -69,46 +69,122 @@
 .anticon-caret-right { --fluent-glyph: url("@fluentui/svg-icons/icons/caret_right_20_regular.svg"); }
 .anticon-caret-left { --fluent-glyph: url("@fluentui/svg-icons/icons/caret_left_20_regular.svg"); }
 
-:where(.omp-scanner) .anticon-api { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_connected_20_regular.svg"); }
-:where(.omp-scanner) .anticon-cloud-download { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_down_20_regular.svg"); }
-:where(.omp-scanner) .anticon-cloud-server { --fluent-glyph: url("@fluentui/svg-icons/icons/server_20_regular.svg"); }
-:where(.omp-scanner) .anticon-desktop { --fluent-glyph: url("@fluentui/svg-icons/icons/desktop_20_regular.svg"); }
-:where(.omp-scanner) .anticon-disconnect { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_disconnected_20_regular.svg"); }
-:where(.omp-scanner) .anticon-global { --fluent-glyph: url("@fluentui/svg-icons/icons/globe_20_regular.svg"); }
-:where(.omp-scanner) .anticon-safety-certificate { --fluent-glyph: url("@fluentui/svg-icons/icons/shield_checkmark_20_regular.svg"); }
-:where(.omp-scanner) .anticon-warning { --fluent-glyph: url("@fluentui/svg-icons/icons/warning_20_regular.svg"); }
-:where(.omp-scanner) .anticon-wifi { --fluent-glyph: url("@fluentui/svg-icons/icons/wifi_1_20_regular.svg"); }
-:where(.omp-scanner) .anticon-appstore { --fluent-glyph: url("@fluentui/svg-icons/icons/apps_20_regular.svg"); }
-:where(.omp-scanner) .anticon-radar-chart { --fluent-glyph: url("@fluentui/svg-icons/icons/radar_20_regular.svg"); }
-:where(.omp-scanner) .anticon-picture { --fluent-glyph: url("@fluentui/svg-icons/icons/image_20_regular.svg"); }
-:where(.omp-scanner) .anticon-scissor { --fluent-glyph: url("@fluentui/svg-icons/icons/crop_20_regular.svg"); }
-:where(.omp-scanner) .anticon-expand { --fluent-glyph: url("@fluentui/svg-icons/icons/zoom_fit_20_regular.svg"); }
-:where(.omp-scanner) .anticon-idcard { --fluent-glyph: url("@fluentui/svg-icons/icons/contact_card_20_regular.svg"); }
-:where(.omp-scanner) .anticon-play-circle { --fluent-glyph: url("@fluentui/svg-icons/icons/play_20_regular.svg"); }
-:where(.omp-scanner) .anticon-stop { --fluent-glyph: url("@fluentui/svg-icons/icons/stop_20_regular.svg"); }
-:where(.omp-scanner) .anticon-file-image { --fluent-glyph: url("@fluentui/svg-icons/icons/image_add_20_regular.svg"); }
-:where(.omp-scanner) .anticon-cloud-upload { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_up_20_regular.svg"); }
+.anticon-api { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_connected_20_regular.svg"); }
+.anticon-cloud-download { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_down_20_regular.svg"); }
+.anticon-cloud-server { --fluent-glyph: url("@fluentui/svg-icons/icons/server_20_regular.svg"); }
+.anticon-desktop { --fluent-glyph: url("@fluentui/svg-icons/icons/desktop_20_regular.svg"); }
+.anticon-disconnect { --fluent-glyph: url("@fluentui/svg-icons/icons/plug_disconnected_20_regular.svg"); }
+.anticon-global { --fluent-glyph: url("@fluentui/svg-icons/icons/globe_20_regular.svg"); }
+.anticon-safety-certificate { --fluent-glyph: url("@fluentui/svg-icons/icons/shield_checkmark_20_regular.svg"); }
+.anticon-warning { --fluent-glyph: url("@fluentui/svg-icons/icons/warning_20_regular.svg"); }
+.anticon-wifi { --fluent-glyph: url("@fluentui/svg-icons/icons/wifi_1_20_regular.svg"); }
+.anticon-appstore { --fluent-glyph: url("@fluentui/svg-icons/icons/apps_20_regular.svg"); }
+.anticon-radar-chart { --fluent-glyph: url("@fluentui/svg-icons/icons/radar_20_regular.svg"); }
+.anticon-picture { --fluent-glyph: url("@fluentui/svg-icons/icons/image_20_regular.svg"); }
+.anticon-scissor { --fluent-glyph: url("@fluentui/svg-icons/icons/crop_20_regular.svg"); }
+.anticon-expand { --fluent-glyph: url("@fluentui/svg-icons/icons/zoom_fit_20_regular.svg"); }
+.anticon-idcard { --fluent-glyph: url("@fluentui/svg-icons/icons/contact_card_20_regular.svg"); }
+.anticon-play-circle { --fluent-glyph: url("@fluentui/svg-icons/icons/play_20_regular.svg"); }
+.anticon-stop { --fluent-glyph: url("@fluentui/svg-icons/icons/stop_20_regular.svg"); }
+.anticon-file-image { --fluent-glyph: url("@fluentui/svg-icons/icons/image_add_20_regular.svg"); }
+.anticon-cloud-upload { --fluent-glyph: url("@fluentui/svg-icons/icons/cloud_arrow_up_20_regular.svg"); }
+.anticon-arrow-down { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_down_20_regular.svg"); }
+.anticon-arrow-up { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_up_20_regular.svg"); }
+.anticon-bell { --fluent-glyph: url("@fluentui/svg-icons/icons/alert_20_regular.svg"); }
+.anticon-border { --fluent-glyph: url("@fluentui/svg-icons/icons/border_outside_20_regular.svg"); }
+.anticon-bug { --fluent-glyph: url("@fluentui/svg-icons/icons/bug_20_regular.svg"); }
+.anticon-clear { --fluent-glyph: url("@fluentui/svg-icons/icons/broom_20_regular.svg"); }
+.anticon-column-width { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_autofit_width_20_regular.svg"); }
+.anticon-compress { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_minimize_20_regular.svg"); }
+.anticon-dashboard { --fluent-glyph: url("@fluentui/svg-icons/icons/gauge_20_regular.svg"); }
+.anticon-database { --fluent-glyph: url("@fluentui/svg-icons/icons/database_20_regular.svg"); }
+.anticon-expand-alt { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_maximize_20_regular.svg"); }
+.anticon-export { --fluent-glyph: url("@fluentui/svg-icons/icons/share_20_regular.svg"); }
+.anticon-file-protect { --fluent-glyph: url("@fluentui/svg-icons/icons/document_checkmark_20_regular.svg"); }
+.anticon-file-text { --fluent-glyph: url("@fluentui/svg-icons/icons/document_text_20_regular.svg"); }
+.anticon-folder-open { --fluent-glyph: url("@fluentui/svg-icons/icons/folder_open_20_regular.svg"); }
+.anticon-font-size { --fluent-glyph: url("@fluentui/svg-icons/icons/text_font_size_20_regular.svg"); }
+.anticon-form { --fluent-glyph: url("@fluentui/svg-icons/icons/form_20_regular.svg"); }
+.anticon-github { --fluent-glyph: url("@fluentui/svg-icons/icons/code_20_regular.svg"); }
+.anticon-holder { --fluent-glyph: url("@fluentui/svg-icons/icons/re_order_dots_vertical_20_regular.svg"); }
+.anticon-line { --fluent-glyph: url("@fluentui/svg-icons/icons/line_horizontal_1_20_regular.svg"); }
+.anticon-link { --fluent-glyph: url("@fluentui/svg-icons/icons/link_20_regular.svg"); }
+.anticon-lock { --fluent-glyph: url("@fluentui/svg-icons/icons/lock_closed_20_regular.svg"); }
+.anticon-menu { --fluent-glyph: url("@fluentui/svg-icons/icons/navigation_20_regular.svg"); }
+.anticon-merge-cells { --fluent-glyph: url("@fluentui/svg-icons/icons/table_cells_merge_20_regular.svg"); }
+.anticon-message { --fluent-glyph: url("@fluentui/svg-icons/icons/chat_20_regular.svg"); }
+.anticon-mobile { --fluent-glyph: url("@fluentui/svg-icons/icons/phone_20_regular.svg"); }
+.anticon-project { --fluent-glyph: url("@fluentui/svg-icons/icons/board_20_regular.svg"); }
+.anticon-robot { --fluent-glyph: url("@fluentui/svg-icons/icons/bot_20_regular.svg"); }
+.anticon-rollback { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_reset_20_regular.svg"); }
+.anticon-rotate-right { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_rotate_clockwise_20_regular.svg"); }
+.anticon-send { --fluent-glyph: url("@fluentui/svg-icons/icons/send_20_regular.svg"); }
+.anticon-shrink { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_minimize_20_regular.svg"); }
+.anticon-split-cells { --fluent-glyph: url("@fluentui/svg-icons/icons/table_cells_split_20_regular.svg"); }
+.anticon-swap { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_swap_20_regular.svg"); }
+.anticon-sync { --fluent-glyph: url("@fluentui/svg-icons/icons/arrow_sync_20_regular.svg"); }
+.anticon-tag { --fluent-glyph: url("@fluentui/svg-icons/icons/tag_20_regular.svg"); }
+.anticon-thunderbolt { --fluent-glyph: url("@fluentui/svg-icons/icons/flash_20_regular.svg"); }
+.anticon-user { --fluent-glyph: url("@fluentui/svg-icons/icons/person_20_regular.svg"); }
 
 :is(
-  :where(.omp-scanner) .anticon-api,
-  :where(.omp-scanner) .anticon-cloud-download,
-  :where(.omp-scanner) .anticon-cloud-server,
-  :where(.omp-scanner) .anticon-desktop,
-  :where(.omp-scanner) .anticon-disconnect,
-  :where(.omp-scanner) .anticon-global,
-  :where(.omp-scanner) .anticon-safety-certificate,
-  :where(.omp-scanner) .anticon-warning,
-  :where(.omp-scanner) .anticon-wifi,
-  :where(.omp-scanner) .anticon-appstore,
-  :where(.omp-scanner) .anticon-radar-chart,
-  :where(.omp-scanner) .anticon-picture,
-  :where(.omp-scanner) .anticon-scissor,
-  :where(.omp-scanner) .anticon-expand,
-  :where(.omp-scanner) .anticon-idcard,
-  :where(.omp-scanner) .anticon-play-circle,
-  :where(.omp-scanner) .anticon-stop,
-  :where(.omp-scanner) .anticon-file-image,
-  :where(.omp-scanner) .anticon-cloud-upload,
+  .anticon-api,
+  .anticon-cloud-download,
+  .anticon-cloud-server,
+  .anticon-desktop,
+  .anticon-disconnect,
+  .anticon-global,
+  .anticon-safety-certificate,
+  .anticon-warning,
+  .anticon-wifi,
+  .anticon-appstore,
+  .anticon-radar-chart,
+  .anticon-picture,
+  .anticon-scissor,
+  .anticon-expand,
+  .anticon-idcard,
+  .anticon-play-circle,
+  .anticon-stop,
+  .anticon-file-image,
+  .anticon-cloud-upload,
+  .anticon-arrow-down,
+  .anticon-arrow-up,
+  .anticon-bell,
+  .anticon-border,
+  .anticon-bug,
+  .anticon-clear,
+  .anticon-column-width,
+  .anticon-compress,
+  .anticon-dashboard,
+  .anticon-database,
+  .anticon-expand-alt,
+  .anticon-export,
+  .anticon-file-protect,
+  .anticon-file-text,
+  .anticon-folder-open,
+  .anticon-font-size,
+  .anticon-form,
+  .anticon-github,
+  .anticon-holder,
+  .anticon-line,
+  .anticon-link,
+  .anticon-lock,
+  .anticon-menu,
+  .anticon-merge-cells,
+  .anticon-message,
+  .anticon-mobile,
+  .anticon-project,
+  .anticon-robot,
+  .anticon-rollback,
+  .anticon-rotate-right,
+  .anticon-send,
+  .anticon-shrink,
+  .anticon-split-cells,
+  .anticon-swap,
+  .anticon-sync,
+  .anticon-tag,
+  .anticon-thunderbolt,
+  .anticon-user,
   .anticon-undo,
   .anticon-redo,
   .anticon-strikethrough,

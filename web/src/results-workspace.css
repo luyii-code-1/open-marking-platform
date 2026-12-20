@@ -7,9 +7,10 @@
 .subject-results-tools .ant-select{min-width:160px}
 @media(max-width:600px){.subject-results-tools>*{flex:1 1 135px}.subject-results-heading .list-action-btn{min-height:44px}}
 
-.subject-results-picker{display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.subject-results-picker{position:relative;display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%}
 .subject-results-picker span{flex:none;font-size:13.5px;color:var(--text-secondary,#666)}
-.subject-results-picker select{min-width:168px;max-width:100%;height:32px;line-height:30px;padding:0 30px 0 11px;font:inherit;font-size:14px;color:var(--text-primary,#1f2937);background-color:var(--surface,#fff);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%238c8c8c' d='M2.22 4.22a.75.75 0 0 1 1.06 0L6 6.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L2.22 5.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:12px 12px;border:1px solid var(--border-subtle,#d9d9d9);border-radius:6px;appearance:none;-webkit-appearance:none;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.subject-results-picker::after{content:"";position:absolute;right:10px;top:50%;width:14px;height:14px;transform:translateY(-50%);pointer-events:none;background-color:var(--text-secondary,#8c8c8c);-webkit-mask:url("@fluentui/svg-icons/icons/chevron_down_16_regular.svg") center / contain no-repeat;mask:url("@fluentui/svg-icons/icons/chevron_down_16_regular.svg") center / contain no-repeat}
+.subject-results-picker select{min-width:168px;max-width:100%;height:32px;line-height:30px;padding:0 30px 0 11px;font:inherit;font-size:14px;color:var(--text-primary,#1f2937);background-color:var(--surface,#fff);border:1px solid var(--border-subtle,#d9d9d9);border-radius:6px;appearance:none;-webkit-appearance:none;cursor:pointer;transition:border-color .15s,box-shadow .15s}
 .subject-results-picker select:hover{border-color:var(--ant-color-primary,#1677ff)}
 .subject-results-picker select:focus-visible{outline:none;border-color:var(--ant-color-primary,#1677ff);box-shadow:0 0 0 2px color-mix(in srgb,var(--ant-color-primary,#1677ff) 18%,transparent)}
 .subject-results-picker select option{background-color:var(--surface,#fff);color:var(--text-primary,#1f2937)}

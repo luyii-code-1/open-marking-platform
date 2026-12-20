@@ -1,6 +1,7 @@
 import { loadPage } from './loadPage'
 import './results-workspace.css'
 const MobileClassResults = loadPage(() => import('./MobileClassResults'))
+import { ArrowLeftOutlined } from '@ant-design/icons'
 import { Space, Tabs } from 'antd'
 import { CardWorkflow } from './CardWorkflow'
 import { ClassLessonReports, type ClassNavigation } from './ClassResults'
@@ -70,7 +71,7 @@ function GlobalResults({ admin, teacher, navigation, mobile }: ResultsProps) {
     </nav>}
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />
       : view === 'compare' ? <ResultOverview onOpenExam={id => { window.location.hash = examResultsPath(id) }} />
-      : view === 'export' || view === 'details' && !teacher ? <><a className="results-back" href={examResultsPath(projectId)}>← 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
+      : view === 'export' || view === 'details' && !teacher ? <><a className="results-back" href={examResultsPath(projectId)}><ArrowLeftOutlined /> 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
       : <ExamResultsList key={projectId || 'list'} projectId={projectId} teacher={teacher} combined={view === 'combined'} groupId={location?.resultGroupId} classId={location?.resultClassId} averages={location?.resultAverages} />}
   </section>
 }
