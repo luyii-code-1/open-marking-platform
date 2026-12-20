@@ -59,10 +59,13 @@ function GlobalResults({ admin, teacher, navigation, mobile }: ResultsProps) {
   const view = location?.resultView || (location?.lessonCard || Object.keys(location?.lessonScope || {}).length ? 'class' : 'overview')
   const projectId = location?.resultProjectId
   const showWideTable = !!(projectId && !location?.resultAverages && (teacher || location?.resultGroupId || view === 'details' || view === 'combined'))
+  const navItems = teacher
+    ? ([['overview', '考试成绩'], ['compare', '多次对比']] as const)
+    : ([['overview', '考试成绩'], ['class', '班级成绩'], ['compare', '多次对比'], ['export', '成绩导出']] as const)
   return <section className={showWideTable ? 'results-workspace results-workspace-wide' : 'results-workspace'}>
     {!projectId && <header className="results-heading"><h1>成绩总览</h1></header>}
     {!projectId && <nav className="results-navigation" aria-label="成绩页面">
-      {([['overview', '考试成绩'], ['class', '班级成绩'], ['compare', '多次对比'], ['export', '成绩导出']] as const).map(([key, label]) =>
+      {navItems.map(([key, label]) =>
         <a key={key} href={key === 'overview' ? examResultsPath() : resultViewPath(key)} aria-current={view === key || view === 'details' && key === 'overview' ? 'page' : undefined}>{label}</a>)}
     </nav>}
     {view === 'class' ? mobile && navigation ? <MobileClassResults {...navigation} onSwitchDesktop={() => { window.location.search = '?platform=desktop' }} /> : <ClassLessonReports admin={admin} navigation={navigation} />

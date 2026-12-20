@@ -8,18 +8,8 @@ import { UnpublishedResultsNotice } from './UnpublishedResultsNotice'
 import { SingleSubjectOverview } from './SingleSubjectOverview'
 import { cardName, ExamScoreOverview } from './ExamScoreOverview'
 import { ListActionButton } from './ListActions'
-import { examResultsPath, resultViewPath, examStatusMeta } from './examNavigation'
+import { examResultsPath, resultViewPath, examStatusMeta, projectArchiveFilters, matchesProjectArchive, type ProjectArchiveFilter } from './examNavigation'
 import { useResource, type Row } from './api'
-
-type ExamStatusFilter = 'active' | 'in_progress' | 'completed' | 'archived' | 'all'
-
-const examStatusFilterOptions: { value: ExamStatusFilter; label: string }[] = [
-  { value: 'active', label: '进行中 / 已完成' },
-  { value: 'in_progress', label: '仅进行中' },
-  { value: 'completed', label: '仅已完成' },
-  { value: 'archived', label: '已归档' },
-  { value: 'all', label: '全部' },
-]
 
 const examDate = bjtFormatter({ dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 
@@ -50,15 +40,20 @@ type ProjectCardsPayload = {
   classes: ProjectClassItem[]
 }
 
-function matchesExamStatus(examStatus: string | undefined, filter: ExamStatusFilter) {
-  if (filter === 'all') return true
-  if (filter === 'active') return examStatus !== 'archived'
-  return examStatus === filter
+function examCardStatus(exam: Row): { label: string; color: string } {
+  if (exam.exam_status === 'archived') return { label: '已归档', color: 'default' }
+  const cards = Number(exam.cards || 0)
+  const published = Number(exam.published || 0)
+  if (cards > 0 && published >= cards) return { label: '已发布', color: 'green' }
+  if (exam.exam_status === 'in_progress') {
+    return { label: cards > 0 ? `进行中 · 已发布 ${published}/${cards}` : '进行中', color: 'processing' }
+  }
+  return { label: cards > 0 ? `未全部发布 · ${published}/${cards}` : '未发布', color: 'orange' }
 }
 
 export function ExamResultsList({ projectId, groupId, classId, averages, teacher, combined }: { projectId?: string; combined?: boolean; groupId?: string; classId?: string; averages?: boolean; teacher?: boolean }) {
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<ExamStatusFilter>('active')
+  const [status, setStatus] = useState<ProjectArchiveFilter>('current')
   const projects = useResource<Row[]>('/analysis/exams', [])
   const exams = useMemo(() => [...projects.data].sort((a, b) =>
     examStatusMeta(a.exam_status).order - examStatusMeta(b.exam_status).order || (b.created_at || 0) - (a.created_at || 0)
@@ -66,7 +61,7 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
   const filteredExams = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
     return exams.filter(exam =>
-      matchesExamStatus(exam.exam_status, status) &&
+      matchesProjectArchive(status, exam.exam_status === 'archived') &&
       (!term || [exam.name, ...(exam.school_tags || [])].join(' ').toLocaleLowerCase().includes(term)),
     )
   }, [exams, status, search])
@@ -88,38 +83,36 @@ export function ExamResultsList({ projectId, groupId, classId, averages, teacher
           <Segmented
             aria-label="考试状态筛选"
             value={status}
-            onChange={value => setStatus(value as ExamStatusFilter)}
-            options={examStatusFilterOptions}
+            onChange={value => setStatus(value as ProjectArchiveFilter)}
+            options={projectArchiveFilters}
           />
           <ListActionButton onClick={projects.reload} loading={projects.loading}>刷新</ListActionButton>
         </div>
-        {status === 'active' && archivedCount > 0 && (
+        {status === 'current' && archivedCount > 0 && (
           <p className="results-archived-hint">
-            默认仅显示进行中和已完成的考试（已隐藏 {archivedCount} 场已归档考试，可在上方切换查看）。
+            已隐藏 {archivedCount} 场已归档考试，如需查看可在上方切换「已归档」。
           </p>
         )}
         {projects.loading && !projects.loaded && <Card loading aria-label="正在加载考试" />}
         <div className="results-exam-grid" aria-busy={projects.loading}>
           {filteredExams.map(exam => {
-            const allPublished = exam.cards > 0 && exam.published >= exam.cards
+            const badge = examCardStatus(exam)
             return (
               <Card key={exam.id} className="results-exam-card">
-                <Space size={6} wrap>
-                  <Tag color={examStatusMeta(exam.exam_status).color}>{examStatusMeta(exam.exam_status).label}</Tag>
-                  <Tag color={allPublished ? 'green' : 'orange'}>
-                    {allPublished ? '已发布' : `已发布 ${exam.published}/${exam.cards}`}
-                  </Tag>
-                </Space>
-                <h2><a href={examResultsPath(exam.id)}><ExamName name={exam.name} id={exam.id} /></a></h2>
-                <p>{(exam.school_tags || []).join(' · ') || '考试成绩'}</p>
-                <p>{exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : '—'}</p>
+                <Tag color={badge.color}>{badge.label}</Tag>
+                <h2>
+                  <a href={examResultsPath(exam.id)}>
+                    {teacher ? exam.name : <ExamName name={exam.name} id={exam.id} />}
+                  </a>
+                </h2>
+                <p>{[(exam.school_tags || []).join(' · '), exam.created_at ? examDate.format(new Date(exam.created_at * 1000)) : ''].filter(Boolean).join(' · ') || '考试成绩'}</p>
                 <ListActionButton type="primary" href={examResultsPath(exam.id)}>查看成绩 →</ListActionButton>
               </Card>
             )
           })}
         </div>
         {!projects.loading && !filteredExams.length && !projects.error && (
-          <Empty description={search || status !== 'active' ? '没有匹配的考试，请调整搜索或筛选条件' : '暂无进行中或已完成的考试'} />
+          <Empty description={search || status !== 'current' ? '没有匹配的考试，请调整搜索或筛选条件' : '暂无进行中或已完成的考试'} />
         )}
       </>}
       {projectId && (
@@ -245,10 +238,10 @@ function TeacherExamWorkspace({
       <header className="results-exam-topbar">
         <ListActionButton href={examResultsPath()}>← 返回考试列表</ListActionButton>
         <div className="results-exam-title">
-          <h2><ExamName name={payload?.project_name || project?.name || '考试成绩'} id={projectId} /></h2>
+          <h2>{payload?.project_name || project?.name || '考试成绩'}</h2>
           {payload && (
             <Tag color={payload.all_published ? 'green' : 'orange'}>
-              {payload.all_published ? '全部已发布' : `${payload.unpublished_count} 科未发布`}
+              {payload.all_published ? '已发布' : `${payload.unpublished_count} 科未发布`}
             </Tag>
           )}
         </div>
