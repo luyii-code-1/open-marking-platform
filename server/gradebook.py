@@ -28,23 +28,134 @@ def published_rows(db, group, current):
     return results_for(db, group['id'], current)
 
 
-SUBJECT_RANK_ORDER = ('数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理', '政治', '技术')
+from .question_numbers import question_sort_key
+
+_FOREIGN_LANG_SUBJECTS = frozenset({'英语', '外语', '日语', '俄语', '德语', '法语', '西班牙语'})
+_NON_CULTURE_KEYWORDS = ('体育', '美术', '音乐', '舞蹈', '播音', '编导', '表演', '书法', '综合实践', '劳动')
+_GBK_INITIAL_CUTS = (
+    (0xB0A1, 'A'), (0xB0C5, 'B'), (0xB2C1, 'C'), (0xB4EE, 'D'), (0xB6EA, 'E'),
+    (0xB7A2, 'F'), (0xB8C1, 'G'), (0xB9FE, 'H'), (0xBBF7, 'J'), (0xBFA6, 'K'),
+    (0xC0AC, 'L'), (0xC2E8, 'M'), (0xC4C3, 'N'), (0xC5B6, 'O'), (0xC5BE, 'P'),
+    (0xC6DA, 'Q'), (0xC8BB, 'R'), (0xC8F6, 'S'), (0xCBFA, 'T'), (0xCDDA, 'W'),
+    (0xCEF4, 'X'), (0xD1B9, 'Y'), (0xD4D1, 'Z'),
+)
+
+
+def _char_pinyin_initial(ch: str) -> str:
+    if not ch:
+        return ''
+    if ch.isascii():
+        return ch.upper()
+    try:
+        encoded = ch.encode('gbk')
+    except UnicodeEncodeError:
+        return ch
+    if len(encoded) < 2:
+        return ch.upper()
+    code = (encoded[0] << 8) + encoded[1]
+    if code < 0xB0A1 or code > 0xD7F9:
+        return ch
+    letter = 'Z'
+    for cut, initial in _GBK_INITIAL_CUTS:
+        if code >= cut:
+            letter = initial
+        else:
+            break
+    return letter
+
+
+def name_initial_sort_key(name) -> tuple[str, str]:
+    text = str(name or '').strip()
+    initials = ''.join(_char_pinyin_initial(ch) for ch in text if not ch.isspace())
+    return initials, text
+
+
+def _normalize_subject_name(label: str) -> str:
+    base = str(label or '').split('（', 1)[0].split('(', 1)[0].strip()
+    return {
+        '思想政治': '政治',
+        '道德与法治': '政治',
+        '生物学': '生物',
+        '外语': '英语',
+    }.get(base, base)
+
+
+def _classify_subjects(subject_columns: dict[str, str]):
+    chinese_ids = []
+    math_ids = []
+    foreign_ids = []
+    elective_ids = []
+    culture_ids = []
+    for sid, raw_label in subject_columns.items():
+        norm = _normalize_subject_name(raw_label)
+        is_non_culture = any(kw in norm for kw in _NON_CULTURE_KEYWORDS)
+        if not is_non_culture:
+            culture_ids.append(sid)
+        if norm == '语文':
+            chinese_ids.append(sid)
+        elif norm == '数学':
+            math_ids.append(sid)
+        elif norm in _FOREIGN_LANG_SUBJECTS:
+            foreign_ids.append(sid)
+        elif not is_non_culture:
+            elective_ids.append(sid)
+    return chinese_ids, math_ids, foreign_ids, elective_ids, culture_ids
 
 
 def _rank_students(rows, subject_columns):
-    priorities = {name: index for index, name in enumerate(SUBJECT_RANK_ORDER)}
+    chinese_ids, math_ids, foreign_ids, elective_ids, culture_ids = _classify_subjects(subject_columns)
 
-    def subject_order(sid):
-        name = subject_columns[sid].split('（', 1)[0].strip()
-        name = {'思想政治': '政治', '道德与法治': '政治', '外语': '英语',
-                '生物学': '生物'}.get(name, name)
-        return priorities.get(name, len(priorities)), name, sid
+    def _num(val):
+        return float(val) if isinstance(val, (int, float)) else None
 
-    subject_ids = sorted(subject_columns, key=subject_order)
+    def _sum_present(row, sids):
+        vals = [_num(row.get(sid)) for sid in sids]
+        present = [v for v in vals if v is not None]
+        return sum(present) if present else None
+
+    def _max_present(row, sids):
+        vals = [_num(row.get(sid)) for sid in sids]
+        present = [v for v in vals if v is not None]
+        return max(present) if present else None
 
     def rank_key(row):
-        scores = tuple((row.get(sid) is None, -(row.get(sid) or 0)) for sid in subject_ids)
-        return -row['total'], scores, str(row.get('candidate_number') or ''), row['student_id']
+        # 1. 高考总分（高分优先）
+        gaokao_total = _num(row.get('total'))
+        # 2. 文化总分（高分优先）
+        culture_total = _sum_present(row, culture_ids) if culture_ids else gaokao_total
+        # 3. 语文 + 数学总分（高分优先）
+        chinese = _max_present(row, chinese_ids)
+        math_score = _max_present(row, math_ids)
+        cm_vals = [v for v in (chinese, math_score) if v is not None]
+        cm_total = sum(cm_vals) if cm_vals else None
+        # 4. 语文或数学单科（单科高分优先）
+        cm_max = max(cm_vals) if cm_vals else None
+        # 5. 外语单科（高分优先）
+        foreign = _max_present(row, foreign_ids)
+        # 6. 选考科目单科（单科高分优先，由高到低依次比较）
+        elective_desc = tuple(
+            sorted(
+                (v for sid in elective_ids if (v := _num(row.get(sid))) is not None),
+                reverse=True,
+            )
+        )
+        # Pad elective tuple to fixed length so tuples compare consistently
+        elective_padded = tuple((False, -v) for v in elective_desc) + tuple(
+            (True, 0.0) for _ in range(max(0, len(elective_ids) - len(elective_desc)))
+        )
+        # 7. 全部相同：按照姓名首字母排序
+        name_key = name_initial_sort_key(row.get('name'))
+        return (
+            gaokao_total is None, -(gaokao_total or 0.0),
+            culture_total is None, -(culture_total or 0.0),
+            cm_total is None, -(cm_total or 0.0),
+            cm_max is None, -(cm_max or 0.0),
+            foreign is None, -(foreign or 0.0),
+            elective_padded,
+            name_key,
+            str(row.get('candidate_number') or ''),
+            row['student_id'],
+        )
 
     ranks = {}
     for row in sorted(rows, key=rank_key):
@@ -336,7 +447,13 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
             for sec_col in subject_section_columns.get(sid, ()):
                 columns.append(sec_col)
         columns += [{'key':'total','label':'总分'},{'key':'rank','label':'范围排名'}]
-    else:columns += [{'key':key, 'label':label} for key,label in question_columns.items()]
+    else:
+        ordered_q_keys = sorted(
+            question_columns.keys(),
+            key=lambda k: (k.split(':', 1)[0], question_sort_key(k.split(':', 1)[1] if ':' in k else k)),
+        )
+        columns += [{'key':'total','label':'总分'},{'key':'rank','label':'范围排名'}]
+        columns += [{'key':key, 'label':question_columns[key]} for key in ordered_q_keys]
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
     ranking_scopes = defaultdict(list)
@@ -420,7 +537,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     output = [r for r in output if (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
               and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
-    output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,str(r.get('candidate_number') or ''),r['student_id']))
+    output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,name_initial_sort_key(r.get('name')),str(r.get('candidate_number') or ''),r['student_id']))
     partial_rows = sum(1 for r in output if r['status'] == 'pending' and r.get('total') is not None)
     pending_rows = sum(1 for r in output if r['status'] == 'pending')
     for row in output:
@@ -433,31 +550,105 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     return {'project_name':project['name'],'school_tags':list(project.get('school_tags') or []),'all_published':unpublished_groups==0,'unpublished_count':unpublished_groups,'pending_count':pending_rows,'partial_count':partial_rows,'in_progress':bool(unpublished_groups or pending_rows),'columns':columns,'rows':output,'options':choices}
 
 
+_GRADEBOOK_LIVE_DOMAINS = (
+    'users', 'teacher-profiles', 'classes', 'students', 'grades', 'subject-tags',
+    'room-tags', 'tags', 'tag-meta', 'electives', 'subjects', 'projects', 'groups',
+    'templates', 'assignments', 'delegated-tasks', 'rosters', 'exceptions',
+    'deletion_locks', 'score-conversions', 'conversion-bindings',
+    'submissions', 'pages', 'tasks', 'review_results', 'regrade_queue', 'result-snapshots',
+)
+_GRADEBOOK_SNAPSHOT_DOMAINS = (
+    'users', 'teacher-profiles', 'classes', 'students', 'grades', 'subject-tags',
+    'room-tags', 'tags', 'tag-meta', 'electives', 'subjects', 'projects', 'groups',
+    'templates', 'assignments', 'delegated-tasks', 'rosters', 'exceptions',
+    'deletion_locks', 'score-conversions', 'conversion-bindings',
+)
+
+
+def _filter_cached_gradebook(data, student_ids: str, statuses: str, q: str):
+    sel_students = selected(student_ids)
+    sel_statuses = selected(statuses)
+    term = q.strip().casefold()
+    if not sel_students and not sel_statuses and not term:
+        return data
+    status_labels = {STATUS_NAMES.get(s, s) for s in sel_statuses}
+    rows = [
+        r for r in data['rows']
+        if (not sel_students or r.get('student_id') in sel_students)
+        and (not status_labels or r.get('status') in status_labels)
+        and (
+            not term
+            or any(
+                term in str(v).casefold()
+                for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or []))
+                if v is not None
+            )
+        )
+    ]
+    pending_label = STATUS_NAMES.get('pending', '待结分')
+    partial_rows = sum(1 for r in rows if r.get('status') == pending_label and r.get('total') is not None)
+    pending_rows = sum(1 for r in rows if r.get('status') == pending_label)
+    return {
+        **data,
+        'rows': rows,
+        'pending_count': pending_rows,
+        'partial_count': partial_rows,
+        'in_progress': bool(data.get('unpublished_count') or pending_rows),
+        '_default_version': None,
+    }
+
+
+def _compute_table_version(cols, rows):
+    values = [{c['key']: r.get(c['key']) for c in cols} for r in rows]
+    return hashlib.sha256(json.dumps([cols, values], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 @router.get('/gradebook')
 def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='', subject_ids:str='', grade_ids:str='',
               class_ids:str='', student_ids:str='', group_ids:str='', school_tags:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
               section:str='', columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
               format:FileFormat|None=None, preview_version:str='', read_snapshot:str=Query('',max_length=80),current=Depends(user)):
+    from .cache import cached_json
     from .result_filters import question_export_scope
-    def compute():
+
+    def compute(use_student_ids=student_ids, use_statuses=statuses, use_q=q):
         with connect() as db:
             db.execute('BEGIN')
             if format and view=='items':
                 question_export_scope(db,current,group_id,selected(class_ids))
-            return build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric,section=section)
-    if read_snapshot and not format:
-        from .cache import cached_json
-        cache_key=json.dumps([current['id'],current['role'],project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,student_ids,group_ids,school_tags,statuses,q,view,metric,section,read_snapshot],ensure_ascii=False)
-        # A manually refreshed report keeps one ranking scope across its pages.
-        # Permission, publication and identity-review changes still invalidate it.
-        domains=('users','teacher-profiles','classes','students','grades','subject-tags','room-tags','tags','tag-meta','electives','subjects','projects','groups','templates','assignments','delegated-tasks','rosters','exceptions','deletion_locks','score-conversions','conversion-bindings')
-        data=cached_json('gradebook-paged-v2',cache_key,domains,180,compute)
-    else:data=compute()
+            result = build_table(db,current,project_id,subject_id,grade_id,group_id,subject_ids,grade_ids,class_ids,use_student_ids,group_ids,school_tags,use_statuses,use_q,view,metric,section=section)
+            if not format:
+                result['_default_version'] = _compute_table_version(result['columns'], result['rows'])
+            return result
+
+    if format:
+        data = compute()
+    elif view in ('totals', 'items'):
+        uid = 'admin' if current['role'] == 'admin' else current['id']
+        base_key = json.dumps(
+            [uid, current['role'], project_id, subject_id, grade_id, group_id, subject_ids, grade_ids, class_ids, group_ids, school_tags, view, metric, section, read_snapshot],
+            ensure_ascii=False,
+        )
+        domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
+        namespace = 'gradebook-paged-v3' if read_snapshot else 'gradebook-live-v3'
+        base_data = cached_json(namespace, base_key, domains, 180, lambda: compute('', '', ''))
+        data = _filter_cached_gradebook(base_data, student_ids, statuses, q)
+    else:
+        uid = 'admin' if current['role'] == 'admin' else current['id']
+        opt_key = json.dumps(
+            [uid, current['role'], project_id, subject_id, grade_id, group_id, subject_ids, grade_ids, class_ids, student_ids, group_ids, school_tags, statuses, q, view, metric, section, read_snapshot],
+            ensure_ascii=False,
+        )
+        domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
+        data = cached_json('gradebook-options-v3', opt_key, domains, 180, compute)
+
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')
     cols = [c for c in data['columns'] if not chosen or c['key'] in chosen]
-    values = [{c['key']:r.get(c['key']) for c in cols} for r in data['rows']]
-    version = hashlib.sha256(json.dumps([cols,values],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    if not chosen and data.get('_default_version'):
+        version = data['_default_version']
+    else:
+        version = _compute_table_version(cols, data['rows'])
     if format:
         if preview_version != version:raise HTTPException(409,'成绩或导出条件已变化，请重新预览')
         from .export_tables import sanitize_export_filename
@@ -483,4 +674,5 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
         export_name = sanitize_export_filename('-'.join(name_parts), fallback='exam-results')
         return table_response(ExportTable(view_label,[c['label'] for c in cols],([r.get(c['key']) for c in cols] for r in data['rows'])),export_name,format)
     start = (page-1)*page_size
-    return {**data,'rows':data['rows'][start:start+page_size],'columns':cols,'total':len(data['rows']),'page':page,'page_size':page_size,'version':version}
+    out = {k: v for k, v in data.items() if k != '_default_version'}
+    return {**out,'rows':data['rows'][start:start+page_size],'columns':cols,'total':len(data['rows']),'page':page,'page_size':page_size,'version':version}

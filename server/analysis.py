@@ -452,25 +452,96 @@ def project_class_summary(project_id:str,current=Depends(user),room_tag_id:str|N
         return filter_project(class_totals(project_rows(db,project_id,current,filters.group_ids,filters.class_ids),include_absent),filters,room_tag_id)
 
 
+_ANALYSIS_READ_DOMAINS = (
+    'groups', 'subjects', 'projects', 'grades', 'templates', 'submissions', 'pages',
+    'classes', 'students', 'tasks', 'review_results', 'regrade_queue',
+    'score-conversions', 'conversion-bindings', 'result-snapshots', 'room-tags',
+    'tags', 'tag-meta', 'users', 'teacher-profiles', 'assignments', 'rosters',
+    'deletion_locks', 'exceptions', 'electives', 'subject-tags',
+)
+
+
 @router.get('/analysis/filter-options')
 def result_filter_options(group_id:str|None=None,project_id:str|None=None,current=Depends(user)):
     if bool(group_id)==bool(project_id):raise HTTPException(422,'请选择一个题卡或考试范围')
-    with connect() as db:
-        db.execute('BEGIN')
-        project_schools=()
-        if group_id:
-            rows=results_for(db,group_id,current)
-            group=require(db,group_id,'groups');subject=get(db,group.get('subject_id'),'subjects') or {}
-            project_schools=(get(db,subject.get('project_id'),'projects') or {}).get('school_tags') or []
-            if group.get('frozen'):
-                rows=_mark_other_card_duplicates(db,group,current,rows)
-            groups=[{'id':group['id'],'subject':subject.get('name',''),'name':group['name']}]
-        else:
-            from .class_ranking import class_totals
-            data=class_totals(project_rows(db,project_id,current));rows=data['students']
-            groups=[{**column,'name':' · '.join(v for v in (column['subject'],column['grade'],column['group']) if v)} for column in data['columns']]
+    uid = 'admin' if current['role'] == 'admin' else current['id']
+    cache_key = json.dumps({'group_id': group_id or '', 'project_id': project_id or '', 'uid': uid, 'role': current['role']}, sort_keys=True)
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            project_schools=()
+            if group_id:
+                rows=results_for(db,group_id,current)
+                group=require(db,group_id,'groups');subject=get(db,group.get('subject_id'),'subjects') or {}
+                project_schools=(get(db,subject.get('project_id'),'projects') or {}).get('school_tags') or []
+                if group.get('frozen'):
+                    rows=_mark_other_card_duplicates(db,group,current,rows)
+                groups=[{'id':group['id'],'subject':subject.get('name',''),'name':group['name']}]
+            else:
+                from .class_ranking import class_totals
+                data=class_totals(project_rows(db,project_id,current));rows=data['students']
+                groups=[{**column,'name':' · '.join(v for v in (column['subject'],column['grade'],column['group']) if v)} for column in data['columns']]
+            from .class_memberships import class_rows
+            return {**filter_options(class_rows(rows,expand=True),project_schools),'groups':groups}
+
+    return cached_json('analysis-filter-options-v1', cache_key, _ANALYSIS_READ_DOMAINS, 180, _compute)
+
+
+@router.get('/analysis/project-cards')
+def project_cards(project_id: str, current=Depends(user)):
+    """Lightweight cached metadata for exam subject tabs and visible classes."""
+    uid = 'admin' if current['role'] == 'admin' else current['id']
+    cache_key = json.dumps({'project_id': project_id, 'uid': uid, 'role': current['role']}, sort_keys=True)
+
+    def _compute():
         from .class_memberships import class_rows
-        return {**filter_options(class_rows(rows,expand=True),project_schools),'groups':groups}
+        from .gradebook import published_rows
+        with connect() as db:
+            db.execute('BEGIN')
+            project, subjects, groups = project_result_groups(db, project_id, current)
+            project_schools = list(project.get('school_tags') or [])
+            grades = {g['id']: g['name'] for g in objects(db, 'grades')}
+            cards = []
+            all_classes = {}
+            for group in groups:
+                subject = subjects[group['subject_id']]
+                published = bool(group.get('frozen'))
+                rows = published_rows(db, group, current) if published else results_for(db, group['id'], current)
+                card_classes = {}
+                for row in class_rows(rows, expand=True):
+                    cid = row.get('class_id')
+                    if not cid:
+                        continue
+                    entry = {
+                        'id': cid,
+                        'name': row.get('class_name') or cid,
+                        'grade': row.get('grade') or '',
+                        'schools': list(row.get('school_tags') or project_schools),
+                    }
+                    card_classes[cid] = entry
+                    all_classes[cid] = entry
+                cards.append({
+                    'group_id': group['id'],
+                    'group_name': group['name'],
+                    'subject_id': subject['id'],
+                    'subject_name': subject['name'],
+                    'grade_id': group.get('grade_id'),
+                    'grade_name': grades.get(group.get('grade_id'), ''),
+                    'published': published,
+                    'class_ids': sorted(card_classes.keys()),
+                })
+            unpublished = sum(not c['published'] for c in cards)
+            return {
+                'project_id': project['id'],
+                'project_name': project['name'],
+                'all_published': bool(cards) and unpublished == 0,
+                'unpublished_count': unpublished,
+                'cards': cards,
+                'classes': sorted(all_classes.values(), key=lambda c: (c['grade'], c['name'])),
+            }
+
+    return cached_json('analysis-project-cards-v1', cache_key, _ANALYSIS_READ_DOMAINS, 180, _compute)
 
 
 def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school_tag=None):
@@ -594,37 +665,50 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
 
 @router.get('/analysis/overview')
 def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None=None,current=Depends(user)):
-    with connect() as db:
-        db.execute('BEGIN')
-        return {'scopes':overview_rows(db,current,project_id,group_id,school_tag=school_tag)}
+    uid = 'admin' if current['role'] == 'admin' else current['id']
+    cache_key = json.dumps({'project_id': project_id or '', 'group_id': group_id or '', 'school_tag': school_tag or '', 'uid': uid, 'role': current['role']}, sort_keys=True)
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            return {'scopes':overview_rows(db,current,project_id,group_id,school_tag=school_tag)}
+
+    return cached_json('analysis-overview-v1', cache_key, _ANALYSIS_READ_DOMAINS, 180, _compute)
 
 
 @router.get('/analysis/exams')
 def result_exams(current=Depends(user)):
-    with connect() as db:
-        db.execute('BEGIN')
-        projects = [p for p in objects(db, 'projects') if p.get('category') != 'statistics']
-        subjects = objects(db, 'subjects')
-        groups = objects(db, 'groups')
-        visible = None
-        if current['role'] not in ('admin', 'manager'):
-            from .visibility import result_groups
-            visible = result_groups(db, current['id'])
-        project_ids = {s['id']: s.get('project_id') for s in subjects}
-        progress = {}
-        for group in groups:
-            if visible is not None and (group['id'] not in visible or not group.get('template_id')):
-                continue
-            counts = progress.setdefault(project_ids.get(group.get('subject_id')), {'cards': 0, 'published': 0})
-            counts['cards'] += 1
-            counts['published'] += bool(group.get('frozen'))
-        result = []
-        for project in project_views(db, projects, subjects, groups):
-            if visible is not None and project['id'] not in progress:
-                continue
-            result.append({k: project[k] for k in ('id', 'name', 'exam_status', 'exam_status_mode', 'school_tags', 'created_at')}
-                          | progress.get(project['id'], {'cards': 0, 'published': 0}))
-        return result
+    uid = 'admin' if current['role'] == 'admin' else current['id']
+    cache_key = json.dumps({'uid': uid, 'role': current['role']}, sort_keys=True)
+    domains = ('projects', 'subjects', 'groups', 'templates', 'users', 'teacher-profiles', 'classes', 'students', 'tags', 'tag-meta', 'subject-tags', 'electives', 'assignments', 'rosters', 'tasks', 'submissions', 'result-snapshots')
+
+    def _compute():
+        with connect() as db:
+            db.execute('BEGIN')
+            projects = [p for p in objects(db, 'projects') if p.get('category') != 'statistics']
+            subjects = objects(db, 'subjects')
+            groups = objects(db, 'groups')
+            visible = None
+            if current['role'] not in ('admin', 'manager'):
+                from .visibility import result_groups
+                visible = result_groups(db, current['id'])
+            project_ids = {s['id']: s.get('project_id') for s in subjects}
+            progress = {}
+            for group in groups:
+                if visible is not None and (group['id'] not in visible or not group.get('template_id')):
+                    continue
+                counts = progress.setdefault(project_ids.get(group.get('subject_id')), {'cards': 0, 'published': 0})
+                counts['cards'] += 1
+                counts['published'] += bool(group.get('frozen'))
+            result = []
+            for project in project_views(db, projects, subjects, groups):
+                if visible is not None and project['id'] not in progress:
+                    continue
+                result.append({k: project[k] for k in ('id', 'name', 'exam_status', 'exam_status_mode', 'school_tags', 'created_at')}
+                              | progress.get(project['id'], {'cards': 0, 'published': 0}))
+            return result
+
+    return cached_json('analysis-exams-v1', cache_key, domains, 120, _compute)
 
 
 @router.get('/analysis/overview/detail')

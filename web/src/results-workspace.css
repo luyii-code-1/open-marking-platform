@@ -39,3 +39,25 @@
   .teacher-class-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,125px),1fr))}
   .teacher-class-link{padding-inline:11px}
 }
+
+.results-archived-hint{margin:-8px 0 14px;color:var(--text-secondary,#666);font-size:13px}
+.results-exam-flow{display:flex;flex-direction:column;gap:14px}
+.results-exam-topbar{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--border-subtle,#e5e7eb)}
+.results-exam-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.results-exam-title h2{margin:0;font-size:1.2rem;line-height:1.35;overflow-wrap:anywhere}
+.results-scope-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px;background:var(--surface-muted,#f5f7fa);border:1px solid var(--border-subtle,#e5e7eb);border-radius:10px}
+.results-scope-tab{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;min-height:38px;border-radius:8px;color:var(--text-primary,#1f2937);text-decoration:none;font-size:14px;font-weight:500;transition:background-color .15s,color .15s}
+.results-scope-tab:hover{background:var(--surface-hover,#eaf2ff);color:var(--ant-color-primary,#1677ff)}
+.results-scope-tab[aria-current=page]{background:var(--ant-color-primary,#1677ff);color:#fff;font-weight:600}
+.results-scope-dot{width:7px;height:7px;border-radius:50%;background:#fa8c16;flex:none}
+.results-scope-tab[aria-current=page] .results-scope-dot{background:#ffe58f}
+.results-class-bar{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;margin-bottom:10px}
+.results-view-switch{display:inline-flex;align-items:center;gap:4px;padding:3px;background:var(--surface-muted,#f5f7fa);border:1px solid var(--border-subtle,#e5e7eb);border-radius:8px}
+.results-view-switch a{padding:6px 12px;border-radius:6px;color:var(--text-primary,#333);text-decoration:none;font-size:13.5px}
+.results-view-switch a[aria-current=page]{background:var(--surface,#fff);color:var(--ant-color-primary,#1677ff);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+@media(max-width:600px){
+  .results-scope-bar{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+  .results-scope-tab{flex:none;min-height:42px;white-space:nowrap}
+  .results-view-switch{width:100%;display:grid;grid-template-columns:1fr 1fr}
+  .results-view-switch a{text-align:center;min-height:40px;display:flex;align-items:center;justify-content:center}
+}

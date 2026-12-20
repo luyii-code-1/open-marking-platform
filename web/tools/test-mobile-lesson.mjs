@@ -238,7 +238,15 @@ let visibleClasses = [{id:'c',name:'10班',grade:'高三'}, {id:'b',name:'2班',
 modules.get('./api').useResource = (path, initial) => {
   const counts = { records: 10, papers: 10, completed: 8, pending: 2, partial_count: 0, analyzed: 8, unscanned: 0, absent: 0, duplicate: 0 }
   let data
-  if (path === '/analysis/exams') data = [{ id: 'exam', name: '指定考试', school_tags: [], exam_status: 'marking', cards: 1, published: 1 }]
+  if (path === '/analysis/exams') data = [
+    { id: 'exam', name: '指定考试', school_tags: [], exam_status: 'in_progress', cards: 1, published: 1 },
+    { id: 'archived-exam', name: '历史归档考试', school_tags: [], exam_status: 'archived', cards: 1, published: 1 },
+  ]
+  else if (path?.startsWith('/analysis/project-cards?')) {
+    const baseCards = [{ group_id: 'card', subject_id: 'history-id', group_name: '试卷甲', subject_name: '历史', grade_name: '高三', published: true, class_ids: visibleClasses.map(c => c.id) }, ...extraCards.map(c => ({ published: true, class_ids: visibleClasses.map(cl => cl.id), ...c }))]
+    const unpublishedCount = baseCards.filter(c => c.published === false).length
+    data = { project_id: 'exam', project_name: '指定考试', all_published: unpublishedCount === 0, unpublished_count: unpublishedCount, cards: baseCards, classes: visibleClasses }
+  }
   else if (path?.startsWith('/analysis/project-overview?')) data = { project_id: 'exam', project_name: '指定考试', school_tags: [], card_count: 1, subject_count: 1, unpublished_count: 0, total_summary: counts, filter_options: { schools: [], grades: [], classes: [] }, subjects: [{ ...counts, group_id: 'card', group_name: '试卷甲', subject_name: '历史', full_score: 100, average: 70, published: true }, ...extraCards], schools: [] }
   else if (path?.startsWith('/analysis/filter-options?')) data = { classes: visibleClasses }
   else if (path?.startsWith('/gradebook?')) data = { total: 1, rows: [{student_id:'own',name: path.includes('class_ids=c') ? '十班学生' : '本班学生'}], columns: [{key:'name',title:'姓名'}], options: { classes: [] }, all_published:true }
@@ -274,25 +282,26 @@ const teacherResults = (hash, mobile = true) => render(Results, {
 })
 const teacherList = await teacherResults('#/results')
 assert.match(teacherList, /href="#\/results\/exams\/exam"[^>]*>.*查看成绩/)
+assert.doesNotMatch(teacherList, /历史归档考试/)
 requests.length = 0
-const single = await teacherResults('#/results/exams/exam')
-assert.match(single, /历史.*选择班级/)
+const examEntry = await teacherResults('#/results/exams/exam')
+assert.match(examEntry, /results-scope-bar.*全部学科总表.*历史/)
+assert.match(examEntry, /选择班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
-assert.doesNotMatch(single, /本班学生/)
+assert.doesNotMatch(examEntry, /本班学生/)
 visibleClasses = [{id:'b',name:'2班',grade:'高三'}]
 assert.match(await teacherResults('#/results/exams/exam'), /选择班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
 visibleClasses = [{id:'c',name:'10班',grade:'高三'}, {id:'b',name:'2班',grade:'高三'}, {id:'d',name:'3班',grade:'高三'}]
-assert.doesNotMatch(single, />科目<|返回考试总览|考试进度与统计/)
-extraCards = [{group_id:'chemistry', subject_id:'chemistry-id', subject_name:'化学', group_name:'试卷乙'}]
+extraCards = [{group_id:'chemistry', subject_id:'chemistry-id', subject_name:'化学', group_name:'试卷乙', published: true}]
 const multi = await teacherResults('#/results/exams/exam', false)
-assert.match(multi, /subject-results-picker.*<select.*>历史<\/option>.*>化学<\/option>.*选择班级/)
+assert.match(multi, /results-scope-bar.*全部学科总表.*历史.*化学/)
 const active = await teacherResults('#/results/exams/exam/cards/chemistry')
-assert.match(active, /value="chemistry" selected="">化学/)
-assert.match(active, /cards\/chemistry\/averages/)
-assert.match(single, /teacher-class-grid.*2班.*3班.*10班/)
-assert.match(single, /href="#\/results\/exams\/exam\/cards\/card\?cls=b"/)
-assert.match(single, /高三/)
+assert.match(active, /href="#\/results\/exams\/exam\/cards\/chemistry"[^>]*aria-current="page"/)
+assert.match(active, /选择班级 · 化学/)
+assert.match(examEntry, /teacher-class-grid.*2班.*3班.*10班/)
+assert.match(examEntry, /href="#\/results\/exams\/exam\/combined\?cls=b"/)
+assert.match(examEntry, /高三/)
 const previousClasses = visibleClasses
 visibleClasses = Array.from({ length: 8 }, (_, index) => ({ id: 'class-' + index, name: index + 1 + '班', grade: '高三', schools: ['高风中学'] }))
 const searchable = await teacherResults('#/results/exams/exam')
@@ -301,6 +310,7 @@ assert.match(searchable, /高风中学/)
 visibleClasses = previousClasses
 const selectedClass = await teacherResults('#/results/exams/exam/cards/chemistry?cls=c')
 assert.match(selectedClass, /value="c" selected="">高三 · 10班/)
+assert.match(selectedClass, /cards\/chemistry\/averages\?cls=c/)
 assert.match(selectedClass, /十班学生/)
 assert.doesNotMatch(selectedClass, /本班学生|全部可见班级/)
 assert.ok(requests.some(path => {
@@ -308,16 +318,14 @@ assert.ok(requests.some(path => {
   const params = new URLSearchParams(path.split('?')[1])
   return params.get('group_id') === 'chemistry' && params.get('class_ids') === 'c'
 }))
-assert.match(await teacherResults('#/results/exams/exam/details'), /subject-results-picker/)
 requests.length = 0
 assert.match(await teacherResults('#/results/exams/exam/cards/hidden'), /不在当前可查看范围/)
 assert.match(await teacherResults('#/results/exams/exam/cards/chemistry?cls=hidden'), /请选择当前可查看的班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
-assert.match(single, /href="#\/results\/exams\/exam\/combined"[^>]*>.*?查看总成绩/)
 assert.match(await teacherResults('#/results/exams/exam/combined'), /选择班级/)
 assert.ok(!requests.some(path => path?.startsWith('/gradebook?')))
 const combined = await teacherResults('#/results/exams/exam/combined?cls=c')
-assert.match(combined, /总成绩.*十班学生/)
+assert.match(combined, /全部学科总表.*十班学生/)
 assert.ok(requests.some(path => {
   if (!path?.startsWith('/gradebook?')) return false
   const params = new URLSearchParams(path.split('?')[1])

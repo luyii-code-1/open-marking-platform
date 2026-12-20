@@ -22,60 +22,94 @@ REPORT_NAMES = {'items':'小题分', 'averages':'小题平均分对比', 'questi
 
 @router.get('/class-catalog')
 def class_catalog(current=Depends(user)):
-    from .school import entity_school_tags, group_students, school_tag_names
-    from .class_memberships import memberships
-    from .visibility import resolve_teacher_permissions, result_groups
-    with connect() as db:
-        db.execute('BEGIN')
-        admin=current['role'] in ('admin','manager')
-        ctx=None if admin else resolve_teacher_permissions(db,current['id'])
-        visible=None if admin else result_groups(db,current['id'],ctx=ctx)
-        exams=[p for p in reversed(objects(db,'projects')) if p.get('category')!='statistics']
-        exam_ids={p['id'] for p in exams}
-        subjects={s['id']:s for s in objects(db,'subjects') if s.get('project_id') in exam_ids}
-        classes={c['id']:c for c in objects(db,'classes')}
-        students={s['id']:s for s in objects(db,'students')};submissions=objects(db,'submissions');grades={g['id']:g['name'] for g in objects(db,'grades')}
-        school_names=school_tag_names(db)
+    import json
+    from .cache import cached_json
+    uid = 'admin' if current['role'] == 'admin' else current['id']
+    cache_key = json.dumps({'uid': uid, 'role': current['role']}, sort_keys=True)
+    domains = (
+        'projects', 'subjects', 'groups', 'templates', 'classes', 'students', 'grades',
+        'submissions', 'result-snapshots', 'score-conversions', 'conversion-bindings',
+        'users', 'teacher-profiles', 'tags', 'tag-meta', 'subject-tags', 'electives',
+        'rosters', 'deletion_locks', 'exceptions',
+    )
+
+    def _compute():
+        from .school import entity_school_tags, group_students, school_tag_names
+        from .class_memberships import memberships
+        from .visibility import resolve_teacher_permissions, result_groups
         from .conversion_bindings import resolve as resolve_conversion
         from .gradebook import published_rows
-        cards=[]
-        for card in objects(db,'groups'):
-            if not card.get('template_id') or (visible is not None and card['id'] not in visible):continue
-            subject=subjects.get(card.get('subject_id'))
-            if not subject:continue
-            is_pub=bool(card.get('frozen'))
-            if is_pub:
-                rows=published_rows(db,card,current)
-                ids={r['class_id'] for r in rows if r.get('class_id')}
-                sids={r['student_id'] for r in rows}
-            else:
-                members=group_students(db,card)
-                ids={s['class_id'] for s in members or []}
-                sids={s['id'] for s in members or []}
-                for sub in submissions:
-                    if sub['group_id']!=card['id']:continue
-                    sids.add(sub['student_id'])
-                    student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
-                    if student.get('class_id'):ids.add(student['class_id'])
-            ids.update(c['id'] for sid in sids for c in memberships(students.get(sid,{}),classes,subject['name'].strip()))
-            ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip()))}
-            if not ids and not admin:continue
-            resolved_card=resolve_conversion(db,card)
-            tpl=get(db,card.get('template_id'),'templates')
-            cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub,'subject_sections':section_summary(tpl)})
-        projects=[]
-        for project in exams:
-            selected=[c for c in cards if c['project_id']==project['id']]
-            if not selected:continue
-            ids=set().union(*(set(c['class_ids']) for c in selected))
-            rows=[]
-            for cid in ids:
-                cls=classes[cid];grade=grades.get(cls.get('grade_id'),cls.get('grade',''))
-                schools=entity_school_tags(cls.get('tags',[]),school_names)
-                all_subj=cls.get('class_type')!='teaching' and (admin or ctx.all_subjects_for_class(cid))
-                rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj,'class_type':cls.get('class_type','administrative'),'subject':cls.get('subject')})
-            projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
-        return {'projects':projects}
+        with connect() as db:
+            db.execute('BEGIN')
+            admin=current['role'] in ('admin','manager')
+            ctx=None if admin else resolve_teacher_permissions(db,current['id'])
+            visible=None if admin else result_groups(db,current['id'],ctx=ctx)
+            exams=[p for p in reversed(objects(db,'projects')) if p.get('category')!='statistics']
+            exam_ids={p['id'] for p in exams}
+            subjects={s['id']:s for s in objects(db,'subjects') if s.get('project_id') in exam_ids}
+            classes={c['id']:c for c in objects(db,'classes')}
+            students={s['id']:s for s in objects(db,'students')}
+            grades={g['id']:g['name'] for g in objects(db,'grades')}
+            school_names=school_tag_names(db)
+            all_groups=[
+                card for card in objects(db,'groups')
+                if card.get('template_id') and (visible is None or card['id'] in visible) and card.get('subject_id') in subjects
+            ]
+            unpublished_gids=[card['id'] for card in all_groups if not card.get('frozen')]
+            subs_by_group={}
+            if unpublished_gids:
+                for (raw_body,) in db.execute(
+                    "SELECT body FROM objects WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.group_id')=ANY(?)",
+                    (unpublished_gids,),
+                ):
+                    sub = json.loads(raw_body)
+                    subs_by_group.setdefault(sub.get('group_id'), []).append(sub)
+            template_ids = list({card['template_id'] for card in all_groups if card.get('template_id')})
+            templates_by_id = {}
+            if template_ids:
+                for tid, raw_body in db.execute(
+                    "SELECT id, body FROM objects WHERE kind='templates' AND deleted=0 AND id=ANY(?)",
+                    (template_ids,),
+                ):
+                    templates_by_id[tid] = json.loads(raw_body)
+            cards=[]
+            for card in all_groups:
+                subject=subjects.get(card.get('subject_id'))
+                if not subject:continue
+                is_pub=bool(card.get('frozen'))
+                if is_pub:
+                    rows=published_rows(db,card,current)
+                    ids={r['class_id'] for r in rows if r.get('class_id')}
+                    sids={r['student_id'] for r in rows}
+                else:
+                    members=group_students(db,card)
+                    ids={s['class_id'] for s in members or []}
+                    sids={s['id'] for s in members or []}
+                    for sub in subs_by_group.get(card['id'], ()):
+                        sids.add(sub['student_id'])
+                        student=students.get(sub['student_id'],{}) if card.get('grade_id') else sub.get('student_snapshot') or students.get(sub['student_id'],{})
+                        if student.get('class_id'):ids.add(student['class_id'])
+                ids.update(c['id'] for sid in sids for c in memberships(students.get(sid,{}),classes,subject['name'].strip()))
+                ids={cid for cid in ids if cid in classes and (admin or ctx.can_view(cid,subject['name'].strip()))}
+                if not ids and not admin:continue
+                resolved_card=resolve_conversion(db,card)
+                tpl=templates_by_id.get(card.get('template_id'))
+                cards.append({'id':card['id'],'name':card['name'],'subject':subject['name'],'project_id':subject['project_id'],'grade':grades.get(card.get('grade_id'),''),'class_ids':sorted(ids),'conversion_enabled':bool(resolved_card.get('conversion_id')),'published':is_pub,'subject_sections':section_summary(tpl)})
+            projects=[]
+            for project in exams:
+                selected=[c for c in cards if c['project_id']==project['id']]
+                if not selected:continue
+                ids=set().union(*(set(c['class_ids']) for c in selected))
+                rows=[]
+                for cid in ids:
+                    cls=classes[cid];grade=grades.get(cls.get('grade_id'),cls.get('grade',''))
+                    schools=entity_school_tags(cls.get('tags',[]),school_names)
+                    all_subj=cls.get('class_type')!='teaching' and (admin or ctx.all_subjects_for_class(cid))
+                    rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj,'class_type':cls.get('class_type','administrative'),'subject':cls.get('subject')})
+                projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
+            return {'projects':projects}
+
+    return cached_json('analysis-class-catalog-v1', cache_key, domains, 180, _compute)
 
 
 @dataclass
@@ -170,7 +204,12 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
             questions.append(q_entry)
     questions = sorted(questions, key=lambda q: (question_sort_key(q['number']), q.get('_split_index', 0)))
     subs={s['id']:s for s in find(db,'submissions',group_id=group_id)}
-    page_cache={};students=[]
+    page_ids=list({pid for s in subs.values() for pid in s.get('pages',[])})
+    page_selections={}
+    if page_ids:
+        for pid,sel in db.execute("SELECT id,body::jsonb->'selections' FROM objects WHERE kind='pages' AND deleted=0 AND id=ANY(?)",(page_ids,)):
+            page_selections[pid]=sel or {}
+    students=[]
     for row in data['students']:
         sub=subs.get(row.get('submission_id')) if row.get('submission_id') else None;answers={}
         if sub and has_answer(row):
@@ -180,8 +219,7 @@ def prepare(db, group_id, current, filters=None, room_tag_id=None, metric='raw',
                 else:
                     selected=[]
                     for pid in sub.get('pages',[]):
-                        if pid not in page_cache:page_cache[pid]=get(db,pid,'pages') or {}
-                        selected.extend(page_cache[pid].get('selections',{}).get(q['id'],[]))
+                        selected.extend(page_selections.get(pid,{}).get(q['id'],[]))
                 answers[q['id']]=sorted(set(selected))
         students.append({**row,'answers':answers})
     title = ' · '.join((project['name'], subject['name'], card['name']))

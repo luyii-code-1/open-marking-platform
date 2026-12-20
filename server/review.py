@@ -1653,32 +1653,72 @@ def results(group_id:str,room_tag_id:str|None=None,current=Depends(user)):
         return [row for row in results_for(db,group_id,current) if includes(row,room_tag_id)]
 
 
+_CARD_ROWS_PUBLISHED_DOMAINS = (
+    'groups', 'subjects', 'projects', 'grades', 'templates', 'assignments',
+    'classes', 'students', 'score-conversions', 'conversion-bindings',
+    'result-snapshots', 'room-tags', 'tags', 'tag-meta', 'rosters',
+    'deletion_locks', 'exceptions',
+)
+_CARD_ROWS_LIVE_DOMAINS = (
+    *_CARD_ROWS_PUBLISHED_DOMAINS,
+    'submissions', 'pages', 'tasks', 'review_results', 'regrade_queue',
+)
+
+
+def _enriched_card_result_rows(db, group, convert_scores=True):
+    from .cache import cached_json
+    group_id = group['id']
+    is_pub = bool(group.get('frozen'))
+    has_uncommitted = bool(getattr(db, '_touched_domains', None))
+    cache_key = f"{group_id}:{int(bool(convert_scores))}:{int(is_pub)}:{group.get('result_snapshot_id') or ''}"
+    domains = _CARD_ROWS_PUBLISHED_DOMAINS if is_pub else _CARD_ROWS_LIVE_DOMAINS
+    ttl = 600 if is_pub else 120
+
+    def _compute():
+        rows = card_result_rows(db, group, convert_scores)
+        from .review_pools import bind_snapshot_score_members, result_columns_for_template
+        from .subject_sections import score_projection
+        enriched = []
+        projection_cache = {}
+        cols_cache = {}
+        template_by_submission = {
+            sid: tid
+            for sid, tid in db.execute(
+                "SELECT id,json_extract(body,'$.template_id') FROM objects WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.group_id')=?",
+                (group_id,),
+            )
+        }
+        for row in rows:
+            tid = template_by_submission.get(row.get('submission_id')) or group.get('template_id')
+            if tid not in projection_cache:
+                tpl = get(db, tid, 'templates') if tid else None
+                assigns = find(db, 'assignments', template_id=tid) if tpl else []
+                cols_cache[tid] = result_columns_for_template(tpl, assigns) if tpl else []
+                projection_cache[tid] = score_projection(tpl, assigns) if tpl else {}
+            if '_section_member_ids' not in row:
+                proj = dict(projection_cache[tid])
+                if cols_cache[tid] and isinstance(row.get('scores'), dict):
+                    proj['_score_members'] = bind_snapshot_score_members(row, cols_cache[tid])
+                row = {**row, **proj}
+            enriched.append(row)
+        return enriched
+
+    return cached_json(
+        'card-result-rows-v1',
+        cache_key,
+        domains,
+        ttl,
+        _compute,
+        skip=has_uncommitted,
+    )
+
+
 def results_for(db,group_id,current,convert_scores=True):
     group=require(db,group_id,'groups')
     from .statistics_projects import is_statistics_group
     if is_statistics_group(db,group):raise HTTPException(404,'请选择考试项目查看成绩')
     allowed_classes=result_class_scope(db,group,current)
-    rows=card_result_rows(db,group,convert_scores)
-    from .review_pools import bind_snapshot_score_members, result_columns_for_template
-    enriched=[]
-    projection_cache={}
-    cols_cache={}
-    from .subject_sections import score_projection
-    template_by_submission={sid:tid for sid,tid in db.execute("SELECT id,json_extract(body,'$.template_id') FROM objects WHERE kind='submissions' AND deleted=0 AND json_extract(body,'$.group_id')=?",(group_id,))}
-    for row in rows:
-        tid=template_by_submission.get(row.get('submission_id')) or group.get('template_id')
-        if tid not in projection_cache:
-            tpl=get(db,tid,'templates') if tid else None
-            assigns=find(db,'assignments',template_id=tid) if tpl else []
-            cols_cache[tid]=result_columns_for_template(tpl,assigns) if tpl else []
-            projection_cache[tid]=score_projection(tpl,assigns) if tpl else {}
-        if '_section_member_ids' not in row:
-            proj = dict(projection_cache[tid])
-            if cols_cache[tid] and isinstance(row.get('scores'), dict):
-                proj['_score_members'] = bind_snapshot_score_members(row, cols_cache[tid])
-            row={**row, **proj}
-        enriched.append(row)
-    rows=enriched
+    rows=_enriched_card_result_rows(db,group,convert_scores)
     from .class_memberships import score_rows
     return score_rows(db,group,rows,allowed_classes)
 

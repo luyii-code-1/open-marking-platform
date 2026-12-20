@@ -86,10 +86,13 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
       </span>
     )
   }
+  if (key === 'total') {
+    return <strong className="numeric-cell">{String(value)}</strong>
+  }
   return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>
 }
 
-export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact, combined, teacher }: Scope & { compact?: boolean; combined?: boolean; teacher?: boolean }) {
+export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, compact, combined, teacher, skipUnpublishedNotice }: Scope & { compact?: boolean; combined?: boolean; teacher?: boolean; skipUnpublishedNotice?: boolean }) {
   const projects = useResource<Row[]>('/analysis/exams', [])
   const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', [])
   const [schoolFilter, setSchoolFilter] = useState('')
@@ -154,6 +157,7 @@ export function Gradebook({ projectId, subjectId, gradeId, groupId, classId, com
           compact={compact}
           combined={combined}
           teacher={teacher}
+          skipUnpublishedNotice={skipUnpublishedNotice}
         />
       ) : (
         <Card>
@@ -170,11 +174,12 @@ function summarizeNames(names: string[], limit = 2) {
   return clean.length <= limit ? clean.join('、') : `${clean.slice(0, limit).join('、')}等${clean.length}项`
 }
 
-function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact, combined, teacher }: Scope & { projectName?: string; compact?: boolean; combined?: boolean; teacher?: boolean }) {
+function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, classId, compact, combined, teacher, skipUnpublishedNotice }: Scope & { projectName?: string; compact?: boolean; combined?: boolean; teacher?: boolean; skipUnpublishedNotice?: boolean }) {
   const [view, setView] = useState<'totals' | 'items' | 'options'>('totals')
   const [metric, setMetric] = useState<'raw' | 'converted'>('raw')
   const [section, setSection] = useState('')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(50)
   const [filters, setFilters] = useState<Record<string, string[]>>({})
   const [text, setText] = useState('')
   const [q, setQ] = useState('')
@@ -197,9 +202,15 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     return params
   }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, classId, section, filters])
 
+  const snapshotScopeKey = useMemo(() => JSON.stringify([
+    projectId, subjectId, gradeId, groupId, classId, section, activeMetric, view,
+    filters.subject_ids || [], filters.grade_ids || [], filters.group_ids || [], filters.class_ids || [], filters.school_tags || [],
+    refreshKey,
+  ]), [projectId, subjectId, gradeId, groupId, classId, section, activeMetric, view, filters.subject_ids, filters.grade_ids, filters.group_ids, filters.class_ids, filters.school_tags, refreshKey])
+  const readSnapshot = useMemo(() => crypto.randomUUID(), [snapshotScopeKey])
   const queryParams = new URLSearchParams(baseParams)
-  const readSnapshot = useMemo(() => crypto.randomUUID(), [baseParams, refreshKey])
   queryParams.set('page', String(page))
+  queryParams.set('page_size', String(pageSize))
   queryParams.set('read_snapshot', readSnapshot)
   const data = useResource<Report>(view === 'items' && !itemsScoped ? null : `/gradebook?${queryParams}`, blank)
 
@@ -251,21 +262,21 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     const cols = data.data.columns
     const pinIdentity = cols.length > 7
     return cols.map(c => {
-      const identity = c.key === 'candidate_number' || c.key === 'name' || c.key === 'subject' || c.key === 'number'
-      const isMeta = identity || c.key === 'grade' || c.key === 'class_name' || c.key === 'rank_subjects' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer'
+      const identity = c.key === 'candidate_number' || c.key === 'name' || c.key === 'subject' || c.key === 'number' || (view === 'items' && c.key === 'total')
+      const isMeta = identity && c.key !== 'total' || c.key === 'grade' || c.key === 'class_name' || c.key === 'rank_subjects' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer'
       return {
         key: c.key,
         title: c.label,
         dataIndex: c.key,
         sorter: false as const,
         fixed: pinIdentity && identity ? ('left' as const) : undefined,
-        width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
+        width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'total' ? 84 : c.key === 'rank' ? 86 : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
         align: !isMeta && c.key !== 'note' ? ('right' as const) : ('left' as const),
         ellipsis: c.key === 'note',
         render: (value: unknown, row: Row) => formatCell(value, row, c.key, activeMetric),
       }
     })
-  }, [data.data.columns, activeMetric, compact])
+  }, [data.data.columns, activeMetric, compact, view])
 
   const searchPending = text.trim() !== q.trim()
 
@@ -461,7 +472,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
 
   return (
     <Space direction="vertical" size={compact ? 6 : 12} style={{ width: '100%' }}>
-      {teacher && <UnpublishedResultsNotice incomplete={data.loaded && !data.error && data.data.all_published === false} />}
+      {teacher && !skipUnpublishedNotice && <UnpublishedResultsNotice incomplete={data.loaded && !data.error && data.data.all_published === false} />}
       {compact && <div className="subject-results-tools">
         {searchInput}
         {!classId && <Select
@@ -501,8 +512,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
             {view === 'options'
               ? '按当前可见班级与筛选条件统计各客观题选项分布及正答率（绿色高亮为标准答案选项）。'
               : groupId
-                ? '当前题卡自身成绩，总分按可见范围混合排名；默认裸分，小题分按每个评分单元统计原始得分，同分按单科得分顺序区分。'
-                : '按当前可见范围实时汇总已发布与进行中成绩，同一学生同科多份题卡按异常卷处理；默认裸分，小题分按每个评分单元统计原始得分，同分按单科得分顺序区分。'}
+                ? '当前题卡成绩按总分从高到低排序，同分按高考同分规则及姓名首字母排序；小题分含总分列并按题号排列。'
+                : '按当前可见范围实时汇总成绩，默认按总分排序，同分依次按文化总分、语数总分、语数单科最高分、外语、选考单科高分及姓名首字母排序。'}
           </Typography.Text>}
           <Table
           className={compact ? 'gradebook-detail-table' : undefined}
@@ -513,7 +524,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
           exportable={false}
           rowKey={view === 'options' ? 'row_key' : 'student_id'}
           loading={data.loading}
-          dataSource={data.loading ? [] : data.data.rows}
+          dataSource={data.data.rows}
           columns={columns}
           locale={{
             emptyText: filterChips.length ? (
@@ -562,7 +573,22 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
               </Space>
             </div>
           }
-          pagination={{ current: page, pageSize: 50, total: data.data.total, onChange: setPage, showSizeChanger: false }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: data.data.total,
+            onChange: (nextPage, nextSize) => {
+              if (nextSize && nextSize !== pageSize) {
+                setPageSize(nextSize)
+                setPage(1)
+              } else {
+                setPage(nextPage)
+              }
+            },
+            showSizeChanger: true,
+            pageSizeOptions: ['50', '100', '200'],
+            showTotal: (total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 人`,
+          }}
         />
         </Space>
       </Card>
