@@ -88,8 +88,6 @@ def update_log_retention(body: dict, request: Request, current=Depends(system_ad
     if type(days) is not int or not 0 <= days <= 3650:
         raise HTTPException(422, '保留天数需为 0 至 3650 的整数（0 表示不限）')
     from .observability import log_settings
-    from .cache import mark_db_dirty
-    from .db import add_audit
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         current_cfg = log_settings.read(db)
@@ -97,16 +95,7 @@ def update_log_retention(body: dict, request: Request, current=Depends(system_ad
         password = stored.get('archive_ftp_password_ciphertext')
         current_cfg.request_retention_days = days
         current_cfg.revision += 1
-        public_body = current_cfg.model_dump(mode='json')
-        stored_body = {'id': log_settings.SETTINGS_ID, **public_body, 'archive_ftp_password_ciphertext': password}
-        encoded = json.dumps(stored_body, ensure_ascii=False)
-        existing = db.execute('SELECT 1 FROM objects WHERE id=?', (log_settings.SETTINGS_ID,)).fetchone()
-        if existing:
-            db.execute('UPDATE objects SET body=?, deleted=0 WHERE id=?', (encoded, log_settings.SETTINGS_ID))
-        else:
-            db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)', (log_settings.SETTINGS_ID, log_settings.SETTINGS_KIND, encoded))
-        add_audit(db, current['id'], 'logging.configure', log_settings.SETTINGS_ID, {**public_body, 'archive_ftp_password_saved': bool(password)})
-        mark_db_dirty(db, log_settings.SETTINGS_KIND)
+        log_settings.save(db, current_cfg, current['id'], password)
     retention = getattr(request.app.state, 'log_retention', None)
     if retention:
         retention.next_purge = 0

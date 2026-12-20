@@ -1,8 +1,6 @@
-import json
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from ..cache import mark_db_dirty
-from ..db import add_audit, connect, get, objects
+from ..db import connect, get, objects
 from ..dependencies import system_admin
 from . import log_settings as settings
 
@@ -61,23 +59,7 @@ def save_logging_settings(config: settings.LogSettings, request: Request, curren
         if config.archive_ftp_password:
             password = cipher(True).encrypt(config.archive_ftp_password.get_secret_value().encode()).decode()
         config.revision += 1
-        public_body = config.model_dump(mode='json')
-        stored_body = {'id': settings.SETTINGS_ID, **public_body, 'archive_ftp_password_ciphertext': password}
-        encoded = json.dumps(stored_body, ensure_ascii=False)
-        existing = db.execute('SELECT 1 FROM objects WHERE id=?', (settings.SETTINGS_ID,)).fetchone()
-        if existing:
-            db.execute('UPDATE objects SET body=?, deleted=0 WHERE id=?', (encoded, settings.SETTINGS_ID))
-        else:
-            db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)', (settings.SETTINGS_ID, settings.SETTINGS_KIND, encoded))
-        add_audit(
-            db,
-            current['id'],
-            'logging.configure',
-            settings.SETTINGS_ID,
-            {**public_body, 'archive_ftp_password_saved': bool(password)},
-        )
-        mark_db_dirty(db, settings.SETTINGS_KIND)
-        body = settings.public(db)
+        body = settings.save(db, config, current['id'], password)
     retention = getattr(request.app.state, 'log_retention', None)
     if retention:
         retention.next_purge = 0
