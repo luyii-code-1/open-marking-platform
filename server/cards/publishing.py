@@ -124,8 +124,9 @@ def print_template(identifier:str,inline:bool=False,current=Depends(admin)):
             actor=current,
         )
     stamp_info = prepared['stamp']
+    from ..template_pdf import pdf as local_pdf
     try:
-        content=paper.pdf(template, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
+        content=local_pdf(template, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:raise HTTPException(422,str(error))
     if not prepared.get('reused') and prepared.get('record_snapshot'):
         with connect() as db:
@@ -133,7 +134,7 @@ def print_template(identifier:str,inline:bool=False,current=Depends(admin)):
             final_stamp_text, stamp_info, needs_rerender = finalize_export_stamp_for_pdf(db, prepared, current)
         if needs_rerender:
             try:
-                content=paper.pdf(template, export_stamp={'text': final_stamp_text, 'code': stamp_info['code']} if final_stamp_text else None)
+                content=local_pdf(template, export_stamp={'text': final_stamp_text, 'code': stamp_info['code']} if final_stamp_text else None)
             except ValueError as error:raise HTTPException(422,str(error))
     disposition = 'inline' if inline else 'attachment'
     headers={'Content-Disposition':f'{disposition}; filename=answer-sheet.pdf','Cache-Control':'private, no-store','X-OMP-Export-Code':stamp_info['code']}

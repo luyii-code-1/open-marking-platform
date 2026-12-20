@@ -1591,8 +1591,9 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
             actor=current,
         )
     stamp_info = prepared['stamp']
+    from .template_pdf import pdf as local_pdf
     try:
-        content = paper.pdf(definition, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
+        content = local_pdf(definition, export_stamp={'text': stamp_text, 'code': stamp_info['code']} if stamp_text else None)
     except ValueError as error:
         raise HTTPException(422, str(error))
     if not prepared.get('reused') and prepared.get('record_snapshot'):
@@ -1601,7 +1602,7 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
             final_stamp_text, stamp_info, needs_rerender = finalize_export_stamp_for_pdf(db, prepared, current)
         if needs_rerender:
             try:
-                content = paper.pdf(
+                content = local_pdf(
                     definition,
                     export_stamp={'text': final_stamp_text, 'code': stamp_info['code']} if final_stamp_text else None,
                 )

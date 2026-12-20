@@ -11,6 +11,7 @@ LOGIN_ATTEMPTS_VERSION = 'login-attempts-v1'
 SPLIT_SCORING_VERSION = 'split-scoring-v1'
 USER_LAST_REQUEST_VERSION = 'user-last-request-v1'
 LOG_DETAIL_UA_VERSION = 'log-detail-ua-v1'
+BUSINESS_AUDIT_VERSION = 'business-audit-history-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -22,6 +23,7 @@ INITIAL_MIGRATIONS = frozenset({
     SPLIT_SCORING_VERSION,
     USER_LAST_REQUEST_VERSION,
     LOG_DETAIL_UA_VERSION,
+    BUSINESS_AUDIT_VERSION,
 })
 SCHEMA = Path(__file__).with_suffix('.sql')
 
@@ -122,3 +124,27 @@ def initialize(db):
             connection.execute("ALTER TABLE request_log ADD COLUMN IF NOT EXISTS user_agent text DEFAULT ''")
             connection.execute('ALTER TABLE scanner_diagnostic_logs ADD COLUMN IF NOT EXISTS detail text')
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (LOG_DETAIL_UA_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (BUSINESS_AUDIT_VERSION,)).fetchone():
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS business_audit_events (
+                    id text PRIMARY KEY, actor text, action text NOT NULL, object_id text,
+                    body text NOT NULL, created text, rowid bigint NOT NULL UNIQUE
+                );
+                CREATE INDEX IF NOT EXISTS business_audit_events_object ON business_audit_events(object_id,rowid);
+                CREATE TABLE IF NOT EXISTS business_audit_markers (
+                    object_id text NOT NULL, marker text NOT NULL, id text NOT NULL, actor text,
+                    action text NOT NULL, created text, rowid bigint NOT NULL,
+                    PRIMARY KEY (object_id,marker)
+                );
+                CREATE OR REPLACE VIEW business_audit AS
+                    SELECT id,actor,action,object_id,body,created,rowid FROM audit
+                    UNION ALL
+                    SELECT id,actor,action,object_id,body,created,rowid FROM business_audit_events;
+                CREATE OR REPLACE VIEW business_audit_metadata AS
+                    SELECT id,actor,action,object_id,created,rowid FROM audit
+                    UNION ALL
+                    (SELECT DISTINCT ON (rowid) id,actor,action,object_id,created,rowid
+                    FROM business_audit_markers ORDER BY rowid);
+                CREATE INDEX IF NOT EXISTS audit_retention ON audit(created,rowid);
+            """, prepare=False)
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (BUSINESS_AUDIT_VERSION,))

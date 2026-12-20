@@ -52,7 +52,7 @@ def template_versions(group_id: str, current=Depends(admin)):
                         COALESCE(json_extract(template.body,'$.draft_version'),'0')
                     ), MAX(entry.rowid))
                     ELSE MAX(entry.rowid) END
-                FROM audit AS entry
+                FROM business_audit AS entry
                 WHERE entry.object_id=template.id AND entry.action IN ('create', 'update')
             ) DESC NULLS LAST, template.rowid DESC
         """, (group_id,))

@@ -134,7 +134,7 @@ def query(db, template, group, *, page, limit, question_id, reviewer_id, round_n
 def score_history(db, task_id):
     task = get(db, task_id, 'tasks') or {}
     rows = db.execute("""SELECT a.id,a.created,a.action,a.actor,a.body,u.name AS actor_name
-        FROM audit a LEFT JOIN users u ON u.id=a.actor WHERE a.object_id=? ORDER BY a.rowid""", (task_id,))
+        FROM business_audit a LEFT JOIN users u ON u.id=a.actor WHERE a.object_id=? ORDER BY a.rowid""", (task_id,))
     history = []
     previous = None
     previous_version = None

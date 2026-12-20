@@ -250,7 +250,8 @@ def download_snapshot_pdf(snapshot_id: str, current=Depends(system_admin)):
     }
     stamp_text = build_export_stamp_text(settings, stamp) if settings.get('pdf_stamp_enabled', True) else None
     try:
-        content = paper.pdf(definition, strict=False, export_stamp=stamp_text)
+        from .template_pdf import pdf as local_pdf
+        content = local_pdf(definition, strict=False, export_stamp=stamp_text)
     except ValueError as error:
         raise HTTPException(422, str(error))
     raw_name = re.sub(r'[\\/:*?"<>|]+', '_', str(snap.get('name') or 'snapshot-sheet')).strip() or 'snapshot-sheet'

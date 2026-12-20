@@ -197,7 +197,7 @@ def _statistics(project_id,days,q):
         if gids:
             cte="""WITH s AS MATERIALIZED (SELECT id,deleted,body::jsonb d FROM objects WHERE kind='submissions' AND body::jsonb->>'group_id'=ANY(?)),
                 t AS MATERIALIZED (SELECT x.id,x.deleted t_deleted,s.deleted s_deleted,x.body::jsonb d,s.d sd FROM objects x JOIN s ON s.id=x.body::jsonb->>'submission_id' WHERE x.kind='tasks'),
-                e AS MATERIALIZED (SELECT a.rowid,a.actor,a.action,a.object_id,a.created FROM audit a JOIN t ON t.id=a.object_id WHERE a.action IN ('review.score','review.exception-score','review.change','review.restore')) """
+                e AS MATERIALIZED (SELECT a.rowid,a.actor,a.action,a.object_id,a.created FROM business_audit a JOIN t ON t.id=a.object_id WHERE a.action IN ('review.score','review.exception-score','review.change','review.restore')) """
             events=db.execute(cte+"SELECT actor,count(*),count(*) FILTER(WHERE action='review.change'),count(*) FILTER(WHERE action='review.restore'),max(created) FROM e WHERE created>=? GROUP BY actor",(gids,since))
             for uid,count,changes,restores,last in events:
                 if not uid:continue

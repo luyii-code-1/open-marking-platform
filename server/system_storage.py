@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from uuid import NAMESPACE_URL, uuid5
 import zipfile
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from . import db as database
@@ -36,10 +36,8 @@ def _dir_size(path: Path) -> tuple[int, int]:
 
 
 def _get_retention_days(db) -> int:
-    rec = get(db, RETENTION_SETTING_ID, 'system-settings')
-    if rec and isinstance(rec.get('retention_days'), int):
-        return rec['retention_days']
-    return 30
+    from .observability import log_settings
+    return log_settings.read(db).request_retention_days
 
 
 @router.get('/storage-summary')
@@ -52,6 +50,7 @@ def storage_summary(current=Depends(system_admin)):
         ('archives', '考试归档（archives）', root / 'archives'),
         ('backups', '数据库备份（backups）', root / 'backups'),
         ('assets', '题卡底图与资源（assets）', root / 'assets'),
+        ('template-pdfs', '题卡 PDF', root / 'template-pdfs'),
         ('scanner-distribution', '扫描端安装包（scanner-distribution）', root / 'scanner-distribution'),
         ('access-analytics', '站点访问统计', root / 'http-guard'),
         ('logs', '文件日志（logs）', root / 'logs'),
@@ -84,65 +83,62 @@ def storage_summary(current=Depends(system_admin)):
 
 
 @router.put('/log-retention')
-def update_log_retention(body: dict, current=Depends(system_admin)):
+def update_log_retention(body: dict, request: Request, current=Depends(system_admin)):
     days = body.get('retention_days')
     if type(days) is not int or not 0 <= days <= 3650:
         raise HTTPException(422, '保留天数需为 0 至 3650 的整数（0 表示不限）')
+    from .observability import log_settings
+    from .cache import mark_db_dirty
+    from .db import add_audit
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        existing = get(db, RETENTION_SETTING_ID, 'system-settings') or {}
-        saved = put(db, 'system-settings', {**existing, 'id': RETENTION_SETTING_ID, 'retention_days': days}, current['id'])
-        return {'retention_days': saved['retention_days']}
+        current_cfg = log_settings.read(db)
+        stored = get(db, log_settings.SETTINGS_ID, log_settings.SETTINGS_KIND) or {}
+        password = stored.get('archive_ftp_password_ciphertext')
+        current_cfg.request_retention_days = days
+        current_cfg.revision += 1
+        public_body = current_cfg.model_dump(mode='json')
+        stored_body = {'id': log_settings.SETTINGS_ID, **public_body, 'archive_ftp_password_ciphertext': password}
+        encoded = json.dumps(stored_body, ensure_ascii=False)
+        existing = db.execute('SELECT 1 FROM objects WHERE id=?', (log_settings.SETTINGS_ID,)).fetchone()
+        if existing:
+            db.execute('UPDATE objects SET body=?, deleted=0 WHERE id=?', (encoded, log_settings.SETTINGS_ID))
+        else:
+            db.execute('INSERT INTO objects(id,kind,body) VALUES(?,?,?)', (log_settings.SETTINGS_ID, log_settings.SETTINGS_KIND, encoded))
+        add_audit(db, current['id'], 'logging.configure', log_settings.SETTINGS_ID, {**public_body, 'archive_ftp_password_saved': bool(password)})
+        mark_db_dirty(db, log_settings.SETTINGS_KIND)
+    retention = getattr(request.app.state, 'log_retention', None)
+    if retention:
+        retention.next_purge = 0
+        retention.wake.set()
+    return {'retention_days': days}
 
 
 @router.post('/logs/cleanup')
 def cleanup_logs(body: dict | None = None, current=Depends(system_admin)):
     payload = body or {}
-    days = payload.get('days')
+    from .observability import log_settings
+    from .observability.retention import purge_database, purge_files
     with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
+        config = log_settings.read(db)
         explicit_days = payload.get('days')
         if explicit_days is None:
-            days = _get_retention_days(db)
+            days = config.request_retention_days
             if days == 0:
                 return {'deleted_request_logs': 0, 'deleted_files': 0, 'freed_bytes': 0, 'days': 0}
         else:
             days = explicit_days
         if type(days) is not int or not 0 <= days <= 3650:
             raise HTTPException(422, '清理天数参数无效')
-        if days == 0:
-            deleted_req = db.execute('DELETE FROM request_log').rowcount
-        else:
-            cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='milliseconds')
-            deleted_req = db.execute('DELETE FROM request_log WHERE created < ?', (cutoff,)).rowcount
-
-        deleted_files = 0
-        freed_bytes = 0
-        logs_dir = database.ROOT / 'logs'
-        if logs_dir.is_dir():
-            cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp() if days > 0 else float('inf')
-            for fp in logs_dir.rglob('*'):
-                if fp.is_file():
-                    try:
-                        st = fp.stat()
-                        if days == 0 or st.st_mtime < cutoff_ts:
-                            freed_bytes += st.st_size
-                            fp.unlink(missing_ok=True)
-                            deleted_files += 1
-                    except OSError:
-                        pass
-        existing = get(db, RETENTION_SETTING_ID, 'system-settings') or {}
-        put(
-            db,
-            'system-settings',
-            {
-                **existing,
-                'id': RETENTION_SETTING_ID,
-                'retention_days': _get_retention_days(db),
-                'last_cleanup_at': datetime.now(timezone.utc).isoformat(),
-            },
-            current['id'],
-        )
+        cutoff_dt = datetime.now(timezone.utc) + timedelta(seconds=1) if days == 0 else datetime.now(timezone.utc) - timedelta(days=days)
+        cutoff_iso = cutoff_dt.isoformat(timespec='milliseconds')
+        deleted_req = 0
+        while True:
+            batch = purge_database(db, database.ROOT, config, 'request_log', cutoff_iso)
+            deleted_req += batch
+            if batch == 0:
+                break
+        deleted_files, freed_bytes = purge_files(database.ROOT, config, cutoff_dt.timestamp())
         return {'deleted_request_logs': max(0, deleted_req or 0), 'deleted_files': deleted_files, 'freed_bytes': freed_bytes, 'days': days}
 
 

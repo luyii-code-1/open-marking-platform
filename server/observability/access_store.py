@@ -12,7 +12,7 @@ import time
 
 from . import activity_store
 
-DEFAULT_RETENTION_DAYS = 60
+DEFAULT_RETENTION_DAYS = 30
 BUCKET_SECONDS = {1: 60, 24: 1800, 168: 10800, 720: 43200}
 LATENCY_BOUNDS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000)
 MONITORING_ROUTES = {'/api/v1/health', '/api/v1/system/build', '/api/v1/telemetry/page-view',
@@ -252,7 +252,7 @@ class AccessStore:
                     db.execute("""INSERT INTO web_page VALUES (?,?,1) ON CONFLICT(ts,page)
                                DO UPDATE SET pv=pv+1""", (int(ts) // 60 * 60, view['page']))
 
-    def purge(self, retention_days):
+    def purge(self, retention_days, archive=None):
         cutoff = int(time.time()) - retention_days * 86400
         # Release the write lock between batches so a retention change can run alongside ingestion.
         tables = (('event', 'id', 1), ('minute', 'ts', 60), ('source_hour', '(ts,ip,country)', 3600),
@@ -260,18 +260,32 @@ class AccessStore:
                   ('web_presence', '(actor,session,tab)', 1), ('web_visit', 'id', 1),
                   ('web_visitor_minute', '(ts,visitor)', 60),
                   ('web_page', '(ts,page)', 60), ('web_route', '(ts,route,method,bin)', 60))
+        with self.connection() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='policy_change'").fetchone():
+                tables += (('policy_change', 'rowid', 1),)
         for table, keys, width in tables:
             limit = cutoff - cutoff % width
             select_keys = keys.strip('()')
             while True:
+                if archive:
+                    with self.connection() as db:
+                        rows = db.execute(f'SELECT * FROM {table} WHERE ts<? LIMIT 2000', (limit,)).fetchall()
+                    if not rows:
+                        break
+                    archive(table, rows)
+                    fields = rows[0].keys()
+                    predicates = ' AND '.join(f'"{field}" IS ?' for field in fields)
+                    with self.connection() as db:
+                        db.executemany(f'DELETE FROM {table} WHERE {predicates}',
+                                       [tuple(row) for row in rows])
+                    if len(rows) < 2000:
+                        break
+                    continue
                 with self.connection() as db:
                     removed = db.execute(f'DELETE FROM {table} WHERE {keys} IN '
                                          f'(SELECT {select_keys} FROM {table} WHERE ts<? LIMIT 2000)', (limit,))
                 if removed.rowcount < 2000:
                     break
-        with self.connection() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='policy_change'").fetchone():
-                db.execute('DELETE FROM policy_change WHERE ts<?', (cutoff,))
 
     def analytics(self, hours):
         now = int(time.time())

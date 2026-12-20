@@ -88,7 +88,7 @@ RETIRED_SCORE_OWNERS = """SELECT o.id FROM objects o JOIN objects p
     WHERE o.deleted=1 AND o.kind IN ('tasks','submissions') AND json_extract(p.body,'$.project_id')=?"""
 
 
-def collect(db,identifier):
+def collect(db,identifier,include_business=True):
     project=require(db,identifier,'projects')
     items = [
         (row['kind'], {**json.loads(row['body']), 'id': row['id']})
@@ -125,9 +125,11 @@ def collect(db,identifier):
         assets.update(o['asset_id'] for o in item.get('region_overrides',{}).values() if o.get('asset_id'))
         selected.update(assets)
     records=[{'kind':kind,'data':item} for kind,item in items if item['id'] in selected]
+    if not include_business:
+        return project, records, {'format':'omp-project-files-1','project_id':identifier}
     score_owners=selected | {row[0] for row in db.execute(RETIRED_SCORE_OWNERS,(identifier,))}
     scores=[dict(r) for r in db.execute('SELECT * FROM scores') if r['task_id'] in score_owners]
-    audit=[dict(r) for r in db.execute('SELECT * FROM audit') if r['object_id'] in selected]
+    audit=[dict(r) for r in db.execute('SELECT * FROM business_audit') if r['object_id'] in selected]
     user_ids={r['user_id'] for r in scores}|{r['actor'] for r in audit}
     for record in records:
         if record['kind']=='assignments':user_ids.update(record['data'].get('user_ids',[])+record['data'].get('arbitrator_ids',[]))
@@ -138,7 +140,7 @@ def collect(db,identifier):
 
 def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserve_status=False):
     from .storage import materialize
-    from .paper import pdf
+    from .template_pdf import pdf
     with connect() as db:
         if archive_id:
             existing=get(db,archive_id,'archives')
@@ -146,7 +148,7 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
                 if existing['project_id']!=identifier:raise HTTPException(409,'归档编号冲突')
                 return existing
         db.execute('BEGIN')
-        project,records,data=collect(db,identifier)
+        project,records,data=collect(db,identifier,include_business=preserve_status)
         from .lifecycle import project_writable
         project_writable(db,identifier)
     archive_id=archive_id or str(uuid4());target=package_path(archive_id);target.parent.mkdir(parents=True,exist_ok=True)
@@ -155,10 +157,13 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
         with zipfile.ZipFile(temporary,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as package:
             def write_bytes(name,content):
                 package.writestr(name,content);manifest.append({'path':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
-            write_bytes('data.json',json.dumps(data,ensure_ascii=False).encode('utf-8'))
+            file_data = data if preserve_status else {'format': 'omp-project-files-1', 'project_id': identifier}
+            write_bytes('data.json',json.dumps(file_data,ensure_ascii=False).encode('utf-8'))
             for record_index,record in enumerate(records):
                 if progress:progress(record_index,len(records),'写入归档')
                 kind,item=record['kind'],record['data']
+                if not preserve_status and kind == 'templates':
+                    write_bytes('templates/'+item['id']+'.json',json.dumps(item,ensure_ascii=False).encode('utf-8'))
                 if (kind=='templates' and item.get('status') in ('published','superseded')
                         and (not item.get('external_sheet') or item.get('background_assets'))):
                     write_bytes('templates/'+item['id']+'.pdf',pdf(item))
@@ -166,6 +171,11 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
                 from .scan_files import page_suffixes,hash_field
                 for suffix in (page_suffixes(item) if kind=='pages' else ('.png',)):
                     name=kind+'/'+item['id']+suffix
+                    if kind == 'pages' and item.get('ros_scan_only'):
+                        from .ros_review_images import read_scan
+                        content = read_scan(name, item.get(hash_field(suffix)), identifier)
+                        write_bytes(name, content)
+                        continue
                     try:source=materialize(name)
                     except FileNotFoundError:
                         if suffix=='.png' and kind=='pages' and item.get('status')!='recognized':continue
@@ -195,11 +205,11 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
             guard(db,ownership)
             project=require(db,identifier,'projects')
             temporary.replace(target)
-            result=put(db,'archives',{'id':archive_id,'project_id':identifier,'status':'verified','format':'omp-project-2','created_at':time.time(),'asset_count':sum(e['path'].startswith(('pages/','assets/')) for e in manifest),'size':target.stat().st_size,'sha256':archive_sha,'download_url':f'/api/v1/archives/{archive_id}/download'},actor)
+            result=put(db,'archives',{'id':archive_id,'project_id':identifier,'status':'verified','format':file_data['format'],'created_at':time.time(),'asset_count':sum(e['path'].startswith(('pages/','assets/')) for e in manifest),'size':target.stat().st_size,'sha256':archive_sha,'download_url':f'/api/v1/archives/{archive_id}/download'},actor)
             for entry in manifest:
                 if entry['path'].startswith(('pages/','assets/')):put(db,'archive-files',{'archive_id':archive_id,'project_id':identifier,'relative':entry['path'],'sha256':entry['sha256'],'size':entry['size'],'created_at':result['created_at']},actor)
             if not preserve_status:
-                project=require(db,identifier,'projects');project['status']='archived';put(db,'projects',project,actor)
+                project=require(db,identifier,'projects');project['status']='archived';project['exam_status_mode']='archived';put(db,'projects',project,actor)
         return result
     finally:temporary.unlink(missing_ok=True)
 

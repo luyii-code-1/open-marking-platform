@@ -91,7 +91,7 @@ def apply_page_updates(db, submission, template, actor, computed, failed, *, cle
     """Check the original request under the same write lock as the page and score changes."""
     def changed(identifier):
         return db.execute(
-            'SELECT 1 FROM audit WHERE object_id=? AND rowid>? LIMIT 1', (identifier, cursor)
+            'SELECT 1 FROM business_audit_metadata WHERE object_id=? AND rowid>? LIMIT 1', (identifier, cursor)
         ).fetchone() is not None
 
     def conflict(page, reason):
@@ -168,7 +168,7 @@ def perform(job, progress):
         # The job creation audit entry is written under the enqueue lock. It
         # survives retries and also covers corrections made before execution.
         cursor = db.execute(
-            "SELECT COALESCE(MIN(rowid), 0) FROM audit WHERE object_id=? AND action='create'", (job['id'],)
+            "SELECT COALESCE(MIN(rowid), 0) FROM business_audit_metadata WHERE object_id=? AND action='create'", (job['id'],)
         ).fetchone()[0] if clear_overrides else None
         group = require(db, group_id, 'groups')
         writable(db, 'groups', group)

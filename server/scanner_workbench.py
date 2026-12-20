@@ -79,7 +79,7 @@ def scanner_overview_24h(group_id:str|None=None,current=Depends(admin)):
             if missing_ts_ids:
                 for row in db.execute(
                     """SELECT object_id, EXTRACT(EPOCH FROM MAX(created::timestamp AT TIME ZONE 'UTC')) AS ts
-                       FROM audit WHERE object_id=ANY(?::text[]) AND action IN ('create','update')
+                       FROM business_audit_metadata WHERE object_id=ANY(?::text[]) AND action IN ('create','update')
                        GROUP BY object_id""",
                     (missing_ts_ids,),
                 ):

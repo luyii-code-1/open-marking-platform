@@ -137,19 +137,7 @@ class AccessLog:
             self._maintain(refresh_proxies=True)
 
     def _run(self):
-        next_purge = 0
-        last_retention = None
         while True:
-            now = time.monotonic()
-            retention = self.retention_days
-            if not self._stop.is_set() and (now >= next_purge or retention != last_retention):
-                try:
-                    self.store.purge(retention)
-                    next_purge = now + 3600
-                except Exception:
-                    self._write_errors += 1
-                    next_purge = now + 60
-                last_retention = retention
             try:
                 event = self._events.get(timeout=0.2)
             except queue.Empty:

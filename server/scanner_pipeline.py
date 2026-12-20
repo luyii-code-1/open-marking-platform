@@ -680,9 +680,11 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
     if any(p['side'] == side and p['sequence'] == sequence and not p.get('excluded') for p in find(db, 'pages', batch_id=identifier)): raise HTTPException(409, '该顺序已有页面，请先排除原页面')
     subject = require(db, group['subject_id'], 'subjects')
     project = require(db, subject['project_id'], 'projects')
-    ros_only = bool(project.get('ros_scan_only'))
+    from .scan_image_access import requires_ros, ros_connection
+    ros_only = requires_ros(db, project)
+    connection_id = ros_connection(db, project) or project.get('storage_connection_id')
     if ros_only and (not direct_asset or direct_asset['backend'] != 'ros'
-                     or direct_asset['connection_id'] != project.get('storage_connection_id')):
+                     or direct_asset['connection_id'] != connection_id):
         raise HTTPException(503, '本考试仅接受登记的 ROS 直传，待传文件已保留')
     if direct_asset is not None:
         old_asset = next((r for r in find(db, 'storage-assets', relative=direct_asset['relative']) if r.get('connection_id') == direct_asset['connection_id'] and r.get('location') == direct_asset['location']), {})
@@ -850,7 +852,8 @@ def register_page_upload(identifier: str, body: dict, current=Depends(scan_admin
         subject = require(db, group['subject_id'], 'subjects')
         project_id = subject['project_id']
         provider = Storage(project_id=project_id)
-        if require(db, project_id, 'projects').get('ros_scan_only') and provider.kind != 'ros':
+        from .scan_image_access import requires_ros
+        if requires_ros(db, require(db, project_id, 'projects')) and provider.kind != 'ros':
             raise HTTPException(503, '本考试的 ROS 连接不可用')
         if not provider.supports_direct_upload:
             return {'mode': 'server', 'capture_id': capture_id, 'upload_url': f'/api/v1/scanner/batches/{identifier}/pages'}
@@ -1061,7 +1064,8 @@ def upload_processed(identifier: str, normalized: UploadFile = File(), file: Upl
         with connect() as db:
             db.execute('BEGIN IMMEDIATE'); batch, group, template = batch_context(db, identifier, current)
             subject = require(db, group['subject_id'], 'subjects')
-            if require(db, subject['project_id'], 'projects').get('ros_scan_only') and not get(db, capture_id, 'pages'):
+            from .scan_image_access import requires_ros
+            if requires_ros(db, require(db, subject['project_id'], 'projects')) and not get(db, capture_id, 'pages'):
                 raise HTTPException(503, '本考试仅接受 ROS 直传，请开启扫描端 ROS 直传后重试')
             width, height = dimensions(template)
             if side == 'back' and template['sides'] != 2: raise HTTPException(422, '单面题卡不接受背面')

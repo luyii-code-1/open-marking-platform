@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
-from server import db, jobs, review_images, ros_review_images, scanner_pipeline as pipeline, storage, workflow
+from server import db, jobs, review_images, ros_review_images, scan_image_access, scanner_pipeline as pipeline, storage, workflow
 from server.review import save_review_score
 
 
@@ -57,6 +57,7 @@ def scan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pipeline, 'for_reference', locate)
     monkeypatch.setattr(ros_review_images, 'for_reference', locate)
+    monkeypatch.setattr(scan_image_access, 'for_reference', locate)
     now = SimpleNamespace(value=time.time())
     monkeypatch.setattr(pipeline, 'time', SimpleNamespace(time=lambda: now.value, monotonic=time.monotonic))
     actor = {'id': str(uuid4()), 'role': 'scanner'}

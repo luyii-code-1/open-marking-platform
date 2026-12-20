@@ -46,7 +46,7 @@ def authorized_assets(db, identifiers, current, *, for_template=False):
         if not manager:
             owner=asset.get('owner_id')
             if not owner:
-                created=db.execute("""SELECT actor FROM audit WHERE object_id=? AND action='create'
+                created=db.execute("""SELECT actor FROM business_audit_metadata WHERE object_id=? AND action='create'
                     ORDER BY rowid LIMIT 1""",(identifier,)).fetchone()
                 owner=created[0] if created else None
             if owner!=current['id']:

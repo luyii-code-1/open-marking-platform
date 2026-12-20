@@ -38,7 +38,7 @@ def _audit_times(db, project_ids):
     if not project_ids:
         return created, updated
     rows = db.execute(
-        "SELECT object_id, action, created FROM audit WHERE object_id=ANY(?::text[]) AND action IN ('create','update') ORDER BY rowid ASC",
+        "SELECT object_id, action, created FROM business_audit_metadata WHERE object_id=ANY(?::text[]) AND action IN ('create','update') ORDER BY rowid ASC",
         (list(project_ids),),
     )
     for object_id, action, stamp in rows:

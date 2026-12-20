@@ -89,12 +89,14 @@ def store_batch(device_id: str, batch: DiagnosticBatch):
                 (device_id, id, occurred_at, event, level, pages, failed, reason, detail, client_version)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, id) DO NOTHING
         """, rows)
-        db.execute("""
+        from .observability.log_settings import read
+        if read(db).archive_target == 'none':
+            db.execute("""
             DELETE FROM scanner_diagnostic_logs WHERE device_id=? AND id IN (
                 SELECT id FROM scanner_diagnostic_logs WHERE device_id=?
                 ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?
             )
-        """, (device_id, device_id, MAX_ENTRIES, MAX_PER_DEVICE))
+            """, (device_id, device_id, MAX_ENTRIES, MAX_PER_DEVICE))
 
 
 @router.post('/diagnostic-logs')

@@ -274,7 +274,7 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
 
 
 @router.get('/groups/{group_id}/students/{student_id}/answer-sheet/pages/{page_id}')
-def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, current=Depends(_sheet_user)):
+def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, ticket: bool = False, current=Depends(_sheet_user)):
     with connect() as db:
         db.execute('BEGIN')
         project, _, group, student, subs = _authorize_student_sheet(db, group_id, student_id, current)
@@ -288,6 +288,12 @@ def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, curr
         page = next((p for p in pages if p['id'] == page_id), None)
         if not page:
             _deny(404, '该扫描页不属于当前学生答卷')
+        if ticket:
+            from .scan_image_access import page_grant
+            grant = page_grant(db, page, project['id'])
+            if grant:
+                grant['source_kind'] = 'normalized_jpeg'
+            return JSONResponse(grant, headers={'Cache-Control': 'private, no-store'})
 
     if page.get('upload_format') == 'jpeg-sheet-1':
         candidates = [('normalized_jpeg', normalized_relative(page))]

@@ -17,7 +17,8 @@ from psycopg.rows import tuple_row
 BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
                'review_results', 'review_allocations', 'allocation_state', 'regrade_queue',
                'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
-TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs')
+OPTIONAL_TABLES = ('business_audit_events', 'business_audit_markers')
+TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs', *OPTIONAL_TABLES)
 RUNTIME_TABLES = {'password_login_attempts', 'user_last_request'}
 OPTIONAL_MIGRATED_COLUMNS = {
     'review_results': {'sub_scores_json'},
@@ -58,8 +59,10 @@ def count(cur, table):
 def check_pg_tables(cur):
     cur.execute("""SELECT table_name FROM information_schema.tables
         WHERE table_schema=current_schema() AND table_type='BASE TABLE'""")
-    if {row[0] for row in cur} - RUNTIME_TABLES != set(TABLES):
+    actual = {row[0] for row in cur} - RUNTIME_TABLES
+    if not (set(TABLES)-set(OPTIONAL_TABLES)) <= actual <= set(TABLES):
         raise ValueError('PostgreSQL 表清单与当前 OMP 备份版本不符')
+    return actual
 
 
 def counts(cur):
@@ -79,9 +82,11 @@ def export_file(path, dsn):
     data = {'format': FORMAT, 'tables': {}, 'sequences': {}}
     with psycopg.connect(dsn) as conn, conn.cursor(row_factory=tuple_row) as cur:
         cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        check_pg_tables(cur)
+        available = check_pg_tables(cur)
         with zipfile.ZipFile(path, 'x', zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
             for table in TABLES:
+                if table not in available:
+                    continue
                 fields = columns(cur, table)
                 selected = sql.SQL(',').join(map(sql.Identifier, fields))
                 command = sql.SQL("COPY (SELECT {} FROM {}) TO STDOUT WITH (ENCODING 'UTF8')").format(selected, sql.Identifier(table))

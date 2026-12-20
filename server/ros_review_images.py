@@ -9,10 +9,10 @@ from PIL import Image, ImageDraw
 
 from .db import connect, find, get
 from .storage import for_reference
+from .scan_image_access import reference_for, signed_reference, URL_TTL
 
 KIND = 'ros-review-images'
 LIFETIME = 6 * 3600
-URL_TTL = 120
 
 
 def digest(data):
@@ -36,11 +36,11 @@ def scan_reference(relative, expected, project_id):
     if not expected:
         raise FileNotFoundError('扫描页缺少文件摘要')
     with connect() as db:
-        refs = find(db, 'storage-assets', relative=relative)
-    for ref in reversed(refs):
-        if (ref.get('backend') == 'ros' and ref.get('status') == 'stored'
-                and ref.get('project_id') == project_id and ref.get('sha256') == expected):
-            return ref
+        from .lifecycle import project_writable
+        project_writable(db, project_id)
+        ref = reference_for(db, relative, expected, project_id, ros_only=True)
+    if ref:
+        return ref
     raise FileNotFoundError('ROS 扫描页当前版本不可用')
 
 
@@ -100,8 +100,7 @@ def direct(row):
         with connect() as db:
             cached = get(db, identifier, KIND)
         if cached and cached.get('sha256') and cached['expires_at'] > time.time() + URL_TTL:
-            url = for_reference(cached).signed_url(cached['key'], expires=URL_TTL)
-            return {'direct_url': url, 'sha256': cached['sha256'], 'expires_in': URL_TTL} if url else {}
+            return signed_reference(cached)
         if cached and cached.get('sha256'):
             # Let the sweeper retire this key before generating a new lease.
             return {}
@@ -117,8 +116,7 @@ def direct(row):
         provider.put_bytes(entry['key'], data, 'image/png')
         entry['sha256'] = digest(data)
         _save_cache_entry(entry)
-        url = provider.signed_url(entry['key'], expires=URL_TTL)
-        return {'direct_url': url, 'sha256': entry['sha256'], 'expires_in': URL_TTL} if url else {}
+        return signed_reference(entry)
 
 
 def _save_cache_entry(entry):

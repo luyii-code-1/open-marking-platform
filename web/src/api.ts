@@ -228,6 +228,25 @@ export const send = <T = any>(path: string, value?: unknown, method = 'POST') =>
 export async function requestBlobWithHeaders(path:string,init:ApiInit={}):Promise<{blob:Blob;headers:Headers}> {
   const finish=beginMutation(init.method)
   try{
+    if ((!init.method || init.method === 'GET') && /^\/(?:pages\/[^/?]+\/image|analysis\/groups\/[^/?]+\/students\/[^/?]+\/answer-sheet\/pages\/[^/?]+)$/.test(path)) {
+      try {
+        const grant = await rawRequest<{direct_url?:string;sha256?:string;source_kind?:string}>(path+'?ticket=true', {...init, cache:'no-store'})
+        if (grant.direct_url && grant.sha256) {
+          const direct = await fetch(grant.direct_url, { credentials:'omit', referrerPolicy:'no-referrer', signal: init.signal })
+          if (direct.ok) {
+            const blob = await direct.blob()
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))
+            if (Array.from(hash, byte => byte.toString(16).padStart(2,'0')).join('') === grant.sha256) {
+              const headers = new Headers(direct.headers)
+              if (grant.source_kind) headers.set('X-OMP-Sheet-Source',grant.source_kind)
+              return {blob,headers}
+            }
+          }
+        }
+      } catch (error) {
+        if (init.signal?.aborted) throw error
+      }
+    }
     const call = apiResponse(path, {...init, cache:'no-store'})
     const response = await call.response
     if(!response.ok){

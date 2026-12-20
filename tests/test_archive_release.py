@@ -57,9 +57,10 @@ def test_archive_pdf_assets_release_guards_lazy_access_and_restore(tmp_path,monk
         assert client.get(link).status_code==403
         with zipfile.ZipFile(path) as package:
             names=set(package.namelist())
-            assert {'templates/'+template['id']+'.pdf','assets/'+asset['id']+'.png','pages/'+page['id']+'.image','pages/'+page['id']+'.png','data.json'}<=names
+            assert {'templates/'+template['id']+'.pdf','templates/'+template['id']+'.json','assets/'+asset['id']+'.png','pages/'+page['id']+'.image','pages/'+page['id']+'.png','data.json'}<=names
             for item in json.loads(package.read('manifest.json')):assert hashlib.sha256(package.read(item['path'])).hexdigest()==item['sha256']
-            assert all('password' not in person for person in json.loads(package.read('data.json'))['people'])
+            meta = json.loads(package.read('data.json'))
+            assert meta == {'format': 'omp-project-files-1', 'project_id': project['id']}
         base=f"/api/v1/projects/{project['id']}"
         preview=client.post(base+'/release-preview',json={'archive_id':archive['id'],'mode':'local'},headers=headers)
         assert preview.status_code==200,preview.text

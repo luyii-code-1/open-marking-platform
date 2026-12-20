@@ -610,7 +610,8 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
             return existing
         group=require(db,batch['group_id'],'groups')
         subject=require(db,group['subject_id'],'subjects')
-        if require(db,subject['project_id'],'projects').get('ros_scan_only'):
+        from .scan_image_access import requires_ros
+        if requires_ros(db,require(db,subject['project_id'],'projects')):
             raise HTTPException(503,'本考试仅接受 ROS 直传，请使用支持直传的扫描台')
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if group.get('template_id')!=batch['template_id']:raise HTTPException(409,'本批次题卡已更换，请使用当前正式题卡新建批次')
@@ -690,12 +691,17 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
 
 
 @app.get('/api/v1/pages/{identifier}/image')
-def page_image(identifier:str,current=Depends(admin)):
+def page_image(identifier:str, ticket:bool=False,current=Depends(admin)):
     with connect() as db:
         page=require(db,identifier,'pages')
+        from .lifecycle import project_for
+        project_id=project_for(db,'pages',page)
+        if ticket:
+            from .scan_image_access import page_grant
+            return JSONResponse(page_grant(db,page,project_id),headers={'Cache-Control':'private, no-store'})
         if page.get('ros_scan_only'):
-            from .lifecycle import project_for
-            project_id=project_for(db,'pages',page)
+            from .lifecycle import project_writable
+            project_writable(db,project_id)
     if page.get('ros_scan_only'):
         from .ros_review_images import read_page
         return Response(read_page(page,project_id),media_type='image/jpeg',headers={'Cache-Control':'private, no-store'})

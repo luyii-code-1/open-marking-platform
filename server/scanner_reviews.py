@@ -82,7 +82,7 @@ def recognition_digest(snapshot):
 
 
 def approved_review(db, receipt, batch, page_id, side, result):
-    row = db.execute('SELECT actor,body FROM audit WHERE id=? AND action=? AND object_id=?',
+    row = db.execute('SELECT actor,body FROM business_audit WHERE id=? AND action=? AND object_id=?',
                      (receipt, 'scan_recognition_review', page_id)).fetchone() if isinstance(receipt, str) else None
     review = json.loads(row['body']) if row else {}
     if (review.get('batch_id') != batch['id'] or review.get('template_id') != batch['template_id']
