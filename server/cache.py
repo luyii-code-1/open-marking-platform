@@ -448,6 +448,12 @@ def cached_json(
 def mark_db_dirty(db, *domains: str) -> None:
     if db is None:
         return
+    for attr in ('_visibility_snapshot', '_teacher_perm_ctx', '_visibility_subject_names'):
+        if hasattr(db, attr):
+            try:
+                delattr(db, attr)
+            except Exception:
+                pass
     bucket = getattr(db, '_touched_domains', None)
     if bucket is None:
         bucket = set()

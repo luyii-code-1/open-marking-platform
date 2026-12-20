@@ -1,4 +1,5 @@
 """Resolve the class/subject pairs visible through assignments and staff tags."""
+import json
 from dataclasses import dataclass
 from .cache import cached_json
 from .db import get, objects
@@ -105,6 +106,9 @@ def _resolve_subjects(sc: dict, taught_subjects: set[str]):
 
 def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
     """Resolve effective teaching and permission-tag rules for a user."""
+    perm_cache = getattr(db, '_teacher_perm_ctx', None)
+    if perm_cache is not None and user_id in perm_cache:
+        return perm_cache[user_id]
     all_classes = objects(db, 'classes')
     classes_by_id = {c['id']: c for c in all_classes}
     grades_map = {g['id']: g['name'] for g in objects(db, 'grades')}
@@ -220,7 +224,7 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
                 {'subject_mode': 'all', **scope} for scope in scopes_for_tag
             ])
 
-    return PermissionContext(
+    ctx = PermissionContext(
         user_id=user_id,
         classes_by_id=classes_by_id,
         school_names=school_names,
@@ -229,6 +233,15 @@ def resolve_teacher_permissions(db, user_id: str) -> PermissionContext:
         rules=rules,
         permission_tags=permission_tags,
     )
+    try:
+        perm_cache = getattr(db, '_teacher_perm_ctx', None)
+        if perm_cache is None:
+            perm_cache = {}
+            setattr(db, '_teacher_perm_ctx', perm_cache)
+        perm_cache[user_id] = ctx
+    except Exception:
+        pass
+    return ctx
 
 
 def permits(cls, user_id, subject):
@@ -238,8 +251,19 @@ def permits(cls, user_id, subject):
 
 
 def class_scope(db, user_id, subject_id, *, ctx: PermissionContext | None = None):
-    subject = get(db, subject_id, 'subjects') or {}
-    subject_name = subject.get('name', '').strip()
+    subj_cache = getattr(db, '_visibility_subject_names', None)
+    if subj_cache is not None and subject_id in subj_cache:
+        subject_name = subj_cache[subject_id]
+    else:
+        subject = get(db, subject_id, 'subjects') or {}
+        subject_name = subject.get('name', '').strip()
+        try:
+            if subj_cache is None:
+                subj_cache = {}
+                setattr(db, '_visibility_subject_names', subj_cache)
+            subj_cache[subject_id] = subject_name
+        except Exception:
+            pass
     ctx = ctx or resolve_teacher_permissions(db, user_id)
     return ctx.allowed_classes(subject_name)
 
@@ -263,6 +287,7 @@ class _VisibilitySnapshot:
 
     def __init__(self, db, *, all_groups=None, subjects_map=None):
         self.db = db
+        self.has_uncommitted = bool(getattr(db, '_touched_domains', None))
         self.all_groups = list(all_groups) if all_groups is not None else objects(db, 'groups')
         self.groups_by_id = {g['id']: g for g in self.all_groups}
         all_classes = objects(db, 'classes')
@@ -280,22 +305,57 @@ class _VisibilitySnapshot:
                 self.live_student_class[sid] = cid
                 if cid is not None:
                     self.nonempty_class_ids.add(cid)
-        self.submissions_meta = [
-            (row[0], row[1], row[2])
-            for row in db.execute(
-                "SELECT j->>'group_id', j->>'student_id', j#>>'{student_snapshot,class_id}' "
-                "FROM (SELECT body::jsonb AS j FROM objects WHERE kind='submissions' AND deleted=0) s"
-            )
-        ]
-        self._snapshots: dict[str, dict | None] = {}
+
+        def _load_submissions_meta():
+            return [
+                [row[0], row[1], row[2]]
+                for row in db.execute(
+                    "SELECT j->>'group_id', j->>'student_id', j#>>'{student_snapshot,class_id}' "
+                    "FROM (SELECT body::jsonb AS j FROM objects WHERE kind='submissions' AND deleted=0) s"
+                )
+            ]
+
+        self.submissions_meta = cached_json(
+            'visibility-submissions-meta-v1',
+            'all',
+            ('submissions',),
+            300,
+            _load_submissions_meta,
+            skip=self.has_uncommitted,
+        )
+        self._snapshot_metas: dict[str, dict | None] = {}
         self._students_full: dict[str, dict] | None = None
         self._subjects_map: dict[str, str] | None = subjects_map
         self._submissions_by_group: dict[str, set[str]] | None = None
 
-    def snapshot(self, snapshot_id: str) -> dict | None:
-        if snapshot_id not in self._snapshots:
-            self._snapshots[snapshot_id] = get(self.db, snapshot_id, 'result-snapshots')
-        return self._snapshots[snapshot_id]
+    def snapshot_meta(self, snapshot_id: str) -> dict | None:
+        if snapshot_id not in self._snapshot_metas:
+            def _load_meta():
+                snap = get(self.db, snapshot_id, 'result-snapshots')
+                if not snap:
+                    return None
+                rows = snap.get('rows') or []
+                class_ids = sorted({row.get('class_id') for row in rows if isinstance(row, dict) and row.get('class_id')})
+                student_ids = sorted({row.get('student_id') for row in rows if isinstance(row, dict) and row.get('student_id')})
+                return {'group_id': snap.get('group_id'), 'class_ids': class_ids, 'student_ids': student_ids}
+
+            meta = cached_json(
+                'visibility-snapshot-meta-v1',
+                str(snapshot_id),
+                ('result-snapshots',),
+                3600,
+                _load_meta,
+                skip=self.has_uncommitted,
+            )
+            if meta is not None:
+                self._snapshot_metas[snapshot_id] = {
+                    'group_id': meta.get('group_id'),
+                    'class_ids': frozenset(meta.get('class_ids') or ()),
+                    'student_ids': frozenset(meta.get('student_ids') or ()),
+                }
+            else:
+                self._snapshot_metas[snapshot_id] = None
+        return self._snapshot_metas[snapshot_id]
 
     def students_full(self) -> dict[str, dict]:
         if self._students_full is None:
@@ -315,6 +375,20 @@ class _VisibilitySnapshot:
                     grouped.setdefault(gid, set()).add(sid)
             self._submissions_by_group = grouped
         return self._submissions_by_group
+
+
+def _get_visibility_snapshot(db, *, all_groups=None, subjects_map=None) -> _VisibilitySnapshot:
+    existing = getattr(db, '_visibility_snapshot', None)
+    if existing is not None:
+        if subjects_map is not None and existing._subjects_map is None:
+            existing._subjects_map = subjects_map
+        return existing
+    snap = _VisibilitySnapshot(db, all_groups=all_groups, subjects_map=subjects_map)
+    try:
+        setattr(db, '_visibility_snapshot', snap)
+    except Exception:
+        pass
+    return snap
 
 
 def _groups_for_classes(data: _VisibilitySnapshot, classes) -> set[str]:
@@ -345,10 +419,9 @@ def _groups_for_classes(data: _VisibilitySnapshot, classes) -> set[str]:
         gid = group['id']
         if gid in matched or not _has_active_snapshot(group):
             continue
-        snap = data.snapshot(group['result_snapshot_id'])
-        if snap and snap.get('group_id') == gid:
-            if any(isinstance(row, dict) and row.get('class_id') in class_set for row in (snap.get('rows') or [])):
-                matched.add(gid)
+        meta = data.snapshot_meta(group['result_snapshot_id'])
+        if meta and meta.get('group_id') == gid and not meta['class_ids'].isdisjoint(class_set):
+            matched.add(gid)
 
     # 3. Embedded roster student records.
     for roster in data.all_rosters:
@@ -405,12 +478,8 @@ def _groups_for_classes(data: _VisibilitySnapshot, classes) -> set[str]:
             if not target:
                 continue
             if _has_active_snapshot(group):
-                snap = data.snapshot(group['result_snapshot_id']) or {}
-                sids = {
-                    row.get('student_id')
-                    for row in (snap.get('rows') or [])
-                    if isinstance(row, dict) and row.get('student_id')
-                }
+                meta = data.snapshot_meta(group['result_snapshot_id']) or {}
+                sids = set(meta.get('student_ids') or ())
             else:
                 mode = group.get('roster_mode') or ('grade' if group.get('grade_id') else None)
                 roster = data.rosters_by_id.get(group.get('roster_id'))
@@ -449,7 +518,16 @@ def _groups_for_classes(data: _VisibilitySnapshot, classes) -> set[str]:
 def groups_for_classes(db, classes):
     if not classes:
         return set()
-    return _groups_for_classes(_VisibilitySnapshot(db), classes)
+    sorted_classes = tuple(sorted(set(classes)))
+    skip = bool(getattr(db, '_touched_domains', None))
+    return set(cached_json(
+        'visibility-groups-for-classes-v1',
+        json.dumps(sorted_classes, ensure_ascii=False),
+        _RESULT_GROUP_DOMAINS,
+        300,
+        lambda: sorted(_groups_for_classes(_get_visibility_snapshot(db), sorted_classes)),
+        skip=skip,
+    ))
 
 
 def result_groups(db, user_id, ctx: PermissionContext | None = None):
@@ -457,7 +535,7 @@ def result_groups(db, user_id, ctx: PermissionContext | None = None):
         resolved = ctx or resolve_teacher_permissions(db, user_id)
         subjects_map = {s['id']: s['name'].strip() for s in objects(db, 'subjects')}
         all_groups = objects(db, 'groups')
-        data = _VisibilitySnapshot(db, all_groups=all_groups, subjects_map=subjects_map)
+        data = _get_visibility_snapshot(db, all_groups=all_groups, subjects_map=subjects_map)
         visible = set()
         by_classes: dict[tuple[str, ...], set[str]] = {}
         by_subject: dict[str, tuple[str, ...]] = {}
