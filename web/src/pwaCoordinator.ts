@@ -100,17 +100,19 @@ async function waitForInstalled(worker: ServiceWorker): Promise<void> {
   })
 }
 
-export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'committed' | 'deferred' | 'reloading' | 'unavailable'> {
-  if (workPageActive() || hasUnsavedChanges() || hasPendingMutations()) return 'deferred'
+export async function requestPwaUpdateNow(expectedVersion?: string, options?: { manual?: boolean }): Promise<'committed' | 'deferred' | 'reloading' | 'unavailable'> {
+  const manual = Boolean(options?.manual)
+  if (!manual && (workPageActive() || hasUnsavedChanges() || hasPendingMutations())) return 'deferred'
+  if (manual && hasPendingMutations()) return 'deferred'
   await settleReviewWrites()
   if (!('serviceWorker' in navigator)) {
-    if (workPageActive()) return 'deferred'
+    if (!manual && workPageActive()) return 'deferred'
     window.location.reload()
     return 'reloading'
   }
   const registration = await navigator.serviceWorker.getRegistration()
   if (!registration) {
-    if (workPageActive()) return 'deferred'
+    if (!manual && workPageActive()) return 'deferred'
     window.location.reload()
     return 'reloading'
   }
@@ -122,9 +124,14 @@ export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'co
       const version = await workerBuild(waiting).catch(() => '')
       if (version && version !== expectedVersion) return 'unavailable'
     }
-    if (workPageActive()) return 'deferred'
+    if (!manual && workPageActive()) return 'deferred'
     lastActivity = 0
     editedForms.clear()
+    if (manual) {
+      waiting.postMessage({ type: 'SKIP_WAITING' })
+      window.location.reload()
+      return 'reloading'
+    }
     const outcome = new Promise<'committed' | 'deferred'>(resolve => {
       const timer = setTimeout(() => {
         unwatch()
@@ -145,7 +152,7 @@ export async function requestPwaUpdateNow(expectedVersion?: string): Promise<'co
     waiting.postMessage({ type: 'PREPARE_UPDATE' })
     return await outcome
   }
-  if (workPageActive()) return 'deferred'
+  if (!manual && workPageActive()) return 'deferred'
   window.location.reload()
   return 'reloading'
 }
@@ -155,7 +162,6 @@ export async function forceReloadClient(): Promise<void> {
     await settleReviewWrites()
   } catch {}
   try {
-    if (workPageActive()) return
     if ('caches' in window) {
       const keys = await caches.keys()
       await Promise.all(keys.filter(key => key.startsWith('omp-shell-')).map(key => caches.delete(key)))

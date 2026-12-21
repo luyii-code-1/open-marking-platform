@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { serverBuild, workerBuild, type BuildMetadata } from './buildVersion'
 import { workPageActive, canPreparePwaUpdate, forceReloadClient, requestPwaUpdateNow, watchPwaUpdateState } from './pwaCoordinator'
 import { settleReviewWrites } from './reviewStore'
+import { hasUnsavedChanges } from './useNavigation'
 
 const UPDATE_NOTICE_SECONDS = 5
 
@@ -125,22 +126,23 @@ export function BuildVersionMonitor() {
 
   async function applyNow() {
     if (!available || applying || forcing) return
+    if (hasUnsavedChanges() && !window.confirm('当前页面有尚未保存的修改，立即更新将刷新页面。确定继续？')) return
     setApplying(true)
     setNotice('')
     const fallbackTimer = setTimeout(() => {
-      setNotice('更新检查耗时较长，已保留当前离线外壳；可稍候或手动点击「强制刷新」。')
+      setNotice('更新耗时较长，可稍候或点击「强制刷新」从服务端重新加载。')
     }, UPDATE_NOTICE_SECONDS * 1000)
     try {
-      const result = await requestPwaUpdateNow(available.shell_version)
+      const result = await requestPwaUpdateNow(available.shell_version, { manual: true })
       if (result === 'committed' || result === 'reloading') {
         setReloading(true)
         return
       }
       clearTimeout(fallbackTimer)
       if (result === 'deferred') {
-        setNotice('检测到未保存操作或其它标签页正在编辑；可直接点击「强制刷新」立即切换。')
+        setNotice('当前仍有请求正在提交，请稍后再试或点击「强制刷新」。')
       } else if (result === 'unavailable') {
-        setNotice('缓存版本尚未就绪，可点击「强制刷新」从服务端重新加载。')
+        setNotice('新版资源正在同步，可稍候重试或点击「强制刷新」。')
       }
     } finally {
       clearTimeout(fallbackTimer)
@@ -149,16 +151,21 @@ export function BuildVersionMonitor() {
   }
 
   async function forceNow() {
-    if (forcing || workPageActive() || !window.confirm('强制刷新将清除离线缓存，未保存的修改可能丢失。确定刷新？')) return
+    if (forcing || !window.confirm('强制刷新将清除离线缓存并重新加载页面，未保存的修改可能丢失。确定刷新？')) return
     setForcing(true)
     setReloading(true)
     await forceReloadClient()
   }
 
-  if (!working && (committing || reloading)) {
+  if (committing || reloading) {
     return <aside role="status" className="pwa-update-toast">
-      <strong>正在更新版本…</strong>
-      <button type="button" className="pwa-update-btn" disabled={forcing} onClick={() => void forceNow()}>强制刷新</button>
+      <div className="pwa-update-toast-head">
+        <span className="pwa-update-dot is-busy" aria-hidden="true" />
+        <strong>正在切换至新版本…</strong>
+      </div>
+      <div className="pwa-update-toast-actions">
+        <button type="button" className="pwa-update-btn" disabled={forcing} onClick={() => void forceNow()}>强制刷新</button>
+      </div>
     </aside>
   }
 
@@ -167,16 +174,24 @@ export function BuildVersionMonitor() {
   return (
     <aside role="status" aria-live="polite" className="pwa-update-toast">
       <div className="pwa-update-toast-body">
-        <strong>发现新版本（{available.build_number}）</strong>
-        <span>{working ? '离开工作页后，系统将在空闲时更新。' : notice || '空闲时将自动切换，也可立即更新或强制刷新。'}</span>
+        <div className="pwa-update-toast-head">
+          <span className="pwa-update-dot" aria-hidden="true" />
+          <strong>发现新版本</strong>
+          <span className="pwa-update-ver">{available.build_number}</span>
+        </div>
+        <span>
+          {notice || (working ? '当前处于工作区，已暂停自动更新；可随时手动更新。' : '空闲时将自动更新，也可点击立即更新。')}
+        </span>
       </div>
       <div className="pwa-update-toast-actions">
-        {!working && <><button type="button" className="pwa-update-btn primary" disabled={applying || forcing} onClick={() => void applyNow()}>
+        <button type="button" className="pwa-update-btn primary" disabled={applying || forcing} onClick={() => void applyNow()}>
           {applying ? '正在更新…' : '立即更新'}
         </button>
-        <button type="button" className="pwa-update-btn" disabled={forcing} onClick={() => void forceNow()}>
-          {forcing ? '刷新中…' : '强制刷新'}
-        </button></>}
+        {notice && (
+          <button type="button" className="pwa-update-btn" disabled={forcing} onClick={() => void forceNow()}>
+            {forcing ? '刷新中…' : '强制刷新'}
+          </button>
+        )}
         <button type="button" className="pwa-update-btn ghost" disabled={applying || forcing} onClick={() => setDismissed(available.shell_version)}>
           稍后
         </button>

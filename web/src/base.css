@@ -28,11 +28,14 @@
 .pwa-updating-actions{margin-top:4px;display:flex;gap:8px;justify-content:center}
 @keyframes pwa-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.pwa-updating-spinner{animation:none}}
-.pwa-update-toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 8px);z-index:9999;width:max-content;box-sizing:border-box;max-width:calc(100vw - 24px);grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:14px 16px;background:#fff;border:1px solid #d5e1f5;border-radius:8px;box-shadow:0 8px 28px rgba(15,23,42,.12);display:grid;gap:10px}
-.pwa-update-toast-body{display:grid;gap:4px}.pwa-update-toast-body strong{font-size:14px;color:#141414}.pwa-update-toast-body span{font-size:13px;color:#595959;line-height:1.5}
-.pwa-update-toast-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-.pwa-update-btn{padding:5px 12px;border-radius:5px;border:1px solid #d9d9d9;background:#fff;color:#141414;font-size:13px;cursor:pointer}
-.pwa-update-btn.primary{background:#0866ff;border-color:#0866ff;color:#fff}.pwa-update-btn.ghost{border-color:transparent;color:#595959}.pwa-update-btn:disabled{opacity:.6;cursor:not-allowed}
+.pwa-update-toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 10px);z-index:9999;width:max-content;box-sizing:border-box;max-width:calc(100vw - 24px);grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:10px 14px;background:#fff;border:1px solid #d5e1f5;border-radius:10px;box-shadow:0 10px 28px rgba(15,23,42,.14);display:grid;gap:12px}
+.pwa-update-toast-body{display:grid;gap:3px}.pwa-update-toast-head{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.pwa-update-toast-body strong{font-size:13.5px;color:#141414}.pwa-update-toast-body span{font-size:12.5px;color:#595959;line-height:1.45}
+.pwa-update-dot{width:8px;height:8px;border-radius:999px;background:#0866ff;box-shadow:0 0 0 3px rgba(8,102,255,.16);flex-shrink:0}.pwa-update-dot.is-busy{background:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.2)}
+.pwa-update-ver{font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:1px 6px;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-weight:600}
+:root[data-theme='dark'] .pwa-update-ver{background:rgba(59,130,246,.2);color:#93c5fd}
+.pwa-update-toast-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.pwa-update-btn{padding:5px 12px;border-radius:6px;border:1px solid #d9d9d9;background:#fff;color:#141414;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.pwa-update-btn.primary{background:#0866ff;border-color:#0866ff;color:#fff}.pwa-update-btn.primary:hover:not(:disabled){background:#0757db;border-color:#0757db}.pwa-update-btn.ghost{border-color:transparent;background:transparent;color:#595959}.pwa-update-btn:disabled{opacity:.6;cursor:not-allowed}
 
 .score-fold>summary{cursor:pointer;padding:10px 0;font-weight:500}
 .maintenance-banner{width:100%;flex-shrink:0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:6px 14px;background:#fef3c7;color:#78350f;border-top:3px solid #f59e0b;border-bottom:1px solid #f59e0b;font-size:13px;line-height:1.45;z-index:20}
