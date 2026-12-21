@@ -16,8 +16,8 @@ import zipfile
 from scan_core.files import write_atomic
 import cv2
 import numpy as np
-from scan_core.omr import ENGINE_VERSION, _to_uint8, absent_mark, code, decode, dimensions, recognize, manual_binding
-from scan_core import compatible_omr, statistics_sheet
+from scan_core.omr import ENGINE_VERSION, _to_uint8, absent_mark, code, decode, dimensions, recognize_with_osd, manual_binding
+from scan_core import compatible_omr, omr_v4, statistics_sheet
 
 MAX_MESSAGE = 2 * 1024 * 1024
 
@@ -37,7 +37,7 @@ def process(root, request):
     if len(content) > (160 if suffix == '.png' else 30) * 1024 * 1024 or digest(content) != request['source_sha256']: raise ValueError('本地原图校验失败')
     image, value = decode(content,template,keep_color=True)
     if not manual_binding(template) and value != code(template, side): raise ValueError('二维码与当前题卡版本或扫描面不符')
-    normalized, candidate, selections = recognize(image, template, side)
+    normalized, candidate, selections, osd = recognize_with_osd(image, template, side)
     encoded = cv2.imencode('.png', normalized)[1].tobytes(); entries = []
     directory = root / 'processed' / capture_id
     write_atomic(directory / 'normalized.png', encoded)
@@ -56,7 +56,7 @@ def process(root, request):
                                 'region': region, 'sha256': digest(data), 'size': len(data),
                                 'width': cut.shape[1], 'height': cut.shape[0]})
     cuts = packed.getvalue(); write_atomic(directory / 'cuts.zip', cuts)
-    engine = ENGINE_VERSION
+    engine = omr_v4.V4_ENGINE_VERSION if omr_v4.is_v4(template) else ENGINE_VERSION
     if compatible_omr.profile(template):
         engine = compatible_omr.ENGINE_VERSION
     if statistics_sheet.enabled(template):
@@ -66,7 +66,8 @@ def process(root, request):
               'config_sha256': request['config_sha256'], 'source_sha256': digest(content),
               'candidate_number': candidate, 'selections': selections, 'absent_mark': absent_mark(normalized, side, template),
               'absence_layout_known': 'notice_layout' in template or not manual_binding(template),
-              'normalized_sha256': digest(encoded), 'local_cuts_sha256': digest(cuts), 'cuts': entries}
+              'normalized_sha256': digest(encoded), 'local_cuts_sha256': digest(cuts), 'cuts': entries,
+              **({'recognition_osd': osd} if osd is not None else {})}
     write_atomic(directory / 'recognition.json', json.dumps(result, ensure_ascii=False).encode())
     return result
 

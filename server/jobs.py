@@ -90,7 +90,9 @@ def process_page(identifier,ownership=None):
         return
     image,_=decode(materialize('pages/'+identifier+'.image').read_bytes(),template)
     uncertain = None
-    try:normalized,candidate,selections=recognize(image,template,page['side'])
+    osd = None
+    from scan_core.omr import recognize_with_osd
+    try:normalized,candidate,selections,osd=recognize_with_osd(image,template,page['side'])
     except UncertainMarks as error:
         uncertain = error
         normalized,candidate,selections = error.image,error.candidate,error.selections
@@ -120,6 +122,8 @@ def process_page(identifier,ownership=None):
                         selections={**selections, **(page.get('manual_selections') or {})},
                         absent_mark=page.get('absent_mark') if page.get('absent_mark_corrected') else cloud_absent,
                         normalized_sha256=normalized_digest)
+            if osd is not None:
+                page['recognition_osd'] = osd
             if uncertain:
                 page['external_mark_review']={'questions':uncertain.questions,'absent':uncertain.absent_uncertain}
                 put(db,'exceptions',{'batch_id':page['batch_id'],'page_id':identifier,'kind':'recognition','status':'open','reason':str(uncertain)})

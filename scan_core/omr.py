@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import zxingcpp
 from PIL import Image
-from . import compatible_omr, statistics_sheet
+from . import compatible_omr, omr_v4, statistics_sheet
 from .geometry import dimensions, manual_binding, notice_enabled, notice_geometry, panels
 
 ABSENT_X, ABSENT_Y = 124, 45
@@ -407,27 +407,18 @@ def absent_mark(normalized,side,template=None):
 
 
 def normalize_scan(image, template, side):
-    """Use printed fiducials and the calibration strip before interpreting answers."""
-    if not manual_binding(template):
-        return align(image, template)
-    width, height = dimensions(template)
-    if (image.shape[1] > image.shape[0]) != (width > height):
-        image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
-    aligned = align(image, template)
-    aligned_gray = _ensure_gray(aligned)
-    def has_strip(page):
-        levels = [float(np.median(page[25:29, (width-43+i*5)*4:(width-41+i*5)*4])) for i in range(5)]
-        return levels[0]-levels[-1] > 60 and all(a >= b-12 for a,b in zip(levels, levels[1:]))
-    # Template coordinates are measured from the paper edges. Rotate about
-    # the paper centre so x mm maps to (width-x) mm, even at 4 pixels/mm.
-    h,w=aligned.shape[:2]
-    border=(255,255,255) if aligned.ndim==3 else 255
-    reverse=cv2.warpAffine(aligned,np.float32([[-1,0,w],[0,-1,h]]),(w,h),
-                           flags=cv2.INTER_NEAREST,borderValue=border)
-    reverse_gray=_ensure_gray(reverse)
-    upright, inverted = has_strip(aligned_gray), has_strip(reverse_gray)
-    if upright != inverted:
-        return aligned if upright else reverse
+    """Use printed V4 multi-point fiducials and 20-bit optical code before interpreting answers."""
+    if not omr_v4.is_v4(template):
+        raise ValueError('旧版 V3 题卡已停止支持扫描，请将题卡升级为新版 V4 并重新打印')
+    normalized, _osd = omr_v4.normalize_v4_scan(image, template, expected_side=side)
+    return normalized
+
+
+def normalize_scan_with_osd(image, template, side):
+    """Align scan and return (normalized_image, osd_diagnostics)."""
+    if not omr_v4.is_v4(template):
+        raise ValueError('旧版 V3 题卡已停止支持扫描，请将题卡升级为新版 V4 并重新打印')
+    return omr_v4.normalize_v4_scan(image, template, expected_side=side)
     if side == 'front' and statistics_sheet.uses_candidate_number(template):
         # The ten preprinted digit boxes are present even on an unfilled card.
         def grid_score(page):
@@ -1239,13 +1230,22 @@ def recognize_normalized(normalized, template, side, *, bitonal=None):
     return candidate, selections
 
 
-def recognize(image, template, side, corners=None):
+def recognize_with_osd(image, template, side, corners=None):
     image = _to_uint8(image)
     bitonal = _bitonal_image(image)
     if compatible_omr.profile(template):
         normalized = compatible_omr.normalize(image, template, side, corners)
         candidate, selections = compatible_omr.read(normalized, template, side, bitonal=bitonal)
-        return normalized, candidate, selections
-    normalized = manual_align(image, template, corners) if corners is not None else normalize_scan(image, template, side)
+        return normalized, candidate, selections, None
+    if corners is not None:
+        normalized = manual_align(image, template, corners)
+        osd = None
+    else:
+        normalized, osd = normalize_scan_with_osd(image, template, side)
     candidate, selections = recognize_normalized(normalized, template, side, bitonal=bitonal)
+    return normalized, candidate, selections, osd
+
+
+def recognize(image, template, side, corners=None):
+    normalized, candidate, selections, _osd = recognize_with_osd(image, template, side, corners=corners)
     return normalized, candidate, selections

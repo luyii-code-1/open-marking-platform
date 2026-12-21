@@ -361,7 +361,7 @@ def create_route(kind):
                 value.pop('statistics_sheet',None)
                 if value.get('paper') not in ('A3','A4') or value.get('sides') not in (1,2):
                     raise HTTPException(422,'纸型或单双面无效')
-                value.update(revision=0,status='draft',layout_version=3)
+                value.update(revision=0,status='draft',layout_version=4)
                 value.setdefault('notice_template','standard-v1')
                 from .sheet_style import defaults
                 defaults(value)

@@ -161,6 +161,7 @@ def _build_page_view(entry: dict, questions: list[dict], overrides: dict | None 
         'auto_diagnosis': entry.get('auto_diagnosis') or '',
         'exception_reason': entry.get('exception_reason') or '',
         'review_upload': bool(entry.get('review_upload')),
+        'recognition_osd': entry.get('recognition_osd'),
         'raw_selections': raw_sel,
         'effective_selections': eff_sel,
         'display_selections': {
@@ -865,6 +866,23 @@ def get_workbench_sheet(sheet_key: str, current=Depends(admin)):
             'exceptions': open_excs,
             'pages': page_views,
             'objective_questions': objective_questions,
+            'osd_geometry': {
+                'paper': template.get('paper', 'A4'),
+                'sides': int(template.get('sides') or 1),
+                'layout_version': int(template.get('layout_version', 2) or 2),
+                'candidate_length': int(template.get('candidate_length', 9) or 9),
+                'questions': [
+                    {
+                        'id': q['id'],
+                        'number': q.get('number'),
+                        'type': q.get('type'),
+                        'options': int(q.get('options', 4) or 4),
+                        'choice_style': q.get('choice_style'),
+                        'regions': q.get('regions') or [],
+                    }
+                    for q in questions
+                ],
+            },
         }
 
 

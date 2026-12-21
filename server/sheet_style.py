@@ -14,7 +14,10 @@ def defaults(template):
 
 
 def body_top(template, page, panel):
-    if template.get('layout_version', 2) >= 3 and (page != 1 or panel != 0):
+    lv = template.get('layout_version', 2)
+    if lv >= 4 and (page != 1 or panel != 0):
+        return 18
+    if lv >= 3 and (page != 1 or panel != 0):
         return 35
     return 44 if template.get('statistics_layout') == 1 and template.get('candidate_enabled') is False else 100
 

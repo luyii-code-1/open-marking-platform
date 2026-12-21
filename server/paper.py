@@ -585,8 +585,12 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                 left=12+panel*(pw+8)
                 if panel and not template.get('column_frame'):
                     c.setDash(1,3);c.setStrokeGray(.65);c.line((left-4)*mm,8*mm,(left-4)*mm,(h-15)*mm);c.setDash();c.setStrokeGray(0)
-        for x,y in ((7,7),(w-7,7),(7,h-7),(w-7,h-7)):
-            c.rect((x-2)*mm,(h-y-2)*mm,4*mm,4*mm,fill=1,stroke=0)
+        from scan_core.omr_v4 import draw_v4_omr_marks, is_v4
+        if is_v4(template):
+            draw_v4_omr_marks(c, template, page)
+        else:
+            for x,y in ((7,7),(w-7,7),(7,h-7),(w-7,h-7)):
+                c.rect((x-2)*mm,(h-y-2)*mm,4*mm,4*mm,fill=1,stroke=0)
         if page==1:
             try:
                 standard_notices=sheet_notices.enabled(template)
@@ -603,6 +607,15 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                     x = 15 + index*pitch
                     c.drawString(x*mm, baseline, label)
                     c.line((x+9)*mm, baseline-1, (x+pitch-3)*mm, baseline-1)
+            elif template.get('column_frame') and is_v4(template):
+                info_fields = (('学校', 0.28), ('班级', 0.16), ('姓名', 0.18), ('考号', 0.22), ('考场', 0.16))
+                total_w = title_width - 6
+                cursor = 15.0
+                for label, ratio in info_fields:
+                    seg = total_w * ratio
+                    c.drawString(cursor * mm, baseline, label)
+                    c.line((cursor + 6.5) * mm, baseline - 1, (cursor + seg - 2.0) * mm, baseline - 1)
+                    cursor += seg
             elif template.get('column_frame'):
                 field_width=min(40,(title_width-6)/3)*mm
                 for index,label in enumerate(('姓名','班级','考场')):
@@ -898,10 +911,11 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
             count=panels(template);pw=(w-24-(count-1)*8)/count
             if template.get('column_frame'):
                 c.setStrokeColorRGB(.73,.36,.32)
+                frame_bottom = 10.0 if is_v4(template) else 8.0
                 for panel in range(count):
                     left=12+panel*(pw+8)
                     top=sheet_style.body_top(template,page,panel)-(2 if page==1 and panel==0 else 2.5)
-                    c.roundRect((left-0.8)*mm,8*mm,(pw+1.6)*mm,(h-top-8)*mm,2.0*mm)
+                    c.roundRect((left-0.8)*mm,frame_bottom*mm,(pw+1.6)*mm,(h-top-frame_bottom)*mm,2.0*mm)
             else:
                 for left,top,right,bottom in major_frames.values():
                     c.roundRect((left-0.4)*mm,(h-bottom-0.4)*mm,(right-left+0.8)*mm,(bottom-top+0.8)*mm,1.2*mm)
@@ -911,7 +925,8 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         if r['page']==page:c.roundRect((r['x']-0.4)*mm,(h-r['y']-r['height']-0.4)*mm,(r['width']+0.8)*mm,(r['height']+0.8)*mm,1.2*mm)
             size=min(8.5,(pw-4)*mm/pdfmetrics.stringWidth(sheet_style.FOOTER,FONT,1))
             c.setFillGray(.25);c.setFont(FONT,size)
-            for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,9.5*mm,sheet_style.FOOTER)
+            footer_y = 11.4 if is_v4(template) else 9.5
+            for panel in range(count):c.drawCentredString((12+panel*(pw+8)+pw/2)*mm,footer_y*mm,sheet_style.FOOTER)
             c.restoreState()
         from .subjective_layout import is_overlay_note, trim_note_html
         for note in template.get('print_notes',[]):
@@ -935,8 +950,9 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
             c.setFillGray(.35);c.setFont(FONT,font_size);c.drawCentredString((x+rw/2)*mm,(h-y-rh/2)*mm,label);c.restoreState()
         if manual_binding(template) or any(q.get('choice_style') in ('bracket','compact') for q in template.get('questions',[])):
             if manual_binding(template):
+                gray_y = 4.6 if is_v4(template) else (h - 7.5)
                 for index,gray in enumerate((255,192,128,64,0)):
-                    c.setFillGray(gray/255);c.rect((w-44+index*5)*mm,(h-7.5)*mm,4*mm,1.5*mm,fill=1,stroke=0)
+                    c.setFillGray(gray/255);c.rect((w-44+index*5)*mm,gray_y*mm,4*mm,1.5*mm,fill=1,stroke=0)
                 c.setFillGray(0)
             else:
                 c.setFillGray(1);c.rect(12*mm,26*mm,98*mm,12*mm,fill=1,stroke=0);c.setFillGray(0)

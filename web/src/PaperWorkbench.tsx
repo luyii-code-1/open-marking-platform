@@ -37,6 +37,7 @@ import {
 } from 'antd'
 import { AlignmentEditor } from './AlignmentEditor'
 import { Button } from './Button'
+import { OsdOverlay, type OsdGeometry, type RecognitionOsd } from './OsdOverlay'
 import { announceChanges, request, requestBlob, send, type Row } from './api'
 import './paper-workbench.css'
 
@@ -79,11 +80,13 @@ function ZoomPanCanvas({
   badge,
   zoom,
   onZoomChange,
+  osdOverlay,
 }: {
   imageUrl?: string
   badge?: string
   zoom: number
   onZoomChange: (updater: (prev: number) => number) => void
+  osdOverlay?: React.ReactNode
 }) {
   const [rotate, setRotate] = useState(0)
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -211,20 +214,31 @@ function ZoomPanCanvas({
       ) : error ? (
         <Alert type="error" showIcon message={error} />
       ) : blobUrl ? (
-        <img
-          src={blobUrl}
-          alt={badge || '答题卡原卷'}
-          draggable={false}
+        <div
           style={{
+            position: 'relative',
+            display: 'inline-flex',
             maxWidth: '100%',
             maxHeight: '100%',
-            objectFit: 'contain',
-            background: '#ffffff',
             boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg)`,
             transformOrigin: 'center center',
           }}
-        />
+        >
+          <img
+            src={blobUrl}
+            alt={badge || '答题卡原卷'}
+            draggable={false}
+            style={{
+              display: 'block',
+              maxWidth: '100%',
+              maxHeight: '100%',
+              objectFit: 'contain',
+              background: '#ffffff',
+            }}
+          />
+          {osdOverlay}
+        </div>
       ) : (
         <Empty description={<span style={{ color: '#cbd5e1' }}>暂无原卷图像</span>} />
       )}
@@ -271,6 +285,14 @@ export function PaperWorkbench({
   const [alignMode, setAlignMode] = useState(false)
   const [compareMode, setCompareMode] = useState<'current' | 'occupying' | 'split'>('current')
   const [zoom, setZoomState] = useState<number>(readSavedWorkbenchZoom)
+  const [osdEnabled, setOsdEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('omp-osd-enabled') === '1' } catch { return false }
+  })
+  const toggleOsd = () => setOsdEnabled(prev => {
+    const next = !prev
+    try { localStorage.setItem('omp-osd-enabled', next ? '1' : '0') } catch {}
+    return next
+  })
 
   // Form states for current sheet
   const [candidate, setCandidate] = useState('')
@@ -1069,6 +1091,13 @@ export function PaperWorkbench({
                 >
                   放大
                 </Button>
+                <Button
+                  size="small"
+                  type={osdEnabled ? 'primary' : 'default'}
+                  onClick={toggleOsd}
+                >
+                  OSD 识读层
+                </Button>
               </Space>
             )}
           </div>
@@ -1114,6 +1143,16 @@ export function PaperWorkbench({
                   }
                   zoom={zoom}
                   onZoomChange={updateZoom}
+                  osdOverlay={
+                    <OsdOverlay
+                      enabled={osdEnabled}
+                      geometry={(sheet as { osd_geometry?: OsdGeometry }).osd_geometry}
+                      osd={(currentPage as { recognition_osd?: RecognitionOsd | null }).recognition_osd}
+                      side={currentPage.side}
+                      candidateNumber={sheet.candidate_number || currentPage.candidate_number}
+                      selections={currentPage.effective_selections || currentPage.raw_selections}
+                    />
+                  }
                 />
               )}
               {(compareMode === 'occupying' || compareMode === 'split') && occupyingPage && (

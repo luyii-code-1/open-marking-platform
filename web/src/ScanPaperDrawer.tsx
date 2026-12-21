@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons'
 import { Alert, App, Card, Checkbox, Drawer, Empty, Form, Input, Modal, Radio, Segmented, Select, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
+import { OsdOverlay, type OsdGeometry, type RecognitionOsd } from './OsdOverlay'
 import { describeCandidateMatch, type SnapshotIndex } from './ScanDesk'
 import { scannerCall } from './scanner-bridge'
 import { isPaperCompleteForUpload, paperFaces, type DeskFace, type DeskPaper, type ScanQuestion } from './scannerWorkflow'
@@ -49,7 +50,7 @@ type DrawerProps = ReviewProps & {
   onClose: () => void
 }
 
-function PageImage({ face, view, zoom, online }: { face: DeskFace; view: 'original' | 'corrected'; zoom: number; online: boolean }) {
+function PageImage({ face, view, zoom, online, osdEnabled, geometry, candidateNumber }: { face: DeskFace; view: 'original' | 'corrected'; zoom: number; online: boolean; osdEnabled?: boolean; geometry?: OsdGeometry; candidateNumber?: string | null }) {
   const [image, setImage] = useState<{ url: string; corrected: boolean }>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -68,7 +69,19 @@ function PageImage({ face, view, zoom, online }: { face: DeskFace; view: 'origin
   if (!image) return <Spin aria-label="正在读取答卷图像" />
   return <>
     {view === 'corrected' && !image.corrected && <Tag icon={<PictureOutlined />}>当前显示扫描原图</Tag>}
-    <img src={image.url} alt={image.corrected ? '自动校正图' : '扫描原图'} style={{ width: zoom + '%' }} />
+    <div style={{ position: 'relative', display: 'inline-block', width: zoom + '%' }}>
+      <img src={image.url} alt={image.corrected ? '自动校正图' : '扫描原图'} style={{ display: 'block', width: '100%' }} />
+      {image.corrected && (
+        <OsdOverlay
+          enabled={Boolean(osdEnabled)}
+          geometry={geometry}
+          osd={(face as unknown as { recognition_osd?: RecognitionOsd | null }).recognition_osd}
+          side={face.side}
+          candidateNumber={candidateNumber}
+          selections={face.selections as Record<string, string[]> | undefined}
+        />
+      )}
+    </div>
   </>
 }
 
@@ -100,6 +113,14 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
   const [side, setSide] = useState(paper.front ? 'front' : 'back')
   const [view, setView] = useState<'original' | 'corrected'>('corrected')
   const [zoom, setZoom] = useState(100)
+  const [osdEnabled, setOsdEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('omp-osd-enabled') === '1' } catch { return false }
+  })
+  const toggleOsd = () => setOsdEnabled(prev => {
+    const next = !prev
+    try { localStorage.setItem('omp-osd-enabled', next ? '1' : '0') } catch {}
+    return next
+  })
   const [preview, setPreview] = useState(false)
   const [answer, setAnswer] = useState<Answer>()
   const [reviewError, setReviewError] = useState('')
@@ -187,9 +208,10 @@ function PaperReview({ paper, group, scopeKey, rosterByNumber, anonymous, attend
           <Tooltip title="重置为 100%"><Button aria-label="重置为 100%" icon={<ExpandOutlined />} onClick={() => setZoom(100)}>{zoom}%</Button></Tooltip>
           <Button aria-label="放大" title="放大" icon={<ZoomInOutlined />} disabled={zoom >= 250} onClick={() => setZoom(z => z + 25)} />
         </Space.Compact>
+        <Button size="small" type={osdEnabled ? 'primary' : 'default'} onClick={toggleOsd}>OSD 识读层</Button>
       </div>
       <div className="scan-review-canvas" tabIndex={0} aria-label="答卷图像">
-        {face ? <PageImage key={face.id + view + face.local_file_available} face={face} view={view} zoom={zoom} online={online && reviewApi} /> : <Empty description="暂无图像" />}
+        {face ? <PageImage key={face.id + view + face.local_file_available} face={face} view={view} zoom={zoom} online={online && reviewApi} osdEnabled={osdEnabled} geometry={group.template as unknown as OsdGeometry} candidateNumber={candidate} /> : <Empty description="暂无图像" />}
       </div>
     </div>
     <div className="scan-review-aside">

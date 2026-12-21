@@ -629,7 +629,7 @@ export function TeacherTemplateWorkbench({
                 disabled={readOnly || saving}
                 value={value.paper}
                 options={[{ label: 'A4 纵向', value: 'A4' }, { label: 'A3 横向', value: 'A3' }]}
-                onChange={paper => paper && change({ paper, sheet_columns: paper === 'A3' ? 2 : 1, layout_version: 3 })}
+                onChange={paper => paper && change({ paper, sheet_columns: paper === 'A3' ? 2 : 1, layout_version: 4 })}
               />
             </Form.Item>
             <Form.Item label="面数">
@@ -655,7 +655,7 @@ export function TeacherTemplateWorkbench({
               <Select
                 value={value.sheet_columns || 2}
                 options={[{ label: '2×2 · 正反面各2栏', value: 2 }, { label: '3×3 · 正反面各3栏', value: 3 }]}
-                onChange={sheet_columns => change({ sheet_columns, layout_version: 3 })}
+                onChange={sheet_columns => change({ sheet_columns, layout_version: 4 })}
               />
             </Form.Item>
           )}

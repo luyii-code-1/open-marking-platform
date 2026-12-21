@@ -239,7 +239,7 @@ def download_snapshot_pdf(snapshot_id: str, current=Depends(system_admin)):
         authorized_assets(db, asset_ids(definition), current, for_template=True)
     definition.setdefault('id', snap.get('target_id') or snap['id'])
     definition.setdefault('revision', 0)
-    definition.setdefault('layout_version', 3)
+    definition.setdefault('layout_version', 4)
     code = snap.get('version_code') or version_code_for_id(snap['id'])
     stamp = {
         'code': code,

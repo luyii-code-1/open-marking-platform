@@ -424,7 +424,8 @@ def verified_absence(template, side, result, normalized):
 
 
 def verify_result(template, side, result, original, normalized, cuts):
-    supported={ENGINE_VERSION} if template.get('layout_version',2)>=3 or any(q.get('choice_style')=='compact' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2'} if any(q.get('choice_style')=='bracket' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2','omp-omr-1'}
+    from scan_core import omr_v4
+    supported={ENGINE_VERSION, omr_v4.V4_ENGINE_VERSION} if template.get('layout_version',2)>=3 or any(q.get('choice_style')=='compact' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2'} if any(q.get('choice_style')=='bracket' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2','omp-omr-1'}
     if compatible_omr.profile(template):
         supported = {compatible_omr.ENGINE_VERSION}
     anonymous = not statistics_sheet.uses_candidate_number(template)
@@ -776,6 +777,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
                                'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
                                **({'upload_format': 'jpeg-sheet-1'} if sheet_only else {'local_cuts_sha256': result['local_cuts_sha256'], 'local_cuts_normalized_sha256': result['normalized_sha256'], 'local_cuts': result['cuts']}),
                                **({'ros_scan_only': True} if ros_only else {}),
+                               **({'recognition_osd': result['recognition_osd']} if isinstance(result.get('recognition_osd'), dict) else {}),
                                **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
                                'candidate_number': final_candidate, 'selections': final_selections,
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],

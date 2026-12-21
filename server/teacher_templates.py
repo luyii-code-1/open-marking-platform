@@ -41,7 +41,7 @@ def _default_definition(name: str, *, creation_mode: str = 'native', compatible_
         'typography': paper.default_recommended_typography(8, note_size=13),
         'paper': 'A4',
         'sides': 1 if creation_mode == 'compatible' else 2,
-        'layout_version': 3,
+        'layout_version': 4,
         'sheet_columns': 1,
         'notice_template': 'none' if creation_mode == 'compatible' else 'standard-v1',
         'notice_layout': 2,
@@ -77,7 +77,7 @@ def _clean_definition(definition: dict, fallback_name: str, *, previous: dict | 
     clean.setdefault('paper', 'A4')
     clean.setdefault('sides', 2)
     clean.setdefault('candidate_length', 9)
-    clean.setdefault('layout_version', 3)
+    clean.setdefault('layout_version', 4)
     clean.setdefault('sheet_columns', 2 if clean['paper'] == 'A3' else 1)
     if 'external_sheet' in clean:
         clean['layout_version'] = 3
@@ -1215,7 +1215,7 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             revision=0,
             status='draft',
             draft_version=1,
-            layout_version=3,
+            layout_version=4,
             source_teacher_template_id=identifier,
         )
         if 'external_sheet' in definition:
@@ -1579,7 +1579,7 @@ def print_teacher_template(identifier: str, inline: bool = False, current=Depend
         }
         status_label = status_map.get(entry.get('status') or 'draft', '教师制卡(未发布)')
         definition = deepcopy(entry.get('definition') or {})
-        definition.update(id=entry['id'], revision=0, layout_version=3)
+        definition.update(id=entry['id'], revision=0, layout_version=4)
         stamp_text, prepared = prepare_export_stamp_for_pdf(
             db,
             scope='teacher',

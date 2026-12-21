@@ -45,7 +45,7 @@ import { defaultRecommendedTypography } from './templateTypography'
 import { analyzeSubjectSections, isTechnologySubject } from './subjectSections'
 
 const { Text } = Typography
-const emptyTemplate = (groupId = '', statistics = false, candidateEnabled = true): Template => ({ ...(statistics ? { statistics_mode: true, statistics_layout: 1, candidate_enabled: candidateEnabled } : {}), id: crypto.randomUUID(), name: '新答题卡', font_size:8, leading:24, typography: defaultRecommendedTypography(13, 8), group_id: groupId, paper: 'A4', sides: 2, layout_version: 3, sheet_columns: 1, notice_template:statistics?'none':'standard-v1', notice_layout:2, column_frame:true, uniform_subjective:!statistics, auto_subjective_layout:!statistics, auto_split_across_pages:!statistics, print_style:'standard-v2', objective_groups:[], forbidden_regions:[], candidate_length: 9, revision: 0, questions: [] })
+const emptyTemplate = (groupId = '', statistics = false, candidateEnabled = true): Template => ({ ...(statistics ? { statistics_mode: true, statistics_layout: 1, candidate_enabled: candidateEnabled } : {}), id: crypto.randomUUID(), name: '新答题卡', font_size:8, leading:24, typography: defaultRecommendedTypography(13, 8), group_id: groupId, paper: 'A4', sides: 2, layout_version: 4, sheet_columns: 1, notice_template:statistics?'none':'standard-v1', notice_layout:2, column_frame:true, uniform_subjective:!statistics, auto_subjective_layout:!statistics, auto_split_across_pages:!statistics, print_style:'standard-v2', objective_groups:[], forbidden_regions:[], candidate_length: 9, revision: 0, questions: [] })
 const externalTemplate = (groupId: string, mode: ExternalMode, name?: string, statistics = false): Template => ({
   ...emptyTemplate(groupId, statistics), name: name || '新兼容题卡', sides: 1, notice_template: 'none',
   auto_subjective_layout: false, uniform_subjective: false, external_sheet: { version: 1, mode, pages: {} },
@@ -53,7 +53,7 @@ const externalTemplate = (groupId: string, mode: ExternalMode, name?: string, st
 const editableCopy=(t:Template):Template=>versionStatusMeta(t).readOnly?syncObjectiveGroups(structuredClone(t), false):t.statistics_mode
   ? syncObjectiveGroups({...structuredClone(t),statistics_layout:1,candidate_enabled:t.candidate_enabled??true}, true)
   : t.external_sheet?structuredClone(t):uniformSubjectiveWidths(syncObjectiveGroups({
-  ...structuredClone(t),layout_version:3,uniform_subjective:true,auto_subjective_layout:t.auto_subjective_layout??false,column_frame:t.column_frame??true,notice_layout:2,notice_template:t.notice_template||'standard-v1',
+  ...structuredClone(t),layout_version:4,uniform_subjective:true,auto_subjective_layout:t.auto_subjective_layout??false,column_frame:t.column_frame??true,notice_layout:2,notice_template:t.notice_template||'standard-v1',
   print_style:'standard-v2',forbidden_regions:t.forbidden_regions||[],
 }, true))
 type TemplateEditorProps = {
@@ -277,7 +277,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       status: 'draft',
       revision: 0,
       external_trials: undefined,
-      layout_version: 3,
+      layout_version: 4,
       sheet_columns: sourceTemplate.paper === 'A3' ? (sourceTemplate.sheet_columns || 2) : 1,
       notice_template: sourceTemplate.external_sheet ? 'none' : (sourceTemplate.notice_template || (statistics ? 'none' : 'standard-v1')),
       print_style: 'standard-v2',
@@ -637,8 +637,8 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
     </div>
     <div className="editor-group">
       <div className="editor-group-title">纸张与排版</div>
-      <div className="editor-form-grid"><Form.Item label="纸张"><TagPicker compact disabled={editDisabled} value={value.paper} options={[{ label: 'A4 纵向', value: 'A4' }, { label: 'A3 横向', value: 'A3' }]} onChange={paper => paper && change({ paper, sheet_columns: paper==='A3'?2:1, layout_version:3 })} /></Form.Item><Form.Item label="面数"><TagPicker compact disabled={editDisabled} value={value.sides} options={[{ label: '单面', value: 1 }, { label: '双面', value: 2 }]} onChange={sides => { if (!sides) return; if (sides === 1 && (value.questions.some(q => q.regions.some(r => r.page === 2))||notes.some(n=>n.page===2)||(value.forbidden_regions||[]).some(r=>r.page===2))) { message.warning('背面已有答题区域，请先调整后再改为单面'); return } change({ sides }); setPage(1) }} /></Form.Item></div>
-      {value.paper==='A3' && <Form.Item label="题卡分栏模板" extra="内容依次续排到下一栏、下一面；改变模板后请重新排布客观题。"><Select value={value.sheet_columns||2} options={[{label:"2×2 · 正反面各2栏",value:2},{label:"3×3 · 正反面各3栏",value:3}]} onChange={sheet_columns=>change({sheet_columns,layout_version:3})}/></Form.Item>}
+      <div className="editor-form-grid"><Form.Item label="纸张"><TagPicker compact disabled={editDisabled} value={value.paper} options={[{ label: 'A4 纵向', value: 'A4' }, { label: 'A3 横向', value: 'A3' }]} onChange={paper => paper && change({ paper, sheet_columns: paper==='A3'?2:1, layout_version:4 })} /></Form.Item><Form.Item label="面数"><TagPicker compact disabled={editDisabled} value={value.sides} options={[{ label: '单面', value: 1 }, { label: '双面', value: 2 }]} onChange={sides => { if (!sides) return; if (sides === 1 && (value.questions.some(q => q.regions.some(r => r.page === 2))||notes.some(n=>n.page===2)||(value.forbidden_regions||[]).some(r=>r.page===2))) { message.warning('背面已有答题区域，请先调整后再改为单面'); return } change({ sides }); setPage(1) }} /></Form.Item></div>
+      {value.paper==='A3' && <Form.Item label="题卡分栏模板" extra="内容依次续排到下一栏、下一面；改变模板后请重新排布客观题。"><Select value={value.sheet_columns||2} options={[{label:"2×2 · 正反面各2栏",value:2},{label:"3×3 · 正反面各3栏",value:3}]} onChange={sheet_columns=>change({sheet_columns,layout_version:4})}/></Form.Item>}
       <Form.Item label="分栏底版"><Select value={value.column_frame?'framed':'classic'} options={[{label:'整栏圆角框与边缘提示',value:'framed'},{label:'逐题圆角框',value:'classic'}]} onChange={v=>change({column_frame:v==='framed'})}/></Form.Item>
       <Text type="secondary" style={{ fontSize: 12 }}>标题、版面文字、题号、主观题字体大小与安全留白请在「版面」选项卡统一设置。</Text>
     </div>

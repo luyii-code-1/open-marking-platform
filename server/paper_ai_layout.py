@@ -683,7 +683,7 @@ def build_paper_draft(template, spec, *, figures=None):
                      'print_notes': deepcopy(spec.get('print_notes', [])),
                      'forbidden_regions': deepcopy(spec.get('forbidden_regions', [])),
                      'uniform_subjective': not statistics,
-                     'layout_version': 3, 'auto_subjective_layout': not statistics}
+                     'layout_version': 4, 'auto_subjective_layout': not statistics}
             for key in ('subtitle', 'font_size', 'leading', 'column_frame', 'notice_template', 'candidate_length'):
                 if key in spec:
                     draft[key] = spec[key]

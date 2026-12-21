@@ -151,7 +151,7 @@ export function ObjectiveEditor({
         order: grp.order ?? 'column',
         columns: grp.columns ?? 0,
       })
-      onChangeTemplate({ objective_groups: result.template.objective_groups, questions: result.template.questions, layout_version: 3 })
+      onChangeTemplate({ objective_groups: result.template.objective_groups, questions: result.template.questions, layout_version: 4 })
       if (result.created[0]) onSelect(result.created[0].id, result.group.page)
       onSelectGroup(result.group.id, result.group.page)
     } catch (e) {
@@ -663,7 +663,7 @@ export function ObjectiveEditor({
               })
               const rawNums = String(values.numbers || '').trim()
               if (!rawNums) {
-                onChangeTemplate({ objective_groups: createdGrp.template.objective_groups, layout_version: 3 })
+                onChangeTemplate({ objective_groups: createdGrp.template.objective_groups, layout_version: 4 })
                 onSelectGroup(createdGrp.group.id, createdGrp.group.page)
                 setNewGroupOpen(false)
                 message.success('已创建空选择题组')
@@ -679,7 +679,7 @@ export function ObjectiveEditor({
                 order: values.order ?? 'column',
                 columns: values.columns ?? 0,
               })
-              onChangeTemplate({ objective_groups: res.template.objective_groups, questions: res.template.questions, layout_version: 3 })
+              onChangeTemplate({ objective_groups: res.template.objective_groups, questions: res.template.questions, layout_version: 4 })
               onSelectGroup(res.group.id, res.group.page)
               if (res.created[0]) onSelect(res.created[0].id, res.group.page)
               setNewGroupOpen(false)
@@ -763,7 +763,7 @@ export function ObjectiveEditor({
                 order: activeGroup.order ?? 'column',
                 columns: activeGroup.columns ?? 0,
               })
-              onChangeTemplate({ objective_groups: res.template.objective_groups, questions: res.template.questions, layout_version: 3 })
+              onChangeTemplate({ objective_groups: res.template.objective_groups, questions: res.template.questions, layout_version: 4 })
               if (res.created[0]) onSelect(res.created[0].id, res.group.page)
               onSelectGroup(res.group.id, res.group.page)
               setAddToGroupOpen(false)
