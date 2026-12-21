@@ -36,6 +36,7 @@ import { MobileMarking } from './MobileMarking'
 import { readMobileTask, type Platform } from './mobilePlatform'
 import { MobileTeacherWorkspace } from './MobileTeacherWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
+import { MaintenanceBanner } from './MaintenanceBanner'
 import { localProjectId, projectQuestions, questionKey, withCachedProjects, type AssignedQuestion, type ProjectFilter, type ReviewProject } from './reviewProjects'
 import { hasUnsentReview } from './reviewStore'
 import { ReviewWorkspace, useReviewWorkspace } from './ReviewWorkspace'
@@ -291,14 +292,17 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
 
   if (isFullscreenMarking) {
     return (
-      <MobileMarking
-        key={`${location.templateId}:${location.questionId}`}
-        initialProjectId={location.projectId}
-        initialTemplateId={location.templateId!}
-        initialQuestionId={location.questionId!}
-        onBack={projectId => navigate(markingPath(projectId || location.projectId))}
-        onSwitchDesktop={() => onSwitchPlatform('desktop')}
-      />
+      <>
+        <MaintenanceBanner compact />
+        <MobileMarking
+          key={`${location.templateId}:${location.questionId}`}
+          initialProjectId={location.projectId}
+          initialTemplateId={location.templateId!}
+          initialQuestionId={location.questionId!}
+          onBack={projectId => navigate(markingPath(projectId || location.projectId))}
+          onSwitchDesktop={() => onSwitchPlatform('desktop')}
+        />
+      </>
     )
   }
 
@@ -309,6 +313,7 @@ function MobileWorkspace({ user, authToken, page, location, navigate, acceptUser
 
   return (
     <div className="m-adm-shell">
+      <MaintenanceBanner compact />
       {page === 'account' ? (
         <MobileAccount
           user={user}

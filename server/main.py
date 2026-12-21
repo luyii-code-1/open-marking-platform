@@ -36,6 +36,8 @@ from .paper_fonts import router as paper_fonts_router
 app.include_router(paper_fonts_router)
 from .observability.requests import RequestLogMiddleware
 from .heavy_reads import HeavyReadMiddleware
+from .maintenance import MaintenanceModeMiddleware
+app.add_middleware(MaintenanceModeMiddleware)
 app.add_middleware(HeavyReadMiddleware)
 app.add_middleware(RequestLogMiddleware)
 from .observability.access import AccessLogMiddleware

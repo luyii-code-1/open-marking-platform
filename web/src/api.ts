@@ -5,6 +5,7 @@ import { ResourceReads } from './resourceReads'
 import { refreshResourceOnChange } from './resourceRefreshPolicy'
 import { SharedSession,sessionEndedMessage,sessionKey,sessionNoticeKey,type SessionLease } from './sharedSession'
 import { apiService } from './apiService'
+import { refreshMaintenanceMode } from './maintenanceMode'
 
 import type { QuestionNumber } from './questionNumbers'
 export type { QuestionNumber }
@@ -202,9 +203,13 @@ async function rawRequest<T = any>(path: string, init: ApiInit = {}): Promise<T>
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
     recordClientLatency(now - t0)
     if (!response.ok) {
+      const errorCode = response.headers.get('X-OMP-Error-Code')
+      if (errorCode === 'maintenance_mode') {
+        void refreshMaintenanceMode()
+      }
       const failure = await apiFailure(response, path, call.authorization)
       const detail = typeof failure === 'string' ? failure : JSON.stringify(failure)
-      throw new ApiError(detail || `请求失败（${response.status}）`, response.status, response.headers.get('X-OMP-Error-Code'))
+      throw new ApiError(detail || `请求失败（${response.status}）`, response.status, errorCode)
     }
     if (response.status === 204) return undefined as T
     return await response.json()

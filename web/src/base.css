@@ -35,6 +35,17 @@
 .pwa-update-btn.primary{background:#0866ff;border-color:#0866ff;color:#fff}.pwa-update-btn.ghost{border-color:transparent;color:#595959}.pwa-update-btn:disabled{opacity:.6;cursor:not-allowed}
 
 .score-fold>summary{cursor:pointer;padding:10px 0;font-weight:500}
+.maintenance-banner{width:100%;flex-shrink:0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:6px 14px;background:#fef3c7;color:#78350f;border-top:3px solid #f59e0b;border-bottom:1px solid #f59e0b;font-size:13px;line-height:1.45;z-index:20}
+.maintenance-banner.is-compact{padding:5px 10px;font-size:12px;justify-content:flex-start}
+.maintenance-banner-dot{width:8px;height:8px;border-radius:999px;background:#d97706;flex-shrink:0}
+.maintenance-banner-text{min-width:0;word-break:break-word}
+.maintenance-banner-text strong{font-weight:600}
+.maintenance-banner-action{border:1px solid rgba(180,83,9,.35);background:rgba(255,255,255,.72);color:#78350f;border-radius:4px;padding:1px 8px;font-size:12px;line-height:1.5;cursor:pointer;flex-shrink:0}
+.maintenance-banner-action:hover{background:#fff;border-color:#d97706}
+:root[data-theme='dark'] .maintenance-banner{background:#422006;color:#fef08a;border-top-color:#f59e0b;border-bottom-color:#b45309}
+:root[data-theme='dark'] .maintenance-banner-dot{background:#fbbf24}
+:root[data-theme='dark'] .maintenance-banner-action{background:rgba(255,255,255,.08);color:#fef08a;border-color:rgba(251,191,36,.4)}
+:root[data-theme='dark'] .maintenance-banner-action:hover{background:rgba(255,255,255,.16);border-color:#fbbf24}
 .class-averages{margin:8px 0 12px;min-width:0}
 .class-averages figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .class-averages figcaption span:before{content:"";display:inline-block;width:26px;border-top:2px dashed #df7618;margin-right:6px;vertical-align:middle}

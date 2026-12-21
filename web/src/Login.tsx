@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from 'r
 import { ApiError, request, send, setToken, type User, type AuthSession } from './api'
 import { loginPasskey, supportsPasskeys } from './passkeys'
 import { LoginFooter } from './LoginFooter'
+import { MaintenanceBanner } from './MaintenanceBanner'
 import { THEME_MODE_LABELS, useThemeMode } from './themeMode'
 
 type Mode = 'password' | 'passkey' | 'forgot' | 'bootstrap'
@@ -102,7 +103,7 @@ export function Login({ mobile = false, assistantAuthorization, sessionNotice, o
         : passkey
           ? '输入账号后使用设备生物识别或安全密钥验证登录。'
           : ''
-  return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}><div className="login-theme-bar"><button type="button" className="login-theme-btn" onClick={cycleTheme}>{THEME_MODE_LABELS[themeMode]}</button></div><main className="login-content"><section className="login-card">
+  return <div className={`login-screen${mobile ? ' is-mobile' : ''}`}><MaintenanceBanner /><div className="login-theme-bar"><button type="button" className="login-theme-btn" onClick={cycleTheme}>{THEME_MODE_LABELS[themeMode]}</button></div><main className="login-content"><section className="login-card">
     {(recovery || bootstrap || passkey) && <button type="button" className="login-back" disabled={loading} onClick={() => selectMode('password')}>
       <span className="login-glyph glyph-back" aria-hidden="true"/>返回密码登录</button>}
     <h3 className={subtitle ? 'has-subtitle' : undefined}>{title}</h3>

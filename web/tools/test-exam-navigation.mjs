@@ -265,3 +265,4 @@ assert.deepEqual(projectArchiveFilters.map(option => option.value), ['current', 
 assert.deepEqual(['current', 'archived', 'all'].map(filter =>
   [false, true].filter(archived => matchesProjectArchive(filter, archived))),
   [[false], [true], [false, true]])
+assert.deepEqual(readLocation('#/settings/maintenance'), { page: 'settings', section: 'maintenance' })

@@ -15,6 +15,7 @@ const SystemStorage = loadPage(() => import('./SystemStorage').then(module => ({
 const LoginPageSettings = loadPage(() => import('./LoginPageSettings').then(module => ({ default: module.LoginPageSettings })))
 const SiteTitleSettings = loadPage(() => import('./SiteTitleSettings'))
 const DatabaseBackups = loadPage(() => import('./DatabaseBackups').then(module => ({ default: module.DatabaseBackups })))
+const MaintenanceSettings = loadPage(() => import('./MaintenanceSettings'))
 const TemplateVersionSettings = loadPage(() => import('./TemplateVersionSettings'))
 const ApiOAuthSettings = loadPage(() => import('./ApiOAuthSettings'))
 const DomainSettings = loadPage(() => import('./DomainSettings'))
@@ -164,6 +165,7 @@ export function Settings({ tab, onTab, auditObjectId }: { tab?: string; onTab?: 
     { key: 'storage', label: '存储连接', children: <StorageConnections /> },
     { key: 'space', label: '存储空间与日志', children: <SystemStorage /> },
     { key: 'backups', label: '数据库备份', children: <DatabaseBackups /> },
+    { key: 'maintenance', label: '维护模式', children: tab === 'maintenance' ? <MaintenanceSettings /> : null },
     { key: 'template-versions', label: '题卡版本记录', children: tab === 'template-versions' ? <TemplateVersionSettings /> : null },
     { key: 'audit', label: '日志查询与操作记录', children: <AuditLog key={auditObjectId || 'audit'} objectId={auditObjectId} /> },
     { key: 'logging', label: '日志设置', children: <LogSettings /> },

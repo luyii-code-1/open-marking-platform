@@ -79,7 +79,7 @@ def task_topics(person, scope, previous, templates, owners):
 
 
 def topics(person,scope,previous,kind,body):
-    if kind in ('workspace-feedback', 'site-title'):
+    if kind in ('workspace-feedback', 'site-title', 'maintenance-mode'):
         return {kind}
     if kind=='tasks':
         return task_topics(person, scope, previous, {body.get('template_id')}, {body.get('user_id')})

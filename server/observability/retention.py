@@ -87,6 +87,10 @@ class Retention:
         if time.monotonic() < self.next_purge: return 60
         with connect(self.root) as db, db.service_lock(RETENTION_LOCK) as owns_retention:
             if not owns_retention: return 60
+            from ..maintenance import is_maintenance_enabled
+            if is_maintenance_enabled(db):
+                self.next_purge = time.monotonic() + 60
+                return 60
             config = settings.read(db)
             if not config.request_retention_days:
                 self.next_purge = time.monotonic()+60; return 60
