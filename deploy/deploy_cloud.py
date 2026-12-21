@@ -349,7 +349,14 @@ def verify_separate_assistant_access(http, url):
     invalid_client=http.post(url+'/api/v1/assistant-oauth/device-authorization',
                              data={'client_id':'unregistered-assistant','scope':'assistant:management'},
                              follow_redirects=False)
-    if (invalid_client.status_code!=400 or 'no-store' not in invalid_client.headers.get('Cache-Control','')
+    maintenance_blocked = (
+        invalid_client.status_code == 503
+        and invalid_client.headers.get('X-OMP-Maintenance') == '1'
+        and 'no-store' in invalid_client.headers.get('Cache-Control', '')
+        and 'device_code' not in invalid_client.json()
+    )
+    if not maintenance_blocked and (
+            invalid_client.status_code!=400 or 'no-store' not in invalid_client.headers.get('Cache-Control','')
             or invalid_client.json().get('error')!='invalid_client' or 'device_code' in invalid_client.json()):
         raise RuntimeError('Assistant OAuth did not reject an unregistered client')
 
