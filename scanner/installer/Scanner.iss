@@ -33,7 +33,7 @@ CloseApplications=yes
 SetupLogging=no
 
 [Tasks]
-Name: "cleanwebview"; Description: "清理旧版界面缓存（推荐，仅清网页缓存，不影响待上传答卷与设备授权）"; GroupDescription: "旧数据清理选项（安装前执行）："
+Name: "cleanwebview"; Description: "清理旧版界面缓存（仅在界面显示异常时勾选，不影响待上传答卷与设备授权）"; GroupDescription: "旧数据清理选项（安装前执行）："; Flags: unchecked
 Name: "resetalldata"; Description: "重置本机旧版扫描数据目录（自动备份至同级目录而非永久删除，将重新初始化设置）"; GroupDescription: "旧数据清理选项（安装前执行）："; Flags: unchecked
 
 [Files]
@@ -41,6 +41,8 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [InstallDelete]
 Type: files; Name: "{group}\Scanner.lnk"
+Type: filesandordirs; Name: "{app}\recognition"
+Type: filesandordirs; Name: "{app}\wwwroot"
 
 [Icons]
 Name: "{group}\{#ScannerName}"; Filename: "{app}\OMP.Scanner.exe"
