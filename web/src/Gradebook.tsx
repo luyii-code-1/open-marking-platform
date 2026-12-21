@@ -180,6 +180,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
   const [section, setSection] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
+  const [sortBy, setSortBy] = useState('')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | ''>('')
   const [filters, setFilters] = useState<Record<string, string[]>>({})
   const [text, setText] = useState('')
   const [q, setQ] = useState('')
@@ -199,8 +201,12 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
       if (ids.length) params.set(key, ids.join(','))
     })
     if (classId) params.set('class_ids', classId)
+    if (sortBy && sortOrder) {
+      params.set('sort_by', sortBy)
+      params.set('sort_order', sortOrder)
+    }
     return params
-  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, classId, section, filters])
+  }, [projectId, view, activeMetric, q, subjectId, gradeId, groupId, classId, section, filters, sortBy, sortOrder])
 
   const snapshotScopeKey = useMemo(() => JSON.stringify([
     projectId, subjectId, gradeId, groupId, classId, section, activeMetric, view,
@@ -216,6 +222,10 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
 
   const change = (key: string, ids: string[]) => {
     setFilters(current => ({ ...current, [key]: ids }))
+    if (key === 'subject_ids' || key === 'group_ids') {
+      setSortBy('')
+      setSortOrder('')
+    }
     setPage(1)
   }
 
@@ -224,6 +234,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
     setSection('')
     setText('')
     setQ('')
+    setSortBy('')
+    setSortOrder('')
     setPage(1)
   }
 
@@ -261,6 +273,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
   const columns = useMemo(() => {
     const cols = data.data.columns
     const pinIdentity = cols.length > 7
+    const ascFirstKeys = new Set(['rank', 'candidate_number', 'name', 'grade', 'class_name', 'status', 'note', 'subject', 'group', 'number', 'question_type', 'answer'])
     return cols.map(c => {
       const identity = c.key === 'candidate_number' || c.key === 'name' || c.key === 'subject' || c.key === 'number' || (view === 'items' && c.key === 'total')
       const isMeta = identity && c.key !== 'total' || c.key === 'grade' || c.key === 'class_name' || c.key === 'rank_subjects' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer'
@@ -268,7 +281,9 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
         key: c.key,
         title: c.label,
         dataIndex: c.key,
-        sorter: false as const,
+        sorter: true,
+        sortOrder: sortBy === c.key ? (sortOrder === 'asc' ? ('ascend' as const) : sortOrder === 'desc' ? ('descend' as const) : null) : null,
+        sortDirections: ascFirstKeys.has(c.key) ? (['ascend', 'descend'] as ('ascend' | 'descend')[]) : (['descend', 'ascend'] as ('ascend' | 'descend')[]),
         fixed: pinIdentity && identity ? ('left' as const) : undefined,
         width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'total' ? 84 : c.key === 'rank' ? 86 : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
         align: !isMeta && c.key !== 'note' ? ('right' as const) : ('left' as const),
@@ -276,7 +291,7 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
         render: (value: unknown, row: Row) => formatCell(value, row, c.key, activeMetric),
       }
     })
-  }, [data.data.columns, activeMetric, compact, view])
+  }, [data.data.columns, activeMetric, compact, view, sortBy, sortOrder])
 
   const searchPending = text.trim() !== q.trim()
 
@@ -382,6 +397,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
                 const next = String(v || '')
                 setSection(next)
                 if (next) setMetric('raw')
+                setSortBy('')
+                setSortOrder('')
                 setPage(1)
               }}
               options={[
@@ -520,12 +537,23 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
           rowClassName={compact ? (_, index) => index % 2 ? 'gradebook-row-alt' : '' : undefined}
           viewportBottomGap={compact ? 8 : undefined}
           query=""
+          serverSort
           columnChooser
           exportable={false}
           rowKey={view === 'options' ? 'row_key' : 'student_id'}
           loading={data.loading}
           dataSource={data.data.rows}
           columns={columns}
+          onChange={(_pagination, _filters, sorter) => {
+            const current = Array.isArray(sorter) ? sorter[0] : sorter
+            const nextKey = current?.order ? String(current.columnKey ?? current.field ?? '') : ''
+            const nextOrder = current?.order === 'ascend' ? 'asc' : current?.order === 'descend' ? 'desc' : ''
+            if (nextKey !== sortBy || nextOrder !== sortOrder) {
+              setSortBy(nextKey)
+              setSortOrder(nextOrder)
+              setPage(1)
+            }
+          }}
           locale={{
             emptyText: filterChips.length ? (
               <Empty description="当前筛选条件下暂无成绩记录">
@@ -542,6 +570,8 @@ function GradebookScope({ projectId, projectName, subjectId, gradeId, groupId, c
                 activeKey={view}
                 onChange={v => {
                   setView(v as 'totals' | 'items' | 'options')
+                  setSortBy('')
+                  setSortOrder('')
                   setPage(1)
                 }}
                 items={[

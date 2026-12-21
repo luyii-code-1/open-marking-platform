@@ -433,7 +433,8 @@ def project_rows(db,identifier,current,group_ids=None,class_ids=None):
         scores=student['scores'].values()
         known=[s for s in scores if s['status']!='duplicate_subject' and s['scored_total'] is not None]
         student.update(completed_records=sum(s['status']=='completed' for s in scores),absent_records=sum(s['status']=='absent' for s in scores),pending_records=sum(s['status']=='pending' for s in scores),unscanned_records=sum(s['status']=='unscanned' for s in scores),recorded_raw_sum=rounded(sum(s['scored_total'] for s in known)) if known else None,recorded_effective_sum=rounded(sum((s['converted'] if s['converted'] is not None else s['scored_total']) for s in known)) if known else None)
-    return {'project_id':identifier,'project_name':project['name'],'columns':columns,'students':sorted(students.values(),key=lambda s:(s['class_name'],s['candidate_number']))}
+    from .gradebook import name_initial_sort_key
+    return {'project_id':identifier,'project_name':project['name'],'columns':columns,'students':sorted(students.values(),key=lambda s:(s['recorded_effective_sum'] is None,-(s['recorded_effective_sum'] or 0.0),name_initial_sort_key(s.get('name')),s['student_id']))}
 
 
 @router.get('/analysis/project')

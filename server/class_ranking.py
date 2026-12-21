@@ -69,7 +69,8 @@ def class_sets(students):
     classes={}
     for row in students:classes.setdefault(row['class_id'],[]).append(row)
     if not classes:return [('成绩排名',[])]
-    return [(str(rows[0].get('grade') or '')+' · '+rows[0]['class_name'],sorted(rows,key=lambda row:(row.get('class_rank') is None,row.get('class_rank') or 0,row['candidate_number']))) for rows in sorted(classes.values(),key=lambda rows:(str(rows[0].get('grade') or ''),rows[0]['class_name']))]
+    from .gradebook import name_initial_sort_key
+    return [(str(rows[0].get('grade') or '')+' · '+rows[0]['class_name'],sorted(rows,key=lambda row:(row.get('class_rank') is None,row.get('class_rank') or 0,name_initial_sort_key(row.get('name')),row.get('student_id') or row['candidate_number']))) for rows in sorted(classes.values(),key=lambda rows:(str(rows[0].get('grade') or ''),rows[0]['class_name']))]
 
 
 def subject_tables(data,subject,conversion_enabled):

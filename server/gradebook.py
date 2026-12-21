@@ -1,6 +1,7 @@
 """Scoped result tables. Preview and download share columns, rows and a content digest."""
 import hashlib
 import json
+import re
 from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, get, objects
@@ -456,7 +457,6 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         columns += [{'key':key, 'label':question_columns[key]} for key in ordered_q_keys]
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
-    ranking_scopes = defaultdict(list)
     for student in students.values():
         scores = student.pop('_scores'); student.pop('_records'); student.pop('_priority', None); item_keys_by_subj = student.pop('_item_keys', {}); sec_labels_by_subj = student.pop('_sec_labels', {})
         duplicate = []
@@ -515,7 +515,6 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         if student['status'] == 'pending' and student['total'] is not None:
             student['note'] += ('；' if student['note'] else '')+'按目前已评分题目累计'
         student['rank'] = None
-        student["_rank_subjects"] = frozenset(scores)
         output.append(student)
     # Class, school and grade select the ranking population. Search and pagination
     # only narrow the displayed rows.
@@ -523,26 +522,16 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
               and (not grade_id or not r.get('grade_id') or r.get('grade_id') == grade_id)
               and (not filters['grades'] or not r.get('grade_id') or r.get('grade_id') in filters['grades'])
               and (not filters['schools'] or summary_school(r, project_schools) in filters['schools'])]
-    for row in output:
-        if row['status'] in ('completed', 'pending') and row['total'] is not None:
-            ranking_scopes[row["_rank_subjects"]].append(row)
-    for cohort in ranking_scopes.values():
-        _rank_students(cohort, subject_columns)
-    if view == 'totals' and len(ranking_scopes) > 1:
-        rank_index = next(i for i, col in enumerate(columns) if col['key'] == 'rank')
-        columns.insert(rank_index + 1, {'key': 'rank_subjects', 'label': '排名科目'})
-        for row in output:
-            if row['rank'] is not None:
-                row['rank_subjects'] = '、'.join(sorted(subject_columns[sid] for sid in row["_rank_subjects"]))
+    rankable = [r for r in output if r['status'] != 'duplicate_subject' and r['total'] is not None]
+    _rank_students(rankable, subject_columns)
     output = [r for r in output if (not filters['students'] or r['student_id'] in filters['students'])
               and (not filters['statuses'] or r['status'] in filters['statuses'])
               and (not q.strip() or any(q.strip().casefold() in str(v).casefold() for v in (r.get('name', ''), r.get('candidate_number', ''), *(r.get('extra_candidate_numbers') or [])) if v is not None))]
-    output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,name_initial_sort_key(r.get('name')),str(r.get('candidate_number') or ''),r['student_id']))
+    output.sort(key=lambda r:(r['rank'] is None,r['rank'] or 0,r.get('total') is None,-(float(r['total']) if isinstance(r.get('total'),(int,float)) else 0.0),name_initial_sort_key(r.get('name')),r['student_id']))
     partial_rows = sum(1 for r in output if r['status'] == 'pending' and r.get('total') is not None)
     pending_rows = sum(1 for r in output if r['status'] == 'pending')
     for row in output:
         row['status'] = STATUS_NAMES.get(row['status'],row['status'])
-        row.pop('_rank_subjects', None)
         row.pop('school_tags', None)
         row.pop('class_tags', None)
     for key,values in choices.items():choices[key] = list({r['id']:r for r in values}.values())
@@ -598,6 +587,67 @@ def _filter_cached_gradebook(data, student_ids: str, statuses: str, q: str):
     }
 
 
+def _natural_tokens(value) -> tuple:
+    text = str(value or '').strip()
+    parts = re.split(r'(\d+)', text)
+    return tuple((0, int(p)) if p.isdigit() else (1, p.casefold()) for p in parts if p)
+
+
+def _extract_leading_number(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value or '').strip()
+    if not text or text == '—':
+        return None
+    match = re.match(r'^(-?\d+(?:\.\d+)?)', text)
+    return float(match.group(1)) if match else None
+
+
+def _sort_gradebook_rows(rows, columns, sort_by: str, sort_order: str, view: str):
+    key = (sort_by or '').strip()
+    order = (sort_order or '').strip().lower()
+    if not key and not order:
+        return rows
+    if order and order not in ('asc', 'desc'):
+        raise HTTPException(422, '排序方向无效')
+    valid_keys = {c['key'] for c in columns}
+    if not key or key not in valid_keys:
+        raise HTTPException(422, '排序字段无效')
+    direction = order or 'desc'
+    reverse = direction == 'desc'
+
+    option_numeric = {'analyzed', 'correct_rate', 'average', 'opt_blank'}
+    is_option_num = view == 'options' and (key in option_numeric or key.startswith('opt_'))
+    is_meta_text = key in {'candidate_number', 'name', 'grade', 'class_name', 'status', 'note', 'subject', 'group', 'number', 'question_type', 'answer'}
+
+    present = []
+    missing = []
+    for row in rows:
+        val = row.get(key)
+        if val is None or val == '' or val == '—':
+            missing.append(row)
+        else:
+            present.append(row)
+
+    def sort_value(row):
+        val = row.get(key)
+        if key == 'name':
+            return name_initial_sort_key(val)
+        if key in ('class_name', 'grade', 'candidate_number'):
+            return _natural_tokens(val)
+        if key == 'number':
+            return question_sort_key(str(val).replace('第', '').replace('题', '').strip())
+        if is_option_num or not is_meta_text:
+            num = _extract_leading_number(val)
+            if num is not None:
+                return (0, num, '')
+            return (1, 0.0, str(val).casefold())
+        return str(val).casefold()
+
+    present.sort(key=sort_value, reverse=reverse)
+    return present + missing
+
+
 def _compute_table_version(cols, rows):
     values = [{c['key']: r.get(c['key']) for c in cols} for r in rows]
     return hashlib.sha256(json.dumps([cols, values], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -606,7 +656,7 @@ def _compute_table_version(cols, rows):
 @router.get('/gradebook')
 def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='', subject_ids:str='', grade_ids:str='',
               class_ids:str='', student_ids:str='', group_ids:str='', school_tags:str='', statuses:str='', q:str='', view:str='totals', metric:str='raw',
-              section:str='', columns:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
+              section:str='', columns:str='', sort_by:str='', sort_order:str='', page:int=Query(1,ge=1), page_size:int=Query(50,ge=1,le=200),
               format:FileFormat|None=None, preview_version:str='', read_snapshot:str=Query('',max_length=80),current=Depends(user)):
     from .cache import cached_json
     from .result_filters import question_export_scope
@@ -630,7 +680,7 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
             ensure_ascii=False,
         )
         domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
-        namespace = 'gradebook-paged-v3' if read_snapshot else 'gradebook-live-v3'
+        namespace = 'gradebook-paged-v4' if read_snapshot else 'gradebook-live-v4'
         base_data = cached_json(namespace, base_key, domains, 180, lambda: compute('', '', ''))
         data = _filter_cached_gradebook(base_data, student_ids, statuses, q)
     else:
@@ -640,7 +690,11 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
             ensure_ascii=False,
         )
         domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
-        data = cached_json('gradebook-options-v3', opt_key, domains, 180, compute)
+        data = cached_json('gradebook-options-v4', opt_key, domains, 180, compute)
+
+    if sort_by or sort_order:
+        sorted_rows = _sort_gradebook_rows(data['rows'], data['columns'], sort_by, sort_order, view)
+        data = {**data, 'rows': sorted_rows, '_default_version': None}
 
     chosen = selected(columns)
     if chosen-set(c['key'] for c in data['columns']):raise HTTPException(422,'导出列已变化，请重新预览')
