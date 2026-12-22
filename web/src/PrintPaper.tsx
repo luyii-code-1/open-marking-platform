@@ -359,7 +359,19 @@ export function Paper({
 
   const [zoom, setZoom] = useState<number | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const inlineHostRef = useRef<HTMLDivElement>(null)
+  const [stageWidthPx, setStageWidthPx] = useState(0)
   const [fit, setFit] = useState(100)
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const update = () => setStageWidthPx(el.clientWidth)
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    update()
+    return () => ro.disconnect()
+  }, [width, height])
   useEffect(() => {
     const box = scroll.current
     if (!box) return
@@ -915,13 +927,39 @@ export function Paper({
   }
 
   const managedGroupIds = new Set((value.objective_groups || []).map(g => g.id))
+  const pxPerMm = stageWidthPx > 0 ? stageWidthPx / width : 96 / 25.4
+  const ptToStagePx = (pt: number) => `${(pt * (25.4 / 72) * pxPerMm).toFixed(2)}px`
   const editorTextStyle = {
     fontFamily: templateFontStack(value, editNote ? 'note' : 'subjective'),
     fontSize: activeFontSize + 'pt',
     lineHeight: activeLeading + 'pt',
   }
+  const stageEditorTextStyle = {
+    fontFamily: templateFontStack(value, editNote ? 'note' : 'subjective'),
+    fontSize: ptToStagePx(activeFontSize),
+    lineHeight: ptToStagePx(activeLeading),
+  }
   const activeHtml = editNote?.html ?? prompt?.content_html ?? ''
   const editingKey = editing ? `${editing.kind}:${editing.id}:${editing.index}` : ''
+  useEffect(() => {
+    if (!editing || expandedEditor || readOnly || !editorBox || !editRegion) return
+    const raf = requestAnimationFrame(() => {
+      const editorEl = inlineHostRef.current?.querySelector('.rich-editor') as HTMLElement | null
+      if (!editorEl) return
+      const overflowPx = editorEl.scrollHeight - editorEl.clientHeight
+      if (overflowPx <= 2) return
+      const extraMm = Math.ceil((overflowPx / pxPerMm) * 2) / 2 + 2
+      const maxH = Math.max(editRegion.height, SHEET_BODY_BOTTOM - editRegion.y)
+      const nextH = Math.min(maxH, Math.round((editRegion.height + extraMm) * 10) / 10)
+      if (nextH <= editRegion.height + 0.4) return
+      if (editing.kind === 'question' && editQ) {
+        onRegion(editQ.id, { ...editRegion, height: nextH }, editing.index)
+      } else if (editing.kind === 'note' && editNote) {
+        onNoteRegion?.({ ...editNote, height: nextH }, editNote.id)
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeHtml, editingKey, editorBox?.h, pxPerMm, expandedEditor, readOnly])
   const editInitialHtmlRef = useRef<{ key: string; html: string }>({ key: '', html: '' })
   if (editingKey && editInitialHtmlRef.current.key !== editingKey) {
     editInitialHtmlRef.current = { key: editingKey, html: activeHtml }
@@ -1139,6 +1177,7 @@ export function Paper({
 
       <div ref={scroll} className={`paper-scroll${!supportsRealtimeCanvas && pending ? ' is-syncing' : ''}`}>
         <div
+          ref={stageRef}
           className="paper-stage"
           style={{
             position: 'relative',
@@ -1243,76 +1282,6 @@ export function Paper({
           {!supportsRealtimeCanvas && visible && (
             <image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio="none" pointerEvents="none" />
           )}
-          {supportsRealtimeCanvas && (() => {
-            const subInset = subjectiveInsetXMm(value)
-            const subFontPt = templateFontSizePt(value, 'subjective')
-            const subLeadingPt = value.leading ?? Math.max(subFontPt, 18)
-            const subStyle = {
-              fontFamily: templateFontStack(value, 'subjective'),
-              fontSize: subFontPt + 'pt',
-              lineHeight: subLeadingPt + 'pt',
-            }
-            const noteFontPt = templateFontSizePt(value, 'note')
-            const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13)
-            const noteStyle = {
-              fontFamily: templateFontStack(value, 'note'),
-              fontSize: noteFontPt + 'pt',
-              lineHeight: noteLeadingPt + 'pt',
-            }
-            return (
-              <g pointerEvents="none">
-                {value.questions.flatMap(q =>
-                  q.type !== 'subjective'
-                    ? []
-                    : q.regions.map((r, idx) => {
-                        if (r.page !== page) return null
-                        if (!expandedEditor && editing?.kind === 'question' && editing.id === q.id && editing.index === idx) return null
-                        const pmt = promptForRegion(q, idx)
-                        const html = pmt?.content_html || ''
-                        if (!html.trim()) return null
-                        const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
-                        const showNum = pmt?.show_number !== false
-                        const hm = subjectiveHeaderHeightMm(showNum, numText, pmt?.note, r.width)
-                        const topPad = subjectiveRichTopPadMm(html, subFontPt, subLeadingPt)
-                        const bx = r.x + subInset
-                        const by = r.y + hm.headerTopMm + hm.extraHeightMm + topPad
-                        const bw = Math.max(4, r.width - 2 * subInset)
-                        const bh = Math.max(
-                          4,
-                          r.height -
-                            (hm.headerTopMm + 2.0 + hm.extraHeightMm + topPad) -
-                            (pmt?.image_asset_id ? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt.image_height ?? 25) : 0),
-                        )
-                        return (
-                          <foreignObject key={`static-q-${q.id}-${idx}`} x={bx} y={by} width={bw} height={bh} pointerEvents="none">
-                            <div
-                              className="paper-text-editor is-static"
-                              style={{ width: (bw * 96) / 25.4, height: (bh * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}
-                            >
-                              <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: html }} />
-                            </div>
-                          </foreignObject>
-                        )
-                      }),
-                )}
-                {(value.print_notes || []).map(note => {
-                  if (note.page !== page) return null
-                  if (!expandedEditor && editing?.kind === 'note' && editing.id === note.id) return null
-                  if (!note.html?.trim()) return null
-                  return (
-                    <foreignObject key={`static-n-${note.id}`} x={note.x} y={note.y} width={note.width} height={note.height} pointerEvents="none">
-                      <div
-                        className="paper-text-editor is-static"
-                        style={{ width: (note.width * 96) / 25.4, height: (note.height * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}
-                      >
-                        <div className="rich-editor" style={noteStyle} dangerouslySetInnerHTML={{ __html: note.html }} />
-                      </div>
-                    </foreignObject>
-                  )
-                })}
-              </g>
-            )
-          })()}
           {showOsd && !value.external_sheet && (() => {
             const fids = v4FiducialsMm(width, height)
             const bits = encodePageBits(value, page)
@@ -1747,37 +1716,6 @@ export function Paper({
               )
             })}
 
-          {editorBox && editing && !expandedEditor && (
-            <foreignObject
-              key={editing.kind + editing.id + editing.index}
-              x={editorBox.x}
-              y={editorBox.y}
-              width={editorBox.w}
-              height={editorBox.h}
-              onPointerDown={e => e.stopPropagation()}
-              onDoubleClick={e => e.stopPropagation()}
-              onKeyDown={e => {
-                e.stopPropagation()
-              }}
-            >
-              <div className="paper-text-editor" style={{ width: (editorBox.w * 96) / 25.4, height: (editorBox.h * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}>
-                <RichEditor
-                  question={editQ}
-                  existingNumbers={otherQuestionNumbers}
-                  textStyle={editorTextStyle}
-                  availableWidthMm={editorBox.w}
-                  availableHeightMm={editorBox.h}
-                  autoFocus
-                  toolbarHost={toolsHost}
-                  value={activeHtml}
-                  onChange={html => onTextChange?.(editing, html)}
-                  onApplyMeta={editorMetaHandler}
-                  onRequestClose={() => onEdit?.(null)}
-                />
-              </div>
-            </foreignObject>
-          )}
-
           {groupOffset &&
             start.current?.group &&
             start.current.group.map(item => (
@@ -1871,6 +1809,124 @@ export function Paper({
             </g>
           )}
           </svg>
+
+          {/* Crisp native HTML overlay for static rich text (no SVG foreignObject distortion) */}
+          {supportsRealtimeCanvas && (() => {
+            const subInset = subjectiveInsetXMm(value)
+            const subFontPt = templateFontSizePt(value, 'subjective')
+            const subLeadingPt = value.leading ?? Math.max(subFontPt, 18)
+            const subStyle = {
+              fontFamily: templateFontStack(value, 'subjective'),
+              fontSize: ptToStagePx(subFontPt),
+              lineHeight: ptToStagePx(subLeadingPt),
+            }
+            const noteFontPt = templateFontSizePt(value, 'note')
+            const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13)
+            const noteStyle = {
+              fontFamily: templateFontStack(value, 'note'),
+              fontSize: ptToStagePx(noteFontPt),
+              lineHeight: ptToStagePx(noteLeadingPt),
+            }
+            return (
+              <div className="paper-dom-layer" aria-hidden="true">
+                {value.questions.flatMap(q =>
+                  q.type !== 'subjective'
+                    ? []
+                    : q.regions.map((r, idx) => {
+                        if (r.page !== page) return null
+                        if (!expandedEditor && editing?.kind === 'question' && editing.id === q.id && editing.index === idx) return null
+                        const pmt = promptForRegion(q, idx)
+                        const html = pmt?.content_html || ''
+                        if (!html.trim()) return null
+                        const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
+                        const showNum = pmt?.show_number !== false
+                        const hm = subjectiveHeaderHeightMm(showNum, numText, pmt?.note, r.width)
+                        const topPad = subjectiveRichTopPadMm(html, subFontPt, subLeadingPt)
+                        const bx = r.x + subInset
+                        const by = r.y + hm.headerTopMm + hm.extraHeightMm + topPad
+                        const bw = Math.max(4, r.width - 2 * subInset)
+                        const bh = Math.max(
+                          4,
+                          r.height -
+                            (hm.headerTopMm + 2.0 + hm.extraHeightMm + topPad) -
+                            (pmt?.image_asset_id ? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt.image_height ?? 25) : 0),
+                        )
+                        return (
+                          <div
+                            key={`static-q-${q.id}-${idx}`}
+                            className="paper-text-editor is-static"
+                            style={{
+                              position: 'absolute',
+                              left: `${(bx / width) * 100}%`,
+                              top: `${(by / height) * 100}%`,
+                              width: `${(bw / width) * 100}%`,
+                              height: `${(bh / height) * 100}%`,
+                            }}
+                          >
+                            <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: html }} />
+                          </div>
+                        )
+                      }),
+                )}
+                {(value.print_notes || []).map(note => {
+                  if (note.page !== page) return null
+                  if (!expandedEditor && editing?.kind === 'note' && editing.id === note.id) return null
+                  if (!note.html?.trim()) return null
+                  return (
+                    <div
+                      key={`static-n-${note.id}`}
+                      className="paper-text-editor is-static"
+                      style={{
+                        position: 'absolute',
+                        left: `${(note.x / width) * 100}%`,
+                        top: `${(note.y / height) * 100}%`,
+                        width: `${(note.width / width) * 100}%`,
+                        height: `${(note.height / height) * 100}%`,
+                      }}
+                    >
+                      <div className="rich-editor" style={noteStyle} dangerouslySetInnerHTML={{ __html: note.html }} />
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          })()}
+
+          {/* Crisp native HTML inline editor (auto-expands region height on multiline input) */}
+          {editorBox && editing && !expandedEditor && (
+            <div
+              ref={inlineHostRef}
+              key={editing.kind + editing.id + editing.index}
+              className="paper-text-editor is-active-inline"
+              style={{
+                position: 'absolute',
+                left: `${(editorBox.x / width) * 100}%`,
+                top: `${(editorBox.y / height) * 100}%`,
+                width: `${(editorBox.w / width) * 100}%`,
+                height: `${(editorBox.h / height) * 100}%`,
+                zIndex: 4,
+              }}
+              onPointerDown={e => e.stopPropagation()}
+              onDoubleClick={e => e.stopPropagation()}
+              onKeyDown={e => {
+                e.stopPropagation()
+              }}
+            >
+              <RichEditor
+                question={editQ}
+                existingNumbers={otherQuestionNumbers}
+                textStyle={stageEditorTextStyle}
+                availableWidthMm={editorBox.w}
+                availableHeightMm={editorBox.h}
+                autoFocus
+                toolbarHost={toolsHost}
+                value={activeHtml}
+                onChange={html => onTextChange?.(editing, html)}
+                onApplyMeta={editorMetaHandler}
+                onRequestClose={() => onEdit?.(null)}
+              />
+            </div>
+          )}
         </div>
       </div>
 
