@@ -217,6 +217,35 @@ function snapVerticalPosition(
   return { rect: snappedRect, guides, collisionLabel: hit ? `与${hit.label}重叠` : '' }
 }
 
+function computeSubjectiveTextBox(
+  template: Template,
+  q: Template['questions'][number],
+  r: Region,
+  idx: number,
+  fontPt: number,
+  leadingPt: number,
+) {
+  const inset = subjectiveInsetXMm(template)
+  const rcfg = resolveRegionConfig(q, r, idx)
+  const pmt = promptForRegion(q, idx)
+  const showNum = !rcfg.is_auto_cont && rcfg.show_number !== false
+  const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
+  const hm = subjectiveHeaderHeightMm(showNum, numText, rcfg.note, r.width)
+  const halfLeadingMm = Math.max(0, (leadingPt - fontPt) * 0.5) * (25.4 / 72)
+  const baseTop = showNum || rcfg.note ? hm.headerTopMm + hm.extraHeightMm : 1.8
+  const topOffset = Math.max(1.0, baseTop - Math.max(0, halfLeadingMm - 1.0))
+  const imgReserve =
+    pmt?.image_asset_id && !rcfg.is_auto_cont
+      ? Math.min(Math.max(0, r.height - topOffset - 2.0), pmt.image_height ?? 25)
+      : 0
+  return {
+    x: r.x + inset,
+    y: r.y + topOffset,
+    w: Math.max(4, r.width - 2 * inset),
+    h: Math.max(4, r.height - topOffset - 1.8 - imgReserve),
+  }
+}
+
 export function Paper({
   value,
   page,
@@ -294,33 +323,16 @@ export function Paper({
   const editNote = editing?.kind === 'note' ? value.print_notes?.find(n => n.id === editing.id) : undefined
   const editRegion = editNote ?? editQ?.regions[editing?.index ?? 0]
   const prompt = editQ && editing ? promptForRegion(editQ, editing.index) : undefined
-  const promptNumberText = prompt?.print_label ?? editQ?.print_label ?? String(editRegion?.part_number ?? editQ?.number ?? '')
   const promptLabel = prompt?.print_label ?? editQ?.print_label ?? `第 ${editRegion?.part_number ?? editQ?.number} 题`
-  const editShowNumber = editNote ? true : (prompt?.show_number !== false)
-  const headerMetrics =
-    editQ && editRegion && !editNote
-      ? subjectiveHeaderHeightMm(editShowNumber, promptNumberText, prompt?.note, editRegion.width)
-      : { headerTopMm: 0, extraHeightMm: 0 }
-  const inset = editNote ? 0 : subjectiveInsetXMm(value)
   const activeFontSize = templateFontSizePt(value, editNote ? 'note' : 'subjective')
   const activeLeading = value.leading ?? Math.max(activeFontSize, editNote ? 13 : 18)
-  const richTopPadMm =
-    !editNote && editQ
-      ? subjectiveRichTopPadMm(prompt?.content_html, activeFontSize, activeLeading)
-      : 0
   const editorBox =
     editing && editRegion?.page === page && !readOnly
-      ? {
-          x: editRegion.x + inset,
-          y: editRegion.y + (editNote ? 0 : headerMetrics.headerTopMm + headerMetrics.extraHeightMm + richTopPadMm),
-          w: Math.max(4, editRegion.width - 2 * inset),
-          h: Math.max(
-            4,
-            editRegion.height -
-              (editNote ? 0 : headerMetrics.headerTopMm + 2.0 + headerMetrics.extraHeightMm + richTopPadMm) -
-              (prompt?.image_asset_id ? Math.min(Math.max(0, editRegion.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm), prompt.image_height ?? 25) : 0),
-          ),
-        }
+      ? editNote
+        ? { x: editNote.x, y: editNote.y, w: Math.max(4, editNote.width), h: Math.max(4, editNote.height) }
+        : editQ
+          ? computeSubjectiveTextBox(value, editQ, editRegion, editing.index, activeFontSize, activeLeading)
+          : null
       : null
 
   const conflictSummary = useMemo(() => analyzeTemplateConflicts(value), [value])
@@ -1812,7 +1824,6 @@ export function Paper({
 
           {/* Crisp native HTML overlay for static rich text (no SVG foreignObject distortion) */}
           {supportsRealtimeCanvas && (() => {
-            const subInset = subjectiveInsetXMm(value)
             const subFontPt = templateFontSizePt(value, 'subjective')
             const subLeadingPt = value.leading ?? Math.max(subFontPt, 18)
             const subStyle = {
@@ -1838,29 +1849,17 @@ export function Paper({
                         const pmt = promptForRegion(q, idx)
                         const html = pmt?.content_html || ''
                         if (!html.trim()) return null
-                        const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
-                        const showNum = pmt?.show_number !== false
-                        const hm = subjectiveHeaderHeightMm(showNum, numText, pmt?.note, r.width)
-                        const topPad = subjectiveRichTopPadMm(html, subFontPt, subLeadingPt)
-                        const bx = r.x + subInset
-                        const by = r.y + hm.headerTopMm + hm.extraHeightMm + topPad
-                        const bw = Math.max(4, r.width - 2 * subInset)
-                        const bh = Math.max(
-                          4,
-                          r.height -
-                            (hm.headerTopMm + 2.0 + hm.extraHeightMm + topPad) -
-                            (pmt?.image_asset_id ? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt.image_height ?? 25) : 0),
-                        )
+                        const box = computeSubjectiveTextBox(value, q, r, idx, subFontPt, subLeadingPt)
                         return (
                           <div
                             key={`static-q-${q.id}-${idx}`}
                             className="paper-text-editor is-static"
                             style={{
                               position: 'absolute',
-                              left: `${(bx / width) * 100}%`,
-                              top: `${(by / height) * 100}%`,
-                              width: `${(bw / width) * 100}%`,
-                              height: `${(bh / height) * 100}%`,
+                              left: `${(box.x / width) * 100}%`,
+                              top: `${(box.y / height) * 100}%`,
+                              width: `${(box.w / width) * 100}%`,
+                              height: `${(box.h / height) * 100}%`,
                             }}
                           >
                             <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: html }} />
