@@ -484,9 +484,10 @@ export function Paper({
     renderSheetToCanvas(canvasRef.current, value, page, {
       showOsd,
       answerMode,
+      editing: expandedEditor ? null : editing,
       assetImages: assetImagesRef.current,
     })
-  }, [useRealtimeCanvas, value, page, showOsd, answerMode, assetTick])
+  }, [useRealtimeCanvas, value, page, showOsd, answerMode, editing, expandedEditor, assetTick])
 
   useEffect(() => {
     if (useRealtimeCanvas) {

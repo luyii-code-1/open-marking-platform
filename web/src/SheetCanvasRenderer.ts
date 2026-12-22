@@ -1,5 +1,6 @@
 import type { PrintNote, Region, Template } from './api'
 import { choiceCenters } from './objectiveLayout'
+import type { TextTarget } from './sheetEditing'
 import {
   SHEET_BODY_BOTTOM,
   allColumnBounds,
@@ -7,6 +8,7 @@ import {
   sheetBodyTop,
   subjectiveHeaderHeightMm,
   subjectiveInsetXMm,
+  subjectiveRichTopPadMm,
   templateFontSizePt,
   templateFontStack,
 } from './sheetRegions'
@@ -27,6 +29,7 @@ const NOTICE_ITEMS = [
 export type CanvasRenderOptions = {
   showOsd?: boolean
   answerMode?: boolean
+  editing?: TextTarget | null
   assetImages?: Map<string, HTMLImageElement>
   pixelScale?: number
 }
@@ -726,10 +729,16 @@ function drawSubjectiveQuestions(
         ctx.fillText(headerLine, r.x + 1.5, r.y + 4.1, Math.max(10, r.width - 3.0))
       }
 
-      const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + 1.0
+      const activeLeading = template.leading ?? Math.max(fontSizePt, 18)
+      const richTopPad = subjectiveRichTopPadMm(cfg.content_html, fontSizePt, activeLeading)
+      const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + richTopPad
       const contentBottom = r.y + r.height - 2.0
 
-      const textLines = stripHtmlLines(cfg.content_html)
+      const isEditingThis =
+        options.editing?.kind === 'question' &&
+        options.editing.id === q.id &&
+        options.editing.index === idx
+      const textLines = isEditingThis ? [] : stripHtmlLines(cfg.content_html)
       let cursorY = contentTop
       if (textLines.length > 0) {
         ctx.fillStyle = INK
@@ -814,13 +823,14 @@ function drawSubjectiveQuestions(
   ctx.restore()
 }
 
-function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page: number) {
+function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page: number, options: CanvasRenderOptions) {
   const fontSizePt = templateFontSizePt(template, 'note')
   const fontMm = fontSizePt * 25.4 / 72
   const fontStack = templateFontStack(template, 'note')
   ctx.save()
   for (const rawNote of template.print_notes || []) {
     if (rawNote.page !== page) continue
+    if (options.editing?.kind === 'note' && options.editing.id === rawNote.id) continue
     const n: PrintNote = rawNote
     const lines = stripHtmlLines(n.html)
     ctx.fillStyle = INK
@@ -939,7 +949,7 @@ export function renderSheetToCanvas(
   drawSubjectiveQuestions(ctx, template, page, options)
   drawColumnFramesAndFooter(ctx, template, page)
   drawForbiddenRegions(ctx, template, page)
-  drawPrintNotes(ctx, template, page)
+  drawPrintNotes(ctx, template, page, options)
 
   if (options.showOsd) {
     drawOsdGuides(ctx, template, page)

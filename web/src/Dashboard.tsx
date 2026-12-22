@@ -189,7 +189,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     ? [
         { key: 'exams', label: '管理考试题卡', detail: '名单、考场与阅卷分配', icon: <BookOutlined />, tone: 'blue' },
         { key: 'scanner', label: '打开扫描台', detail: '设备配对、扫描记录与补扫', icon: <ScanOutlined />, tone: 'teal' },
-        { key: 'exceptions', label: '核查异常', detail: '待处理记录与原卷', icon: <FileSearchOutlined />, tone: 'amber' },
+        { key: 'paper-workbench', label: '异常与纠错台', detail: '答题卡纠错、异常队列与客观题复核', icon: <FileSearchOutlined />, tone: 'amber' },
         { key: 'results', label: '成绩总览', detail: '多次对比与成绩导出', icon: <BarChartOutlined />, tone: 'violet' },
       ]
     : [
@@ -488,7 +488,7 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
   )
 
   const quickActionsStrip = (
-    <div className={`dash-shortcut-grid${admin ? ' is-two-col' : ''}`}>
+    <div className="dash-shortcut-grid">
       {shortcuts.map(item => (
         <button type="button" className={`dash-shortcut-card tone-${item.tone}`} key={item.key} onClick={() => onNavigate(item.key)}>
           <span className="dash-shortcut-icon">{item.icon}</span>
@@ -658,34 +658,38 @@ export function Dashboard({ onNavigate, admin, aiPortal }: { onNavigate: (value:
     <div className="dash-root">
       <ErrorNotice error={resource.error || (!admin ? teacherWorkspace.error : '')} retry={reloadDashboard} />
       {headerStrip}
-      <ServerLoadOverviewCard />
-      {ongoingExamsStrip}
       {statGrid}
-      {!admin && quickActionsStrip}
+      {quickActionsStrip}
 
       {!admin && (
-        <TeacherWorkspacePanel
-          data={teacherWorkspace.data}
-          loading={teacherWorkspace.loading}
-          onReload={() => void teacherWorkspace.reload()}
-          onNavigate={onNavigate}
-        />
+        <div className={aiPortal ? 'dash-main-grid' : 'dash-main-primary'}>
+          <div className="dash-main-primary">
+            {ongoingExamsStrip}
+            <TeacherWorkspacePanel
+              data={teacherWorkspace.data}
+              loading={teacherWorkspace.loading}
+              onReload={() => void teacherWorkspace.reload()}
+              onNavigate={onNavigate}
+            />
+          </div>
+          {aiPortal && (
+            <div className="dash-main-side">
+              <HomeAiAssistant key={aiPortal} portal={aiPortal} />
+            </div>
+          )}
+        </div>
       )}
-
-      {!admin && aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
 
       {admin && (
         <div className="dash-main-grid">
           <div className="dash-main-primary">
             {progressCard}
-            {quickActionsCard}
           </div>
-          {(recentActivityCard || aiPortal) && (
-            <div className="dash-main-side">
-              {aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
-              {recentActivityCard}
-            </div>
-          )}
+          <div className="dash-main-side">
+            <ServerLoadOverviewCard />
+            {recentActivityCard}
+            {aiPortal && <HomeAiAssistant key={aiPortal} portal={aiPortal} />}
+          </div>
         </div>
       )}
 
