@@ -93,8 +93,10 @@ def _serialize_node(node):
 def _node_has_visible_content(node):
     if isinstance(node, str):
         return bool(node.replace('\xa0', '').strip())
-    tag, _, children = node
+    tag, attrs, children = node
     if tag in ('hr', 'img', 'table'):
+        return True
+    if tag == 'span' and any(k in (attrs or {}) for k in ('data-answer-line', 'data-enclosed-text', 'data-inline-gap')):
         return True
     if tag == 'br':
         return False

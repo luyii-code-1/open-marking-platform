@@ -4,6 +4,7 @@ import type { TextTarget } from './sheetEditing'
 import {
   SHEET_BODY_BOTTOM,
   allColumnBounds,
+  measureHtmlHeightMm,
   resolveRegionConfig,
   sheetBodyTop,
   subjectiveHeaderHeightMm,
@@ -11,6 +12,7 @@ import {
   subjectiveRichTopPadMm,
   templateFontSizePt,
   templateFontStack,
+  trimNoteHtml,
 } from './sheetRegions'
 import { questionNumberStr } from './questionNumbers'
 
@@ -780,6 +782,24 @@ function drawObjectiveGroups(
   ctx.restore()
 }
 
+function drawContainImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  boxW: number,
+  boxH: number,
+) {
+  const natW = img.naturalWidth || 1
+  const natH = img.naturalHeight || 1
+  const scale = Math.min(boxW / natW, boxH / natH)
+  const drawW = natW * scale
+  const drawH = natH * scale
+  const dx = x + (boxW - drawW) / 2
+  const dy = y + (boxH - drawH) / 2
+  ctx.drawImage(img, dx, dy, drawW, drawH)
+}
+
 function drawSubjectiveQuestions(
   ctx: CanvasRenderingContext2D,
   template: Template,
@@ -790,7 +810,8 @@ function drawSubjectiveQuestions(
   const fontSizePt = templateFontSizePt(template, 'subjective')
   const fontMm = fontSizePt * PT_TO_MM
   const fontStack = templateFontStack(template, 'subjective')
-  const numFontPt = template.typography?.subjective_number_size ?? 9
+  const numFontPt = template.typography?.subjective_number_size ?? 8
+  const bgId = template.background_assets?.[String(page)]
 
   ctx.save()
   for (const q of template.questions) {
@@ -804,91 +825,146 @@ function drawSubjectiveQuestions(
       ctx.lineWidth = 0.35
       ctx.strokeRect(r.x, r.y, r.width, r.height)
 
-      const showNumber = cfg.show_number !== false
+      const showNumber = !cfg.is_auto_cont && cfg.show_number !== false
       const numText = q.print_label || (cfg.is_auto_cont ? '' : (idx > 0 ? `续${questionNumberStr(q.number)}` : questionNumberStr(q.number)))
-      const headerMetrics = subjectiveHeaderHeightMm(showNumber, numText, cfg.note, r.width)
+      const headerMetrics = !cfg.is_auto_cont && (showNumber || cfg.note)
+        ? subjectiveHeaderHeightMm(showNumber, numText, cfg.note, r.width)
+        : { headerTopMm: 2.0, extraHeightMm: 0 }
       if (!cfg.is_auto_cont && (showNumber || cfg.note)) {
         ctx.fillStyle = INK
         const headerLine = [showNumber ? numText : '', cfg.note || ''].filter(Boolean).join(' ')
-        drawCrispText(ctx, headerLine, r.x + 1.5, r.y + 4.1, numFontPt * PT_TO_MM, 600, fontStack, 'left', 'alphabetic', Math.max(10, r.width - 3.0))
+        drawCrispText(ctx, headerLine, r.x + (cfg.note ? 1.5 : 1.0), r.y + 4.1, numFontPt * PT_TO_MM, 600, fontStack, 'left', 'alphabetic', Math.max(10, r.width - 3.0))
       }
 
       const activeLeading = template.leading ?? Math.max(fontSizePt, 18)
-      const richTopPad = subjectiveRichTopPadMm(cfg.content_html, fontSizePt, activeLeading)
+      const trimmedHtml = trimNoteHtml(cfg.content_html || '')
+      const availRichW = Math.max(1, r.width - insetX * 2)
+      const availRichH = Math.max(0, r.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm)
+      const textHeight = trimmedHtml
+        ? Math.min(availRichH, measureHtmlHeightMm(trimmedHtml, availRichW, fontSizePt, activeLeading, true, fontStack))
+        : 0
+      const desiredTopPad = trimmedHtml ? subjectiveRichTopPadMm(trimmedHtml, fontSizePt, activeLeading) : 0
+      const richTopPad = trimmedHtml ? Math.min(desiredTopPad, Math.max(0, availRichH - textHeight)) : 0
       const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + richTopPad
-      const contentBottom = r.y + r.height - 2.0
 
-      const rawTextLines = stripHtmlLines(cfg.content_html)
       const shouldDrawText =
         !options.skipRichText &&
         !(options.editing?.kind === 'question' && options.editing.id === q.id && options.editing.index === idx)
-      let cursorY = contentTop
-      if (rawTextLines.length > 0) {
+      if (shouldDrawText && trimmedHtml) {
+        const rawTextLines = stripHtmlLines(trimmedHtml)
         const lineStep = Math.max(fontMm * 1.35, activeLeading * PT_TO_MM)
-        const maxTextW = Math.max(10, r.width - insetX * 2)
+        const contentBottom = r.y + r.height - 1.5
+        let cursorY = contentTop
         ctx.fillStyle = INK
         for (const para of rawTextLines) {
-          const wrapped = wrapCrispText(ctx, para, maxTextW, fontMm, 400, fontStack)
+          const wrapped = wrapCrispText(ctx, para, availRichW, fontMm, 400, fontStack)
           for (const line of wrapped) {
             if (cursorY + fontMm > contentBottom) break
-            if (shouldDrawText) {
-              drawCrispText(ctx, line, r.x + insetX, cursorY, fontMm, 400, fontStack, 'left', 'top')
-            }
+            drawCrispText(ctx, line, r.x + insetX, cursorY, fontMm, 400, fontStack, 'left', 'top')
             cursorY += lineStep
           }
         }
-        cursorY += 1.0
       }
 
-      const imageReserve =
-        cfg.image_asset_id && !cfg.is_auto_cont && !cfg.image_box
-          ? Math.min(Math.max(0, r.height - (contentTop - r.y) - 2.0), cfg.image_height ?? 25)
-          : 0
-      const lineBottom = Math.max(cursorY, contentBottom - imageReserve)
-      const style = cfg.style || 'line'
-      if (style === 'line' || style === 'lines') {
-        const spacing = Math.max(4.5, Number(cfg.line_spacing) || 8.0)
-        const maxLines = cfg.line_fill ? 999 : Math.max(0, Number(cfg.lines ?? 0))
+      const style = cfg.style || (bgId ? 'none' : 'line')
+      const useLineFill = (style === 'line' || style === 'lines') && cfg.line_fill === true
+      const hasFirstImage = !cfg.is_auto_cont && !!cfg.image_asset_id
+      const customImgBox = hasFirstImage && cfg.image_box ? cfg.image_box : null
+      const imageHeight =
+        !hasFirstImage || customImgBox
+          ? 0
+          : Math.min(Math.max(0, r.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm), cfg.image_height ?? 25)
+      const areaTop = contentTop + textHeight
+      const bodyBottom = r.y + r.height - 1.5 - (useLineFill ? 0 : imageHeight)
+
+      if (useLineFill) {
+        const rawSpacing = Number(cfg.line_spacing)
+        const spacing = Number.isFinite(rawSpacing) && rawSpacing > 0 ? Math.max(5.0, Math.min(20.0, rawSpacing)) : 8.5
+        const fillTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm
+        const fillBottom = r.y + r.height - 1.2
         ctx.strokeStyle = '#b3b3b3'
-        ctx.lineWidth = 0.2
-        let drawn = 0
-        for (let ly = cursorY + spacing * 0.7; ly <= lineBottom && drawn < maxLines; ly += spacing) {
+        ctx.lineWidth = 0.18
+        for (let ly = fillTop + spacing; ly <= fillBottom + 0.05; ly += spacing) {
           ctx.beginPath()
           ctx.moveTo(r.x + insetX, ly)
           ctx.lineTo(r.x + r.width - insetX, ly)
           ctx.stroke()
-          drawn++
+        }
+        if (trimmedHtml && textHeight > 0) {
+          const maskY0 = Math.max(r.y + 0.4, r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm - 0.3)
+          const maskH = Math.min(Math.max(0, r.height - (maskY0 - r.y) - 0.4), richTopPad + textHeight + 1.2)
+          if (maskH > 0.2) {
+            const mx = Math.max(0.4, insetX - 0.8)
+            ctx.fillStyle = '#ffffff'
+            ctx.fillRect(r.x + mx, maskY0, Math.max(1.0, r.width - 2 * mx), maskH)
+          }
+        }
+      } else if ((style === 'line' || style === 'lines') && areaTop < bodyBottom) {
+        const rawLines = cfg.lines
+        const lines =
+          rawLines !== undefined && rawLines !== null
+            ? Math.max(0, Math.min(100, Math.floor(Number(rawLines) || 0)))
+            : Math.max(1, Math.floor((bodyBottom - areaTop) / 8.5))
+        if (lines > 0) {
+          const step = (bodyBottom - areaTop) / lines
+          ctx.strokeStyle = '#b3b3b3'
+          ctx.lineWidth = 0.18
+          for (let i = 1; i <= lines; i++) {
+            const ly = areaTop + step * i
+            ctx.beginPath()
+            ctx.moveTo(r.x + insetX, ly)
+            ctx.lineTo(r.x + r.width - insetX, ly)
+            ctx.stroke()
+          }
         }
       } else if (style === 'grid') {
-        const cell = Math.max(5.5, Math.min(12, Number(cfg.cell_size) || 8.0))
-        const rowGap = 1.6
-        const availW = Math.max(cell, r.width - insetX * 2)
-        const cols = Math.max(1, Math.floor(availW / cell))
-        const gridW = cols * cell
-        const startX = r.x + (r.width - gridW) / 2
-        ctx.strokeStyle = '#999999'
+        const rawCell = Number(cfg.cell_size)
+        const cell = Number.isFinite(rawCell) && rawCell > 0 ? Math.max(4.0, Math.min(20.0, rawCell)) : 8.0
+        const gridTop = r.y + headerMetrics.headerTopMm + 0.5 + headerMetrics.extraHeightMm + richTopPad + textHeight
+        const cols = Math.max(0, Math.floor((r.width - insetX * 2) / cell))
+        const rows = Math.max(
+          0,
+          Math.floor(
+            template.column_frame || textHeight > 0 || headerMetrics.extraHeightMm > 0 || hasFirstImage
+              ? (bodyBottom - gridTop + 0.8) / cell
+              : (r.height - headerMetrics.headerTopMm - 2.0) / cell,
+          ),
+        )
+        ctx.strokeStyle = '#b3b3b3'
         ctx.lineWidth = 0.18
-        for (let gy = cursorY; gy + cell <= lineBottom; gy += cell + rowGap) {
-          ctx.strokeRect(startX, gy, gridW, cell)
-          for (let c = 1; c < cols; c++) {
-            ctx.beginPath()
-            ctx.moveTo(startX + c * cell, gy)
-            ctx.lineTo(startX + c * cell, gy + cell)
-            ctx.stroke()
+        for (let row = 0; row < rows; row++) {
+          for (let col = 0; col < cols; col++) {
+            ctx.strokeRect(r.x + insetX + col * cell, gridTop + row * cell, cell, cell)
           }
         }
       }
 
-      if (cfg.image_asset_id && !cfg.is_auto_cont) {
-        const img = options.assetImages?.get(cfg.image_asset_id)
-        const box = cfg.image_box || {
-          x: 3,
-          y: Math.max(9, r.height - 3 - Math.min(Math.max(8, r.height - 12), cfg.image_height ?? 25)),
-          width: Math.max(8, r.width - 6),
-          height: Math.min(Math.max(8, r.height - 12), cfg.image_height ?? 25),
+      if (hasFirstImage) {
+        const img = options.assetImages?.get(cfg.image_asset_id!)
+        const ih = Math.max(1.0, Math.min(Math.max(1.0, r.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm), cfg.image_height ?? 25))
+        const box = customImgBox
+          ? {
+              x: Math.max(0, Math.min(r.width - 4, customImgBox.x)),
+              y: Math.max(0, Math.min(r.height - 4, customImgBox.y)),
+              width: Math.max(4, Math.min(r.width - Math.max(0, Math.min(r.width - 4, customImgBox.x)), customImgBox.width)),
+              height: Math.max(4, Math.min(r.height - Math.max(0, Math.min(r.height - 4, customImgBox.y)), customImgBox.height)),
+            }
+          : {
+              x: 1.5,
+              y: r.height - 1.5 - ih,
+              width: Math.max(1.0, r.width - 3.0),
+              height: ih,
+            }
+        if (useLineFill) {
+          const mx = customImgBox ? Math.max(0.4, box.x - 1.0) : Math.max(0.4, 1.0)
+          const my = customImgBox ? Math.max(0.4, box.y - 1.0) : Math.max(0.4, box.y - 1.0)
+          const mw = customImgBox ? Math.max(1.0, Math.min(r.width - 0.4, box.x + box.width + 1.0) - mx) : Math.max(1.0, r.width - 2 * mx)
+          const mh = customImgBox ? Math.max(1.0, Math.min(r.height - 0.4, box.y + box.height + 1.0) - my) : Math.min(r.height - 0.4 - my, box.height + 1.6)
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(r.x + mx, r.y + my, mw, mh)
         }
         if (img && img.complete && img.naturalWidth > 0) {
-          ctx.drawImage(img, r.x + box.x, r.y + box.y, box.width, box.height)
+          drawContainImage(ctx, img, r.x + box.x, r.y + box.y, box.width, box.height)
         } else {
           ctx.save()
           ctx.strokeStyle = '#722ed1'
@@ -901,6 +977,12 @@ function drawSubjectiveQuestions(
           drawCrispText(ctx, '题图区域', r.x + box.x + box.width / 2, r.y + box.y + box.height / 2, 2.4, 400, 'sans-serif', 'center', 'middle')
           ctx.restore()
         }
+      }
+
+      if (useLineFill) {
+        ctx.strokeStyle = INK
+        ctx.lineWidth = 0.35
+        ctx.strokeRect(r.x, r.y, r.width, r.height)
       }
     })
   }

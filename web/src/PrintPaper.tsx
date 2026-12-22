@@ -1,11 +1,11 @@
 import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Alert, App, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
 import { ApiError, requestBlob, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { collectTemplateAssetIds, encodePageBits, renderSheetToCanvas, v4FiducialsMm } from './SheetCanvasRenderer'
 import { sanitizeRichHtml } from './sanitizeRichHtml'
-import { RichEditor } from './RichEditor'
+import { RichEditor, fitLines } from './RichEditor'
 import { choiceCenters, compactChoice, formatQuestionRanges } from './objectiveLayout'
 import { analyzeTemplateConflicts, type TemplateConflict } from './sheetConflicts'
 import {
@@ -14,6 +14,7 @@ import {
   forbiddenRegion,
   intersects,
   isOverlayNote,
+  measureHtmlHeightMm,
   moveLinkedSplitRegions,
   noteRegion,
   resolveRegionConfig,
@@ -24,6 +25,7 @@ import {
   subjectiveRichTopPadMm,
   templateFontSizePt,
   templateFontStack,
+  trimNoteHtml,
 } from './sheetRegions'
 import { compareQuestionNumbers, questionAllNumbers, questionNumberStr } from './questionNumbers'
 import { promptForRegion, type QuestionMetaPatch, type TextTarget } from './sheetEditing'
@@ -49,9 +51,9 @@ type Drag = {
 }
 
 function defaultQuestionImageBox(r: Region, imageHeight?: number): ImageBox {
-  const h = Math.max(8, Math.min(Math.max(8, r.height - 12), imageHeight ?? 25))
-  const w = Math.max(8, r.width - 6)
-  return { x: 3, y: Math.max(9, r.height - 3 - h), width: w, height: h }
+  const h = Math.max(1, Math.min(Math.max(1, r.height - 8.5), imageHeight ?? 25))
+  const w = Math.max(1, r.width - 3)
+  return { x: 1.5, y: Math.max(6, r.height - 1.5 - h), width: w, height: h }
 }
 const roundBox = (b: ImageBox): ImageBox => ({
   x: Math.round(b.x * 100) / 100,
@@ -231,19 +233,29 @@ function computeSubjectiveTextBox(
   const pmt = promptForRegion(q, idx)
   const showNum = !rcfg.is_auto_cont && rcfg.show_number !== false
   const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
-  const hm = subjectiveHeaderHeightMm(showNum, numText, rcfg.note, r.width)
+  const hm = !rcfg.is_auto_cont && (showNum || rcfg.note)
+    ? subjectiveHeaderHeightMm(showNum, numText, rcfg.note, r.width)
+    : { headerTopMm: 2.0, extraHeightMm: 0 }
+  const w = Math.max(4, r.width - 2 * inset)
+  const trimmed = trimNoteHtml(pmt?.content_html || '')
+  const availRichH = Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm)
+  const textH = trimmed ? Math.min(availRichH, measureHtmlHeightMm(trimmed, w, fontPt, leadingPt, true, templateFontStack(template, 'subjective'))) : 0
+  const desiredPad = trimmed ? subjectiveRichTopPadMm(trimmed, fontPt, leadingPt) : 0
+  const richTopPad = trimmed ? Math.min(desiredPad, Math.max(0, availRichH - textH)) : 0
+  const pdfTop = r.y + hm.headerTopMm + hm.extraHeightMm + richTopPad
   const halfLeadingMm = Math.max(0, (leadingPt - fontPt) * 0.5) * (25.4 / 72)
-  const baseTop = showNum || rcfg.note ? hm.headerTopMm + hm.extraHeightMm : 1.8
-  const topOffset = Math.max(1.0, baseTop - Math.max(0, halfLeadingMm - 1.0))
-  const imgReserve =
-    pmt?.image_asset_id && !rcfg.is_auto_cont
-      ? Math.min(Math.max(0, r.height - topOffset - 2.0), pmt.image_height ?? 25)
-      : 0
+  const boxY = Math.max(r.y + 0.4, pdfTop - halfLeadingMm)
+  const hasAutoImg = !rcfg.is_auto_cont && !!pmt?.image_asset_id && !rcfg.image_box
+  const imgReserve = hasAutoImg
+    ? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt?.image_height ?? 25)
+    : 0
+  const bottomY = r.y + r.height - 1.5 - imgReserve
   return {
     x: r.x + inset,
-    y: r.y + topOffset,
-    w: Math.max(4, r.width - 2 * inset),
-    h: Math.max(4, r.height - topOffset - 1.8 - imgReserve),
+    y: boxY,
+    w,
+    h: Math.max(4, bottomY - boxY),
+    halfLeadingMm: 0,
   }
 }
 
@@ -330,7 +342,13 @@ export function Paper({
   const editorBox =
     editing && editRegion?.page === page && !readOnly
       ? editNote
-        ? { x: editNote.x, y: editNote.y, w: Math.max(4, editNote.width), h: Math.max(4, editNote.height) }
+        ? {
+            x: editNote.x,
+            y: editNote.y,
+            w: Math.max(4, editNote.width),
+            h: Math.max(4, editNote.height),
+            halfLeadingMm: Math.max(0, (activeLeading - activeFontSize) * 0.5) * (25.4 / 72),
+          }
         : editQ
           ? computeSubjectiveTextBox(value, editQ, editRegion, editing.index, activeFontSize, activeLeading)
           : null
@@ -374,6 +392,7 @@ export function Paper({
   const [fitMode, setFitMode] = useState<'width' | 'page'>('width')
   const scroll = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const domLayerRef = useRef<HTMLDivElement>(null)
   const inlineHostRef = useRef<HTMLDivElement>(null)
   const [stageWidthPx, setStageWidthPx] = useState(0)
   const [fitPage, setFitPage] = useState(80)
@@ -431,13 +450,12 @@ export function Paper({
   const [optimisticCover, setOptimisticCover] = useState<{ origin: Region; target: Region; label: string; key: string } | null>(null)
   const moveRaf = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ url: string; paper: string; page: number; key: string } | null>(null)
-  const [proofMode, setProofMode] = useState(false)
   const [showOsd, setShowOsd] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const assetImagesRef = useRef<Map<string, HTMLImageElement>>(new Map())
   const assetBlobUrlsRef = useRef<Map<string, string>>(new Map())
   const [assetTick, setAssetTick] = useState(0)
-  const supportsRealtimeCanvas = !value.external_sheet && !proofMode
+  const supportsRealtimeCanvas = !value.external_sheet
   const [previewWarnings, setPreviewWarnings] = useState<string[]>([])
   const [error, setError] = useState('')
   const [retrying, setRetrying] = useState(false)
@@ -510,6 +528,25 @@ export function Paper({
       assetImages: assetImagesRef.current,
     })
   }, [supportsRealtimeCanvas, value, page, answerMode, editing, expandedEditor, assetTick])
+
+  useLayoutEffect(() => {
+    if (!supportsRealtimeCanvas || !domLayerRef.current) return
+    const layer = domLayerRef.current
+    const run = () => {
+      layer.querySelectorAll<HTMLElement>('.rich-editor').forEach(el => fitLines(el))
+    }
+    run()
+    let cancelled = false
+    const onFonts = () => {
+      if (!cancelled) run()
+    }
+    void document.fonts?.ready?.then(onFonts).catch(() => {})
+    document.fonts?.addEventListener?.('loadingdone', onFonts)
+    return () => {
+      cancelled = true
+      document.fonts?.removeEventListener?.('loadingdone', onFonts)
+    }
+  }, [supportsRealtimeCanvas, value, page, stageWidthPx, editing, expandedEditor])
 
   useEffect(() => {
     if (supportsRealtimeCanvas) {
@@ -1110,31 +1147,14 @@ export function Paper({
         </Space>
         {error ? (
           <Space size={6} wrap>
-            <Typography.Text type="danger" style={{ fontSize: 12 }}>印刷校样生成失败：{error}</Typography.Text>
+            <Typography.Text type="danger" style={{ fontSize: 12 }}>预览生成失败：{error}</Typography.Text>
             <Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>
-            {proofMode && (
-              <Button size="small" onClick={() => setProofMode(false)}>返回实时画布</Button>
-            )}
             {!readOnly && onAutoFix && (
               <Button size="small" type="primary" onClick={onAutoFix}>一键自动处理</Button>
             )}
           </Space>
         ) : (
           <Space size={10} wrap>
-            {!value.external_sheet && (
-              <Space size={4}>
-                <Switch
-                  size="small"
-                  checked={proofMode}
-                  onChange={checked => {
-                    if (checked) onEdit?.(null)
-                    setProofMode(checked)
-                  }}
-                  aria-label="切换后端正式印刷校样"
-                />
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>印刷校样</Typography.Text>
-              </Space>
-            )}
             {!value.external_sheet && (
               <Space size={4}>
                 <Switch size="small" checked={showOsd} onChange={setShowOsd} aria-label="开启 OSD 定位层" />
@@ -1148,7 +1168,7 @@ export function Paper({
             )}
             {!supportsRealtimeCanvas && (retrying || pending) && (
               <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
-                {retrying ? '校样重试中…' : '生成正式校样中…'}
+                {retrying ? '预览重试中…' : '更新预览中…'}
               </Typography.Text>
             )}
           </Space>
@@ -1844,13 +1864,14 @@ export function Paper({
             }
             const noteFontPt = templateFontSizePt(value, 'note')
             const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13)
+            const noteHalfLeadingPx = Math.max(0, (noteLeadingPt - noteFontPt) * 0.5) * (96 / 72)
             const noteStyle = {
               fontFamily: templateFontStack(value, 'note'),
               fontSize: noteFontPt + 'pt',
               lineHeight: noteLeadingPt + 'pt',
             }
             return (
-              <div className="paper-dom-layer" aria-hidden="true">
+              <div ref={domLayerRef} className="paper-dom-layer" aria-hidden="true">
                 {value.questions.flatMap(q =>
                   q.type !== 'subjective'
                     ? []
@@ -1858,8 +1879,8 @@ export function Paper({
                         if (r.page !== page) return null
                         if (!expandedEditor && editing?.kind === 'question' && editing.id === q.id && editing.index === idx) return null
                         const pmt = promptForRegion(q, idx)
-                        const safeHtml = sanitizeRichHtml(pmt?.content_html || '')
-                        if (!safeHtml.trim()) return null
+                        const safeHtml = trimNoteHtml(sanitizeRichHtml(pmt?.content_html || ''))
+                        if (!safeHtml) return null
                         const box = computeSubjectiveTextBox(value, q, r, idx, subFontPt, subLeadingPt)
                         return (
                           <div
@@ -1890,8 +1911,9 @@ export function Paper({
                 {(value.print_notes || []).map(note => {
                   if (note.page !== page) return null
                   if (!expandedEditor && editing?.kind === 'note' && editing.id === note.id) return null
-                  const safeNoteHtml = sanitizeRichHtml(note.html || '')
-                  if (!safeNoteHtml.trim()) return null
+                  const safeNoteHtml = trimNoteHtml(sanitizeRichHtml(note.html || ''))
+                  if (!safeNoteHtml) return null
+                  const isOverlay = isOverlayNote(note)
                   return (
                     <div
                       key={`static-n-${note.id}`}
@@ -1902,13 +1924,15 @@ export function Paper({
                         top: `${(note.y / height) * 100}%`,
                         width: `${(note.width / width) * 100}%`,
                         height: `${(note.height / height) * 100}%`,
+                        background: isOverlay ? '#ffffff' : 'transparent',
                       }}
                     >
                       <div
                         className="paper-text-phys"
                         style={{
                           width: note.width * CSS_PX_PER_MM,
-                          height: note.height * CSS_PX_PER_MM,
+                          height: note.height * CSS_PX_PER_MM + noteHalfLeadingPx,
+                          marginTop: -noteHalfLeadingPx * stageScale,
                           transform: `scale(${stageScale})`,
                         }}
                       >
@@ -1933,6 +1957,7 @@ export function Paper({
                 top: `${(editorBox.y / height) * 100}%`,
                 width: `${(editorBox.w / width) * 100}%`,
                 height: `${(editorBox.h / height) * 100}%`,
+                background: editNote && isOverlayNote(editNote) ? '#ffffff' : 'transparent',
                 zIndex: 4,
               }}
               onPointerDown={e => e.stopPropagation()}
@@ -1945,7 +1970,8 @@ export function Paper({
                 className="paper-text-phys"
                 style={{
                   width: editorBox.w * CSS_PX_PER_MM,
-                  height: editorBox.h * CSS_PX_PER_MM,
+                  height: editorBox.h * CSS_PX_PER_MM + editorBox.halfLeadingMm * CSS_PX_PER_MM,
+                  marginTop: -(editorBox.halfLeadingMm * CSS_PX_PER_MM) * stageScale,
                   transform: `scale(${stageScale})`,
                 }}
               >

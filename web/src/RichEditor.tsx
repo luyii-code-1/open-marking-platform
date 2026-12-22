@@ -264,7 +264,7 @@ export type RichEditorProps = {
   extraToolbar?: React.ReactNode
 }
 
-function fitLines(root: HTMLElement) {
+export function fitLines(root: HTMLElement) {
   for (const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]')) {
     const block = line.parentElement?.closest<HTMLElement>('p,div,li,td,th') ?? root
     line.style.width = '0.015625px'

@@ -41,15 +41,31 @@ def css(attrs):
 
 
 def points(value,minimum,maximum,label):
-    match=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px)?',str(value).strip(),re.I)
-    if not match:raise TemplateValidationError(label+'无效')
-    number=float(match[1])*(.75 if (match[2] or '').lower()=='px' else 1)
+    raw=str(value).strip()
+    if raw.lower() in ('0','auto','normal'):
+        number=0.0
+    else:
+        match=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px|mm|em)?',raw,re.I)
+        if not match:raise TemplateValidationError(label+'无效')
+        unit=(match[2] or 'pt').lower()
+        factor={'pt':1.0,'px':0.75,'mm':72.0/25.4,'em':10.0}[unit]
+        number=float(match[1])*factor
     if not minimum<=number<=maximum:raise TemplateValidationError(f'{label}须介于 {minimum:g} 与 {maximum:g} 磅之间')
     return number
 
 
 def hex_color(value):
     value = str(value).strip().lower()
+    if value in ('', 'transparent', 'initial', 'inherit', 'none'):
+        return None
+    if re.fullmatch(r'rgba\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*0(?:\.0+)?\s*\)', value):
+        return None
+    named = {
+        'black': '#000000', 'white': '#ffffff', 'red': '#ff0000', 'blue': '#0000ff',
+        'green': '#008000', 'gray': '#808080', 'grey': '#808080', 'yellow': '#ffff00',
+    }
+    if value in named:
+        return named[value]
     if re.fullmatch(r'#[0-9a-f]{3}', value):
         return '#' + ''.join(ch * 2 for ch in value[1:])
     if re.fullmatch(r'#[0-9a-f]{6}', value):
@@ -66,11 +82,12 @@ def hex_color(value):
     raise TemplateValidationError('文字和底色须使用不透明的 RGB 或十六进制色值')
 
 
-INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-weight','font-style','text-decoration','vertical-align'}
+INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-weight','font-style','text-decoration','text-decoration-line','vertical-align'}
 INHERITED_PROPERTIES=INLINE_PROPERTIES|{'text-align','text-indent','data-line-leading'}
 
 _SAFE_HTML_TAGS = {
     'p', 'div', 'span', 'br', 'hr',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'sub', 'sup',
     'ul', 'ol', 'li',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
@@ -83,13 +100,15 @@ _DROP_HTML_TAGS = {
 _VOID_HTML_TAGS = {'br', 'hr'}
 _SAFE_HTML_ATTRS = {
     'style', 'data-answer-line', 'data-line-leading', 'data-inline-gap',
-    'data-enclosed-text', 'colspan', 'rowspan', 'align',
+    'data-enclosed-text', 'colspan', 'rowspan', 'align', 'type', 'start',
 }
 _SAFE_CSS_PROPS = INLINE_PROPERTIES | {
     'text-decoration-line', 'text-align', 'text-indent', 'line-height',
+    'list-style-type',
     'width', 'min-width', 'max-width', 'height',
     'border', 'border-bottom', 'border-top', 'border-left', 'border-right', 'border-color',
-    'display', 'padding', 'margin',
+    'display', 'padding', 'padding-left', 'padding-right', 'padding-top', 'padding-bottom',
+    'margin', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom',
 }
 _UNSAFE_CSS_RE = re.compile(r'url\s*\(|expression\s*\(|@import|javascript\s*:|vbscript\s*:|behavior\s*:|-moz-binding', re.I)
 
@@ -137,6 +156,10 @@ class _WhitelistSanitizer(HTMLParser):
             if key in ('colspan', 'rowspan') and not re.fullmatch(r'\d{1,3}', val.strip()):
                 continue
             if key == 'align' and not re.fullmatch(r'(left|center|right|justify)', val.strip(), re.I):
+                continue
+            if key == 'type' and not re.fullmatch(r'(1|a|A|i|I|disc|circle|square)', val.strip()):
+                continue
+            if key == 'start' and not re.fullmatch(r'-?\d{1,4}', val.strip()):
                 continue
             safe_attrs.append(f'{key}="{escape(val, quote=True)}"')
         attr_str = (' ' + ' '.join(safe_attrs)) if safe_attrs else ''
@@ -201,10 +224,15 @@ def sanitize_template_html(definition: dict) -> dict:
 def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=False):
     if not allow_overflow:
         return points(value, minimum, maximum, label)
-    match = re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px)?', str(value).strip(), re.I)
+    raw = str(value).strip()
+    if raw.lower() in ('0', 'auto', 'normal'):
+        return max(minimum, min(maximum, 0.0))
+    match = re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px|mm|em)?', raw, re.I)
     if not match:
         return fallback
-    number = float(match[1]) * (.75 if (match[2] or '').lower() == 'px' else 1)
+    unit = (match[2] or 'pt').lower()
+    factor = {'pt': 1.0, 'px': 0.75, 'mm': 72.0 / 25.4, 'em': 10.0}[unit]
+    number = float(match[1]) * factor
     if not math.isfinite(number):
         return fallback
     return max(minimum, min(maximum, number))
@@ -223,7 +251,7 @@ def styled_markup(content,style,*,allow_overflow=False):
     weight=style.get('font-weight','').lower()
     if weight in ('bold','bolder','600','700','800','900'):content='<b>'+content+'</b>'
     if style.get('font-style','').lower() in ('italic','oblique'):content='<i>'+content+'</i>'
-    decoration=style.get('text-decoration','').lower()
+    decoration=(style.get('text-decoration','')+' '+style.get('text-decoration-line','')).lower()
     if 'underline' in decoration:content='<u>'+content+'</u>'
     if 'line-through' in decoration:content='<strike>'+content+'</strike>'
     if style.get('vertical-align','').lower() in ('super','sup'):content='<sup>'+content+'</sup>'
@@ -358,7 +386,7 @@ def inline(node,width,underlined=False,family='OMP Sans',bold=False,italic=False
     next_family=style.get('font-family', family)
     next_bold=bold or tag in ('b','strong','th') or style.get('font-weight','').lower() in ('bold','bolder','600','700','800','900')
     next_italic=italic or tag in ('i','em') or style.get('font-style','').lower() in ('italic','oblique')
-    underline=tag=='u' or 'underline' in style.get('text-decoration','').lower()
+    underline=tag=='u' or 'underline' in (style.get('text-decoration','')+' '+style.get('text-decoration-line','')).lower()
     content=''.join(inline(child,width,underlined or underline,next_family,next_bold,next_italic,allow_overflow=allow_overflow) for child in children)
     if tag=='br':return '<br/>'
     if tag in ('b','strong','th'):content='<b>'+content+'</b>'
@@ -522,7 +550,8 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
             left=max(0.0,min(left,max(0.0,available*0.25)))
             right=max(0.0,min(right,max(0.0,available*0.25)))
             first=max(-left,min(first,max(0.0,available-left-right-1.0)))
-        align=combined.get('text-align','left').lower()
+        align_raw=combined.get('text-align','left').lower()
+        align={'start':'left','-webkit-left':'left','end':'right','-webkit-right':'right','-webkit-center':'center'}.get(align_raw,align_raw)
         if align not in ('left','center','right','justify'):
             if not allow_overflow:raise TemplateValidationError('段落对齐方式无效')
             align='left'

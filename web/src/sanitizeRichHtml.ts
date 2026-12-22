@@ -6,6 +6,7 @@
 
 const ALLOWED_TAGS = new Set([
   'p', 'div', 'span', 'br', 'hr',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'sub', 'sup',
   'ul', 'ol', 'li',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
@@ -26,6 +27,8 @@ const ALLOWED_ATTRS = new Set([
   'colspan',
   'rowspan',
   'align',
+  'type',
+  'start',
 ])
 
 const ALLOWED_CSS_PROPS = new Set([
@@ -41,6 +44,7 @@ const ALLOWED_CSS_PROPS = new Set([
   'text-indent',
   'vertical-align',
   'line-height',
+  'list-style-type',
   'width',
   'min-width',
   'max-width',
@@ -53,7 +57,15 @@ const ALLOWED_CSS_PROPS = new Set([
   'border-color',
   'display',
   'padding',
+  'padding-left',
+  'padding-right',
+  'padding-top',
+  'padding-bottom',
   'margin',
+  'margin-left',
+  'margin-right',
+  'margin-top',
+  'margin-bottom',
 ])
 
 const UNSAFE_CSS_VALUE = /url\s*\(|expression\s*\(|@import|javascript\s*:|vbscript\s*:|behavior\s*:|-moz-binding/i
@@ -114,6 +126,8 @@ function serializeNode(node: Node): string {
     }
     if ((name === 'colspan' || name === 'rowspan') && !/^\d{1,3}$/.test(attr.value.trim())) continue
     if (name === 'align' && !/^(left|center|right|justify)$/i.test(attr.value.trim())) continue
+    if (name === 'type' && !/^(1|a|A|i|I|disc|circle|square)$/.test(attr.value.trim())) continue
+    if (name === 'start' && !/^-?\d{1,4}$/.test(attr.value.trim())) continue
     attrs.push(`${name}="${escapeAttr(attr.value)}"`)
   }
   const attrStr = attrs.length ? ' ' + attrs.join(' ') : ''
