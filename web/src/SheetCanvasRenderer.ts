@@ -30,6 +30,7 @@ export type CanvasRenderOptions = {
   showOsd?: boolean
   answerMode?: boolean
   editing?: TextTarget | null
+  skipRichText?: boolean
   assetImages?: Map<string, HTMLImageElement>
   pixelScale?: number
 }
@@ -180,6 +181,85 @@ function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   ctx.closePath()
 }
 
+const PT_TO_MM = 25.4 / 72
+
+function drawCrispText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  xMm: number,
+  yMm: number,
+  fontMm: number,
+  fontWeight: number | string,
+  fontFamily: string,
+  align: CanvasTextAlign = 'left',
+  baseline: CanvasTextBaseline = 'alphabetic',
+  maxWidthMm?: number,
+) {
+  if (!text) return
+  const scale = 10
+  ctx.save()
+  ctx.translate(xMm, yMm)
+  ctx.scale(1 / scale, 1 / scale)
+  let sizePx = fontMm * scale
+  ctx.font = `${fontWeight} ${sizePx}px ${fontFamily}`
+  if (maxWidthMm && maxWidthMm > 0) {
+    const measured = ctx.measureText(text).width
+    const limitPx = maxWidthMm * scale
+    if (measured > limitPx && measured > 0) {
+      sizePx = Math.max(8, sizePx * (limitPx / measured))
+      ctx.font = `${fontWeight} ${sizePx}px ${fontFamily}`
+    }
+  }
+  ctx.textAlign = align
+  ctx.textBaseline = baseline
+  ctx.fillText(text, 0, 0)
+  ctx.restore()
+}
+
+function measureCrispTextMm(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontMm: number,
+  fontWeight: number | string,
+  fontFamily: string,
+): number {
+  const scale = 10
+  ctx.save()
+  ctx.font = `${fontWeight} ${fontMm * scale}px ${fontFamily}`
+  const w = ctx.measureText(text).width / scale
+  ctx.restore()
+  return w
+}
+
+function wrapCrispText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidthMm: number,
+  fontMm: number,
+  fontWeight: number | string,
+  fontFamily: string,
+): string[] {
+  if (!text) return ['']
+  const scale = 10
+  const limitPx = maxWidthMm * scale
+  ctx.save()
+  ctx.font = `${fontWeight} ${fontMm * scale}px ${fontFamily}`
+  const lines: string[] = []
+  let current = ''
+  for (const ch of text) {
+    const next = current + ch
+    if (ctx.measureText(next).width > limitPx && current.length > 0) {
+      lines.push(current)
+      current = ch
+    } else {
+      current = next
+    }
+  }
+  if (current) lines.push(current)
+  ctx.restore()
+  return lines
+}
+
 function stripHtmlLines(html?: string): string[] {
   if (!html) return []
   const withBreaks = html
@@ -302,6 +382,7 @@ function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
   if (width < 54) return
   const right = left + width
   const stacked = (template.notice_layout ?? 2) === 2
+  const sans = '"OMP Sans", "Microsoft YaHei", sans-serif'
 
   ctx.save()
   ctx.fillStyle = INK
@@ -309,7 +390,6 @@ function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
   ctx.lineWidth = 0.18
 
   if (stacked) {
-    // 1:1 with server/sheet_notices.py draw_stacked()
     const split = left + width * 0.55
     ctx.strokeRect(left, 35, width, 59)
     ctx.beginPath()
@@ -319,19 +399,14 @@ function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
     ctx.lineTo(split, 94)
     ctx.stroke()
 
-    ctx.font = '400 2.65px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'alphabetic'
-    ctx.fillText('注意事项', left + 2, 39)
+    drawCrispText(ctx, '注意事项', left + 2, 39, 7.5 * PT_TO_MM, 400, sans)
 
-    // Fitted notices inside y=43..70
     let fontSizePt = 6.5
     let lines: string[] = []
     for (const candidatePt of [7.5, 7.0, 6.5, 6.0, 5.5]) {
-      const candidateMm = candidatePt * 25.4 / 72
-      ctx.font = `400 ${candidateMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-      const wrapped = NOTICE_ITEMS.flatMap(item => wrapText(ctx, item, width - 4))
-      const leadingMm = (candidatePt + 1) * 25.4 / 72
+      const candidateMm = candidatePt * PT_TO_MM
+      const wrapped = NOTICE_ITEMS.flatMap(item => wrapCrispText(ctx, item, width - 4, candidateMm, 400, sans))
+      const leadingMm = (candidatePt + 1) * PT_TO_MM
       if (wrapped.length * leadingMm <= 26.5) {
         fontSizePt = candidatePt
         lines = wrapped
@@ -340,37 +415,28 @@ function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
       fontSizePt = candidatePt
       lines = wrapped
     }
-    const noticeMm = fontSizePt * 25.4 / 72
-    const leadingMm = (fontSizePt + 1) * 25.4 / 72
-    ctx.font = `400 ${noticeMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+    const noticeMm = fontSizePt * PT_TO_MM
+    const leadingMm = (fontSizePt + 1) * PT_TO_MM
     lines.forEach((line, idx) => {
       const y = 43 + idx * leadingMm
-      if (y <= 71) ctx.fillText(line, left + 2, y)
+      if (y <= 71) drawCrispText(ctx, line, left + 2, y, noticeMm, 400, sans)
     })
 
-    // Bottom-left: 考生禁填 + 缺考标记
-    ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('考生禁填', left + 2, 76)
-    ctx.font = '400 2.12px "OMP Sans", "Microsoft YaHei", sans-serif'
-    const absLines = wrapText(ctx, ABSENCE_TEXT, split - left - 4)
+    drawCrispText(ctx, '考生禁填', left + 2, 76, 7 * PT_TO_MM, 400, sans)
+    const absLines = wrapCrispText(ctx, ABSENCE_TEXT, split - left - 4, 6 * PT_TO_MM, 400, sans)
     absLines.forEach((line, idx) => {
-      ctx.fillText(line, left + 2, 79.2 + idx * 2.5)
+      drawCrispText(ctx, line, left + 2, 79.2 + idx * 2.5, 6 * PT_TO_MM, 400, sans)
     })
     const [ax, ay] = absentPosition(template)
     ctx.strokeRect(ax - 2, ay - 1.5, 4, 3)
-    ctx.textAlign = 'center'
-    ctx.fillText('缺考标记', ax, 92.5)
+    drawCrispText(ctx, '缺考标记', ax, 92.5, 6 * PT_TO_MM, 400, sans, 'center')
 
-    // Bottom-right: 填涂样例
-    ctx.textAlign = 'left'
-    ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('填涂样例', split + 2, 76)
-    ctx.font = '400 2.12px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('正确填涂', split + 2, 80.5)
-    const correctW = ctx.measureText('正确填涂').width
+    drawCrispText(ctx, '填涂样例', split + 2, 76, 7 * PT_TO_MM, 400, sans)
+    drawCrispText(ctx, '正确填涂', split + 2, 80.5, 6 * PT_TO_MM, 400, sans)
+    const correctW = measureCrispTextMm(ctx, '正确填涂', 6 * PT_TO_MM, 400, sans)
     ctx.fillRect(split + 2 + correctW + 1.5, 78.5, 4, 2.3)
 
-    ctx.fillText('错误填涂', split + 2, 84.8)
+    drawCrispText(ctx, '错误填涂', split + 2, 84.8, 6 * PT_TO_MM, 400, sans)
     for (let i = 0; i < 4; i++) {
       const x = split + 2 + i * 5.4
       const y = 88
@@ -395,12 +461,10 @@ function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
       }
     }
   } else {
-    // Legacy notice_layout = 1
     ctx.strokeRect(left, 35, width, 19)
     ctx.strokeRect(left, 54, width, 40)
-    ctx.font = '400 2.65px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('考生禁填', left + 2, 38.5)
-    ctx.fillText('注意事项', left + 2, 57.5)
+    drawCrispText(ctx, '考生禁填', left + 2, 38.5, 7.5 * PT_TO_MM, 400, sans)
+    drawCrispText(ctx, '注意事项', left + 2, 57.5, 7.5 * PT_TO_MM, 400, sans)
   }
 
   ctx.restore()
@@ -410,35 +474,41 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
   const width = template.paper === 'A3' ? 420 : 210
   const count = manualBinding(template) ? (template.paper === 'A3' ? (template.sheet_columns || 2) : 1) : 1
   const titleWidth = manualBinding(template) ? (width - 24 - (count - 1) * 8) / count : width - 65
+  const sans = '"OMP Sans", "Microsoft YaHei", sans-serif'
 
   ctx.save()
   ctx.fillStyle = INK
   ctx.strokeStyle = INK
 
-  // Title & subtitle (1:1 with server/paper.py L567-575)
   if (page === 1 || !manualBinding(template)) {
     const titlePt = template.typography?.title_size ?? 13
-    const titleMm = titlePt * 25.4 / 72
-    ctx.font = `700 ${titleMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-    ctx.textBaseline = 'alphabetic'
-    if (manualBinding(template)) {
-      ctx.textAlign = 'center'
-      ctx.fillText(template.name || '答题卡', 12 + titleWidth / 2, 20, titleWidth - 6)
-    } else {
-      ctx.textAlign = 'left'
-      ctx.fillText(template.name || '答题卡', 15, 20, titleWidth - 6)
-    }
+    const titleMm = titlePt * PT_TO_MM
+    drawCrispText(
+      ctx,
+      template.name || '答题卡',
+      manualBinding(template) ? 12 + titleWidth / 2 : 15,
+      20,
+      titleMm,
+      700,
+      sans,
+      manualBinding(template) ? 'center' : 'left',
+      'alphabetic',
+      titleWidth - 6,
+    )
     if (template.subtitle) {
       const subPt = template.typography?.subtitle_size ?? 9.5
-      const subMm = subPt * 25.4 / 72
-      ctx.font = `400 ${subMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-      if (manualBinding(template)) {
-        ctx.textAlign = 'center'
-        ctx.fillText(template.subtitle, 12 + titleWidth / 2, 25, titleWidth - 6)
-      } else {
-        ctx.textAlign = 'left'
-        ctx.fillText(template.subtitle, 15, 25, titleWidth - 6)
-      }
+      drawCrispText(
+        ctx,
+        template.subtitle,
+        manualBinding(template) ? 12 + titleWidth / 2 : 15,
+        25,
+        subPt * PT_TO_MM,
+        400,
+        sans,
+        manualBinding(template) ? 'center' : 'left',
+        'alphabetic',
+        titleWidth - 6,
+      )
     }
   }
 
@@ -447,21 +517,16 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
     return
   }
 
-  // Student info line (1:1 with server/paper.py L601-625)
   const stdNotices = noticeEnabled(template)
   const baseline = template.statistics_layout === 1 ? 32 : (stdNotices ? 33 : 39)
-  const infoPt = stdNotices ? 8 : 9
-  const infoMm = infoPt * 25.4 / 72
-  ctx.font = `400 ${infoMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'alphabetic'
+  const infoMm = (stdNotices ? 8 : 9) * PT_TO_MM
   ctx.lineWidth = 0.25
 
   if (template.statistics_layout === 1) {
     const pitch = Math.min(54, (titleWidth - 6) / 2)
     ;['姓名', '班级'].forEach((label, idx) => {
       const x = 15 + idx * pitch
-      ctx.fillText(label, x, baseline)
+      drawCrispText(ctx, label, x, baseline, infoMm, 400, sans)
       ctx.beginPath()
       ctx.moveTo(x + 9, baseline + 0.4)
       ctx.lineTo(x + pitch - 3, baseline + 0.4)
@@ -475,7 +540,7 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
     let cursor = 15.0
     for (const [label, ratio] of infoFields) {
       const seg = totalW * ratio
-      ctx.fillText(label, cursor, baseline)
+      drawCrispText(ctx, label, cursor, baseline, infoMm, 400, sans)
       ctx.beginPath()
       ctx.moveTo(cursor + 6.5, baseline + 0.4)
       ctx.lineTo(cursor + seg - 2.0, baseline + 0.4)
@@ -486,17 +551,16 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
     const fieldW = Math.min(40, (titleWidth - 6) / 3)
     ;['姓名', '班级', '考场'].forEach((label, idx) => {
       const x = 15 + idx * fieldW
-      ctx.fillText(label, x, baseline)
+      drawCrispText(ctx, label, x, baseline, infoMm, 400, sans)
       ctx.beginPath()
       ctx.moveTo(x + 7, baseline + 0.4)
       ctx.lineTo(x + fieldW - 2, baseline + 0.4)
       ctx.stroke()
     })
   } else {
-    ctx.fillText('姓名：____________  班级：____________  考场：____________', 15, baseline)
+    drawCrispText(ctx, '姓名：____________  班级：____________  考场：____________', 15, baseline, infoMm, 400, sans)
   }
 
-  // Candidate number box & 0-9 grid (1:1 with server/paper.py L626-649)
   const usesCandidate = !(template.statistics_layout === 1 && template.candidate_enabled === false)
   if (usesCandidate) {
     const count = Math.max(1, Math.min(11, template.candidate_length || 9))
@@ -504,24 +568,17 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
       const hdr = headerGeometry(template)
       ctx.lineWidth = 0.18
       ctx.strokeRect(hdr.left, hdr.top, hdr.right - hdr.left, hdr.bottom - hdr.top)
-      ctx.font = '400 2.82px "OMP Sans", "Microsoft YaHei", sans-serif'
-      ctx.textAlign = 'center'
-      ctx.fillText('准考证号', (hdr.left + hdr.right) / 2, 41)
+      drawCrispText(ctx, '准考证号', (hdr.left + hdr.right) / 2, 41, 8 * PT_TO_MM, 400, sans, 'center')
     } else {
-      ctx.font = '400 3.17px "OMP Sans", "Microsoft YaHei", sans-serif'
-      ctx.textAlign = 'left'
-      ctx.fillText('准考证号：', 15, 46)
+      drawCrispText(ctx, '准考证号：', 15, 46, 9 * PT_TO_MM, 400, sans)
     }
 
     if (!stdNotices && template.statistics_layout !== 1) {
       const [ax, ay] = absentPosition(template)
-      ctx.font = '400 3.17px "OMP Sans", "Microsoft YaHei", sans-serif'
-      ctx.textAlign = 'left'
-      ctx.fillText('缺考标记：', ax - 23, 46)
+      drawCrispText(ctx, '缺考标记：', ax - 23, 46, 9 * PT_TO_MM, 400, sans)
       ctx.lineWidth = 0.2
       ctx.strokeRect(ax - 2, ay - 1.5, 4, 3)
-      ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
-      ctx.fillText('由监考教师填涂', ax - 24, 51)
+      drawCrispText(ctx, '由监考教师填涂', ax - 24, 51, 7 * PT_TO_MM, 400, sans)
     }
 
     const writeH = printStyleEnabled(template) ? 4 : 5
@@ -532,10 +589,7 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
       for (let digit = 0; digit < 10; digit++) {
         const y = 57 + digit * 3.5
         ctx.strokeRect(x - 1.6, y - 1.2, 3.2, 2.4)
-        ctx.font = '400 1.76px Helvetica, Arial, sans-serif'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(String(digit), x, y + 0.05)
+        drawCrispText(ctx, String(digit), x, y + 0.05, 5 * PT_TO_MM, 400, 'Helvetica, Arial, sans-serif', 'center', 'middle')
       }
     }
   }
@@ -567,19 +621,25 @@ function drawColumnFramesAndFooter(ctx: CanvasRenderingContext2D, template: Temp
         ctx.stroke()
       }
     }
-    // Footer text (1:1 with server/paper.py L926-929)
     const footerFromBottom = isV4(template) ? 11.4 : 9.5
     const footerY = height - footerFromBottom
     ctx.fillStyle = '#404040'
-    ctx.font = '400 2.8px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'alphabetic'
     for (let panel = 0; panel < count; panel++) {
-      ctx.fillText(FOOTER_TEXT, 12 + panel * (pw + 8) + pw / 2, footerY, pw - 4)
+      drawCrispText(
+        ctx,
+        FOOTER_TEXT,
+        12 + panel * (pw + 8) + pw / 2,
+        footerY,
+        8 * PT_TO_MM,
+        400,
+        '"OMP Sans", "Microsoft YaHei", sans-serif',
+        'center',
+        'alphabetic',
+        pw - 4,
+      )
     }
   }
 
-  // Grayscale calibration strip (1:1 with server/paper.py L951-956)
   if (manualBinding(template)) {
     const grayFromBottom = isV4(template) ? 4.6 : height - 7.5
     const grayTopY = height - grayFromBottom - 1.5
@@ -600,6 +660,7 @@ function drawObjectiveGroups(
 ) {
   const groups = (template.objective_groups || []).filter(g => g.page === page)
   const managedIds = new Set(groups.map(g => g.id))
+  const sans = '"OMP Sans", "Microsoft YaHei", sans-serif'
 
   ctx.save()
   for (const grp of groups) {
@@ -610,10 +671,7 @@ function drawObjectiveGroups(
     ctx.strokeRect(grp.x, grp.y, grp.width, grp.height)
     if (grp.note) {
       ctx.fillStyle = INK
-      ctx.font = '600 2.9px "OMP Sans", "Microsoft YaHei", sans-serif'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'alphabetic'
-      ctx.fillText(grp.note, grp.x + 1.2, grp.y + 3.9, Math.max(12, grp.width - 2.4))
+      drawCrispText(ctx, grp.note, grp.x + 1.2, grp.y + 3.9, 8.5 * PT_TO_MM, 600, sans, 'left', 'alphabetic', Math.max(12, grp.width - 2.4))
     }
   }
 
@@ -634,10 +692,7 @@ function drawObjectiveGroups(
 
       if (q.show_number !== false) {
         ctx.fillStyle = INK
-        ctx.font = '400 2.8px "OMP Sans", sans-serif'
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'alphabetic'
-        ctx.fillText(questionNumberStr(q.number), r.x + 1, r.y + (tight ? 3.2 : bracket ? 3.8 : 5))
+        drawCrispText(ctx, questionNumberStr(q.number), r.x + 1, r.y + (tight ? 3.2 : bracket ? 3.8 : 5), 8 * PT_TO_MM, 400, sans)
       }
 
       const centers = choiceCenters(q, r)
@@ -662,10 +717,7 @@ function drawObjectiveGroups(
             ctx.stroke()
           }
           ctx.fillStyle = isAns ? '#0958d9' : INK
-          ctx.font = '400 1.95px Helvetica, Arial, sans-serif'
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          ctx.fillText(item.letter, item.x, item.y + 0.05)
+          drawCrispText(ctx, item.letter, item.x, item.y + 0.05, 1.95, 400, 'Helvetica, Arial, sans-serif', 'center', 'middle')
         } else {
           if (isAns) {
             ctx.fillStyle = '#1677ff35'
@@ -675,17 +727,7 @@ function drawObjectiveGroups(
           ctx.lineWidth = 0.2
           ctx.strokeRect(item.x - 2, item.y - 1.5, 4, 3)
           ctx.fillStyle = isAns ? '#0958d9' : INK
-          ctx.font = '400 2.1px Helvetica, Arial, sans-serif'
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          ctx.fillText(item.letter, item.x, item.y + 0.05)
-        }
-
-        if (options.showOsd) {
-          ctx.fillStyle = '#1677ff'
-          ctx.beginPath()
-          ctx.arc(item.x, item.y, 0.45, 0, Math.PI * 2)
-          ctx.fill()
+          drawCrispText(ctx, item.letter, item.x, item.y + 0.05, 6 * PT_TO_MM, 400, 'Helvetica, Arial, sans-serif', 'center', 'middle')
         }
       }
     }
@@ -701,8 +743,9 @@ function drawSubjectiveQuestions(
 ) {
   const insetX = subjectiveInsetXMm(template)
   const fontSizePt = templateFontSizePt(template, 'subjective')
-  const fontMm = fontSizePt * 25.4 / 72
+  const fontMm = fontSizePt * PT_TO_MM
   const fontStack = templateFontStack(template, 'subjective')
+  const numFontPt = template.typography?.subjective_number_size ?? 9
 
   ctx.save()
   for (const q of template.questions) {
@@ -712,7 +755,6 @@ function drawSubjectiveQuestions(
       const r = rawRegion
       const cfg = resolveRegionConfig(q, rawRegion, idx)
 
-      // Black rectangular outer frame (1:1 with server/paper.py L704 & L902)
       ctx.strokeStyle = INK
       ctx.lineWidth = 0.35
       ctx.strokeRect(r.x, r.y, r.width, r.height)
@@ -722,11 +764,8 @@ function drawSubjectiveQuestions(
       const headerMetrics = subjectiveHeaderHeightMm(showNumber, numText, cfg.note, r.width)
       if (!cfg.is_auto_cont && (showNumber || cfg.note)) {
         ctx.fillStyle = INK
-        ctx.font = `600 ${Math.max(2.7, fontMm * 0.95)}px ${fontStack}`
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'alphabetic'
         const headerLine = [showNumber ? numText : '', cfg.note || ''].filter(Boolean).join(' ')
-        ctx.fillText(headerLine, r.x + 1.5, r.y + 4.1, Math.max(10, r.width - 3.0))
+        drawCrispText(ctx, headerLine, r.x + 1.5, r.y + 4.1, numFontPt * PT_TO_MM, 600, fontStack, 'left', 'alphabetic', Math.max(10, r.width - 3.0))
       }
 
       const activeLeading = template.leading ?? Math.max(fontSizePt, 18)
@@ -735,23 +774,21 @@ function drawSubjectiveQuestions(
       const contentBottom = r.y + r.height - 2.0
 
       const isEditingThis =
-        options.editing?.kind === 'question' &&
-        options.editing.id === q.id &&
-        options.editing.index === idx
+        options.skipRichText ||
+        (options.editing?.kind === 'question' &&
+          options.editing.id === q.id &&
+          options.editing.index === idx)
       const textLines = isEditingThis ? [] : stripHtmlLines(cfg.content_html)
       let cursorY = contentTop
       if (textLines.length > 0) {
         ctx.fillStyle = INK
-        ctx.font = `400 ${fontMm}px ${fontStack}`
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'top'
-        const lineStep = Math.max(fontMm * 1.45, (template.leading || 18) * 25.4 / 72 * 0.62)
+        const lineStep = Math.max(fontMm * 1.35, activeLeading * PT_TO_MM)
         const maxTextW = Math.max(10, r.width - insetX * 2)
         for (const para of textLines) {
-          const wrapped = wrapText(ctx, para, maxTextW)
+          const wrapped = wrapCrispText(ctx, para, maxTextW, fontMm, 400, fontStack)
           for (const line of wrapped) {
             if (cursorY + fontMm > contentBottom) break
-            ctx.fillText(line, r.x + insetX, cursorY)
+            drawCrispText(ctx, line, r.x + insetX, cursorY, fontMm, 400, fontStack, 'left', 'top')
             cursorY += lineStep
           }
         }
@@ -811,10 +848,7 @@ function drawSubjectiveQuestions(
           ctx.fillRect(r.x + box.x, r.y + box.y, box.width, box.height)
           ctx.strokeRect(r.x + box.x, r.y + box.y, box.width, box.height)
           ctx.fillStyle = '#722ed1'
-          ctx.font = '400 2.4px sans-serif'
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          ctx.fillText('题图区域', r.x + box.x + box.width / 2, r.y + box.y + box.height / 2)
+          drawCrispText(ctx, '题图区域', r.x + box.x + box.width / 2, r.y + box.y + box.height / 2, 2.4, 400, 'sans-serif', 'center', 'middle')
           ctx.restore()
         }
       }
@@ -824,8 +858,9 @@ function drawSubjectiveQuestions(
 }
 
 function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page: number, options: CanvasRenderOptions) {
+  if (options.skipRichText) return
   const fontSizePt = templateFontSizePt(template, 'note')
-  const fontMm = fontSizePt * 25.4 / 72
+  const fontMm = fontSizePt * PT_TO_MM
   const fontStack = templateFontStack(template, 'note')
   ctx.save()
   for (const rawNote of template.print_notes || []) {
@@ -834,15 +869,12 @@ function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page:
     const n: PrintNote = rawNote
     const lines = stripHtmlLines(n.html)
     ctx.fillStyle = INK
-    ctx.font = `400 ${fontMm}px ${fontStack}`
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'top'
     let y = n.y + 0.5
     for (const para of lines) {
-      const wrapped = wrapText(ctx, para, Math.max(8, n.width - 1))
+      const wrapped = wrapCrispText(ctx, para, Math.max(8, n.width - 1), fontMm, 400, fontStack)
       for (const line of wrapped) {
         if (y > n.y + n.height) break
-        ctx.fillText(line, n.x + 0.5, y)
+        drawCrispText(ctx, line, n.x + 0.5, y, fontMm, 400, fontStack, 'left', 'top')
         y += fontMm * 1.35
       }
     }
@@ -853,6 +885,7 @@ function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page:
 function drawForbiddenRegions(ctx: CanvasRenderingContext2D, template: Template, page: number) {
   const regions = (template.forbidden_regions || []).filter(r => r.page === page)
   if (!regions.length) return
+  const sans = '"OMP Sans", "Microsoft YaHei", sans-serif'
   ctx.save()
   for (const raw of regions) {
     const r: Region = raw
@@ -870,14 +903,11 @@ function drawForbiddenRegions(ctx: CanvasRenderingContext2D, template: Template,
 
     const label = '该区域禁止答题'
     const fontMm = Math.min(3.8, Math.max(2.2, (r.width - 4) / 8))
-    ctx.font = `400 ${fontMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-    const lw = ctx.measureText(label).width
+    const lw = measureCrispTextMm(ctx, label, fontMm, 400, sans)
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(r.x + r.width / 2 - lw / 2 - 1.2, r.y + r.height / 2 - fontMm * 0.7, lw + 2.4, fontMm * 1.4)
     ctx.fillStyle = '#595959'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(label, r.x + r.width / 2, r.y + r.height / 2)
+    drawCrispText(ctx, label, r.x + r.width / 2, r.y + r.height / 2, fontMm, 400, sans, 'center', 'middle')
     ctx.restore()
   }
   ctx.restore()

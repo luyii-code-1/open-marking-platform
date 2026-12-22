@@ -484,13 +484,16 @@ export function Paper({
       showOsd: false,
       answerMode,
       editing: expandedEditor ? null : editing,
+      skipRichText: true,
       assetImages: assetImagesRef.current,
     })
   }, [supportsRealtimeCanvas, value, page, answerMode, editing, expandedEditor, assetTick])
 
   useEffect(() => {
-    if (supportsRealtimeCanvas && editing && !expandedEditor) {
-      // Defer backend print rasterization while actively typing inline; Canvas stays instant.
+    if (supportsRealtimeCanvas) {
+      setError('')
+      setRetrying(false)
+      setOptimisticCover(null)
       return
     }
     const cached = previewCache.current.get(key)
@@ -560,7 +563,7 @@ export function Paper({
 
   // Silently prefetch the opposite side when idle on 2-sided sheets for instant page flips
   useEffect(() => {
-    if (value.sides !== 2 || !preview || preview.key !== key || error || retrying || start.current !== null || editing) return
+    if (supportsRealtimeCanvas || value.sides !== 2 || !preview || preview.key !== key || error || retrying || start.current !== null || editing) return
     const otherPage = page === 1 ? 2 : 1
     const otherKey = `${otherPage}:${payload}`
     if (previewCache.current.has(otherKey)) return
@@ -818,7 +821,20 @@ export function Paper({
       else for (const u of updates) onRegion(u.id, u.region, u.index)
       return
     }
-    if ((s.region || s.qImage || s.bgImage) && Math.abs(p.x - s.x) + Math.abs(p.y - s.y) < 0.5) return
+    if ((s.region || s.qImage || s.bgImage) && Math.abs(p.x - s.x) + Math.abs(p.y - s.y) < 0.5) {
+      if (!s.resize && !s.forbidden && !s.qImage && !s.bgImage && onEdit) {
+        if (s.note && s.qid) {
+          onNoteSelect?.(s.qid)
+          onEdit({ kind: 'note', id: s.qid, index: 0 })
+        } else if (s.qid && s.index !== undefined) {
+          const clickedQ = value.questions.find(item => item.id === s.qid)
+          if (clickedQ?.type === 'subjective') {
+            onEdit({ kind: 'question', id: clickedQ.id, index: s.index })
+          }
+        }
+      }
+      return
+    }
     if (s.bgImage) {
       onBackgroundBox?.(page, roundBox(computeImageBox(p, s, width, height, s.bgImage.box)))
       return
@@ -1065,24 +1081,12 @@ export function Paper({
         <div className="paper-edit-bar">
           <div className="paper-edit-bar-head">
             <div className="paper-edit-bar-title">
-              <strong>{editNote ? '版面文字' : `${promptLabel}题干`}</strong>
-              <span className="paper-edit-meta">
-                宽 {Math.round(editorBox.w * 10) / 10} mm · 可用高 {Math.round(editorBox.h * 10) / 10} mm
-              </span>
+              <strong>{editNote ? '版面文字' : `${promptLabel}文字排版`}</strong>
+              <span className="paper-edit-meta">直接点击纸面输入，点空白处自动落定</span>
             </div>
             <Space size={6}>
               <Button size="small" icon={expandedEditor ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setExpandedEditor(v => !v)}>
-                {expandedEditor ? '回到画布' : '放大编辑'}
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                onClick={() => {
-                  setExpandedEditor(false)
-                  onEdit?.(null)
-                }}
-              >
-                完成
+                {expandedEditor ? '回到纸面' : '放大编辑'}
               </Button>
             </Space>
           </div>
@@ -1106,7 +1110,7 @@ export function Paper({
                 size="small"
                 allowClear
                 maxLength={500}
-                placeholder="可选，直接渲染在当前答题区顶部（如：本小题满分12分）"
+                placeholder="可选，直接显示在当前答题区顶部（如：本小题满分12分）"
                 value={prompt?.note || ''}
                 onChange={e => onApplyMeta(editing, { note: e.target.value })}
               />
@@ -1167,7 +1171,10 @@ export function Paper({
             viewBox={`0 0 ${width} ${height}`}
             aria-label={answerMode ? '点击选项或使用数字键设置标准答案' : '题卡打印预览与答题区域编辑'}
           onPointerDown={e => {
-            if (editorBox) return
+            if (editorBox) {
+              onEdit?.(null)
+              return
+            }
             if (answerMode) {
               e.currentTarget.focus()
               return
@@ -1233,9 +1240,79 @@ export function Paper({
           }}
         >
           <rect width={width} height={height} fill={supportsRealtimeCanvas ? 'transparent' : 'white'} />
-          {visible && (!supportsRealtimeCanvas || (visible.key === key && (!editing || expandedEditor))) && (
+          {!supportsRealtimeCanvas && visible && (
             <image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio="none" pointerEvents="none" />
           )}
+          {supportsRealtimeCanvas && (() => {
+            const subInset = subjectiveInsetXMm(value)
+            const subFontPt = templateFontSizePt(value, 'subjective')
+            const subLeadingPt = value.leading ?? Math.max(subFontPt, 18)
+            const subStyle = {
+              fontFamily: templateFontStack(value, 'subjective'),
+              fontSize: subFontPt + 'pt',
+              lineHeight: subLeadingPt + 'pt',
+            }
+            const noteFontPt = templateFontSizePt(value, 'note')
+            const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13)
+            const noteStyle = {
+              fontFamily: templateFontStack(value, 'note'),
+              fontSize: noteFontPt + 'pt',
+              lineHeight: noteLeadingPt + 'pt',
+            }
+            return (
+              <g pointerEvents="none">
+                {value.questions.flatMap(q =>
+                  q.type !== 'subjective'
+                    ? []
+                    : q.regions.map((r, idx) => {
+                        if (r.page !== page) return null
+                        if (!expandedEditor && editing?.kind === 'question' && editing.id === q.id && editing.index === idx) return null
+                        const pmt = promptForRegion(q, idx)
+                        const html = pmt?.content_html || ''
+                        if (!html.trim()) return null
+                        const numText = pmt?.print_label ?? q.print_label ?? String(r.part_number ?? q.number ?? '')
+                        const showNum = pmt?.show_number !== false
+                        const hm = subjectiveHeaderHeightMm(showNum, numText, pmt?.note, r.width)
+                        const topPad = subjectiveRichTopPadMm(html, subFontPt, subLeadingPt)
+                        const bx = r.x + subInset
+                        const by = r.y + hm.headerTopMm + hm.extraHeightMm + topPad
+                        const bw = Math.max(4, r.width - 2 * subInset)
+                        const bh = Math.max(
+                          4,
+                          r.height -
+                            (hm.headerTopMm + 2.0 + hm.extraHeightMm + topPad) -
+                            (pmt?.image_asset_id ? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt.image_height ?? 25) : 0),
+                        )
+                        return (
+                          <foreignObject key={`static-q-${q.id}-${idx}`} x={bx} y={by} width={bw} height={bh} pointerEvents="none">
+                            <div
+                              className="paper-text-editor is-static"
+                              style={{ width: (bw * 96) / 25.4, height: (bh * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}
+                            >
+                              <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: html }} />
+                            </div>
+                          </foreignObject>
+                        )
+                      }),
+                )}
+                {(value.print_notes || []).map(note => {
+                  if (note.page !== page) return null
+                  if (!expandedEditor && editing?.kind === 'note' && editing.id === note.id) return null
+                  if (!note.html?.trim()) return null
+                  return (
+                    <foreignObject key={`static-n-${note.id}`} x={note.x} y={note.y} width={note.width} height={note.height} pointerEvents="none">
+                      <div
+                        className="paper-text-editor is-static"
+                        style={{ width: (note.width * 96) / 25.4, height: (note.height * 96) / 25.4, transform: 'scale(' + 25.4 / 96 + ')' }}
+                      >
+                        <div className="rich-editor" style={noteStyle} dangerouslySetInnerHTML={{ __html: note.html }} />
+                      </div>
+                    </foreignObject>
+                  )
+                })}
+              </g>
+            )
+          })()}
           {showOsd && !value.external_sheet && (() => {
             const fids = v4FiducialsMm(width, height)
             const bits = encodePageBits(value, page)
@@ -1695,7 +1772,7 @@ export function Paper({
                   value={activeHtml}
                   onChange={html => onTextChange?.(editing, html)}
                   onApplyMeta={editorMetaHandler}
-                  onRequestClose={() => requestDiscardOrCloseRichEdit(() => onEdit?.(null))}
+                  onRequestClose={() => onEdit?.(null)}
                 />
               </div>
             </foreignObject>
