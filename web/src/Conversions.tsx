@@ -68,12 +68,17 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
   const [showInactiveProjects, setShowInactiveProjects] = useState(false)
 
   const projectMap = useMemo(() => new Map(projects.data.map(p => [p.id, p])), [projects.data])
+  const projectExamStatus = (proj?: Row): string => {
+    if (!proj) return 'in_progress'
+    if (proj.exam_status) return String(proj.exam_status)
+    if (proj.archived) return 'archived'
+    return String(proj.status || 'in_progress')
+  }
   const isInactiveProjectScheme = (row: Row) => {
     if (!row.project_id) return false
     const proj = projectMap.get(row.project_id)
     if (!proj) return false
-    const status = proj.archived ? 'archived' : (proj.status || 'in_progress')
-    return status !== 'in_progress'
+    return projectExamStatus(proj) !== 'in_progress'
   }
   const hiddenCount = useMemo(
     () => (projectId ? 0 : schemes.data.filter(isInactiveProjectScheme).length),
@@ -368,7 +373,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
             key: 'project',
             label: '来源考试',
             options: projects.data
-              .filter(p => p.category !== 'statistics' && (showInactiveProjects || (!p.archived && (p.status || 'in_progress') === 'in_progress')))
+              .filter(p => p.category !== 'statistics' && (showInactiveProjects || projectExamStatus(p) === 'in_progress'))
               .map(p => ({ value: p.id, label: p.name })),
             values: r => (r.project_id ? [r.project_id] : []),
           },
@@ -379,7 +384,7 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
             render: (_, r) => {
               const proj = r.project_id ? projectMap.get(r.project_id) : undefined
               if (!proj) return <Tag>通用模板</Tag>
-              const statusKey = proj.archived ? 'archived' : (proj.status || 'in_progress')
+              const statusKey = projectExamStatus(proj)
               const meta = examStatusMeta(statusKey)
               return (
                 <Space size={4} wrap>

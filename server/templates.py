@@ -99,7 +99,8 @@ def save_draft_in_db(db,group_id,identifier,body,current):
                      external_trials=(old or {}).get('external_trials', {}))
     value.setdefault('notice_template','standard-v1')
     from .sheet_style import defaults
-    defaults(value);normalize_definition_numbers(value);prepare_questions(value)
+    from .richtext import sanitize_template_html
+    defaults(value);normalize_definition_numbers(value);prepare_questions(value);sanitize_template_html(value)
     if 'subject_sections' in value:
         normalized_sections = normalize_subject_sections(value.get('subject_sections'))
         if normalized_sections:
@@ -180,9 +181,11 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         restored_def.setdefault('sides', template.get('sides', 2))
         restored_def.setdefault('questions', [])
         from .sheet_style import defaults
+        from .richtext import sanitize_template_html
         defaults(restored_def)
         normalize_definition_numbers(restored_def)
         prepare_questions(restored_def)
+        sanitize_template_html(restored_def)
         from .objective_groups import ensure_objective_groups
         ensure_objective_groups(restored_def, repack=False)
         try:
@@ -343,11 +346,13 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         set_template_mode(db,group,definition)
         name=body.get('name',entry['name'])
         if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise HTTPException(422,'请填写100字以内题卡标题')
-        definition.update(name=name.strip(),group_id=group['id'],revision=0,draft_version=1,status='draft',layout_version=4,library_id=identifier)
+        definition.update(name=name.strip(),group_id=group['id'],revision=0,draft_version=1,status='draft',layout_version=3 if 'external_sheet' in definition else 4,library_id=identifier)
         definition.setdefault('notice_template','standard-v1')
         from .sheet_style import defaults
+        from .richtext import sanitize_template_html
         defaults(definition)
         prepare_questions(definition)
+        sanitize_template_html(definition)
         from .objective_groups import ensure_objective_groups
         ensure_objective_groups(definition, repack=True)
         return put(db,'templates',definition,current['id'])

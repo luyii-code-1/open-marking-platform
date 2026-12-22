@@ -103,6 +103,8 @@ def _clean_definition(definition: dict, fallback_name: str, *, previous: dict | 
     apply_sheet_defaults(clean)
     normalize_definition_numbers(clean)
     prepare_questions(clean)
+    from .richtext import sanitize_template_html
+    sanitize_template_html(clean)
     if 'subject_sections' in clean:
         normalized_sections = normalize_subject_sections(clean.get('subject_sections'))
         if normalized_sections:
@@ -338,8 +340,11 @@ def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None
     exam_project_name = adopted_project_name or target_project_name or ''
     exam_project = adopted_project if adopted_project_id else target_project
 
+    from .richtext import sanitize_template_html
+    safe_def = sanitize_template_html(deepcopy(row.get('definition'))) if isinstance(row.get('definition'), dict) else row.get('definition')
     return {
         **row,
+        'definition': safe_def,
         'project_archived': bool(exam_project and exam_project.get('exam_status_mode') == 'archived'),
         'version': row.get('version', 1),
         'author_names': _names(row),

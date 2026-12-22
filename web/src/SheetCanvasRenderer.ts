@@ -94,14 +94,59 @@ function crc4(bits: number[]): number[] {
   return [3, 2, 1, 0].map(shift => (reg >> shift) & 1)
 }
 
-function hashFingerprintByte(id: string, revision: number): number {
-  const input = `${id.trim()}:${revision}`
-  let h = 0x811c9dc5
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
+function sha256FirstByte(input: string): number {
+  const bytes = new TextEncoder().encode(input)
+  const bitLen = bytes.length * 8
+  const paddedLen = (((bytes.length + 9) + 63) >> 6) << 6
+  const buf = new Uint8Array(paddedLen)
+  buf.set(bytes)
+  buf[bytes.length] = 0x80
+  const view = new DataView(buf.buffer)
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false)
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false)
+
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
+  const w = new Uint32Array(64)
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false)
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3)
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+      h = g; g = f; f = e; e = (d + temp1) >>> 0
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0
   }
-  return (h >>> 0) & 0xff
+  return (h0 >>> 24) & 0xff
+}
+
+export function templateFingerprint(template: Pick<Template, 'id' | 'revision'>): number {
+  const tid = String(template.id || '').trim()
+  const rev = String(template.revision ?? 0)
+  return sha256FirstByte(`${tid}:${rev}`)
 }
 
 export function encodePageBits(template: Template, page: number): number[] {
@@ -109,7 +154,7 @@ export function encodePageBits(template: Template, page: number): number[] {
   const dBit = (template.sides || 1) >= 2 ? 1 : 0
   const pg = Math.max(0, Math.min(3, (page || 1) - 1))
   const cols = template.paper === 'A3' ? Math.max(2, Math.min(3, template.sheet_columns || 2)) : 1
-  const fp = hashFingerprintByte(template.id || 'preview', template.revision || 0)
+  const fp = templateFingerprint(template)
   const payload = [
     0, 1,
     pBit,
@@ -773,28 +818,33 @@ function drawSubjectiveQuestions(
       const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + richTopPad
       const contentBottom = r.y + r.height - 2.0
 
-      const isEditingThis =
-        options.skipRichText ||
-        (options.editing?.kind === 'question' &&
-          options.editing.id === q.id &&
-          options.editing.index === idx)
-      const textLines = isEditingThis ? [] : stripHtmlLines(cfg.content_html)
+      const rawTextLines = stripHtmlLines(cfg.content_html)
+      const shouldDrawText =
+        !options.skipRichText &&
+        !(options.editing?.kind === 'question' && options.editing.id === q.id && options.editing.index === idx)
       let cursorY = contentTop
-      if (textLines.length > 0) {
-        ctx.fillStyle = INK
+      if (rawTextLines.length > 0) {
         const lineStep = Math.max(fontMm * 1.35, activeLeading * PT_TO_MM)
         const maxTextW = Math.max(10, r.width - insetX * 2)
-        for (const para of textLines) {
+        ctx.fillStyle = INK
+        for (const para of rawTextLines) {
           const wrapped = wrapCrispText(ctx, para, maxTextW, fontMm, 400, fontStack)
           for (const line of wrapped) {
             if (cursorY + fontMm > contentBottom) break
-            drawCrispText(ctx, line, r.x + insetX, cursorY, fontMm, 400, fontStack, 'left', 'top')
+            if (shouldDrawText) {
+              drawCrispText(ctx, line, r.x + insetX, cursorY, fontMm, 400, fontStack, 'left', 'top')
+            }
             cursorY += lineStep
           }
         }
         cursorY += 1.0
       }
 
+      const imageReserve =
+        cfg.image_asset_id && !cfg.is_auto_cont && !cfg.image_box
+          ? Math.min(Math.max(0, r.height - (contentTop - r.y) - 2.0), cfg.image_height ?? 25)
+          : 0
+      const lineBottom = Math.max(cursorY, contentBottom - imageReserve)
       const style = cfg.style || 'line'
       if (style === 'line' || style === 'lines') {
         const spacing = Math.max(4.5, Number(cfg.line_spacing) || 8.0)
@@ -802,7 +852,7 @@ function drawSubjectiveQuestions(
         ctx.strokeStyle = '#b3b3b3'
         ctx.lineWidth = 0.2
         let drawn = 0
-        for (let ly = cursorY + spacing * 0.7; ly <= contentBottom && drawn < maxLines; ly += spacing) {
+        for (let ly = cursorY + spacing * 0.7; ly <= lineBottom && drawn < maxLines; ly += spacing) {
           ctx.beginPath()
           ctx.moveTo(r.x + insetX, ly)
           ctx.lineTo(r.x + r.width - insetX, ly)
@@ -818,7 +868,7 @@ function drawSubjectiveQuestions(
         const startX = r.x + (r.width - gridW) / 2
         ctx.strokeStyle = '#999999'
         ctx.lineWidth = 0.18
-        for (let gy = cursorY; gy + cell <= contentBottom; gy += cell + rowGap) {
+        for (let gy = cursorY; gy + cell <= lineBottom; gy += cell + rowGap) {
           ctx.strokeRect(startX, gy, gridW, cell)
           for (let c = 1; c < cols; c++) {
             ctx.beginPath()

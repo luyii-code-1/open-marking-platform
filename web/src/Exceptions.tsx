@@ -112,12 +112,14 @@ export function Exceptions({
   initialTab = 'anomalies',
   initialGroupId,
   initialSubmissionId,
+  onGroupChange,
   onTabChange,
 }: {
   groupId?: string
   initialTab?: 'anomalies' | 'objective'
   initialGroupId?: string
   initialSubmissionId?: string
+  onGroupChange?: (groupId: string) => void
   onTabChange?: (tab: 'anomalies' | 'objective') => void
 }) {
   const [tab, setTab] = useState<'anomalies' | 'objective'>(initialTab)
@@ -127,7 +129,10 @@ export function Exceptions({
 
   const { user } = useReviewWorkspace()
   const isSystemAdmin = user.role === 'admin'
-  const [selectedGroup, setGroup] = useState(groupId || '')
+  const [selectedGroup, setGroup] = useState(groupId || initialGroupId || '')
+  useEffect(() => {
+    if (!groupId && initialGroupId !== undefined) setGroup(initialGroupId)
+  }, [groupId, initialGroupId])
   const group = groupId || selectedGroup
   const [schoolTag, setSchoolTag] = useState('')
   const [status, setStatus] = useState<string | undefined>('open')
@@ -395,6 +400,7 @@ export function Exceptions({
               onChange={value => {
                 setGroup(value)
                 setSelected([])
+                onGroupChange?.(value || '')
               }}
             />
           )}

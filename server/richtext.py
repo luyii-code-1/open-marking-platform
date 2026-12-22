@@ -69,6 +69,134 @@ def hex_color(value):
 INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-weight','font-style','text-decoration','vertical-align'}
 INHERITED_PROPERTIES=INLINE_PROPERTIES|{'text-align','text-indent','data-line-leading'}
 
+_SAFE_HTML_TAGS = {
+    'p', 'div', 'span', 'br', 'hr',
+    'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'sub', 'sup',
+    'ul', 'ol', 'li',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
+    'font',
+}
+_DROP_HTML_TAGS = {
+    'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math',
+    'noscript', 'template', 'textarea', 'title', 'head', 'meta', 'link', 'base',
+}
+_VOID_HTML_TAGS = {'br', 'hr'}
+_SAFE_HTML_ATTRS = {
+    'style', 'data-answer-line', 'data-line-leading', 'data-inline-gap',
+    'data-enclosed-text', 'colspan', 'rowspan', 'align',
+}
+_SAFE_CSS_PROPS = INLINE_PROPERTIES | {
+    'text-decoration-line', 'text-align', 'text-indent', 'line-height',
+    'width', 'min-width', 'max-width', 'height',
+    'border', 'border-bottom', 'border-top', 'border-left', 'border-right', 'border-color',
+    'display', 'padding', 'margin',
+}
+_UNSAFE_CSS_RE = re.compile(r'url\s*\(|expression\s*\(|@import|javascript\s*:|vbscript\s*:|behavior\s*:|-moz-binding', re.I)
+
+
+def _sanitize_css_value(raw: str) -> str:
+    parts = []
+    for decl in str(raw or '').split(';'):
+        if ':' not in decl:
+            continue
+        prop, val = decl.split(':', 1)
+        prop = prop.strip().lower()
+        val = val.strip()
+        if prop not in _SAFE_CSS_PROPS or not val or _UNSAFE_CSS_RE.search(val):
+            continue
+        parts.append(f'{prop}: {val}')
+    return '; '.join(parts)
+
+
+class _WhitelistSanitizer(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.drop_depth = 0
+        self.open_tags: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in _DROP_HTML_TAGS:
+            if t not in ('meta', 'link', 'base'):
+                self.drop_depth += 1
+            return
+        if self.drop_depth > 0 or t not in _SAFE_HTML_TAGS:
+            return
+        safe_attrs = []
+        for k, v in attrs:
+            key = (k or '').lower()
+            val = '' if v is None else str(v)
+            if key.startswith('on') or key not in _SAFE_HTML_ATTRS:
+                continue
+            if key == 'style':
+                cleaned = _sanitize_css_value(val)
+                if cleaned:
+                    safe_attrs.append(f'style="{escape(cleaned, quote=True)}"')
+                continue
+            if key in ('colspan', 'rowspan') and not re.fullmatch(r'\d{1,3}', val.strip()):
+                continue
+            if key == 'align' and not re.fullmatch(r'(left|center|right|justify)', val.strip(), re.I):
+                continue
+            safe_attrs.append(f'{key}="{escape(val, quote=True)}"')
+        attr_str = (' ' + ' '.join(safe_attrs)) if safe_attrs else ''
+        self.out.append(f'<{t}{attr_str}>')
+        if t not in _VOID_HTML_TAGS:
+            self.open_tags.append(t)
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in _DROP_HTML_TAGS:
+            if t not in ('meta', 'link', 'base'):
+                self.drop_depth = max(0, self.drop_depth - 1)
+            return
+        if self.drop_depth > 0 or t not in _SAFE_HTML_TAGS or t in _VOID_HTML_TAGS:
+            return
+        if t in self.open_tags:
+            while self.open_tags:
+                top = self.open_tags.pop()
+                self.out.append(f'</{top}>')
+                if top == t:
+                    break
+
+    def handle_data(self, data):
+        if self.drop_depth == 0:
+            self.out.append(escape(data, quote=False))
+
+    def finish(self) -> str:
+        while self.open_tags:
+            self.out.append(f'</{self.open_tags.pop()}>')
+        return ''.join(self.out)
+
+
+def sanitize_html(raw: str | None) -> str:
+    """Strictly whitelist-sanitize sheet rich text HTML for safe storage and rendering."""
+    if not raw or not isinstance(raw, str):
+        return ''
+    parser = _WhitelistSanitizer()
+    parser.feed(raw)
+    parser.close()
+    return parser.finish()
+
+
+def sanitize_template_html(definition: dict) -> dict:
+    """In-place whitelist sanitization of all HTML fields inside a template definition."""
+    if not isinstance(definition, dict):
+        return definition
+    for note in definition.get('print_notes') or []:
+        if isinstance(note, dict) and isinstance(note.get('html'), str):
+            note['html'] = sanitize_html(note['html'])
+    for q in definition.get('questions') or []:
+        if not isinstance(q, dict):
+            continue
+        if isinstance(q.get('content_html'), str):
+            q['content_html'] = sanitize_html(q['content_html'])
+        for container_key in ('regions', 'parts', 'print_parts'):
+            for item in q.get(container_key) or []:
+                if isinstance(item, dict) and isinstance(item.get('content_html'), str):
+                    item['content_html'] = sanitize_html(item['content_html'])
+    return definition
+
 
 def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=False):
     if not allow_overflow:

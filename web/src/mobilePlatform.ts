@@ -161,6 +161,9 @@ export function resolvePostLoginHash(
   if (rawPage === 'subject-catalog') {
     return role === 'admin' ? '#/people/tags' : fallback
   }
+  if (loc.page === 'exams' && loc.section === 'progress') {
+    return canOpenWorkspacePage('exam-progress', role) ? trimmed : fallback
+  }
   return canOpenWorkspacePage(loc.page, role) ? trimmed : fallback
 }
 

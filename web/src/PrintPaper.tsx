@@ -4,6 +4,7 @@ import { Alert, App, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typogra
 import { Button } from './Button'
 import { ApiError, requestBlob, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
 import { collectTemplateAssetIds, encodePageBits, renderSheetToCanvas, v4FiducialsMm } from './SheetCanvasRenderer'
+import { sanitizeRichHtml } from './sanitizeRichHtml'
 import { RichEditor } from './RichEditor'
 import { choiceCenters, compactChoice, formatQuestionRanges } from './objectiveLayout'
 import { analyzeTemplateConflicts, type TemplateConflict } from './sheetConflicts'
@@ -394,7 +395,7 @@ export function Paper({
       const w = box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
       const h = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
       if (w > 0 && h > 0) {
-        setFitPage(Math.max(25, Math.min(100, Math.floor(((h * width) / (height * w)) * 100))))
+        setFitPage(Math.max(10, Math.min(100, Math.floor(((h * width) / (height * w)) * 100))))
       }
     }
     const observer = new ResizeObserver(measure)
@@ -415,7 +416,7 @@ export function Paper({
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
-      setZoom(cur => Math.max(25, Math.min(300, (cur ?? (fitMode === 'width' ? defaultWidthScale : fitPage)) + (event.deltaY < 0 ? 10 : -10))))
+      setZoom(cur => Math.max(10, Math.min(300, (cur ?? (fitMode === 'width' ? defaultWidthScale : fitPage)) + (event.deltaY < 0 ? 10 : -10))))
     }
     box.addEventListener('wheel', onWheel, { passive: false })
     return () => box.removeEventListener('wheel', onWheel)
@@ -430,12 +431,13 @@ export function Paper({
   const [optimisticCover, setOptimisticCover] = useState<{ origin: Region; target: Region; label: string; key: string } | null>(null)
   const moveRaf = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ url: string; paper: string; page: number; key: string } | null>(null)
+  const [proofMode, setProofMode] = useState(false)
   const [showOsd, setShowOsd] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const assetImagesRef = useRef<Map<string, HTMLImageElement>>(new Map())
   const assetBlobUrlsRef = useRef<Map<string, string>>(new Map())
   const [assetTick, setAssetTick] = useState(0)
-  const supportsRealtimeCanvas = !value.external_sheet
+  const supportsRealtimeCanvas = !value.external_sheet && !proofMode
   const [previewWarnings, setPreviewWarnings] = useState<string[]>([])
   const [error, setError] = useState('')
   const [retrying, setRetrying] = useState(false)
@@ -935,17 +937,13 @@ export function Paper({
   }
 
   const managedGroupIds = new Set((value.objective_groups || []).map(g => g.id))
-  const pxPerMm = stageWidthPx > 0 ? stageWidthPx / width : 96 / 25.4
-  const ptToStagePx = (pt: number) => `${(pt * (25.4 / 72) * pxPerMm).toFixed(2)}px`
+  const CSS_PX_PER_MM = 96 / 25.4
+  const pxPerMm = stageWidthPx > 0 ? stageWidthPx / width : CSS_PX_PER_MM
+  const stageScale = pxPerMm / CSS_PX_PER_MM
   const editorTextStyle = {
     fontFamily: templateFontStack(value, editNote ? 'note' : 'subjective'),
     fontSize: activeFontSize + 'pt',
     lineHeight: activeLeading + 'pt',
-  }
-  const stageEditorTextStyle = {
-    fontFamily: templateFontStack(value, editNote ? 'note' : 'subjective'),
-    fontSize: ptToStagePx(activeFontSize),
-    lineHeight: ptToStagePx(activeLeading),
   }
   const activeHtml = editNote?.html ?? prompt?.content_html ?? ''
   const editingKey = editing ? `${editing.kind}:${editing.id}:${editing.index}` : ''
@@ -956,7 +954,7 @@ export function Paper({
       if (!editorEl) return
       const overflowPx = editorEl.scrollHeight - editorEl.clientHeight
       if (overflowPx <= 2) return
-      const extraMm = Math.ceil((overflowPx / pxPerMm) * 2) / 2 + 2
+      const extraMm = Math.ceil((overflowPx / CSS_PX_PER_MM) * 2) / 2 + 2
       const maxH = Math.max(editRegion.height, SHEET_BODY_BOTTOM - editRegion.y)
       const nextH = Math.min(maxH, Math.round((editRegion.height + extraMm) * 10) / 10)
       if (nextH <= editRegion.height + 0.4) return
@@ -967,7 +965,7 @@ export function Paper({
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [activeHtml, editingKey, editorBox?.h, pxPerMm, expandedEditor, readOnly])
+  }, [activeHtml, editingKey, editorBox?.h, expandedEditor, readOnly])
   const editInitialHtmlRef = useRef<{ key: string; html: string }>({ key: '', html: '' })
   if (editingKey && editInitialHtmlRef.current.key !== editingKey) {
     editInitialHtmlRef.current = { key: editingKey, html: activeHtml }
@@ -1047,7 +1045,7 @@ export function Paper({
     <div className="paper-canvas-shell">
       <div className="paper-toolbar-row">
         <Space size={6} wrap>
-          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 25} onClick={() => setZoom(Math.max(25, scale - 10))}>
+          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 10} onClick={() => setZoom(Math.max(10, scale - 10))}>
             缩小
           </Button>
           <Button
@@ -1070,9 +1068,9 @@ export function Paper({
           >
             整页
           </Button>
-          <Tooltip title="点击恢复 100%（支持 Ctrl+滚轮缩放）">
+          <Tooltip title="相对当前画布宽度占比，点击恢复满宽 100%（支持 Ctrl+滚轮缩放）">
             <Button size="small" onClick={() => setZoom(100)}>
-              {scale}%
+              宽 {scale}%
             </Button>
           </Tooltip>
           <Button size="small" icon={<ZoomInOutlined />} disabled={scale >= 300} onClick={() => setZoom(Math.min(300, scale + 10))}>
@@ -1112,28 +1110,45 @@ export function Paper({
         </Space>
         {error ? (
           <Space size={6} wrap>
-            <Typography.Text type="danger" style={{ fontSize: 12 }}>印刷校验同步失败：{error}</Typography.Text>
+            <Typography.Text type="danger" style={{ fontSize: 12 }}>印刷校样生成失败：{error}</Typography.Text>
             <Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>
+            {proofMode && (
+              <Button size="small" onClick={() => setProofMode(false)}>返回实时画布</Button>
+            )}
             {!readOnly && onAutoFix && (
               <Button size="small" type="primary" onClick={onAutoFix}>一键自动处理</Button>
             )}
           </Space>
         ) : (
-          <Space size={8} wrap>
+          <Space size={10} wrap>
+            {!value.external_sheet && (
+              <Space size={4}>
+                <Switch
+                  size="small"
+                  checked={proofMode}
+                  onChange={checked => {
+                    if (checked) onEdit?.(null)
+                    setProofMode(checked)
+                  }}
+                  aria-label="切换后端正式印刷校样"
+                />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>印刷校样</Typography.Text>
+              </Space>
+            )}
             {!value.external_sheet && (
               <Space size={4}>
                 <Switch size="small" checked={showOsd} onChange={setShowOsd} aria-label="开启 OSD 定位层" />
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>OSD 定位层</Typography.Text>
               </Space>
             )}
-            {previewWarnings.length > 0 && (
+            {!supportsRealtimeCanvas && previewWarnings.length > 0 && (
               <Tooltip title={previewWarnings.join('；')}>
                 <Tag color="warning" style={{ marginInlineEnd: 0 }}>部分内容已降级预览</Tag>
               </Tooltip>
             )}
-            {retrying && (
+            {!supportsRealtimeCanvas && (retrying || pending) && (
               <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
-                印刷校对重试中…
+                {retrying ? '校样重试中…' : '生成正式校样中…'}
               </Typography.Text>
             )}
           </Space>
@@ -1818,21 +1833,21 @@ export function Paper({
           )}
           </svg>
 
-          {/* Crisp native HTML overlay for static rich text (no SVG foreignObject distortion) */}
+          {/* Crisp native HTML overlay for static rich text (true pt invariants via 96-DPI box + stage scale) */}
           {supportsRealtimeCanvas && (() => {
             const subFontPt = templateFontSizePt(value, 'subjective')
             const subLeadingPt = value.leading ?? Math.max(subFontPt, 18)
             const subStyle = {
               fontFamily: templateFontStack(value, 'subjective'),
-              fontSize: ptToStagePx(subFontPt),
-              lineHeight: ptToStagePx(subLeadingPt),
+              fontSize: subFontPt + 'pt',
+              lineHeight: subLeadingPt + 'pt',
             }
             const noteFontPt = templateFontSizePt(value, 'note')
             const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13)
             const noteStyle = {
               fontFamily: templateFontStack(value, 'note'),
-              fontSize: ptToStagePx(noteFontPt),
-              lineHeight: ptToStagePx(noteLeadingPt),
+              fontSize: noteFontPt + 'pt',
+              lineHeight: noteLeadingPt + 'pt',
             }
             return (
               <div className="paper-dom-layer" aria-hidden="true">
@@ -1843,8 +1858,8 @@ export function Paper({
                         if (r.page !== page) return null
                         if (!expandedEditor && editing?.kind === 'question' && editing.id === q.id && editing.index === idx) return null
                         const pmt = promptForRegion(q, idx)
-                        const html = pmt?.content_html || ''
-                        if (!html.trim()) return null
+                        const safeHtml = sanitizeRichHtml(pmt?.content_html || '')
+                        if (!safeHtml.trim()) return null
                         const box = computeSubjectiveTextBox(value, q, r, idx, subFontPt, subLeadingPt)
                         return (
                           <div
@@ -1858,7 +1873,16 @@ export function Paper({
                               height: `${(box.h / height) * 100}%`,
                             }}
                           >
-                            <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: html }} />
+                            <div
+                              className="paper-text-phys"
+                              style={{
+                                width: box.w * CSS_PX_PER_MM,
+                                height: box.h * CSS_PX_PER_MM,
+                                transform: `scale(${stageScale})`,
+                              }}
+                            >
+                              <div className="rich-editor" style={subStyle} dangerouslySetInnerHTML={{ __html: safeHtml }} />
+                            </div>
                           </div>
                         )
                       }),
@@ -1866,7 +1890,8 @@ export function Paper({
                 {(value.print_notes || []).map(note => {
                   if (note.page !== page) return null
                   if (!expandedEditor && editing?.kind === 'note' && editing.id === note.id) return null
-                  if (!note.html?.trim()) return null
+                  const safeNoteHtml = sanitizeRichHtml(note.html || '')
+                  if (!safeNoteHtml.trim()) return null
                   return (
                     <div
                       key={`static-n-${note.id}`}
@@ -1879,7 +1904,16 @@ export function Paper({
                         height: `${(note.height / height) * 100}%`,
                       }}
                     >
-                      <div className="rich-editor" style={noteStyle} dangerouslySetInnerHTML={{ __html: note.html }} />
+                      <div
+                        className="paper-text-phys"
+                        style={{
+                          width: note.width * CSS_PX_PER_MM,
+                          height: note.height * CSS_PX_PER_MM,
+                          transform: `scale(${stageScale})`,
+                        }}
+                      >
+                        <div className="rich-editor" style={noteStyle} dangerouslySetInnerHTML={{ __html: safeNoteHtml }} />
+                      </div>
                     </div>
                   )
                 })}
@@ -1887,7 +1921,7 @@ export function Paper({
             )
           })()}
 
-          {/* Crisp native HTML inline editor (auto-expands region height on multiline input) */}
+          {/* Crisp native HTML inline editor (true pt invariants + auto-expands region height on multiline input) */}
           {editorBox && editing && !expandedEditor && (
             <div
               ref={inlineHostRef}
@@ -1907,19 +1941,28 @@ export function Paper({
                 e.stopPropagation()
               }}
             >
-              <RichEditor
-                question={editQ}
-                existingNumbers={otherQuestionNumbers}
-                textStyle={stageEditorTextStyle}
-                availableWidthMm={editorBox.w}
-                availableHeightMm={editorBox.h}
-                autoFocus
-                toolbarHost={toolsHost}
-                value={activeHtml}
-                onChange={html => onTextChange?.(editing, html)}
-                onApplyMeta={editorMetaHandler}
-                onRequestClose={() => onEdit?.(null)}
-              />
+              <div
+                className="paper-text-phys"
+                style={{
+                  width: editorBox.w * CSS_PX_PER_MM,
+                  height: editorBox.h * CSS_PX_PER_MM,
+                  transform: `scale(${stageScale})`,
+                }}
+              >
+                <RichEditor
+                  question={editQ}
+                  existingNumbers={otherQuestionNumbers}
+                  textStyle={editorTextStyle}
+                  availableWidthMm={editorBox.w}
+                  availableHeightMm={editorBox.h}
+                  autoFocus
+                  toolbarHost={toolsHost}
+                  value={activeHtml}
+                  onChange={html => onTextChange?.(editing, html)}
+                  onApplyMeta={editorMetaHandler}
+                  onRequestClose={() => onEdit?.(null)}
+                />
+              </div>
             </div>
           )}
         </div>

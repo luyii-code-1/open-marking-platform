@@ -21,13 +21,16 @@ router=APIRouter(prefix='/api/v1')
 PUBLIC=('id','name','kind','endpoint','bucket','prefix','region','addressing','media_url','media_enabled','is_default','revision','last_test')
 
 _cache_lock=threading.Lock()
+_cache_generation=0
 _cipher_cache:tuple[str,int,int,Fernet]|None=None
 _config_cache:dict[str,tuple[float,dict]]={}
 _CONFIG_CACHE_TTL=15.0
 
 
 def invalidate_cache(identifier=None):
+    global _cache_generation
     with _cache_lock:
+        _cache_generation+=1
         if identifier is None:
             _config_cache.clear()
         else:
@@ -72,11 +75,13 @@ def public(value):
 
 def config(identifier,connection=None):
     now=time.monotonic()
+    read_gen=0
     if connection is None:
         with _cache_lock:
             cached=_config_cache.get(identifier)
             if cached and cached[0]>now:
                 return dict(cached[1])
+            read_gen=_cache_generation
         with connect() as db:value=require(db,identifier,'storage-connections')
     else:value=require(connection,identifier,'storage-connections')
     try:secret=json.loads(cipher().decrypt(value['credentials'].encode()))
@@ -84,9 +89,10 @@ def config(identifier,connection=None):
     merged={**value,**secret}
     if connection is None:
         with _cache_lock:
-            if len(_config_cache)>=64:
-                _config_cache.clear()
-            _config_cache[identifier]=(now+_CONFIG_CACHE_TTL,merged)
+            if _cache_generation==read_gen:
+                if len(_config_cache)>=64:
+                    _config_cache.clear()
+                _config_cache[identifier]=(time.monotonic()+_CONFIG_CACHE_TTL,merged)
     return dict(merged)
 
 
@@ -171,8 +177,9 @@ def save(body,current,identifier=None):
                 if other['id']!=result['id'] and other.get('is_default'):
                     other['is_default']=False
                     put(db,'storage-connections',other,current['id'])
-        invalidate_cache()
-        return public(result)
+        response=public(result)
+    invalidate_cache()
+    return response
 
 
 @router.post('/storage-connections/{identifier}/default')
@@ -188,8 +195,9 @@ def set_default(identifier:str,body:dict|None=None,current=Depends(system_admin)
                 if other['id']!=identifier and other.get('is_default'):
                     other['is_default']=False
                     put(db,'storage-connections',other,current['id'])
-        invalidate_cache()
-        return public(target)
+        response=public(target)
+    invalidate_cache()
+    return response
 
 
 @router.post('/storage-connections',status_code=201)

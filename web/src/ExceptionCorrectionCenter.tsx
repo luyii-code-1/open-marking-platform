@@ -39,31 +39,51 @@ export default function ExceptionCorrectionCenter({
   onExit,
 }: Props) {
   const [mode, setMode] = useState<CenterMode>(initialMode)
+  const [activeProjectId, setActiveProjectId] = useState(initialProjectId || '')
+  const [activeGroupId, setActiveGroupId] = useState(initialGroupId || '')
+  const [activeSubmissionId, setActiveSubmissionId] = useState(initialSubmissionId || '')
+  const [savedReturnHash, setSavedReturnHash] = useState(returnHash || '')
 
   useEffect(() => {
     setMode(initialMode)
   }, [initialMode])
 
+  useEffect(() => {
+    if (initialProjectId) setActiveProjectId(initialProjectId)
+  }, [initialProjectId])
+
+  useEffect(() => {
+    if (initialGroupId) setActiveGroupId(initialGroupId)
+  }, [initialGroupId])
+
+  useEffect(() => {
+    if (initialSubmissionId) setActiveSubmissionId(initialSubmissionId)
+  }, [initialSubmissionId])
+
+  useEffect(() => {
+    if (returnHash) setSavedReturnHash(returnHash)
+  }, [returnHash])
+
   function handleModeChange(next: CenterMode) {
     setMode(next)
     if (next === 'workbench') {
       const nextHash = paperWorkbenchPath({
-        projectId: initialProjectId,
-        groupId: initialGroupId,
+        projectId: activeProjectId || undefined,
+        groupId: activeGroupId || undefined,
         sheetKey: initialSheetKey,
         pageId: initialPageId,
         exceptionId: initialExceptionId,
-        submissionId: initialSubmissionId,
+        submissionId: activeSubmissionId || undefined,
         batchId: initialBatchId,
         view: initialView,
-        returnHash,
+        returnHash: savedReturnHash || undefined,
       })
       onNavigate(nextHash, true)
     } else if (next === 'objective') {
-      onNavigate(objectiveReviewPath(initialGroupId, initialSubmissionId), true)
+      onNavigate(objectiveReviewPath(activeGroupId || undefined, activeSubmissionId || undefined), true)
     } else {
       const params = new URLSearchParams()
-      if (initialGroupId) params.set('group', initialGroupId)
+      if (activeGroupId) params.set('group', activeGroupId)
       onNavigate(params.size ? `#/exceptions?${params}` : '#/exceptions', true)
     }
   }
@@ -72,7 +92,7 @@ export default function ExceptionCorrectionCenter({
     <div className="ecc-shell" aria-label="异常与纠错工作台">
       <header className="ecc-header">
         <div className="ecc-header-left">
-          <Button icon={<ArrowLeftOutlined />} onClick={() => onExit(returnHash)}>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => onExit(savedReturnHash || undefined)}>
             返回后台
           </Button>
           <div className="ecc-title-group">
@@ -128,18 +148,23 @@ export default function ExceptionCorrectionCenter({
         {mode === 'workbench' ? (
           <PaperWorkbench
             embedded
-            initialProjectId={initialProjectId}
-            initialGroupId={initialGroupId}
-            initialSubmissionId={initialSubmissionId}
+            initialProjectId={activeProjectId || undefined}
+            initialGroupId={activeGroupId || undefined}
+            initialSubmissionId={activeSubmissionId || undefined}
             initialSheetKey={initialSheetKey}
             initialPageId={initialPageId}
             initialExceptionId={initialExceptionId}
             initialBatchId={initialBatchId}
             initialView={initialView}
-            returnHash={returnHash}
-            onExit={onExit}
+            returnHash={savedReturnHash || undefined}
+            onExit={target => onExit(target || savedReturnHash || undefined)}
             onSyncUrl={next => {
-              const nextHash = paperWorkbenchPath(next)
+              if (next.projectId !== undefined) setActiveProjectId(next.projectId || '')
+              if (next.groupId !== undefined) setActiveGroupId(next.groupId || '')
+              const nextHash = paperWorkbenchPath({
+                ...next,
+                returnHash: next.returnHash || savedReturnHash || undefined,
+              })
               if (window.location.hash !== nextHash) onNavigate(nextHash, true)
             }}
           />
@@ -147,8 +172,18 @@ export default function ExceptionCorrectionCenter({
           <div className="ecc-scroll-panel">
             <Exceptions
               initialTab={mode === 'objective' ? 'objective' : 'anomalies'}
-              initialGroupId={initialGroupId}
-              initialSubmissionId={initialSubmissionId}
+              initialGroupId={activeGroupId || undefined}
+              initialSubmissionId={activeSubmissionId || undefined}
+              onGroupChange={gid => {
+                setActiveGroupId(gid)
+                if (mode === 'objective') {
+                  onNavigate(objectiveReviewPath(gid || undefined, activeSubmissionId || undefined), true)
+                } else {
+                  const params = new URLSearchParams()
+                  if (gid) params.set('group', gid)
+                  onNavigate(params.size ? `#/exceptions?${params}` : '#/exceptions', true)
+                }
+              }}
               onTabChange={tab => handleModeChange(tab === 'objective' ? 'objective' : 'anomalies')}
             />
           </div>

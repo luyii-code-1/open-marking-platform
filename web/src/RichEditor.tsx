@@ -18,6 +18,7 @@ import {
 import type { Question, QuestionNumber } from './api'
 import { FillBlankGeneratorModal, type DetectedBlankNumbers } from './FillBlankGeneratorModal'
 import { formatQuestionRanges, isMajorQuestionNumber, questionNumberStr } from './questionNumbers'
+import { sanitizeRichHtml } from './sanitizeRichHtml'
 import type { QuestionMetaPatch } from './sheetEditing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -396,7 +397,7 @@ export function RichEditor({
   useLayoutEffect(() => {
     const root = editor.current
     if (!root || lastValue.current === value) return
-    const html = cleanHtml(value, { baseFontSize })
+    const html = cleanHtml(sanitizeRichHtml(value), { baseFontSize })
     root.innerHTML = html
     lastHtml.current = html
     lastValue.current = value

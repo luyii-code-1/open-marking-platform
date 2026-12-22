@@ -9,11 +9,14 @@ from .storage import for_reference
 URL_TTL = 120
 _SIGNED_CACHE_MAX = 4096
 _signed_cache_lock = threading.Lock()
+_signed_cache_generation = 0
 _signed_cache: OrderedDict[tuple, tuple[float, float, str]] = OrderedDict()
 
 
 def clear_signed_url_cache():
+    global _signed_cache_generation
     with _signed_cache_lock:
+        _signed_cache_generation += 1
         _signed_cache.clear()
 
 
@@ -62,17 +65,20 @@ def signed_reference(reference, *, expires=URL_TTL):
                 _signed_cache.move_to_end(cache_key)
                 return {'direct_url': cached_url, 'sha256': reference['sha256'], 'expires_in': max(1, int(remaining))}
             _signed_cache.pop(cache_key, None)
+        sign_gen = _signed_cache_generation
     try:
         url = for_reference(reference).signed_url(reference['key'], expires=expires)
     except Exception:
         return {}
     if not url:
         return {}
+    filled_at = time.monotonic()
     with _signed_cache_lock:
-        _signed_cache[cache_key] = (now + float(expires), now, url)
-        _signed_cache.move_to_end(cache_key)
-        while len(_signed_cache) > _SIGNED_CACHE_MAX:
-            _signed_cache.popitem(last=False)
+        if _signed_cache_generation == sign_gen:
+            _signed_cache[cache_key] = (filled_at + float(expires), filled_at, url)
+            _signed_cache.move_to_end(cache_key)
+            while len(_signed_cache) > _SIGNED_CACHE_MAX:
+                _signed_cache.popitem(last=False)
     return {'direct_url': url, 'sha256': reference['sha256'], 'expires_in': expires}
 
 
