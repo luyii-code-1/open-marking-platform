@@ -74,7 +74,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
       : location.page === 'objective-review' || location.exceptionTab === 'objective'
         ? 'objective'
         : 'anomalies'
-    return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
+    return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/><ReviewWorkspace key={`${user.id}:${authToken}`} user={user} offline={offlineAccess} onVerified={acceptUser} onLoginRequired={endSession}>
       <MaintenanceBanner onOpenSettings={openMaintenanceSettings} />
       <ExceptionCorrectionCenter
         initialMode={initialMode}
@@ -93,7 +93,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
           else navigate(target && target.startsWith('#/') ? target : '#/dashboard')
         }}
       />
-    </>
+    </ReviewWorkspace></>
   }
   const items = [
     { key: 'dashboard', icon: <ApartmentOutlined />, label: '工作概览' },

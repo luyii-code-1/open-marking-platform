@@ -1065,15 +1065,11 @@ export function Paper({
                 <Tag color="warning" style={{ marginInlineEnd: 0 }}>部分内容已降级预览</Tag>
               </Tooltip>
             )}
-            <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
-              {useRealtimeCanvas
-                ? `实时 Canvas · V${value.layout_version || 4}`
-                : retrying
-                  ? '预览重试中…'
-                  : pending
-                    ? '更新预览中…'
-                    : '印刷预览已同步'}
-            </Typography.Text>
+            {!useRealtimeCanvas && (
+              <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
+                {retrying ? '预览重试中…' : pending ? '更新预览中…' : '印刷预览已同步'}
+              </Typography.Text>
+            )}
           </Space>
         )}
       </div>

@@ -1,5 +1,5 @@
-import type { ObjectiveGroup, PrintNote, Question, Region, Template } from './api'
-import { choiceCenters, compactChoice } from './objectiveLayout'
+import type { PrintNote, Region, Template } from './api'
+import { choiceCenters } from './objectiveLayout'
 import {
   SHEET_BODY_BOTTOM,
   allColumnBounds,
@@ -12,11 +12,17 @@ import {
 } from './sheetRegions'
 import { questionNumberStr } from './questionNumbers'
 
-const RED_ACCENT = '#c83c34'
-const RED_SOFT = '#d96b64'
-const INK = '#181818'
-const MUTED = '#525252'
-const RULE_LINE = '#8c8c8c'
+const COLUMN_FRAME_RED = 'rgb(186, 92, 82)'
+const INK = '#000000'
+const FOOTER_TEXT = '请在各题目的答题区域内作答，超出黑色矩形边框限定区域的答案无效'
+const ABSENCE_TEXT = '缺考考生，由监考员用2B铅笔填涂下面的缺考标记。'
+const NOTICE_ITEMS = [
+  '1. 答题前，考生须将自己的姓名、准考证号填写清楚，并认真核对条形码上的姓名、准考证号。',
+  '2. 选择题部分必须使用2B铅笔填涂；非选择题部分必须使用0.5毫米的黑色签字笔书写，字体工整、笔迹清楚。',
+  '3. 请按照题号顺序在各题目的答题区域内作答，超出答题区域书写的答案无效；在草稿纸、试题卷上答题无效。',
+  '4. 未在规定区域内答题，每错一个区域扣卷面总分1分。',
+  '5. 保持答题纸清洁，不要折叠、不要弄破。',
+]
 
 export type CanvasRenderOptions = {
   showOsd?: boolean
@@ -27,6 +33,48 @@ export type CanvasRenderOptions = {
 
 function isV4(template: Template): boolean {
   return (template.layout_version || 2) >= 4
+}
+
+function manualBinding(template: Template): boolean {
+  return (template.layout_version || 2) >= 3
+}
+
+function printStyleEnabled(template: Template): boolean {
+  return template.print_style === 'standard-v2' && (template.layout_version || 2) >= 3
+}
+
+function noticeEnabled(template: Template): boolean {
+  return template.notice_template === 'standard-v1' && (template.layout_version || 2) >= 3
+}
+
+function headerGeometry(template: Template) {
+  const count = Math.max(1, Math.min(11, template.candidate_length || 9))
+  const right = Math.max(69, 21 + (count - 1) * 6)
+  return { left: 15, right, top: 35, bottom: 94, noticeLeft: right + 1 }
+}
+
+function noticeGeometry(template: Template) {
+  const width = template.paper === 'A3' ? 420 : 210
+  const count = manualBinding(template) ? (template.paper === 'A3' ? (template.sheet_columns || 2) : 1) : 1
+  const panelWidth = (width - 24 - (count - 1) * 8) / count
+  const left = printStyleEnabled(template)
+    ? headerGeometry(template).noticeLeft
+    : Math.max(70, 22 + ((template.candidate_length || 8) - 1) * 6)
+  return { left, width: 12 + panelWidth - left }
+}
+
+function absentPosition(template: Template): [number, number] {
+  const { left, width } = noticeGeometry(template)
+  if (noticeEnabled(template) && (template.notice_layout ?? 2) === 2) {
+    return [left + width * 0.275, 88.5]
+  }
+  if (noticeEnabled(template)) {
+    return [left + width - 10, 44.5]
+  }
+  const count = manualBinding(template) ? (template.paper === 'A3' ? (template.sheet_columns || 2) : 1) : 1
+  const pageW = template.paper === 'A3' ? 420 : 210
+  const panelW = (pageW - 24 - (count - 1) * 8) / count
+  return [12 + panelW - 10, 46]
 }
 
 function crc4(bits: number[]): number[] {
@@ -174,7 +222,7 @@ function drawV4Marks(ctx: CanvasRenderingContext2D, template: Template, page: nu
     ctx.fillRect(f.x - 2.5, f.y - 2.5, 5.0, 5.0)
   }
 
-  // Top alliance-style timing track + 20-bit optical code
+  // Top timing track + 20-bit optical code
   const track = v4TopTrackMm(width)
   for (const slot of track) {
     if (slot.role === 'orient_gap') {
@@ -223,7 +271,6 @@ function drawV4Marks(ctx: CanvasRenderingContext2D, template: Template, page: nu
     }
   }
 
-  // OSD annotations for fiducials
   if (showOsd) {
     ctx.save()
     ctx.strokeStyle = '#52c41a'
@@ -242,231 +289,303 @@ function drawV4Marks(ctx: CanvasRenderingContext2D, template: Template, page: nu
 
 function drawLegacyMarks(ctx: CanvasRenderingContext2D, width: number, height: number) {
   ctx.fillStyle = INK
-  const corners = [
-    [6, 6], [width - 11, 6], [6, height - 11], [width - 11, height - 11],
-  ]
-  for (const [x, y] of corners) ctx.fillRect(x, y, 5, 5)
+  for (const [x, y] of [[7, 7], [width - 7, 7], [7, height - 7], [width - 7, height - 7]]) {
+    ctx.fillRect(x - 2, y - 2, 4, 4)
+  }
+}
+
+function drawNotices(ctx: CanvasRenderingContext2D, template: Template) {
+  const { left, width } = noticeGeometry(template)
+  if (width < 54) return
+  const right = left + width
+  const stacked = (template.notice_layout ?? 2) === 2
+
+  ctx.save()
+  ctx.fillStyle = INK
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 0.18
+
+  if (stacked) {
+    // 1:1 with server/sheet_notices.py draw_stacked()
+    const split = left + width * 0.55
+    ctx.strokeRect(left, 35, width, 59)
+    ctx.beginPath()
+    ctx.moveTo(left, 72)
+    ctx.lineTo(right, 72)
+    ctx.moveTo(split, 72)
+    ctx.lineTo(split, 94)
+    ctx.stroke()
+
+    ctx.font = '400 2.65px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'alphabetic'
+    ctx.fillText('注意事项', left + 2, 39)
+
+    // Fitted notices inside y=43..70
+    let fontSizePt = 6.5
+    let lines: string[] = []
+    for (const candidatePt of [7.5, 7.0, 6.5, 6.0, 5.5]) {
+      const candidateMm = candidatePt * 25.4 / 72
+      ctx.font = `400 ${candidateMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+      const wrapped = NOTICE_ITEMS.flatMap(item => wrapText(ctx, item, width - 4))
+      const leadingMm = (candidatePt + 1) * 25.4 / 72
+      if (wrapped.length * leadingMm <= 26.5) {
+        fontSizePt = candidatePt
+        lines = wrapped
+        break
+      }
+      fontSizePt = candidatePt
+      lines = wrapped
+    }
+    const noticeMm = fontSizePt * 25.4 / 72
+    const leadingMm = (fontSizePt + 1) * 25.4 / 72
+    ctx.font = `400 ${noticeMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+    lines.forEach((line, idx) => {
+      const y = 43 + idx * leadingMm
+      if (y <= 71) ctx.fillText(line, left + 2, y)
+    })
+
+    // Bottom-left: 考生禁填 + 缺考标记
+    ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.fillText('考生禁填', left + 2, 76)
+    ctx.font = '400 2.12px "OMP Sans", "Microsoft YaHei", sans-serif'
+    const absLines = wrapText(ctx, ABSENCE_TEXT, split - left - 4)
+    absLines.forEach((line, idx) => {
+      ctx.fillText(line, left + 2, 79.2 + idx * 2.5)
+    })
+    const [ax, ay] = absentPosition(template)
+    ctx.strokeRect(ax - 2, ay - 1.5, 4, 3)
+    ctx.textAlign = 'center'
+    ctx.fillText('缺考标记', ax, 92.5)
+
+    // Bottom-right: 填涂样例
+    ctx.textAlign = 'left'
+    ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.fillText('填涂样例', split + 2, 76)
+    ctx.font = '400 2.12px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.fillText('正确填涂', split + 2, 80.5)
+    const correctW = ctx.measureText('正确填涂').width
+    ctx.fillRect(split + 2 + correctW + 1.5, 78.5, 4, 2.3)
+
+    ctx.fillText('错误填涂', split + 2, 84.8)
+    for (let i = 0; i < 4; i++) {
+      const x = split + 2 + i * 5.4
+      const y = 88
+      ctx.strokeRect(x, y, 4, 2.3)
+      if (i === 0) {
+        ctx.beginPath()
+        ctx.moveTo(x, y); ctx.lineTo(x + 4, y + 2.3)
+        ctx.moveTo(x, y + 2.3); ctx.lineTo(x + 4, y)
+        ctx.stroke()
+      } else if (i === 1) {
+        ctx.beginPath()
+        ctx.moveTo(x + 0.2, y + 1.1); ctx.lineTo(x + 1.5, y + 2.0); ctx.lineTo(x + 3.7, y + 0.2)
+        ctx.stroke()
+      } else if (i === 2) {
+        ctx.beginPath()
+        ctx.ellipse(x + 2.0, y + 1.15, 1.5, 0.95, 0, 0, Math.PI * 2)
+        ctx.stroke()
+      } else {
+        ctx.fillStyle = '#999999'
+        ctx.fillRect(x, y, 1.7, 2.3)
+        ctx.fillStyle = INK
+      }
+    }
+  } else {
+    // Legacy notice_layout = 1
+    ctx.strokeRect(left, 35, width, 19)
+    ctx.strokeRect(left, 54, width, 40)
+    ctx.font = '400 2.65px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.fillText('考生禁填', left + 2, 38.5)
+    ctx.fillText('注意事项', left + 2, 57.5)
+  }
+
+  ctx.restore()
 }
 
 function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page: number) {
-  const columns = template.paper === 'A3' ? (template.sheet_columns || 2) : 1
-  const bounds = allColumnBounds(template, page)
-  const panel0 = bounds[0]
-  if (!panel0 || page !== 1) return
+  const width = template.paper === 'A3' ? 420 : 210
+  const count = manualBinding(template) ? (template.paper === 'A3' ? (template.sheet_columns || 2) : 1) : 1
+  const titleWidth = manualBinding(template) ? (width - 24 - (count - 1) * 8) / count : width - 65
 
-  const px = panel0.left
-  const pw = panel0.width
-  const standardV2 = template.print_style === 'standard-v2'
-  const accent = standardV2 ? RED_ACCENT : INK
-
-  // Title & subtitle
-  const titlePt = template.typography?.title_size ?? 13
-  const titleMm = titlePt * 25.4 / 72
   ctx.save()
-  ctx.fillStyle = accent
-  ctx.font = `700 ${titleMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'top'
-  ctx.fillText(template.name || '答题卡', px + pw / 2, 14.5, pw - 4)
+  ctx.fillStyle = INK
+  ctx.strokeStyle = INK
 
-  if (template.subtitle) {
-    ctx.fillStyle = standardV2 ? RED_SOFT : MUTED
-    ctx.font = `500 ${Math.max(2.6, titleMm * 0.68)}px "OMP Sans", "Microsoft YaHei", sans-serif`
-    ctx.fillText(template.subtitle, px + pw / 2, 14.5 + titleMm + 1.4, pw - 4)
+  // Title & subtitle (1:1 with server/paper.py L567-575)
+  if (page === 1 || !manualBinding(template)) {
+    const titlePt = template.typography?.title_size ?? 13
+    const titleMm = titlePt * 25.4 / 72
+    ctx.font = `700 ${titleMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+    ctx.textBaseline = 'alphabetic'
+    if (manualBinding(template)) {
+      ctx.textAlign = 'center'
+      ctx.fillText(template.name || '答题卡', 12 + titleWidth / 2, 20, titleWidth - 6)
+    } else {
+      ctx.textAlign = 'left'
+      ctx.fillText(template.name || '答题卡', 15, 20, titleWidth - 6)
+    }
+    if (template.subtitle) {
+      const subPt = template.typography?.subtitle_size ?? 9.5
+      const subMm = subPt * 25.4 / 72
+      ctx.font = `400 ${subMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+      if (manualBinding(template)) {
+        ctx.textAlign = 'center'
+        ctx.fillText(template.subtitle, 12 + titleWidth / 2, 25, titleWidth - 6)
+      } else {
+        ctx.textAlign = 'left'
+        ctx.fillText(template.subtitle, 15, 25, titleWidth - 6)
+      }
+    }
   }
 
-  // Student info row (V4 includes 学校 / 班级 / 姓名 / 考号)
-  const infoY = template.subtitle ? 25.2 : 22.8
-  ctx.fillStyle = INK
-  ctx.strokeStyle = RULE_LINE
-  ctx.lineWidth = 0.25
-  ctx.font = '400 2.9px "OMP Sans", "Microsoft YaHei", sans-serif'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  const labels = isV4(template)
-    ? ['学校：', '班级：', '姓名：', '考号：']
-    : ['班级：', '姓名：', '考号：']
-  const slotW = pw / labels.length
-  labels.forEach((lbl, idx) => {
-    const sx = px + idx * slotW
-    ctx.fillText(lbl, sx, infoY)
-    const lblW = ctx.measureText(lbl).width + 0.8
-    ctx.beginPath()
-    ctx.moveTo(sx + lblW, infoY + 1.4)
-    ctx.lineTo(sx + slotW - 2.2, infoY + 1.4)
-    ctx.stroke()
-  })
-
-  // Skip candidate grid & notice when statistics mode disables candidate
-  if (template.statistics_layout === 1 && template.candidate_enabled === false) {
+  if (page !== 1) {
     ctx.restore()
     return
   }
 
-  const candLen = Math.max(1, Math.min(11, template.candidate_length || 9))
-  const noticeEnabled = template.notice_template === 'standard-v1'
-  const boxTop = 30.0
-  const boxHeight = 65.5
-
-  // Notice & barcode box on left, candidate number grid on right (matching notice_layout=2 / standard-v2)
-  const candCellW = Math.min(5.2, Math.max(3.8, (pw * 0.44) / Math.max(candLen, 6)))
-  const candW = Math.max(34, Math.min(pw * 0.48, candLen * candCellW + 6))
-  const gap = 3.0
-  const noticeW = noticeEnabled ? Math.max(40, pw - candW - gap) : 0
-  const candX = noticeEnabled ? px + noticeW + gap : px + (pw - candW) / 2
-
-  if (noticeEnabled && noticeW > 0) {
-    // Barcode placeholder + standard notice frame
-    ctx.strokeStyle = accent
-    ctx.lineWidth = 0.35
-    roundedRect(ctx, px, boxTop, noticeW, boxHeight, 1.5)
-    ctx.stroke()
-
-    // Barcode zone at top of notice
-    const barcodeH = 19.5
-    ctx.save()
-    ctx.setLineDash([1.2, 1.0])
-    ctx.strokeStyle = standardV2 ? RED_SOFT : '#888'
-    roundedRect(ctx, px + 3, boxTop + 2.5, noticeW - 6, barcodeH, 1.2)
-    ctx.stroke()
-    ctx.restore()
-    ctx.fillStyle = MUTED
-    ctx.font = '400 2.8px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('贴条形码区', px + noticeW / 2, boxTop + 2.5 + barcodeH / 2)
-
-    // Divider
-    const noticeTop = boxTop + barcodeH + 4.5
-    ctx.strokeStyle = accent
-    ctx.lineWidth = 0.25
-    ctx.beginPath()
-    ctx.moveTo(px, noticeTop)
-    ctx.lineTo(px + noticeW, noticeTop)
-    ctx.stroke()
-
-    // Absent mark & notice text
-    const absentW = Math.min(20, noticeW * 0.24)
-    ctx.beginPath()
-    ctx.moveTo(px + absentW, noticeTop)
-    ctx.lineTo(px + absentW, boxTop + boxHeight)
-    ctx.stroke()
-
-    ctx.fillStyle = accent
-    ctx.font = '600 2.5px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.textAlign = 'center'
-    ctx.fillText('考生禁填', px + absentW / 2, noticeTop + 4.5)
-    ctx.fillStyle = MUTED
-    ctx.font = '400 2.1px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('缺考标记', px + absentW / 2, noticeTop + 13)
-    ctx.strokeStyle = accent
-    ctx.strokeRect(px + absentW / 2 - 2.2, noticeTop + 16, 4.4, 2.4)
-
-    ctx.textAlign = 'left'
-    ctx.fillStyle = accent
-    ctx.font = '600 2.5px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('注意事项', px + absentW + 2.5, noticeTop + 4.5)
-    ctx.fillStyle = MUTED
-    ctx.font = '400 2.05px "OMP Sans", "Microsoft YaHei", sans-serif'
-    const tips = [
-      '1. 答题前请将姓名、考号填写清楚。',
-      '2. 选择题必须用2B铅笔规范填涂。',
-      '3. 非选择题使用黑色签字笔在框内作答。',
-      '4. 保持卡面清洁，不要折叠、不要弄破。',
-    ]
-    tips.forEach((tip, i) => {
-      ctx.fillText(tip, px + absentW + 2.5, noticeTop + 9.2 + i * 4.4, noticeW - absentW - 4.5)
-    })
-
-    // Fill sample row at bottom
-    const sampleY = boxTop + boxHeight - 9.5
-    ctx.strokeStyle = accent
-    ctx.beginPath()
-    ctx.moveTo(px + absentW, sampleY)
-    ctx.lineTo(px + noticeW, sampleY)
-    ctx.stroke()
-    ctx.fillStyle = accent
-    ctx.font = '600 2.2px "OMP Sans", "Microsoft YaHei", sans-serif'
-    ctx.fillText('正确填涂', px + absentW + 2.5, sampleY + 4.6)
-    ctx.fillStyle = INK
-    ctx.fillRect(px + absentW + 14, sampleY + 3.4, 3.8, 2.2)
-  }
-
-  // Candidate number grid
-  ctx.strokeStyle = accent
-  ctx.lineWidth = 0.35
-  roundedRect(ctx, candX, boxTop, candW, boxHeight, 1.5)
-  ctx.stroke()
-
-  ctx.fillStyle = accent
-  ctx.font = '600 2.7px "OMP Sans", "Microsoft YaHei", sans-serif'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText('准 考 证 号', candX + candW / 2, boxTop + 3.4)
-
-  const writeTop = boxTop + 6.5
-  const writeH = 6.5
-  ctx.strokeStyle = accent
+  // Student info line (1:1 with server/paper.py L601-625)
+  const stdNotices = noticeEnabled(template)
+  const baseline = template.statistics_layout === 1 ? 32 : (stdNotices ? 33 : 39)
+  const infoPt = stdNotices ? 8 : 9
+  const infoMm = infoPt * 25.4 / 72
+  ctx.font = `400 ${infoMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'alphabetic'
   ctx.lineWidth = 0.25
-  ctx.beginPath()
-  ctx.moveTo(candX, writeTop)
-  ctx.lineTo(candX + candW, writeTop)
-  ctx.moveTo(candX, writeTop + writeH)
-  ctx.lineTo(candX + candW, writeTop + writeH)
-  ctx.stroke()
 
-  const colW = candW / candLen
-  for (let c = 1; c < candLen; c++) {
-    ctx.beginPath()
-    ctx.moveTo(candX + c * colW, writeTop)
-    ctx.lineTo(candX + c * colW, writeTop + writeH)
-    ctx.stroke()
+  if (template.statistics_layout === 1) {
+    const pitch = Math.min(54, (titleWidth - 6) / 2)
+    ;['姓名', '班级'].forEach((label, idx) => {
+      const x = 15 + idx * pitch
+      ctx.fillText(label, x, baseline)
+      ctx.beginPath()
+      ctx.moveTo(x + 9, baseline + 0.4)
+      ctx.lineTo(x + pitch - 3, baseline + 0.4)
+      ctx.stroke()
+    })
+  } else if (template.column_frame && isV4(template)) {
+    const infoFields: Array<[string, number]> = [
+      ['学校', 0.28], ['班级', 0.16], ['姓名', 0.18], ['考号', 0.22], ['考场', 0.16],
+    ]
+    const totalW = titleWidth - 6
+    let cursor = 15.0
+    for (const [label, ratio] of infoFields) {
+      const seg = totalW * ratio
+      ctx.fillText(label, cursor, baseline)
+      ctx.beginPath()
+      ctx.moveTo(cursor + 6.5, baseline + 0.4)
+      ctx.lineTo(cursor + seg - 2.0, baseline + 0.4)
+      ctx.stroke()
+      cursor += seg
+    }
+  } else if (template.column_frame) {
+    const fieldW = Math.min(40, (titleWidth - 6) / 3)
+    ;['姓名', '班级', '考场'].forEach((label, idx) => {
+      const x = 15 + idx * fieldW
+      ctx.fillText(label, x, baseline)
+      ctx.beginPath()
+      ctx.moveTo(x + 7, baseline + 0.4)
+      ctx.lineTo(x + fieldW - 2, baseline + 0.4)
+      ctx.stroke()
+    })
+  } else {
+    ctx.fillText('姓名：____________  班级：____________  考场：____________', 15, baseline)
   }
 
-  // 0..9 digits matrix
-  const gridTop = writeTop + writeH + 1.4
-  const rowH = (boxTop + boxHeight - gridTop - 1.5) / 10
-  ctx.font = '400 2.15px "OMP Sans", sans-serif'
-  for (let c = 0; c < candLen; c++) {
-    const cx = candX + (c + 0.5) * colW
-    for (let d = 0; d < 10; d++) {
-      const cy = gridTop + (d + 0.5) * rowH
-      ctx.strokeStyle = standardV2 ? RED_SOFT : '#666'
+  // Candidate number box & 0-9 grid (1:1 with server/paper.py L626-649)
+  const usesCandidate = !(template.statistics_layout === 1 && template.candidate_enabled === false)
+  if (usesCandidate) {
+    const count = Math.max(1, Math.min(11, template.candidate_length || 9))
+    if (printStyleEnabled(template)) {
+      const hdr = headerGeometry(template)
+      ctx.lineWidth = 0.18
+      ctx.strokeRect(hdr.left, hdr.top, hdr.right - hdr.left, hdr.bottom - hdr.top)
+      ctx.font = '400 2.82px "OMP Sans", "Microsoft YaHei", sans-serif'
+      ctx.textAlign = 'center'
+      ctx.fillText('准考证号', (hdr.left + hdr.right) / 2, 41)
+    } else {
+      ctx.font = '400 3.17px "OMP Sans", "Microsoft YaHei", sans-serif'
+      ctx.textAlign = 'left'
+      ctx.fillText('准考证号：', 15, 46)
+    }
+
+    if (!stdNotices && template.statistics_layout !== 1) {
+      const [ax, ay] = absentPosition(template)
+      ctx.font = '400 3.17px "OMP Sans", "Microsoft YaHei", sans-serif'
+      ctx.textAlign = 'left'
+      ctx.fillText('缺考标记：', ax - 23, 46)
       ctx.lineWidth = 0.2
-      ctx.strokeRect(cx - 1.55, cy - 1.05, 3.1, 2.1)
-      ctx.fillStyle = accent
-      ctx.fillText(String(d), cx, cy + 0.1)
+      ctx.strokeRect(ax - 2, ay - 1.5, 4, 3)
+      ctx.font = '400 2.47px "OMP Sans", "Microsoft YaHei", sans-serif'
+      ctx.fillText('由监考教师填涂', ax - 24, 51)
+    }
+
+    const writeH = printStyleEnabled(template) ? 4 : 5
+    ctx.lineWidth = 0.2
+    for (let col = 0; col < count; col++) {
+      const x = 18 + col * 6
+      ctx.strokeRect(x - 2, 54 - writeH, 4, writeH)
+      for (let digit = 0; digit < 10; digit++) {
+        const y = 57 + digit * 3.5
+        ctx.strokeRect(x - 1.6, y - 1.2, 3.2, 2.4)
+        ctx.font = '400 1.76px Helvetica, Arial, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(String(digit), x, y + 0.05)
+      }
     }
   }
-  ctx.restore()
 
-  // Suppress unused variable warning for columns
-  void columns
-}
-
-function drawColumnFrames(ctx: CanvasRenderingContext2D, template: Template, page: number) {
-  if (!template.column_frame) return
-  const standardV2 = template.print_style === 'standard-v2'
-  const accent = standardV2 ? RED_ACCENT : '#222'
-  const bounds = allColumnBounds(template, page)
-  const frameBottom = isV4(template) ? 287.0 : 289.0
-
-  ctx.save()
-  ctx.strokeStyle = accent
-  ctx.lineWidth = 0.35
-  for (const col of bounds) {
-    const top = Math.max(14.0, col.top - 1.5)
-    roundedRect(ctx, col.left - 1.2, top, col.width + 2.4, frameBottom - top, 2.2)
-    ctx.stroke()
+  if (stdNotices) {
+    drawNotices(ctx, template)
   }
 
-  // Footer page hint
+  ctx.restore()
+}
+
+function drawColumnFramesAndFooter(ctx: CanvasRenderingContext2D, template: Template, page: number) {
   const width = template.paper === 'A3' ? 420 : 210
-  ctx.fillStyle = MUTED
-  ctx.font = '400 2.3px "OMP Sans", "Microsoft YaHei", sans-serif'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(`第 ${page} 页（共 ${template.sides || 1} 页） · 请在各题目的答题区域内作答`, width / 2, isV4(template) ? 285.2 : 287.5)
+  const height = 297
+  const count = manualBinding(template) ? (template.paper === 'A3' ? (template.sheet_columns || 2) : 1) : 1
+  const pw = (width - 24 - (count - 1) * 8) / count
+
+  ctx.save()
+  if (printStyleEnabled(template)) {
+    if (template.column_frame) {
+      ctx.strokeStyle = COLUMN_FRAME_RED
+      ctx.lineWidth = 0.25
+      const frameBottomFromBottom = isV4(template) ? 10.0 : 8.0
+      const frameBottomY = height - frameBottomFromBottom
+      for (let panel = 0; panel < count; panel++) {
+        const left = 12 + panel * (pw + 8)
+        const top = sheetBodyTop(template, page, panel) - (page === 1 && panel === 0 ? 2 : 2.5)
+        roundedRect(ctx, left - 0.8, top, pw + 1.6, frameBottomY - top, 2.0)
+        ctx.stroke()
+      }
+    }
+    // Footer text (1:1 with server/paper.py L926-929)
+    const footerFromBottom = isV4(template) ? 11.4 : 9.5
+    const footerY = height - footerFromBottom
+    ctx.fillStyle = '#404040'
+    ctx.font = '400 2.8px "OMP Sans", "Microsoft YaHei", sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'alphabetic'
+    for (let panel = 0; panel < count; panel++) {
+      ctx.fillText(FOOTER_TEXT, 12 + panel * (pw + 8) + pw / 2, footerY, pw - 4)
+    }
+  }
+
+  // Grayscale calibration strip (1:1 with server/paper.py L951-956)
+  if (manualBinding(template)) {
+    const grayFromBottom = isV4(template) ? 4.6 : height - 7.5
+    const grayTopY = height - grayFromBottom - 1.5
+    const grays = [255, 192, 128, 64, 0]
+    grays.forEach((g, idx) => {
+      ctx.fillStyle = `rgb(${g},${g},${g})`
+      ctx.fillRect(width - 44 + idx * 5, grayTopY, 4, 1.5)
+    })
+  }
   ctx.restore()
 }
 
@@ -476,60 +595,88 @@ function drawObjectiveGroups(
   page: number,
   options: CanvasRenderOptions,
 ) {
-  const standardV2 = template.print_style === 'standard-v2'
-  const accent = standardV2 ? RED_ACCENT : INK
   const groups = (template.objective_groups || []).filter(g => g.page === page)
   const managedIds = new Set(groups.map(g => g.id))
 
   ctx.save()
   for (const grp of groups) {
-    ctx.strokeStyle = accent
-    ctx.lineWidth = 0.35
-    roundedRect(ctx, grp.x, grp.y, grp.width, grp.height, 1.2)
-    ctx.stroke()
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(grp.x, grp.y, grp.width, grp.height)
+    ctx.strokeStyle = INK
+    ctx.lineWidth = 0.2
+    ctx.strokeRect(grp.x, grp.y, grp.width, grp.height)
     if (grp.note) {
       ctx.fillStyle = INK
-      ctx.font = '600 2.7px "OMP Sans", "Microsoft YaHei", sans-serif'
+      ctx.font = '600 2.9px "OMP Sans", "Microsoft YaHei", sans-serif'
       ctx.textAlign = 'left'
-      ctx.textBaseline = 'top'
-      ctx.fillText(grp.note, grp.x + 2.5, grp.y + 1.6, grp.width - 5)
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText(grp.note, grp.x + 1.2, grp.y + 3.9, Math.max(12, grp.width - 2.4))
     }
   }
 
-  // Draw objective bubbles
   for (const q of template.questions) {
     if (q.type === 'subjective') continue
+    const tight = q.choice_style === 'compact'
+    const bracket = q.choice_style === 'bracket' || tight
     for (const r of q.regions) {
       if (r.page !== page) continue
       const inGroup = !!q.choice_group && managedIds.has(q.choice_group)
-      if (!inGroup) {
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 0.25
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(r.x, r.y, r.width, r.height)
+      if (!bracket && !inGroup) {
+        ctx.strokeStyle = INK
+        ctx.lineWidth = 0.2
         ctx.strokeRect(r.x, r.y, r.width, r.height)
       }
-      const centers = choiceCenters(q, r)
-      const first = centers[0]
-      if (first && q.show_number !== false) {
+
+      if (q.show_number !== false) {
         ctx.fillStyle = INK
-        ctx.font = '600 2.6px "OMP Sans", sans-serif'
-        ctx.textAlign = 'right'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(questionNumberStr(q.number), r.x + Math.max(4.8, first.x - r.x - 3.2), first.y)
+        ctx.font = '400 2.8px "OMP Sans", sans-serif'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'alphabetic'
+        ctx.fillText(questionNumberStr(q.number), r.x + 1, r.y + (tight ? 3.2 : bracket ? 3.8 : 5))
       }
-      const boxW = q.choice_style === 'bracket' ? 4.6 : compactChoice.width
-      const boxH = 2.4
+
+      const centers = choiceCenters(q, r)
       for (const item of centers) {
         const isAns = !!options.answerMode && q.answer.includes(item.letter)
-        ctx.fillStyle = isAns ? '#1677ff38' : '#ffffff'
-        ctx.fillRect(item.x - boxW / 2, item.y - boxH / 2, boxW, boxH)
-        ctx.strokeStyle = isAns ? '#1677ff' : (standardV2 ? RED_SOFT : '#444')
-        ctx.lineWidth = isAns ? 0.35 : 0.22
-        ctx.strokeRect(item.x - boxW / 2, item.y - boxH / 2, boxW, boxH)
-        ctx.fillStyle = isAns ? '#0958d9' : accent
-        ctx.font = '500 2.15px "OMP Sans", sans-serif'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(item.letter, item.x, item.y + 0.08)
+        if (bracket) {
+          const halfW = tight ? 2.0 : 4.0
+          if (isAns) {
+            ctx.fillStyle = '#1677ff35'
+            ctx.fillRect(item.x - halfW, item.y - 1.15, halfW * 2, 2.3)
+          }
+          ctx.strokeStyle = isAns ? '#1677ff' : INK
+          ctx.lineWidth = 0.17
+          for (const dir of [-1, 1]) {
+            const edge = item.x + dir * halfW
+            const inner = edge - dir * 0.5
+            ctx.beginPath()
+            ctx.moveTo(inner, item.y - 1.15)
+            ctx.lineTo(edge, item.y - 1.15)
+            ctx.lineTo(edge, item.y + 1.15)
+            ctx.lineTo(inner, item.y + 1.15)
+            ctx.stroke()
+          }
+          ctx.fillStyle = isAns ? '#0958d9' : INK
+          ctx.font = '400 1.95px Helvetica, Arial, sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(item.letter, item.x, item.y + 0.05)
+        } else {
+          if (isAns) {
+            ctx.fillStyle = '#1677ff35'
+            ctx.fillRect(item.x - 2, item.y - 1.5, 4, 3)
+          }
+          ctx.strokeStyle = isAns ? '#1677ff' : INK
+          ctx.lineWidth = 0.2
+          ctx.strokeRect(item.x - 2, item.y - 1.5, 4, 3)
+          ctx.fillStyle = isAns ? '#0958d9' : INK
+          ctx.font = '400 2.1px Helvetica, Arial, sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(item.letter, item.x, item.y + 0.05)
+        }
 
         if (options.showOsd) {
           ctx.fillStyle = '#1677ff'
@@ -549,8 +696,6 @@ function drawSubjectiveQuestions(
   page: number,
   options: CanvasRenderOptions,
 ) {
-  const standardV2 = template.print_style === 'standard-v2'
-  const accent = standardV2 ? RED_ACCENT : INK
   const insetX = subjectiveInsetXMm(template)
   const fontSizePt = templateFontSizePt(template, 'subjective')
   const fontMm = fontSizePt * 25.4 / 72
@@ -564,30 +709,26 @@ function drawSubjectiveQuestions(
       const r = rawRegion
       const cfg = resolveRegionConfig(q, rawRegion, idx)
 
-      // Outer box
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 0.32
-      roundedRect(ctx, r.x, r.y, r.width, r.height, 1.0)
-      ctx.stroke()
+      // Black rectangular outer frame (1:1 with server/paper.py L704 & L902)
+      ctx.strokeStyle = INK
+      ctx.lineWidth = 0.35
+      ctx.strokeRect(r.x, r.y, r.width, r.height)
 
-      // Header number & note
       const showNumber = cfg.show_number !== false
-      const numText = q.print_label || (cfg.is_auto_cont ? `第${questionNumberStr(q.number)}题（续）` : `${questionNumberStr(q.number)}.`)
+      const numText = q.print_label || (cfg.is_auto_cont ? '' : (idx > 0 ? `续${questionNumberStr(q.number)}` : questionNumberStr(q.number)))
       const headerMetrics = subjectiveHeaderHeightMm(showNumber, numText, cfg.note, r.width)
-      const headerY = r.y + 2.2
-      if (showNumber || cfg.note) {
+      if (!cfg.is_auto_cont && (showNumber || cfg.note)) {
         ctx.fillStyle = INK
         ctx.font = `600 ${Math.max(2.7, fontMm * 0.95)}px ${fontStack}`
         ctx.textAlign = 'left'
-        ctx.textBaseline = 'top'
+        ctx.textBaseline = 'alphabetic'
         const headerLine = [showNumber ? numText : '', cfg.note || ''].filter(Boolean).join(' ')
-        ctx.fillText(headerLine, r.x + insetX, headerY, Math.max(10, r.width - insetX * 2))
+        ctx.fillText(headerLine, r.x + 1.5, r.y + 4.1, Math.max(10, r.width - 3.0))
       }
 
-      const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + 1.2
+      const contentTop = r.y + headerMetrics.headerTopMm + headerMetrics.extraHeightMm + 1.0
       const contentBottom = r.y + r.height - 2.0
 
-      // Rich content text preview
       const textLines = stripHtmlLines(cfg.content_html)
       let cursorY = contentTop
       if (textLines.length > 0) {
@@ -608,12 +749,11 @@ function drawSubjectiveQuestions(
         cursorY += 1.0
       }
 
-      // Lines or essay grid
-      const style = cfg.style || 'lines'
-      if (style === 'lines') {
+      const style = cfg.style || 'line'
+      if (style === 'line' || style === 'lines') {
         const spacing = Math.max(4.5, Number(cfg.line_spacing) || 8.0)
         const maxLines = cfg.line_fill ? 999 : Math.max(0, Number(cfg.lines ?? 0))
-        ctx.strokeStyle = '#9ca3af'
+        ctx.strokeStyle = '#b3b3b3'
         ctx.lineWidth = 0.2
         let drawn = 0
         for (let ly = cursorY + spacing * 0.7; ly <= contentBottom && drawn < maxLines; ly += spacing) {
@@ -630,7 +770,7 @@ function drawSubjectiveQuestions(
         const cols = Math.max(1, Math.floor(availW / cell))
         const gridW = cols * cell
         const startX = r.x + (r.width - gridW) / 2
-        ctx.strokeStyle = standardV2 ? RED_SOFT : '#888'
+        ctx.strokeStyle = '#999999'
         ctx.lineWidth = 0.18
         for (let gy = cursorY; gy + cell <= contentBottom; gy += cell + rowGap) {
           ctx.strokeRect(startX, gy, gridW, cell)
@@ -643,7 +783,6 @@ function drawSubjectiveQuestions(
         }
       }
 
-      // Embedded question image if loaded
       if (cfg.image_asset_id && !cfg.is_auto_cont) {
         const img = options.assetImages?.get(cfg.image_asset_id)
         const box = cfg.image_box || {
@@ -685,10 +824,10 @@ function drawPrintNotes(ctx: CanvasRenderingContext2D, template: Template, page:
     const n: PrintNote = rawNote
     const lines = stripHtmlLines(n.html)
     ctx.fillStyle = INK
-    ctx.font = `600 ${fontMm}px ${fontStack}`
+    ctx.font = `400 ${fontMm}px ${fontStack}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'top'
-    let y = n.y + 0.8
+    let y = n.y + 0.5
     for (const para of lines) {
       const wrapped = wrapText(ctx, para, Math.max(8, n.width - 1))
       for (const line of wrapped) {
@@ -707,25 +846,29 @@ function drawForbiddenRegions(ctx: CanvasRenderingContext2D, template: Template,
   ctx.save()
   for (const raw of regions) {
     const r: Region = raw
-    ctx.fillStyle = '#f5f5f5'
-    ctx.fillRect(r.x, r.y, r.width, r.height)
-    ctx.strokeStyle = '#9ca3af'
-    ctx.lineWidth = 0.28
+    ctx.save()
+    ctx.strokeStyle = '#b3b3b3'
+    ctx.lineWidth = 0.15
+    ctx.setLineDash([2, 2])
     ctx.strokeRect(r.x, r.y, r.width, r.height)
-    // Diagonal cross lines
-    ctx.strokeStyle = '#d1d5db'
-    ctx.lineWidth = 0.2
+    ctx.setLineDash([])
+    ctx.strokeStyle = '#e0e0e0'
     ctx.beginPath()
-    ctx.moveTo(r.x, r.y)
-    ctx.lineTo(r.x + r.width, r.y + r.height)
-    ctx.moveTo(r.x + r.width, r.y)
-    ctx.lineTo(r.x, r.y + r.height)
+    ctx.moveTo(r.x, r.y); ctx.lineTo(r.x + r.width, r.y + r.height)
+    ctx.moveTo(r.x + r.width, r.y); ctx.lineTo(r.x, r.y + r.height)
     ctx.stroke()
-    ctx.fillStyle = '#6b7280'
-    ctx.font = '600 3.2px "OMP Sans", "Microsoft YaHei", sans-serif'
+
+    const label = '该区域禁止答题'
+    const fontMm = Math.min(3.8, Math.max(2.2, (r.width - 4) / 8))
+    ctx.font = `400 ${fontMm}px "OMP Sans", "Microsoft YaHei", sans-serif`
+    const lw = ctx.measureText(label).width
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(r.x + r.width / 2 - lw / 2 - 1.2, r.y + r.height / 2 - fontMm * 0.7, lw + 2.4, fontMm * 1.4)
+    ctx.fillStyle = '#595959'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText('请勿在此区域作答', r.x + r.width / 2, r.y + r.height / 2, Math.max(10, r.width - 4))
+    ctx.fillText(label, r.x + r.width / 2, r.y + r.height / 2)
+    ctx.restore()
   }
   ctx.restore()
 }
@@ -740,9 +883,8 @@ function drawOsdGuides(ctx: CanvasRenderingContext2D, template: Template, page: 
     ctx.strokeRect(col.left, col.top, col.width, SHEET_BODY_BOTTOM - col.top)
   }
   ctx.setLineDash([])
-  // OSD badge at top-left safe area
   const bits = encodePageBits(template, page)
-  const label = `OSD 实时识读层 · ${isV4(template) ? 'V4' : 'V3'} · ${template.paper} P${page}/${template.sides || 1} · 20b:${bits.join('')}`
+  const label = `OSD · ${template.paper} 第${page}/${template.sides || 1}面 · ${bits.join('')}`
   ctx.fillStyle = 'rgba(22, 119, 255, 0.9)'
   ctx.fillRect(14, 10.6, Math.min(130, label.length * 1.45 + 6), 3.6)
   ctx.fillStyle = '#ffffff'
@@ -777,7 +919,6 @@ export function renderSheetToCanvas(
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, widthMm, heightMm)
 
-  // Optional background asset
   const bgAssetId = template.background_assets?.[String(page)]
   if (bgAssetId) {
     const bgImg = options.assetImages?.get(bgAssetId)
@@ -787,29 +928,23 @@ export function renderSheetToCanvas(
     }
   }
 
-  // OMR marks & optical code
   if (isV4(template)) {
     drawV4Marks(ctx, template, page, widthMm, heightMm, !!options.showOsd)
   } else {
     drawLegacyMarks(ctx, widthMm, heightMm)
   }
 
-  // Column frames & header
-  drawColumnFrames(ctx, template, page)
   drawHeaderPanel(ctx, template, page)
-
-  // Forbidden regions, objective groups, subjective questions, notes
-  drawForbiddenRegions(ctx, template, page)
   drawObjectiveGroups(ctx, template, page, options)
   drawSubjectiveQuestions(ctx, template, page, options)
+  drawColumnFramesAndFooter(ctx, template, page)
+  drawForbiddenRegions(ctx, template, page)
   drawPrintNotes(ctx, template, page)
 
   if (options.showOsd) {
     drawOsdGuides(ctx, template, page)
   }
 
-  // Suppress unused import warning
-  void sheetBodyTop
   ctx.restore()
 }
 
