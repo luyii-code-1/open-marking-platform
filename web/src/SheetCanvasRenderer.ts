@@ -103,7 +103,7 @@ function hashFingerprintByte(id: string, revision: number): number {
   return (h >>> 0) & 0xff
 }
 
-function encodePageBits(template: Template, page: number): number[] {
+export function encodePageBits(template: Template, page: number): number[] {
   const pBit = template.paper === 'A3' ? 1 : 0
   const dBit = (template.sides || 1) >= 2 ? 1 : 0
   const pg = Math.max(0, Math.min(3, (page || 1) - 1))
@@ -120,7 +120,7 @@ function encodePageBits(template: Template, page: number): number[] {
   return [...payload, ...crc4(payload)]
 }
 
-function v4FiducialsMm(width: number, height: number): Array<{ id: string; x: number; y: number }> {
+export function v4FiducialsMm(width: number, height: number): Array<{ id: string; x: number; y: number }> {
   const yTop = 7.0
   const yBot = height - 5.5
   if (width >= 350) {
