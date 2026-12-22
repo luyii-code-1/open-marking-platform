@@ -370,11 +370,12 @@ export function Paper({
   }
 
   const [zoom, setZoom] = useState<number | null>(null)
+  const [fitMode, setFitMode] = useState<'width' | 'page'>('width')
   const scroll = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const inlineHostRef = useRef<HTMLDivElement>(null)
   const [stageWidthPx, setStageWidthPx] = useState(0)
-  const [fit, setFit] = useState(100)
+  const [fitPage, setFitPage] = useState(80)
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
@@ -391,39 +392,34 @@ export function Paper({
       if (!box) return
       const css = getComputedStyle(box)
       const w = box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-      const viewHeight = window.visualViewport?.height ?? window.innerHeight
-      const top = Math.max(0, box.getBoundingClientRect().top)
-      const remaining = top >= viewHeight ? viewHeight * 0.72 : viewHeight - top - 18
-      const available = Math.max(1, remaining - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom))
-      if (w > 0) setFit(Math.max(1, Math.min(125, Math.floor((available * width) / (height * w) * 100))))
+      const h = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
+      if (w > 0 && h > 0) {
+        setFitPage(Math.max(25, Math.min(100, Math.floor(((h * width) / (height * w)) * 100))))
+      }
     }
     const observer = new ResizeObserver(measure)
     observer.observe(box)
-    if (box.parentElement) observer.observe(box.parentElement)
     measure()
     window.addEventListener('resize', measure)
-    window.addEventListener('scroll', measure, true)
-    window.visualViewport?.addEventListener('resize', measure)
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', measure)
-      window.removeEventListener('scroll', measure, true)
-      window.visualViewport?.removeEventListener('resize', measure)
     }
   }, [width, height])
 
-  const scale = zoom ?? fit
+  const defaultWidthScale = value.paper === 'A3' ? 96 : 86
+  const scale = zoom ?? (fitMode === 'width' ? defaultWidthScale : fitPage)
   useEffect(() => {
     const box = scroll.current
     if (!box) return
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
-      setZoom(cur => Math.max(20, Math.min(300, (cur ?? fit) + (event.deltaY < 0 ? 10 : -10))))
+      setZoom(cur => Math.max(25, Math.min(300, (cur ?? (fitMode === 'width' ? defaultWidthScale : fitPage)) + (event.deltaY < 0 ? 10 : -10))))
     }
     box.addEventListener('wheel', onWheel, { passive: false })
     return () => box.removeEventListener('wheel', onWheel)
-  }, [fit])
+  }, [fitMode, fitPage, defaultWidthScale])
   const [selectedForbidden, setSelectedForbidden] = useState<number | null>(null)
   const [multiIds, setMultiIds] = useState<string[]>([])
   const [groupOffset, setGroupOffset] = useState<{ dx: number; dy: number } | null>(null)
@@ -1051,11 +1047,28 @@ export function Paper({
     <div className="paper-canvas-shell">
       <div className="paper-toolbar-row">
         <Space size={6} wrap>
-          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 10} onClick={() => setZoom(Math.max(10, scale - 10))}>
+          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 25} onClick={() => setZoom(Math.max(25, scale - 10))}>
             缩小
           </Button>
-          <Button size="small" type={zoom === null ? 'primary' : 'default'} onClick={() => setZoom(null)}>
-            适合屏幕
+          <Button
+            size="small"
+            type={zoom === null && fitMode === 'width' ? 'primary' : 'default'}
+            onClick={() => {
+              setZoom(null)
+              setFitMode('width')
+            }}
+          >
+            适合宽度
+          </Button>
+          <Button
+            size="small"
+            type={zoom === null && fitMode === 'page' ? 'primary' : 'default'}
+            onClick={() => {
+              setZoom(null)
+              setFitMode('page')
+            }}
+          >
+            整页
           </Button>
           <Tooltip title="点击恢复 100%（支持 Ctrl+滚轮缩放）">
             <Button size="small" onClick={() => setZoom(100)}>
@@ -1128,45 +1141,28 @@ export function Paper({
       </div>
 
       {editorBox && (
-        <div className="paper-edit-bar">
-          <div className="paper-edit-bar-head">
-            <div className="paper-edit-bar-title">
-              <strong>{editNote ? '版面文字' : `${promptLabel}文字排版`}</strong>
-              <span className="paper-edit-meta">直接点击纸面输入，点空白处自动落定</span>
-            </div>
-            <Space size={6}>
-              <Button size="small" icon={expandedEditor ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setExpandedEditor(v => !v)}>
-                {expandedEditor ? '回到纸面' : '放大编辑'}
+        <div className="paper-edit-bar is-compact">
+          <div className="paper-edit-compact-row">
+            {!expandedEditor && <div className="paper-edit-tools-slot" ref={setToolsHost} />}
+            <Space size={6} className="paper-edit-compact-actions">
+              {editNote && onNoteUpdate && (
+                <Tooltip title={isOverlayNote(editNote) ? '叠加态：置于最顶层可覆盖' : '独立占位：排版避让此文字框'}>
+                  <Space size={4}>
+                    <Switch
+                      size="small"
+                      aria-label="版面文字叠加态"
+                      checked={isOverlayNote(editNote)}
+                      onChange={overlay => onNoteUpdate(editNote.id, { overlay })}
+                    />
+                    <span className="paper-edit-meta">叠加</span>
+                  </Space>
+                </Tooltip>
+              )}
+              <Button size="small" type="text" icon={expandedEditor ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setExpandedEditor(v => !v)}>
+                {expandedEditor ? '回纸面' : '放大'}
               </Button>
             </Space>
           </div>
-          {editNote && onNoteUpdate && (
-            <div className="paper-edit-bar-note">
-              <Switch
-                size="small"
-                aria-label="版面文字叠加态"
-                checked={isOverlayNote(editNote)}
-                onChange={overlay => onNoteUpdate(editNote.id, { overlay })}
-              />
-              <span className="paper-edit-meta">
-                {isOverlayNote(editNote) ? '叠加态（默认）：置于最顶层，可拖到任意位置覆盖且不影响答题区' : '独立占位：自动排版避让此文字框，碰撞时提示重叠'}
-              </span>
-            </div>
-          )}
-          {!editNote && editQ && !editQ.parts && !editQ.print_parts && onApplyMeta && editing && (
-            <div className="paper-edit-bar-note">
-              <span className="paper-edit-meta">本区说明文字</span>
-              <Input
-                size="small"
-                allowClear
-                maxLength={500}
-                placeholder="可选，直接显示在当前答题区顶部（如：本小题满分12分）"
-                value={prompt?.note || ''}
-                onChange={e => onApplyMeta(editing, { note: e.target.value })}
-              />
-            </div>
-          )}
-          {!expandedEditor && <div ref={setToolsHost} />}
         </div>
       )}
 

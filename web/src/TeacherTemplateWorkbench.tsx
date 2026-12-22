@@ -87,6 +87,7 @@ export function TeacherTemplateWorkbench({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [addSubOpen, setAddSubOpen] = useState(false)
   const [wideConfig, setWideConfig] = useState(false)
+  const [collapsedConfig, setCollapsedConfig] = useState(false)
   const [mergeIds, setMergeIds] = useState<string[]>([])
   const [editing, setEditing] = useState<TextTarget | null>(null)
   const [noteId, setNoteId] = useState('')
@@ -1029,7 +1030,7 @@ export function TeacherTemplateWorkbench({
           settings={id => select(id, true)}
         />
       ) : (
-      <div className={`template-workbench${wideConfig ? ' is-wide-config' : ''}`}>
+      <div className={`template-workbench${collapsedConfig ? ' is-collapsed-config' : wideConfig ? ' is-wide-config' : ''}`}>
         <Card className="template-config">
           <Tabs
             tabBarGutter={12}
@@ -1222,7 +1223,14 @@ export function TeacherTemplateWorkbench({
 
         <Card
           className="template-preview"
-          title={pane === 'notes' ? '文字排版网格' : '题卡画布'}
+          title={
+            <Space size={8}>
+              <Button size="small" type="text" onClick={() => setCollapsedConfig(v => !v)}>
+                {collapsedConfig ? '展开左侧面板' : '收起面板'}
+              </Button>
+              <span>{pane === 'notes' ? '文字排版网格' : '题卡画布'}</span>
+            </Space>
+          }
           extra={
             <Space wrap>
               <Radio.Group

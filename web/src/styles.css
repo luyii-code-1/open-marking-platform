@@ -270,29 +270,32 @@
 .marking-selectors[hidden]{display:none}
 @media(max-width:700px){.review-fullscreen{padding:8px}}
 
-.template-fullscreen{padding:8px 12px;min-height:100vh;background:var(--bg,#f5f7fa)}
-.template-context{display:flex;align-items:center;gap:10px;margin-bottom:6px;min-height:32px;flex-wrap:wrap;flex-shrink:0}
-.template-design-page .template-action-bar,.teacher-template-design-page .template-action-bar{flex-shrink:0;box-shadow:0 1px 4px rgba(15,23,42,.04)}
-.template-design-page .template-action-bar>.ant-card-body,.teacher-template-design-page .template-action-bar>.ant-card-body{padding:8px 12px}
-.template-design-page .template-workbench,.teacher-template-design-page .template-workbench{grid-template-columns:minmax(408px,460px) minmax(0,1fr);gap:10px}
-.template-design-page .template-workbench.is-wide-config,.teacher-template-design-page .template-workbench.is-wide-config{grid-template-columns:minmax(520px,600px) minmax(0,1fr)}
-@media(max-width:1200px){.template-design-page .template-workbench.is-wide-config,.teacher-template-design-page .template-workbench.is-wide-config{grid-template-columns:minmax(400px,460px) minmax(0,1fr)}}
+.template-fullscreen{padding:0;min-height:100vh;background:var(--bg,#f1f5f9)}
+.template-context{display:flex;align-items:center;gap:10px;margin:0;padding:6px 14px 0;min-height:30px;flex-wrap:wrap;flex-shrink:0}
+.template-design-page .template-action-bar,.teacher-template-design-page .template-action-bar{flex-shrink:0;border-radius:0!important;border-inline:0!important;border-top:0!important;box-shadow:none}
+.template-design-page .template-action-bar>.ant-card-body,.teacher-template-design-page .template-action-bar>.ant-card-body{padding:6px 14px}
+.template-design-page .template-workbench,.teacher-template-design-page .template-workbench{grid-template-columns:368px minmax(0,1fr);gap:0}
+.template-design-page .template-workbench.is-wide-config,.teacher-template-design-page .template-workbench.is-wide-config{grid-template-columns:496px minmax(0,1fr)}
+.template-design-page .template-workbench.is-collapsed-config,.teacher-template-design-page .template-workbench.is-collapsed-config{grid-template-columns:minmax(0,1fr)}
+.template-design-page .template-workbench.is-collapsed-config .template-config,.teacher-template-design-page .template-workbench.is-collapsed-config .template-config{display:none!important}
+@media(max-width:1200px){.template-design-page .template-workbench.is-wide-config,.teacher-template-design-page .template-workbench.is-wide-config{grid-template-columns:380px minmax(0,1fr)}}
 @media(min-width:1001px){
   .template-fullscreen:has(.template-workbench){height:100dvh;overflow:hidden;display:flex;flex-direction:column}
   .template-design-page:has(.template-workbench){flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-  .template-design-page:has(.template-workbench) .template-workspace{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
-  .teacher-template-design-page:has(.template-workbench){height:calc(100dvh - 76px);min-height:540px;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+  .template-design-page:has(.template-workbench) .template-workspace{flex:1;min-height:0;display:flex;flex-direction:column;gap:0;overflow:hidden}
+  .teacher-template-design-page:has(.template-workbench){position:fixed;inset:0;z-index:45;height:100dvh;width:100vw;padding:0;background:var(--bg,#f1f5f9);display:flex;flex-direction:column;gap:0;overflow:hidden}
   .template-design-page:has(.template-workbench) .template-workbench,.teacher-template-design-page:has(.template-workbench) .template-workbench{flex:1;min-height:0;align-items:stretch}
-  .template-design-page:has(.template-workbench) .template-config,.teacher-template-design-page:has(.template-workbench) .template-config{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
-  .template-design-page:has(.template-workbench) .template-config>.ant-card-body,.teacher-template-design-page:has(.template-workbench) .template-config>.ant-card-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .template-design-page:has(.template-workbench) .template-config,.teacher-template-design-page:has(.template-workbench) .template-config{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;border-radius:0!important;border-top:0!important;border-bottom:0!important;border-left:0!important}
+  .template-design-page:has(.template-workbench) .template-config>.ant-card-body,.teacher-template-design-page:has(.template-workbench) .template-config>.ant-card-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:8px 10px}
   .template-design-page:has(.template-workbench) .template-config .ant-tabs,.teacher-template-design-page:has(.template-workbench) .template-config .ant-tabs{flex:1;min-height:0;display:flex;flex-direction:column}
-  .template-design-page:has(.template-workbench) .template-config .ant-tabs-nav,.teacher-template-design-page:has(.template-workbench) .template-config .ant-tabs-nav{flex-shrink:0}
+  .template-design-page:has(.template-workbench) .template-config .ant-tabs-nav,.teacher-template-design-page:has(.template-workbench) .template-config .ant-tabs-nav{flex-shrink:0;margin-bottom:8px}
   .template-design-page:has(.template-workbench) .template-config .ant-tabs-content-holder,.teacher-template-design-page:has(.template-workbench) .template-config .ant-tabs-content-holder{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;padding-right:4px}
-  .template-design-page:has(.template-workbench) .template-preview,.teacher-template-design-page:has(.template-workbench) .template-preview{position:static;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
-  .template-design-page:has(.template-workbench) .template-preview>.ant-card-head,.teacher-template-design-page:has(.template-workbench) .template-preview>.ant-card-head{flex-shrink:0}
-  .template-design-page:has(.template-workbench) .template-preview>.ant-card-body,.teacher-template-design-page:has(.template-workbench) .template-preview>.ant-card-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-  .template-design-page:has(.template-workbench) .paper-canvas-shell,.teacher-template-design-page:has(.template-workbench) .paper-canvas-shell{flex:1;min-height:0}
-  .template-design-page:has(.template-workbench) .template-preview .paper-scroll,.teacher-template-design-page:has(.template-workbench) .template-preview .paper-scroll{flex:1;min-height:0;max-height:none;overflow:auto}
+  .template-design-page:has(.template-workbench) .template-preview,.teacher-template-design-page:has(.template-workbench) .template-preview{position:static;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;border-radius:0!important;border:0!important;background:transparent}
+  .template-design-page:has(.template-workbench) .template-preview>.ant-card-head,.teacher-template-design-page:has(.template-workbench) .template-preview>.ant-card-head{flex-shrink:0;min-height:38px;padding:0 12px;background:var(--surface,#fff);border-bottom:1px solid var(--border-subtle,#e5e7eb)}
+  .template-design-page:has(.template-workbench) .template-preview>.ant-card-body,.teacher-template-design-page:has(.template-workbench) .template-preview>.ant-card-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:0}
+  .template-design-page:has(.template-workbench) .paper-canvas-shell,.teacher-template-design-page:has(.template-workbench) .paper-canvas-shell{flex:1;min-height:0;gap:0}
+  .template-design-page:has(.template-workbench) .paper-toolbar-row,.teacher-template-design-page:has(.template-workbench) .paper-toolbar-row{padding:5px 12px;background:var(--surface,#fff);border-bottom:1px solid var(--border-subtle,#e5e7eb)}
+  .template-design-page:has(.template-workbench) .template-preview .paper-scroll,.teacher-template-design-page:has(.template-workbench) .template-preview .paper-scroll{flex:1;min-height:0;max-height:none;overflow:auto;padding:16px 20px 32px;background:#e5e9f0}
 }
 @media(max-width:1000px){.template-design-page .template-workbench,.teacher-template-design-page .template-workbench{grid-template-columns:1fr}.template-design-page .template-preview,.teacher-template-design-page .template-preview{position:static}.template-fullscreen{padding:16px}}
 
@@ -442,6 +445,10 @@
 .paper-html-measure{min-height:0!important;height:auto!important;border:0!important;padding:0!important;margin:0!important;overflow:visible!important}
 .paper-html-measure p{margin:0 0 3pt}
 .paper-html-measure p:last-child,.paper-html-measure div:last-child{margin-bottom:0}
+.paper-edit-bar.is-compact{padding:4px 12px;background:var(--surface,#fff);border-bottom:1px solid var(--border-subtle,#e5e7eb);border-radius:0}
+.paper-edit-compact-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.paper-edit-tools-slot{flex:1;min-width:0}
+.paper-edit-compact-actions{flex-shrink:0}
 .paper-edit-bar-note{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
 .paper-edit-bar-note .ant-input-affix-wrapper{flex:1;min-width:180px}
 .note-overlay-box{display:grid;gap:4px;padding:8px 10px;border:1px solid #d3adf7;border-radius:8px;background:#f9f0ff}

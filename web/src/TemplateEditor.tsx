@@ -73,6 +73,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
   const [value, setValue] = useState<Template>(() => emptyTemplate(groupId, statistics)), [questionId, setQuestionId] = useState(''), [selectedGroupId, setSelectedGroupId] = useState(''), [page, setPage] = useState(1), [draw, setDraw] = useState(false)
   const [saveAction, setSaveAction] = useState(''), [dirty, setDirty] = useState(false), [pane, setPane] = useState('setup'), [settingsOpen, setSettingsOpen] = useState(false)
   const [wideConfig, setWideConfig] = useState(false)
+  const [collapsedConfig, setCollapsedConfig] = useState(false)
   const [forbiddenMode,setForbiddenMode]=useState(false)
   const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false)
   const [specialDrawerOpen, setSpecialDrawerOpen] = useState(false)
@@ -868,7 +869,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
       readOnly={readOnly} change={patch => { if (saver.value.id === value.id) change(patch) }}
       flush={() => saver.value.id === value.id ? flushWithLatest() : Promise.reject(new Error('版式已切换'))}
       settings={id => select(id, true)} onCalibrationPendingChange={setCalibrationPending}
-      persistAiDraft={persistAiDraft} acceptAiDraft={acceptAiDraft} /> : <div className={`template-workbench${wideConfig ? ' is-wide-config' : ''}`}>
+      persistAiDraft={persistAiDraft} acceptAiDraft={acceptAiDraft} /> : <div className={`template-workbench${collapsedConfig ? ' is-collapsed-config' : wideConfig ? ' is-wide-config' : ''}`}>
       <Card className="template-config"><Tabs tabBarGutter={12} activeKey={pane} onChange={key=>{setEditing(null);setPane(key);setForbiddenMode(false);setDraw(false);if(key==='subjective'&&question?.type!=='subjective')setQuestionId(subjective[0]?.id||'')}} tabBarExtraContent={{ right: <Button size="small" type="text" icon={wideConfig ? <ShrinkOutlined /> : <ExpandAltOutlined />} onClick={() => setWideConfig(v => !v)}>{wideConfig ? '常规栏' : '加宽面板'}</Button> }} items={[
         { key: 'setup', label: statistics ? '基础设置' : '底版', children: setup },
         { key: 'layout', label: '版面', children: <TemplateLayoutPanel value={value} disabled={editDisabled} statistics={statistics} onChange={patch => change(patch)} /> },
@@ -923,7 +924,7 @@ export function TemplateEditor({ groupId, subjectName, statistics = false, versi
           </>}
         </div>}
       ]} /></Card>
-      <Card className="template-preview" title={pane==='notes'?'文字排版网格':'题卡画布'} extra={<Space wrap><Radio.Group size="small" value={page} onChange={event => {setEditing(null);setPage(event.target.value)}} options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))} />{!editDisabled && pane!=='notes' && pane!=='objective' && pane!=='answers' && pane!=='special' && pane!=='layout' && <Radio.Group size="small" value={forbiddenMode?'forbidden':draw?'draw':'move'} onChange={event=>{setEditing(null);setForbiddenMode(event.target.value==='forbidden');setDraw(event.target.value==='draw')}} options={[{label:'移动位置',value:'move'},...(pane==='subjective'?[{label:'框选题区',value:'draw'}]:[]),...(pane==='setup'?[{label:'禁答区',value:'forbidden'}]:[])]} />}</Space>}>
+      <Card className="template-preview" title={<Space size={8}><Button size="small" type="text" onClick={() => setCollapsedConfig(v => !v)}>{collapsedConfig ? '展开左侧面板' : '收起面板'}</Button><span>{pane==='notes'?'文字排版网格':'题卡画布'}</span></Space>} extra={<Space wrap><Radio.Group size="small" value={page} onChange={event => {setEditing(null);setPage(event.target.value)}} options={Array.from({ length: value.sides }, (_, i) => ({ label: i === 0 ? '正面' : '背面', value: i + 1 }))} />{!editDisabled && pane!=='notes' && pane!=='objective' && pane!=='answers' && pane!=='special' && pane!=='layout' && <Radio.Group size="small" value={forbiddenMode?'forbidden':draw?'draw':'move'} onChange={event=>{setEditing(null);setForbiddenMode(event.target.value==='forbidden');setDraw(event.target.value==='draw')}} options={[{label:'移动位置',value:'move'},...(pane==='subjective'?[{label:'框选题区',value:'draw'}]:[]),...(pane==='setup'?[{label:'禁答区',value:'forbidden'}]:[])]} />}</Space>}>
         <Paper editing={editing} onEdit={editText} onTextChange={updateText} onApplyMeta={updateTextMeta} noteMode={pane==='notes'} bgMode={pane==='setup'&&!forbiddenMode} selectedNote={noteId} onNoteSelect={id=>{setNoteId(id);const n=notes.find(item=>item.id===id);if(n)setPage(n.page)}} onNoteRegion={(region,id)=>{
           if(id){change({print_notes:notes.map(n=>n.id===id?{...n,...region}:n)});return}
           const added={...region,id:crypto.randomUUID(),html:'',overlay:true}
