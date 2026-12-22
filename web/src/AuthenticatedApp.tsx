@@ -8,7 +8,7 @@ import { Button } from './Button'
 import { Brand } from './Brand'
 import { request, type User } from './api'
 import { confirmLeaving, type useNavigation } from './useNavigation'
-import { trafficView, lessonPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath } from './examNavigation'
+import { trafficView, lessonPath, markingPath, scannerPath } from './examNavigation'
 import { ReviewWorkspace } from './ReviewWorkspace'
 import { RealtimeStatus } from './RealtimeStatus'
 import { MaintenanceBanner } from './MaintenanceBanner'
@@ -24,12 +24,11 @@ import './styles.css'
 const { Text } = Typography
 const ExamReviewProgress = loadPage(() => import('./ReviewMonitor').then(m => ({ default: m.ExamReviewProgress })))
 const SiteTraffic = loadPage(() => import('./SiteTraffic'))
-const PaperWorkbench = loadPage(() => import('./PaperWorkbench'))
+const ExceptionCorrectionCenter = loadPage(() => import('./ExceptionCorrectionCenter'))
 const Dashboard = loadPage(() => import('./Dashboard').then(module => ({ default: module.Dashboard })))
 const Exams = loadPage(() => import('./Exams').then(module => ({ default: module.Exams })))
 const Marking = loadPage(() => import('./Marking').then(module => ({ default: module.Marking })))
 const ReviewTasks = loadPage(() => import('./ReviewTasks').then(module => ({ default: module.ReviewTasks })))
-const Exceptions = loadPage(() => import('./Exceptions').then(module => ({ default: module.Exceptions })))
 const Results = loadPage(() => import('./Results').then(module => ({ default: module.Results })))
 const PaperLesson = loadPage(() => import('./PaperLesson').then(module => ({ default: module.PaperLesson })))
 const Conversions = loadPage(() => import('./Conversions').then(module => ({ default: module.Conversions })))
@@ -68,11 +67,17 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         <SiteTraffic view={trafficView(location.section)} onView={view => navigate('#/site-traffic/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
     </>
   }
-  if (location.page === 'paper-workbench') {
-    if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 答题卡异常与纠错工作台" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
+  if (location.page === 'paper-workbench' || location.page === 'exceptions' || location.page === 'objective-review') {
+    if (user.role !== 'admin' || offlineAccess) return <main className="screen-center"><Alert type="warning" showIcon message="仅系统管理员可访问 异常与纠错工作台" action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>
+    const initialMode = location.page === 'paper-workbench'
+      ? 'workbench'
+      : location.page === 'objective-review' || location.exceptionTab === 'objective'
+        ? 'objective'
+        : 'anomalies'
     return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
       <MaintenanceBanner onOpenSettings={openMaintenanceSettings} />
-      <PaperWorkbench
+      <ExceptionCorrectionCenter
+        initialMode={initialMode}
         initialProjectId={location.projectId}
         initialGroupId={location.groupId}
         initialSubmissionId={location.submissionId}
@@ -82,13 +87,10 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         initialBatchId={location.workbench?.batchId}
         initialView={location.workbench?.view}
         returnHash={location.workbench?.returnHash}
+        onNavigate={(hash, replace) => navigate(hash, replace)}
         onExit={target => {
           if (window.parent !== window) window.parent.postMessage({ type: 'omp-paper-workbench-close' }, window.location.origin)
-          else navigate(target && target.startsWith('#/') ? target : '#/exceptions')
-        }}
-        onSyncUrl={next => {
-          const nextHash = paperWorkbenchPath(next)
-          if (window.location.hash !== nextHash) navigate(nextHash, true)
+          else navigate(target && target.startsWith('#/') ? target : '#/dashboard')
         }}
       />
     </>
@@ -98,7 +100,7 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
     { type: 'group' as const, key: 'work', label: '考试工作', children: [
       ...(management ? [{key:'scanner',icon:<ScanOutlined/>,label:'扫描台'},{ key: 'exams', icon: <BookOutlined />, label: '考试项目' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '教师制卡审核' }] : []),
       ...(!management ? [{ key: 'marking', icon: <AuditOutlined />, label: '阅卷中心' },{ key: 'lesson', icon: <ReadOutlined />, label: '讲评试卷' },{ key: 'teacher-templates', icon: <BookOutlined />, label: '制卡中心' }] : []),
-      ...(management ? [{ key: 'exceptions', icon: <FileSearchOutlined />, label: '异常核查' }, { key: 'paper-workbench', icon: <ScanOutlined />, label: '答题卡纠错台' }] : []),
+      ...(management && user.role === 'admin' ? [{ key: 'paper-workbench', icon: <FileSearchOutlined />, label: '异常与纠错台' }] : []),
       { key: 'results', icon: <BarChartOutlined />, label: '成绩总览' },
       ...(management && user.role==='admin' ? [{key:'conversions',icon:<ReadOutlined/>,label:'赋分方案'}] : []),
     ] },
@@ -146,14 +148,6 @@ function Workspace({ user, authToken, offlineAccess, management, page, location,
         {page === 'teacher-templates' && <TeacherTemplates management={management} initialTemplateId={location.templateId} onNavigate={hash => navigate(hash)} />}
         {page === 'marking' && <ReviewTasks projectId={location.projectId} filter={reviewFilter} onFilter={setReviewFilter}
           onProject={id=>navigate(markingPath(id))} onOpen={(tid,qid)=>navigate(markingPath(location.projectId,tid,qid))}/>}
-        {page === 'exceptions' && (
-          <Exceptions
-            initialTab={location.exceptionTab}
-            initialGroupId={location.groupId}
-            initialSubmissionId={location.submissionId}
-            onTabChange={tab => navigate(tab === 'objective' ? objectiveReviewPath(location.groupId) : '#/exceptions', true)}
-          />
-        )}
         {page === 'results' && <Results admin={management} teacher={user.role === 'teacher'} navigation={{location, navigate}} />}
         {page === 'lesson' && !management && <PaperLesson initial={location.lessonScope ?? {}} onScopeChange={scope => navigate(lessonPath(scope), true)} />}
         {page === 'conversions' && management && (user.role === 'admin'

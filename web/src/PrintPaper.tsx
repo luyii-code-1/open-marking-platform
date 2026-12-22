@@ -1,8 +1,9 @@
 import { CompressOutlined, ExpandOutlined, WarningOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Input, Modal, Popover, Space, Switch, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Input, Modal, Popover, Segmented, Space, Switch, Tag, Tooltip, Typography } from 'antd'
 import { Button } from './Button'
-import { ApiError, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
+import { ApiError, requestBlob, requestBlobWithHeaders, type ImageBox, type ObjectiveGroup, type PrintNote, type Region, type Template } from './api'
+import { collectTemplateAssetIds, renderSheetToCanvas } from './SheetCanvasRenderer'
 import { RichEditor } from './RichEditor'
 import { choiceCenters, compactChoice, formatQuestionRanges } from './objectiveLayout'
 import { analyzeTemplateConflicts, type TemplateConflict } from './sheetConflicts'
@@ -409,6 +410,13 @@ export function Paper({
   const [optimisticCover, setOptimisticCover] = useState<{ origin: Region; target: Region; label: string; key: string } | null>(null)
   const moveRaf = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ url: string; paper: string; page: number; key: string } | null>(null)
+  const [renderMode, setRenderMode] = useState<'canvas' | 'print'>('canvas')
+  const [showOsd, setShowOsd] = useState(false)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const assetImagesRef = useRef<Map<string, HTMLImageElement>>(new Map())
+  const assetBlobUrlsRef = useRef<Map<string, string>>(new Map())
+  const [assetTick, setAssetTick] = useState(0)
+  const useRealtimeCanvas = renderMode === 'canvas' && !value.external_sheet
   const [previewWarnings, setPreviewWarnings] = useState<string[]>([])
   const [error, setError] = useState('')
   const [retrying, setRetrying] = useState(false)
@@ -439,6 +447,54 @@ export function Paper({
   }
 
   useEffect(() => {
+    return () => {
+      assetBlobUrlsRef.current.forEach(url => URL.revokeObjectURL(url))
+      assetBlobUrlsRef.current.clear()
+      assetImagesRef.current.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!useRealtimeCanvas) return
+    const needed = collectTemplateAssetIds(value, page)
+    let cancelled = false
+    for (const id of needed) {
+      if (assetImagesRef.current.has(id)) continue
+      void requestBlob(`/assets/${encodeURIComponent(id)}`)
+        .then(blob => {
+          if (cancelled) return
+          const url = URL.createObjectURL(blob)
+          const img = new Image()
+          img.onload = () => {
+            if (!cancelled) setAssetTick(t => t + 1)
+          }
+          img.src = url
+          assetBlobUrlsRef.current.set(id, url)
+          assetImagesRef.current.set(id, img)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [useRealtimeCanvas, value, page])
+
+  useEffect(() => {
+    if (!useRealtimeCanvas || !canvasRef.current) return
+    renderSheetToCanvas(canvasRef.current, value, page, {
+      showOsd,
+      answerMode,
+      assetImages: assetImagesRef.current,
+    })
+  }, [useRealtimeCanvas, value, page, showOsd, answerMode, assetTick])
+
+  useEffect(() => {
+    if (useRealtimeCanvas) {
+      setError('')
+      setRetrying(false)
+      setOptimisticCover(null)
+      return
+    }
     const cached = previewCache.current.get(key)
     if (cached) {
       previewCache.current.delete(key)
@@ -502,11 +558,11 @@ export function Paper({
       for (const id of timers) window.clearTimeout(id)
       activeAbort?.abort()
     }
-  }, [payload, page, key, retry, value.paper])
+  }, [useRealtimeCanvas, payload, page, key, retry, value.paper])
 
   // Silently prefetch the opposite side when idle on 2-sided sheets for instant page flips
   useEffect(() => {
-    if (value.sides !== 2 || !preview || preview.key !== key || error || retrying || start.current !== null) return
+    if (useRealtimeCanvas || value.sides !== 2 || !preview || preview.key !== key || error || retrying || start.current !== null) return
     const otherPage = page === 1 ? 2 : 1
     const otherKey = `${otherPage}:${payload}`
     if (previewCache.current.has(otherKey)) return
@@ -977,7 +1033,7 @@ export function Paper({
             </Space>
           )}
         </Space>
-        {error ? (
+        {!useRealtimeCanvas && error ? (
           <Space size={6} wrap>
             <Typography.Text type="danger" style={{ fontSize: 12 }}>预览更新失败：{error}</Typography.Text>
             <Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>
@@ -986,14 +1042,37 @@ export function Paper({
             )}
           </Space>
         ) : (
-          <Space size={6} wrap>
-            {previewWarnings.length > 0 && (
+          <Space size={8} wrap>
+            {!value.external_sheet && (
+              <Segmented
+                size="small"
+                value={renderMode}
+                onChange={v => setRenderMode(v as 'canvas' | 'print')}
+                options={[
+                  { label: '实时编辑', value: 'canvas' },
+                  { label: '印刷校验', value: 'print' },
+                ]}
+              />
+            )}
+            {useRealtimeCanvas && (
+              <Space size={4}>
+                <Switch size="small" checked={showOsd} onChange={setShowOsd} aria-label="开启实时 OSD 定位层" />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>OSD 定位层</Typography.Text>
+              </Space>
+            )}
+            {!useRealtimeCanvas && previewWarnings.length > 0 && (
               <Tooltip title={previewWarnings.join('；')}>
                 <Tag color="warning" style={{ marginInlineEnd: 0 }}>部分内容已降级预览</Tag>
               </Tooltip>
             )}
             <Typography.Text type="secondary" role="status" style={{ fontSize: 12 }}>
-              {retrying ? '预览重试中…' : pending ? '更新预览中…' : '预览已同步'}
+              {useRealtimeCanvas
+                ? `实时 Canvas · V${value.layout_version || 4}`
+                : retrying
+                  ? '预览重试中…'
+                  : pending
+                    ? '更新预览中…'
+                    : '印刷预览已同步'}
             </Typography.Text>
           </Space>
         )}
@@ -1071,16 +1150,39 @@ export function Paper({
         </Space>
       )}
 
-      <div ref={scroll} className={`paper-scroll${pending ? ' is-syncing' : ''}`}>
-        <svg
-          ref={svg}
-          tabIndex={0}
-          onDoubleClick={editAt}
-          onKeyDown={handleCanvasKeyDown}
-          style={{ width: `${scale}%`, minWidth: 0, marginInline: 'auto' }}
-          className={`paper-svg ${draw || forbiddenMode || noteMode ? 'drawing' : ''}`}
-          viewBox={`0 0 ${width} ${height}`}
-          aria-label={answerMode ? '点击选项或使用数字键设置标准答案' : '题卡打印预览与答题区域编辑'}
+      <div ref={scroll} className={`paper-scroll${!useRealtimeCanvas && pending ? ' is-syncing' : ''}`}>
+        <div
+          className="paper-stage"
+          style={{
+            position: 'relative',
+            width: `${scale}%`,
+            minWidth: 0,
+            marginInline: 'auto',
+          }}
+        >
+          {useRealtimeCanvas && (
+            <canvas
+              ref={canvasRef}
+              aria-hidden="true"
+              style={{
+                width: '100%',
+                height: 'auto',
+                display: 'block',
+                background: '#ffffff',
+                borderRadius: 2,
+                boxShadow: '0 2px 12px rgba(15, 23, 42, 0.08)',
+              }}
+            />
+          )}
+          <svg
+            ref={svg}
+            tabIndex={0}
+            onDoubleClick={editAt}
+            onKeyDown={handleCanvasKeyDown}
+            style={useRealtimeCanvas ? { position: 'absolute', inset: 0, width: '100%', height: '100%', minWidth: 0 } : { width: '100%', minWidth: 0, marginInline: 'auto', display: 'block' }}
+            className={`paper-svg ${draw || forbiddenMode || noteMode ? 'drawing' : ''}`}
+            viewBox={`0 0 ${width} ${height}`}
+            aria-label={answerMode ? '点击选项或使用数字键设置标准答案' : '题卡打印预览与答题区域编辑'}
           onPointerDown={e => {
             if (editorBox) return
             if (answerMode) {
@@ -1147,8 +1249,8 @@ export function Paper({
             setDragOrigin(null)
           }}
         >
-          <rect width={width} height={height} fill="white" />
-          {visible && <image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio="none" pointerEvents="none" />}
+          <rect width={width} height={height} fill={useRealtimeCanvas ? 'transparent' : 'white'} />
+          {!useRealtimeCanvas && visible && <image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio="none" pointerEvents="none" />}
 
           {bgMode && !readOnly && !forbiddenMode && !noteMode && !editorBox && value.background_assets?.[String(page)] && (() => {
             const box = value.background_boxes?.[String(page)] || { x: 0, y: 0, width, height }
@@ -1653,7 +1755,8 @@ export function Paper({
               )}
             </g>
           )}
-        </svg>
+          </svg>
+        </div>
       </div>
 
       {editorBox && editing && expandedEditor && (

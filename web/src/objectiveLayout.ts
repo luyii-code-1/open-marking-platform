@@ -364,7 +364,7 @@ export function createObjectiveGroup(
     group,
     template: {
       ...template,
-      layout_version: 3,
+      layout_version: 4,
       objective_groups: [...(template.objective_groups || []), group],
     },
   }
@@ -445,7 +445,7 @@ export function addQuestionsToGroup(
 
   const next = syncObjectiveGroups({
     ...base,
-    layout_version: 3,
+    layout_version: 4,
     questions: [...base.questions, ...created].sort((a, b) => compareQuestionNumbers(a.number, b.number)),
   })
   return {

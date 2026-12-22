@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import threading
 import time
 from uuid import UUID
 
@@ -13,6 +14,33 @@ from .scan_image_access import reference_for, signed_reference, URL_TTL
 
 KIND = 'ros-review-images'
 LIFETIME = 6 * 3600
+
+_inflight_guard = threading.Lock()
+_inflight_locks: dict[str, tuple[threading.Lock, int]] = {}
+
+
+def _acquire_inflight(identifier: str) -> threading.Lock:
+    with _inflight_guard:
+        entry = _inflight_locks.get(identifier)
+        if entry is None:
+            lock = threading.Lock()
+            _inflight_locks[identifier] = (lock, 1)
+            return lock
+        lock, count = entry
+        _inflight_locks[identifier] = (lock, count + 1)
+        return lock
+
+
+def _release_inflight(identifier: str) -> None:
+    with _inflight_guard:
+        entry = _inflight_locks.get(identifier)
+        if entry is None:
+            return
+        lock, count = entry
+        if count <= 1:
+            _inflight_locks.pop(identifier, None)
+        else:
+            _inflight_locks[identifier] = (lock, count - 1)
 
 
 def digest(data):
@@ -93,30 +121,51 @@ def render(row):
 
 def direct(row):
     identifier = crop_id(row)
-    with connect() as lock, lock.service_lock(_lock_id(identifier)) as acquired:
-        if not acquired:
-            return {}
-        ref = scan_reference(row['relative'], row['sha256'], row['project_id'])
-        with connect() as db:
-            cached = get(db, identifier, KIND)
-        if cached and cached.get('sha256') and cached['expires_at'] > time.time() + URL_TTL:
-            return signed_reference(cached)
-        if cached and cached.get('sha256'):
-            # Let the sweeper retire this key before generating a new lease.
-            return {}
-        provider = for_reference(ref)
-        data = render(row)
-        entry = {
-            'id': identifier,
-            'key': f"projects/{row['project_id']}/review-cache/{identifier}.png",
-            'backend': ref['backend'], 'location': ref['location'], 'connection_id': ref.get('connection_id'),
-            'expires_at': time.time() + LIFETIME,
-        }
-        _save_cache_entry(entry)
-        provider.put_bytes(entry['key'], data, 'image/png')
-        entry['sha256'] = digest(data)
-        _save_cache_entry(entry)
-        return signed_reference(entry)
+    # Lock-free fast path: reuse valid cached crop without acquiring DB service_lock.
+    with connect() as db:
+        cached = get(db, identifier, KIND)
+    if cached and cached.get('sha256') and cached['expires_at'] > time.time() + URL_TTL:
+        return signed_reference(cached)
+    if cached and cached.get('sha256'):
+        # Let the sweeper retire this key before generating a new lease.
+        return {}
+
+    local_lock = _acquire_inflight(identifier)
+    try:
+        with local_lock:
+            # Re-check after waiting for any concurrent in-process renderer.
+            with connect() as db:
+                cached = get(db, identifier, KIND)
+            if cached and cached.get('sha256') and cached['expires_at'] > time.time() + URL_TTL:
+                return signed_reference(cached)
+            if cached and cached.get('sha256'):
+                return {}
+
+            with connect() as lock, lock.service_lock(_lock_id(identifier)) as acquired:
+                if not acquired:
+                    return {}
+                ref = scan_reference(row['relative'], row['sha256'], row['project_id'])
+                with connect() as db:
+                    cached = get(db, identifier, KIND)
+                if cached and cached.get('sha256') and cached['expires_at'] > time.time() + URL_TTL:
+                    return signed_reference(cached)
+                if cached and cached.get('sha256'):
+                    return {}
+                provider = for_reference(ref)
+                data = render(row)
+                entry = {
+                    'id': identifier,
+                    'key': f"projects/{row['project_id']}/review-cache/{identifier}.png",
+                    'backend': ref['backend'], 'location': ref['location'], 'connection_id': ref.get('connection_id'),
+                    'expires_at': time.time() + LIFETIME,
+                }
+                _save_cache_entry(entry)
+                provider.put_bytes(entry['key'], data, 'image/png')
+                entry['sha256'] = digest(data)
+                _save_cache_entry(entry)
+                return signed_reference(entry)
+    finally:
+        _release_inflight(identifier)
 
 
 def _save_cache_entry(entry):

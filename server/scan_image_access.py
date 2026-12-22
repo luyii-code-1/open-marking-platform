@@ -1,9 +1,20 @@
 """Issue resource-scoped image grants and read the registered scan version."""
+from collections import OrderedDict
+import threading
+import time
 from fastapi import HTTPException
 from .db import find, get
 from .storage import for_reference
 
 URL_TTL = 120
+_SIGNED_CACHE_MAX = 4096
+_signed_cache_lock = threading.Lock()
+_signed_cache: OrderedDict[tuple, tuple[float, float, str]] = OrderedDict()
+
+
+def clear_signed_url_cache():
+    with _signed_cache_lock:
+        _signed_cache.clear()
 
 
 def ros_connection(db, project):
@@ -32,11 +43,37 @@ def reference_for(db, relative, digest, project_id, *, ros_only=False):
 def signed_reference(reference, *, expires=URL_TTL):
     if not reference:
         return {}
+    cache_key = (
+        reference.get('connection_id'),
+        reference.get('backend'),
+        reference.get('location'),
+        reference.get('key'),
+        reference.get('sha256'),
+        int(expires),
+    )
+    now = time.monotonic()
+    min_remaining = max(30.0, float(expires) * 0.5)
+    with _signed_cache_lock:
+        cached = _signed_cache.get(cache_key)
+        if cached:
+            expires_at, _, cached_url = cached
+            remaining = expires_at - now
+            if remaining >= min_remaining:
+                _signed_cache.move_to_end(cache_key)
+                return {'direct_url': cached_url, 'sha256': reference['sha256'], 'expires_in': max(1, int(remaining))}
+            _signed_cache.pop(cache_key, None)
     try:
         url = for_reference(reference).signed_url(reference['key'], expires=expires)
     except Exception:
         return {}
-    return {'direct_url': url, 'sha256': reference['sha256'], 'expires_in': expires} if url else {}
+    if not url:
+        return {}
+    with _signed_cache_lock:
+        _signed_cache[cache_key] = (now + float(expires), now, url)
+        _signed_cache.move_to_end(cache_key)
+        while len(_signed_cache) > _SIGNED_CACHE_MAX:
+            _signed_cache.popitem(last=False)
+    return {'direct_url': url, 'sha256': reference['sha256'], 'expires_in': expires}
 
 
 def page_grant(db, page, project_id):

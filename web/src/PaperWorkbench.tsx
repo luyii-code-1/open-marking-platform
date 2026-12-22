@@ -56,6 +56,7 @@ function readSavedWorkbenchZoom(): number {
 type WorkbenchView = 'pending' | 'admitted' | 'all'
 
 export type PaperWorkbenchProps = {
+  embedded?: boolean
   initialProjectId?: string
   initialGroupId?: string
   initialSheetKey?: string
@@ -247,6 +248,7 @@ function ZoomPanCanvas({
 }
 
 export function PaperWorkbench({
+  embedded = false,
   initialProjectId = '',
   initialGroupId = '',
   initialSheetKey = '',
@@ -819,15 +821,19 @@ export function PaperWorkbench({
   )
 
   return (
-    <main className="pw-fullscreen" aria-label="网页版答题卡异常与纠错工作台">
+    <main className={`pw-fullscreen${embedded ? ' is-embedded' : ''}`} aria-label="网页版答题卡异常与纠错工作台">
       <header className="pw-topbar">
         <Space wrap size={8}>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => onExit(returnHash)}>
-            返回
-          </Button>
-          <Typography.Text strong style={{ fontSize: 15 }}>
-            答题卡异常与易名纠错工作台
-          </Typography.Text>
+          {!embedded && (
+            <>
+              <Button icon={<ArrowLeftOutlined />} onClick={() => onExit(returnHash)}>
+                返回
+              </Button>
+              <Typography.Text strong style={{ fontSize: 15 }}>
+                答题卡异常与易名纠错工作台
+              </Typography.Text>
+            </>
+          )}
           <Select
             allowClear
             showSearch

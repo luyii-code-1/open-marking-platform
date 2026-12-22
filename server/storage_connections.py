@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -19,6 +20,21 @@ from .dependencies import admin,system_admin, require
 router=APIRouter(prefix='/api/v1')
 PUBLIC=('id','name','kind','endpoint','bucket','prefix','region','addressing','media_url','media_enabled','is_default','revision','last_test')
 
+_cache_lock=threading.Lock()
+_cipher_cache:tuple[str,int,int,Fernet]|None=None
+_config_cache:dict[str,tuple[float,dict]]={}
+_CONFIG_CACHE_TTL=15.0
+
+
+def invalidate_cache(identifier=None):
+    with _cache_lock:
+        if identifier is None:
+            _config_cache.clear()
+        else:
+            _config_cache.pop(identifier,None)
+    from . import scan_image_access
+    scan_image_access.clear_signed_url_cache()
+
 
 def default_connection_id(db):
     for item in objects(db,'storage-connections'):
@@ -28,6 +44,7 @@ def default_connection_id(db):
 
 
 def cipher(create=False):
+    global _cipher_cache
     directory=database.ROOT/'private';path=directory/'storage.key'
     if create:
         directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o700)
@@ -36,7 +53,16 @@ def cipher(create=False):
         except FileExistsError:pass
         else:
             with os.fdopen(fd,'wb') as stream:stream.write(Fernet.generate_key())
-    try:return Fernet(path.read_bytes())
+    try:
+        stat=path.stat()
+        key_id=str(path)
+        with _cache_lock:
+            if _cipher_cache and _cipher_cache[0]==key_id and _cipher_cache[1]==stat.st_mtime_ns and _cipher_cache[2]==stat.st_size:
+                return _cipher_cache[3]
+        instance=Fernet(path.read_bytes())
+        with _cache_lock:
+            _cipher_cache=(key_id,stat.st_mtime_ns,stat.st_size,instance)
+        return instance
     except (FileNotFoundError,ValueError):raise HTTPException(409,'存储凭据密钥不可用，请重新录入连接凭据')
 
 
@@ -45,12 +71,23 @@ def public(value):
 
 
 def config(identifier,connection=None):
+    now=time.monotonic()
     if connection is None:
+        with _cache_lock:
+            cached=_config_cache.get(identifier)
+            if cached and cached[0]>now:
+                return dict(cached[1])
         with connect() as db:value=require(db,identifier,'storage-connections')
     else:value=require(connection,identifier,'storage-connections')
     try:secret=json.loads(cipher().decrypt(value['credentials'].encode()))
     except (InvalidToken,KeyError):raise HTTPException(409,'存储凭据无法解密，请重新录入')
-    return {**value,**secret}
+    merged={**value,**secret}
+    if connection is None:
+        with _cache_lock:
+            if len(_config_cache)>=64:
+                _config_cache.clear()
+            _config_cache[identifier]=(now+_CONFIG_CACHE_TTL,merged)
+    return dict(merged)
 
 
 def clean_url(value,label,optional=False):
@@ -134,6 +171,7 @@ def save(body,current,identifier=None):
                 if other['id']!=result['id'] and other.get('is_default'):
                     other['is_default']=False
                     put(db,'storage-connections',other,current['id'])
+        invalidate_cache()
         return public(result)
 
 
@@ -150,6 +188,7 @@ def set_default(identifier:str,body:dict|None=None,current=Depends(system_admin)
                 if other['id']!=identifier and other.get('is_default'):
                     other['is_default']=False
                     put(db,'storage-connections',other,current['id'])
+        invalidate_cache()
         return public(target)
 
 
@@ -168,6 +207,7 @@ def remove(identifier:str,current=Depends(system_admin)):
         if _active_connection_assets(db,identifier) or find(db,'projects',storage_connection_id=identifier):raise HTTPException(409,'连接仍被考试项目或文件引用，请保留以便读取和清理')
         put(db,'storage-connection-events',{'connection_id':identifier,'action':'deleted'},current['id'])
         db.execute('UPDATE objects SET deleted=1 WHERE id=?',(identifier,))
+    invalidate_cache(identifier)
     return {'status':'deleted'}
 
 

@@ -91,7 +91,7 @@ export function ObjectiveEditor({
 
   function applySync(nextTemplate: Template) {
     const synced = syncObjectiveGroups(nextTemplate)
-    onChangeTemplate({ objective_groups: synced.objective_groups, questions: synced.questions, layout_version: 3 })
+    onChangeTemplate({ objective_groups: synced.objective_groups, questions: synced.questions, layout_version: 4 })
   }
 
   function updateGroup(groupId: string, patch: Partial<ObjectiveGroup>) {

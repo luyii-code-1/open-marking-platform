@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Card, Descriptions, Form, Input, InputNumber, List, Modal, Select, Space, Spin, Tabs, Tag, Typography, Upload } from 'antd'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, App, Card, Descriptions, Form, Input, InputNumber, List, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography, Upload } from 'antd'
 import { Table } from './DataTable'
 import { Button } from './Button'
 import { ErrorNotice } from './EntityTable'
 import { readConversionDeleteReturn, writeConversionDeleteReturn } from './ConversionWorkspace'
-import { examPath, unassignedGrade } from './examNavigation'
+import { examPath, examStatusMeta, unassignedGrade } from './examNavigation'
 import { ApiError, announceChanges, request, send, useResource, type Row } from './api'
 import { ConversionWorkbookImport } from './ConversionWorkbookImport'
 
@@ -65,6 +65,24 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
   const [paste, setPaste] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [json, setJson] = useState('')
+  const [showInactiveProjects, setShowInactiveProjects] = useState(false)
+
+  const projectMap = useMemo(() => new Map(projects.data.map(p => [p.id, p])), [projects.data])
+  const isInactiveProjectScheme = (row: Row) => {
+    if (!row.project_id) return false
+    const proj = projectMap.get(row.project_id)
+    if (!proj) return false
+    const status = proj.archived ? 'archived' : (proj.status || 'in_progress')
+    return status !== 'in_progress'
+  }
+  const hiddenCount = useMemo(
+    () => (projectId ? 0 : schemes.data.filter(isInactiveProjectScheme).length),
+    [projectId, schemes.data, projectMap],
+  )
+  const visibleSchemes = useMemo(() => {
+    if (projectId || showInactiveProjects) return schemes.data
+    return schemes.data.filter(row => !isInactiveProjectScheme(row))
+  }, [projectId, showInactiveProjects, schemes.data, projectMap])
 
   const busy = !!pending
   const mode = Form.useWatch('mode', form) || 'segments'
@@ -313,10 +331,23 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
       )}
       <Table
         rowKey="id"
-        dataSource={schemes.data}
+        dataSource={visibleSchemes}
         loading={schemes.loading}
         toolbar={
-          <Space>
+          <Space wrap>
+            {!projectId && (
+              <Space size={6}>
+                <Switch
+                  size="small"
+                  checked={showInactiveProjects}
+                  onChange={setShowInactiveProjects}
+                  aria-label="显示已完成或已归档考试的赋分方案"
+                />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  显示已完成/已归档考试方案{hiddenCount > 0 && !showInactiveProjects ? `（已隐藏 ${hiddenCount} 项）` : ''}
+                </Typography.Text>
+              </Space>
+            )}
             <Button onClick={reloadAll} loading={schemes.loading}>
               刷新
             </Button>
@@ -331,19 +362,32 @@ export function Conversions({ projectId, systemAdmin = false }: { projectId?: st
           </Space>
         }
         filterFields={[
-          { key: 'subject', label: '科目', options: [...new Set(schemes.data.map(row => String(row.subject_name || '通用')))].map(value => ({ value, label: value })),
+          { key: 'subject', label: '科目', options: [...new Set(visibleSchemes.map(row => String(row.subject_name || '通用')))].map(value => ({ value, label: value })),
             values: row => [String(row.subject_name || '通用')] },
           {
             key: 'project',
             label: '来源考试',
-            options: projects.data.filter(p => p.category !== 'statistics').map(p => ({ value: p.id, label: p.name })),
+            options: projects.data
+              .filter(p => p.category !== 'statistics' && (showInactiveProjects || (!p.archived && (p.status || 'in_progress') === 'in_progress')))
+              .map(p => ({ value: p.id, label: p.name })),
             values: r => (r.project_id ? [r.project_id] : []),
           },
         ]}
         columns={[
           {
             title: '来源考试',
-            render: (_, r) => <Tag color={r.project_id ? 'blue' : 'default'}>{projects.data.find(p => p.id === r.project_id)?.name || '通用模板'}</Tag>,
+            render: (_, r) => {
+              const proj = r.project_id ? projectMap.get(r.project_id) : undefined
+              if (!proj) return <Tag>通用模板</Tag>
+              const statusKey = proj.archived ? 'archived' : (proj.status || 'in_progress')
+              const meta = examStatusMeta(statusKey)
+              return (
+                <Space size={4} wrap>
+                  <Tag color="blue" style={{ marginInlineEnd: 0 }}>{proj.name}</Tag>
+                  <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+                </Space>
+              )
+            },
           },
           { title: '名称', dataIndex: 'name' },
           { title: '科目', render: (_, row) => row.subject_name || '通用' },

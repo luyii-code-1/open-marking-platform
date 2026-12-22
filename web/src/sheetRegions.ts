@@ -47,7 +47,9 @@ export function subjectiveRichTopPadMm(contentHtml: string | undefined, fontSize
 }
 
 export function sheetBodyTop(template: Template, page: number, panel: number) {
-  if ((template.layout_version || 2) >= 3 && (page !== 1 || panel !== 0)) return 35
+  const lv = template.layout_version || 2
+  if (lv >= 4 && (page !== 1 || panel !== 0)) return 18
+  if (lv >= 3 && (page !== 1 || panel !== 0)) return 35
   return template.statistics_layout === 1 && template.candidate_enabled === false ? 44 : 100
 }
 

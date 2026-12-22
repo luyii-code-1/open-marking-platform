@@ -13,7 +13,7 @@ function documentFor(row: TeacherTemplateRow): Document {
     ? { ...source, uniform_subjective: false, auto_subjective_layout: false }
     : uniformSubjectiveWidths(syncObjectiveGroups({
         ...source,
-        layout_version: 3, uniform_subjective: true, auto_subjective_layout: def.auto_subjective_layout ?? false,
+        layout_version: 4, uniform_subjective: true, auto_subjective_layout: def.auto_subjective_layout ?? false,
         column_frame: def.column_frame ?? true, notice_layout: 2, notice_template: def.notice_template || 'standard-v1',
         print_style: 'standard-v2', forbidden_regions: def.forbidden_regions || [],
       }, row.can_edit))

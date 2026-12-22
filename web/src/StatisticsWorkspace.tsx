@@ -260,7 +260,7 @@ function StatisticsPaperPreview({ endpoint, questions, published }: { endpoint: 
 function newExternal(groupId: string, name: string, mode: ExternalMode): Template {
   return {
     id: crypto.randomUUID(), group_id: groupId, name, paper: 'A4', sides: 1,
-    layout_version: 3, candidate_length: 0, revision: 0, status: 'draft', questions: [],
+    layout_version: 4, candidate_length: 0, revision: 0, status: 'draft', questions: [],
     statistics_sheet: true, external_sheet: { version: 1, mode, pages: {} },
   }
 }
