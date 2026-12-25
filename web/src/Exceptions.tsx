@@ -168,6 +168,7 @@ export function Exceptions({
 	initialProjectId,
 	initialGroupId,
 	initialSubmissionId,
+	onContextChange,
 	onProjectChange,
 	onGroupChange,
 	onSubmissionChange,
@@ -178,6 +179,7 @@ export function Exceptions({
 	initialProjectId?: string;
 	initialGroupId?: string;
 	initialSubmissionId?: string;
+	onContextChange?: (next: {projectId?: string; groupId?: string; submissionId?: string}) => void;
 	onProjectChange?: (projectId: string) => void;
 	onGroupChange?: (groupId: string, projectId?: string) => void;
 	onSubmissionChange?: (submissionId: string) => void;
@@ -1233,6 +1235,13 @@ export function Exceptions({
 							initialProjectId={initialProjectId}
 							initialGroupId={group || initialGroupId}
 							initialSubmissionId={initialSubmissionId}
+							onContextChange={next => {
+								if (!groupId && next.groupId !== undefined) {
+									setGroup(next.groupId);
+								}
+
+								onContextChange?.(next);
+							}}
 							onProjectChange={onProjectChange}
 							onGroupChange={(gid, pid) => {
 								if (!groupId) {

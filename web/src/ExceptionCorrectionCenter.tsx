@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {
 	ArrowLeftOutlined,
 	CheckSquareOutlined,
@@ -53,6 +53,11 @@ export default function ExceptionCorrectionCenter({
 	const [activeGroupId, setActiveGroupId] = useState(initialGroupId || '');
 	const [activeSubmissionId, setActiveSubmissionId] = useState(initialSubmissionId || '');
 	const [savedReturnHash, setSavedReturnHash] = useState(returnHash || '');
+	const contextRef = useRef({
+		projectId: initialProjectId || '',
+		groupId: initialGroupId || '',
+		submissionId: initialSubmissionId || '',
+	});
 
 	useEffect(() => {
 		setMode(initialMode);
@@ -60,19 +65,25 @@ export default function ExceptionCorrectionCenter({
 
 	useEffect(() => {
 		if (initialProjectId !== undefined) {
-			setActiveProjectId(initialProjectId || '');
+			const next = initialProjectId || '';
+			contextRef.current.projectId = next;
+			setActiveProjectId(next);
 		}
 	}, [initialProjectId]);
 
 	useEffect(() => {
 		if (initialGroupId !== undefined) {
-			setActiveGroupId(initialGroupId || '');
+			const next = initialGroupId || '';
+			contextRef.current.groupId = next;
+			setActiveGroupId(next);
 		}
 	}, [initialGroupId]);
 
 	useEffect(() => {
 		if (initialSubmissionId !== undefined) {
-			setActiveSubmissionId(initialSubmissionId || '');
+			const next = initialSubmissionId || '';
+			contextRef.current.submissionId = next;
+			setActiveSubmissionId(next);
 		}
 	}, [initialSubmissionId]);
 
@@ -86,9 +97,9 @@ export default function ExceptionCorrectionCenter({
 		targetMode: CenterMode,
 		next: {projectId?: string; groupId?: string; submissionId?: string} = {},
 	) {
-		const pid = next.projectId !== undefined ? next.projectId : activeProjectId;
-		const gid = next.groupId !== undefined ? next.groupId : activeGroupId;
-		const sid = next.submissionId !== undefined ? next.submissionId : activeSubmissionId;
+		const pid = next.projectId !== undefined ? next.projectId : contextRef.current.projectId;
+		const gid = next.groupId !== undefined ? next.groupId : contextRef.current.groupId;
+		const sid = next.submissionId !== undefined ? next.submissionId : contextRef.current.submissionId;
 		if (targetMode === 'workbench') {
 			return paperWorkbenchPath({
 				projectId: pid || undefined,
@@ -117,6 +128,19 @@ export default function ExceptionCorrectionCenter({
 			submissionId: sid || undefined,
 			returnHash: savedReturnHash || undefined,
 		});
+	}
+
+	function syncContext(patch: {projectId?: string; groupId?: string; submissionId?: string}) {
+		const next = {
+			projectId: patch.projectId !== undefined ? patch.projectId : contextRef.current.projectId,
+			groupId: patch.groupId !== undefined ? patch.groupId : contextRef.current.groupId,
+			submissionId: patch.submissionId !== undefined ? patch.submissionId : contextRef.current.submissionId,
+		};
+		contextRef.current = next;
+		setActiveProjectId(next.projectId);
+		setActiveGroupId(next.groupId);
+		setActiveSubmissionId(next.submissionId);
+		onNavigate(buildModeHash(mode, next), true);
 	}
 
 	function handleModeChange(next: CenterMode) {
@@ -197,14 +221,17 @@ export default function ExceptionCorrectionCenter({
 							onExit={target => onExit(target || savedReturnHash || undefined)}
 							onSyncUrl={next => {
 								if (next.projectId !== undefined) {
+									contextRef.current.projectId = next.projectId || '';
 									setActiveProjectId(next.projectId || '');
 								}
 
 								if (next.groupId !== undefined) {
-									if ((next.groupId || '') !== activeGroupId) {
+									if ((next.groupId || '') !== contextRef.current.groupId) {
+										contextRef.current.submissionId = '';
 										setActiveSubmissionId('');
 									}
 
+									contextRef.current.groupId = next.groupId || '';
 									setActiveGroupId(next.groupId || '');
 								}
 
@@ -225,32 +252,14 @@ export default function ExceptionCorrectionCenter({
 								initialProjectId={activeProjectId || undefined}
 								initialGroupId={activeGroupId || undefined}
 								initialSubmissionId={activeSubmissionId || undefined}
-								onProjectChange={pid => {
-									setActiveProjectId(pid);
-									onNavigate(buildModeHash(mode, {projectId: pid}), true);
-								}}
-								onGroupChange={(gid, pid) => {
-									const nextProjectId = pid !== undefined ? pid : activeProjectId;
-									const nextSubmissionId = gid !== activeGroupId ? '' : activeSubmissionId;
-									setActiveGroupId(gid);
-									if (pid !== undefined) {
-										setActiveProjectId(pid);
-									}
-
-									if (gid !== activeGroupId) {
-										setActiveSubmissionId('');
-									}
-
-									onNavigate(buildModeHash(mode, {
-										projectId: nextProjectId,
-										groupId: gid,
-										submissionId: nextSubmissionId,
-									}), true);
-								}}
-								onSubmissionChange={sid => {
-									setActiveSubmissionId(sid);
-									onNavigate(buildModeHash(mode, {submissionId: sid}), true);
-								}}
+								onContextChange={syncContext}
+								onProjectChange={pid => syncContext({projectId: pid})}
+								onGroupChange={(gid, pid) => syncContext({
+									...(pid !== undefined ? {projectId: pid} : {}),
+									groupId: gid,
+									...(gid !== contextRef.current.groupId ? {submissionId: ''} : {}),
+								})}
+								onSubmissionChange={sid => syncContext({submissionId: sid})}
 								onTabChange={tab => handleModeChange(tab === 'objective' ? 'objective' : 'anomalies')}
 							/>
 						</div>

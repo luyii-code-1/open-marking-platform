@@ -72,7 +72,7 @@ def points(value,minimum,maximum,label,*,em_size=10.0):
     if raw.lower() in ('0','auto','normal'):
         number=0.0
     else:
-        match=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px|mm|em)?',raw,re.I)
+        match=re.fullmatch(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(pt|px|mm|em)?',raw,re.I)
         if not match:raise TemplateValidationError(label+'无效')
         unit=(match[2] or 'pt').lower()
         factor={'pt':1.0,'px':0.75,'mm':72.0/25.4,'em':float(em_size)}[unit]
@@ -254,7 +254,7 @@ def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=Fal
     raw = str(value).strip()
     if raw.lower() in ('0', 'auto', 'normal'):
         return max(minimum, min(maximum, 0.0))
-    match = re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px|mm|em)?', raw, re.I)
+    match = re.fullmatch(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(pt|px|mm|em)?', raw, re.I)
     if not match:
         return fallback
     unit = (match[2] or 'pt').lower()
@@ -269,16 +269,15 @@ def _resolve_line_height(raw_value, font_size, default_leading, *, allow_overflo
     raw = str(raw_value or '').strip()
     if not raw or raw.lower() in ('normal', 'inherit', 'initial', 'unset'):
         return default_leading, False
-    pct = re.fullmatch(r'(\d+(?:\.\d+)?)\s*%', raw)
+    pct = re.fullmatch(r'(\+?(?:\d+(?:\.\d*)?|\.\d+))\s*%', raw)
     if pct:
         val = float(pct[1]) * float(font_size) / 100.0
         if not allow_overflow and not (6 <= val <= 72):
             raise TemplateValidationError('单行行距须介于 6 与 72 磅之间')
         return max(6.0, min(72.0, val)), True
-    unitless = re.fullmatch(r'(\d+(?:\.\d+)?)', raw)
+    unitless = re.fullmatch(r'(\+?(?:\d+(?:\.\d*)?|\.\d+))', raw)
     if unitless:
-        num = float(unitless[1])
-        val = num * float(font_size) if num <= 5.0 else num
+        val = float(unitless[1]) * float(font_size)
         if not allow_overflow and not (6 <= val <= 72):
             raise TemplateValidationError('单行行距须介于 6 与 72 磅之间')
         return max(6.0, min(72.0, val)), True

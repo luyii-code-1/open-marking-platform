@@ -717,6 +717,7 @@ export function ObjectiveReview({
 	initialProjectId,
 	initialGroupId,
 	initialSubmissionId,
+	onContextChange,
 	onProjectChange,
 	onGroupChange,
 	onSubmissionChange,
@@ -725,6 +726,7 @@ export function ObjectiveReview({
 	initialProjectId?: string;
 	initialGroupId?: string;
 	initialSubmissionId?: string;
+	onContextChange?: (next: {projectId?: string; groupId?: string; submissionId?: string}) => void;
 	onProjectChange?: (projectId: string) => void;
 	onGroupChange?: (groupId: string, projectId?: string) => void;
 	onSubmissionChange?: (submissionId: string) => void;
@@ -1027,9 +1029,13 @@ export function ObjectiveReview({
 									setInspectStudentId('');
 									setClassId('');
 									setSelectedRowKeys([]);
-									onProjectChange?.(nextProjectId);
-									onGroupChange?.(nextGroupId, nextProjectId);
-									onSubmissionChange?.('');
+									if (onContextChange) {
+										onContextChange({projectId: nextProjectId, groupId: nextGroupId, submissionId: ''});
+									} else {
+										onProjectChange?.(nextProjectId);
+										onGroupChange?.(nextGroupId, nextProjectId);
+										onSubmissionChange?.('');
+									}
 								}}
 							/>
 							<Select
@@ -1045,8 +1051,12 @@ export function ObjectiveReview({
 									setInspectStudentId('');
 									setClassId('');
 									setSelectedRowKeys([]);
-									onGroupChange?.(nextGroupId, projectId);
-									onSubmissionChange?.('');
+									if (onContextChange) {
+										onContextChange({projectId, groupId: nextGroupId, submissionId: ''});
+									} else {
+										onGroupChange?.(nextGroupId, projectId);
+										onSubmissionChange?.('');
+									}
 								}}
 							/>
 						</>
@@ -1294,7 +1304,11 @@ export function ObjectiveReview({
 																size='small'
 																onClick={() => {
 																	setInspectStudentId(r.submission_id);
-																	onSubmissionChange?.(r.submission_id);
+																	if (onContextChange) {
+																		onContextChange({submissionId: r.submission_id});
+																	} else {
+																		onSubmissionChange?.(r.submission_id);
+																	}
 																}}
 															>
 																对照原卷修改
@@ -1480,10 +1494,18 @@ export function ObjectiveReview({
 				onClose={expectedId => {
 					if (typeof expectedId === 'string') {
 						setInspectStudentId(prev => (prev === expectedId ? '' : prev));
-						onSubmissionChange?.('');
+						if (onContextChange) {
+							onContextChange({submissionId: ''});
+						} else {
+							onSubmissionChange?.('');
+						}
 					} else {
 						setInspectStudentId('');
-						onSubmissionChange?.('');
+						if (onContextChange) {
+							onContextChange({submissionId: ''});
+						} else {
+							onSubmissionChange?.('');
+						}
 					}
 				}}
 				onSaved={data.reload}
