@@ -71,7 +71,7 @@ for (const firstSide of ['front', 'back']) {
 const source = await readFile(new URL('../src/ScanDesk.tsx', import.meta.url), 'utf8')
 // Extract pure helper functions without JSX/React imports
 const helperStart = source.indexOf('export type PaperStageInfo')
-const helperEnd = source.indexOf('let thumbnailQueue=')
+const helperEnd = source.search(/let\s+thumbnailQueue\s*=/)
 assert.ok(helperStart > 0 && helperEnd > helperStart, 'ScanDesk helpers must be present')
 const { outputText } = ts.transpileModule(source.slice(helperStart, helperEnd), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },

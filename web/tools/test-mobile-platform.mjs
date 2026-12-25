@@ -9,7 +9,7 @@ const { readLocation } = await import(navUrl)
 
 const rawSource = await readFile(new URL('../src/mobilePlatform.ts', import.meta.url), 'utf8')
 const patchedSource = rawSource
-  .replace("import { useCallback, useEffect, useState } from 'react'", 'const useCallback = (f) => f; const useEffect = () => {}; const useState = (v) => [typeof v === "function" ? v() : v, () => {}]')
+  .replace(/import\s*\{\s*useCallback,\s*useEffect,\s*useState\s*\}\s*from\s*'react';?/, 'const useCallback = (f) => f; const useEffect = () => {}; const useState = (v) => [typeof v === "function" ? v() : v, () => {}]')
   .replace("from './examNavigation'", `from '${navUrl}'`)
 const { outputText } = ts.transpileModule(patchedSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
 const {

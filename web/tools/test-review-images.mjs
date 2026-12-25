@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import ts from 'typescript'
 let source=await readFile(new URL('../src/reviewImages.ts',import.meta.url),'utf8')
-source=source.replace("import {request,requestBlob} from './api'",'const request=globalThis.apiRequest,requestBlob=globalThis.apiBlob')
+source=source.replace(/import\s*\{\s*request,\s*requestBlob\s*\}\s*from\s*'\.\/api';?/,'const request=globalThis.apiRequest,requestBlob=globalThis.apiBlob')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
 let proxyCalls=0,directCalls=0,mode='good'
 const blob=new Blob(['full-page']),sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')

@@ -1,218 +1,241 @@
-import { useEffect, useState } from 'react'
-import { App, Dropdown, Form, Input, Modal, Space, Tag } from 'antd'
-import { ListActionButton } from './ListActions'
-import { gradeColor } from './SchoolTags'
-import { MultiTagPicker, TagPicker } from './TagPicker'
-import { announceChanges, send, type Row } from './api'
-import { examStatusMeta, groupGradeIds } from './examNavigation'
-import { loadPage } from './loadPage'
+import {useEffect, useState} from 'react';
+import {
+	App,
+	Dropdown,
+	Form,
+	Input,
+	Modal,
+	Space,
+	Tag,
+} from 'antd';
+import {ListActionButton} from './ListActions';
+import {gradeColor} from './SchoolTags';
+import {MultiTagPicker, TagPicker} from './TagPicker';
+import {announceChanges, send, type Row} from './api';
+import {examStatusMeta, groupGradeIds} from './examNavigation';
+import {loadPage} from './loadPage';
 
-export const StatisticsResults = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsResults })))
-export const StatisticsOverviewPanel = loadPage(() => import('./StatisticsWorkspace').then(module => ({ default: module.StatisticsOverviewPanel })))
+export const StatisticsResults = loadPage(() => import('./StatisticsWorkspace').then(module => ({default: module.StatisticsResults})));
+export const StatisticsOverviewPanel = loadPage(() => import('./StatisticsWorkspace').then(module => ({default: module.StatisticsOverviewPanel})));
 
-export function ExamStatusTag({ row }: { row: Row }) {
-  const manual = row.exam_status_mode && row.exam_status_mode !== 'auto'
-  const { label, color } = examStatusMeta(row.exam_status)
-  return (
-    <Space size={4}>
-      <Tag color={color} style={{ marginInlineEnd: 0 }}>
-        {label}
-      </Tag>
-      {manual && <Tag style={{ marginInlineEnd: 0 }}>手动</Tag>}
-    </Space>
-  )
+export function ExamStatusTag({row}: {row: Row}) {
+	const manual = row.exam_status_mode && row.exam_status_mode !== 'auto';
+	const {label, color} = examStatusMeta(row.exam_status);
+	return (
+		<Space size={4}>
+			<Tag color={color} style={{marginInlineEnd: 0}}>
+				{label}
+			</Tag>
+			{manual && <Tag style={{marginInlineEnd: 0}}>手动</Tag>}
+		</Space>
+	);
 }
 
-export function ExamStatusMenu({ row, refresh }: { row: Row; refresh: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  const { message } = App.useApp()
-  const mode = row.exam_status_mode || 'auto'
-  const autoText = examStatusMeta(row.auto_exam_status).label
+export function ExamStatusMenu({row, refresh}: {row: Row; refresh: () => Promise<void>}) {
+	const [busy, setBusy] = useState(false);
+	const {message} = App.useApp();
+	const mode = row.exam_status_mode || 'auto';
+	const autoText = examStatusMeta(row.auto_exam_status).label;
 
-  async function update(nextMode: 'auto' | 'archived') {
-    if (busy || nextMode === mode) return
-    setBusy(true)
-    try {
-      await send(`/projects/${row.id}/exam-status`, { mode: nextMode }, 'PUT')
-      announceChanges(['projects', 'exam-catalog', 'review-projects', 'analysis'])
-      await refresh()
-      message.success(
-        nextMode === 'auto'
-          ? '已恢复自动判断考试状态'
-          : '已标记为归档',
-      )
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+	async function update(nextMode: 'auto' | 'archived') {
+		if (busy || nextMode === mode) {
+			return;
+		}
 
-  return (
-    <Dropdown
-      menu={{
-        selectedKeys: [mode],
-        items: [
-          { key: 'auto', label: `自动判断（当前自动：${autoText}）`, onClick: () => void update('auto') },
-          { key: 'archived', label: '标记为已归档', onClick: () => void update('archived') },
-        ],
-      }}
-    >
-      <ListActionButton loading={busy}>
-        考试状态
-      </ListActionButton>
-    </Dropdown>
-  )
+		setBusy(true);
+		try {
+			await send(`/projects/${row.id}/exam-status`, {mode: nextMode}, 'PUT');
+			announceChanges(['projects', 'exam-catalog', 'review-projects', 'analysis']);
+			await refresh();
+			message.success(
+				nextMode === 'auto'
+					? '已恢复自动判断考试状态'
+					: '已标记为归档',
+			);
+		} catch (e) {
+			message.error((e as Error).message);
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<Dropdown
+			menu={{
+				selectedKeys: [mode],
+				items: [
+					{key: 'auto', label: `自动判断（当前自动：${autoText}）`, onClick: () => void update('auto')},
+					{key: 'archived', label: '标记为已归档', onClick: () => void update('archived')},
+				],
+			}}
+		>
+			<ListActionButton loading={busy}>
+				考试状态
+			</ListActionButton>
+		</Dropdown>
+	);
 }
 
 export function RenameModal({
-  target,
-  onClose,
-  refresh,
+	target,
+	onClose,
+	refresh,
 }: {
-  target: { kind: string; row: Row } | null
-  onClose: () => void
-  refresh: () => Promise<void>
+	target: {kind: string; row: Row} | null;
+	onClose: () => void;
+	refresh: () => Promise<void>;
 }) {
-  const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const { message } = App.useApp()
+	const [name, setName] = useState('');
+	const [busy, setBusy] = useState(false);
+	const {message} = App.useApp();
 
-  useEffect(() => {
-    if (target) setName(String(target.row.name || ''))
-  }, [target])
+	useEffect(() => {
+		if (target) {
+			setName(String(target.row.name || ''));
+		}
+	}, [target]);
 
-  return (
-    <Modal
-      title="编辑名称"
-      open={!!target}
-      onCancel={() => !busy && onClose()}
-      confirmLoading={busy}
-      okButtonProps={{ disabled: !name.trim() }}
-      onOk={async () => {
-        if (!target) return
-        setBusy(true)
-        try {
-          await send(`/${target.kind}/${target.row.id}/name`, { name }, 'PUT')
-          onClose()
-          await refresh()
-        } catch (e) {
-          message.error((e as Error).message)
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      <Input value={name} onChange={e => setName(e.target.value)} maxLength={100} />
-    </Modal>
-  )
+	return (
+		<Modal
+			title='编辑名称'
+			open={!!target}
+			onCancel={() => !busy && onClose()}
+			confirmLoading={busy}
+			okButtonProps={{disabled: !name.trim()}}
+			onOk={async () => {
+				if (!target) {
+					return;
+				}
+
+				setBusy(true);
+				try {
+					await send(`/${target.kind}/${target.row.id}/name`, {name}, 'PUT');
+					onClose();
+					await refresh();
+				} catch (e) {
+					message.error((e as Error).message);
+				} finally {
+					setBusy(false);
+				}
+			}}
+		>
+			<Input value={name} onChange={e => setName(e.target.value)} maxLength={100} />
+		</Modal>
+	);
 }
 
-export function Rename({ kind, row, refresh }: { kind: string; row: Row; refresh: () => Promise<void> }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <ListActionButton onClick={() => setOpen(true)}>
-        编辑
-      </ListActionButton>
-      <RenameModal target={open ? { kind, row } : null} onClose={() => setOpen(false)} refresh={refresh} />
-    </>
-  )
+export function Rename({kind, row, refresh}: {kind: string; row: Row; refresh: () => Promise<void>}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<ListActionButton onClick={() => setOpen(true)}>
+				编辑
+			</ListActionButton>
+			<RenameModal target={open ? {kind, row} : null} onClose={() => setOpen(false)} refresh={refresh} />
+		</>
+	);
 }
 
-export function StatisticsGradeField({ grades, initialValue, retained = [] }: {
-  grades: Row[]; initialValue?: string[]; retained?: string[]
+export function StatisticsGradeField({grades, initialValue, retained = []}: {
+	grades: Row[]; initialValue?: string[]; retained?: string[];
 }) {
-  return (
-    <Form.Item name="grade_ids" label="适用年级" initialValue={initialValue}
-      rules={[{ type: 'array', required: true, min: 1, message: '请至少选择一个年级' }]}>
-      <MultiTagPicker aria-label="适用年级" options={grades.filter(g => !g.archived || retained.includes(g.id))
-        .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
-        emptyText={<a href="#/people/grades">请先创建年级</a>} />
-    </Form.Item>
-  )
+	return (
+		<Form.Item name='grade_ids' label='适用年级' initialValue={initialValue}
+			rules={[{
+				type: 'array', required: true, min: 1, message: '请至少选择一个年级',
+			}]}>
+			<MultiTagPicker aria-label='适用年级' options={grades.filter(g => !g.archived || retained.includes(g.id))
+				.map(g => ({label: g.name, value: g.id, color: gradeColor(g.name)}))}
+			emptyText={<a href='#/people/grades'>请先创建年级</a>} />
+		</Form.Item>
+	);
 }
 
 export function CardGradeModal({
-  group,
-  grades,
-  onClose,
-  onSaved,
-  statistics = false,
+	group,
+	grades,
+	onClose,
+	onSaved,
+	statistics = false,
 }: {
-  group: Row | null
-  grades: Row[]
-  onClose: () => void
-  onSaved: (updated?: Row) => Promise<void>
-  statistics?: boolean
+	group: Row | null;
+	grades: Row[];
+	onClose: () => void;
+	onSaved: (updated?: Row) => Promise<void>;
+	statistics?: boolean;
 }) {
-  const [busy, setBusy] = useState(false)
-  const [form] = Form.useForm()
-  const { message } = App.useApp()
+	const [busy, setBusy] = useState(false);
+	const [form] = Form.useForm();
+	const {message} = App.useApp();
 
-  useEffect(() => {
-    if (group) {
-      form.setFieldsValue(statistics ? { grade_ids: groupGradeIds(group) } : { grade_id: group.grade_id })
-    }
-  }, [group, statistics, form])
+	useEffect(() => {
+		if (group) {
+			form.setFieldsValue(statistics ? {grade_ids: groupGradeIds(group)} : {grade_id: group.grade_id});
+		}
+	}, [group, statistics, form]);
 
-  async function save(body: { grade_id?: string; grade_ids?: string[] }) {
-    if (!group) return
-    setBusy(true)
-    try {
-      const updated = await send<Row>(`/groups/${group.id}/grade`, body, 'PUT')
-      onClose()
-      await onSaved(updated || { ...group, ...body })
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+	async function save(body: {grade_id?: string; grade_ids?: string[]}) {
+		if (!group) {
+			return;
+		}
 
-  return (
-    <Modal
-      title={group ? `设置年级 · ${group.name === 'Default' ? '默认题卡' : group.name}` : '设置年级'}
-      open={!!group}
-      onCancel={() => !busy && onClose()}
-      onOk={() => form.submit()}
-      confirmLoading={busy}
-    >
-      {group && (
-        <Form form={form} layout="vertical" onFinish={save}>
-          {statistics ? (
-            <StatisticsGradeField grades={grades} retained={groupGradeIds(group)} />
-          ) : (
-            <Form.Item name="grade_id" label="全局年级" rules={[{ required: true, message: '请选择年级' }]}>
-              <TagPicker
-                options={grades
-                  .filter(g => !g.archived || g.id === group.grade_id)
-                  .map(g => ({ label: g.name, value: g.id, color: gradeColor(g.name) }))}
-              />
-            </Form.Item>
-          )}
-        </Form>
-      )}
-    </Modal>
-  )
+		setBusy(true);
+		try {
+			const updated = await send<Row>(`/groups/${group.id}/grade`, body, 'PUT');
+			onClose();
+			await onSaved(updated || {...group, ...body});
+		} catch (e) {
+			message.error((e as Error).message);
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<Modal
+			title={group ? `设置年级 · ${group.name === 'Default' ? '默认题卡' : group.name}` : '设置年级'}
+			open={!!group}
+			onCancel={() => !busy && onClose()}
+			onOk={() => form.submit()}
+			confirmLoading={busy}
+		>
+			{group && (
+				<Form form={form} layout='vertical' onFinish={save}>
+					{statistics
+						? (
+							<StatisticsGradeField grades={grades} retained={groupGradeIds(group)} />
+						)
+						: (
+							<Form.Item name='grade_id' label='全局年级' rules={[{required: true, message: '请选择年级'}]}>
+								<TagPicker
+									options={grades
+										.filter(g => !g.archived || g.id === group.grade_id)
+										.map(g => ({label: g.name, value: g.id, color: gradeColor(g.name)}))}
+								/>
+							</Form.Item>
+						)}
+				</Form>
+			)}
+		</Modal>
+	);
 }
 
-export function CardGrade({ group, grades, onSaved, statistics = false }: {
-  group: Row; grades: Row[]; onSaved: (updated?: Row) => Promise<void>; statistics?: boolean
+export function CardGrade({group, grades, onSaved, statistics = false}: {
+	group: Row; grades: Row[]; onSaved: (updated?: Row) => Promise<void>; statistics?: boolean;
 }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <ListActionButton disabled={group.frozen} onClick={() => setOpen(true)}>
-        {group.grade_id ? '调整年级' : '设置年级'}
-      </ListActionButton>
-      <CardGradeModal
-        group={open ? group : null}
-        grades={grades}
-        statistics={statistics}
-        onClose={() => setOpen(false)}
-        onSaved={onSaved}
-      />
-    </>
-  )
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<ListActionButton disabled={group.frozen} onClick={() => setOpen(true)}>
+				{group.grade_id ? '调整年级' : '设置年级'}
+			</ListActionButton>
+			<CardGradeModal
+				group={open ? group : null}
+				grades={grades}
+				statistics={statistics}
+				onClose={() => setOpen(false)}
+				onSaved={onSaved}
+			/>
+		</>
+	);
 }
