@@ -553,7 +553,7 @@ export function Paper({
 	const assetImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
 	const assetBlobUrlsRef = useRef<Map<string, string>>(new Map());
 	const [assetTick, setAssetTick] = useState(0);
-	const supportsRealtimeCanvas = !value.external_sheet;
+	const supportsRealtimeCanvas = false;
 	const [previewWarnings, setPreviewWarnings] = useState<string[]>([]);
 	const [error, setError] = useState('');
 	const [retrying, setRetrying] = useState(false);
@@ -700,7 +700,7 @@ export function Paper({
 		setError('');
 		setRetrying(false);
 		const sameContext = preview && preview.paper === value.paper && preview.page === page;
-		const delay = supportsRealtimeCanvas ? 350 : (sameContext ? (optimisticCover ? 80 : 180) : 25);
+		const delay = editing && !expandedEditor ? 350 : (sameContext ? (optimisticCover ? 80 : 180) : 25);
 		const timers: number[] = [];
 
 		const fetchWithRetry = async (attempt: number) => {

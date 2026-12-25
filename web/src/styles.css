@@ -329,6 +329,7 @@
 .paper-text-editor table:last-child{margin-bottom:0}
 .paper-text-editor td,.paper-text-editor th{border:0.4pt solid #555;padding:0 4pt;vertical-align:top}
 
+.paper-text-editor.is-active-inline{background:rgba(255,255,255,.96);box-shadow:0 0 0 1px rgba(22,119,255,.35);border-radius:2px;z-index:4}
 .paper-text-editor.is-active-inline .rich-editor [data-line-leading]{position:relative}
 .paper-text-editor.is-active-inline .rich-editor [data-line-leading]::after{content:'';position:absolute;inset:auto 0 0;border-bottom:1px dashed #abb8c8;pointer-events:none}
 
