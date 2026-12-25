@@ -27,8 +27,8 @@ import {Login} from './Login';
 import {cachedReviewUser, rememberReviewUser} from './reviewStore';
 import {loadPage, PageLoading} from './loadPage';
 import {
-	canOpenWorkspacePage,
 	resolvePostLoginHash,
+	resolveWorkspacePage,
 	usePlatform,
 	workspaceHome,
 } from './mobilePlatform';
@@ -175,7 +175,7 @@ export function App() {
 	const trafficPage = location.page === 'site-traffic';
 	const assistantAuthorization = location.page === 'assistant-oauth';
 	const management = user?.role === 'admin' && !offlineAccess;
-	const page = offlineAccess ? 'marking' : user && canOpenWorkspacePage(location.page, user.role) ? location.page : 'dashboard';
+	const page = user ? resolveWorkspacePage(location, user.role, offlineAccess) : 'dashboard';
 	const waiting = checking || (!!user && verifiedToken !== authToken);
 	const displayed = assistantAuthorization
 		? null

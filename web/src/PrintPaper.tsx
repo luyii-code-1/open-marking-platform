@@ -306,7 +306,7 @@ function computeSubjectiveTextBox(
 		? subjectiveHeaderHeightMm(showNum, numText, rcfg.note, r.width)
 		: {headerTopMm: 2.0, extraHeightMm: 0};
 	const w = Math.max(4, r.width - (2 * inset));
-	const trimmed = trimNoteHtml(pmt?.content_html || '');
+	const trimmed = trimNoteHtml(sanitizeRichHtml(pmt?.content_html || ''));
 	const availRichH = Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm);
 	const textH = trimmed ? Math.min(availRichH, measureHtmlHeightMm(trimmed, w, fontPt, leadingPt, true, templateFontStack(template, 'subjective'))) : 0;
 	const desiredPad = trimmed ? subjectiveRichTopPadMm(trimmed, fontPt, leadingPt) : 0;

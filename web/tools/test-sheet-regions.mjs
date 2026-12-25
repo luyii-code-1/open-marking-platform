@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+const sanitizeSource=await readFile(new URL('../src/sanitizeRichHtml.ts',import.meta.url),'utf8')
+const sanitizeOut=ts.transpileModule(sanitizeSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText
+const sanitizeUrl=`data:text/javascript;base64,${Buffer.from(sanitizeOut).toString('base64')}`
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions,createFreshSubjectiveRegion,resolveRegionConfig,syncSubjectiveQuestionHeights}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const patched=outputText.replace("'./sanitizeRichHtml'",JSON.stringify(sanitizeUrl))
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions,createFreshSubjectiveRegion,resolveRegionConfig,syncSubjectiveQuestionHeights}=await import(`data:text/javascript;base64,${Buffer.from(patched).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})

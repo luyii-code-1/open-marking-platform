@@ -5,6 +5,7 @@ import type {
 	Region,
 	Template,
 } from './api';
+import {sanitizeRichHtml} from './sanitizeRichHtml';
 
 export const SHEET_BODY_BOTTOM = 282;
 export const HEADER_LINE_STEP = 3.4;
@@ -234,7 +235,8 @@ export function trimNoteHtml(html: string): string {
 
 let measureHost: HTMLDivElement | null = null;
 export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 9, leadingPt = 13, trimEmpty = false, fontFamilyCss = '"Times New Roman", "OMP Serif", serif'): number {
-	const clean = trimEmpty ? trimNoteHtml(html) : String(html || '').trim();
+	const sanitized = sanitizeRichHtml(html);
+	const clean = trimEmpty ? trimNoteHtml(sanitized) : sanitized.trim();
 	if (!clean) {
 		return 0;
 	}

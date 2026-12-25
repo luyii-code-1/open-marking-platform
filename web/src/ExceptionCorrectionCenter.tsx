@@ -14,7 +14,7 @@ import {
 import {Button} from './Button';
 import {Exceptions} from './Exceptions';
 import PaperWorkbench, {type PaperWorkbenchProps} from './PaperWorkbench';
-import {objectiveReviewPath, paperWorkbenchPath} from './examNavigation';
+import {exceptionsPath, objectiveReviewPath, paperWorkbenchPath} from './examNavigation';
 import './exception-correction-center.css';
 
 export type CenterMode = 'workbench' | 'anomalies' | 'objective';
@@ -59,20 +59,20 @@ export default function ExceptionCorrectionCenter({
 	}, [initialMode]);
 
 	useEffect(() => {
-		if (initialProjectId) {
-			setActiveProjectId(initialProjectId);
+		if (initialProjectId !== undefined) {
+			setActiveProjectId(initialProjectId || '');
 		}
 	}, [initialProjectId]);
 
 	useEffect(() => {
-		if (initialGroupId) {
-			setActiveGroupId(initialGroupId);
+		if (initialGroupId !== undefined) {
+			setActiveGroupId(initialGroupId || '');
 		}
 	}, [initialGroupId]);
 
 	useEffect(() => {
-		if (initialSubmissionId) {
-			setActiveSubmissionId(initialSubmissionId);
+		if (initialSubmissionId !== undefined) {
+			setActiveSubmissionId(initialSubmissionId || '');
 		}
 	}, [initialSubmissionId]);
 
@@ -82,31 +82,46 @@ export default function ExceptionCorrectionCenter({
 		}
 	}, [returnHash]);
 
-	function handleModeChange(next: CenterMode) {
-		setMode(next);
-		if (next === 'workbench') {
-			const nextHash = paperWorkbenchPath({
-				projectId: activeProjectId || undefined,
-				groupId: activeGroupId || undefined,
+	function buildModeHash(
+		targetMode: CenterMode,
+		next: {projectId?: string; groupId?: string; submissionId?: string} = {},
+	) {
+		const pid = next.projectId !== undefined ? next.projectId : activeProjectId;
+		const gid = next.groupId !== undefined ? next.groupId : activeGroupId;
+		const sid = next.submissionId !== undefined ? next.submissionId : activeSubmissionId;
+		if (targetMode === 'workbench') {
+			return paperWorkbenchPath({
+				projectId: pid || undefined,
+				groupId: gid || undefined,
 				sheetKey: initialSheetKey,
 				pageId: initialPageId,
 				exceptionId: initialExceptionId,
-				submissionId: activeSubmissionId || undefined,
+				submissionId: sid || undefined,
 				batchId: initialBatchId,
 				view: initialView,
 				returnHash: savedReturnHash || undefined,
 			});
-			onNavigate(nextHash, true);
-		} else if (next === 'objective') {
-			onNavigate(objectiveReviewPath(activeGroupId || undefined, activeSubmissionId || undefined), true);
-		} else {
-			const params = new URLSearchParams();
-			if (activeGroupId) {
-				params.set('group', activeGroupId);
-			}
-
-			onNavigate(params.size ? `#/exceptions?${params}` : '#/exceptions', true);
 		}
+
+		if (targetMode === 'objective') {
+			return objectiveReviewPath(gid || undefined, sid || undefined, {
+				projectId: pid || undefined,
+				returnHash: savedReturnHash || undefined,
+			});
+		}
+
+		return exceptionsPath({
+			tab: 'anomalies',
+			projectId: pid || undefined,
+			groupId: gid || undefined,
+			submissionId: sid || undefined,
+			returnHash: savedReturnHash || undefined,
+		});
+	}
+
+	function handleModeChange(next: CenterMode) {
+		setMode(next);
+		onNavigate(buildModeHash(next), true);
 	}
 
 	return (
@@ -186,6 +201,10 @@ export default function ExceptionCorrectionCenter({
 								}
 
 								if (next.groupId !== undefined) {
+									if ((next.groupId || '') !== activeGroupId) {
+										setActiveSubmissionId('');
+									}
+
 									setActiveGroupId(next.groupId || '');
 								}
 
@@ -203,20 +222,34 @@ export default function ExceptionCorrectionCenter({
 						<div className='ecc-scroll-panel'>
 							<Exceptions
 								initialTab={mode === 'objective' ? 'objective' : 'anomalies'}
+								initialProjectId={activeProjectId || undefined}
 								initialGroupId={activeGroupId || undefined}
 								initialSubmissionId={activeSubmissionId || undefined}
-								onGroupChange={gid => {
+								onProjectChange={pid => {
+									setActiveProjectId(pid);
+									onNavigate(buildModeHash(mode, {projectId: pid}), true);
+								}}
+								onGroupChange={(gid, pid) => {
+									const nextProjectId = pid !== undefined ? pid : activeProjectId;
+									const nextSubmissionId = gid !== activeGroupId ? '' : activeSubmissionId;
 									setActiveGroupId(gid);
-									if (mode === 'objective') {
-										onNavigate(objectiveReviewPath(gid || undefined, activeSubmissionId || undefined), true);
-									} else {
-										const params = new URLSearchParams();
-										if (gid) {
-											params.set('group', gid);
-										}
-
-										onNavigate(params.size ? `#/exceptions?${params}` : '#/exceptions', true);
+									if (pid !== undefined) {
+										setActiveProjectId(pid);
 									}
+
+									if (gid !== activeGroupId) {
+										setActiveSubmissionId('');
+									}
+
+									onNavigate(buildModeHash(mode, {
+										projectId: nextProjectId,
+										groupId: gid,
+										submissionId: nextSubmissionId,
+									}), true);
+								}}
+								onSubmissionChange={sid => {
+									setActiveSubmissionId(sid);
+									onNavigate(buildModeHash(mode, {submissionId: sid}), true);
 								}}
 								onTabChange={tab => handleModeChange(tab === 'objective' ? 'objective' : 'anomalies')}
 							/>

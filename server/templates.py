@@ -56,7 +56,8 @@ def template_versions(group_id: str, current=Depends(admin)):
                 WHERE entry.object_id=template.id AND entry.action IN ('create', 'update')
             ) DESC NULLS LAST, template.rowid DESC
         """, (group_id,))
-        return [json.loads(row['body']) for row in rows]
+        from .richtext import sanitize_template_html
+        return [sanitize_template_html(json.loads(row['body'])) for row in rows]
 
 
 @router.put('/groups/{group_id}/drafts/{identifier}')
@@ -308,7 +309,13 @@ def ensure_default_group(identifier:str,current=Depends(admin)):
 
 @router.get('/template-library')
 def library(current=Depends(admin)):
-    with connect() as db:return objects(db,'template-library')
+    from .richtext import sanitize_template_html
+    with connect() as db:
+        items = objects(db, 'template-library')
+        for item in items:
+            if isinstance(item.get('definition'), dict):
+                sanitize_template_html(item['definition'])
+        return items
 
 
 @router.post('/templates/{identifier}/save-to-library')
@@ -326,6 +333,8 @@ def save_to_library(identifier:str,body:dict,current=Depends(admin)):
         if source.get('statistics_mode'):
             definition['statistics_mode']=True
         for question in definition.get('questions',[]):question.pop('id',None)
+        from .richtext import sanitize_template_html
+        sanitize_template_html(definition)
         return put(db,'template-library',{'name':name.strip(),'description':description,'source_template_id':identifier,'definition':definition},current['id'])
 
 

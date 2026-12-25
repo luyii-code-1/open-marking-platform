@@ -1213,6 +1213,7 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
         if not 1 <= len(name) <= 100:
             raise HTTPException(422, '请填写100字以内题卡标题')
         group, subject, project = _resolve_adopt_group(db, payload, entry, name, current['id'])
+        is_external = 'external_sheet' in definition
         definition.update(
             id=str(uuid4()),
             name=name,
@@ -1220,18 +1221,20 @@ def adopt_teacher_template(identifier: str, body: dict, current=Depends(admin)):
             revision=0,
             status='draft',
             draft_version=1,
-            layout_version=4,
+            layout_version=3 if is_external else 4,
             source_teacher_template_id=identifier,
         )
-        if 'external_sheet' in definition:
+        if is_external:
             definition['notice_template'] = 'none'
             definition['auto_subjective_layout'] = False
             definition['uniform_subjective'] = False
             definition['external_trials'] = deepcopy(raw_entry_def.get('external_trials') or {})
         else:
             definition.setdefault('notice_template', 'standard-v1')
+        from .richtext import sanitize_template_html
         apply_sheet_defaults(definition)
         prepare_questions(definition)
+        sanitize_template_html(definition)
         ensure_objective_groups(definition, repack=False)
         if publish_now:
             from .templates import require_replaceable

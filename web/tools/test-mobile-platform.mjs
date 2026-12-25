@@ -19,6 +19,7 @@ const {
   isMobileWideLayout,
   buildPlatformUrl,
   resolvePostLoginHash,
+  resolveWorkspacePage,
   canOpenWorkspacePage,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
@@ -157,5 +158,10 @@ for (const role of ['admin','manager','teacher']) {
  assert.equal(canOpenWorkspacePage('exam-progress',role),true)
  assert.equal(resolvePostLoginHash('#/exams/exam-1/progress',role,'mobile'),'#/exams/exam-1/progress')
 }
+const legacyProgressLoc = readLocation('#/exams/exam-1/progress')
+assert.equal(resolveWorkspacePage(legacyProgressLoc, 'teacher', false), 'exam-progress')
+assert.equal(resolveWorkspacePage(legacyProgressLoc, 'manager', false), 'exam-progress')
+assert.equal(resolveWorkspacePage(legacyProgressLoc, 'admin', false), 'exams')
+assert.equal(resolveWorkspacePage(legacyProgressLoc, 'teacher', true), 'marking')
 assert.equal(resolvePostLoginHash('#/exams/exam-1', 'teacher', 'mobile'),'#/marking')
 assert.equal(resolvePostLoginHash('#/site-traffic/review', 'teacher', 'mobile'),'#/marking')

@@ -2,13 +2,43 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import ts from 'typescript'
 
-async function moduleAt(name){
-  const source=await readFile(new URL('../src/'+name,import.meta.url),'utf8')
-  const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+async function moduleUrl(name, replacements = {}) {
+  let source = await readFile(new URL('../src/' + name, import.meta.url), 'utf8')
+  for (const [spec, target] of Object.entries(replacements)) {
+    source = source.replaceAll(`'${spec}'`, `'${target}'`).replaceAll(`"${spec}"`, `"${target}"`)
+  }
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
+  return `data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`
 }
-const {subjectiveRegion}=await moduleAt('sheetRegions.ts')
-const {subjectiveLayoutKey}=await moduleAt('subjectiveLayout.ts')
+const sanitizeUrl = await moduleUrl('sanitizeRichHtml.ts')
+const { subjectiveRegion, measureHtmlHeightMm } = await import(await moduleUrl('sheetRegions.ts', { './sanitizeRichHtml': sanitizeUrl }))
+const { subjectiveLayoutKey } = await import(await moduleUrl('subjectiveLayout.ts'))
+
+// Verify measureHtmlHeightMm sanitizes before touching innerHTML sink
+let capturedInnerHtml = ''
+const mockEl = {
+  style: {},
+  className: '',
+  setAttribute() {},
+  getBoundingClientRect() { return { height: 24 } },
+  scrollHeight: 24,
+  set innerHTML(v) { capturedInnerHtml = String(v) },
+  get innerHTML() { return capturedInnerHtml },
+}
+const prevDocument = globalThis.document
+globalThis.document = {
+  body: { contains() { return true }, appendChild() {} },
+  createElement() { return mockEl },
+}
+try {
+  const measured = measureHtmlHeightMm('<img src=x onerror=alert(1)><script>evil()</script><p>safe text</p>', 100, 9, 13, true)
+  assert.ok(measured > 0)
+  assert.ok(!capturedInnerHtml.includes('<img') && !capturedInnerHtml.includes('onerror') && !capturedInnerHtml.includes('<script'))
+  assert.ok(capturedInnerHtml.includes('safe text'))
+} finally {
+  if (prevDocument === undefined) delete globalThis.document
+  else globalThis.document = prevDocument
+}
 const template={id:'draft',draft_version:1,paper:'A3',sides:2,sheet_columns:2,layout_version:3,questions:[]}
 const area={page:1,x:12,y:120,width:194,height:60}
 const shrunk=subjectiveRegion(template,1,{x:100,y:180},{x:100,y:145},area,true)

@@ -714,12 +714,20 @@ export function ObjectiveSubmissionQuickDrawer({
 
 export function ObjectiveReview({
 	fixedGroupId,
+	initialProjectId,
 	initialGroupId,
 	initialSubmissionId,
+	onProjectChange,
+	onGroupChange,
+	onSubmissionChange,
 }: {
 	fixedGroupId?: string;
+	initialProjectId?: string;
 	initialGroupId?: string;
 	initialSubmissionId?: string;
+	onProjectChange?: (projectId: string) => void;
+	onGroupChange?: (groupId: string, projectId?: string) => void;
+	onSubmissionChange?: (submissionId: string) => void;
 } = {}) {
 	const {message} = App.useApp();
 	const catalog = useResource<Row[]>(fixedGroupId ? null : '/exam-catalog', []);
@@ -727,7 +735,7 @@ export function ObjectiveReview({
 	const projects = useResource<Row[]>(fixedGroupId ? null : '/projects', []);
 
 	const [schoolFilter, setSchoolFilter] = useState('');
-	const [selectedProjectId, setSelectedProjectId] = useState('');
+	const [selectedProjectId, setSelectedProjectId] = useState(initialProjectId || '');
 	const [selectedGroupId, setSelectedGroupId] = useState(fixedGroupId || initialGroupId || '');
 	const [classId, setClassId] = useState('');
 	const [filterMode, setFilterMode] = useState<'all' | 'blank' | 'multi' | 'overridden' | 'wrong'>('all');
@@ -755,9 +763,18 @@ export function ObjectiveReview({
 				setSelectedProjectId(card.project_id);
 				setSelectedGroupId(card.id);
 				setSelectedRowKeys([]);
+				return;
 			}
 		}
-	}, [fixedGroupId, initialGroupId, catalog.data]);
+
+		if (initialProjectId !== undefined) {
+			setSelectedProjectId(initialProjectId || '');
+		}
+
+		if (initialGroupId !== undefined) {
+			setSelectedGroupId(initialGroupId || '');
+		}
+	}, [fixedGroupId, initialProjectId, initialGroupId, catalog.data]);
 
 	const projectMap = useMemo(() => new Map(projects.data.map(p => [p.id, p])), [projects.data]);
 
@@ -1003,9 +1020,16 @@ export function ObjectiveReview({
 								value={projectId || undefined}
 								options={projectOptions}
 								onChange={v => {
-									setSelectedProjectId(v);
+									const nextProjectId = v || '';
+									const nextGroupId = examCards.find(c => c.project_id === nextProjectId && c.template_id)?.id || '';
+									setSelectedProjectId(nextProjectId);
+									setSelectedGroupId(nextGroupId);
+									setInspectStudentId('');
 									setClassId('');
 									setSelectedRowKeys([]);
+									onProjectChange?.(nextProjectId);
+									onGroupChange?.(nextGroupId, nextProjectId);
+									onSubmissionChange?.('');
 								}}
 							/>
 							<Select
@@ -1016,9 +1040,13 @@ export function ObjectiveReview({
 								value={groupId || undefined}
 								options={groupOptions}
 								onChange={v => {
-									setSelectedGroupId(v);
+									const nextGroupId = v || '';
+									setSelectedGroupId(nextGroupId);
+									setInspectStudentId('');
 									setClassId('');
 									setSelectedRowKeys([]);
+									onGroupChange?.(nextGroupId, projectId);
+									onSubmissionChange?.('');
 								}}
 							/>
 						</>
@@ -1261,7 +1289,14 @@ export function ObjectiveReview({
 													title: '操作',
 													render: (_, r) => (
 														<Space size={6}>
-															<Button type='primary' size='small' onClick={() => setInspectStudentId(r.submission_id)}>
+															<Button
+																type='primary'
+																size='small'
+																onClick={() => {
+																	setInspectStudentId(r.submission_id);
+																	onSubmissionChange?.(r.submission_id);
+																}}
+															>
 																对照原卷修改
 															</Button>
 															<Popconfirm
@@ -1445,8 +1480,10 @@ export function ObjectiveReview({
 				onClose={expectedId => {
 					if (typeof expectedId === 'string') {
 						setInspectStudentId(prev => (prev === expectedId ? '' : prev));
+						onSubmissionChange?.('');
 					} else {
 						setInspectStudentId('');
+						onSubmissionChange?.('');
 					}
 				}}
 				onSaved={data.reload}

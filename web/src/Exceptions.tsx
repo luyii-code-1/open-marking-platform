@@ -165,16 +165,22 @@ function formatEvidenceLines(evidence: unknown): string[] {
 export function Exceptions({
 	groupId,
 	initialTab = 'anomalies',
+	initialProjectId,
 	initialGroupId,
 	initialSubmissionId,
+	onProjectChange,
 	onGroupChange,
+	onSubmissionChange,
 	onTabChange,
 }: {
 	groupId?: string;
 	initialTab?: 'anomalies' | 'objective';
+	initialProjectId?: string;
 	initialGroupId?: string;
 	initialSubmissionId?: string;
-	onGroupChange?: (groupId: string) => void;
+	onProjectChange?: (projectId: string) => void;
+	onGroupChange?: (groupId: string, projectId?: string) => void;
+	onSubmissionChange?: (submissionId: string) => void;
 	onTabChange?: (tab: 'anomalies' | 'objective') => void;
 }) {
 	const [tab, setTab] = useState<'anomalies' | 'objective'>(initialTab);
@@ -1224,8 +1230,18 @@ export function Exceptions({
 					children: (
 						<ObjectiveReview
 							fixedGroupId={groupId}
-							initialGroupId={initialGroupId}
+							initialProjectId={initialProjectId}
+							initialGroupId={group || initialGroupId}
 							initialSubmissionId={initialSubmissionId}
+							onProjectChange={onProjectChange}
+							onGroupChange={(gid, pid) => {
+								if (!groupId) {
+									setGroup(gid);
+								}
+
+								onGroupChange?.(gid, pid);
+							}}
+							onSubmissionChange={onSubmissionChange}
 						/>
 					),
 				},

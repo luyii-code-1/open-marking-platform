@@ -15,6 +15,7 @@ import {
 	trimNoteHtml,
 } from './sheetRegions';
 import {questionNumberStr} from './questionNumbers';
+import {sanitizeRichHtml} from './sanitizeRichHtml';
 
 const COLUMN_FRAME_RED = 'rgb(186, 92, 82)';
 const INK = '#000000';
@@ -1016,7 +1017,7 @@ function drawSubjectiveQuestions(
 			}
 
 			const activeLeading = template.leading ?? Math.max(fontSizePt, 18);
-			const trimmedHtml = trimNoteHtml(cfg.content_html || '');
+			const trimmedHtml = trimNoteHtml(sanitizeRichHtml(cfg.content_html || ''));
 			const availRichW = Math.max(1, r.width - (insetX * 2));
 			const availRichH = Math.max(0, r.height - headerMetrics.headerTopMm - 2.5 - headerMetrics.extraHeightMm);
 			const textHeight = trimmedHtml

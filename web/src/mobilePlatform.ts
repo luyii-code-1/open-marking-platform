@@ -1,5 +1,10 @@
 import {useCallback, useEffect, useState} from 'react';
-import {apiDocsLoginPath, assistantOAuthPath, readLocation} from './examNavigation';
+import {
+	apiDocsLoginPath,
+	assistantOAuthPath,
+	readLocation,
+	type Location,
+} from './examNavigation';
 import type {User} from './api';
 
 export type Platform = 'mobile' | 'desktop';
@@ -166,6 +171,22 @@ const TEACHER_PAGES = new Set(['dashboard', 'marking', 'lesson', 'teacher-templa
 
 export function canOpenWorkspacePage(page: string, role: User['role']) {
 	return role === 'admin' ? page !== 'marking' && page !== 'lesson' : TEACHER_PAGES.has(page);
+}
+
+export function resolveWorkspacePage(
+	location: Pick<Location, 'page' | 'section'>,
+	role: User['role'],
+	offlineAccess = false,
+): string {
+	if (offlineAccess) {
+		return 'marking';
+	}
+
+	if (location.page === 'exams' && location.section === 'progress' && role !== 'admin') {
+		return canOpenWorkspacePage('exam-progress', role) ? 'exam-progress' : 'dashboard';
+	}
+
+	return canOpenWorkspacePage(location.page, role) ? location.page : 'dashboard';
 }
 
 export function workspaceHome(role: User['role'], platform: Platform) {

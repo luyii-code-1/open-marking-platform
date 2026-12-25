@@ -9,7 +9,9 @@ const qnSource = await readFile(new URL('../src/questionNumbers.ts', import.meta
 const compile = value => ts.transpileModule(value, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
 const moduleUrl = value => 'data:text/javascript;base64,' + Buffer.from(value).toString('base64')
 const qnUrl = moduleUrl(compile(qnSource))
-const geometryUrl = moduleUrl(compile(geometrySource))
+const sanitizeSource = await readFile(new URL('../src/sanitizeRichHtml.ts', import.meta.url), 'utf8')
+const sanitizeUrl = moduleUrl(compile(sanitizeSource))
+const geometryUrl = moduleUrl(compile(geometrySource).replace("'./sanitizeRichHtml'", JSON.stringify(sanitizeUrl)))
 const objectiveUrl = moduleUrl(
   compile(source)
     .replace("'./sheetRegions'", JSON.stringify(geometryUrl))

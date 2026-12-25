@@ -232,6 +232,9 @@ def list_route(kind):
             with connect() as db:
                 if kind=='projects':db.execute('BEGIN')
                 values=objects(db,kind)
+                if kind=='templates':
+                    from .richtext import sanitize_template_html
+                    values=[sanitize_template_html(v) for v in values]
                 if kind=='projects':values=project_views(db,values)
                 if kind=='groups':
                     grades={g['id']:g['name'] for g in objects(db,'grades')}
@@ -361,11 +364,19 @@ def create_route(kind):
                 value.pop('statistics_sheet',None)
                 if value.get('paper') not in ('A3','A4') or value.get('sides') not in (1,2):
                     raise HTTPException(422,'纸型或单双面无效')
-                value.update(revision=0,status='draft',layout_version=4)
-                value.setdefault('notice_template','standard-v1')
+                is_external='external_sheet' in value
+                value.update(revision=0,status='draft',layout_version=3 if is_external else 4)
+                if is_external:
+                    value['notice_template']='none'
+                    value['auto_subjective_layout']=False
+                    value['uniform_subjective']=False
+                else:
+                    value.setdefault('notice_template','standard-v1')
                 from .sheet_style import defaults
+                from .richtext import sanitize_template_html
                 defaults(value)
                 prepare_questions(value)
+                sanitize_template_html(value)
                 from .statistics_projects import set_template_mode
                 set_template_mode(db,group,value)
             if kind=='assignments':

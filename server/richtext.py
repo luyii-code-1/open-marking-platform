@@ -36,11 +36,38 @@ class Parser(HTMLParser):
         if not self.blocked:self.stack[-1][2].append(data)
 
 
+def _expand_box_shorthand(raw: str) -> tuple[str, str, str, str] | None:
+    parts = str(raw or '').split()
+    if len(parts) == 1:
+        return (parts[0], parts[0], parts[0], parts[0])
+    if len(parts) == 2:
+        return (parts[0], parts[1], parts[0], parts[1])
+    if len(parts) == 3:
+        return (parts[0], parts[1], parts[2], parts[1])
+    if len(parts) == 4:
+        return (parts[0], parts[1], parts[2], parts[3])
+    return None
+
+
 def css(attrs):
-    return {key.strip().lower():value.strip() for part in attrs.get('style','').split(';') if ':' in part for key,value in [part.split(':',1)]}
+    out = {}
+    for part in attrs.get('style', '').split(';'):
+        if ':' not in part:
+            continue
+        key, value = part.split(':', 1)
+        k = key.strip().lower()
+        v = value.strip()
+        if k in ('margin', 'padding'):
+            expanded = _expand_box_shorthand(v)
+            if expanded is not None:
+                for side, side_val in zip(('top', 'right', 'bottom', 'left'), expanded):
+                    out[f'{k}-{side}'] = side_val
+        else:
+            out[k] = v
+    return out
 
 
-def points(value,minimum,maximum,label):
+def points(value,minimum,maximum,label,*,em_size=10.0):
     raw=str(value).strip()
     if raw.lower() in ('0','auto','normal'):
         number=0.0
@@ -48,7 +75,7 @@ def points(value,minimum,maximum,label):
         match=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*(pt|px|mm|em)?',raw,re.I)
         if not match:raise TemplateValidationError(label+'无效')
         unit=(match[2] or 'pt').lower()
-        factor={'pt':1.0,'px':0.75,'mm':72.0/25.4,'em':10.0}[unit]
+        factor={'pt':1.0,'px':0.75,'mm':72.0/25.4,'em':float(em_size)}[unit]
         number=float(match[1])*factor
     if not minimum<=number<=maximum:raise TemplateValidationError(f'{label}须介于 {minimum:g} 与 {maximum:g} 磅之间')
     return number
@@ -83,7 +110,7 @@ def hex_color(value):
 
 
 INLINE_PROPERTIES={'font-family','font-size','color','background-color','font-weight','font-style','text-decoration','text-decoration-line','vertical-align'}
-INHERITED_PROPERTIES=INLINE_PROPERTIES|{'text-align','text-indent','data-line-leading'}
+INHERITED_PROPERTIES=INLINE_PROPERTIES|{'text-align','text-indent','data-line-leading','line-height'}
 
 _SAFE_HTML_TAGS = {
     'p', 'div', 'span', 'br', 'hr',
@@ -221,9 +248,9 @@ def sanitize_template_html(definition: dict) -> dict:
     return definition
 
 
-def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=False):
+def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=False, em_size=10.0):
     if not allow_overflow:
-        return points(value, minimum, maximum, label)
+        return points(value, minimum, maximum, label, em_size=em_size)
     raw = str(value).strip()
     if raw.lower() in ('0', 'auto', 'normal'):
         return max(minimum, min(maximum, 0.0))
@@ -231,11 +258,48 @@ def _safe_points(value, minimum, maximum, fallback, label, *, allow_overflow=Fal
     if not match:
         return fallback
     unit = (match[2] or 'pt').lower()
-    factor = {'pt': 1.0, 'px': 0.75, 'mm': 72.0 / 25.4, 'em': 10.0}[unit]
+    factor = {'pt': 1.0, 'px': 0.75, 'mm': 72.0 / 25.4, 'em': float(em_size)}[unit]
     number = float(match[1]) * factor
     if not math.isfinite(number):
         return fallback
     return max(minimum, min(maximum, number))
+
+
+def _resolve_line_height(raw_value, font_size, default_leading, *, allow_overflow=False):
+    raw = str(raw_value or '').strip()
+    if not raw or raw.lower() in ('normal', 'inherit', 'initial', 'unset'):
+        return default_leading, False
+    pct = re.fullmatch(r'(\d+(?:\.\d+)?)\s*%', raw)
+    if pct:
+        val = float(pct[1]) * float(font_size) / 100.0
+        if not allow_overflow and not (6 <= val <= 72):
+            raise TemplateValidationError('单行行距须介于 6 与 72 磅之间')
+        return max(6.0, min(72.0, val)), True
+    unitless = re.fullmatch(r'(\d+(?:\.\d+)?)', raw)
+    if unitless:
+        num = float(unitless[1])
+        val = num * float(font_size) if num <= 5.0 else num
+        if not allow_overflow and not (6 <= val <= 72):
+            raise TemplateValidationError('单行行距须介于 6 与 72 磅之间')
+        return max(6.0, min(72.0, val)), True
+    return _safe_points(raw, 6, 72, default_leading, '单行行距', allow_overflow=allow_overflow, em_size=font_size), True
+
+
+_OL_LIST_STYLE_MAP = {
+    'decimal': '1',
+    'decimal-leading-zero': '1',
+    'lower-alpha': 'a',
+    'lower-latin': 'a',
+    'upper-alpha': 'A',
+    'upper-latin': 'A',
+    'lower-roman': 'i',
+    'upper-roman': 'I',
+    '1': '1',
+    'a': 'a',
+    'A': 'A',
+    'i': 'i',
+    'I': 'I',
+}
 
 
 def _safe_hex_color(value, *, allow_overflow=False):
@@ -539,12 +603,16 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
     def paragraph(node,available,inherited=None,bullet=None,indent=0):
         inherited=inherited or {};attrs={} if isinstance(node,str) else node[1];own=css(attrs)
         combined={**inherited,**own}
-        size=_safe_points(combined['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow) if 'font-size' in combined else font_size
+        size=_safe_points(combined['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow,em_size=font_size) if 'font-size' in combined else font_size
         raw_family=combined.get('font-family') or font_family
         family=font_name(raw_family)
-        left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow)+indent
-        right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow)
-        first=_safe_points(combined.get('text-indent','0'),-72,144,0,'首行缩进',allow_overflow=allow_overflow)
+        margin_left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow,em_size=size)
+        padding_left=_safe_points(own.get('padding-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow,em_size=size)
+        left=margin_left+padding_left+indent
+        margin_right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow,em_size=size)
+        padding_right=_safe_points(own.get('padding-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow,em_size=size)
+        right=margin_right+padding_right
+        first=_safe_points(combined.get('text-indent','0'),-72,144,0,'首行缩进',allow_overflow=allow_overflow,em_size=size)
         if left+first<-.01 or available-left-right<=0 or available-left-right-first<=0:
             if not allow_overflow:raise TemplateValidationError('段落缩进超出答题区域')
             left=max(0.0,min(left,max(0.0,available*0.25)))
@@ -555,9 +623,15 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
         if align not in ('left','center','right','justify'):
             if not allow_overflow:raise TemplateValidationError('段落对齐方式无效')
             align='left'
-        line_height=attrs.get('data-line-leading',combined.get('data-line-leading'))
-        exact=line_height is not None
-        line_height=_safe_points(line_height,6,72,leading,'单行行距',allow_overflow=allow_overflow) if exact else leading
+        data_leading=attrs.get('data-line-leading',combined.get('data-line-leading'))
+        if data_leading is not None:
+            exact=True
+            line_height=_safe_points(data_leading,6,72,leading,'单行行距',allow_overflow=allow_overflow,em_size=size)
+        elif 'line-height' in combined:
+            line_height,exact=_resolve_line_height(combined['line-height'],size,leading,allow_overflow=allow_overflow)
+        else:
+            exact=False
+            line_height=leading
         style=ParagraphStyle('row',parent=base,fontName=family,fontSize=size,leading=line_height,autoLeading='' if exact else 'max',
                              alignment={'left':TA_LEFT,'center':TA_CENTER,'right':TA_RIGHT,'justify':TA_JUSTIFY}[align],leftIndent=left,rightIndent=right,firstLineIndent=first,
                              bulletFontName=family,bulletFontSize=size,bulletIndent=max(0,left-indent))
@@ -585,10 +659,14 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
                     if not allow_overflow:raise TemplateValidationError('带圈文字超过答题区域，请缩短文字或扩大区域')
                     cb.width=max(1.0,available-left-right)
                 cb.image=EnclosedText(text,frag.fontName,frag.fontSize,frag.textColor,getattr(frag,'backColor',None));frag.text='\ufffc'
-        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow)
+        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow,em_size=size)+_safe_points(own.get('padding-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow,em_size=size)
         tag='' if isinstance(node,str) else node[0]
-        default_after=('margin-bottom' not in own) and (tag in ('p','li','h1','h2','h3','h4','h5','h6'))
-        after=_safe_points(own.get('margin-bottom','3' if tag in ('p','li','h1','h2','h3','h4','h5','h6') else '0'),0,72,0,'段后间距',allow_overflow=allow_overflow)
+        has_explicit_after=('margin-bottom' in own) or ('padding-bottom' in own)
+        default_after=(not has_explicit_after) and (tag in ('p','li','h1','h2','h3','h4','h5','h6'))
+        if has_explicit_after:
+            after=_safe_points(own.get('margin-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow,em_size=size)+_safe_points(own.get('padding-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow,em_size=size)
+        else:
+            after=_safe_points('3' if tag in ('p','li','h1','h2','h3','h4','h5','h6') else '0',0,72,0,'段后间距',allow_overflow=allow_overflow,em_size=size)
         tail=[_default_spacer(after) if default_after else Spacer(1,after)] if after else []
         return ([Spacer(1,before)] if before else [])+[result]+tail
     def inherited_style(attrs,parent):
@@ -626,7 +704,11 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
             table.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,'#555555'),('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),4),('RIGHTPADDING',(0,0),(-1,-1),4)]))
             return [table,_default_spacer(3)]
         if tag in ('ol','ul'):
-            marker=attrs.get('type','1')
+            raw_list_style=own.get('list-style-type','').strip()
+            if tag=='ol' and raw_list_style:
+                marker=_OL_LIST_STYLE_MAP.get(raw_list_style.lower(),_OL_LIST_STYLE_MAP.get(raw_list_style,attrs.get('type','1')))
+            else:
+                marker=attrs.get('type','1')
             start=str(attrs.get('start','1'))
             if tag=='ol' and (marker not in ('1','a','A','i','I') or not re.fullmatch(r'-?\d{1,4}',start)):
                 if not allow_overflow:raise TemplateValidationError('列表编号无效')
@@ -640,16 +722,17 @@ def flowables(html,width,font_size=9,leading=13,font_family='OMP Sans',*,allow_o
                 if isinstance(item,str) or item[0]!='li':continue
                 label=list_label(counter,marker) if tag=='ol' else {'disc':'•','circle':'○','square':'▪'}[bullet_type]
                 marker_style=inherited_style(item[1],child_style)
-                marker_size=_safe_points(marker_style['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow) if 'font-size' in marker_style else font_size
+                marker_size=_safe_points(marker_style['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow,em_size=font_size) if 'font-size' in marker_style else font_size
                 marker_width=pdfmetrics.stringWidth(label,font_name(marker_style.get('font-family')),marker_size)
                 result.extend(visit(item,available,child_style,label,max(18,marker_width+6)));counter+=1
             return result
         has_blocks=any(not isinstance(child,str) and child[0] in blocks for child in children)
         if not has_blocks:return paragraph(node,available,inherited,bullet,indent) if tag in blocks or inline(node,available,allow_overflow=allow_overflow).strip() else []
-        left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow)
-        right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow)
-        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow)
-        after=_safe_points(own.get('margin-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow)
+        container_size=_safe_points(child_style['font-size'],6,36,font_size,'字号',allow_overflow=allow_overflow,em_size=font_size) if 'font-size' in child_style else font_size
+        left=_safe_points(own.get('margin-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow,em_size=container_size)+_safe_points(own.get('padding-left','0'),0,144,0,'左缩进',allow_overflow=allow_overflow,em_size=container_size)
+        right=_safe_points(own.get('margin-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow,em_size=container_size)+_safe_points(own.get('padding-right','0'),0,144,0,'右缩进',allow_overflow=allow_overflow,em_size=container_size)
+        before=_safe_points(own.get('margin-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow,em_size=container_size)+_safe_points(own.get('padding-top','0'),0,72,0,'段前间距',allow_overflow=allow_overflow,em_size=container_size)
+        after=_safe_points(own.get('margin-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow,em_size=container_size)+_safe_points(own.get('padding-bottom','0'),0,72,0,'段后间距',allow_overflow=allow_overflow,em_size=container_size)
         inner=available-left-right
         if inner<=0:
             if not allow_overflow:raise TemplateValidationError('段落缩进超出答题区域')

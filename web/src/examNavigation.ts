@@ -135,7 +135,7 @@ export type WorkbenchLocation = {
 	returnHash?: string;
 };
 export type ResultView = 'class' | 'compare' | 'export' | 'details' | 'combined';
-export type Location = ExamLocation & {page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultClassId?: string; resultAverages?: boolean; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; workbench?: WorkbenchLocation};
+export type Location = ExamLocation & {page: string; templateId?: string; questionId?: string; lessonScope?: LessonScope; lessonCard?: string; reviewProject?: string; resultProjectId?: string; resultGroupId?: string; resultClassId?: string; resultAverages?: boolean; resultView?: ResultView; scannerLogDeviceId?: string; apiDocs?: ApiDocsPath; assistantUserCode?: string; auditObjectId?: string; returnHash?: string; workbench?: WorkbenchLocation};
 
 export function apiDocsLoginPath(target: ApiDocsPath) {
 	return `#/login?${new URLSearchParams({apiDocs: target})}`;
@@ -205,17 +205,62 @@ export function scannerPath(logDeviceId?: string) {
 	return logDeviceId ? `#/scanner/devices/${encodeURIComponent(logDeviceId)}/logs` : '#/scanner';
 }
 
-export function objectiveReviewPath(groupId?: string, submissionId?: string) {
-	const params = new URLSearchParams({tab: 'objective'});
-	if (groupId) {
-		params.set('group', groupId);
+function sanitizeReturnHash(raw?: string): string | undefined {
+	if (!raw || !raw.startsWith('#/')) {
+		return undefined;
 	}
 
-	if (submissionId) {
-		params.set('submission', submissionId);
+	if (raw.startsWith('#/paper-workbench') || raw.startsWith('#/exceptions') || raw.startsWith('#/objective-review')) {
+		return undefined;
 	}
 
-	return `#/exceptions?${params}`;
+	return raw;
+}
+
+export function exceptionsPath(options: {
+	tab?: 'anomalies' | 'objective';
+	projectId?: string;
+	groupId?: string;
+	submissionId?: string;
+	returnHash?: string;
+} = {}) {
+	const params = new URLSearchParams();
+	if (options.tab === 'objective') {
+		params.set('tab', 'objective');
+	}
+
+	if (options.projectId) {
+		params.set('project', options.projectId);
+	}
+
+	if (options.groupId) {
+		params.set('group', options.groupId);
+	}
+
+	if (options.submissionId) {
+		params.set('submission', options.submissionId);
+	}
+
+	const safeReturn = sanitizeReturnHash(options.returnHash);
+	if (safeReturn) {
+		params.set('return', safeReturn);
+	}
+
+	return '#/exceptions' + (params.size ? `?${params}` : '');
+}
+
+export function objectiveReviewPath(
+	groupId?: string,
+	submissionId?: string,
+	options?: {projectId?: string; returnHash?: string},
+) {
+	return exceptionsPath({
+		tab: 'objective',
+		projectId: options?.projectId,
+		groupId,
+		submissionId,
+		returnHash: options?.returnHash,
+	});
 }
 
 export function paperWorkbenchPath(options: {
@@ -487,13 +532,17 @@ export function readLocation(hash: string): Location {
 			const params = new URLSearchParams(query);
 			const exceptionTab: 'anomalies' | 'objective' =
 				page === 'objective-review' || params.get('tab') === 'objective' ? 'objective' : 'anomalies';
+			const projectId = params.get('project') || undefined;
 			const groupId = params.get('group') || undefined;
-			const submissionId = exceptionTab === 'objective' ? (params.get('submission') || undefined) : undefined;
+			const submissionId = params.get('submission') || undefined;
+			const returnHash = sanitizeReturnHash(params.get('return') || undefined);
 			return {
 				page: 'exceptions',
 				...(exceptionTab === 'objective' ? {exceptionTab} : {}),
+				...(projectId ? {projectId} : {}),
 				...(groupId ? {groupId} : {}),
 				...(submissionId ? {submissionId} : {}),
+				...(returnHash ? {returnHash} : {}),
 			};
 		}
 

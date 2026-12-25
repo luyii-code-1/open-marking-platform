@@ -5,7 +5,8 @@ import ts from 'typescript'
 const compile=source=>ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText
 const url=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64')
 const qnUrl=url(compile(await readFile(new URL('../src/questionNumbers.ts',import.meta.url),'utf8')))
-const geometryUrl=url(compile(await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')))
+const sanitizeUrl=url(compile(await readFile(new URL('../src/sanitizeRichHtml.ts',import.meta.url),'utf8')))
+const geometryUrl=url(compile(await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')).replace("'./sanitizeRichHtml'",JSON.stringify(sanitizeUrl)))
 const objectiveUrl=url(compile(await readFile(new URL('../src/objectiveLayout.ts',import.meta.url),'utf8')).replace("'./sheetRegions'",JSON.stringify(geometryUrl)).replace("'./questionNumbers'",JSON.stringify(qnUrl)))
 const source=compile(await readFile(new URL('../src/answerEntryLogic.ts',import.meta.url),'utf8')).replace("'./objectiveLayout'",JSON.stringify(objectiveUrl)).replace("'./questionNumbers'",JSON.stringify(qnUrl))
 const {answerEntryKey,chooseAnswer,completeAnswerMap,answersComplete}=await import(url(source))

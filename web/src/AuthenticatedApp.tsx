@@ -123,7 +123,7 @@ function Workspace({user, authToken, offlineAccess, management, page, location, 
 				initialExceptionId={location.workbench?.exceptionId}
 				initialBatchId={location.workbench?.batchId}
 				initialView={location.workbench?.view}
-				returnHash={location.workbench?.returnHash}
+				returnHash={location.workbench?.returnHash || location.returnHash}
 				onNavigate={(hash, replace) => navigate(hash, replace)}
 				onExit={target => {
 					if (window.parent !== window) {

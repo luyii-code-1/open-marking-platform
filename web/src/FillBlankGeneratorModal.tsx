@@ -5,6 +5,7 @@ import {
 	useRef,
 	useState,
 } from 'react';
+import {sanitizeRichHtml} from './sanitizeRichHtml';
 import {
 	ColumnWidthOutlined,
 	DeleteOutlined,
@@ -1008,7 +1009,7 @@ export function FillBlankGeneratorModal({
 					<div
 						className='fill-gen-preview-sheet rich-editor'
 						style={{width: Math.min(1040, Math.round((availableWidthMm * 96) / 25.4)), maxWidth: '100%', fontSize: `${baseFontSize}pt`}}
-						dangerouslySetInnerHTML={{__html: html || '<p style="color:#94a3b8">请添加填空卡片</p>'}}
+						dangerouslySetInnerHTML={{__html: sanitizeRichHtml(html) || '<p style="color:#94a3b8">请添加填空卡片</p>'}}
 					/>
 				</div>
 			</div>

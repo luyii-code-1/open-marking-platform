@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/examNavigation.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { matchesProjectArchive, projectArchiveFilters, apiDocsLoginPath, examProgressPath, examPath, examResultsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { matchesProjectArchive, projectArchiveFilters, apiDocsLoginPath, examProgressPath, examPath, examResultsPath, exceptionsPath, markingPath, objectiveReviewPath, paperWorkbenchPath, scannerPath, readLocation, resolveExam, defaultGroup, defaultTemplateVersion, scopedRecord, groupOptions, cardScopeLabel, rememberExamContext, readExamContext, setExamContextOwner } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 assert.deepEqual(readLocation(paperWorkbenchPath()), { page: 'paper-workbench', workbench: { view: 'pending' } })
 assert.deepEqual(
   readLocation(paperWorkbenchPath({ projectId: 'p1', groupId: 'g1', submissionId: 's-1', view: 'admitted', returnHash: '#/exceptions' })),
@@ -211,6 +211,16 @@ assert.deepEqual(readLocation('#/exceptions'), { page: 'exceptions' })
 assert.deepEqual(readLocation('#/exceptions?tab=objective&group=g1'), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1' })
 assert.deepEqual(readLocation('#/exceptions?tab=objective&group=g1&submission=s1'), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1', submissionId: 's1' })
 assert.deepEqual(readLocation('#/objective-review'), { page: 'exceptions', exceptionTab: 'objective' })
+assert.deepEqual(
+  readLocation(objectiveReviewPath('g-2', 'sub-9', { projectId: 'p-1', returnHash: '#/exams/p-1' })),
+  { page: 'exceptions', exceptionTab: 'objective', projectId: 'p-1', groupId: 'g-2', submissionId: 'sub-9', returnHash: '#/exams/p-1' },
+)
+assert.deepEqual(
+  readLocation(exceptionsPath({ tab: 'anomalies', projectId: 'p-1', groupId: 'g-2', submissionId: 'sub-9', returnHash: '#/exams/p-1' })),
+  { page: 'exceptions', projectId: 'p-1', groupId: 'g-2', submissionId: 'sub-9', returnHash: '#/exams/p-1' },
+)
+assert.equal(readLocation('#/exceptions?return=https://evil.example').returnHash, undefined)
+assert.equal(readLocation('#/exceptions?return=%23%2Fexceptions').returnHash, undefined)
 assert.deepEqual(readLocation(objectiveReviewPath()), { page: 'exceptions', exceptionTab: 'objective' })
 assert.deepEqual(readLocation(objectiveReviewPath('g1')), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1' })
 assert.deepEqual(readLocation(objectiveReviewPath('g1', 's1')), { page: 'exceptions', exceptionTab: 'objective', groupId: 'g1', submissionId: 's1' })
