@@ -634,18 +634,23 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                 else:c.drawString(15*mm,(h-46)*mm,'准考证号：')
                 ax,ay=absent_position(template)
                 if not standard_notices and template.get('statistics_layout') != 1:
+                    c.saveState();c.setLineWidth(.18*mm)
                     c.drawString((ax-23)*mm,(h-46)*mm,'缺考标记：')
                     c.rect((ax-2)*mm,(h-ay-1.5)*mm,4*mm,3*mm)
                     c.setFont(FONT,7);c.drawString((ax-24)*mm,(h-51)*mm,'由监考教师填涂')
+                    c.restoreState()
             elif candidate:
                 c.drawString(15*mm,(h-46)*mm,'准考证号：                       缺考标记：□（由监考教师填写）')
-            for column in range(int(template.get('candidate_length',8)) if candidate else 0):
-                x=18+column*6
-                c.rect((x-2)*mm,(h-54)*mm,4*mm,(4 if sheet_style.enabled(template) else 5)*mm)
-                for digit in range(10):
-                    y=57+digit*3.5
-                    c.rect((x-1.6)*mm,(h-y-1.2)*mm,3.2*mm,2.4*mm)
-                    c.setFont('Helvetica',5); c.drawCentredString(x*mm,(h-y-.6)*mm,str(digit))
+            if candidate:
+                c.saveState();c.setLineWidth(.18*mm)
+                for column in range(int(template.get('candidate_length',8))):
+                    x=18+column*6
+                    c.rect((x-2)*mm,(h-54)*mm,4*mm,(4 if sheet_style.enabled(template) else 5)*mm)
+                    for digit in range(10):
+                        y=57+digit*3.5
+                        c.rect((x-1.6)*mm,(h-y-1.2)*mm,3.2*mm,2.4*mm)
+                        c.setFont('Helvetica',5); c.drawCentredString(x*mm,(h-y-.6)*mm,str(digit))
+                c.restoreState()
             if standard_notices:sheet_notices.draw(c,template)
         from .objective_groups import format_number_ranges, subjective_note_extra_height
         objective_groups=[g for g in (template.get('objective_groups') or []) if isinstance(g,dict)]
