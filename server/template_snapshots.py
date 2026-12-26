@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from .db import get, objects, put
 
 SNAPSHOT_KIND = 'template-snapshots'
-MILESTONE_TRIGGERS = {'manual', 'submit', 'approve', 'adopt', 'publish', 'restore_backup', 'export_pdf'}
+MILESTONE_TRIGGERS = {'manual', 'submit', 'approve', 'adopt', 'publish', 'restore_backup', 'export_pdf', 'branch', 'checkout'}
 MAX_SNAPSHOTS_PER_TARGET = 50
 
 
@@ -43,7 +43,14 @@ def _summary(snap: dict) -> dict:
     item = {k: v for k, v in snap.items() if k != 'definition'}
     if not item.get('version_code') and item.get('id'):
         item['version_code'] = version_code_for_id(item['id'])
+    if not item.get('branch'):
+        item['branch'] = 'main'
     return item
+
+
+def _normalize_branch(raw: str | None, fallback: str = 'main') -> str:
+    clean = str(raw or '').strip()[:32]
+    return clean or fallback
 
 
 def _auto_save_cap(db) -> int:
@@ -67,6 +74,8 @@ def create_snapshot(
     label: str = '',
     actor: dict,
     dedupe: bool = False,
+    parent_id: str | None = None,
+    branch: str | None = None,
 ) -> dict:
     clean_def = deepcopy(definition or {})
     clean_meta = deepcopy(meta or {})
@@ -85,9 +94,14 @@ def create_snapshot(
     snap_id = str(uuid4())
     version_code = version_code_for_id(snap_id)
     clean_label = str(label or '').strip()[:80]
+    resolved_parent = parent_id if parent_id is not None else (existing[0]['id'] if existing else None)
+    inherited_branch = existing[0].get('branch') if existing else 'main'
+    resolved_branch = _normalize_branch(branch, fallback=_normalize_branch(inherited_branch))
     record = {
         'id': snap_id,
         'version_code': version_code,
+        'parent_id': resolved_parent,
+        'branch': resolved_branch,
         'scope': scope,
         'target_id': target_id,
         'group_id': group_id,
@@ -312,7 +326,80 @@ def record_pdf_export_snapshot(
 
 
 def list_snapshots(db, *, scope: str, target_id: str) -> list[dict]:
-    return [_summary(s) for s in _all_for_target(db, scope=scope, target_id=target_id)]
+    rows = _all_for_target(db, scope=scope, target_id=target_id)
+    # Chronological oldest->newest to infer implicit linear parent_id for legacy snapshots
+    chrono = list(reversed(rows))
+    inferred_parent: dict[str, str | None] = {}
+    prev_id: str | None = None
+    for s in chrono:
+        sid = s['id']
+        inferred_parent[sid] = s['parent_id'] if 'parent_id' in s else prev_id
+        prev_id = sid
+    head_id = rows[0]['id'] if rows else None
+    result = []
+    for s in rows:
+        item = _summary(s)
+        item['parent_id'] = inferred_parent.get(s['id'])
+        item['is_head'] = (s['id'] == head_id)
+        result.append(item)
+    return result
+
+
+def diff_snapshots(base_def: dict | None, target_def: dict | None) -> dict:
+    """Compute a concise structural diff between two template definitions."""
+    b = base_def or {}
+    t = target_def or {}
+    meta_changes: list[str] = []
+    meta_labels = (
+        ('name', '标题'),
+        ('paper', '纸型'),
+        ('sides', '面数'),
+        ('sheet_columns', '分栏'),
+        ('font_size', '字号'),
+        ('leading', '行距'),
+    )
+    for key, label in meta_labels:
+        bv, tv = b.get(key), t.get(key)
+        if bv != tv:
+            meta_changes.append(f'{label}: {bv} → {tv}')
+
+    def _q_key(q: dict) -> str:
+        return str(q.get('print_label') or q.get('number') or q.get('id') or '')
+
+    b_qs = {_q_key(q): q for q in (b.get('questions') or []) if isinstance(q, dict)}
+    t_qs = {_q_key(q): q for q in (t.get('questions') or []) if isinstance(q, dict)}
+    added = [k for k in t_qs if k not in b_qs]
+    removed = [k for k in b_qs if k not in t_qs]
+    modified: list[dict] = []
+    for k in t_qs:
+        if k not in b_qs:
+            continue
+        bq, tq = b_qs[k], t_qs[k]
+        changes: list[str] = []
+        if bq.get('points') != tq.get('points'):
+            changes.append(f"分值 {bq.get('points')}→{tq.get('points')}")
+        if bq.get('type') != tq.get('type'):
+            changes.append(f"题型 {bq.get('type')}→{tq.get('type')}")
+        if (bq.get('content_html') or '') != (tq.get('content_html') or ''):
+            changes.append('题干/填空变动')
+        if (bq.get('regions') or []) != (tq.get('regions') or []):
+            changes.append('答题区位置/尺寸变动')
+        if (bq.get('answer') or []) != (tq.get('answer') or []):
+            changes.append('参考答案变动')
+        if changes:
+            modified.append({'question': k, 'changes': changes})
+
+    b_pts = round(sum(float(q.get('points') or 0) for q in b_qs.values()), 2)
+    t_pts = round(sum(float(q.get('points') or 0) for q in t_qs.values()), 2)
+    return {
+        'meta_changes': meta_changes,
+        'added_questions': added,
+        'removed_questions': removed,
+        'modified_questions': modified,
+        'question_delta': len(t_qs) - len(b_qs),
+        'points_delta': round(t_pts - b_pts, 2),
+        'notes_changed': (b.get('print_notes') or []) != (t.get('print_notes') or []),
+    }
 
 
 def get_snapshot(db, snapshot_id: str, *, scope: str, target_id: str) -> dict:

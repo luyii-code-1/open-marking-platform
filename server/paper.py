@@ -469,19 +469,30 @@ def _draw_header_note(
     return len(extra_lines) * HEADER_LINE_STEP
 
 
-def _draw_export_stamp(c, page_w_mm, stamp_text):
-    """Draw a compact export version stamp centered inside the bottom margin outside corner ROIs."""
+def _draw_export_stamp(c, page_w_mm, stamp_text, *, v4=False):
+    """Draw a compact export version stamp inside the bottom margin outside all fiducials and code bars."""
     text = str(stamp_text or '').strip()
     if not text:
         return
-    max_w_mm = max(60.0, float(page_w_mm) - 96.0)
-    font_size = 6.2
+    if v4:
+        # Place safely in the clear corridor between bottom-center fiducial (M8/M11) and bottom-right gray strip.
+        left_mm = (277.5 if float(page_w_mm) >= 350.0 else 109.5)
+        right_mm = float(page_w_mm) - 46.5
+        max_w_mm = max(36.0, right_mm - left_mm)
+        center_x_mm = (left_mm + right_mm) / 2.0
+        y_mm = 4.5
+        font_size = 5.6
+    else:
+        max_w_mm = max(60.0, float(page_w_mm) - 96.0)
+        center_x_mm = float(page_w_mm) / 2.0
+        y_mm = 3.2
+        font_size = 6.2
     measured_mm = measure_text_width(text, 'OMP Sans', font_size) / mm
     if measured_mm > max_w_mm and measured_mm > 0:
-        font_size = max(4.2, font_size * (max_w_mm / measured_mm))
+        font_size = max(3.8, font_size * (max_w_mm / measured_mm))
     c.saveState()
     c.setFillGray(0.45)
-    draw_text(c, (float(page_w_mm) / 2.0) * mm, 3.2 * mm, text, 'OMP Sans', font_size, align='center')
+    draw_text(c, center_x_mm * mm, y_mm * mm, text, 'OMP Sans', font_size, align='center')
     c.restoreState()
 
 
@@ -986,7 +997,7 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         _draw_preview_fallback(c, h, note['x'], note['y'], note['width'], note['height'], '版面文字预览异常')
             c.restoreState()
         if stamp_text:
-            _draw_export_stamp(c, w, stamp_text)
+            _draw_export_stamp(c, w, stamp_text, v4=is_v4(template))
         c.showPage()
     c.save()
     return output.getvalue()

@@ -22,7 +22,7 @@ from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
 from .question_numbers import normalize_definition_numbers
 from .subject_sections import normalize_subject_sections
-from .template_snapshots import create_snapshot, get_snapshot, list_snapshots
+from .template_snapshots import create_snapshot, diff_snapshots, get_snapshot, list_snapshots
 
 router=APIRouter()
 _LOGGER = logging.getLogger(__name__)
@@ -143,8 +143,9 @@ def list_template_snapshots(identifier: str, current=Depends(admin)):
 def create_template_snapshot(identifier: str, body: dict | None = None, current=Depends(admin)):
     payload = body or {}
     label = str(payload.get('label') or '').strip()
+    branch = str(payload.get('branch') or '').strip()[:32] or None
     if len(label) > 80:
-        raise HTTPException(422, '快照说明不能超过 80 字')
+        raise HTTPException(422, '提交说明不能超过 80 字')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         template = require(db, identifier, 'templates')
@@ -158,7 +159,29 @@ def create_template_snapshot(identifier: str, body: dict | None = None, current=
             label=label,
             actor=current,
             dedupe=False,
+            branch=branch,
         )
+
+
+@router.get('/templates/{identifier}/snapshots/{snapshot_id}/diff')
+def diff_template_snapshot(identifier: str, snapshot_id: str, base_id: str | None = None, current=Depends(admin)):
+    with connect() as db:
+        require(db, identifier, 'templates')
+        target = get_snapshot(db, snapshot_id, scope='template', target_id=identifier)
+        resolved_base_id = base_id or target.get('parent_id')
+        if not resolved_base_id:
+            all_snaps = list_snapshots(db, scope='template', target_id=identifier)
+            row_meta = next((s for s in all_snaps if s['id'] == snapshot_id), None)
+            resolved_base_id = row_meta.get('parent_id') if row_meta else None
+        base_def = None
+        if resolved_base_id:
+            base = get_snapshot(db, resolved_base_id, scope='template', target_id=identifier)
+            base_def = base.get('definition') or {}
+        return {
+            'base_id': resolved_base_id,
+            'target_id': snapshot_id,
+            'diff': diff_snapshots(base_def, target.get('definition') or {}),
+        }
 
 
 @router.post('/templates/{identifier}/snapshots/{snapshot_id}/restore')
@@ -253,6 +276,20 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         from .statistics_projects import set_template_mode
         set_template_mode(db, group, restored_def, previous=template)
         saved = put(db, 'templates', restored_def, current['id'])
+        branch_name = str(payload.get('branch') or '').strip()[:32] or None
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=identifier,
+            group_id=group['id'],
+            definition=saved,
+            trigger='branch' if branch_name else 'checkout',
+            label=(f"从 v{snap.get('version_number', '?')} 建分支「{branch_name}」" if branch_name else f"检出 v{snap.get('version_number', '?')}"),
+            actor=current,
+            dedupe=False,
+            parent_id=snap['id'],
+            branch=branch_name or snap.get('branch') or 'main',
+        )
         return {'mode': 'in_place', 'template': saved}
 
 

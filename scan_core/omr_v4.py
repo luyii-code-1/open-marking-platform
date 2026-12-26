@@ -209,7 +209,7 @@ def _to_gray(image: np.ndarray) -> np.ndarray:
     return image
 
 
-def _extract_fiducial_blobs(gray: np.ndarray, width_mm: float, height_mm: float) -> list[tuple[float, float]]:
+def _extract_fiducial_blobs(gray: np.ndarray, width_mm: float, height_mm: float, *, relaxed: bool = False) -> list[tuple[float, float]]:
     """Extract candidate dark square fiducial centers (x_px, y_px) across the whole page."""
     ih, iw = gray.shape[:2]
     px_x = iw / float(width_mm)
@@ -222,17 +222,22 @@ def _extract_fiducial_blobs(gray: np.ndarray, width_mm: float, height_mm: float)
     block = max(15, int(round(min(expected_w, expected_h) * 3.0)) | 1)
     blurred = cv2.GaussianBlur(gray, (3, 3), 0)
     mask = cv2.adaptiveThreshold(
-        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 18
+        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 12 if relaxed else 18
     )
     # Also combine with global dark threshold for crisp clean scans
     p85 = float(np.percentile(gray, 85)) if gray.size else 255.0
-    dark_thresh = max(60, min(175, int(p85 * 0.62)))
+    dark_thresh = max(60, min(210 if relaxed else 175, int(p85 * (0.74 if relaxed else 0.62))))
     mask = cv2.bitwise_and(mask, (gray < dark_thresh).astype(np.uint8) * 255)
 
     n_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
     candidates: list[tuple[float, float]] = []
-    min_area = expected_area * 0.35
-    max_area = expected_area * 2.6
+    min_area = expected_area * (0.24 if relaxed else 0.35)
+    max_area = expected_area * (3.0 if relaxed else 2.6)
+    min_aspect = 0.48 if relaxed else 0.60
+    max_aspect = 1.95 if relaxed else 1.65
+    min_fill = 0.48 if relaxed else 0.62
+    min_side = 0.50 if relaxed else 0.62
+    max_side = 1.85 if relaxed else 1.65
     for i in range(1, n_labels):
         area = float(stats[i, cv2.CC_STAT_AREA])
         if area < min_area or area > max_area:
@@ -242,15 +247,15 @@ def _extract_fiducial_blobs(gray: np.ndarray, width_mm: float, height_mm: float)
         if bw <= 0 or bh <= 0:
             continue
         aspect = bw / bh
-        if aspect < 0.60 or aspect > 1.65:
+        if aspect < min_aspect or aspect > max_aspect:
             continue
         fill_ratio = area / (bw * bh)
-        if fill_ratio < 0.62:
+        if fill_ratio < min_fill:
             continue
         # Size close to 4.5x4.5mm (exclude smaller 3.6x2.6 timing blocks via aspect/size check)
-        if bw < expected_w * 0.62 or bh < expected_h * 0.62:
+        if bw < expected_w * min_side or bh < expected_h * min_side:
             continue
-        if bw > expected_w * 1.65 or bh > expected_h * 1.65:
+        if bw > expected_w * max_side or bh > expected_h * max_side:
             continue
         cx, cy = float(centroids[i, 0]), float(centroids[i, 1])
         # Keep only blobs near page margins (where fiducials live)
@@ -345,27 +350,96 @@ def _sample_bit(gray_norm: np.ndarray, x_mm: float, y_mm: float, half_w_mm: floa
     return (1 if dark_ratio >= 0.38 else 0), round(dark_ratio, 3)
 
 
+def _sample_bit_series(
+    gray_norm: np.ndarray,
+    coords: list[tuple[float, float]],
+    half_w_mm: float,
+    half_h_mm: float,
+    dx_mm: float = 0.0,
+    dy_mm: float = 0.0,
+) -> tuple[list[int], list[float]]:
+    h, w = gray_norm.shape[:2]
+    bits: list[int] = []
+    confs: list[float] = []
+    for sx, sy in coords:
+        cx, cy = sx + dx_mm, sy + dy_mm
+        bit, ratio = _sample_bit(gray_norm, cx, cy, half_w_mm, half_h_mm)
+        x1 = max(0, int(round((cx - half_w_mm) * 4.0)))
+        x2 = min(w, int(round((cx + half_w_mm) * 4.0)))
+        y1 = max(0, int(round((cy - half_h_mm) * 4.0)))
+        y2 = min(h, int(round((cy + half_h_mm) * 4.0)))
+        patch = gray_norm[y1:y2, x1:x2]
+        ratio_conf = ((ratio - 0.38) / 0.62) if ratio >= 0.38 else ((0.38 - ratio) / 0.38)
+        gray_margin = abs(float(np.mean(patch)) - 145.0) / 145.0 if patch.size else 0.0
+        bits.append(bit)
+        confs.append(ratio_conf * min(1.0, gray_margin))
+    return bits, confs
+
+
+def _try_single_bit_repair(bits: list[int], confs: list[float]) -> tuple[list[int], dict] | None:
+    """Attempt 1-bit flip repair ordered by lowest sampling confidence (handles small smudges/occlusions)."""
+    if len(bits) != 20 or len(confs) != 20:
+        return None
+    order = sorted(range(20), key=lambda idx: confs[idx])
+    for idx in order[:8]:
+        trial = list(bits)
+        trial[idx] = 1 - trial[idx]
+        decoded = decode_page_bits(trial)
+        if decoded is not None:
+            return trial, decoded
+    return None
+
+
 def _decode_code_bars(gray_norm: np.ndarray, template: dict) -> dict:
-    """Decode top 20-bit optical code bar, falling back to bottom redundant 20-bit code bar."""
-    top_slots = top_timing_track_mm(template)
-    top_bits = []
-    for sx, sy, role in top_slots:
-        if role.startswith('code_'):
-            bit, _ = _sample_bit(gray_norm, sx, sy, 1.35, 0.95)
-            top_bits.append(bit)
+    """Decode top/bottom 20-bit optical code bars with dual-bar confidence fusion, 1-bit ECC, and micro-shift."""
+    top_coords = [(sx, sy) for sx, sy, role in top_timing_track_mm(template) if role.startswith('code_')]
+    bot_coords = [(bx, by) for bx, by, bit_idx in bottom_code_bar_mm(template) if bit_idx is not None]
+
+    # 1. Exact direct decode (top first, then bottom)
+    top_bits, top_confs = _sample_bit_series(gray_norm, top_coords, 1.35, 0.95)
     top_decoded = decode_page_bits(top_bits)
     if top_decoded is not None:
         return {'source': 'top', 'crc_ok': True, 'bits': top_bits, 'decoded': top_decoded}
 
-    bot_slots = bottom_code_bar_mm(template)
-    bot_bits = []
-    for bx, by, bit_idx in bot_slots:
-        if bit_idx is not None:
-            bit, _ = _sample_bit(gray_norm, bx, by, 0.85, 0.72)
-            bot_bits.append(bit)
+    bot_bits, bot_confs = _sample_bit_series(gray_norm, bot_coords, 0.85, 0.72)
     bot_decoded = decode_page_bits(bot_bits)
     if bot_decoded is not None:
         return {'source': 'bottom', 'crc_ok': True, 'bits': bot_bits, 'decoded': bot_decoded}
+
+    # 2. Per-bit soft-confidence fusion across top + bottom bars (handles disjoint partial occlusion on both bars)
+    if len(top_bits) == 20 and len(bot_bits) == 20:
+        fused_bits = [top_bits[i] if top_confs[i] >= bot_confs[i] else bot_bits[i] for i in range(20)]
+        fused_confs = [max(top_confs[i], bot_confs[i]) for i in range(20)]
+        fused_decoded = decode_page_bits(fused_bits)
+        if fused_decoded is not None:
+            return {'source': 'fused', 'crc_ok': True, 'bits': fused_bits, 'decoded': fused_decoded}
+        repaired_fused = _try_single_bit_repair(fused_bits, fused_confs)
+        if repaired_fused is not None:
+            return {'source': 'fused_ecc', 'crc_ok': True, 'bits': repaired_fused[0], 'decoded': repaired_fused[1]}
+
+    # 3. Single-bit ECC on top or bottom individually
+    repaired_top = _try_single_bit_repair(top_bits, top_confs)
+    if repaired_top is not None:
+        return {'source': 'top_ecc', 'crc_ok': True, 'bits': repaired_top[0], 'decoded': repaired_top[1]}
+    repaired_bot = _try_single_bit_repair(bot_bits, bot_confs)
+    if repaired_bot is not None:
+        return {'source': 'bottom_ecc', 'crc_ok': True, 'bits': repaired_bot[0], 'decoded': repaired_bot[1]}
+
+    # 4. Micro-shift resampling to tolerate slight localized paper stretch/warp
+    for dx, dy in ((0.5, 0.0), (-0.5, 0.0), (0.0, 0.45), (0.0, -0.45)):
+        tb, tc = _sample_bit_series(gray_norm, top_coords, 1.35, 0.95, dx, dy)
+        td = decode_page_bits(tb)
+        if td is not None:
+            return {'source': 'top_shift', 'crc_ok': True, 'bits': tb, 'decoded': td}
+        bb, bc = _sample_bit_series(gray_norm, bot_coords, 0.85, 0.72, dx, dy)
+        bd = decode_page_bits(bb)
+        if bd is not None:
+            return {'source': 'bottom_shift', 'crc_ok': True, 'bits': bb, 'decoded': bd}
+        if len(tb) == 20 and len(bb) == 20:
+            fb = [tb[i] if tc[i] >= bc[i] else bb[i] for i in range(20)]
+            fd = decode_page_bits(fb)
+            if fd is not None:
+                return {'source': 'fused_shift', 'crc_ok': True, 'bits': fb, 'decoded': fd}
 
     return {'source': 'none', 'crc_ok': False, 'bits': top_bits, 'decoded': None}
 
@@ -410,9 +484,14 @@ def normalize_v4_scan(image: np.ndarray, template: dict, expected_side: str | No
     bitonal = _bitonal_image(gray)
     out_size = (int(width_mm * 4), int(height_mm * 4))
 
-    # 2. Try upright (0 deg) and inverted (180 deg) multi-point RANSAC alignment
+    # 2. Try upright (0 deg) and inverted (180 deg) multi-point RANSAC alignment (with relaxed fallback on partial occlusion)
     blobs_0 = _extract_fiducial_blobs(gray, width_mm, height_mm)
     H_0, status_0 = _match_fiducials_ransac(blobs_0, expected_fids, width_mm, height_mm, iw, ih)
+    if H_0 is None:
+        blobs_0_rel = _extract_fiducial_blobs(gray, width_mm, height_mm, relaxed=True)
+        if len(blobs_0_rel) > len(blobs_0):
+            blobs_0 = blobs_0_rel
+        H_0, status_0 = _match_fiducials_ransac(blobs_0, expected_fids, width_mm, height_mm, iw, ih)
 
     best_norm = None
     best_code = None
@@ -430,6 +509,9 @@ def normalize_v4_scan(image: np.ndarray, template: dict, expected_side: str | No
         gray_180 = _to_gray(img_180)
         blobs_180 = _extract_fiducial_blobs(gray_180, width_mm, height_mm)
         H_180, status_180 = _match_fiducials_ransac(blobs_180, expected_fids, width_mm, height_mm, iw, ih)
+        if H_180 is None:
+            blobs_180 = _extract_fiducial_blobs(gray_180, width_mm, height_mm, relaxed=True)
+            H_180, status_180 = _match_fiducials_ransac(blobs_180, expected_fids, width_mm, height_mm, iw, ih)
         if H_180 is not None:
             norm_180 = _warp_antialiased(img_180, H_180, out_size, bitonal=bitonal)
             code_180 = _decode_code_bars(_to_gray(norm_180), template)

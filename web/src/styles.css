@@ -608,6 +608,18 @@
 .fill-visual-sheet-meta{display:grid;gap:6px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0}
 .fill-visual-ruler{position:relative;height:16px;border-bottom:1px solid #cbd5e1;overflow:hidden}
 .fill-visual-ruler-tick{position:absolute;top:0;transform:translateX(-50%);font-size:10px;color:#64748b;line-height:14px}
+
+/* Git-style template commit tree */
+.commit-tree-list{display:flex;flex-direction:column}
+.commit-tree-row{display:flex;align-items:stretch;gap:8px}
+.commit-tree-rail{flex-shrink:0;display:block}
+.commit-tree-card{flex:1;min-width:0;margin:4px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;display:grid;gap:6px;transition:border-color .14s ease,box-shadow .14s ease}
+.commit-tree-row.is-head .commit-tree-card{border-color:#93c5fd;background:#f8fbff;box-shadow:0 2px 8px rgba(22,119,255,.08)}
+.commit-tree-card:hover{border-color:#93c5fd}
+.commit-tree-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.commit-tree-message{line-height:1.4}
+.commit-tree-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.commit-tree-diff{margin-top:4px;padding:8px 10px;border-radius:6px;background:#f8fafc;border:1px dashed #cbd5e1}
 .sp-preview-box{display:grid;gap:6px;padding:8px 10px;border-radius:7px;border:1px dashed #cbd5e1;background:#fff}
 .sp-preview-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
 .sp-preview-chips{display:flex;flex-wrap:wrap;gap:6px}

@@ -25,7 +25,7 @@ from .objective_groups import ensure_objective_groups
 from .school import grade_by_name
 from .subject_sections import normalize_subject_sections
 from .tags import GRADE_DEFAULT_COLORS, _meta_map as _tag_meta_map
-from .template_snapshots import create_snapshot, get_snapshot, list_snapshots
+from .template_snapshots import create_snapshot, diff_snapshots, get_snapshot, list_snapshots
 from .templates import DEFINITION_FIELDS, default_group
 
 router = APIRouter()
@@ -1507,14 +1507,15 @@ def teacher_template_snapshots(identifier: str, current=Depends(user)):
 def create_teacher_template_snapshot(identifier: str, body: dict | None = None, current=Depends(user)):
     payload = body or {}
     label = str(payload.get('label') or payload.get('note') or '').strip()
+    branch = str(payload.get('branch') or '').strip()[:32] or None
     if len(label) > 80:
-        raise HTTPException(422, '版本备注不能超过80字')
+        raise HTTPException(422, '提交说明不能超过80字')
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
         if current['role'] != 'admin' and current['id'] not in _members(row):
-            raise HTTPException(403, '无权为该题卡创建版本快照')
+            raise HTTPException(403, '无权为该题卡创建版本提交')
         snap = create_snapshot(
             db,
             scope='teacher',
@@ -1522,11 +1523,34 @@ def create_teacher_template_snapshot(identifier: str, body: dict | None = None, 
             definition=row.get('definition') or {},
             meta=_teacher_meta_snapshot(row),
             trigger='manual',
-            label=label or '手动快照',
+            label=label or '手动提交',
             actor=current,
             dedupe=False,
+            branch=branch,
         )
         return {k: v for k, v in snap.items() if k != 'definition'}
+
+
+@router.get('/teacher-templates/{identifier}/snapshots/{snapshot_id}/diff')
+def diff_teacher_template_snapshot(identifier: str, snapshot_id: str, base_id: str | None = None, current=Depends(user)):
+    with connect() as db:
+        row = require(db, identifier, 'teacher-templates')
+        _check_read_access(row, current)
+        target = get_snapshot(db, snapshot_id, scope='teacher', target_id=identifier)
+        resolved_base_id = base_id or target.get('parent_id')
+        if not resolved_base_id:
+            all_snaps = list_snapshots(db, scope='teacher', target_id=identifier)
+            row_meta = next((s for s in all_snaps if s['id'] == snapshot_id), None)
+            resolved_base_id = row_meta.get('parent_id') if row_meta else None
+        base_def = None
+        if resolved_base_id:
+            base = get_snapshot(db, resolved_base_id, scope='teacher', target_id=identifier)
+            base_def = base.get('definition') or {}
+        return {
+            'base_id': resolved_base_id,
+            'target_id': snapshot_id,
+            'diff': diff_snapshots(base_def, target.get('definition') or {}),
+        }
 
 
 @router.post('/teacher-templates/{identifier}/snapshots/{snapshot_id}/restore')
@@ -1567,6 +1591,20 @@ def restore_teacher_template_snapshot(identifier: str, snapshot_id: str, body: d
             name=restored_def['name'],
             confirmed_ids=[],
             **_participation(row, current),
+        )
+        branch_name = str(payload.get('branch') or '').strip()[:32] or None
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=identifier,
+            definition=saved.get('definition') or restored_def,
+            meta=_teacher_meta_snapshot(saved),
+            trigger='branch' if branch_name else 'checkout',
+            label=(f"从 v{snap.get('version_number', '?')} 建分支「{branch_name}」" if branch_name else f"检出 v{snap.get('version_number', '?')}"),
+            actor=current,
+            dedupe=False,
+            parent_id=snap['id'],
+            branch=branch_name or snap.get('branch') or 'main',
         )
         return _serialize(saved, current, db=db)
 
