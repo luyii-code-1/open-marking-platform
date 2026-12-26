@@ -171,11 +171,11 @@ def subjective_rich_top_pad_mm(content_html, font_size=9.0, leading=13.0):
             val = float(m_css.group(1)) * (0.75 if (m_css.group(2) or '').lower() == 'px' else 1.0)
             first_leading = max(float(font_size), val)
     has_blank = ('data-answer-line' in html) or bool(re.search(r'_{2,}', html))
-    pad_pt = max(0.0, (first_leading - float(font_size)) * 0.65)
+    pad_pt = max(0.0, (first_leading - float(font_size)) * 0.25)
     pad_mm = pad_pt * 25.4 / 72.0
     if has_blank:
-        return round(max(2.8, min(7.5, pad_mm)), 3)
-    return round(max(0.0, min(5.5, pad_mm)), 3)
+        return round(max(1.0, min(2.5, pad_mm)), 3)
+    return round(max(0.0, min(1.5, pad_mm)), 3)
 
 
 def text_layout_options(template, kind='subjective'):

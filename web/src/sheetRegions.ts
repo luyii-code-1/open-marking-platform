@@ -63,13 +63,13 @@ export function subjectiveRichTopPadMm(contentHtml: string | undefined, fontSize
 	}
 
 	const hasBlank = html.includes('data-answer-line') || /_{2,}/.test(html);
-	const padPt = Math.max(0, (firstLeading - fontSizePt) * 0.65);
+	const padPt = Math.max(0, (firstLeading - fontSizePt) * 0.25);
 	const padMm = padPt * 25.4 / 72;
 	if (hasBlank) {
-		return Math.round(Math.max(2.8, Math.min(7.5, padMm)) * 1000) / 1000;
+		return Math.round(Math.max(1.0, Math.min(2.5, padMm)) * 1000) / 1000;
 	}
 
-	return Math.round(Math.max(0, Math.min(5.5, padMm)) * 1000) / 1000;
+	return Math.round(Math.max(0, Math.min(1.5, padMm)) * 1000) / 1000;
 }
 
 export function sheetBodyTop(template: Template, page: number, panel: number) {

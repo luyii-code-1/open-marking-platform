@@ -48,7 +48,7 @@ assert.equal(blankNoneHeight,8.5)
 assert.equal(subjectiveInsetXMm({}), 3.5)
 assert.equal(subjectiveInsetXMm({typography:{subjective_padding_x:5}}), 5)
 const topPadBlank=subjectiveRichTopPadMm('<p data-line-leading="30">1.<span data-answer-line="26">&nbsp;</span></p>', 9, 30)
-assert.ok(topPadBlank >= 2.8 && topPadBlank <= 7.5, `Expected top pad in [2.8,7.5], got ${topPadBlank}`)
+assert.ok(topPadBlank >= 1.0 && topPadBlank <= 2.5, `Expected top pad in [1.0,2.5], got ${topPadBlank}`)
 
 // Auto forbidden regions (> 4 lines / > 34mm) toggle preserves manual regions
 const a4Tpl = {
