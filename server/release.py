@@ -74,10 +74,11 @@ def prepare(identifier,body,current,progress=None,plan_id=None,ownership=None):
     entries={e['path']:e for e in manifest};files=[]
     for index,page in enumerate(pages):
         if progress:progress(index,len(pages),'核对扫描文件')
-        from .scan_files import page_suffixes, hash_field
+        from .scan_files import page_suffixes, required_page_suffixes, hash_field
+        required_suffixes = set(required_page_suffixes(page))
         for suffix in page_suffixes(page):
             relative='pages/'+page['id']+suffix;path=local_path(relative);refs=references.get(relative,[]);reference=refs[0] if refs else None
-            if not path.exists() and not reference and not (page.get('status')=='recognized' or suffix=='.image'):continue
+            if not path.exists() and not reference and suffix not in required_suffixes:continue
             entry=entries.get(relative)
             if not entry:raise HTTPException(409,'有扫描文件未被该归档覆盖，请重新归档：'+relative)
             expected_page_hash=page.get(hash_field(suffix))

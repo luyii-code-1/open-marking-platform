@@ -10,7 +10,7 @@ from server.main import app
 
 
 @pytest.mark.parametrize('size,columns',[('A4',1),('A3',2),('A3',3)])
-@pytest.mark.parametrize('length',[9,11])
+@pytest.mark.parametrize('length',[9,10])
 @pytest.mark.parametrize('notice_layout',[1,2])
 def test_reference_notices_render_once_and_do_not_mark_candidate_or_absence(tmp_path,monkeypatch,size,columns,length,notice_layout):
     if not shutil.which('pdftoppm'):pytest.skip('Poppler required')
@@ -38,6 +38,14 @@ def test_reference_notices_render_once_and_do_not_mark_candidate_or_absence(tmp_
     assert '考生禁填' not in ''.join(captured) and '注意事项' not in ''.join(captured)
 
 
+def test_historical_published_eleven_digit_sheet_renders():
+    definition={'id':str(uuid4()),'name':'历史11位答题卡','paper':'A4','sheet_columns':1,'sides':1,'layout_version':4,'notice_template':'standard-v1','notice_layout':2,'print_style':'standard-v2','candidate_length':11,'revision':1,'questions':[]}
+    with pytest.raises(paper.TemplateValidationError):
+        paper.validate({**definition,'status':'draft'})
+    content=paper.pdf({**definition,'status':'published'})
+    assert content.startswith(b'%PDF-')
+
+
 def test_standard_notices_persist_in_drafts_and_library_without_changing_grading(tmp_path,monkeypatch):
     monkeypatch.setattr(db,'ROOT',tmp_path/'data')
     with TestClient(app) as client:
@@ -63,11 +71,11 @@ def test_standard_notices_persist_in_drafts_and_library_without_changing_grading
         assert post('templates/objective-preview',{'question':template['questions'][0],'selected':['B']})['score']==2
         from server.template_checks import issues
         assert issues({**instance,'notice_template':'unknown'})
-        assert issues({**instance,'candidate_length':12})
+        assert issues({**instance,'candidate_length':11})
 
 
 def test_header_square_cells_and_manual_forbidden_regions(monkeypatch):
-    definition={'name':'题卡','paper':'A3','sheet_columns':3,'sides':2,'layout_version':3,'print_style':'standard-v2','notice_template':'standard-v1','candidate_length':11,'questions':[]}
+    definition={'name':'题卡','paper':'A3','sheet_columns':3,'sides':2,'layout_version':3,'print_style':'standard-v2','notice_template':'standard-v1','candidate_length':10,'questions':[]}
     rectangles=[];original=canvas.Canvas.rect
     def capture(self,x,y,width,height,*args,**kwargs):rectangles.append((x,y,width,height));return original(self,x,y,width,height,*args,**kwargs)
     monkeypatch.setattr(canvas.Canvas,'rect',capture)

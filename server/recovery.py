@@ -119,12 +119,28 @@ def _restore_files(root,source,db):
     skipped = 0
     needed={};archived={}
     for entry in sorted(records['archive-files'],key=lambda r:r.get('created_at',0),reverse=True):archived.setdefault(entry['relative'],[]).append(entry)
+    available_archives = {canonical(body['id']) for body in records['archives']}
     for kind in ('pages','assets','archives'):
         for body in records[kind]:
             identifier=canonical(body['id'])
-            from .scan_files import page_suffixes
-            suffixes=page_suffixes(body) if kind=='pages' and (body.get('status')=='recognized' or body.get('upload_format')=='jpeg-sheet-1') else ('.image',) if kind=='pages' else ('.png',) if kind=='assets' else ('.zip',)
-            if kind=='pages' and '.png' not in suffixes and source and (source/'pages'/(identifier+'.png')).is_file():suffixes+=('.png',)
+            if kind=='pages':
+                from .scan_files import page_suffixes, required_page_suffixes, hash_field
+                suffixes=list(required_page_suffixes(body))
+                for opt in page_suffixes(body):
+                    if opt in suffixes:continue
+                    opt_rel=f'{kind}/{identifier}{opt}'
+                    opt_expected=body.get(hash_field(opt))
+                    has_source=bool(source and (source/opt_rel).is_file())
+                    has_archive=any(
+                        canonical(entry['archive_id']) in available_archives
+                        and (not opt_expected or entry.get('sha256') == opt_expected)
+                        for entry in archived.get(opt_rel,())
+                    )
+                    if has_source or has_archive:suffixes.append(opt)
+            elif kind=='assets':
+                suffixes=('.png',)
+            else:
+                suffixes=('.zip',)
             for suffix in suffixes:
                 relative=f'{kind}/{identifier}{suffix}'
                 if kind == 'pages':

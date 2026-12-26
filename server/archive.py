@@ -168,17 +168,19 @@ def create(identifier,actor,progress=None,archive_id=None,ownership=None,preserv
                         and (not item.get('external_sheet') or item.get('background_assets'))):
                     write_bytes('templates/'+item['id']+'.pdf',pdf(item))
                 if kind not in ('pages','assets'):continue
-                from .scan_files import page_suffixes,hash_field
+                from .scan_files import page_suffixes, required_page_suffixes, hash_field
+                required_suffixes = set(required_page_suffixes(item)) if kind=='pages' else {'.png'}
                 for suffix in (page_suffixes(item) if kind=='pages' else ('.png',)):
                     name=kind+'/'+item['id']+suffix
                     if kind == 'pages' and item.get('ros_scan_only'):
+                        if suffix not in required_suffixes:continue
                         from .ros_review_images import read_scan
                         content = read_scan(name, item.get(hash_field(suffix)), identifier)
                         write_bytes(name, content)
                         continue
                     try:source=materialize(name)
                     except FileNotFoundError:
-                        if suffix=='.png' and kind=='pages' and item.get('status')!='recognized':continue
+                        if suffix not in required_suffixes:continue
                         raise HTTPException(409,'归档缺少文件：'+name)
                     digest=hashlib.sha256();size=0
                     with source.open('rb') as stream,package.open(name,'w',force_zip64=True) as output:

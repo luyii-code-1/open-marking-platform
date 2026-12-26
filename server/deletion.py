@@ -351,12 +351,13 @@ def prepare_files(db,plan,manifest):
     files=[]
     for row in db.execute("SELECT o.body FROM objects o JOIN deletion_scope s ON s.id=o.id WHERE o.kind='pages'"):
         page=json.loads(row['body'])
-        from .scan_files import page_suffixes
+        from .scan_files import page_suffixes, required_page_suffixes
+        required_suffixes = set(required_page_suffixes(page))
         for suffix in page_suffixes(page):
             relative='pages/'+page['id']+suffix;entry=entries.get(relative);path=local_path(relative)
             refs=[json.loads(r['body']) for r in db.execute("SELECT body FROM objects WHERE kind='storage-assets' AND deleted=0 AND json_extract(body,'$.relative')=? AND json_extract(body,'$.status')='stored'",(relative,))]
             if entry is None:
-                if suffix=='.image' or path.exists() or refs or page.get('normalized_sha256'):raise HTTPException(409,'归档缺少扫描文件：'+relative)
+                if suffix in required_suffixes or path.exists() or refs:raise HTTPException(409,'归档缺少扫描文件：'+relative)
                 continue
             try:
                 for r in refs:for_reference(r)
@@ -393,6 +394,7 @@ def retire(db,plan,subject):
     db.execute('DELETE FROM regrade_queue WHERE template_id IN (SELECT id FROM deletion_scope)')
     db.execute('DELETE FROM review_allocations WHERE template_id IN (SELECT id FROM deletion_scope)')
     db.execute('DELETE FROM allocation_state WHERE question_id IN (SELECT id FROM deletion_questions)')
+    db.execute('DELETE FROM review_chat_messages WHERE group_id IN (SELECT id FROM deletion_scope) OR template_id IN (SELECT id FROM deletion_scope)')
     if plan['target']['kind'] == 'projects':
         if plan.get('policy')==POLICY:
             db.execute('DELETE FROM scores WHERE task_id IN (SELECT id FROM deletion_score_scope)')

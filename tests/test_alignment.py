@@ -68,7 +68,17 @@ def test_manual_alignment_recovers_and_absence_can_be_corrected(tmp_path,monkeyp
         assert client.post(f'/api/v1/pages/{capture}/align',json=body,headers=headers).status_code==200
         with db.connect() as connection:assert len(db.objects(connection,'page-alignments'))==1
         if damage=='corners':
-            changed={**body,'request_id':str(uuid4()),'corners':[{**p,'x':p['x']+.5} for p in corners]}
+            metadata2=client.get(f'/api/v1/pages/{capture}/alignment',headers=headers).json()
+            assert metadata2['source_version']!=metadata['source_version']
+            assert metadata2['image_url']!=metadata['image_url']
+            assert metadata2['source_kind']=='normalized'
+            assert client.get(metadata['image_url'],headers=headers).status_code==409
+            assert client.get(metadata2['image_url'],headers=headers).status_code==200
+            stale={**body,'request_id':str(uuid4()),'source_version':metadata['source_version']}
+            assert client.post(f'/api/v1/pages/{capture}/align',json=stale,headers=headers).status_code==409
+            sx2=metadata2['width']/210;sy2=metadata2['height']/297
+            corners2=[{'x':x*sx2,'y':y*sy2} for x,y in ((7,7),(203,7),(203,290),(7,290))]
+            changed={**body,'request_id':str(uuid4()),'corners':[{**p,'x':p['x']+.5} for p in corners2],'source_version':metadata2['source_version']}
             revised=client.post(f'/api/v1/pages/{capture}/align',json=changed,headers=headers)
             assert revised.status_code==200 and len(revised.json()['alignment_history'])==1
         else:assert client.post(f"/api/v1/scan-batches/{batch['id']}/resume",json={'reason':'已核对并恢复损坏二维码卷'},headers=headers).status_code==200

@@ -3,8 +3,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import time
+from uuid import uuid4
 from contextlib import suppress
 from dataclasses import dataclass,field
 from fastapi import APIRouter,WebSocket,WebSocketDisconnect
@@ -79,7 +81,7 @@ def task_topics(person, scope, previous, templates, owners):
 
 
 def topics(person,scope,previous,kind,body):
-    if kind in ('workspace-feedback', 'site-title', 'maintenance-mode'):
+    if kind in ('workspace-feedback', 'site-title', 'maintenance-mode', 'review-chat-setting'):
         return {kind}
     if kind=='tasks':
         return task_topics(person, scope, previous, {body.get('template_id')}, {body.get('user_id')})
@@ -113,31 +115,101 @@ def topics(person,scope,previous,kind,body):
     return set()
 
 
+_CONTROL_EVENT_TYPES = frozenset({'closing', 'chat_kicked', 'chat_watch_revoked', 'chat_denied', 'session_ended'})
+
+
+def _reject_json_constant(token: str):
+    raise ValueError(f'不允许的非标准 JSON 常量: {token}')
+
+
+def _parse_ws_json(text: str):
+    return json.loads(text, parse_constant=_reject_json_constant)
+
+
+def _safe_nonneg_int(value, default: int = 0) -> int | None:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return max(0, min(10_000_000, int(value)))
+
+
 @dataclass(eq=False)
 class Client:
     digest:str
     person:dict
     scope:dict
     start_cursor:int=0
-    queue:asyncio.Queue=field(default_factory=lambda:asyncio.Queue(maxsize=8))
+    client_id:str=field(default_factory=lambda:uuid4().hex[:16])
+    review_scope:tuple[str,str]|None=None
+    claim_session:str|None=None
+    chat_scope:tuple[str,str]|None=None
+    chat_state:dict=field(default_factory=lambda:{'status':'marking','completed_count':0,'sharing':False,'voice_joined':False,'muted':True,'speaking':False})
+    current_shared_task_id:str|None=None
+    watch_viewers:set[str]=field(default_factory=set)
+    queue:asyncio.Queue=field(default_factory=lambda:asyncio.Queue(maxsize=64))
 
     def offer(self,value):
         if self.queue.full():
             merged_roots = set()
             saw_sync = False
+            latest_review_progress = None
+            latest_roster = None
+            control_events = []
+            keep_events = []
             while not self.queue.empty():
                 dropped = self.queue.get_nowait()
-                if dropped.get('type') == 'invalidate':
+                dtype = dropped.get('type')
+                if dtype == 'invalidate':
                     merged_roots.update(dropped.get('roots') or ())
-                elif dropped.get('type') == 'sync':
+                elif dtype == 'sync':
                     saw_sync = True
-            if value.get('type') == 'invalidate':
+                elif dtype == 'review_progress':
+                    latest_review_progress = dropped
+                elif dtype == 'chat_roster':
+                    latest_roster = dropped
+                elif dtype in ('chat_screen_state', 'chat_voice_chunk'):
+                    continue
+                elif dtype in _CONTROL_EVENT_TYPES:
+                    control_events.append(dropped)
+                else:
+                    keep_events.append(dropped)
+            for ev in control_events[-16:]:
+                if not self.queue.full():
+                    self.queue.put_nowait(ev)
+            for ev in keep_events[-36:]:
+                if not self.queue.full():
+                    self.queue.put_nowait(ev)
+            if latest_roster is not None and value.get('type') != 'chat_roster' and not self.queue.full():
+                self.queue.put_nowait(latest_roster)
+            vtype = value.get('type')
+            if vtype == 'invalidate':
                 if saw_sync:
                     value = {'type': 'sync'}
                 else:
                     merged_roots.update(value.get('roots') or ())
                     value = {'type': 'invalidate', 'roots': sorted(merged_roots)}
-        self.queue.put_nowait(value)
+                if latest_review_progress is not None and not self.queue.full():
+                    self.queue.put_nowait(latest_review_progress)
+            elif vtype == 'sync':
+                if latest_review_progress is not None and not self.queue.full():
+                    self.queue.put_nowait(latest_review_progress)
+            elif vtype == 'review_progress':
+                if saw_sync and not self.queue.full():
+                    self.queue.put_nowait({'type': 'sync'})
+                elif merged_roots and not self.queue.full():
+                    self.queue.put_nowait({'type': 'invalidate', 'roots': sorted(merged_roots)})
+            else:
+                if saw_sync and not self.queue.full():
+                    self.queue.put_nowait({'type': 'sync'})
+                elif merged_roots and not self.queue.full():
+                    self.queue.put_nowait({'type': 'invalidate', 'roots': sorted(merged_roots)})
+                if latest_review_progress is not None and not self.queue.full():
+                    self.queue.put_nowait(latest_review_progress)
+        if not self.queue.full():
+            self.queue.put_nowait(value)
 
 
 def authenticate(token):
@@ -151,10 +223,388 @@ def authenticate(token):
         return Client(digest,person,scope,start_cursor=cursor)
 
 
+def can_subscribe_review(person, template_id: str, question_id: str) -> bool:
+    if not template_id or not question_id:
+        return False
+    if person['role'] in ('admin', 'manager'):
+        return True
+    with connect() as db:
+        from .review import delegated_questions
+        from .review_pools import assignment_for_question, pool_effective_config
+        from .allocation import participants
+        from .db import get
+        template = get(db, template_id, 'templates')
+        if not template:
+            return False
+        assignment = assignment_for_question(db, template_id, question_id)
+        if assignment and person['id'] in participants(assignment):
+            return True
+        cfg = pool_effective_config(template, assignment) if assignment else None
+        target_qid = cfg['anchor_id'] if cfg else question_id
+        return (template_id, target_qid) in delegated_questions(db, person['id'], template_id=template_id, question_id=target_qid)
+
+
+def can_join_review_chat(person, template_id: str, question_id: str) -> bool:
+    if not template_id or not question_id:
+        return False
+    with connect() as db:
+        from .db import get
+        from .review_chat import has_chat_question_permission, is_chat_enabled
+        if not is_chat_enabled(db):
+            return False
+        template = get(db, template_id, 'templates')
+        if not template:
+            return False
+        group = get(db, template.get('group_id'), 'groups')
+        if not group or group.get('frozen'):
+            return False
+        if not any(q['id'] == question_id for q in template.get('questions', [])):
+            return False
+        return has_chat_question_permission(db, person, template, question_id)
+
+
+def _active_claiming_users(db, template_id: str, target_qid: str) -> set[str]:
+    rows = db.execute("""
+        SELECT DISTINCT json_extract(task.body,'$.user_id')
+        FROM objects task
+        JOIN objects s ON s.id=json_extract(task.body,'$.submission_id')
+          AND s.kind='submissions' AND s.deleted=0 AND json_extract(s.body,'$.status')='ready'
+        LEFT JOIN review_results r ON r.submission_id=s.id AND r.question_id=?
+        WHERE task.kind='tasks' AND task.deleted=0
+          AND json_extract(task.body,'$.template_id')=?
+          AND json_extract(task.body,'$.question_id')=?
+          AND json_extract(task.body,'$.status')='claimed'
+          AND COALESCE(json_extract(task.body,'$.expires_at')::double precision,0)>?
+          AND r.final_cents IS NULL
+    """, (target_qid, template_id, target_qid, time.time())).fetchall()
+    return {row[0] for row in rows if row[0]}
+
+
+def review_scope_snapshot(template_id: str, question_id: str, online_user_ids: set[str]) -> dict | None:
+    with connect() as db:
+        from .db import get
+        from .allocation import allocation_mode, progress as allocation_progress
+        from .progress_cache import SharedProgress
+        from .review_pools import assignment_for_question, pool_effective_config
+        template = get(db, template_id, 'templates')
+        if not template:
+            return None
+        question = next((q for q in template.get('questions', []) if q['id'] == question_id), None)
+        if question is None:
+            return None
+        assignment = assignment_for_question(db, template_id, question_id)
+        pool_cfg = pool_effective_config(template, assignment) if assignment else None
+        effective_q = {**question, **pool_cfg} if pool_cfg else question
+        target_qid = effective_q['id']
+        alloc_mode = allocation_mode(assignment) if assignment else 'equal'
+        shared = SharedProgress(db, template_id, target_qid)
+        count, finalized, all_final = shared.counts(db)
+        claiming_users = _active_claiming_users(db, template_id, target_qid)
+        active_online_count = len(online_user_ids & claiming_users)
+        online_count = len(online_user_ids)
+        objective = sum(1 for q in template['questions'] if q['type'] != 'subjective' and q.get('answer'))
+        paper_progress = round(100 * (all_final + objective * count) / (len(template['questions']) * count), 1) if count and template['questions'] else 0
+        payload = {
+            'template_id': template_id,
+            'question_id': question_id,
+            'allocation_mode': alloc_mode,
+            'total_submissions': count,
+            'question_completed': finalized,
+            'question_progress': round(100 * finalized / count, 1) if count else 0,
+            'paper_progress': paper_progress,
+            'online_reviewers': max(0, int(online_count)),
+            'ts': time.time(),
+        }
+        if alloc_mode == 'free' and assignment:
+            rows = allocation_progress(db, template_id, target_qid, assignment, review_mode=effective_q.get('review_mode', 'single'))
+            first = rows[0] if rows else {}
+            pool_total = int(first.get('pool_total', 0))
+            pool_completed = int(first.get('pool_completed', 0))
+            pool_pending = max(0, pool_total - pool_completed)
+            in_progress = min(pool_pending, active_online_count)
+            pool_limit = 100 if pool_completed >= pool_total else 99.9
+            payload.update({
+                'pool_total': pool_total,
+                'pool_completed': pool_completed,
+                'pool_pending': pool_pending,
+                'pool_in_progress': in_progress,
+                'online_in_progress': in_progress,
+                'my_progress': min(pool_limit, round(100 * pool_completed / pool_total, 1)) if pool_total else 0,
+            })
+        else:
+            remaining = max(0, count - finalized)
+            in_progress = min(remaining, active_online_count)
+            payload.update({
+                'question_in_progress': in_progress,
+                'online_in_progress': in_progress,
+            })
+        return payload
+
+
 class Hub:
-    def __init__(self):self.clients=set();self.cursor=0;self.task=None;self.read_task=None
+    def __init__(self):
+        self.clients=set();self.cursor=0;self.task=None;self.read_task=None
+        self.loop=None
+        self._review_notify_tasks:dict[tuple[str,str],asyncio.Task]={}
+        self._review_notify_gen:dict[tuple[str,str],int]={}
+
+    def online_review_users(self, template_id: str, question_id: str) -> set[str]:
+        scope = (template_id, question_id)
+        return {c.person['id'] for c in tuple(self.clients) if c.review_scope == scope}
+
+    def online_review_count(self, template_id: str, question_id: str) -> int:
+        return len(self.online_review_users(template_id, question_id))
+
+    def _is_authorized_viewer(self, sharer: Client, viewer: Client) -> bool:
+        if sharer is viewer or sharer.chat_scope is None or sharer.chat_scope != viewer.chat_scope:
+            return False
+        if sharer.chat_state.get('sharing'):
+            return True
+        return viewer.client_id in sharer.watch_viewers
+
+    def _revoke_watch_viewers(self, sharer: Client, scope: tuple[str, str] | None):
+        if not sharer.watch_viewers:
+            return
+        revoked_ids = list(sharer.watch_viewers)
+        sharer.watch_viewers.clear()
+        if scope is None:
+            return
+        payload = {
+            'type': 'chat_watch_revoked',
+            'from_client_id': sharer.client_id,
+            'from_user_id': sharer.person['id'],
+            'from_user_name': sharer.person.get('name') or '阅卷教师',
+        }
+        for peer_id in revoked_ids:
+            peer = self.find_chat_peer(scope, peer_id)
+            if peer is not None:
+                peer.offer(payload)
+
+    def _prune_viewer_from_sharers(self, viewer_client_id: str):
+        for c in tuple(self.clients):
+            c.watch_viewers.discard(viewer_client_id)
+
+    def can_view_shared_task(self, template_id: str, question_id: str, viewer_user_id: str, task_id: str, owner_user_id: str | None) -> bool:
+        scope = (template_id, question_id)
+        clients = tuple(self.clients)
+        viewer_clients = [c for c in clients if c.chat_scope == scope and c.person['id'] == viewer_user_id]
+        if not viewer_clients:
+            return False
+        for sharer in clients:
+            if sharer.chat_scope != scope:
+                continue
+            if owner_user_id and sharer.person['id'] != owner_user_id:
+                continue
+            if sharer.current_shared_task_id != task_id:
+                continue
+            if any(self._is_authorized_viewer(sharer, vc) for vc in viewer_clients):
+                return True
+        return False
+
+    def _evict_clients_on_loop(self, predicate, reason: str):
+        touched_scopes = set()
+        for c in tuple(self.clients):
+            if c.chat_scope and predicate(c):
+                old_scope = c.chat_scope
+                self._revoke_watch_viewers(c, old_scope)
+                self._prune_viewer_from_sharers(c.client_id)
+                c.chat_scope = None
+                c.current_shared_task_id = None
+                c.chat_state = {**c.chat_state, 'sharing': False, 'voice_joined': False, 'muted': True, 'speaking': False}
+                c.offer({'type': 'chat_kicked', 'template_id': old_scope[0], 'question_id': old_scope[1], 'reason': reason})
+                touched_scopes.add(old_scope)
+        for scope in touched_scopes:
+            self.broadcast_chat_roster(*scope)
+
+    def evict_all_chat(self, reason: str = '阅卷聊天室已关闭'):
+        def _run():
+            self._evict_clients_on_loop(lambda _c: True, reason)
+        try:
+            self.loop = asyncio.get_running_loop()
+            _run()
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(_run)
+
+    def evict_templates_chat(self, template_ids: list[str] | set[str], reason: str = '题卡成绩已锁定'):
+        tset = set(template_ids)
+        def _run():
+            self._evict_clients_on_loop(lambda c: c.chat_scope is not None and c.chat_scope[0] in tset, reason)
+        try:
+            self.loop = asyncio.get_running_loop()
+            _run()
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(_run)
+
+    def _relay_rtc_on_loop(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_id: str, signal: dict) -> bool:
+        scope = (template_id, question_id)
+        sender = self.find_chat_peer(scope, sender_client_id)
+        if sender is None or sender.person['id'] != sender_user_id:
+            return False
+        peer = self.find_chat_peer(scope, target_client_id)
+        if peer is None:
+            return False
+        peer.offer({
+            'type': 'chat_rtc_signal',
+            'from_client_id': sender.client_id,
+            'from_user_id': sender.person['id'],
+            'from_user_name': sender.person.get('name') or '阅卷教师',
+            'signal': signal,
+        })
+        return True
+
+    def relay_chat_rtc_signal(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_id: str, signal: dict) -> bool:
+        try:
+            self.loop = asyncio.get_running_loop()
+            return self._relay_rtc_on_loop(template_id, question_id, sender_user_id, sender_client_id, target_client_id, signal)
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._relay_rtc_on_loop, template_id, question_id, sender_user_id, sender_client_id, target_client_id, signal)
+                return True
+            return False
+
+    def _relay_voice_on_loop(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_ids: list[str] | None, mime: str, data: str, seq: int | None = None) -> int:
+        scope = (template_id, question_id)
+        sender = self.find_chat_peer(scope, sender_client_id)
+        if sender is None or sender.person['id'] != sender_user_id:
+            return 0
+        if not sender.chat_state.get('voice_joined') or sender.chat_state.get('muted'):
+            return 0
+        target_set = set(target_client_ids) if isinstance(target_client_ids, list) else None
+        outbound = {
+            'type': 'chat_voice_chunk',
+            'from_client_id': sender.client_id,
+            'from_user_id': sender.person['id'],
+            'from_user_name': sender.person.get('name') or '阅卷教师',
+            'mime': mime[:64],
+            'data': data,
+            **({'seq': seq} if seq is not None else {}),
+        }
+        delivered = 0
+        for peer in tuple(self.clients):
+            if peer is sender or peer.chat_scope != scope or not peer.chat_state.get('voice_joined'):
+                continue
+            if target_set is not None and peer.client_id not in target_set:
+                continue
+            peer.offer(outbound)
+            delivered += 1
+        return delivered
+
+    def relay_chat_voice_chunk(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_ids: list[str] | None, mime: str, data: str, seq: int | None = None) -> int:
+        try:
+            self.loop = asyncio.get_running_loop()
+            return self._relay_voice_on_loop(template_id, question_id, sender_user_id, sender_client_id, target_client_ids, mime, data, seq)
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._relay_voice_on_loop, template_id, question_id, sender_user_id, sender_client_id, target_client_ids, mime, data, seq)
+                return 1
+            return 0
+
+    def chat_room_members(self, template_id: str, question_id: str) -> list[dict]:
+        scope = (template_id, question_id)
+        members = []
+        for c in tuple(self.clients):
+            if c.chat_scope == scope:
+                st = c.chat_state or {}
+                members.append({
+                    'client_id': c.client_id,
+                    'user_id': c.person['id'],
+                    'user_name': c.person.get('name') or '阅卷教师',
+                    'status': st.get('status', 'marking'),
+                    'completed_count': int(st.get('completed_count') or 0),
+                    'sharing': bool(st.get('sharing', False)),
+                    'voice_joined': bool(st.get('voice_joined', False)),
+                    'muted': bool(st.get('muted', True)),
+                    'speaking': bool(st.get('speaking', False)),
+                })
+        return members
+
+    def broadcast_chat_roster(self, template_id: str, question_id: str):
+        scope = (template_id, question_id)
+        roster = self.chat_room_members(template_id, question_id)
+        payload = {'type': 'chat_roster', 'template_id': template_id, 'question_id': question_id, 'members': roster}
+        for c in tuple(self.clients):
+            if c.chat_scope == scope:
+                c.offer(payload)
+
+    def _broadcast_chat_message_on_loop(self, template_id: str, question_id: str, message: dict):
+        scope = (template_id, question_id)
+        payload = {'type': 'chat_message', 'data': message}
+        for c in tuple(self.clients):
+            if c.chat_scope == scope:
+                c.offer(payload)
+
+    def broadcast_chat_message(self, template_id: str, question_id: str, message: dict):
+        try:
+            running = asyncio.get_running_loop()
+            self.loop = running
+            self._broadcast_chat_message_on_loop(template_id, question_id, message)
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._broadcast_chat_message_on_loop, template_id, question_id, message)
+
+    def find_chat_peer(self, scope: tuple[str, str], target_client_id: str) -> Client | None:
+        for c in tuple(self.clients):
+            if c.chat_scope == scope and c.client_id == target_client_id:
+                return c
+        return None
+
+    def _schedule_on_loop(self, scope: tuple[str, str], delay: float):
+        if not any(c.review_scope == scope for c in tuple(self.clients)):
+            return
+        self._review_notify_gen[scope] = self._review_notify_gen.get(scope, 0) + 1
+        existing = self._review_notify_tasks.get(scope)
+        if existing and not existing.done():
+            return
+        self._review_notify_tasks[scope] = asyncio.create_task(self._push_review_progress(scope, delay))
+
+    def schedule_review_progress(self, template_id: str, question_id: str, delay: float = 0.08):
+        if not template_id or not question_id:
+            return
+        scope = (template_id, question_id)
+        try:
+            running = asyncio.get_running_loop()
+            self.loop = running
+            self._schedule_on_loop(scope, delay)
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._schedule_on_loop, scope, delay)
+
+    async def _push_review_progress(self, scope: tuple[str, str], delay: float):
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            while True:
+                gen = self._review_notify_gen.get(scope, 0)
+                subscribers = [c for c in tuple(self.clients) if c.review_scope == scope]
+                if not subscribers:
+                    return
+                online_user_ids = {c.person['id'] for c in subscribers}
+                snapshot = await asyncio.to_thread(review_scope_snapshot, scope[0], scope[1], online_user_ids)
+                if snapshot:
+                    message = {'type': 'review_progress', 'data': snapshot}
+                    for client in [c for c in tuple(self.clients) if c.review_scope == scope]:
+                        client.offer(message)
+                if self._review_notify_gen.get(scope, 0) == gen:
+                    return
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning('实时阅卷进度推送失败，将由下次变更重试', exc_info=False)
+        finally:
+            if self._review_notify_tasks.get(scope) is asyncio.current_task():
+                self._review_notify_tasks.pop(scope, None)
 
     async def start(self):
+        self.loop = asyncio.get_running_loop()
         def latest():
             with connect() as db:return db.execute('SELECT COALESCE(MAX(rowid),0) FROM audit').fetchone()[0]
         self.cursor=await asyncio.to_thread(latest)
@@ -163,6 +613,11 @@ class Hub:
 
     async def stop(self):
         for client in tuple(self.clients):client.offer({'type':'closing','code':1001})
+        for notify_task in list(self._review_notify_tasks.values()):
+            notify_task.cancel()
+        if self._review_notify_tasks:
+            await asyncio.gather(*self._review_notify_tasks.values(), return_exceptions=True)
+            self._review_notify_tasks.clear()
         if self.task:
             self.task.cancel()
             with suppress(asyncio.CancelledError):await self.task
@@ -181,17 +636,34 @@ class Hub:
             scopes=permissions(db,{p['id'] for p in people.values()}) if rows else {}
             changes=[]
             events = []
-            task_templates, task_owners = set(), set()
+            task_templates, task_owners, touched_review_scopes = set(), set(), set()
+            chat_recheck_needed = False
             for row in rows:
                 if not row['kind']:
                     continue
                 body = json.loads(row['body'])
                 if row['kind'] == 'tasks':
-                    task_templates.add(body.get('template_id'))
+                    tid = body.get('template_id')
+                    qid = body.get('question_id')
+                    task_templates.add(tid)
                     task_owners.add(body.get('user_id'))
+                    if body.get('exception_assignment'):
+                        chat_recheck_needed = True
+                    if tid and qid:
+                        touched_review_scopes.add((tid, qid))
                 else:
                     events.append((row['kind'], body))
+                    if row['kind'] in ('assignments', 'groups', 'review-chat-setting'):
+                        chat_recheck_needed = True
+                    if row['kind'] in ('assignments', 'submissions'):
+                        tid = body.get('template_id')
+                        qid = body.get('question_id')
+                        if tid and qid:
+                            touched_review_scopes.add((tid, qid))
+                        elif tid:
+                            touched_review_scopes.add((tid, '*'))
             from .browser_sessions import lookup_revoked
+            revoked_chat_clients = []
             for client in clients:
                 person=people.get(client.digest)
                 if not person or person['role']!=client.person['role']:
@@ -202,8 +674,21 @@ class Hub:
                     roots.update(task_topics(person, scope, client.scope, task_templates, task_owners))
                 if person['name']!=client.person['name']:roots.add('auth')
                 for kind,body in events:roots.update(topics(person,scope,client.scope,kind,body))
+                if chat_recheck_needed and client.chat_scope:
+                    from .review_chat import has_chat_question_permission, is_chat_enabled
+                    from .db import get as db_get
+                    c_tid, c_qid = client.chat_scope
+                    tpl = db_get(db, c_tid, 'templates')
+                    grp = db_get(db, tpl.get('group_id'), 'groups') if tpl else None
+                    still_ok = bool(
+                        is_chat_enabled(db)
+                        and tpl and grp and not grp.get('frozen')
+                        and has_chat_question_permission(db, person, tpl, c_qid)
+                    )
+                    if not still_ok:
+                        revoked_chat_clients.append(client)
                 changes.append((client,person,scope,roots))
-            return rows[-1]['rowid'] if rows else self.cursor,changes
+            return rows[-1]['rowid'] if rows else self.cursor,changes,touched_review_scopes,revoked_chat_clients
 
     async def run(self):
         while True:
@@ -212,19 +697,40 @@ class Hub:
             if not clients:continue
             try:
                 self.read_task=asyncio.create_task(asyncio.to_thread(self.collect,clients))
-                cursor,changes=await asyncio.shield(self.read_task)
+                cursor,changes,touched_review_scopes,revoked_chat_clients=await asyncio.shield(self.read_task)
             except Exception:
                 logger.warning('实时通知读取暂时失败，保留位置后重试',exc_info=False);continue
             self.cursor=cursor
             for client,person,scope,roots in changes:
                 if client not in self.clients:continue
                 if person is None:
+                    old_review_scope = client.review_scope
+                    old_chat_scope = client.chat_scope
+                    if old_chat_scope:
+                        self._revoke_watch_viewers(client, old_chat_scope)
+                        self._prune_viewer_from_sharers(client.client_id)
+                    client.review_scope = None
+                    client.chat_scope = None
+                    client.current_shared_task_id = None
+                    client.watch_viewers.clear()
                     closing={'type':'closing','code':4401}
                     if roots:closing.update(ended_reason=roots[0],ended_detail=roots[1])
                     client.offer(closing);self.clients.discard(client)
+                    if old_review_scope:
+                        self.schedule_review_progress(*old_review_scope, delay=0.02)
+                    if old_chat_scope:
+                        self.broadcast_chat_roster(*old_chat_scope)
                 else:
                     client.person=person;client.scope=scope
                     if roots:client.offer({'type':'invalidate','roots':sorted(roots)})
+            if revoked_chat_clients:
+                revoked_set = set(revoked_chat_clients)
+                self._evict_clients_on_loop(lambda c: c in revoked_set, '阅卷聊天室权限已变更或题卡已锁定')
+            if touched_review_scopes:
+                active_scopes = {c.review_scope for c in tuple(self.clients) if c.review_scope}
+                for active_tid, active_qid in active_scopes:
+                    if (active_tid, active_qid) in touched_review_scopes or (active_tid, '*') in touched_review_scopes:
+                        self.schedule_review_progress(active_tid, active_qid, delay=0.05)
 
 
 def allowed_origin(origin):
@@ -272,13 +778,204 @@ async def events(socket:WebSocket):
             while True:
                 value=await socket.receive_text()
                 if len(value)>2048:await socket.close(code=1009);return
-                if value!='{"type":"pong"}':await socket.close(code=1008);return
+                if value=='{"type":"pong"}':
+                    continue
+                try:
+                    msg = _parse_ws_json(value)
+                except (ValueError, TypeError, RecursionError):
+                    await socket.close(code=1008);return
+                if not isinstance(msg, dict):
+                    await socket.close(code=1008);return
+                mtype = msg.get('type')
+                if mtype == 'pong':
+                    continue
+                if mtype == 'ping':
+                    ts = msg.get('ts')
+                    if ts is not None and (isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts)):
+                        await socket.close(code=1008);return
+                    client.offer({'type': 'pong', **({'ts': ts} if ts is not None else {})})
+                    continue
+                if mtype == 'subscribe_review':
+                    tid = msg.get('template_id')
+                    qid = msg.get('question_id')
+                    cs = msg.get('claim_session')
+                    if (not isinstance(tid, str) or not isinstance(qid, str)
+                            or not 1 <= len(tid) <= 128 or not 1 <= len(qid) <= 128
+                            or (cs is not None and (not isinstance(cs, str) or not 16 <= len(cs) <= 80))):
+                        await socket.close(code=1008);return
+                    allowed = await asyncio.to_thread(can_subscribe_review, client.person, tid, qid)
+                    if not allowed:
+                        continue
+                    old_scope = client.review_scope
+                    client.review_scope = (tid, qid)
+                    client.claim_session = cs
+                    if old_scope and old_scope != client.review_scope:
+                        hub.schedule_review_progress(*old_scope, delay=0.02)
+                    hub.schedule_review_progress(tid, qid, delay=0.02)
+                    continue
+                if mtype == 'unsubscribe_review':
+                    old_scope = client.review_scope
+                    client.review_scope = None
+                    client.claim_session = None
+                    if old_scope:
+                        hub.schedule_review_progress(*old_scope, delay=0.02)
+                    continue
+                if mtype == 'chat_join':
+                    tid = msg.get('template_id')
+                    qid = msg.get('question_id')
+                    if not isinstance(tid, str) or not isinstance(qid, str) or not 1 <= len(tid) <= 128 or not 1 <= len(qid) <= 128:
+                        await socket.close(code=1008);return
+                    allowed = await asyncio.to_thread(can_join_review_chat, client.person, tid, qid)
+                    if not allowed:
+                        client.offer({'type': 'chat_denied', 'template_id': tid, 'question_id': qid})
+                        continue
+                    old_chat = client.chat_scope
+                    if old_chat:
+                        hub._revoke_watch_viewers(client, old_chat)
+                        if old_chat != (tid, qid):
+                            hub._prune_viewer_from_sharers(client.client_id)
+                    client.watch_viewers.clear()
+                    client.chat_scope = (tid, qid)
+                    is_sharing = bool(msg.get('sharing', False))
+                    cur_tid = msg.get('current_task_id')
+                    client.current_shared_task_id = cur_tid if is_sharing and isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128 else None
+                    completed_count = _safe_nonneg_int(msg.get('completed_count'), 0)
+                    if completed_count is None:
+                        completed_count = 0
+                    client.chat_state = {
+                        'status': str(msg.get('status') or 'marking')[:20],
+                        'completed_count': completed_count,
+                        'sharing': is_sharing,
+                        'voice_joined': bool(msg.get('voice_joined', False)),
+                        'muted': bool(msg.get('muted', True)),
+                        'speaking': False,
+                    }
+                    if old_chat and old_chat != client.chat_scope:
+                        hub.broadcast_chat_roster(*old_chat)
+                    client.offer({
+                        'type': 'chat_joined',
+                        'client_id': client.client_id,
+                        'template_id': tid,
+                        'question_id': qid,
+                        'members': hub.chat_room_members(tid, qid),
+                    })
+                    hub.broadcast_chat_roster(tid, qid)
+                    continue
+                if mtype == 'chat_leave':
+                    old_chat = client.chat_scope
+                    hub._revoke_watch_viewers(client, old_chat)
+                    hub._prune_viewer_from_sharers(client.client_id)
+                    client.chat_scope = None
+                    client.current_shared_task_id = None
+                    if old_chat:
+                        hub.broadcast_chat_roster(*old_chat)
+                    continue
+                if mtype == 'chat_presence':
+                    if not client.chat_scope:
+                        continue
+                    st = dict(client.chat_state)
+                    if 'status' in msg and isinstance(msg['status'], str):
+                        st['status'] = msg['status'][:20]
+                    if 'completed_count' in msg:
+                        parsed_count = _safe_nonneg_int(msg['completed_count'])
+                        if parsed_count is not None:
+                            st['completed_count'] = parsed_count
+                    for flag in ('sharing', 'voice_joined', 'muted', 'speaking'):
+                        if flag in msg:
+                            st[flag] = bool(msg[flag])
+                    if msg.get('revoke_viewers'):
+                        hub._revoke_watch_viewers(client, client.chat_scope)
+                    is_streaming = bool(st.get('sharing') or client.watch_viewers)
+                    if not is_streaming:
+                        client.current_shared_task_id = None
+                    elif 'current_task_id' in msg:
+                        cur_tid = msg.get('current_task_id')
+                        client.current_shared_task_id = cur_tid if isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128 else None
+                    client.chat_state = st
+                    hub.broadcast_chat_roster(*client.chat_scope)
+                    continue
+                if mtype == 'chat_watch_request':
+                    if not client.chat_scope:
+                        continue
+                    target_id = msg.get('target_client_id')
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        if peer is not None:
+                            peer.offer({
+                                'type': 'chat_watch_request',
+                                'from_client_id': client.client_id,
+                                'from_user_id': client.person['id'],
+                                'from_user_name': client.person.get('name') or '阅卷教师',
+                            })
+                    continue
+                if mtype == 'chat_watch_response':
+                    if not client.chat_scope:
+                        continue
+                    target_id = msg.get('target_client_id')
+                    accepted = bool(msg.get('accepted', False))
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        if peer is not None:
+                            if accepted:
+                                client.watch_viewers.add(peer.client_id)
+                                cur_tid = msg.get('current_task_id')
+                                if isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128:
+                                    client.current_shared_task_id = cur_tid
+                            else:
+                                client.watch_viewers.discard(peer.client_id)
+                                if not client.chat_state.get('sharing') and not client.watch_viewers:
+                                    client.current_shared_task_id = None
+                            peer.offer({
+                                'type': 'chat_watch_response',
+                                'from_client_id': client.client_id,
+                                'from_user_id': client.person['id'],
+                                'from_user_name': client.person.get('name') or '阅卷教师',
+                                'accepted': accepted,
+                            })
+                    continue
+                if mtype == 'chat_screen_state':
+                    if not client.chat_scope or (not client.chat_state.get('sharing') and not client.watch_viewers):
+                        continue
+                    state_payload = msg.get('state')
+                    if not isinstance(state_payload, dict):
+                        continue
+                    tid_in_state = state_payload.get('task_id')
+                    client.current_shared_task_id = tid_in_state if isinstance(tid_in_state, str) and tid_in_state else None
+                    outbound = {
+                        'type': 'chat_screen_state',
+                        'from_client_id': client.client_id,
+                        'from_user_id': client.person['id'],
+                        'from_user_name': client.person.get('name') or '阅卷教师',
+                        'state': state_payload,
+                    }
+                    target_id = msg.get('target_client_id')
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        if peer is not None and hub._is_authorized_viewer(client, peer):
+                            peer.offer(outbound)
+                    else:
+                        for peer in tuple(hub.clients):
+                            if hub._is_authorized_viewer(client, peer):
+                                peer.offer(outbound)
+                    continue
+                await socket.close(code=1008);return
         workers=[asyncio.create_task(sender()),asyncio.create_task(receiver())]
         done,_=await asyncio.wait(workers,return_when=asyncio.FIRST_COMPLETED)
         for task in done:task.result()
     except (WebSocketDisconnect,asyncio.TimeoutError,KeyError,UnicodeDecodeError):
         with suppress(RuntimeError,WebSocketDisconnect):await socket.close(code=1008)
     finally:
-        if client:socket.app.state.event_hub.clients.discard(client)
+        if client:
+            old_scope = client.review_scope
+            old_chat = client.chat_scope
+            client.review_scope = None
+            client.chat_scope = None
+            socket.app.state.event_hub.clients.discard(client)
+            if old_scope:
+                socket.app.state.event_hub.schedule_review_progress(*old_scope, delay=0.02)
+            if old_chat:
+                socket.app.state.event_hub._revoke_watch_viewers(client, old_chat)
+                socket.app.state.event_hub._prune_viewer_from_sharers(client.client_id)
+                socket.app.state.event_hub.broadcast_chat_roster(*old_chat)
         for task in workers:task.cancel()
         if workers:await asyncio.gather(*workers,return_exceptions=True)

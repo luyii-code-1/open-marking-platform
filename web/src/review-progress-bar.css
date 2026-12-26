@@ -1,7 +1,10 @@
 .review-progress-bar{min-width:136px}
-.review-progress-track{display:flex;height:7px;overflow:hidden;border-radius:4px;background:var(--border-subtle,#e1e7ef)}
-.review-progress-track>span:first-child{background:#1677ff}
-.review-progress-track>span:nth-child(2){background:#2da44e}
-.review-progress-labels{display:flex;gap:12px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--text-secondary,#555)}
-.review-progress-labels>span:before{content:'';display:inline-block;width:7px;height:7px;margin-inline-end:5px;border-radius:2px;background:#1677ff}
-.review-progress-labels>span:nth-child(2):before{background:#2da44e}
+.review-progress-track{display:flex;height:6px;overflow:hidden;border-radius:3px;background:var(--border-subtle,#e1e7ef)}
+.review-progress-track>span{transition:width 220ms ease}
+.review-progress-track>span:first-child,.review-progress-done{background:#1677ff}
+.review-progress-track>span:nth-child(2),.review-progress-active{background:#2da44e}
+.review-progress-labels{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--text-secondary,#595959)}
+.review-progress-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.review-progress-legend-done:before{content:'';display:inline-block;width:7px;height:7px;margin-inline-end:5px;border-radius:2px;background:#1677ff;vertical-align:-1px}
+.review-progress-legend-active:before{content:'';display:inline-block;width:7px;height:7px;margin-inline-end:5px;border-radius:2px;background:#2da44e;vertical-align:-1px}
+.review-progress-extra{color:var(--text-secondary,#595959);font-variant-numeric:tabular-nums}

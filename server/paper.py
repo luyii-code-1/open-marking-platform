@@ -209,7 +209,8 @@ def validate(template):
     if type(columns) is not int or columns not in ((2,3) if template['paper']=='A3' and manual_binding(template) else (1,)):raise TemplateValidationError('A3请选择每面2栏或3栏，A4使用单栏模板')
     panel_width=(w-24-(columns-1)*8)/columns
     if manual_binding(template) and 18+(template.get('candidate_length',8)-1)*6+2>12+panel_width:raise TemplateValidationError('准考证号超出首栏，请减少位数或选择较宽的模板')
-    maximum=11 if sheet_style.enabled(template) else 20
+    is_historical = template.get('status') in ('published', 'superseded')
+    maximum = (11 if sheet_style.enabled(template) else 20) if is_historical else 10
     if type(template.get('candidate_length',8)) is not int or not 1<=template.get('candidate_length',8)<=maximum: raise TemplateValidationError(f'准考证号长度应为1至{maximum}位')
     if sheet_notices.enabled(template):
         _,notice_width=sheet_notices.geometry(template)

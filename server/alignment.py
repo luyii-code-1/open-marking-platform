@@ -23,21 +23,47 @@ def load(identifier,rotation):
         page=require(db,identifier,'pages');batch=require(db,page['batch_id'],'scan-batches');template=require(db,batch['template_id'],'templates')
     raw_rel = 'pages/' + page['id'] + '.image'
     norm_rel = normalized_relative(page)
-    candidates = [norm_rel] if page.get('upload_format') == 'jpeg-sheet-1' else [raw_rel, norm_rel]
+    if page.get('upload_format') == 'jpeg-sheet-1':
+        candidates = [('normalized', norm_rel)]
+    elif page.get('alignment_request_id'):
+        candidates = [('normalized', norm_rel), ('original', raw_rel)]
+    else:
+        candidates = [('original', raw_rel), ('normalized', norm_rel)]
     raw_bytes = None
+    source_kind = None
     last_error = None
-    for rel in candidates:
+    for kind, rel in candidates:
         try:
             raw_bytes = materialize(rel).read_bytes()
+            source_kind = kind
             break
         except FileNotFoundError as error:
             last_error = error
     if raw_bytes is None:
         raise HTTPException(409, str(last_error or '扫描图像不存在'))
+    source_version = f'{source_kind}:{hashlib.sha256(raw_bytes).hexdigest()[:16]}'
     try:image,value=paper.decode(raw_bytes,template if profile(template) else None,keep_color=True)
     except ValueError as error:raise HTTPException(409,str(error))
     if rotation:image=np.ascontiguousarray(np.rot90(image,-rotation))
-    return page,batch,template,image,value
+    return page,batch,template,image,value,source_kind,source_version
+
+
+def _current_source_version_in_tx(page):
+    raw_rel = 'pages/' + page['id'] + '.image'
+    norm_rel = normalized_relative(page)
+    if page.get('upload_format') == 'jpeg-sheet-1' or page.get('alignment_request_id'):
+        if page.get('normalized_sha256'):
+            return f"normalized:{page['normalized_sha256'][:16]}"
+        candidates = [('normalized', norm_rel)]
+    else:
+        candidates = [('original', raw_rel), ('normalized', norm_rel)]
+    for kind, rel in candidates:
+        try:
+            raw_bytes = materialize(rel).read_bytes()
+            return f'{kind}:{hashlib.sha256(raw_bytes).hexdigest()[:16]}'
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def repeated(db,operation,identifier,fingerprint):
@@ -50,13 +76,30 @@ def repeated(db,operation,identifier,fingerprint):
 
 @router.get('/pages/{identifier}/alignment')
 def alignment_info(identifier:str,rotation:int=0,current=Depends(admin)):
-    page,_,template,image,value=load(identifier,rotation)
-    return {'id':identifier,'rotation':rotation,'width':image.shape[1],'height':image.shape[0],'paper':template['paper'],'side':page['side'],'status':page['status'],'compatible':bool(profile(template)),'qr_readable':bool(value),'qr_matches':value==paper.code(template,page['side']),'qr_conflict':value.startswith('OMP1:') and value!=paper.code(template,page['side']),'image_url':f'/api/v1/pages/{identifier}/alignment-source?rotation={rotation}'}
+    page,_,template,image,value,source_kind,source_version=load(identifier,rotation)
+    return {
+        'id':identifier,
+        'rotation':rotation,
+        'width':image.shape[1],
+        'height':image.shape[0],
+        'paper':template['paper'],
+        'side':page['side'],
+        'status':page['status'],
+        'compatible':bool(profile(template)),
+        'source_kind':source_kind,
+        'source_version':source_version,
+        'qr_readable':bool(value),
+        'qr_matches':value==paper.code(template,page['side']),
+        'qr_conflict':value.startswith('OMP1:') and value!=paper.code(template,page['side']),
+        'image_url':f'/api/v1/pages/{identifier}/alignment-source?rotation={rotation}&v={source_version}',
+    }
 
 
 @router.get('/pages/{identifier}/alignment-source')
-def alignment_source(identifier:str,rotation:int=0,current=Depends(admin)):
-    _,_,_,image,_=load(identifier,rotation)
+def alignment_source(identifier:str,rotation:int=0,v:str|None=None,current=Depends(admin)):
+    _,_,_,image,_,_,source_version=load(identifier,rotation)
+    if v is not None and v != source_version:
+        raise HTTPException(409, '页面图像已更新，请重新载入校正信息')
     return Response(cv2.imencode('.png',image)[1].tobytes(),media_type='image/png',headers={'Cache-Control':'private, no-store'})
 
 
@@ -66,10 +109,18 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
     if not isinstance(body.get('corners'),list) or len(body['corners'])!=4:raise HTTPException(422,'请选择四个定位点')
     try:UUID(body.get('request_id',''))
     except (ValueError,TypeError,AttributeError):raise HTTPException(422,'需要有效的操作UUID')
-    fingerprint=hashlib.sha256(json.dumps({k:body.get(k) for k in ('corners','rotation','reason','confirm_template')},sort_keys=True).encode()).hexdigest()
+    fingerprint_data = {k:body.get(k) for k in ('corners','rotation','reason','confirm_template')}
+    if 'source_version' in body and body['source_version'] is not None:
+        fingerprint_data['source_version'] = body['source_version']
+    fingerprint=hashlib.sha256(json.dumps(fingerprint_data,sort_keys=True).encode()).hexdigest()
     with connect() as db:
         if repeated(db,body['request_id'],identifier,fingerprint):return require(db,identifier,'pages')
-    page,batch,template,image,value=load(identifier,body.get('rotation',0))
+    page,batch,template,image,value,_,source_version=load(identifier,body.get('rotation',0))
+    loaded_alignment_request_id = page.get('alignment_request_id')
+    loaded_normalized_sha256 = page.get('normalized_sha256')
+    expected_version = body.get('source_version')
+    if expected_version is not None and expected_version != source_version:
+        raise HTTPException(409, '页面图像已更新，请重新在最新图像上选择定位点')
     if value.startswith('OMP1:') and value!=paper.code(template,page['side']):raise HTTPException(409,'原图二维码属于其他考卷或面，请排除混卷后处理')
     if value!=paper.code(template,page['side']) and body.get('confirm_template') is not True:raise HTTPException(422,'缺少可匹配的题卡二维码，需人工确认所选考卷和正反面')
     uncertain=None
@@ -101,6 +152,11 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
             if batch['status']=='paired' or page.get('linked_submission_id') or any(identifier in (s.get('pages') or []) for s in find(db,'submissions',group_id=group['id'])):
                 raise HTTPException(409,'页面已配对或已关联答卷，请在题卡的「扫描与补扫 → 纠正与补扫」中选择答卷并替换扫描页。')
             if page['status']=='received':raise HTTPException(425,'页面正在识别，请稍后再调整')
+            if (page.get('alignment_request_id') != loaded_alignment_request_id
+                    or page.get('normalized_sha256') != loaded_normalized_sha256):
+                raise HTTPException(409, '页面图像已更新，请重新在最新图像上选择定位点')
+            if expected_version is not None and _current_source_version_in_tx(page) != expected_version:
+                raise HTTPException(409, '页面图像已更新，请重新在最新图像上选择定位点')
             if path.exists():
                 old_content=path.read_bytes();asset_id=str(uuid4());asset_path=local_path('assets/'+asset_id+'.png');asset_path.parent.mkdir(parents=True,exist_ok=True)
                 history_img=cv2.imdecode(np.frombuffer(old_content,np.uint8),cv2.IMREAD_UNCHANGED)

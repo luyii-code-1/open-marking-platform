@@ -838,7 +838,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 					: {
 						...emptyTemplate(group.id, statistics, candidateEnabled),
 						name: group.is_default || group.name === 'Default' ? defaultName : group.name || defaultName,
-						...(statistics ? {candidate_length: Math.min(draft.candidate_length, 11)} : {}),
+						...(statistics ? {candidate_length: Math.min(draft.candidate_length, 10)} : {}),
 					};
 				draft = await send<Template>(`/groups/${group.id}/drafts/${seed.id}`, {
 					value: seed, base_version: retry ? draft.draft_version : 0, request_id: crypto.randomUUID(),
@@ -1050,7 +1050,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 			{statistics && <StatisticsCandidateSetting enabled={value.candidate_enabled !== false} disabled={editDisabled}
 				saved={persistedVersion} onChange={setCandidateEnabled} />}
 			{(!statistics || value.candidate_enabled !== false) && <Form.Item label='准考证号位数'>
-				<InputNumber min={1} max={readOnly && value.print_style !== 'standard-v2' ? 20 : 11} value={value.candidate_length} onChange={length => change({candidate_length: length || 9})} />
+				<InputNumber min={1} max={readOnly ? 20 : 10} value={value.candidate_length} onChange={length => change({candidate_length: length || 9})} />
 			</Form.Item>}
 			{!statistics && <Form.Item label='内置须知' extra='标准模板保留条形码核对及错区扣分说明；扣分文字仅用于印刷说明，不自动扣分。'><Select value={value.notice_template || 'none'} options={[{label: '标准模板 · 考生禁填、注意事项与填涂样例', value: 'standard-v1'}, {label: '不添加', value: 'none'}]} onChange={notice_template => change({notice_template})}/></Form.Item>}
 			<div className='editor-toolbar-row'>

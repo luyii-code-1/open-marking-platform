@@ -198,8 +198,28 @@ def _ensure_task_group_unlocked(db, task: dict) -> None:
     template, _ = question_for(db, task['template_id'], task['question_id'])
     _ensure_group_unlocked(require(db, template['group_id'], 'groups'))
 
+def _notify_review_progress(request: Request | None, template_id: str | None, question_id: str | None) -> None:
+    if request is None or not template_id or not question_id:
+        return
+    hub = getattr(request.app.state, 'event_hub', None) if request is not None else None
+    if hub is not None and hasattr(hub, 'schedule_review_progress'):
+        hub.schedule_review_progress(template_id, question_id, delay=0.05)
+
+
+def _online_review_users(request: Request | None, template_id: str, question_id: str, target_qid: str | None = None) -> set[str] | None:
+    if request is None:
+        return None
+    hub = getattr(request.app.state, 'event_hub', None) if request is not None else None
+    if hub is None or not hasattr(hub, 'online_review_users'):
+        return None
+    users = set(hub.online_review_users(template_id, question_id))
+    if target_qid and target_qid != question_id:
+        users.update(hub.online_review_users(template_id, target_qid))
+    return users
+
+
 @router.get('/review-progress')
-def progress(template_id:str,question_id:str,current=Depends(user)):
+def progress(template_id:str,question_id:str,request:Request,current=Depends(user)):
     from .allocation import read_progress
     from .progress_cache import SharedProgress
     shared = None
@@ -289,7 +309,21 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
         overall_scored_count = overall_stats['count']
         overall_average = overall_stats['avg']
         can_arbitrate=bool(assignments and current['id'] in pools(assignments[-1])[1]) or personal.get('arbitration_total',0)>0
+        online_users = _online_review_users(request, template_id, question_id, target_qid)
+        online_count = len(online_users) if online_users is not None else None
+        remaining_units = (
+            personal.get('pool_pending', 0)
+            if alloc_mode == 'free'
+            else max(0, count - finalized)
+        )
+        if online_users is not None:
+            from .realtime import _active_claiming_users
+            active_online = len(online_users & _active_claiming_users(db, template_id, target_qid))
+            online_in_progress = min(remaining_units, active_online)
+        else:
+            online_in_progress = None
         return {
+            'ts': time.time(),
             **{'my_' + key: value for key, value in personal.items() if key not in ('user_id', 'allocation_mode', 'pool_total', 'pool_completed', 'pool_pending', 'pool_in_progress', 'pool_arbitration_pending')},
             'allocation_mode': alloc_mode,
             'scoring_mode': effective_q.get('scoring_mode', 'unified'),
@@ -301,6 +335,10 @@ def progress(template_id:str,question_id:str,current=Depends(user)):
                 'pool_in_progress': personal.get('pool_in_progress', 0),
                 'pool_arbitration_pending': personal.get('pool_arbitration_pending', 0),
             } if alloc_mode == 'free' else {}),
+            **({
+                'online_reviewers': online_count,
+                'online_in_progress': online_in_progress,
+            } if online_count is not None else {}),
             'can_arbitrate': can_arbitrate,
             'my_regrade_pending': len(regrade_ids),
             'my_total': my_total,
@@ -646,7 +684,10 @@ def details(identifier:str,current=Depends(user)):
 
 @router.post('/tasks/claim')
 async def claim(body: dict, request: Request):
-    return JSONResponse(await submit_write(request, claim_in_transaction, body))
+    result = await submit_write(request, claim_in_transaction, body)
+    if isinstance(result, dict):
+        _notify_review_progress(request, result.get('template_id') or body.get('template_id'), result.get('question_id') or body.get('question_id'))
+    return JSONResponse(result)
 
 
 def _claim_free_mode_in_transaction(db, template, question, assignment, current, held):
@@ -883,14 +924,19 @@ def claim_in_transaction(db, prepared, current, body):
 
 
 @router.post('/tasks/release')
-def release_claims(body: dict, current=Depends(user)):
+def release_claims(body: dict, request: Request, current=Depends(user)):
     lease = body.get('claim_session')
     keep = body.get('keep_task_ids', [])
+    target_ids = body.get('task_ids')
     if (not isinstance(lease, str) or not 16 <= len(lease) <= 80
             or not isinstance(keep, list) or len(keep) > 500
-            or any(not isinstance(i, str) for i in keep)):
+            or any(not isinstance(i, str) for i in keep)
+            or (target_ids is not None and (not isinstance(target_ids, list) or len(target_ids) > 500
+                                            or any(not isinstance(i, str) for i in target_ids)))):
         raise HTTPException(422, '阅卷释放参数无效')
+    target_set = set(target_ids) if target_ids is not None else None
     released = []
+    touched_scopes = set()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         filters = {'user_id': current['id'], 'status': 'claimed'}
@@ -903,12 +949,18 @@ def release_claims(body: dict, current=Depends(user)):
         for task in find(db, 'tasks', **filters):
             if task.get('claim_session') != lease or task['id'] in keep:
                 continue
+            if target_set is not None and task['id'] not in target_set:
+                continue
             # A committed score or a resumed regrade is never abandoned here.
             if task.get('score') is not None or db.execute('SELECT 1 FROM scores WHERE task_id=? LIMIT 1', (task['id'],)).fetchone():
                 continue
             put(db, 'tasks', {**task, 'status': 'expired', 'expires_at': 0,
                               'released_at': time.time()}, current['id'], audit_action='review.release')
             released.append(task['id'])
+            if task.get('template_id') and task.get('question_id'):
+                touched_scopes.add((task['template_id'], task['question_id']))
+    for tid, qid in touched_scopes:
+        _notify_review_progress(request, tid, qid)
     return {'released_task_ids': released}
 
 
@@ -1050,7 +1102,10 @@ def _claim_in_transaction(db, prepared, current, body):
 
 @router.post('/tasks/{identifier}/score')
 async def score(identifier: str, body: dict, request: Request):
-    return JSONResponse(await submit_write(request, score_in_transaction, identifier, body))
+    result = await submit_write(request, score_in_transaction, identifier, body)
+    if isinstance(result, dict):
+        _notify_review_progress(request, result.get('template_id'), result.get('question_id'))
+    return JSONResponse(result)
 
 
 def review_amount(value):
@@ -1301,7 +1356,7 @@ def regrade_from(identifier:str,body:dict,current=Depends(user)):
 
 
 @router.post('/tasks/{identifier}/skip')
-def skip(identifier:str,current=Depends(user)):
+def skip(identifier:str,request:Request,current=Depends(user)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         task=own_task(db,identifier,current)
@@ -1313,7 +1368,9 @@ def skip(identifier:str,current=Depends(user)):
             return public_task(task,db)
         if task['status']!='claimed': raise HTTPException(409,'只能跳过待评分任务')
         task['status']='skipped';task['skipped_at']=time.time()
-        return public_task(put(db,'tasks',task,current['id']),db)
+        saved = public_task(put(db,'tasks',task,current['id']),db)
+    _notify_review_progress(request, saved.get('template_id'), saved.get('question_id'))
+    return saved
 
 
 @router.post('/tasks/{identifier}/report')
@@ -1919,8 +1976,9 @@ def card_result_rows(db,group,convert_scores=True):
 
 
 @router.post('/results/publish')
-def publish_results(body:dict,current=Depends(system_admin)):
+def publish_results(body:dict,current=Depends(system_admin),request:Request=None):
     group_id=body.get('group_id')
+    group_template_ids = []
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         rows=results_for(db,group_id,current)
@@ -1947,13 +2005,20 @@ def publish_results(body:dict,current=Depends(system_admin)):
             group.pop('conversion_revision', None)
         from .review_pools import result_columns_for_template, snapshot_column_descriptors
         active_tpl = get(db, group.get('template_id'), 'templates') if group.get('template_id') else None
+        group_template_ids = [t['id'] for t in find(db, 'templates', group_id=group_id)]
         snap_cols = (
             snapshot_column_descriptors(result_columns_for_template(active_tpl, find(db, 'assignments', template_id=active_tpl['id'])))
             if active_tpl else []
         )
         snapshot=put(db,'result-snapshots',{'group_id':group_id,'schema_version':2,'score_columns':snap_cols,'rows':rows},current['id'])
         group.update(frozen=True,published_at=time.time(),published_unscanned_count=len(unscanned),result_snapshot_id=snapshot['id'])
-        return put(db,'groups',group,current['id'])
+        from .review_chat import purge_group_chat
+        purge_group_chat(db, group_id)
+        saved_group = put(db,'groups',group,current['id'])
+    hub = getattr(request.app.state, 'event_hub', None) if request is not None else None
+    if hub is not None and hasattr(hub, 'evict_templates_chat') and group_template_ids:
+        hub.evict_templates_chat(group_template_ids, '题卡成绩已锁定，聊天记录已自动清理')
+    return saved_group
 
 
 @router.get('/tasks/{identifier}/image-manifest')

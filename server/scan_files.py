@@ -2,9 +2,25 @@
 from scan_core.files import write_atomic as write_atomic
 
 
+def is_normalized_page(page):
+    return (
+        page.get('upload_format') == 'jpeg-sheet-1'
+        or bool(page.get('normalized_sha256'))
+        or page.get('status') == 'recognized'
+    )
+
+
 def page_suffixes(page):
     if page.get('upload_format') == 'jpeg-sheet-1': return ('.jpg',)
     return ('.image', '.png', '.cuts.zip') if page.get('local_cuts_sha256') else ('.image', '.png')
+
+
+def required_page_suffixes(page):
+    if page.get('upload_format') == 'jpeg-sheet-1':
+        return ('.jpg',)
+    if is_normalized_page(page):
+        return ('.png', '.cuts.zip') if page.get('local_cuts_sha256') else ('.png',)
+    return ('.image',)
 
 
 def normalized_relative(page):

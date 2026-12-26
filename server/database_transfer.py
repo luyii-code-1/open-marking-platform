@@ -19,7 +19,7 @@ BASE_TABLES = ('users', 'sessions', 'objects', 'audit', 'request_log', 'scores',
                'deletion_locks', 'deletion_files', 'scanned_groups', 'schema_migrations')
 OPTIONAL_TABLES = ('business_audit_events', 'business_audit_markers')
 TABLES = (*BASE_TABLES, 'scanner_diagnostic_logs', *OPTIONAL_TABLES)
-RUNTIME_TABLES = {'password_login_attempts', 'user_last_request'}
+RUNTIME_TABLES = {'password_login_attempts', 'user_last_request', 'review_chat_messages'}
 OPTIONAL_MIGRATED_COLUMNS = {
     'review_results': {'sub_scores_json'},
     'request_log': {'user_agent'},

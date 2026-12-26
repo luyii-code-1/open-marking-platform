@@ -1,5 +1,10 @@
 import {useCallback, useEffect, useState} from 'react';
-import {DashboardOutlined, ReloadOutlined, WifiOutlined} from '@ant-design/icons';
+import {
+	DashboardOutlined,
+	LoadingOutlined,
+	ReloadOutlined,
+	WifiOutlined,
+} from '@ant-design/icons';
 import {
 	Card,
 	Modal,
@@ -17,6 +22,7 @@ import {
 	subscribeClientLatency,
 	type ClientLatencySnapshot,
 } from './api';
+import {probeRealtimeLatency} from './RealtimeStatus';
 
 export type ServerLoadLevel = 'fast' | 'normal' | 'light' | 'medium' | 'high';
 
@@ -110,6 +116,7 @@ export function useServerLoad(enabled = true) {
 	}, [enabled]);
 
 	const refresh = useCallback(() => {
+		probeRealtimeLatency();
 		void fetchServerLoad(true);
 	}, []);
 
@@ -161,22 +168,33 @@ function diagnosePerformance(data: ServerLoadData | null, latency: ClientLatency
 	return {text: `${data.message}，当前网络连接流畅`, tone: 'success'};
 }
 
+export type ReviewQueueBadgeState = {
+	queued: number;
+	failed: number;
+	conflicts: number;
+	storageError?: string;
+	onOpenQueue: () => void;
+};
+
 function LoadDetailsContent({
 	data,
 	latency,
 	error,
 	loading,
 	onRefresh,
+	queueState,
 }: {
 	data: ServerLoadData | null;
 	latency: ClientLatencySnapshot;
 	error: string;
 	loading: boolean;
 	onRefresh: () => void;
+	queueState?: ReviewQueueBadgeState;
 }) {
 	const meta = data ? LEVEL_META[data.level] || LEVEL_META.normal : LEVEL_META.normal;
 	const diagnosis = diagnosePerformance(data, latency);
 	const rtt = latency.lastMs;
+	const pendingTotal = (queueState?.queued ?? 0) + (queueState?.failed ?? 0) + (queueState?.conflicts ?? 0);
 
 	return (
 		<div className='load-detail-panel'>
@@ -205,36 +223,55 @@ function LoadDetailsContent({
 				</div>
 			</div>
 			<div className='load-detail-foot'>
-				<span><WifiOutlined /> 本机请求延迟：<strong>{rtt !== null ? `${rtt} ms` : '—'}</strong>{latency.avgMs !== null ? `（均值 ${latency.avgMs} ms）` : ''}</span>
+				<span><WifiOutlined /> 网络往返延迟：<strong>{rtt !== null ? `${rtt} ms` : '—'}</strong>{latency.avgMs !== null ? `（均值 ${latency.avgMs} ms）` : ''}</span>
 				{data && <span>核心：{data.cpu_count} 核</span>}
 			</div>
+			{queueState && (pendingTotal > 0 || queueState.storageError) && (
+				<div className='load-detail-queue'>
+					<span>
+						{queueState.storageError
+							? `本地保存异常：${queueState.storageError}`
+							: (queueState.failed + queueState.conflicts > 0
+								? `${queueState.failed + queueState.conflicts} 份评分待处理`
+								: `${queueState.queued} 份评分正在提交`)}
+					</span>
+					<Button size='small' type='link' onClick={queueState.onOpenQueue}>查看记录</Button>
+				</div>
+			)}
 		</div>
 	);
 }
 
-export function ServerLoadIndicator({compact = false, disabled = false}: {compact?: boolean; disabled?: boolean}) {
+export function ServerLoadIndicator({compact = false, disabled = false, queueState}: {compact?: boolean; disabled?: boolean; queueState?: ReviewQueueBadgeState}) {
 	const {data, latency, error, loading, refresh} = useServerLoad(!disabled);
 	const [modalOpen, setModalOpen] = useState(false);
-	if (disabled) {
+	const queueIssues = (queueState?.failed ?? 0) + (queueState?.conflicts ?? 0);
+	const queueUploading = (queueState?.queued ?? 0) > 0 && queueIssues === 0 && !queueState?.storageError;
+	if (disabled && !queueState?.storageError && queueIssues === 0 && !queueUploading) {
 		return null;
 	}
 
 	const meta = data ? LEVEL_META[data.level] || LEVEL_META.normal : LEVEL_META.normal;
 	const rtt = latency.lastMs;
 	const slowNet = data && !['medium', 'high'].includes(data.level) && rtt !== null && rtt >= 800;
-	const dotClass = !data ? 'is-unknown' : slowNet ? 'is-medium' : meta.dotClass;
-	const shortText = !data ? '状态' : slowNet ? '网络慢' : data.label;
+	const hasQueueError = Boolean(queueState?.storageError || queueIssues > 0);
+	const dotClass = hasQueueError ? 'is-high' : !data ? 'is-unknown' : slowNet ? 'is-medium' : meta.dotClass;
+	const shortText = hasQueueError
+		? (queueIssues > 0 ? `待处理 ${queueIssues}` : '保存异常')
+		: queueUploading
+			? (queueState!.queued > 1 ? `提交中 ${queueState!.queued}` : '提交中')
+			: (!data ? '状态' : slowNet ? '网络慢' : data.label);
 
 	if (compact) {
 		return (
 			<>
 				<button
 					type='button'
-					className={`load-indicator-pill is-compact ${dotClass}`}
+					className={`load-indicator-pill is-compact ${dotClass}${queueUploading ? ' is-uploading' : ''}`}
 					aria-label={`服务器状态：${shortText}`}
 					onClick={() => setModalOpen(true)}
 				>
-					<span className={`load-dot ${dotClass}`} />
+					{queueUploading ? <LoadingOutlined className='load-sync-spin' /> : <span className={`load-dot ${dotClass}`} />}
 					<span className='load-pill-text'>{shortText}</span>
 					{rtt !== null && <span className='load-pill-ms'>{rtt}ms</span>}
 				</button>
@@ -245,7 +282,7 @@ export function ServerLoadIndicator({compact = false, disabled = false}: {compac
 					onCancel={() => setModalOpen(false)}
 					width={360}
 				>
-					<LoadDetailsContent data={data} latency={latency} error={error} loading={loading} onRefresh={refresh} />
+					<LoadDetailsContent data={data} latency={latency} error={error} loading={loading} onRefresh={refresh} queueState={queueState} />
 				</Modal>
 			</>
 		);
@@ -255,10 +292,15 @@ export function ServerLoadIndicator({compact = false, disabled = false}: {compac
 		<Popover
 			trigger={['click', 'hover']}
 			placement='bottomRight'
-			content={<LoadDetailsContent data={data} latency={latency} error={error} loading={loading} onRefresh={refresh} />}
+			content={<LoadDetailsContent data={data} latency={latency} error={error} loading={loading} onRefresh={refresh} queueState={queueState} />}
 		>
-			<button type='button' className={`load-indicator-pill ${dotClass}`} aria-label={`服务器负载：${shortText}`}>
-				<span className={`load-dot ${dotClass}`} />
+			<button
+				type='button'
+				className={`load-indicator-pill ${dotClass}${queueUploading ? ' is-uploading' : ''}`}
+				aria-label={`服务器状态：${shortText}`}
+				onClick={hasQueueError ? queueState?.onOpenQueue : undefined}
+			>
+				{queueUploading ? <LoadingOutlined className='load-sync-spin' /> : <span className={`load-dot ${dotClass}`} />}
 				<span className='load-pill-text'>{shortText}</span>
 				<span className='load-pill-sep'>·</span>
 				<span className='load-pill-ms'>{latencyLabel(rtt)}</span>

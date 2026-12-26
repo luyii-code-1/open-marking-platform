@@ -3,32 +3,41 @@ import {bjtDateTime} from './beijingTime';
 import {examPath} from './examNavigation';
 import {questionLabel} from './mergeQuestions';
 import {ReviewImage} from './ReviewImage';
-import {loadReviewSheet} from './reviewImages';
+import {loadReviewSheet, type ReviewSheet} from './reviewImages';
 import {
 	ArrowLeftOutlined,
 	ArrowRightOutlined,
-	HistoryOutlined,
-	MoreOutlined,
-	SettingOutlined,
 	BarChartOutlined,
+	CommentOutlined,
+	DownOutlined,
+	ExclamationCircleFilled,
+	EyeOutlined,
+	FlagOutlined,
+	HistoryOutlined,
+	LoadingOutlined,
 	ReloadOutlined,
+	SettingOutlined,
+	SlidersOutlined,
+	UpOutlined,
 	ZoomInOutlined,
 	ZoomOutOutlined,
 } from '@ant-design/icons';
 import {Button} from './Button';
 import {useAction} from './useAction';
 import {
+	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
+	type CSSProperties,
 } from 'react';
 import {
 	Alert,
 	App,
+	Badge,
 	Checkbox,
 	Drawer,
-	Dropdown,
 	Empty,
 	Input,
 	InputNumber,
@@ -37,6 +46,7 @@ import {
 	Select,
 	Space,
 	Spin,
+	Switch,
 	Tag,
 	Typography,
 } from 'antd';
@@ -80,9 +90,53 @@ import {MarkingExceptionReport} from './MarkingExceptionReport';
 import {FullSheetViewer} from './FullSheetViewer';
 import {questionSection} from './subjectSections';
 import {useReviewLease, useReviewPoolArrival} from './useReviewLease';
+import {subscribeReviewProgress, type LiveReviewProgress} from './RealtimeStatus';
+import {ServerLoadIndicator} from './ServerLoadIndicator';
+import {ReviewChatPanel} from './ReviewChatPanel';
+import type {SharedCursorState} from './reviewChatTransport';
 
 const MARKING_ZOOM_KEY = 'omp-marking-zoom';
 const MARKING_STEP_KEY = 'omp-marking-step';
+const MARKING_TURBO_KEY = 'omp-turbo-marking';
+const MARKING_PRESET_VIEW_KEY = 'omp-marking-preset-view';
+const MARKING_ENHANCE_KEY = 'omp-marking-enhance';
+const MARKING_CHAT_ENABLED_KEY = 'omp-review-chat-enabled';
+const TURBO_DELAY_MS = 500;
+const COMPACT_PRESET_THRESHOLD = 15;
+const COMPACT_PRESET_VISIBLE = 10;
+
+type PresetPanelMode = 'auto' | 'expanded' | 'collapsed';
+
+type ScoreStripCard = {
+	taskId: string;
+	seq: number;
+	score: number | null;
+	subScores?: Record<string, number>;
+	reported?: boolean;
+	elapsedSec?: number;
+	scoredAt: number;
+	syncStatus: 'syncing' | 'synced' | 'failed' | 'conflict';
+	freshKey: number;
+	fromHistory?: boolean;
+};
+
+type PrefetchEntry = {
+	from: string;
+	work: Promise<ReviewRecord | null>;
+	resolved?: ReviewRecord | null;
+	consumed?: boolean;
+};
+
+type FlyingScore = {
+	key: number;
+	text: string;
+	startX: number;
+	startY: number;
+	dx: number;
+	dy: number;
+	midX: number;
+	midY: number;
+};
 
 function readSavedMarkingZoom(): number {
 	try {
@@ -106,6 +160,68 @@ function readSavedMarkingStep(): number {
 	return 0.5;
 }
 
+function readSavedTurboMode(): boolean {
+	try {
+		const turbo = localStorage.getItem(MARKING_TURBO_KEY);
+		if (turbo === 'true' || turbo === 'false') {
+			return turbo === 'true';
+		}
+
+		return localStorage.getItem('omp-quick-marking') === 'true';
+	} catch {
+		return false;
+	}
+}
+
+function readSavedPresetView(): PresetPanelMode {
+	try {
+		const saved = localStorage.getItem(MARKING_PRESET_VIEW_KEY);
+		if (saved === 'expanded' || saved === 'collapsed' || saved === 'auto') {
+			return saved;
+		}
+	} catch {}
+
+	return 'auto';
+}
+
+function readSavedInkEnhance(): boolean {
+	try {
+		return localStorage.getItem(MARKING_ENHANCE_KEY) === 'true';
+	} catch {
+		return false;
+	}
+}
+
+function readSavedChatEnabled(): boolean {
+	try {
+		return localStorage.getItem(MARKING_CHAT_ENABLED_KEY) !== 'false';
+	} catch {
+		return true;
+	}
+}
+
+async function prewarmSheetImages(sheet?: ReviewSheet) {
+	if (!sheet?.pages?.length || typeof createImageBitmap !== 'function') {
+		return;
+	}
+
+	await Promise.allSettled(sheet.pages.map(async page => {
+		const bitmap = await createImageBitmap(page.blob);
+		bitmap.close();
+	}));
+}
+
+function formatSubSummary(subScores?: Record<string, number>, splitItems?: SplitItem[]): string {
+	if (!subScores) {
+		return '';
+	}
+
+	const entries = splitItems?.length
+		? splitItems.map(it => subScores[it.id]).filter(v => typeof v === 'number')
+		: Object.values(subScores).filter(v => typeof v === 'number');
+	return entries.length ? entries.join('+') : '';
+}
+
 export function Marking({admin, groupId, initialProjectId, initialTemplateId, initialQuestionId, onExit}: {admin: boolean; groupId?: string; initialProjectId?: string; initialTemplateId?: string; initialQuestionId?: string; onExit?: (projectId?: string) => void}) {
 	const workspace = useReviewWorkspace();
 	const action = useAction(),
@@ -120,22 +236,43 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		[questionId, setQuestionId] = useState(initialQuestionId || ''),
 		[task, setTask] = useState<Row | null>(null),
 		[history, setHistory] = useState<Row[]>([]);
+	const currentTaskIdRef = useRef<string | null>(null);
+	currentTaskIdRef.current = task?.id ?? null;
 	const [scoreText, setScoreText] = useState(''),
 		[scoreError, setScoreError] = useState('');
 	const [subScoresText, setSubScoresText] = useState<Record<string, string>>({});
-	const [quickMarking, setQuickMarking] = useState(() => {
-		try {
-			return localStorage.getItem('omp-quick-marking') === 'true';
-		} catch {
-			return false;
-		}
-	});
+	const [turboMode, setTurboModeState] = useState<boolean>(readSavedTurboMode);
+	const [presetViewMode, setPresetViewModeState] = useState<PresetPanelMode>(readSavedPresetView);
+	const [presetControlsOpen, setPresetControlsOpen] = useState(false);
+	const [turboCountdownKey, setTurboCountdownKey] = useState(0);
+	const [turboCountdownActive, setTurboCountdownActive] = useState(false);
 	const quickTimerRef = useRef<number | null>(null);
+
 	function clearQuickTimer() {
 		if (quickTimerRef.current !== null) {
 			window.clearTimeout(quickTimerRef.current);
 			quickTimerRef.current = null;
 		}
+
+		setTurboCountdownActive(false);
+	}
+
+	function setTurboMode(nextVal: boolean) {
+		setTurboModeState(nextVal);
+		try {
+			localStorage.setItem(MARKING_TURBO_KEY, String(nextVal));
+		} catch {}
+
+		if (nextVal) {
+			setAutomatic(true);
+		}
+	}
+
+	function setPresetViewMode(nextMode: PresetPanelMode) {
+		setPresetViewModeState(nextMode);
+		try {
+			localStorage.setItem(MARKING_PRESET_VIEW_KEY, nextMode);
+		} catch {}
 	}
 
 	const [activeSplitId, setActiveSplitId] = useState<string>('');
@@ -149,9 +286,22 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	const [error, setError] = useState(''),
 		[skipWarn, setSkipWarn] = useState(false),
 		[automatic, setAutomatic] = useState(true),
-		[osd, setOsd] = useState<{text: string} | null>(null);
+		[osd, setOsd] = useState<{key: number; text: string} | null>(null);
+	const osdSeqRef = useRef(0);
+	const [flyingScores, setFlyingScores] = useState<FlyingScore[]>([]);
+	const flySeqRef = useRef(0);
 	const [zoom, setZoomState] = useState<number>(readSavedMarkingZoom),
-		[contrast, setContrast] = useState(1);
+		[inkEnhance, setInkEnhanceState] = useState<boolean>(readSavedInkEnhance);
+	const zoomRef = useRef(zoom);
+	zoomRef.current = zoom;
+
+	function setInkEnhance(nextVal: boolean) {
+		setInkEnhanceState(nextVal);
+		try {
+			localStorage.setItem(MARKING_ENHANCE_KEY, String(nextVal));
+		} catch {}
+	}
+
 	function setStep(next: number) {
 		const clamped = Math.min(50, Math.max(0.01, Number(next) || 0.5));
 		setStepState(clamped);
@@ -164,6 +314,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		setZoomState(prev => {
 			const raw = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
 			const clamped = Math.min(4, Math.max(0.5, Number(raw.toFixed(2))));
+			zoomRef.current = clamped;
 			try {
 				localStorage.setItem(MARKING_ZOOM_KEY, String(clamped));
 			} catch {}
@@ -174,12 +325,41 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 	const started = useRef(Date.now()),
 		[count, setCount] = useState(0),
-		[seconds, setSeconds] = useState(0),
 		{message, modal} = App.useApp();
 	const historyVersion = useRef(0),
 		historyContext = useRef('');
 	historyContext.current = `${templateId}:${questionId}`;
 	const progress = useResource<Row>(templateId && questionId ? `/review-progress?template_id=${templateId}&question_id=${questionId}` : null, {} as Row);
+	const [liveProgress, setLiveProgress] = useState<LiveReviewProgress | null>(null);
+
+	// Bottom score strip & in-memory fast cache for zero-wait switching
+	const [scoreCards, setScoreCards] = useState<ScoreStripCard[]>([]);
+	const [freshSlideTaskId, setFreshSlideTaskId] = useState('');
+	const [highlightedCardId, setHighlightedCardId] = useState('');
+	const [stripLeftFade, setStripLeftFade] = useState(false);
+	const freshSeqRef = useRef(0);
+	const cardSeqRef = useRef(0);
+	const stripScrollRef = useRef<HTMLDivElement>(null);
+	const sessionRecordsRef = useRef<Map<string, ReviewRecord>>(new Map());
+	const [stashedDraft, setStashedDraft] = useState<ReviewRecord | null>(null);
+	const stashedDraftRef = useRef<ReviewRecord | null>(null);
+	stashedDraftRef.current = stashedDraft;
+
+	const syncStripLeftFade = useCallback(() => {
+		const el = stripScrollRef.current;
+		if (!el) {
+			setStripLeftFade(false);
+			return;
+		}
+
+		setStripLeftFade(el.scrollLeft > 4);
+	}, []);
+
+	// Tasks currently being asynchronously committed in background so lease release never drops them
+	const inFlightTaskIdsRef = useRef<Set<string>>(new Set());
+	const inFlightCommitsRef = useRef<Map<string, Promise<void>>>(new Map());
+	const getKeepTaskIds = useCallback(() => [...inFlightTaskIdsRef.current], []);
+
 	useEffect(() => {
 		if (groupId && !templateId) {
 			const published = templates.data.find(t => t.id === groups.data.find(g => g.id === groupId)?.template_id);
@@ -188,9 +368,12 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			}
 		}
 	}, [groupId, templateId, templateResource.data, groups.data]);
+
 	const [reportedRecord, setReportedRecord] = useState<ReviewRecord | null>(null);
+	const [activeRecord, setActiveRecord] = useState<ReviewRecord | null>(null);
 	const reported = task?.status === 'reported';
-	const record = workspace.records.find(r => r.task.id === task?.id) || (reported ? reportedRecord : null);
+	const storeRecord = workspace.records.find(r => r.task.id === task?.id);
+	const record = storeRecord || (activeRecord?.task.id === task?.id ? activeRecord : null) || (reported ? reportedRecord : null);
 	const template = templates.data.find(t => t.id === templateId),
 		question = record?.question || template?.questions.find(q => q.id === questionId);
 	const effectivePoints = typeof task?.pool_points === 'number' ? task.pool_points : (question?.points ?? 0);
@@ -203,9 +386,55 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		project = projects.data.find(p => p.id === subject?.project_id);
 	const published = group?.frozen !== undefined ? Boolean(group.frozen) : Boolean((progress.data as Row | undefined)?.published);
 	const reopened = !published && Boolean(((group as Row | undefined)?.reopened_at && (group as Row | undefined)?.published_at) || (progress.data as Row | undefined)?.reopened);
-	const lease = useReviewLease(workspace.user.id, templateId, questionId, workspace.records);
+	const lease = useReviewLease(workspace.user.id, templateId, questionId, workspace.records, getKeepTaskIds);
+
+	// Subscribe to real-time progress for the current template + question
+	useEffect(() => {
+		setLiveProgress(null);
+		if (!templateId || !questionId || workspace.offline) {
+			return;
+		}
+
+		return subscribeReviewProgress(
+			templateId,
+			questionId,
+			lease.sessionId,
+			data => {
+				setLiveProgress(prev => {
+					if (prev?.ts && data.ts && data.ts < prev.ts) {
+						return prev;
+					}
+
+					return data;
+				});
+			},
+		);
+	}, [templateId, questionId, workspace.offline, lease.sessionId]);
+
+	const [saveState, setSaveState] = useState(''),
+		saveVersion = useRef(0),
+		restored = useRef(false),
+		submitted = useRef<string | null>(null);
+	const displayedDraft = useRef<ReviewRecord | null>(null);
+	const ahead = useRef<PrefetchEntry | null>(null);
+
+	async function releasePrefetchedLock() {
+		const entry = ahead.current;
+		ahead.current = null;
+		if (!entry) {
+			return;
+		}
+
+		const prefetched = entry.resolved ?? await entry.work.catch(() => null);
+		if (prefetched && prefetched.task.status === 'claimed' && prefetched.task.id !== currentTaskIdRef.current && !inFlightTaskIdsRef.current.has(prefetched.task.id)) {
+			await lease.releaseTasks([prefetched.task.id]).catch(() => {});
+		}
+	}
+
 	async function leave() {
 		try {
+			clearQuickTimer();
+			await releasePrefetchedLock();
 			await lease.release();
 			onExit?.(subject?.project_id || record?.template.project_id || initialProjectId);
 		} catch (failure) {
@@ -213,21 +442,48 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 	}
 
-	const [saveState, setSaveState] = useState(''),
-		saveVersion = useRef(0),
-		restored = useRef(false),
-		submitted = useRef<string | null>(null);
-	const displayedDraft = useRef<ReviewRecord | null>(null);
-	const ahead = useRef<{from: string; work: Promise<ReviewRecord | null>} | null>(null);
-	const locked = busy || workspace.updateLocked || !!workspace.storageError;
-	const editable = record?.status === 'draft' && !locked && !published && !reported;
+	const structuralLocked = workspace.updateLocked || !!workspace.storageError;
+	const blockingPending = Boolean(
+		action.pending
+		&& action.pending !== 'claim'
+		&& action.pending !== 'score',
+	);
+	const locked = blockingPending || structuralLocked;
+	const editable = record?.status === 'draft' && !structuralLocked && !blockingPending && !published && !reported;
 	const reportable = !!record && !locked && !published && !reported && ['draft', 'confirmed'].includes(record.status);
 	const pageRef = useRef<HTMLDivElement>(null),
-		scoreRef = useRef<HTMLDivElement>(null);
+		scoreRef = useRef<HTMLDivElement>(null),
+		viewportRef = useRef<HTMLDivElement>(null);
 	const [historyOpen, setHistoryOpen] = useState(false),
 		[settingsOpen, setSettingsOpen] = useState(false),
 		[progressOpen, setProgressOpen] = useState(false),
 		[fullSheetOpen, setFullSheetOpen] = useState(false);
+	const [chatOpen, setChatOpen] = useState(false);
+	const [localChatEnabled, setLocalChatEnabledState] = useState<boolean>(readSavedChatEnabled);
+	const [chatBadge, setChatBadge] = useState({
+		unread: 0, onlineCount: 0, sharing: false, voiceActive: false,
+	});
+	const [chatSharing, setChatSharing] = useState(false);
+	const sharedCursorRef = useRef<SharedCursorState>({
+		rx: 0.5, ry: 0.5, visible: false, down: false,
+	});
+	const globalChatSetting = useResource<{enabled: boolean}>('/public/review-chat-setting', {enabled: true}, {live: false});
+	useEffect(() => watchChanges(roots => {
+		if (!roots || roots.includes('review-chat-setting')) {
+			void globalChatSetting.reload();
+		}
+	}), [globalChatSetting.reload]);
+	function setLocalChatEnabled(nextVal: boolean) {
+		setLocalChatEnabledState(nextVal);
+		try {
+			localStorage.setItem(MARKING_CHAT_ENABLED_KEY, String(nextVal));
+		} catch {}
+
+		if (!nextVal) {
+			setChatOpen(false);
+		}
+	}
+
 	const [regradeTaskId, setRegradeTaskId] = useState('');
 	const [regradeReason, setRegradeReason] = useState('');
 	const [regradeError, setRegradeError] = useState('');
@@ -235,6 +491,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	const [reportTaskId, setReportTaskId] = useState('');
 	const [reportQuickTrigger, setReportQuickTrigger] = useState(false);
 	const overlayOpen = historyOpen || settingsOpen || progressOpen || fullSheetOpen || !!reportTaskId;
+
 	function refocusScore() {
 		requestAnimationFrame(() => {
 			if (!overlayOpen && !reported) {
@@ -264,6 +521,44 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			observer.disconnect();
 		};
 	}, []);
+
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el) {
+			return;
+		}
+
+		const onWheel = (event: WheelEvent) => {
+			if (event.deltaY === 0) {
+				return;
+			}
+
+			event.preventDefault();
+			const oldZoom = zoomRef.current;
+			const stepDelta = event.deltaY < 0 ? 0.15 : -0.15;
+			const nextZoom = Math.min(4, Math.max(0.5, Number((oldZoom + stepDelta).toFixed(2))));
+			if (nextZoom === oldZoom) {
+				return;
+			}
+
+			const rect = el.getBoundingClientRect();
+			const mx = event.clientX - (rect.left + (rect.width / 2));
+			const my = event.clientY - (rect.top + (rect.height / 2));
+			const ratio = nextZoom / oldZoom;
+			const curPan = panRef.current;
+			const nextPan = {
+				x: Number((mx - (ratio * (mx - curPan.x))).toFixed(1)),
+				y: Number((my - (ratio * (my - curPan.y))).toFixed(1)),
+			};
+			panRef.current = nextPan;
+			setPan(nextPan);
+			updateZoom(nextZoom);
+		};
+
+		el.addEventListener('wheel', onWheel, {passive: false});
+		return () => el.removeEventListener('wheel', onWheel);
+	}, [task?.id]);
+
 	useEffect(() => {
 		if (!editable || overlayOpen) {
 			return;
@@ -272,8 +567,161 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		const frame = requestAnimationFrame(() => focusScoreInput(scoreRef.current));
 		return () => cancelAnimationFrame(frame);
 	}, [task?.id, editable, overlayOpen]);
+
 	useUnsavedChanges(!reported && (saveState === '正在保存本地草稿' || saveState === '本地保存失败' || (record?.status === 'draft' && scoreText !== String(record.task.score ?? ''))));
+
+	// Sync card statuses with workspace records (syncing -> synced / failed / conflict)
+	useEffect(() => {
+		const byTask = new Map(workspace.records.map(r => [r.task.id, r]));
+		setScoreCards(prev => {
+			let changed = false;
+			const next = prev.map(card => {
+				const rec = byTask.get(card.taskId);
+				if (!rec) {
+					if (card.syncStatus === 'syncing' && !inFlightTaskIdsRef.current.has(card.taskId)) {
+						changed = true;
+						return {...card, syncStatus: 'synced' as const};
+					}
+
+					return card;
+				}
+
+				if (rec.status === 'confirmed') {
+					const latestScore = typeof rec.task.score === 'number' ? rec.task.score : card.score;
+					if (card.syncStatus !== 'synced' || card.score !== latestScore) {
+						changed = true;
+						sessionRecordsRef.current.set(card.taskId, rec);
+						return {...card, score: latestScore, syncStatus: 'synced' as const};
+					}
+				} else if (rec.status === 'failed' && card.syncStatus !== 'failed') {
+					changed = true;
+					return {...card, syncStatus: 'failed' as const};
+				} else if (rec.status === 'conflict' && card.syncStatus !== 'conflict') {
+					changed = true;
+					return {...card, syncStatus: 'conflict' as const};
+				} else if (rec.status === 'queued' && card.syncStatus !== 'syncing') {
+					changed = true;
+					return {...card, syncStatus: 'syncing' as const};
+				}
+
+				return card;
+			});
+			return changed ? next : prev;
+		});
+	}, [workspace.records]);
+
+	// Clear slide-in animation class after motion finishes while keeping highlight persistent
+	useEffect(() => {
+		if (!freshSlideTaskId) {
+			return;
+		}
+
+		const timer = window.setTimeout(() => setFreshSlideTaskId(''), 360);
+		return () => window.clearTimeout(timer);
+	}, [freshSlideTaskId]);
+
+	useEffect(() => {
+		if (!osd) {
+			return;
+		}
+
+		const timer = window.setTimeout(() => setOsd(null), 800);
+		return () => window.clearTimeout(timer);
+	}, [osd]);
+
+	useEffect(() => {
+		const el = stripScrollRef.current;
+		if (!el) {
+			return;
+		}
+
+		syncStripLeftFade();
+		const observer = new ResizeObserver(syncStripLeftFade);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [scoreCards.length, stashedDraft?.task.id, syncStripLeftFade]);
+
+	function launchScoreFly(label: string) {
+		if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+			return;
+		}
+
+		const sourceEl = scoreRef.current?.querySelector('input') || scoreRef.current;
+		const targetEl = stripScrollRef.current;
+		if (!sourceEl || !targetEl) {
+			return;
+		}
+
+		const srcRect = sourceEl.getBoundingClientRect();
+		const dstRect = targetEl.getBoundingClientRect();
+		if (srcRect.width <= 0 || dstRect.width <= 0) {
+			return;
+		}
+
+		const startX = srcRect.left + (srcRect.width / 2);
+		const startY = srcRect.top + (srcRect.height / 2);
+		const endX = Math.max(dstRect.left + 44, dstRect.right - 46);
+		const endY = dstRect.top + (dstRect.height / 2);
+		const dx = endX - startX;
+		const dy = endY - startY;
+		const key = ++flySeqRef.current;
+		const item: FlyingScore = {
+			key,
+			text: label,
+			startX,
+			startY,
+			dx,
+			dy,
+			midX: (dx * 0.42) - 18,
+			midY: (dy * 0.34) - 20,
+		};
+		setFlyingScores(prev => [...prev.slice(-4), item]);
+		window.setTimeout(() => {
+			setFlyingScores(prev => prev.filter(entry => entry.key !== key));
+		}, 380);
+	}
+
+	function pushScoreCard(entry: {
+		taskId: string;
+		score: number | null;
+		subScores?: Record<string, number>;
+		reported?: boolean;
+		elapsedSec?: number;
+		syncStatus: 'syncing' | 'synced' | 'failed' | 'conflict';
+	}) {
+		const freshKey = ++freshSeqRef.current;
+		setFreshSlideTaskId(entry.taskId);
+		setHighlightedCardId(entry.taskId);
+		setScoreCards(prev => {
+			const existing = prev.find(c => c.taskId === entry.taskId);
+			const seq = existing ? existing.seq : ++cardSeqRef.current;
+			const nextCard: ScoreStripCard = {
+				taskId: entry.taskId,
+				seq,
+				score: entry.score,
+				subScores: entry.subScores,
+				reported: entry.reported,
+				elapsedSec: entry.elapsedSec ?? existing?.elapsedSec,
+				scoredAt: Date.now(),
+				syncStatus: entry.syncStatus,
+				freshKey,
+			};
+			const rest = prev.filter(c => c.taskId !== entry.taskId);
+			return [...rest, nextCard].slice(-40);
+		});
+		requestAnimationFrame(() => {
+			const el = stripScrollRef.current;
+			if (el) {
+				el.scrollTo({left: el.scrollWidth, behavior: 'smooth'});
+				requestAnimationFrame(syncStripLeftFade);
+			}
+		});
+	}
+
 	function showRecord(row: ReviewRecord) {
+		clearQuickTimer();
+		sessionRecordsRef.current.set(row.task.id, row);
+		setActiveRecord(row);
 		displayedDraft.current = row.status === 'draft' ? row : null;
 		++saveVersion.current;
 		submitted.current = null;
@@ -282,6 +730,10 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		setQuestionId(row.question.id);
 		setTask(row.task);
 		setReportedRecord(null);
+		if (stashedDraftRef.current?.task.id === row.task.id) {
+			setStashedDraft(null);
+		}
+
 		const items: SplitItem[] = row.task.scoring_mode === 'split' && Array.isArray(row.task.split_items) ? row.task.split_items : [];
 		if (items.length >= 1) {
 			const nextSub: Record<string, string> = {};
@@ -314,6 +766,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		clearQuickTimer();
 		++saveVersion.current;
 		displayedDraft.current = null;
+		setActiveRecord(null);
 		setTask(null);
 		setReportedRecord(null);
 		setScoreText('');
@@ -329,6 +782,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			return;
 		}
 
+		clearQuickTimer();
 		++saveVersion.current;
 		setReportedRecord(record);
 		setTask({...task, status: 'reported'});
@@ -341,9 +795,18 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			void forgetReview(draft).catch(e => setError((e as Error).message));
 		}
 
+		pushScoreCard({
+			taskId: id,
+			score: null,
+			reported: true,
+			syncStatus: 'synced',
+		});
+		if (!turboMode) {
+			setOsd({key: ++osdSeqRef.current, text: '已上报异常卷'});
+		}
+
 		void progress.reload();
-		if (automatic && !workspace.offline && !published) {
-			setOsd({text: '已挂起异常卷'});
+		if ((automatic || turboMode) && !workspace.offline && !published) {
 			void advance(id);
 		}
 	}
@@ -363,19 +826,63 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 	const [pan, setPan] = useState({x: 0, y: 0}),
 		drag = useRef<{x: number; y: number; px: number; py: number} | null>(null);
+	const panRef = useRef(pan);
+	panRef.current = pan;
+
+	// Reset per-question state when switching question/template; keep zoom intact
 	useEffect(() => {
 		historyVersion.current++;
 		setHistory([]);
+		setScoreCards([]);
+		setHighlightedCardId('');
+		setFreshSlideTaskId('');
+		setStashedDraft(null);
+		sessionRecordsRef.current.clear();
+		cardSeqRef.current = 0;
 		setError('');
-	}, [templateId, questionId]);
-	useEffect(() => {
-		if (!osd) {
-			return;
-		}
+		void releasePrefetchedLock();
+		if (templateId && questionId && !workspace.offline) {
+			void request<Row[]>(`/tasks/history?template_id=${templateId}&question_id=${questionId}`).then(rows => {
+				if (`${templateId}:${questionId}` !== historyContext.current) {
+					return;
+				}
 
-		const timer = setTimeout(() => setOsd(null), 1000);
-		return () => clearTimeout(timer);
-	}, [osd]);
+				const reversed = [...rows].reverse();
+				setHistory(reversed);
+				const totalHist = rows.length;
+				const recent = rows.slice(-18);
+				if (recent.length > 0) {
+					setScoreCards(prev => {
+						if (prev.length > 0) {
+							return prev;
+						}
+
+						cardSeqRef.current = totalHist;
+						const startSeq = totalHist - recent.length + 1;
+						setHighlightedCardId(current => current || recent.at(-1)!.id);
+						return recent.map((item, idx) => ({
+							taskId: item.id,
+							seq: startSeq + idx,
+							score: typeof item.score === 'number' ? item.score : null,
+							subScores: item.sub_scores && typeof item.sub_scores === 'object' ? item.sub_scores : undefined,
+							scoredAt: (item.created_at || 0) * 1000,
+							syncStatus: 'synced' as const,
+							freshKey: 0,
+							fromHistory: true,
+						}));
+					});
+					requestAnimationFrame(() => {
+						const el = stripScrollRef.current;
+						if (el) {
+							el.scrollLeft = el.scrollWidth;
+							syncStripLeftFade();
+						}
+					});
+				}
+			}).catch(() => {});
+		}
+	}, [templateId, questionId]);
+
 	async function cacheTask(row: Row) {
 		if (!template) {
 			throw new Error('题卡配置不可用');
@@ -387,10 +894,13 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 
 		const sheet = await loadReviewSheet(row.id);
-		return cacheReview(workspace.user.id, row, {
+		void prewarmSheetImages(sheet);
+		const saved = await cacheReview(workspace.user.id, row, {
 			id: template.id, name: template.name, group_id: template.group_id, revision: template.revision,
 			project_id: subject?.project_id || initialProjectId, project_name: project?.name, subject_name: subject?.name, exam_status: project?.exam_status,
 		}, selected, new Blob([]), sheet);
+		sessionRecordsRef.current.set(saved.task.id, saved);
+		return saved;
 	}
 
 	async function openTask(row: Row) {
@@ -399,7 +909,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 	async function availableTask(from?: string, startRegrade = false): Promise<ReviewRecord | null> {
 		const local = (await listReviews(workspace.user.id)).filter(r => r.template.id === templateId && r.question.id === questionId);
-		const drafts = local.filter(r => r.status === 'draft' && r.task.id !== from && (hasUnsentReview(r) || workspace.offline || r.task.status !== 'claimed' || r.task.expires_at * 1000 > Date.now()));
+		const drafts = local.filter(r => r.status === 'draft' && r.task.id !== from && !inFlightTaskIdsRef.current.has(r.task.id) && (hasUnsentReview(r) || workspace.offline || r.task.status !== 'claimed' || r.task.expires_at * 1000 > Date.now()));
 		const cached = drafts.find(hasUnsentReview) || drafts.at(-1);
 		if (!startRegrade && cached && hasUnsentReview(cached)) {
 			return cached;
@@ -409,23 +919,32 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			return startRegrade ? null : cached || null;
 		}
 
-		const held = local.filter(r => r.operation).map(r => r.task.id);
-		if (from && !held.includes(from)) {
-			held.push(from);
+		const heldSet = new Set(local.filter(r => r.operation).map(r => r.task.id));
+		for (const id of inFlightTaskIdsRef.current) {
+			heldSet.add(id);
 		}
 
+		if (from) {
+			heldSet.add(from);
+		}
+
+		if (stashedDraftRef.current?.task.id) {
+			heldSet.add(stashedDraftRef.current.task.id);
+		}
+
+		const held = [...heldSet];
 		let row: Row | null;
 		try {
 			row = await lease.claim({template_id: templateId, question_id: questionId, pending_task_ids: held});
-		} catch (error) {
-			if (!startRegrade && cached && (!(error instanceof ApiError) || error.status === 403)) {
+		} catch (claimError) {
+			if (!startRegrade && cached && (!(claimError instanceof ApiError) || claimError.status === 403)) {
 				return cached;
 			}
 
-			throw error;
+			throw claimError;
 		}
 
-		if (!row || held.includes(row.id)) {
+		if (!row || heldSet.has(row.id)) {
 			return null;
 		}
 
@@ -437,27 +956,91 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		return row.regrading ? {...saved, task: {...saved.task, regrading: true}} : saved;
 	}
 
+	// Prefetch & pre-lock the next task (both equal and free mode) when turbo or automatic is active
+	const shouldPrefetch = Boolean(
+		!published
+		&& task
+		&& record
+		&& record.status === 'draft'
+		&& (turboMode || automatic)
+		&& !workspace.offline
+		&& !workspace.updateLocked
+		&& (task.status === 'claimed' || task.regrading),
+	);
+
 	useEffect(() => {
-		if (progress.data.allocation_mode === 'free' || task?.allocation_mode === 'free' || published || !task || !record || record.status !== 'draft' || !automatic || workspace.offline || workspace.updateLocked
-			|| (task.status !== 'claimed' && !task.regrading)) {
+		if (!shouldPrefetch) {
+			if (!turboMode && !automatic && ahead.current) {
+				void releasePrefetchedLock();
+			}
+
 			return;
 		}
 
-		const from = task.id;
-		// A cancelled or failed preload is retried through the ordinary claim action.
-		const timer = setTimeout(() => {
+		const from = task!.id;
+		if (ahead.current?.from === from) {
+			return;
+		}
+
+		let cancelled = false;
+		const timer = window.setTimeout(() => {
+			if (cancelled) {
+				return;
+			}
+
 			const work = availableTask(from);
-			ahead.current = {from, work};
-			void work.catch(() => {
-				if (ahead.current?.work === work) {
+			const entry: PrefetchEntry = {from, work};
+			ahead.current = entry;
+			void work.then(prefetched => {
+				entry.resolved = prefetched;
+				if (!entry.consumed && (cancelled || ahead.current !== entry)) {
+					if (prefetched && prefetched.task.status === 'claimed' && prefetched.task.id !== currentTaskIdRef.current && !inFlightTaskIdsRef.current.has(prefetched.task.id)) {
+						void lease.releaseTasks([prefetched.task.id]).catch(() => {});
+					}
+				}
+			}).catch(() => {
+				if (ahead.current === entry) {
 					ahead.current = null;
 				}
 			});
-		}, 0);
-		return () => clearTimeout(timer);
-	}, [task?.id, record?.status, automatic, workspace.offline, workspace.updateLocked, published, progress.data.allocation_mode, task?.allocation_mode]);
+		}, 40);
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [shouldPrefetch, task?.id, turboMode, automatic, workspace.offline, workspace.updateLocked, published]);
+
+	function takeReadyPrefetch(from?: string): ReviewRecord | null {
+		if (!from || ahead.current?.from !== from || !ahead.current.resolved) {
+			return null;
+		}
+
+		const candidate = ahead.current.resolved;
+		const arbitrationWaiting = (progress.data.my_arbitration_pending || 0) > 0;
+		const valid = candidate.status === 'draft'
+			&& (!arbitrationWaiting || candidate.task.review_role === 'arbitration' || hasUnsentReview(candidate) || workspace.offline)
+			&& (candidate.task.status !== 'claimed' || candidate.task.expires_at * 1000 > Date.now() || workspace.offline || hasUnsentReview(candidate));
+		if (valid) {
+			ahead.current.consumed = true;
+		}
+
+		ahead.current = null;
+		return valid ? candidate : null;
+	}
+
 	async function advance(from?: string, afterSkip = false) {
-		const prepared = from && ahead.current?.from === from ? ahead.current.work : null;
+		const instant = !afterSkip ? takeReadyPrefetch(from) : null;
+		if (instant) {
+			showRecord(instant);
+			return;
+		}
+
+		const matchingAhead = from && ahead.current?.from === from ? ahead.current : null;
+		if (matchingAhead) {
+			matchingAhead.consumed = true;
+		}
+
+		const prepared = matchingAhead ? matchingAhead.work : null;
 		ahead.current = null;
 		const prefetched = prepared && await prepared.catch(() => null);
 		if (prefetched) {
@@ -517,10 +1100,23 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			void next();
 		}
 	}, [initialTemplateId, initialQuestionId, template?.id, question?.id, workspace.ready, workspace.offline, workspace.updateLocked, workspace.storageError, workspace.records, groups.loaded, published]);
+
 	useEffect(() => {
 		clearQuickTimer();
 		return clearQuickTimer;
-	}, [task?.id, quickMarking]);
+	}, [task?.id, turboMode]);
+
+	function scheduleTurboSubmit(override: {scoreText?: string; subScoresText?: Record<string, string>}) {
+		clearQuickTimer();
+		setTurboCountdownKey(k => k + 1);
+		setTurboCountdownActive(true);
+		quickTimerRef.current = window.setTimeout(() => {
+			quickTimerRef.current = null;
+			setTurboCountdownActive(false);
+			void submit(override);
+		}, TURBO_DELAY_MS);
+	}
+
 	function editScore(text: string, opts?: {immediate?: boolean}) {
 		if (!task || !editable) {
 			return;
@@ -540,6 +1136,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		void saveReviewDraft(workspace.user.id, task.id, isExceptionScoreInput(text) ? null : score, text, task.score_revision ?? 0).then(saved => {
 			if (version === saveVersion.current) {
 				displayedDraft.current = saved;
+				sessionRecordsRef.current.set(saved.task.id, saved);
 				setSaveState('本地草稿已保存');
 			}
 		}).catch(e => {
@@ -548,14 +1145,11 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				setError((e as Error).message);
 			}
 		});
-		if (quickMarking && raw && !isExceptionScoreInput(text) && !errText && score !== null) {
+		if (turboMode && raw && !isExceptionScoreInput(text) && !errText && score !== null) {
 			if (opts?.immediate) {
 				void submit({scoreText: text});
 			} else {
-				quickTimerRef.current = window.setTimeout(() => {
-					quickTimerRef.current = null;
-					void submit({scoreText: text});
-				}, 1000);
+				scheduleTurboSubmit({scoreText: text});
 			}
 		}
 	}
@@ -577,6 +1171,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		void saveReviewDraft(workspace.user.id, task.id, check.valid ? check.total : null, check.valid && check.total !== null ? String(check.total) : '', task.score_revision ?? 0, nextSub).then(saved => {
 			if (version === saveVersion.current) {
 				displayedDraft.current = saved;
+				sessionRecordsRef.current.set(saved.task.id, saved);
 				setSaveState('本地草稿已保存');
 			}
 		}).catch(e => {
@@ -585,16 +1180,13 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				setError((e as Error).message);
 			}
 		});
-		if (quickMarking && check.valid && !check.exceptionTriggered && check.total !== null) {
+		if (turboMode && check.valid && !check.exceptionTriggered && check.total !== null) {
 			if (opts?.immediate) {
 				void submit({subScoresText: nextSub});
 			} else {
-				quickTimerRef.current = window.setTimeout(() => {
-					quickTimerRef.current = null;
-					void submit({subScoresText: nextSub});
-				}, 1000);
+				scheduleTurboSubmit({subScoresText: nextSub});
 			}
-		} else if (quickMarking && opts?.immediate) {
+		} else if (turboMode && opts?.immediate) {
 			const nextEmpty = splitItems.find(it => !(nextSub[it.id] ?? '').trim());
 			if (nextEmpty) {
 				setActiveSplitId(nextEmpty.id);
@@ -619,6 +1211,19 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 		setReportQuickTrigger(true);
 		setReportTaskId(task.id);
+	}
+
+	function syncQueuedScoreInBackground(taskId: string) {
+		const work: Promise<void> = workspace.sync().then(() => undefined).catch(commitError => {
+			setError((commitError as Error).message);
+			setScoreCards(prev => prev.map(card => card.taskId === taskId ? {...card, syncStatus: 'failed'} : card));
+		}).finally(() => {
+			inFlightTaskIdsRef.current.delete(taskId);
+			if (inFlightCommitsRef.current.get(taskId) === work) {
+				inFlightCommitsRef.current.delete(taskId);
+			}
+		});
+		inFlightCommitsRef.current.set(taskId, work);
 	}
 
 	async function submit(override?: {scoreText?: string; subScoresText?: Record<string, string>}) {
@@ -669,24 +1274,68 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			}
 		}
 
-		await action.run('score', async () => {
-			setError('');
+		const targetTask = task;
+		const wasRegradeOrHistory = targetTask.status === 'completed' && !targetTask.regrading;
+		const elapsed = Math.max(0.1, (Date.now() - started.current) / 1000);
+		submitted.current = targetTask.id;
+		setError('');
+		setSaveState('');
+		inFlightTaskIdsRef.current.add(targetTask.id);
+		let queuedRecord: ReviewRecord;
+		try {
+			queuedRecord = await enqueueReview(workspace.user.id, targetTask.id, finalValue!, targetTask.score_revision ?? 0, numericSub);
+		} catch (enqueueError) {
+			inFlightTaskIdsRef.current.delete(targetTask.id);
+			if (submitted.current === targetTask.id) {
+				submitted.current = null;
+			}
+
+			setError((enqueueError as Error).message);
+			refocusScore();
+			return;
+		}
+
+		sessionRecordsRef.current.set(targetTask.id, queuedRecord);
+		setCount(n => n + 1);
+
+		// Launch arc animation from score input to bottom strip & push card
+		launchScoreFly(`${finalValue} 分`);
+		pushScoreCard({
+			taskId: targetTask.id,
+			score: finalValue!,
+			subScores: numericSub,
+			elapsedSec: elapsed,
+			syncStatus: 'syncing',
+		});
+
+		// Standard mode: show compact floating OSD feedback; turbo mode skips OSD
+		if (!turboMode) {
+			setOsd({key: ++osdSeqRef.current, text: `${finalValue} 分`});
+		}
+
+		// Sync queued record to server in background and advance without flashing page controls
+		syncQueuedScoreInBackground(targetTask.id);
+		if (turboMode || automatic) {
+			if (wasRegradeOrHistory && stashedDraftRef.current) {
+				showRecord(stashedDraftRef.current);
+				refocusScore();
+				return;
+			}
+
+			const instantNext = takeReadyPrefetch(targetTask.id);
+			if (instantNext) {
+				showRecord(instantNext);
+				refocusScore();
+				return;
+			}
+
 			try {
-				await enqueueReview(workspace.user.id, task.id, finalValue!, task.score_revision ?? 0, numericSub);
-				submitted.current = task.id;
-				setSaveState('');
-				setOsd({text: `评分：${finalValue}分`});
-				setCount(n => n + 1);
-				const elapsed = (Date.now() - started.current) / 1000;
-				setSeconds(n => n + elapsed);
-				void workspace.sync();
-				if (automatic) {
-					await advance(task.id);
-				}
+				await advance(targetTask.id);
 			} catch (e) {
 				setError((e as Error).message);
 			}
-		});
+		}
+
 		refocusScore();
 	}
 
@@ -700,6 +1349,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			setScoreText(String(record.task.score ?? ''));
 		}
 	}, [record?.status, record?.task.score_revision, busy, reported]);
+
 	async function skip() {
 		if (!task || locked || workspace.offline || record?.status !== 'draft') {
 			return;
@@ -763,7 +1413,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				return;
 			}
 
-			ahead.current = null;
+			await releasePrefetchedLock();
 			setRegradeTaskId('');
 			setHistoryOpen(false);
 			setError('');
@@ -784,7 +1434,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 	const progressLoadingRef = useRef(false);
 	progressLoadingRef.current = progress.loading;
-	useReviewPoolArrival(`${templateId}:${questionId}`, progress.data, !task && !busy && automatic && workspace.ready && !workspace.offline && !published, next);
+	useReviewPoolArrival(`${templateId}:${questionId}`, progress.data, !task && !busy && (automatic || turboMode) && workspace.ready && !workspace.offline && !published, next);
 	useEffect(() => watchChanges(roots => {
 		if (templateId && questionId && historyOpen && (!roots || roots.includes('tasks'))) {
 			void loadHistory();
@@ -792,13 +1442,15 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	}), [templateId, questionId, historyOpen]);
 	useEffect(() => watchChanges(roots => {
 		if (!roots || roots.includes('assignments')) {
-			ahead.current = null;
+			void releasePrefetchedLock();
 		}
 
 		if (roots && roots.includes('review-results') && !roots.includes('review-progress') && templateId && questionId && !workspace.offline && !progressLoadingRef.current) {
 			void progress.reload();
 		}
 	}), [templateId, questionId, workspace.offline, progress.reload]);
+
+	// Keep periodic HTTP sync for personal metrics (average score, personal count) while WS handles instant progress bar
 	useEffect(() => {
 		if (!templateId || !questionId || workspace.offline) {
 			return;
@@ -811,6 +1463,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}, 30000);
 		return () => window.clearInterval(timer);
 	}, [templateId, questionId, workspace.offline, progress.reload]);
+
 	const syncingModeRef = useRef('');
 	useEffect(() => {
 		if (!task || task.status !== 'claimed' || reported || workspace.offline || published || busy) {
@@ -837,7 +1490,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 
 		syncingModeRef.current = syncKey;
-		ahead.current = null;
+		void releasePrefetchedLock();
 		void request<Row>(`/tasks/${task.id}`, {timeoutMs: 10000}).then(async fresh => {
 			if (!fresh || fresh.id !== task.id) {
 				return;
@@ -850,6 +1503,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			syncingModeRef.current = '';
 		});
 	}, [task?.id, task?.status, task?.scoring_mode, task?.split_items, progress.data?.scoring_mode, progress.data?.split_items, reported, workspace.offline, published, busy]);
+
 	async function loadHistory() {
 		const context = historyContext.current,
 			version = ++historyVersion.current;
@@ -866,20 +1520,117 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 	}
 
+	const reloadProgress = useCallback(() => {
+		setLiveProgress(null);
+		return progress.reload();
+	}, [progress.reload]);
+
 	const origin = [project?.name, subject?.name, group?.grade_name, group?.name, template?.name].filter(Boolean).join(' / ');
 	const myCompleted = progress.data.my_completed ?? 0,
 		myTotal = progress.data.my_total ?? 0;
-	const isFreeMode = progress.data.allocation_mode === 'free';
-	const poolCompleted = progress.data.pool_completed ?? 0,
-		poolTotal = progress.data.pool_total ?? 0,
-		poolPending = progress.data.pool_pending ?? 0;
-	const myProgress = progress.data.my_progress ?? 0;
+	const httpProgressTs = typeof progress.data.ts === 'number' ? progress.data.ts : 0;
+	const effectiveLive = liveProgress && !(httpProgressTs > 0 && typeof liveProgress.ts === 'number' && liveProgress.ts < httpProgressTs)
+		? liveProgress
+		: null;
+	const effectiveAllocMode = effectiveLive?.allocation_mode || progress.data.allocation_mode;
+	const isFreeMode = effectiveAllocMode === 'free';
+	const poolCompleted = effectiveLive?.pool_completed ?? progress.data.pool_completed ?? 0,
+		poolTotal = effectiveLive?.pool_total ?? progress.data.pool_total ?? 0,
+		poolPending = effectiveLive?.pool_pending ?? progress.data.pool_pending ?? 0;
+	const questionCompleted = effectiveLive?.question_completed ?? progress.data.question_completed ?? 0;
+	const totalSubmissions = effectiveLive?.total_submissions ?? progress.data.total_submissions ?? 0;
+	const myProgress = isFreeMode
+		? (effectiveLive?.my_progress ?? progress.data.my_progress ?? 0)
+		: (progress.data.my_progress ?? 0);
+	const questionProgressPct = effectiveLive?.question_progress ?? progress.data.question_progress ?? 0;
+	const onlineReviewers = effectiveLive?.online_reviewers ?? (typeof progress.data.online_reviewers === 'number' ? progress.data.online_reviewers : undefined);
+	const barTotal = isFreeMode ? poolTotal : totalSubmissions;
+	const barDone = isFreeMode ? poolCompleted : questionCompleted;
+	const barActive = typeof effectiveLive?.online_in_progress === 'number'
+		? effectiveLive.online_in_progress
+		: typeof progress.data.online_in_progress === 'number'
+			? progress.data.online_in_progress
+			: (isFreeMode ? (progress.data.pool_in_progress ?? 0) : (progress.data.question_in_progress ?? 0));
+
 	const fmtAvg = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—';
 	const myAvg = fmtAvg(progress.data.my_average),
 		overallAvg = fmtAvg(progress.data.overall_average);
+
 	function openHistory() {
 		setHistoryOpen(true);
 		void loadHistory();
+	}
+
+	function stashCurrentIfClaimed(targetTaskId: string) {
+		if (record && task && task.id !== targetTaskId && task.status === 'claimed' && record.status === 'draft' && !reported) {
+			setStashedDraft(record);
+		}
+	}
+
+	async function switchToScoreCard(card: ScoreStripCard) {
+		if (task?.id === card.taskId) {
+			refocusScore();
+			return;
+		}
+
+		if (published) {
+			message.warning('成绩已锁定，不可回评');
+			return;
+		}
+
+		if (card.reported) {
+			message.info('该份答卷已上报异常核查');
+			return;
+		}
+
+		clearQuickTimer();
+		setHighlightedCardId(card.taskId);
+		stashCurrentIfClaimed(card.taskId);
+
+		// If the score is still syncing in background, wait for its enqueue + sync commit before reloading
+		const pendingCommit = inFlightCommitsRef.current.get(card.taskId);
+		if (pendingCommit) {
+			await pendingCommit;
+		} else if (card.syncStatus === 'syncing') {
+			await workspace.sync();
+		}
+
+		const memRecord = sessionRecordsRef.current.get(card.taskId);
+		if (memRecord && memRecord.status === 'draft' && memRecord.task.status === 'completed') {
+			showRecord(memRecord);
+			return;
+		}
+
+		await action.run(`card:${card.taskId}`, async () => {
+			try {
+				const freshTask = await request<Row>(`/tasks/${card.taskId}`, {timeoutMs: 10000});
+				if (memRecord?.sheet && template && question) {
+					const updated = await cacheReview(
+						workspace.user.id,
+						freshTask,
+						memRecord.template,
+						memRecord.question,
+						memRecord.image,
+						memRecord.sheet,
+					);
+					showRecord(updated);
+				} else {
+					await openTask(freshTask);
+				}
+			} catch (e) {
+				setError((e as Error).message);
+			}
+		});
+	}
+
+	function returnToStashedDraft() {
+		if (!stashedDraftRef.current) {
+			return;
+		}
+
+		clearQuickTimer();
+		showRecord(stashedDraftRef.current);
+		refocusScore();
 	}
 
 	async function reviewHistory(row: Row) {
@@ -897,6 +1648,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			}
 		}
 
+		stashCurrentIfClaimed(row.id);
 		await action.run(`history:${row.id}`, async () => {
 			try {
 				await openTask(await request<Row>(`/tasks/${row.id}`));
@@ -931,6 +1683,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 				const row = previousReview(rows, task?.id);
 				if (row) {
+					stashCurrentIfClaimed(row.id);
 					await openTask(await request<Row>(`/tasks/${row.id}`));
 				} else {
 					message.info('已到最早一份评分');
@@ -941,7 +1694,58 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		});
 	}
 
+	// Suppress bottom queue banner in Marking; surface sync status in top ServerLoadIndicator instead
+	useEffect(() => {
+		workspace.setSuppressQueueBanner(true);
+		return () => workspace.setSuppressQueueBanner(false);
+	}, [workspace.setSuppressQueueBanner]);
+
+	const queuedTaskIds = new Set<string>(inFlightTaskIdsRef.current);
+	for (const r of workspace.records) {
+		if (r.operation && r.status === 'queued') {
+			queuedTaskIds.add(r.task.id);
+		}
+	}
+
+	const queuedCount = queuedTaskIds.size;
+	const failedCount = workspace.records.filter(r => r.operation && r.status === 'failed').length;
+	const conflictCount = workspace.records.filter(r => r.operation && r.status === 'conflict').length;
+
+	const isZoomModified = Math.abs(zoom - 1) > 0.005 || Math.abs(pan.x) > 1 || Math.abs(pan.y) > 1;
+	const activeCardMeta = task ? scoreCards.find(c => c.taskId === task.id) : undefined;
+	const effectiveHighlightedCardId = activeCardMeta ? activeCardMeta.taskId : highlightedCardId;
+	const chatFeatureActive = Boolean(
+		globalChatSetting.data?.enabled !== false
+		&& localChatEnabled
+		&& !published
+		&& !workspace.offline
+		&& templateId
+		&& questionId,
+	);
+	const handleChatBadgeChange = useCallback((info: {unread: number; onlineCount: number; sharing: boolean; voiceActive: boolean}) => {
+		setChatBadge(info);
+	}, []);
+	useEffect(() => {
+		if (!chatFeatureActive) {
+			setChatOpen(false);
+			setChatSharing(false);
+		}
+	}, [chatFeatureActive]);
+
 	return <div ref={pageRef} className='marking-page'>
+		<svg className='marking-filter-defs' aria-hidden='true' focusable='false'>
+			<defs>
+				<filter id='omp-ink-enhance' colorInterpolationFilters='sRGB'>
+					<feColorMatrix type='saturate' values='0.12'/>
+					<feComponentTransfer>
+						<feFuncR type='table' tableValues='0 0.02 0.06 0.13 0.23 0.36 0.54 0.78 0.96 1 1'/>
+						<feFuncG type='table' tableValues='0 0.02 0.06 0.13 0.23 0.36 0.54 0.78 0.96 1 1'/>
+						<feFuncB type='table' tableValues='0 0.02 0.06 0.13 0.23 0.36 0.54 0.78 0.96 1 1'/>
+					</feComponentTransfer>
+					<feConvolveMatrix order='3' kernelMatrix='0 -0.35 0 -0.35 2.4 -0.35 0 -0.35 0' preserveAlpha='true'/>
+				</filter>
+			</defs>
+		</svg>
 		<header className='marking-toolbar'>
 			<div className='marking-selectors' hidden={!!onExit}>
 				<Select aria-label='考试科目与题卡' className='marking-template-select' showSearch optionFilterProp='label' placeholder='选择考试 / 科目 / 年级 / 题卡' value={templateId || undefined} options={templates.data.map(t => ({label: groupId ? t.name : `${projects.data.find(p => p.id === subjects.data.find(s => s.id === groups.data.find(g => g.id === t.group_id)?.subject_id)?.project_id)?.name || ''} / ${subjects.data.find(s => s.id === groups.data.find(g => g.id === t.group_id)?.subject_id)?.name || ''} / ${groups.data.find(g => g.id === t.group_id)?.grade_name || '待设置年级'} / ${groups.data.find(g => g.id === t.group_id)?.name || ''} / ${t.name}`, value: t.id}))} disabled={locked || workspace.offline} onChange={id => {
@@ -958,21 +1762,49 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				}} />
 				<Button type='primary' disabled={!question || workspace.updateLocked || !workspace.ready || busy || record?.status === 'draft'} loading={action.pending === 'claim'} onClick={next}>{task ? '领取下一份' : '进入阅卷'}</Button>
 			</div>
+			{onExit && question && (
+				<div className='marking-toolbar-stats'>
+					<span>本次完成 <b>{count}</b> 份</span>
+					<span className='marking-toolbar-sep'>·</span>
+					<span>平均分（我 / 全体）<b>{myAvg}</b> / {overallAvg}</span>
+				</div>
+			)}
 			<Space size={4} wrap>
+				<ServerLoadIndicator
+					disabled={workspace.offline}
+					queueState={{
+						queued: queuedCount,
+						failed: failedCount,
+						conflicts: conflictCount,
+						storageError: workspace.storageError,
+						onOpenQueue: workspace.openQueueModal,
+					}}
+				/>
 				<WorkspaceNotificationButton compact onlyWhenActive/>
-				{onExit && <Button onClick={leave}>退出阅卷</Button>}<Button icon={<HistoryOutlined/>} disabled={!question || workspace.offline || locked} onClick={openHistory}>{published ? '评分记录' : '历史'}</Button>
+				{onExit && <Button onClick={leave}>退出阅卷</Button>}
+				<Button icon={<HistoryOutlined/>} disabled={!question || workspace.offline || locked} onClick={openHistory}>{published ? '评分记录' : '历史'}</Button>
 				<Button icon={<BarChartOutlined/>} disabled={!question} onClick={() => setProgressOpen(true)}>进度</Button>
-				{task && question && <Dropdown disabled={!task || workspace.offline} menu={{
-					items: [
-						{key: 'full-sheet', label: '查看全卷', onClick: () => setFullSheetOpen(true)},
-						{
-							key: 'report-exception', label: '报告异常卷', disabled: !reportable, onClick: () => {
-								setReportQuickTrigger(false);
-								setReportTaskId(task.id);
-							},
-						},
-					],
-				}}><Button icon={<MoreOutlined/>} disabled={!task || workspace.offline}>更多</Button></Dropdown>}
+				{chatFeatureActive && (
+					<Badge count={chatOpen ? 0 : chatBadge.unread} size='small' offset={[-4, 4]}>
+						<Button
+							type={chatOpen || chatBadge.sharing ? 'primary' : 'default'}
+							ghost={chatOpen && !chatBadge.sharing}
+							icon={<CommentOutlined/>}
+							onClick={() => setChatOpen(v => !v)}
+						>
+							聊天室{chatBadge.onlineCount > 1 ? ` (${chatBadge.onlineCount})` : ''}
+						</Button>
+					</Badge>
+				)}
+				{task && question && (
+					<>
+						<Button icon={<EyeOutlined/>} disabled={!task || workspace.offline} onClick={() => setFullSheetOpen(true)}>查看全卷</Button>
+						<Button icon={<FlagOutlined/>} disabled={!reportable || workspace.offline} onClick={() => {
+							setReportQuickTrigger(false);
+							setReportTaskId(task.id);
+						}}>报告异常卷</Button>
+					</>
+				)}
 				<Button icon={<SettingOutlined/>} onClick={() => setSettingsOpen(true)}>设置</Button>
 			</Space>
 		</header>
@@ -982,49 +1814,128 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			{reopened && <Alert type='info' showIcon message='复核中 · 可回评：管理员已发起成绩复核，当前可继续评分、回评历史作答或从此处重阅。'/>}
 			{workspace.offline && <Alert type='info' showIcon message='离线评阅：评分保存在本机，恢复连接后上传。'/>}
 		</div>
-		<div className='marking-context'><span title={origin}>{origin || '请选择阅卷任务'}{question && ` / 第 ${effectiveLabel} 题`}{task?.grade_name && ` · ${task.grade_name}`}{task?.room_tags?.length ? ` · ${task.room_tags.map((t: Row) => t.label || t.name).join('、')}` : ''}</span>{activeSection && <Tag color={activeSection.key === 'it' ? 'blue' : 'cyan'}>{activeSection.label}</Tag>}{published && <Tag color='red'>成绩已锁定</Tag>}{reopened && <Tag color='blue'>复核中 · 可回评</Tag>}{task?.review_role === 'arbitration' && <Tag color='orange'>仲裁</Tag>}{isSplit && <Tag color='cyan'>分项给分</Tag>}{record?.status === 'draft' && saveState && <Tag>{saveState}</Tag>}</div>
+		<div className='marking-context'>
+			<span title={origin}>{origin || '请选择阅卷任务'}{question && ` / 第 ${effectiveLabel} 题`}{task?.grade_name && ` · ${task.grade_name}`}{task?.room_tags?.length ? ` · ${task.room_tags.map((t: Row) => t.label || t.name).join('、')}` : ''}</span>
+			<Space size={6} wrap>
+				{activeSection && <Tag color={activeSection.key === 'it' ? 'blue' : 'cyan'}>{activeSection.label}</Tag>}
+				{published && <Tag color='red'>成绩已锁定</Tag>}
+				{reopened && <Tag color='blue'>复核中</Tag>}
+				{task?.review_role === 'arbitration' && <Tag color='orange'>仲裁</Tag>}
+				{isSplit && <Tag color='cyan'>分项给分</Tag>}
+				{record?.status === 'draft' && saveState === '本地保存失败' && <Tag color='red'>{saveState}</Tag>}
+			</Space>
+		</div>
 
 		{task && question
 			? <main className='marking-layout'>
 				<section className='marking-image-panel' aria-label='作答图像区'>
-					<div className='marking-image-toolbar'><strong>第 {effectiveLabel} 题</strong><Space size={4}>
-						<Button type='text' aria-label='缩小作答' icon={<ZoomOutOutlined/>} onClick={() => {
-							updateZoom(z => z - 0.25);
+					<div className='marking-image-toolbar'>
+						<Space size={8} wrap>
+							<strong>第 {effectiveLabel} 题</strong>
+							{activeCardMeta && <Tag color='blue'>回评 #{activeCardMeta.seq}</Tag>}
+						</Space>
+						<Space size={4} wrap>
+							<Button type='text' aria-label='缩小作答' icon={<ZoomOutOutlined/>} onClick={() => {
+								updateZoom(z => z - 0.15);
+								refocusScore();
+							}}/>
+							<span className='marking-zoom-readout'>{Math.round(zoom * 100)}%</span>
+							<Button type='text' aria-label='放大作答' icon={<ZoomInOutlined/>} onClick={() => {
+								updateZoom(z => z + 0.15);
+								refocusScore();
+							}}/>
+							<Button
+								size='small'
+								type={isZoomModified ? 'primary' : 'default'}
+								ghost={isZoomModified}
+								className='marking-zoom-reset-btn'
+								aria-label='重置缩放为 100%'
+								onClick={() => {
+									updateZoom(1);
+									setPan({x: 0, y: 0});
+									refocusScore();
+								}}
+							>
+								100%
+							</Button>
+							<Checkbox checked={inkEnhance} onChange={e => {
+								setInkEnhance(e.target.checked);
+								refocusScore();
+							}}>笔迹增强</Checkbox>
+						</Space>
+					</div>
+					<div
+						ref={viewportRef}
+						className='answer-viewport'
+						onPointerDown={e => {
+							drag.current = {
+								x: e.clientX, y: e.clientY, px: pan.x, py: pan.y,
+							};
+							if (chatSharing) {
+								const rect = e.currentTarget.getBoundingClientRect();
+								if (rect.width > 0 && rect.height > 0) {
+									sharedCursorRef.current = {
+										rx: (e.clientX - rect.left) / rect.width,
+										ry: (e.clientY - rect.top) / rect.height,
+										visible: true,
+										down: true,
+									};
+								}
+							}
+
+							e.currentTarget.setPointerCapture(e.pointerId);
+						}}
+						onPointerMove={e => {
+							const d = drag.current;
+							if (d) {
+								setPan({x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y});
+							}
+
+							if (chatSharing) {
+								const rect = e.currentTarget.getBoundingClientRect();
+								if (rect.width > 0 && rect.height > 0) {
+									sharedCursorRef.current = {
+										rx: (e.clientX - rect.left) / rect.width,
+										ry: (e.clientY - rect.top) / rect.height,
+										visible: true,
+										down: Boolean(d),
+									};
+								}
+							}
+						}}
+						onPointerUp={() => {
+							drag.current = null;
+							if (chatSharing) {
+								sharedCursorRef.current = {...sharedCursorRef.current, down: false};
+							}
+
 							refocusScore();
-						}}/>
-						<Button type='text' title='复位为 100%（全局保存当前缩放）' onClick={() => {
-							updateZoom(1);
-							setPan({x: 0, y: 0});
-							refocusScore();
-						}}>{Math.round(zoom * 100)}%</Button>
-						<Button type='text' aria-label='放大作答' icon={<ZoomInOutlined/>} onClick={() => {
-							updateZoom(z => z + 0.25);
-							refocusScore();
-						}}/>
-						<Checkbox checked={contrast > 1} onChange={e => {
-							setContrast(e.target.checked ? 1.5 : 1);
-							refocusScore();
-						}}>优化显示</Checkbox>
-					</Space></div>
-					<div className='answer-viewport' onPointerDown={e => {
-						drag.current = {
-							x: e.clientX, y: e.clientY, px: pan.x, py: pan.y,
-						};
-						e.currentTarget.setPointerCapture(e.pointerId);
-					}} onPointerMove={e => {
-						const d = drag.current;
-						if (d) {
-							setPan({x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y});
-						}
-					}} onPointerUp={() => {
-						drag.current = null;
-						refocusScore();
-					}} onPointerCancel={() => drag.current = null}>
-						{record ? <ReviewImage sheet={record.sheet} image={record.image} style={{transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})`, filter: `contrast(${contrast})`}}/> : <Empty description='正在准备题图'/>}
+						}}
+						onPointerLeave={() => {
+							if (chatSharing) {
+								sharedCursorRef.current = {...sharedCursorRef.current, visible: false, down: false};
+							}
+						}}
+						onPointerCancel={() => {
+							drag.current = null;
+							if (chatSharing) {
+								sharedCursorRef.current = {...sharedCursorRef.current, down: false};
+							}
+						}}
+					>
+						{record ? <ReviewImage sheet={record.sheet} image={record.image} style={{transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})`, filter: inkEnhance ? 'url(#omp-ink-enhance)' : undefined}}/> : <Empty description='正在准备题图'/>}
+						{osd && <div key={osd.key} className='score-osd-pill' role='status'>{osd.text}</div>}
 					</div>
 				</section>
 				<aside className='marking-score-panel' aria-label='评分板'>
-					<div className='marking-score-heading'><strong>评分板</strong><span>{effectiveReviewMode === 'double' ? '双评盲评' : '单评'} · 满分 {effectivePoints}</span>{reported && <Tag color='orange'>已报告异常</Tag>}{published && <Tag color='red'>成绩已锁定</Tag>}{reopened && <Tag color='blue'>复核中 · 可回评</Tag>}{task.regrading && <Tag color='orange'>重阅</Tag>}</div>
+					<div className='marking-score-heading'>
+						<strong>评分板</strong>
+						<span>{effectiveReviewMode === 'double' ? '双评盲评' : '单评'} · 满分 {effectivePoints}</span>
+						{reported && <Tag color='orange'>已报告异常</Tag>}
+						{published && <Tag color='red'>成绩已锁定</Tag>}
+						{reopened && <Tag color='blue'>复核中 · 可回评</Tag>}
+						{task.regrading && <Tag color='orange'>重阅</Tag>}
+					</div>
 					<div className='marking-score-body'>
 						{isSplit
 							? (
@@ -1037,81 +1948,126 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 											合计：{splitValidation?.total ?? '—'} / {effectivePoints}
 										</Tag>
 									</div>
-									<Space direction='vertical' size={8} style={{width: '100%'}}>
-										{splitItems.map((item, idx) => {
-											const err = splitValidation?.itemErrors[item.id];
-											const isActive = (activeSplitId || splitItems[0]?.id) === item.id;
-											return (
-												<div
-													key={item.id}
-													style={{
-														padding: '6px 8px',
-														borderRadius: 6,
-														border: `1px solid ${err ? '#ff4d4f' : isActive ? '#1677ff' : '#d9d9d9'}`,
-														background: isActive ? '#f0f7ff' : '#fff',
-													}}
-													onClick={() => setActiveSplitId(item.id)}
-												>
-													<div style={{
-														display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4,
-													}}>
-														<strong>{item.label}</strong>
-														<Typography.Text type='secondary'>满分 {item.max_points} 分</Typography.Text>
-													</div>
-													<Input
-														id={`marking-split-${item.id}`}
-														aria-label={`${item.label} 给分`}
-														readOnly={!editable}
-														status={err ? 'error' : undefined}
-														size='middle'
-														inputMode='decimal'
-														autoComplete='off'
-														value={subScoresText[item.id] ?? ''}
-														onFocus={() => setActiveSplitId(item.id)}
-														onChange={e => editSplitScore(item.id, e.target.value)}
-														onPressEnter={e => {
-															e.preventDefault();
-															if (e.nativeEvent.isComposing || e.repeat) {
-																return;
-															}
-
-															if (isExceptionScoreInput(subScoresText[item.id] ?? '') || splitValidation?.exceptionTriggered) {
-																triggerExceptionModalFromInput();
-																return;
-															}
-
-															const nextItem = splitItems[idx + 1];
-															if (nextItem) {
-																setActiveSplitId(nextItem.id);
-																const nextEl = document.getElementById(`marking-split-${nextItem.id}`) as HTMLInputElement | null;
-																nextEl?.focus();
-																nextEl?.select();
-															} else {
-																void submit();
-															}
+									<div className='marking-split-scroll'>
+										<Space direction='vertical' size={8} style={{width: '100%'}}>
+											{splitItems.map((item, idx) => {
+												const err = splitValidation?.itemErrors[item.id];
+												const isActive = (activeSplitId || splitItems[0]?.id) === item.id;
+												return (
+													<div
+														key={item.id}
+														style={{
+															padding: '6px 8px',
+															borderRadius: 6,
+															border: `1px solid ${err ? '#ff4d4f' : isActive ? '#1677ff' : '#d9d9d9'}`,
+															background: isActive ? '#f0f7ff' : '#fff',
 														}}
-													/>
-												</div>
-											);
-										})}
-									</Space>
+														onClick={() => setActiveSplitId(item.id)}
+													>
+														<div style={{
+															display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4,
+														}}>
+															<strong>{item.label}</strong>
+															<Typography.Text type='secondary'>满分 {item.max_points} 分</Typography.Text>
+														</div>
+														<div className='marking-score-input-wrap'>
+															<Input
+																id={`marking-split-${item.id}`}
+																aria-label={`${item.label} 给分`}
+																readOnly={!editable}
+																status={err ? 'error' : undefined}
+																size='middle'
+																inputMode='decimal'
+																autoComplete='off'
+																value={subScoresText[item.id] ?? ''}
+																onFocus={() => setActiveSplitId(item.id)}
+																onChange={e => editSplitScore(item.id, e.target.value)}
+																onKeyDown={e => {
+																	if (e.key === 'Escape') {
+																		clearQuickTimer();
+																	}
+																}}
+																onPressEnter={e => {
+																	e.preventDefault();
+																	if (e.nativeEvent.isComposing || e.repeat) {
+																		return;
+																	}
+
+																	if (isExceptionScoreInput(subScoresText[item.id] ?? '') || splitValidation?.exceptionTriggered) {
+																		triggerExceptionModalFromInput();
+																		return;
+																	}
+
+																	const nextItem = splitItems[idx + 1];
+																	if (nextItem) {
+																		setActiveSplitId(nextItem.id);
+																		const nextEl = document.getElementById(`marking-split-${nextItem.id}`) as HTMLInputElement | null;
+																		nextEl?.focus();
+																		nextEl?.select();
+																	} else {
+																		void submit();
+																	}
+																}}
+															/>
+															{turboCountdownActive && isActive && (
+																<button
+																	type='button'
+																	className='marking-cancel-countdown-btn is-compact'
+																	onMouseDown={e => e.preventDefault()}
+																	onClick={() => clearQuickTimer()}
+																>
+																	取消
+																</button>
+															)}
+														</div>
+													</div>
+												);
+											})}
+										</Space>
+									</div>
+									<div className='marking-turbo-countdown' aria-hidden='true'>
+										{turboCountdownActive && <div key={turboCountdownKey} className='marking-turbo-countdown-bar'/>}
+									</div>
 									<div id='marking-score-hint' className={published || scoreError || skipWarn ? 'marking-score-hint error' : 'marking-score-hint'} role={scoreError || skipWarn ? 'alert' : undefined}>
-										{reported ? '等待核查' : published ? '成绩已锁定，不可修改评分或回评' : scoreError || (skipWarn ? '再次点下一份可跳过当前作答' : '选择或输入各分项分数，末项按 Enter 提交')}
+										{reported ? '等待核查' : published ? '成绩已锁定' : scoreError || (skipWarn ? '再次点击下一份将跳过当前作答' : (turboMode ? '填完分项停顿 0.5 秒自动切题 / Enter 提交' : 'Enter 切换下一项或提交'))}
 									</div>
 								</div>
 							)
 							: (
 								<div className='marking-score-entry' ref={scoreRef}>
-									<label htmlFor='marking-score'>给分 {!reported && <span>Enter 提交</span>}</label>
-									<Input id='marking-score' aria-label='给分' aria-describedby='marking-score-hint' aria-invalid={!!scoreError || skipWarn}
-										readOnly={!editable} status={scoreError || skipWarn ? 'error' : undefined} size='large' inputMode='decimal' autoComplete='off'
-										value={scoreText} onChange={e => editScore(e.target.value)} onPressEnter={e => {
-											e.preventDefault();
-											if (!e.nativeEvent.isComposing && !e.repeat) {
-												void submit();
-											}
-										}}/>
-									<div id='marking-score-hint' className={published || scoreError || skipWarn ? 'marking-score-hint error' : 'marking-score-hint'} role={scoreError || skipWarn ? 'alert' : undefined}>{reported ? '等待核查' : published ? '成绩已锁定，不可修改评分或回评' : scoreError || (skipWarn ? '再次点下一份可跳过当前作答' : '输入分数或选择预设，然后按 Enter')}</div>
+									<label htmlFor='marking-score'>给分</label>
+									<div className='marking-score-input-wrap'>
+										<Input id='marking-score' aria-label='给分' aria-describedby='marking-score-hint' aria-invalid={!!scoreError || skipWarn}
+											readOnly={!editable} status={scoreError || skipWarn ? 'error' : undefined} size='large' inputMode='decimal' autoComplete='off'
+											value={scoreText} onChange={e => editScore(e.target.value)}
+											onKeyDown={e => {
+												if (e.key === 'Escape') {
+													clearQuickTimer();
+												}
+											}}
+											onPressEnter={e => {
+												e.preventDefault();
+												if (!e.nativeEvent.isComposing && !e.repeat) {
+													void submit();
+												}
+											}}/>
+										{turboCountdownActive && (
+											<button
+												type='button'
+												className='marking-cancel-countdown-btn'
+												onMouseDown={e => e.preventDefault()}
+												onClick={() => clearQuickTimer()}
+											>
+												取消
+											</button>
+										)}
+									</div>
+									<div className='marking-turbo-countdown' aria-hidden='true'>
+										{turboCountdownActive && <div key={turboCountdownKey} className='marking-turbo-countdown-bar'/>}
+									</div>
+									<div id='marking-score-hint' className={published || scoreError || skipWarn ? 'marking-score-hint error' : 'marking-score-hint'} role={scoreError || skipWarn ? 'alert' : undefined}>
+										{reported ? '等待核查' : published ? '成绩已锁定' : scoreError || (skipWarn ? '再次点击下一份将跳过当前作答' : (turboMode ? '停顿 0.5 秒自动切题 / Enter 提交' : 'Enter 提交'))}
+									</div>
 								</div>
 							)}
 						{!reported && (() => {
@@ -1127,122 +2083,191 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 							const activeVal = activeItem
 								? (subScoresText[activeItem.id]?.trim() !== '' && Number.isFinite(Number(subScoresText[activeItem.id])) ? Number(subScoresText[activeItem.id]) : null)
 								: value;
+							const isLongList = allPointsInRange.length > COMPACT_PRESET_THRESHOLD;
+							const isCollapsed = presetViewMode === 'collapsed';
+							const isCompact = presetViewMode === 'auto' && isLongList;
+							const visiblePoints = isCollapsed
+								? []
+								: isCompact
+									? allPointsInRange.slice(0, COMPACT_PRESET_VISIBLE)
+									: allPointsInRange;
 							return (
-								<>
-									<div style={{
-										display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 12, padding: '4px 6px', background: '#f8fafc', borderRadius: 6, border: '1px solid #e2e8f0',
-									}}>
-										<Space size={4} wrap>
-											<Typography.Text type='secondary' style={{fontSize: 12}}>步长</Typography.Text>
-											{[0.5, 1, 2, 5].filter(s => s >= presetStep && s <= Math.max(presetPts, presetStep)).map(s => (
-												<Tag
-													key={s}
-													color={Math.abs(effectiveInterval - s) < 1e-6 ? 'blue' : undefined}
-													style={{cursor: 'pointer', marginInlineEnd: 0, paddingInline: 5}}
-													onClick={() => setStep(s)}
-												>
-													{s}
-												</Tag>
-											))}
-											<InputNumber
-												size='small'
-												aria-label='自定义步长'
-												min={presetStep}
-												max={Math.max(presetStep, presetPts)}
-												step={presetStep}
-												value={effectiveInterval}
-												style={{width: 62}}
-												onChange={n => {
-													if (typeof n === 'number' && n > 0) {
-														setStep(n);
-													}
-												}}
-											/>
-										</Space>
-										<Space size={3} wrap>
-											<Typography.Text type='secondary' style={{fontSize: 12}}>范围</Typography.Text>
-											<InputNumber
-												size='small'
-												aria-label='分卡起始分'
-												placeholder='0'
-												min={0}
-												max={presetPts}
-												step={effectiveInterval}
-												value={rangeMin ?? 0}
-												style={{width: 56}}
-												onChange={n => setRangeMin(typeof n === 'number' ? n : null)}
-											/>
-											<span>~</span>
-											<InputNumber
-												size='small'
-												aria-label='分卡结束分'
-												placeholder={String(presetPts)}
-												min={0}
-												max={presetPts}
-												step={effectiveInterval}
-												value={rangeMax ?? presetPts}
-												style={{width: 56}}
-												onChange={n => setRangeMax(typeof n === 'number' ? n : null)}
-											/>
-											{isCustomRange && (
-												<Button size='small' type='link' style={{paddingInline: 2, height: 22}} onClick={() => {
-													setRangeMin(null);
-													setRangeMax(null);
-												}}>
-													全显
-												</Button>
-											)}
-										</Space>
-									</div>
-									<div className='score-presets' aria-label={`预设分值（共 ${allPointsInRange.length} 项）`}>
-										{allPointsInRange.map(n => (
+								<div className={`score-presets-section${isCollapsed ? ' is-collapsed' : isCompact ? ' is-compact' : ' is-expanded'}`}>
+									<div className='score-presets-header'>
+										<span className='score-presets-title'>分卡</span>
+										<div className='score-presets-actions'>
 											<Button
-												key={n}
-												type={activeVal === n ? 'primary' : 'default'}
-												disabled={!editable}
+												size='small'
+												type={presetControlsOpen || isCustomRange ? 'link' : 'text'}
+												icon={<SlidersOutlined/>}
 												onClick={() => {
-													if (activeItem) {
-														editSplitScore(activeItem.id, String(n), {immediate: true});
-														if (!quickMarking) {
-															const el = document.getElementById(`marking-split-${activeItem.id}`) as HTMLInputElement | null;
-															el?.focus();
-														}
-													} else {
-														editScore(String(n), {immediate: true});
-														if (!quickMarking) {
-															refocusScore();
-														}
-													}
+													setPresetControlsOpen(v => !v);
+													refocusScore();
 												}}
 											>
-												{n}
+												步长
 											</Button>
-										))}
-									</div>
-									<Space direction='vertical' size={4}>
-										<Checkbox checked={automatic} onChange={e => {
-											setAutomatic(e.target.checked);
-											refocusScore();
-										}}>评分后自动下一份</Checkbox>
-										<Checkbox checked={quickMarking} onChange={e => {
-											const nextVal = e.target.checked;
-											setQuickMarking(nextVal);
-											try {
-												localStorage.setItem('omp-quick-marking', String(nextVal));
-											} catch {}
+											<Button
+												size='small'
+												type='text'
+												aria-expanded={!isCollapsed && !isCompact}
+												icon={isCollapsed || isCompact ? <DownOutlined/> : <UpOutlined/>}
+												onClick={() => {
+													if (isCollapsed || isCompact) {
+														setPresetViewMode('expanded');
+													} else {
+														setPresetViewMode('collapsed');
+													}
 
-											refocusScore();
-										}}>快速阅卷（点分卡即提交 / 输完 1 秒提交）</Checkbox>
-									</Space>
-									<Button className='marking-submit' block type='primary' size='large' disabled={!editable} loading={action.pending === 'score'} onClick={() => void submit()}>评分 / Enter</Button>
-								</>
+													refocusScore();
+												}}
+											>
+												{isCollapsed || isCompact ? '展开' : '收起'}
+											</Button>
+										</div>
+									</div>
+									{presetControlsOpen && (
+										<div className='score-presets-controls'>
+											<Space size={4} wrap>
+												<Typography.Text type='secondary' style={{fontSize: 12}}>步长</Typography.Text>
+												{[0.5, 1, 2, 5].filter(s => s >= presetStep && s <= Math.max(presetPts, presetStep)).map(s => (
+													<Tag
+														key={s}
+														color={Math.abs(effectiveInterval - s) < 1e-6 ? 'blue' : undefined}
+														style={{cursor: 'pointer', marginInlineEnd: 0, paddingInline: 5}}
+														onClick={() => setStep(s)}
+													>
+														{s}
+													</Tag>
+												))}
+												<InputNumber
+													size='small'
+													aria-label='自定义步长'
+													min={presetStep}
+													max={Math.max(presetStep, presetPts)}
+													step={presetStep}
+													value={effectiveInterval}
+													style={{width: 60}}
+													onChange={n => {
+														if (typeof n === 'number' && n > 0) {
+															setStep(n);
+														}
+													}}
+												/>
+											</Space>
+											<Space size={3} wrap>
+												<Typography.Text type='secondary' style={{fontSize: 12}}>范围</Typography.Text>
+												<InputNumber
+													size='small'
+													aria-label='分卡起始分'
+													placeholder='0'
+													min={0}
+													max={presetPts}
+													step={effectiveInterval}
+													value={rangeMin ?? 0}
+													style={{width: 54}}
+													onChange={n => setRangeMin(typeof n === 'number' ? n : null)}
+												/>
+												<span>~</span>
+												<InputNumber
+													size='small'
+													aria-label='分卡结束分'
+													placeholder={String(presetPts)}
+													min={0}
+													max={presetPts}
+													step={effectiveInterval}
+													value={rangeMax ?? presetPts}
+													style={{width: 54}}
+													onChange={n => setRangeMax(typeof n === 'number' ? n : null)}
+												/>
+												{isCustomRange && (
+													<Button size='small' type='link' style={{paddingInline: 2, height: 22}} onClick={() => {
+														setRangeMin(null);
+														setRangeMax(null);
+													}}>
+														全显
+													</Button>
+												)}
+											</Space>
+										</div>
+									)}
+									{!isCollapsed && (
+										<>
+											<div className='score-presets' aria-label={`预设分值（共 ${allPointsInRange.length} 项）`}>
+												{visiblePoints.map(n => (
+													<Button
+														key={n}
+														type={activeVal === n ? 'primary' : 'default'}
+														disabled={!editable}
+														onClick={() => {
+															if (activeItem) {
+																editSplitScore(activeItem.id, String(n), {immediate: true});
+																if (!turboMode) {
+																	const el = document.getElementById(`marking-split-${activeItem.id}`) as HTMLInputElement | null;
+																	el?.focus();
+																}
+															} else {
+																editScore(String(n), {immediate: true});
+																if (!turboMode) {
+																	refocusScore();
+																}
+															}
+														}}
+													>
+														{n}
+													</Button>
+												))}
+											</div>
+											{isCompact && (
+												<div className='score-presets-more'>
+													<Button size='small' type='dashed' block icon={<DownOutlined/>} onClick={() => {
+														setPresetViewMode('expanded');
+														refocusScore();
+													}}>
+														展开全部（共 {allPointsInRange.length} 项）
+													</Button>
+												</div>
+											)}
+										</>
+									)}
+								</div>
 							);
 						})()}
+						{!reported && (
+							<div className='marking-mode-box'>
+								<label className='marking-turbo-row'>
+									<span className='marking-turbo-text'>
+										<span>极速模式</span>
+										<small>输入后 0.5 秒自动切题</small>
+									</span>
+									<Switch
+										size='small'
+										aria-label='切换极速模式'
+										checked={turboMode}
+										onChange={checked => {
+											setTurboMode(checked);
+											refocusScore();
+										}}
+									/>
+								</label>
+								{!turboMode && (
+									<Checkbox checked={automatic} onChange={e => {
+										setAutomatic(e.target.checked);
+										refocusScore();
+									}}>评分后自动下一份</Checkbox>
+								)}
+							</div>
+						)}
+						{!reported && (
+							<Button className='marking-submit' block type='primary' size='large' disabled={!editable} onClick={() => void submit()}>
+								评分
+							</Button>
+						)}
 						<div className='marking-page-actions'>
 							<Button icon={<ArrowLeftOutlined/>} disabled={published || locked || workspace.offline || record?.status === 'queued' || record?.status === 'conflict'} loading={action.pending === 'previous'} onClick={previous}>上一份</Button>
 							<Button type={reported ? 'primary' : 'default'} icon={<ArrowRightOutlined/>} disabled={published || locked || (workspace.offline && editable)} loading={action.pending === 'skip' || action.pending === 'claim'} onClick={() => !reported && record?.status === 'draft' ? skip() : next()}>下一份</Button>
 						</div>
-
+						<div className='marking-shortcut-hint'>滚轮缩放 · Esc 取消切题</div>
 					</div>
 				</aside>
 			</main>
@@ -1260,19 +2285,81 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 							void next();
 						}
 					}}>重新领取</Button></>}<Button onClick={leave}>返回任务列表</Button></Space>}</Empty>}</div>}
-		{osd && <div className='score-osd' role='status'>{osd.text}</div>}
+
+		{question && (
+			<section className='marking-score-strip' aria-label='近期评分记录'>
+				<div className={`marking-strip-fade-left${stripLeftFade ? ' is-visible' : ''}`} aria-hidden='true'/>
+				<div
+					ref={stripScrollRef}
+					className='marking-strip-cards'
+					onScroll={syncStripLeftFade}
+					onWheel={e => {
+						if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && stripScrollRef.current) {
+							stripScrollRef.current.scrollLeft += e.deltaY;
+						}
+					}}
+				>
+					<div className='marking-strip-track'>
+						{scoreCards.length === 0 && !(stashedDraft && task?.id !== stashedDraft.task.id)
+							? <div className='marking-strip-empty'>已评分作答将显示在此，点击可快速回评</div>
+							: scoreCards.map(card => {
+								const isHighlighted = effectiveHighlightedCardId === card.taskId;
+								const isFresh = freshSlideTaskId === card.taskId;
+								const subSummary = formatSubSummary(card.subScores, splitItems);
+								return (
+									<button
+										key={`${card.taskId}-${card.freshKey}`}
+										type='button'
+										className={[
+											'score-echo-card',
+											isHighlighted ? 'is-highlighted' : '',
+											isFresh ? 'is-fresh' : '',
+											card.reported ? 'is-reported' : '',
+											card.syncStatus === 'failed' || card.syncStatus === 'conflict' ? 'is-error' : '',
+										].filter(Boolean).join(' ')}
+										onClick={() => void switchToScoreCard(card)}
+									>
+										<div className='score-echo-top'>
+											<span className='score-echo-seq'>#{card.seq}</span>
+											{card.syncStatus === 'syncing' && <span className='score-echo-status is-syncing'><LoadingOutlined/></span>}
+											{(card.syncStatus === 'failed' || card.syncStatus === 'conflict') && <span className='score-echo-status is-failed'><ExclamationCircleFilled/></span>}
+										</div>
+										<div className='score-echo-value'>
+											{card.reported ? '异常卷' : `${card.score ?? '—'} 分`}
+										</div>
+										{subSummary && <div className='score-echo-sub'>{subSummary}</div>}
+									</button>
+								);
+							})}
+						{stashedDraft && task?.id !== stashedDraft.task.id && (
+							<button type='button' className='score-echo-card is-pending-draft' onClick={returnToStashedDraft}>
+								<div className='score-echo-top'>
+									<span className='score-echo-seq'>待批</span>
+								</div>
+								<div className='score-echo-value'>返回新卷</div>
+							</button>
+						)}
+					</div>
+				</div>
+			</section>
+		)}
+
 		<footer className='marking-progress-footer'>
 			<div className='marking-progress-summary'>
 				{isFreeMode
-					? <strong>自由模式 · 总池进度 <b>{poolCompleted}</b> / {poolTotal} 份（我已批 {myCompleted} 份，余 {poolPending}）</strong>
-					: <strong>任务模式 · 本题全员进度 <b>{progress.data.question_completed || 0}</b> / {progress.data.total_submissions || 0} 份（我已批 {myCompleted} / {myTotal}）</strong>}
-				<span>{isFreeMode ? myProgress : progress.data.question_progress || 0}%</span>
+					? <strong>总池 <b>{poolCompleted}</b> / {poolTotal} · 我已批 {myCompleted}</strong>
+					: <strong>本题 <b>{questionCompleted}</b> / {totalSubmissions} · 我已批 {myCompleted} / {myTotal}</strong>}
+				<Space size={6}>
+					<span>{isFreeMode ? myProgress : questionProgressPct}%</span>
+					<Button size='small' type='text' aria-label='刷新进度' icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question || workspace.offline} onClick={reloadProgress}/>
+				</Space>
 			</div>
-			<ReviewProgressBar total={isFreeMode ? poolTotal : progress.data.total_submissions || 0}
-				done={isFreeMode ? poolCompleted : progress.data.question_completed || 0}
-				active={isFreeMode ? progress.data.pool_in_progress : progress.data.question_in_progress}/>
-			<div className='marking-session'><span>本次完成 {count} 份 · 平均 {count ? (seconds / count).toFixed(1) : '—'} 秒/份 · 平均分(我/全体) {myAvg} / {overallAvg}</span><Button size='small' type='text' icon={<ReloadOutlined/>} loading={progress.loading} disabled={!question || workspace.offline} onClick={progress.reload}>刷新进度</Button></div>
-			<div ref={workspace.setQueueTarget} className='marking-queue-slot'/>
+			<ReviewProgressBar
+				total={barTotal}
+				done={barDone}
+				active={barActive}
+				extra={!onExit ? `本次完成 ${count} 份 · 平均分 ${myAvg} / ${overallAvg}` : undefined}
+			/>
 		</footer>
 		<Drawer title={published ? '我的评分记录（成绩已锁定）' : reopened ? '我的历史与回评（复核中）' : '我的历史与回评'}
 			width={840} open={historyOpen} onClose={() => {
@@ -1283,7 +2370,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			}} styles={{body: {display: 'flex', flexDirection: 'column'}}}>
 			<div style={{flexShrink: 0}}>
 				<ErrorNotice error={error}/>
-				{published && <Alert type='warning' showIcon style={{marginBottom: 12}} message='成绩已锁定' description='题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中发起复核。'/>}
+				{published && <Alert type='warning' showIcon style={{marginBottom: 12}} message='成绩已锁定' description='题卡成绩已发布，教师端不可改回评。如需更正评分，请联系系统管理员，在该题卡的「成绩」中点击「发起复核」。'/>}
 				{reopened && <Alert type='info' showIcon style={{marginBottom: 12}} message='复核中 · 可回评' description='管理员已发起成绩复核，当前可回评历史作答或从指定份数起顺序重阅；重新发布成绩后将再次锁定。'/>}
 			</div>
 			<div style={{flex: 1, minHeight: 0, minWidth: 0}}>
@@ -1324,13 +2411,25 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			{isFreeMode
 				? <><p>分配模式：<strong>自由模式（共享任务池）</strong></p><p>我已批阅 <strong>{myCompleted}</strong> 份 · 池内剩余待批 {poolPending} 份（全题 {poolCompleted} / {poolTotal} 份次）</p></>
 				: <p>我的任务 {myCompleted} / {myTotal} 份</p>}
-			<p>正在评阅 {progress.data.my_in_progress || 0} · 待重阅 {progress.data.my_regrade_pending || 0} · 本题作答 {progress.data.total_submissions || 0}</p>
+			<p>当前在线阅卷 <strong>{onlineReviewers ?? 0}</strong> 人 · 阅卷中 <strong>{barActive}</strong> 份 · 待重阅 {progress.data.my_regrade_pending || 0} · 本题作答 {totalSubmissions}</p>
 			<p>平均分（我 / 全体）：<strong>{myAvg}</strong>（{progress.data.my_scored_count ?? 0} 份） / <strong>{overallAvg}</strong>（{progress.data.overall_scored_count ?? 0} 份）</p>
-			<p>{isFreeMode ? '共享池进度' : '我的进度'}</p><Progress percent={myProgress}/><p>本题全员进度</p><Progress percent={progress.data.question_progress || 0}/><p>本卷全员进度</p><Progress percent={progress.data.paper_progress || 0}/>
+			<p>{isFreeMode ? '共享池进度' : '我的进度'}</p><Progress percent={myProgress}/><p>本题全员进度</p><Progress percent={questionProgressPct}/><p>本卷全员进度</p><Progress percent={liveProgress?.paper_progress ?? progress.data.paper_progress ?? 0}/>
 			<Button loading={progress.loading} disabled={workspace.offline} onClick={progress.reload}>刷新</Button>
 		</Drawer>
 		<Drawer title='阅卷设置' width={360} open={settingsOpen} onClose={() => setSettingsOpen(false)}>
 			<Space direction='vertical' size={16} style={{width: '100%'}}>
+				<label style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+					<span>极速模式</span>
+					<Switch checked={turboMode} onChange={checked => setTurboMode(checked)}/>
+				</label>
+				<label style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+					<span>阅卷聊天室</span>
+					<Switch
+						checked={localChatEnabled && globalChatSetting.data?.enabled !== false}
+						disabled={globalChatSetting.data?.enabled === false}
+						onChange={checked => setLocalChatEnabled(checked)}
+					/>
+				</label>
 				<label style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
 					<span>评分步长</span>
 					<InputNumber aria-label='评分步进' min={0.01} max={50} step={0.5} value={step} onChange={n => setStep(n || 0.5)}/>
@@ -1345,7 +2444,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 						<InputNumber aria-label='最高显示分' placeholder={String(effectivePoints || 100)} min={0} max={effectivePoints || 100} value={rangeMax} onChange={n => setRangeMax(typeof n === 'number' ? n : null)} style={{width: 76}}/>
 					</Space>
 				</div>
-				<Typography.Text type='secondary'>范围内所有合法分数点将全部展示，不自动截断；图像缩放倍率（当前 {Math.round(zoom * 100)}%）已全局自动记忆，切换下一份或下一题均保持不变。</Typography.Text>
+				<Typography.Text type='secondary'>当前图像缩放：{Math.round(zoom * 100)}%</Typography.Text>
 				{admin && group && subject && project && <Button href={examPath({
 					projectId: project.id, subjectId: subject.id, gradeId: group.grade_id, groupId: group.id, section: 'marking',
 				})}>阅卷分配</Button>}</Space>
@@ -1356,5 +2455,48 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}} onReported={showReported}
 		beforeReport={() => settleReviewWrites(workspace.user.id)} afterClose={refocusScore}/>
 		<FullSheetViewer taskId={task?.id || ''} open={fullSheetOpen} onClose={() => setFullSheetOpen(false)} afterClose={refocusScore}/>
+		{chatFeatureActive && (
+			<ReviewChatPanel
+				open={chatOpen}
+				onClose={() => setChatOpen(false)}
+				templateId={templateId}
+				questionId={questionId}
+				questionLabel={effectiveLabel}
+				currentUserId={workspace.user.id}
+				liveState={{
+					taskId: task?.id || null,
+					questionLabel: effectiveLabel,
+					status: task ? (activeCardMeta ? 'reviewing' : 'marking') : 'idle',
+					completedCount: Math.max(myCompleted, count),
+					zoom,
+					pan,
+					inkEnhance,
+					scoreText,
+					scoreValue: value,
+					subScores: splitValidation?.numeric ?? undefined,
+					subScoresText: isSplit ? subScoresText : undefined,
+				}}
+				cursorRef={sharedCursorRef}
+				onBadgeChange={handleChatBadgeChange}
+				onSharingChange={setChatSharing}
+			/>
+		)}
+		{flyingScores.map(item => (
+			<div
+				key={item.key}
+				className='score-fly-chip'
+				aria-hidden='true'
+				style={{
+					left: item.startX,
+					top: item.startY,
+					'--fx': `${item.dx}px`,
+					'--fy': `${item.dy}px`,
+					'--mx': `${item.midX}px`,
+					'--my': `${item.midY}px`,
+				} as CSSProperties}
+			>
+				{item.text}
+			</div>
+		))}
 	</div>;
 }

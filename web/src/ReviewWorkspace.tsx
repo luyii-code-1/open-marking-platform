@@ -38,7 +38,7 @@ import {
 import {useUnsavedChanges} from './useNavigation';
 import {reviewTransport, syncReviewRecords, type SyncReport} from './reviewSync';
 
-type Workspace = {user: User; offline: boolean; records: ReviewRecord[]; ready: boolean; storageError: string; updateLocked: boolean; pendingCount: number; sync: () => Promise<SyncReport>; setQueueTarget: (target: HTMLDivElement | null) => void; openQueueModal: () => void};
+type Workspace = {user: User; offline: boolean; records: ReviewRecord[]; ready: boolean; storageError: string; updateLocked: boolean; pendingCount: number; sync: () => Promise<SyncReport>; setQueueTarget: (target: HTMLDivElement | null) => void; setSuppressQueueBanner: (suppressed: boolean) => void; openQueueModal: () => void};
 const Context = createContext<Workspace | null>(null);
 export function useReviewWorkspace() {
 	const value = useContext(Context);
@@ -104,6 +104,7 @@ export function ReviewWorkspace({user, offline, onVerified, onLoginRequired, ren
 	const {message} = App.useApp();
 	useUnsavedChanges(records.some(hasUnsentReview), true);
 	const [queueTarget, setQueueTarget] = useState<HTMLDivElement | null>(null);
+	const [suppressQueueBanner, setSuppressQueueBanner] = useState(false);
 	const [queueOpen, setQueueOpen] = useState(false);
 	const openQueueModal = useCallback(() => setQueueOpen(true), []);
 	const current = useRef({
@@ -244,11 +245,11 @@ export function ReviewWorkspace({user, offline, onVerified, onLoginRequired, ren
 	}, [nextAttempt, queueKey, status.state, sync]);
 	const pendingCount = records.filter(r => r.operation).length;
 	return <Context.Provider value={{
-		user, offline: offline || status.state === 'offline', records, ready, storageError, updateLocked: locked, pendingCount, sync, setQueueTarget, openQueueModal,
-	}}>{children}<ReviewQueueStatus records={records} status={status} error={storageError} sync={sync} target={queueTarget} open={queueOpen} setOpen={setQueueOpen} renderQueueOverlay={renderQueueOverlay}/></Context.Provider>;
+		user, offline: offline || status.state === 'offline', records, ready, storageError, updateLocked: locked, pendingCount, sync, setQueueTarget, setSuppressQueueBanner, openQueueModal,
+	}}>{children}<ReviewQueueStatus records={records} status={status} error={storageError} sync={sync} target={queueTarget} suppressBanner={suppressQueueBanner} open={queueOpen} setOpen={setQueueOpen} renderQueueOverlay={renderQueueOverlay}/></Context.Provider>;
 }
 
-function ReviewQueueStatus({records, status, error, sync, target, open, setOpen, renderQueueOverlay}: {records: ReviewRecord[]; status: SyncReport; error: string; sync: () => Promise<SyncReport>; target: HTMLDivElement | null; open: boolean; setOpen: (open: boolean) => void; renderQueueOverlay?: (props: ReviewQueueOverlayProps) => ReactNode}) {
+function ReviewQueueStatus({records, status, error, sync, target, suppressBanner, open, setOpen, renderQueueOverlay}: {records: ReviewRecord[]; status: SyncReport; error: string; sync: () => Promise<SyncReport>; target: HTMLDivElement | null; suppressBanner: boolean; open: boolean; setOpen: (open: boolean) => void; renderQueueOverlay?: (props: ReviewQueueOverlayProps) => ReactNode}) {
 	const pending = records.filter(r => r.operation),
 		queued = pending.filter(r => r.status === 'queued'),
 		failed = pending.filter(r => r.status === 'failed'),
@@ -285,7 +286,7 @@ function ReviewQueueStatus({records, status, error, sync, target, open, setOpen,
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 
-	const notice = (pending.length > 0 || error || status.state === 'upgrade') && <div className='review-queue-status' role='alert'><Space wrap>
+	const notice = !suppressBanner && (pending.length > 0 || error || status.state === 'upgrade') && <div className='review-queue-status' role='alert'><Space wrap>
 		{error && <Alert type='error' message={'本地保存不可用：' + error}/>}
 		{queued.length > 0 && failed.length === 0 && conflicts.length === 0 && <span>{queued.length} 份评分正在等待服务器确认</span>}
 		{failed.length > 0 && <><span>{failed.length} 份评分重试 3 次后仍未上传，分数已保存在本机。</span><Button size='small' onClick={retry}>重试上传</Button></>}

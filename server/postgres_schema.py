@@ -12,6 +12,7 @@ SPLIT_SCORING_VERSION = 'split-scoring-v1'
 USER_LAST_REQUEST_VERSION = 'user-last-request-v1'
 LOG_DETAIL_UA_VERSION = 'log-detail-ua-v1'
 BUSINESS_AUDIT_VERSION = 'business-audit-history-v1'
+REVIEW_CHAT_VERSION = 'review-chat-v1'
 INITIAL_MIGRATIONS = frozenset({
     VERSION,
     'identifiers-v1',
@@ -24,6 +25,7 @@ INITIAL_MIGRATIONS = frozenset({
     USER_LAST_REQUEST_VERSION,
     LOG_DETAIL_UA_VERSION,
     BUSINESS_AUDIT_VERSION,
+    REVIEW_CHAT_VERSION,
 })
 SCHEMA = Path(__file__).with_suffix('.sql')
 
@@ -148,3 +150,20 @@ def initialize(db):
                 CREATE INDEX IF NOT EXISTS audit_retention ON audit(created,rowid);
             """, prepare=False)
             connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (BUSINESS_AUDIT_VERSION,))
+        if not connection.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (REVIEW_CHAT_VERSION,)).fetchone():
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS review_chat_messages (
+                    id text PRIMARY KEY,
+                    template_id text NOT NULL,
+                    question_id text NOT NULL,
+                    group_id text NOT NULL,
+                    user_id text NOT NULL,
+                    user_name text NOT NULL,
+                    text text NOT NULL DEFAULT '',
+                    attachment_json text,
+                    created_at double precision NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS review_chat_messages_scope ON review_chat_messages(template_id, question_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS review_chat_messages_group ON review_chat_messages(group_id);
+            """, prepare=False)
+            connection.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (REVIEW_CHAT_VERSION,))

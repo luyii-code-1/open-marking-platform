@@ -1,12 +1,59 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import type {ReviewSheet} from './reviewImages';
 
+type CachedBlobUrl = {
+	url: string;
+	refs: number;
+	revokeTimer?: ReturnType<typeof setTimeout>;
+};
+
+const blobUrlCache = new WeakMap<Blob, CachedBlobUrl>();
+
+function acquireBlobUrl(blob: Blob): string {
+	let entry = blobUrlCache.get(blob);
+	if (entry) {
+		if (entry.revokeTimer !== undefined) {
+			clearTimeout(entry.revokeTimer);
+			entry.revokeTimer = undefined;
+		}
+
+		entry.refs += 1;
+		return entry.url;
+	}
+
+	const url = URL.createObjectURL(blob);
+	entry = {url, refs: 1};
+	blobUrlCache.set(blob, entry);
+	return url;
+}
+
+function releaseBlobUrl(blob: Blob) {
+	const entry = blobUrlCache.get(blob);
+	if (!entry) {
+		return;
+	}
+
+	entry.refs = Math.max(0, entry.refs - 1);
+	if (entry.refs === 0 && entry.revokeTimer === undefined) {
+		entry.revokeTimer = setTimeout(() => {
+			const current = blobUrlCache.get(blob);
+			if (current && current.refs === 0) {
+				blobUrlCache.delete(blob);
+				URL.revokeObjectURL(current.url);
+			}
+		}, 120);
+	}
+}
+
 export function ReviewImage({sheet, image, style, className}: {sheet?: ReviewSheet; image?: Blob; style?: CSSProperties; className?: string}) {
 	const [urls, setUrls] = useState<string[]>([]);
 	useEffect(() => {
-		const next = (sheet ? sheet.pages.map(p => p.blob) : image ? [image] : []).map(blob => URL.createObjectURL(blob));
-		setUrls(next);
-		return () => next.forEach(url => URL.revokeObjectURL(url));
+		const blobs = sheet ? sheet.pages.map(p => p.blob) : image ? [image] : [];
+		const nextUrls = blobs.map(blob => acquireBlobUrl(blob));
+		setUrls(nextUrls);
+		return () => {
+			blobs.forEach(blob => releaseBlobUrl(blob));
+		};
 	}, [sheet, image]);
 	if (!sheet) {
 		return urls[0] ? <img src={urls[0]} alt='当前作答图像' draggable={false} className={className} style={style}/> : null;

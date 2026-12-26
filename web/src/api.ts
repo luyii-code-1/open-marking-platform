@@ -209,14 +209,25 @@ export function subscribeClientLatency(listener: (snap: ClientLatencySnapshot) =
 	};
 }
 
-function recordClientLatency(ms: number) {
+export function recordClientLatency(ms: number) {
 	if (!Number.isFinite(ms) || ms < 0) {
 		return;
 	}
 
-	const rounded = Math.round(ms);
+	const rounded = Math.max(1, Math.round(ms));
 	const avg = clientLatency.avgMs === null ? rounded : Math.round((clientLatency.avgMs * 0.65) + (rounded * 0.35));
 	clientLatency = {lastMs: rounded, avgMs: avg, updatedAt: Date.now()};
+	for (const listener of latencyListeners) {
+		listener(clientLatency);
+	}
+}
+
+export function resetClientLatency() {
+	if (clientLatency.lastMs === null && clientLatency.avgMs === null) {
+		return;
+	}
+
+	clientLatency = {lastMs: null, avgMs: null, updatedAt: 0};
 	for (const listener of latencyListeners) {
 		listener(clientLatency);
 	}
@@ -311,12 +322,10 @@ function readCacheTtlMs(path: string): number {
 
 async function rawRequest<T = any>(path: string, init: ApiInit = {}): Promise<T> {
 	const finish = isBackgroundTelemetryPath(path) ? () => {} : beginMutation(init.method);
-	const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
 	try {
 		const call = apiResponse(path, init);
 		const response = await call.response;
-		const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-		recordClientLatency(now - t0);
 		if (!response.ok) {
 			const errorCode = response.headers.get('X-OMP-Error-Code');
 			if (errorCode === 'maintenance_mode') {

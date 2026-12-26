@@ -207,7 +207,7 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
             raise ValueError('notice_template 应为 none 或 standard-v1')
         spec['notice_template'] = body['notice_template']
     if body.get('candidate_length') is not None:
-        spec['candidate_length'] = _integer(body['candidate_length'], 1, 11, '准考证号位数')
+        spec['candidate_length'] = _integer(body['candidate_length'], 1, 10, '准考证号位数')
     if 'compact' in body:
         if type(body['compact']) is not bool:
             raise ValueError('compact 应为布尔值')

@@ -495,7 +495,7 @@ export function readLocation(hash: string): Location {
 			return {page: 'site-traffic', section: 'overview'};
 		}
 
-		if (page === 'settings' && ['login', 'title', 'domain', 'feedback', 'messages', 'api', 'oauth', 'devices', 'storage', 'space', 'backups', 'maintenance', 'template-versions', 'audit', 'logging'].includes(parts[1])) {
+		if (page === 'settings' && ['login', 'title', 'domain', 'feedback', 'messages', 'api', 'oauth', 'devices', 'storage', 'space', 'backups', 'maintenance', 'review-chat', 'template-versions', 'audit', 'logging'].includes(parts[1])) {
 			const id = new URLSearchParams(query).get('object_id');
 			return parts[1] === 'audit' && id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
 				? {page, section: 'audit', auditObjectId: id.toLowerCase()}

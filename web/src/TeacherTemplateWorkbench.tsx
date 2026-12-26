@@ -875,7 +875,7 @@ export function TeacherTemplateWorkbench({
 				<div className='editor-group'>
 					<div className='editor-group-title'>考号、须知与底图</div>
 					<Form.Item label='准考证号位数'>
-						<InputNumber min={1} max={11} value={value.candidate_length} onChange={length => change({candidate_length: length || 9})} />
+						<InputNumber min={1} max={10} value={value.candidate_length} onChange={length => change({candidate_length: length || 9})} />
 					</Form.Item>
 					<Form.Item label='内置须知' extra='标准模板保留条形码核对及错区扣分说明；扣分文字仅用于印刷说明，不自动扣分。'>
 						<Select
