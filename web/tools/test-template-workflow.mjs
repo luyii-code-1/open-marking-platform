@@ -71,11 +71,11 @@ assert.deepEqual(listIds(templateVersionRows(versionList, 'tpl-pub', 'superseded
 assert.deepEqual(versionList.map(item => item.id), ['tpl-old', 'tpl-draft', 'tpl-pub', 'tpl-earlier-draft'])
 const pubBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: false, groupFrozen: false })
 assert.equal(pubBanner?.type, 'info')
-assert.equal(pubBanner?.canCopyDraft, true)
+assert.equal(pubBanner?.canBranchDraft, true)
 assert.equal(pubBanner?.switchDraft?.id, 'tpl-draft')
 
 const lockedBanner = workbenchBanner({ value: publishedNative, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: false })
-assert.equal(lockedBanner?.canCopyDraft, false)
+assert.equal(lockedBanner?.canBranchDraft, false)
 
 const draftLockedBanner = workbenchBanner({ value: draftCompat, saved, officialId: 'tpl-pub', templateLocked: true, groupFrozen: false })
 assert.equal(draftLockedBanner?.type, 'warning')

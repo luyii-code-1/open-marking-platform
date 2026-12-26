@@ -649,7 +649,7 @@ def note_required_height(note, width, template):
 def reflow(template, *, strict=True):
     from .objective_groups import column_bounds, ensure_objective_groups
     value=deepcopy(template)
-    if strict and value.get('status') in ('published','superseded'):raise ValueError('请先将已发布版式复制为草稿再调整题区')
+    if strict and value.get('status') in ('published','superseded'):raise ValueError('请先新建分支切换为草稿后再调整题区')
     if value.get('paper') not in ('A3','A4') or value.get('sides') not in (1,2):raise ValueError('纸型或面数无效')
     if strict:
         ensure_objective_groups(value, repack=False)

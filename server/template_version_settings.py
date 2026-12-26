@@ -278,93 +278,102 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
         if snap.get('scope') == 'teacher':
             from .teacher_templates import (
                 _clean_definition,
-                _resolve_target_project,
+                _save,
                 _serialize,
-                build_teacher_template_record,
+                _teacher_meta_snapshot,
             )
-            orig = get(db, snap.get('target_id'), 'teacher-templates') or {}
-            base_name = str(snap_def.get('name') or snap.get('name') or orig.get('name') or '未命名题卡').strip()
-            new_name = f"{base_name[:82]}（恢复#{code}）"
-            clean_def = _clean_definition(snap_def, new_name, previous=orig.get('definition') or {})
+            orig = get(db, snap.get('target_id'), 'teacher-templates')
+            if not orig:
+                raise HTTPException(409, '原教师题卡已被删除，无法在原题卡上恢复')
+            base_name = str(snap_def.get('name') or snap.get('name') or orig.get('name') or '未命名题卡').strip()[:100] or '未命名题卡'
+            clean_def = _clean_definition(snap_def, base_name, previous=orig.get('definition') or {})
             # Preserve exact restored coordinates unless re-layout is explicitly enabled later.
             clean_def['auto_subjective_layout'] = False
             authorized_assets(db, asset_ids(clean_def), current, for_template=True)
-            raw_target_pid = (snap.get('meta') or {}).get('target_project_id') or orig.get('target_project_id') or None
-            target_project_id, target_project_name = (None, '')
-            if raw_target_pid:
-                try:
-                    target_project_id, target_project_name = _resolve_target_project(db, raw_target_pid)
-                except HTTPException:
-                    target_project_id, target_project_name = (None, '')
-            now = time.time()
-            new_id = str(uuid4())
-            record = build_teacher_template_record(
-                record_id=new_id,
-                name=clean_def['name'],
-                definition=clean_def,
-                current=current,
-                subject_name=str((snap.get('meta') or {}).get('subject_name') or orig.get('subject_name') or ''),
-                grade_name=str((snap.get('meta') or {}).get('grade_name') or orig.get('grade_name') or ''),
-                tags=list((snap.get('meta') or {}).get('tags') or orig.get('tags') or []),
-                target_project_id=target_project_id,
-                target_project_name=target_project_name,
-                description=str((snap.get('meta') or {}).get('description') or orig.get('description') or ''),
-                creation_mode=orig.get('creation_mode') or ('compatible' if clean_def.get('external_sheet') else 'native'),
-                copied_from_id=orig.get('id') or snap.get('target_id'),
-                copied_from_name=base_name,
-                now=now,
-            )
-            saved = put(db, 'teacher-templates', record, current['id'])
             create_snapshot(
                 db,
                 scope='teacher',
-                target_id=new_id,
-                definition=clean_def,
-                meta={'name': clean_def['name'], 'subject_name': record['subject_name']},
+                target_id=orig['id'],
+                definition=orig.get('definition') or {},
+                meta=_teacher_meta_snapshot(orig),
                 trigger='restore_backup',
-                label=f"由版本记录 #{code} (v{snap.get('version_number', '?')}) 恢复",
+                label=f"恢复到 #{code} (v{snap.get('version_number', '?')}) 前自动备份",
+                actor=current,
+                dedupe=True,
+            )
+            was_locked = orig.get('status') not in ('draft', 'rejected')
+            saved = _save(
+                db,
+                orig,
+                current,
+                definition=clean_def,
+                name=clean_def['name'],
+                status='draft',
+                confirmed_ids=[],
+                review_note='',
+                submitted_at=None,
+            )
+            branch_name = f"rev-v{snap.get('version_number', 1)}" if was_locked else (snap.get('branch') or 'main')
+            create_snapshot(
+                db,
+                scope='teacher',
+                target_id=orig['id'],
+                definition=saved.get('definition') or clean_def,
+                meta=_teacher_meta_snapshot(saved),
+                trigger='branch' if was_locked else 'checkout',
+                label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
                 actor=current,
                 dedupe=False,
+                parent_id=snap['id'],
+                branch=branch_name,
             )
-            return {'mode': 'as_new_teacher_copy', 'teacher_template': _serialize(saved, current, db=db)}
+            return {'mode': 'in_place', 'teacher_template': _serialize(saved, current, db=db)}
 
         # scope == 'template'
-        from .templates import DEFINITION_FIELDS
+        from .templates import DEFINITION_FIELDS, _require_template_mutable_for_branch
         from .sheet_style import defaults
+        from .richtext import sanitize_template_html
         from .objective_groups import ensure_objective_groups
         from .statistics_projects import set_template_mode
-        from .lifecycle import RESULTS_REVIEW_GUIDE
 
-        gid = snap.get('group_id') or (get(db, snap.get('target_id'), 'templates') or {}).get('group_id')
-        if not gid:
-            raise HTTPException(422, '该历史记录缺少所属题卡组信息')
-        group = require(db, gid, 'groups')
-        if group.get('frozen'):
-            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
-        if group.get('statistics_group'):
-            raise HTTPException(409, '统计项目请在工作台内管理草稿')
+        target = get(db, snap.get('target_id'), 'templates')
+        if not target:
+            raise HTTPException(409, '原考试题卡已被删除，无法在原题卡上恢复')
+        group = require(db, target['group_id'], 'groups')
+        _require_template_mutable_for_branch(db, target, group)
 
         restored_def = {k: deepcopy(snap_def[k]) for k in DEFINITION_FIELDS if k in snap_def}
-        restored_def.setdefault('name', snap.get('name') or '未命名题卡')
-        restored_def.setdefault('paper', snap.get('paper') or 'A4')
-        restored_def.setdefault('sides', snap.get('sides') or 2)
+        restored_def.setdefault('name', snap.get('name') or target.get('name') or '未命名题卡')
+        restored_def.setdefault('paper', snap.get('paper') or target.get('paper', 'A4'))
+        restored_def.setdefault('sides', snap.get('sides') or target.get('sides', 2))
         restored_def.setdefault('questions', [])
-        for q in restored_def.get('questions') or []:
-            if isinstance(q, dict):
-                q.pop('id', None)
         defaults(restored_def)
         normalize_definition_numbers(restored_def)
         prepare_questions(restored_def)
+        sanitize_template_html(restored_def)
         ensure_objective_groups(restored_def, repack=False)
         authorized_assets(db, asset_ids(restored_def), current, for_template=True)
 
-        new_id = str(uuid4())
+        was_locked = target.get('status') in ('published', 'superseded')
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=target['id'],
+            group_id=group['id'],
+            definition=target,
+            trigger='restore_backup',
+            label=f"恢复到 #{code} (v{snap.get('version_number', '?')}) 前自动备份",
+            actor=current,
+            dedupe=True,
+        )
+        if was_locked and group.get('template_id') == target['id']:
+            put(db, 'groups', {**group, 'template_id': None}, current['id'])
         restored_def.update(
-            id=new_id,
+            id=target['id'],
             group_id=group['id'],
             status='draft',
-            revision=0,
-            draft_version=1,
+            revision=target.get('revision', 0),
+            draft_version=target.get('draft_version', 0) + 1,
             auto_subjective_layout=False,
         )
         if 'external_sheet' in restored_def:
@@ -372,23 +381,26 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
                 layout_version=3,
                 notice_template='none',
                 auto_subjective_layout=False,
-                external_trials=deepcopy(snap_def.get('external_trials') or {}),
+                external_trials=deepcopy(target.get('external_trials') or {}),
             )
         restored_def.setdefault('notice_template', 'standard-v1')
-        set_template_mode(db, group, restored_def)
-        created = put(db, 'templates', restored_def, current['id'])
+        set_template_mode(db, group, restored_def, previous=target)
+        saved = put(db, 'templates', restored_def, current['id'])
+        branch_name = f"rev-v{snap.get('version_number', 1)}" if was_locked else (snap.get('branch') or 'main')
         create_snapshot(
             db,
             scope='template',
-            target_id=new_id,
+            target_id=target['id'],
             group_id=group['id'],
-            definition=created,
-            trigger='restore_backup',
-            label=f"由版本记录 #{code} (v{snap.get('version_number', '?')}) 恢复为新草稿",
+            definition=saved,
+            trigger='branch' if was_locked else 'checkout',
+            label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
             actor=current,
             dedupe=False,
+            parent_id=snap['id'],
+            branch=branch_name,
         )
-        return {'mode': 'as_new_draft', 'template': created, 'group_id': group['id']}
+        return {'mode': 'in_place', 'template': saved, 'group_id': group['id']}
 
 
 @router.delete('/snapshots/{snapshot_id}')
@@ -407,7 +419,7 @@ def delete_snapshot_from_settings(snapshot_id: str, current=Depends(system_admin
 @router.post('/snapshots/prune')
 def prune_snapshots(body: PruneSnapshotsBody, current=Depends(system_admin)):
     cutoff = time.time() - body.older_than_days * 86400
-    protected = {'export_pdf', 'publish', 'approve', 'adopt', 'submit', 'restore_backup'}
+    protected = {'export_pdf', 'publish', 'approve', 'adopt', 'submit', 'restore_backup', 'branch', 'checkout'}
     if not body.include_manual:
         protected.add('manual')
     with connect() as db:

@@ -162,29 +162,29 @@ def test_shared_card_requires_current_agreement_then_explicit_submission(workspa
 
     original = push(updated)
     assert original['status'] == 'submitted' and original['id'] in notices(client, admin)
+    assert 'can_duplicate' not in original
+    assert client.post(f"{CARDS}/{original['id']}/duplicate", headers=bob).status_code in (404, 405)
     for actor in (alice, bob, claire):
         change(client, actor, original, name='锁定后修改', error=409)
     revision = change(client, bob, original, 'revise')
-    assert revision['id'] != original['id'] and revision['confirmed_ids'] == []
-    shared = change(client, claire, original, 'revise')
-    assert shared['id'] == revision['id']
-    revision = change(client, alice, shared, name='技术修订')
-    source_url = f"{CARDS}/{original['id']}"
-    assert client.get(source_url, headers=admin).json()['name'] == '技术'
-    assert set(notices(client, admin)) == {original['id']}
+    assert revision['id'] == original['id'] and revision['status'] == 'draft' and revision['confirmed_ids'] == []
+    # Stale version cannot branch a second time after in-place branch transition.
+    change(client, claire, original, 'revise', error=409)
+    snaps = client.get(f"{CARDS}/{original['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert any(s['trigger'] == 'branch' for s in snaps)
+    revision = change(client, alice, revision, name='技术修订')
     replacement = push(revision)
-    assert client.get(source_url, headers=alice).json()['status'] == 'superseded'
-    change(client, admin, original, 'adopt', group_id=group, error=409)
+    assert replacement['id'] == original['id'] and replacement['status'] == 'submitted'
     pending = notices(client, admin)
     assert set(pending) == {replacement['id']} and '更新' in pending[replacement['id']]['title']
 
-    # An administrator may adopt the pending version while its revision is in progress.
-    next_draft = change(client, alice, replacement, 'revise')
     locked = change(client, admin, replacement, 'view', confirm_lock=True)
     approved = change(client, admin, locked, 'adopt', group_id=group)['teacher_template']
+    assert approved['status'] == 'approved' and approved['name'] == '技术修订'
+    next_draft = change(client, alice, approved, 'revise')
+    assert next_draft['id'] == approved['id'] and next_draft['status'] == 'draft'
     independent = push(change(client, bob, next_draft, name='技术第二次修订'))
-    previous = client.get(f"{CARDS}/{approved['id']}", headers=alice).json()
-    assert previous['status'] == 'approved' and previous['name'] == '技术修订'
+    assert independent['id'] == approved['id'] and independent['status'] == 'submitted'
     assert set(notices(client, admin)) == {independent['id']}
 
 
@@ -220,12 +220,6 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     assert reviewed['status'] == 'reviewing' and reviewed['name'] == '新标题'
     assert notices(client, admin)[sent['id']]['notice_key'] != updated_notice['notice_key']
     change(client, alice, reviewed, name='锁定后修改', error=409)
-    pending = {'definition': {**reviewed['definition'], 'name': '本地标题'}, 'description': '本地说明'}
-    copy = change(client, alice, reviewed, 'revise', pending=pending)
-    assert copy['id'] != reviewed['id'] and copy['status'] == 'draft'
-    assert '本地标题' in copy['name'] and copy['description'] == pending['description']
-    assert client.get(url, headers=admin).json()['name'] == '新标题'
-    change(client, alice, reviewed, 'revise', pending={'description': '另一次修改'}, error=409)
     returned = change(client, admin, reviewed, 'reject', reason='核对答案')
     returned_key = notices(client, alice)[returned['id']]['notice_key']
     corrected = change(client, alice, returned, name='定稿')
@@ -237,12 +231,14 @@ def test_ordinary_updates_until_review_and_independent_copies(workspace):
     approved = adopted['teacher_template']
     assert approved['status'] == 'approved'
     change(client, alice, approved, name='锁定后修改', error=409)
-    revision = change(client, alice, approved, 'revise')
-    assert revision['id'] != copy['id'] and '定稿' in revision['definition']['name']
+    pending = {'definition': {**approved['definition'], 'name': '本地标题'}, 'description': '本地说明'}
+    revision = change(client, alice, approved, 'revise', pending=pending)
+    assert revision['id'] == approved['id'] and revision['status'] == 'draft'
+    assert revision['name'] == '本地标题' and revision['description'] == pending['description']
+    change(client, alice, approved, 'revise', pending={'description': '另一次修改'}, error=409)
     newer = change(client, alice, revision, name='下次使用')
     sent_again = change(client, alice, newer, 'submit')
-    assert sent_again['id'] != approved['id'] and sent_again['id'] in notices(client, admin)
-    assert client.get(url, headers=admin).json()['status'] == 'approved'
+    assert sent_again['id'] == approved['id'] and sent_again['id'] in notices(client, admin)
     with db.connect() as connection:
         assert db.get(connection, adopted['template']['id'], 'templates')['name'] == '定稿'
 

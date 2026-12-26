@@ -35,6 +35,7 @@ import {
 import {
 	ArrowLeftOutlined,
 	BookOutlined,
+	BranchesOutlined,
 	CheckCircleOutlined,
 	CopyOutlined,
 	DownloadOutlined,
@@ -106,7 +107,6 @@ export function TeacherTemplateWorkbench({
 	tagColors,
 	onBack,
 	onUpdated,
-	onOpen,
 	onEditMeta,
 	onReview,
 	onAdopt,
@@ -121,7 +121,6 @@ export function TeacherTemplateWorkbench({
 	tagColors?: Record<string, string>;
 	onBack: () => void;
 	onUpdated: (next: TeacherTemplateRow) => void;
-	onOpen: (next: TeacherTemplateRow) => void;
 	onEditMeta?: (row: TeacherTemplateRow) => void;
 	onReview: () => void;
 	onAdopt: (next: TeacherTemplateRow) => void;
@@ -417,7 +416,7 @@ export function TeacherTemplateWorkbench({
 		}
 	}
 
-	async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt' | 'duplicate') {
+	async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt') {
 		if (writing.current || draft.conflicts.length || draft.row.version !== row.version) {
 			return;
 		}
@@ -432,25 +431,16 @@ export function TeacherTemplateWorkbench({
 
 		setSyncError('');
 		try {
-			if (action === 'duplicate') {
-				const copy = await send<TeacherTemplateRow>(path + '/duplicate', {});
-				if (mounted.current) {
-					onOpen(copy);
-					message.success('已复制为个人草稿副本，可自由编辑');
-				}
-
-				return;
-			}
-
 			if (action === 'revise') {
 				const revision = await send<TeacherTemplateRow>(path + '/revise', {
 					expected_version: row.version,
 					...(draft.dirty ? {pending: teacherChanges(draft.value)} : {}),
 				});
 				if (mounted.current) {
-					draft.discard();
+					draft.receive(revision);
+					onUpdated(revision);
 					render();
-					onOpen(revision);
+					message.success('已新建修改分支，原版本已留存至版本记录');
 				}
 
 				return;
@@ -625,12 +615,14 @@ export function TeacherTemplateWorkbench({
 
 	function startRevision() {
 		modal.confirm({
-			title: isRevision ? '发起协作修订？' : '创建副本后修改？',
+			title: isRevision ? '新建协作修订分支？' : '新建修改分支？',
 			content: [
-				isRevision ? '全员确认并重新推送后，管理员会收到更新。此前的推送仍可审核。' : '原件保留，修改副本后需重新推送给管理员。',
+				isRevision
+					? '当前已推送版本会保留在版本记录中，全员确认并重新推送后管理员将收到更新。'
+					: '当前版本会保留在版本记录中，切换为可编辑草稿后可继续修改并重新推送。',
 				dirty ? '将带入本地未保存的修改。' : '',
 			].join(''),
-			okText: isRevision ? '发起修订' : '创建副本',
+			okText: '新建分支',
 			onOk: () => perform('revise'),
 		});
 	}
@@ -1143,11 +1135,6 @@ export function TeacherTemplateWorkbench({
 								编辑属性
 							</Button>
 						)}
-						{management && readOnly && row.can_duplicate && (
-							<Button type='primary' icon={<CopyOutlined />} loading={saving} disabled={syncing} onClick={() => void perform('duplicate')}>
-								复制副本编辑
-							</Button>
-						)}
 						{!readOnly && (
 							<Button icon={<SaveOutlined />} disabled={syncing} loading={saving} onClick={() => void perform('save')}>
 								{row.status === 'submitted' ? '保存并更新推送' : '保存'}
@@ -1162,8 +1149,8 @@ export function TeacherTemplateWorkbench({
 							</Button>
 						)}
 						{row.can_revise && (
-							<Button type='primary' disabled={busy} onClick={startRevision}>
-								{isRevision ? '发起修订' : '创建副本修改'}
+							<Button type='primary' icon={<BranchesOutlined />} disabled={busy} onClick={startRevision}>
+								{isRevision ? '新建修订分支' : '新建分支修改'}
 							</Button>
 						)}
 						{management && row.status === 'reviewing' && (
@@ -1222,13 +1209,13 @@ export function TeacherTemplateWorkbench({
 			{management && row.status === 'submitted' && <Alert type='info' showIcon message='教师已推送题卡，等待管理员查看。'
 				action={<Button disabled={busy || dirty} onClick={onReview}>开始审核</Button>} />}
 			{!management && row.status === 'submitted' && !collaborative && (
-				<Alert type='info' showIcon message='管理员确认查看前，保存会同步更新待审核的题卡。锁定后如需继续修改，可创建副本。' />
+				<Alert type='info' showIcon message='管理员确认查看前，保存会同步更新待审核的题卡；锁定后如需修改，可新建修改分支。' />
 			)}
 			{!management && row.can_revise && <Alert type={dirty ? 'warning' : 'info'} showIcon
 				message={isRevision
-					? '已推送，当前版本已锁定。发起修订后可继续共同编辑。'
-					: `当前题卡${row.status === 'approved' ? (adopted ? '已审核并已采用' : '已审核（待采用）') : '正在审核中'}，请创建副本修改后重新推送。`}
-				description={dirty ? '本地还有未保存的修改，可带入新草稿。' : undefined}
+					? '当前版本已锁定，可新建修改分支继续共同编辑。'
+					: `当前题卡${row.status === 'approved' ? (adopted ? '已审核并已采用' : '已审核（待采用）') : '正在审核中'}，如需调整可新建修改分支。`}
+				description={dirty ? '本地还有未保存的修改，将随新分支带入草稿。' : undefined}
 				action={dirty && <Button disabled={busy} onClick={() => modal.confirm({
 					title: '放弃本地修改并查看服务器版本？', onOk: () => {
 						draft.discard();
@@ -1766,7 +1753,7 @@ export function TeacherTemplateWorkbench({
 				scope='teacher'
 				identifier={row.id}
 				canCreateSnapshot={management || row.can_edit}
-				canRestoreInPlace={!readOnly}
+				canRestoreInPlace={!readOnly || !!row.can_revise}
 				expectedVersion={draft.row.version}
 				expectedUpdatedAt={draft.row.updated_at}
 				dirty={dirty}

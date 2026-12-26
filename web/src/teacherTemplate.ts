@@ -43,7 +43,6 @@ export type TeacherTemplateRow = Row & {
 	can_edit: boolean;
 	can_edit_meta?: boolean;
 	can_approve?: boolean;
-	can_duplicate?: boolean;
 	can_adopt: boolean;
 	can_delete: boolean;
 	can_revise: boolean;
@@ -82,7 +81,7 @@ export function templateExamName(
 
 export const teacherTemplateReviewPrompt = {
 	title: '暂时锁定题卡，防止审核后再修改',
-	content: '开始审核后，教师如需继续修改，可创建副本。',
+	content: '开始审核后，当前版本将锁定；教师如需继续修改，可新建修改分支。',
 	okText: '锁定并查看',
 	cancelText: '取消',
 };

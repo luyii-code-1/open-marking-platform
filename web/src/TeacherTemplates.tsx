@@ -499,24 +499,6 @@ export function TeacherTemplates({
 		}
 	}
 
-	async function duplicateRow(row: TeacherTemplateRow) {
-		if (busyCardId) {
-			return;
-		}
-
-		setBusyCardId(row.id);
-		try {
-			const copy = await send<TeacherTemplateRow>(`/teacher-templates/${row.id}/duplicate`, {});
-			await list.reload();
-			openCard(copy);
-			message.success('已复制为个人草稿副本，可自由编辑');
-		} catch (e) {
-			message.error((e as Error).message);
-		} finally {
-			setBusyCardId('');
-		}
-	}
-
 	async function confirmReject() {
 		if (!rejectTarget) {
 			return;
@@ -681,7 +663,6 @@ export function TeacherTemplates({
 					tagColors={tagColors}
 					onBack={backToList}
 					onUpdated={updateEditor}
-					onOpen={openCard}
 					onEditMeta={setMetaTarget}
 					onReview={() => setReviewOpen(true)}
 					onAdopt={openAdopt}
@@ -1015,11 +996,6 @@ export function TeacherTemplates({
 						{management && reviewing && row.can_approve && (
 							<ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void approveRow(row)}>
 								审核通过
-							</ListActionButton>
-						)}
-						{management && !row.can_edit && row.can_duplicate && (
-							<ListActionButton loading={rowBusy} disabled={!!busyCardId} onClick={() => void duplicateRow(row)}>
-								复制副本
 							</ListActionButton>
 						)}
 						{management && (row.can_edit_meta ?? true) && (

@@ -184,6 +184,75 @@ def diff_template_snapshot(identifier: str, snapshot_id: str, base_id: str | Non
         }
 
 
+def _require_template_mutable_for_branch(db, template: dict, group: dict) -> None:
+    if group.get('frozen'):
+        raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+    if template.get('statistics_sheet') or group.get('statistics_group'):
+        raise HTTPException(409, '统计项目请在统计设计界面管理题卡')
+    if template.get('status') in ('published', 'superseded'):
+        require_replaceable(db, group['id'])
+        used = db.execute(
+            "SELECT 1 FROM objects WHERE deleted=0 AND kind IN ('scan-batches','pages','submissions','tasks','answer-slices') "
+            "AND json_extract(body,'$.template_id')=? LIMIT 1",
+            (template['id'],),
+        ).fetchone()
+        if used:
+            raise HTTPException(409, '本版本已用于扫描或阅卷，正式题卡已锁定')
+
+
+@router.post('/templates/{identifier}/branch')
+def branch_template(identifier: str, body: dict | None = None, current=Depends(admin)):
+    payload = body or {}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        template = require(db, identifier, 'templates')
+        group = require(db, template['group_id'], 'groups')
+        _require_template_mutable_for_branch(db, template, group)
+        base_version = payload.get('base_version')
+        if base_version is not None and base_version != template.get('draft_version', 0):
+            raise HTTPException(409, '题卡版本已更新，请重新载入后重试')
+        status_note = (
+            f"第 {template.get('revision', 0)} 版发布态"
+            if template.get('status') == 'published'
+            else ('历史版本' if template.get('status') == 'superseded' else '当前草稿')
+        )
+        base_snap = create_snapshot(
+            db,
+            scope='template',
+            target_id=identifier,
+            group_id=group['id'],
+            definition=template,
+            trigger='restore_backup',
+            label=f"新建分支前保留（{status_note}）",
+            actor=current,
+            dedupe=True,
+        )
+        if group.get('template_id') == identifier:
+            put(db, 'groups', {**group, 'template_id': None}, current['id'])
+        updated = deepcopy(template)
+        updated.update(
+            status='draft',
+            draft_version=template.get('draft_version', 0) + 1,
+        )
+        saved = put(db, 'templates', updated, current['id'])
+        branch_name = str(payload.get('branch') or '').strip()[:32] or f"rev-v{base_snap.get('version_number', 1)}"
+        label = str(payload.get('label') or '').strip()[:80] or f"从 v{base_snap.get('version_number', '?')} 新建修改分支「{branch_name}」"
+        create_snapshot(
+            db,
+            scope='template',
+            target_id=identifier,
+            group_id=group['id'],
+            definition=saved,
+            trigger='branch',
+            label=label,
+            actor=current,
+            dedupe=False,
+            parent_id=base_snap['id'],
+            branch=branch_name,
+        )
+        return {'mode': 'in_place', 'template': saved, 'branch': branch_name}
+
+
 @router.post('/templates/{identifier}/snapshots/{snapshot_id}/restore')
 def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | None = None, current=Depends(admin)):
     payload = body or {}
@@ -191,13 +260,12 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         db.execute('BEGIN IMMEDIATE')
         template = require(db, identifier, 'templates')
         group = require(db, template['group_id'], 'groups')
-        if group.get('frozen'):
-            raise HTTPException(409, RESULTS_REVIEW_GUIDE)
+        _require_template_mutable_for_branch(db, template, group)
+        mode = payload.get('mode') or 'in_place'
+        if mode != 'in_place':
+            raise HTTPException(422, '仅支持在当前题卡原地检出或新建分支')
         snap = get_snapshot(db, snapshot_id, scope='template', target_id=identifier)
         snap_def = deepcopy(snap.get('definition') or {})
-        mode = payload.get('mode') or ('as_new_draft' if template.get('status') in ('published', 'superseded') else 'in_place')
-        if mode not in ('in_place', 'as_new_draft'):
-            raise HTTPException(422, '恢复模式无效')
 
         restored_def = {k: deepcopy(snap_def[k]) for k in DEFINITION_FIELDS if k in snap_def}
         restored_def.setdefault('name', template.get('name') or '未命名题卡')
@@ -217,40 +285,10 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(422, str(err))
 
-        if mode == 'as_new_draft' or template.get('status') in ('published', 'superseded'):
-            if group.get('statistics_group'):
-                raise HTTPException(409, '统计项目请先复制外部兼容草稿')
-            new_id = str(uuid4())
-            restored_def.update(
-                id=new_id,
-                group_id=group['id'],
-                status='draft',
-                revision=0,
-                draft_version=1,
-            )
-            if 'external_sheet' in restored_def:
-                restored_def.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
-                                    external_trials=deepcopy(snap_def.get('external_trials') or {}))
-            restored_def.setdefault('notice_template', 'standard-v1')
-            from .statistics_projects import set_template_mode
-            set_template_mode(db, group, restored_def)
-            created = put(db, 'templates', restored_def, current['id'])
-            create_snapshot(
-                db,
-                scope='template',
-                target_id=new_id,
-                group_id=group['id'],
-                definition=created,
-                trigger='restore_backup',
-                label=f"由 v{snap.get('version_number', '?')} 恢复为新草稿",
-                actor=current,
-                dedupe=False,
-            )
-            return {'mode': 'as_new_draft', 'template': created}
-
         base_version = payload.get('base_version')
         if base_version is not None and base_version != template.get('draft_version', 0):
             raise HTTPException(409, '草稿已更新，请重新载入后再恢复历史版本')
+        was_locked = template.get('status') in ('published', 'superseded')
         create_snapshot(
             db,
             scope='template',
@@ -258,10 +296,12 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
             group_id=group['id'],
             definition=template,
             trigger='restore_backup',
-            label=f"恢复到 v{snap.get('version_number', '?')} 前自动备份",
+            label=f"切换到 v{snap.get('version_number', '?')} 前自动备份",
             actor=current,
             dedupe=True,
         )
+        if was_locked and group.get('template_id') == identifier:
+            put(db, 'groups', {**group, 'template_id': None}, current['id'])
         restored_def.update(
             id=identifier,
             group_id=group['id'],
@@ -276,7 +316,8 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         from .statistics_projects import set_template_mode
         set_template_mode(db, group, restored_def, previous=template)
         saved = put(db, 'templates', restored_def, current['id'])
-        branch_name = str(payload.get('branch') or '').strip()[:32] or None
+        explicit_branch = str(payload.get('branch') or '').strip()[:32] or None
+        branch_name = explicit_branch or (f"rev-v{snap.get('version_number', 1)}" if was_locked else None)
         create_snapshot(
             db,
             scope='template',
@@ -440,7 +481,7 @@ def subjective_layout(body:dict,strict:bool=True,current=Depends(user)):
             group=require(db,body['group_id'],'groups')
             existing=get(db,body.get('id'),'templates')
             if group.get('frozen') or existing and existing.get('status') in ('published','superseded'):
-                raise HTTPException(409,'请先将已发布版式复制为草稿再调整题区')
+                raise HTTPException(409,'请先新建分支切换为草稿后再调整题区')
     from .subjective_layout import reflow
     try:value,regions=reflow(body,strict=strict)
     except (ValueError,KeyError,TypeError,OverflowError) as error:raise HTTPException(422,str(error))

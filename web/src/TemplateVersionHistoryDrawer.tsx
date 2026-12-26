@@ -87,7 +87,6 @@ export function TemplateVersionHistoryDrawer({
 	identifier,
 	canCreateSnapshot,
 	canRestoreInPlace,
-	canRestoreAsNewDraft = false,
 	baseVersion,
 	expectedVersion,
 	expectedUpdatedAt,
@@ -100,7 +99,6 @@ export function TemplateVersionHistoryDrawer({
 	identifier?: string;
 	canCreateSnapshot: boolean;
 	canRestoreInPlace: boolean;
-	canRestoreAsNewDraft?: boolean;
 	baseVersion?: number;
 	expectedVersion?: number;
 	expectedUpdatedAt?: number;
@@ -211,8 +209,8 @@ export function TemplateVersionHistoryDrawer({
 						...(targetBranch ? {branch: targetBranch} : {}),
 					}
 					: {
-						mode: canRestoreInPlace ? 'in_place' : 'as_new_draft',
-						...(canRestoreInPlace && baseVersion !== undefined ? {base_version: baseVersion} : {}),
+						mode: 'in_place',
+						...(baseVersion !== undefined ? {base_version: baseVersion} : {}),
 						...(targetBranch ? {branch: targetBranch} : {}),
 					};
 			const res = await send(`${basePath}/${snap.id}/restore`, payload);
@@ -222,9 +220,7 @@ export function TemplateVersionHistoryDrawer({
 			message.success(
 				targetBranch
 					? `已从 v${snap.version_number} 创建分支「${targetBranch}」并切换`
-					: canRestoreInPlace
-						? `已检出 v${snap.version_number}（原工作区已自动保留为 Commit）`
-						: `已从 v${snap.version_number} 派生新草稿`,
+					: `已检出 v${snap.version_number}（原工作区已自动保留为 Commit）`,
 			);
 			await loadSnapshots();
 			onClose();
@@ -259,7 +255,7 @@ export function TemplateVersionHistoryDrawer({
 		}
 	}
 
-	const canRestore = canRestoreInPlace || (scope === 'exam' && canRestoreAsNewDraft);
+	const canRestore = canRestoreInPlace;
 	const laneCount = Math.max(1, Math.min(5, branches.length));
 	const railWidth = 18 + (laneCount * 16);
 
@@ -447,16 +443,8 @@ export function TemplateVersionHistoryDrawer({
 														)}
 														{canRestore && (
 															<Popconfirm
-																title={
-																	canRestoreInPlace
-																		? `检出 Commit v${snap.version_number}（#${shortHash}）？`
-																		: `基于 v${snap.version_number} 派生新的可编辑草稿？`
-																}
-																description={
-																	canRestoreInPlace
-																		? '当前工作区会先自动留存一条保护 Commit，零丢失切换。'
-																		: '不影响已发布的正式版本，可作为新草稿继续调整。'
-																}
+																title={`检出 Commit v${snap.version_number}（#${shortHash}）？`}
+																description='当前工作区会先自动留存一条保护 Commit，零丢失切换。'
 																okText='确认切换'
 																cancelText='取消'
 																disabled={dirty || (restoringId !== '' && restoringId !== snap.id)}
@@ -468,7 +456,7 @@ export function TemplateVersionHistoryDrawer({
 																	disabled={dirty}
 																	loading={restoringId === snap.id}
 																>
-																	{canRestoreInPlace ? '检出' : '派生草稿'}
+																	检出
 																</Button>
 															</Popconfirm>
 														)}

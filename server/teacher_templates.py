@@ -218,10 +218,6 @@ def _can_approve(row, current):
         and not row.get('collaborator_ids') and not row.get('source_id'))
 
 
-def _can_duplicate(row, current):
-    return current['role'] == 'admin' or current['id'] in _members(row)
-
-
 def _can_adopt(row, current):
     if current['role'] != 'admin':
         return False
@@ -355,7 +351,6 @@ def _serialize(row: dict, current: dict, *, context: dict | None = None, db=None
         'can_edit_meta': current['role'] == 'admin' and row.get('status') != 'superseded',
         'can_delete': _can_delete(row, current),
         'can_approve': _can_approve(row, current),
-        'can_duplicate': _can_duplicate(row, current),
         'can_adopt': _can_adopt(row, current),
         'can_revise': _can_revise(row, current),
         'adopted': adopted,
@@ -708,7 +703,7 @@ def build_teacher_template_record(
     copied_from_name: str | None = None,
     now: float | None = None,
 ) -> dict:
-    """Construct a complete teacher-template draft record shared by create, duplicate, and restore flows."""
+    """Construct a complete teacher-template draft record."""
     ts = time.time() if now is None else now
     collab = collaboration if isinstance(collaboration, dict) else {
         'collaborator_ids': [],
@@ -804,7 +799,7 @@ def update_teacher_template(identifier: str, body: dict, current=Depends(user)):
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
         if not _can_edit(row, current):
-            raise HTTPException(409, '当前版本已锁定，请核对最新状态后发起修订或创建副本')
+            raise HTTPException(409, '当前版本已锁定，请核对最新状态后新建修改分支')
         _check_version(row, body)
 
         updated = _edited_card(db, row, body, current)
@@ -924,83 +919,56 @@ def confirm_teacher_template(identifier: str, body: dict, current=Depends(user))
         return _serialize(row, current, db=db)
 
 
-def _active_revision(db, identifier, version=None):
-    revisions = find(db, 'teacher-templates', source_id=identifier)
-    return next((r for r in revisions if r['status'] in EDITABLE
-                 and (version is None or r.get('source_version') == version)), None)
-
-
 @router.post('/teacher-templates/{identifier}/revise')
 def revise_teacher_template(identifier: str, body: dict, current=Depends(user)):
+    payload = body or {}
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        row = _author_row(db, identifier, body, current)
+        row = _author_row(db, identifier, payload, current)
         if not _can_revise(row, current):
             raise HTTPException(409, '请核对当前题卡状态')
-        # One shared working copy even if two authors start a revision together.
-        source_version = row.get('version', 1)
-        existing = _active_revision(db, identifier, None if row.get('collaborator_ids') else source_version)
-        if existing:
-            if body.get('pending'):
-                raise HTTPException(409, '已有修订草稿，请先核对并保留本地修改')
-            if joined := _participation(existing, current):
-                existing = _save(db, existing, current, **joined)
-            return _serialize(existing, current, db=db)
-        if isinstance(body.get('pending'), dict):
-            row = _edited_card(db, row, body['pending'], current)
-        now = time.time()
-        shared_revision = row.get('collaborator_ids') and row['status'] in PENDING
-        fields = ('owner_id', 'owner_name', 'owner_username', 'collaborator_ids', 'collaborator_names',
-                  'subject_name', 'grade_name', 'tags', 'description', 'assigned_by', 'assigned_by_name', 'assigned_at',
-                  'target_group_id', 'target_project_id', 'target_project_name', 'target_subject_name',
-                  'target_grade_name', 'target_group_name')
-        name = row['name'] if shared_revision else row['name'][:95] + '（副本）'
-        draft = {
-            **{key: row[key] for key in fields if key in row},
-            'id': str(uuid4()), 'source_id': identifier, 'source_version': source_version, 'created_by': current['id'],
-            'name': name, 'definition': {**row['definition'], 'name': name},
-            'status': 'draft', 'version': 1, 'confirmed_ids': [], 'review_note': '',
-            'share_token': secrets.token_urlsafe(12), 'submitted_at': None,
-            'created_at': now, 'updated_at': now, 'adopted_template_id': None, 'adopted_group_id': None,
+        status_labels = {
+            'submitted': '待审核',
+            'reviewing': '审核中',
+            'approved': '已审核',
         }
-        return _serialize(put(db, 'teacher-templates', draft, current['id']), current, db=db)
-
-
-@router.post('/teacher-templates/{identifier}/duplicate', status_code=201)
-def duplicate_teacher_template(identifier: str, current=Depends(user)):
-    """Create an independent editable draft copy owned by the caller."""
-    with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        row = require(db, identifier, 'teacher-templates')
-        if not _can_duplicate(row, current):
-            raise HTTPException(403, '无权复制此题卡')
-        base_name = str(row.get('name') or '未命名题卡').strip()
-        copy_name = (base_name if base_name.endswith('（副本）') else base_name[:95] + '（副本）')[:100]
-        raw_def = deepcopy(row.get('definition') or _default_definition(copy_name))
-        raw_def['id'] = str(uuid4())
-        raw_def['name'] = copy_name
-        definition = _clean_definition(raw_def, copy_name, previous=row.get('definition') or {})
-        try:
-            authorized_assets(db, asset_ids(definition), current, for_template=True)
-        except (ValueError, KeyError, TypeError) as err:
-            raise HTTPException(422, str(err))
-        now = time.time()
-        record = build_teacher_template_record(
-            name=copy_name,
-            definition=definition,
-            current=current,
-            subject_name=row.get('subject_name', ''),
-            grade_name=row.get('grade_name') or row.get('adopted_grade_name') or row.get('target_grade_name') or '',
-            tags=list(row.get('tags') or []),
-            target_project_id=row.get('target_project_id'),
-            target_project_name=row.get('target_project_name', ''),
-            description=row.get('description', ''),
-            creation_mode=row.get('creation_mode') or ('compatible' if definition.get('external_sheet') else 'native'),
-            copied_from_id=row['id'],
-            copied_from_name=base_name,
-            now=now,
+        base_snap = create_snapshot(
+            db,
+            scope='teacher',
+            target_id=identifier,
+            definition=row.get('definition') or {},
+            meta=_teacher_meta_snapshot(row),
+            trigger='restore_backup',
+            label=f"新建分支前保留（{status_labels.get(row.get('status'), '当前版本')}）",
+            actor=current,
+            dedupe=True,
         )
-        return _serialize(put(db, 'teacher-templates', record, current['id']), current, db=db)
+        edited = _edited_card(db, row, payload['pending'], current) if isinstance(payload.get('pending'), dict) else dict(row)
+        branch_name = str(payload.get('branch') or '').strip()[:32] or f"rev-v{base_snap.get('version_number', 1)}"
+        saved = _save(
+            db,
+            edited,
+            current,
+            status='draft',
+            confirmed_ids=[],
+            review_note='',
+            submitted_at=None,
+            **_participation(row, current),
+        )
+        create_snapshot(
+            db,
+            scope='teacher',
+            target_id=identifier,
+            definition=saved.get('definition') or {},
+            meta=_teacher_meta_snapshot(saved),
+            trigger='branch',
+            label=str(payload.get('label') or '').strip()[:80] or f"新建修改分支「{branch_name}」",
+            actor=current,
+            dedupe=False,
+            parent_id=base_snap['id'],
+            branch=branch_name,
+        )
+        return _serialize(saved, current, db=db)
 
 
 @router.post('/teacher-templates/{identifier}/submit')
@@ -1560,8 +1528,9 @@ def restore_teacher_template_snapshot(identifier: str, snapshot_id: str, body: d
         db.execute('BEGIN IMMEDIATE')
         row = require(db, identifier, 'teacher-templates')
         _check_read_access(row, current)
-        if not _can_edit(row, current):
-            raise HTTPException(409, '当前题卡状态已锁定，不可直接恢复，请先发起修订或复制副本')
+        was_locked = not _can_edit(row, current)
+        if was_locked and not _can_revise(row, current):
+            raise HTTPException(409, '当前无权检出或修改此题卡')
         if payload.get('expected_version') is not None or payload.get('expected_updated_at') is not None:
             _check_version(row, payload)
         snap = get_snapshot(db, snapshot_id, scope='teacher', target_id=identifier)
@@ -1579,20 +1548,21 @@ def restore_teacher_template_snapshot(identifier: str, snapshot_id: str, body: d
             definition=row.get('definition') or {},
             meta=_teacher_meta_snapshot(row),
             trigger='restore_backup',
-            label=f"恢复到 v{snap.get('version_number', '?')} 前自动备份",
+            label=f"切换到 v{snap.get('version_number', '?')} 前自动备份",
             actor=current,
             dedupe=True,
         )
-        saved = _save(
-            db,
-            row,
-            current,
-            definition=restored_def,
-            name=restored_def['name'],
-            confirmed_ids=[],
+        save_kwargs = {
+            'definition': restored_def,
+            'name': restored_def['name'],
+            'confirmed_ids': [],
             **_participation(row, current),
-        )
-        branch_name = str(payload.get('branch') or '').strip()[:32] or None
+        }
+        if was_locked:
+            save_kwargs.update(status='draft', review_note='', submitted_at=None)
+        saved = _save(db, row, current, **save_kwargs)
+        explicit_branch = str(payload.get('branch') or '').strip()[:32] or None
+        branch_name = explicit_branch or (f"rev-v{snap.get('version_number', 1)}" if was_locked else None)
         create_snapshot(
             db,
             scope='teacher',

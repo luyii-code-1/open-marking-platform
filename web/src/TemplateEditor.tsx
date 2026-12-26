@@ -32,6 +32,7 @@ import {
 import {copyPreparedAiPrompt} from './aiPromptClipboard';
 import {Button} from './Button';
 import {
+	BranchesOutlined,
 	CheckCircleOutlined,
 	CopyOutlined,
 	DeleteOutlined,
@@ -469,24 +470,28 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 		setPane('setup');
 	}
 
-	function duplicateAsDraft(sourceTemplate: Template): Template {
-		const cloned = structuredClone(sourceTemplate);
-		return {
-			...cloned,
-			id: crypto.randomUUID(),
-			draft_version: 0,
-			name: `${sourceTemplate.name}（副本）`,
-			status: 'draft',
-			revision: 0,
-			external_trials: undefined,
-			layout_version: 4,
-			sheet_columns: sourceTemplate.paper === 'A3' ? (sourceTemplate.sheet_columns || 2) : 1,
-			notice_template: sourceTemplate.external_sheet ? 'none' : (sourceTemplate.notice_template || (statistics ? 'none' : 'standard-v1')),
-			print_style: 'standard-v2',
-			forbidden_regions: sourceTemplate.forbidden_regions || [],
-			group_id: groupId || sourceTemplate.group_id,
-			questions: sourceTemplate.questions.map(q => ({...q, id: crypto.randomUUID()})),
-		};
+	function branchTemplate() {
+		modal.confirm({
+			title: '新建分支并切换为可编辑状态？',
+			content: '当前版本会自动保留在版本记录中，修改完成后可重新审查发布。',
+			okText: '新建分支',
+			cancelText: '取消',
+			onOk: async () => {
+				try {
+					const res = await send<{template: Template; branch?: string}>(`/templates/${value.id}/branch`, {
+						base_version: value.draft_version ?? 0,
+					});
+					if (res?.template) {
+						showVersion(res.template, false);
+					}
+
+					await Promise.all([templates.reload(), groups.reload()]);
+					message.success(res?.branch ? `已新建分支「${res.branch}」，当前可继续编辑` : '已新建修改分支，当前可继续编辑');
+				} catch (error) {
+					message.error((error as Error).message);
+				}
+			},
+		});
 	}
 
 	async function latestDraft(id: string) {
@@ -1232,9 +1237,9 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 						{statusMeta.kind === 'published' && onOpenScans && (
 							<Button onClick={onOpenScans}>前往扫描</Button>
 						)}
-						{statusMeta.readOnly && !group?.frozen && !templateLocked && (
-							<Button type={hasMissingObjectiveAnswers ? 'default' : 'primary'} icon={<CopyOutlined />} disabled={switchBusy}
-								onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>
+						{statusMeta.readOnly && !group?.frozen && !templateLocked && !statistics && (
+							<Button type={hasMissingObjectiveAnswers ? 'default' : 'primary'} icon={<BranchesOutlined />} disabled={switchBusy}
+								onClick={branchTemplate}>新建分支修改</Button>
 						)}
 						<TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
 							onCreated={async template => {
@@ -1253,9 +1258,6 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 										}]
 										: []),
 									...(canExportTemplatePdf(value, groupId) ? [{type: 'divider' as const}] : []),
-									{
-										key: 'copy', label: '复制为新草稿', icon: <CopyOutlined />, disabled: !!group?.frozen, onClick: () => load(duplicateAsDraft(value)),
-									},
 									{
 										key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave,
 									},
@@ -1377,7 +1379,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 							message.error((error as Error).message);
 						}
 					}}>核对版本</Button></Space></div>
-					: layoutError ? <div className='template-compact-alert is-warn'><span>排版提示：{layoutError}</span><Button size='small' disabled={editDisabled || layoutBusy} onClick={() => void arrange(saver.value).catch(error => setLayoutError((error as Error).message))}>重新排版</Button></div> : banner && <div className='template-compact-alert is-info'><span>{banner.message}</span><Space size={6}>{banner.switchDraft && <Button size='small' type='primary' disabled={switchBusy} onClick={() => load(banner.switchDraft!)}>编辑草稿</Button>}{banner.switchOfficial && <Button size='small' type='primary' disabled={switchBusy} onClick={() => load(banner.switchOfficial!)}>切回发布版</Button>}{banner.canCopyDraft && !banner.switchDraft && !group?.frozen && <Button size='small' disabled={switchBusy} onClick={() => load(duplicateAsDraft(value))}>复制为新草稿</Button>}</Space></div>}
+					: layoutError ? <div className='template-compact-alert is-warn'><span>排版提示：{layoutError}</span><Button size='small' disabled={editDisabled || layoutBusy} onClick={() => void arrange(saver.value).catch(error => setLayoutError((error as Error).message))}>重新排版</Button></div> : banner && <div className='template-compact-alert is-info'><span>{banner.message}</span><Space size={6}>{banner.switchDraft && <Button size='small' type='primary' disabled={switchBusy} onClick={() => load(banner.switchDraft!)}>编辑草稿</Button>}{banner.switchOfficial && <Button size='small' type='primary' disabled={switchBusy} onClick={() => load(banner.switchOfficial!)}>切回发布版</Button>}{banner.canBranchDraft && !banner.switchDraft && !group?.frozen && !statistics && <Button size='small' disabled={switchBusy} onClick={branchTemplate}>新建分支修改</Button>}</Space></div>}
 			{value.external_sheet
 				? <CompatibleTemplateEditor key={value.id + ':' + statusMeta.label} value={value} disabled={saving} persistedVersion={persistedVersion}
 					readOnly={readOnly} change={patch => {
@@ -1664,17 +1666,13 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 				scope='exam'
 				identifier={saved.some(t => t.id === value.id) || (value.draft_version ?? 0) > 0 || value.status === 'published' ? value.id : undefined}
 				canCreateSnapshot={!group?.frozen && (saved.some(t => t.id === value.id) || (value.draft_version ?? 0) > 0 || value.status === 'published')}
-				canRestoreInPlace={!readOnly && !group?.frozen && (value.status ?? 'draft') === 'draft'}
-				canRestoreAsNewDraft={!group?.frozen && (value.status === 'published' || value.status === 'superseded')}
+				canRestoreInPlace={!group?.frozen && !templateLocked && !statistics}
 				baseVersion={value.draft_version ?? 0}
 				dirty={!readOnly && dirty}
 				onRestored={async res => {
-					const result = res as {mode?: string; template?: Template};
+					const result = res as {template?: Template};
 					if (result?.template) {
 						showVersion(result.template, false);
-						if (result.mode === 'as_new_draft') {
-							onVersionChange?.(result.template.id, false);
-						}
 					}
 
 					await Promise.all([templates.reload(), groups.reload()]);

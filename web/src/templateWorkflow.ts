@@ -70,7 +70,7 @@ export function formatVersionOption(template: Template, officialId?: string): st
 export type WorkbenchBanner = {
 	type: 'info' | 'warning';
 	message: string;
-	canCopyDraft: boolean;
+	canBranchDraft: boolean;
 	switchDraft?: Template;
 	switchOfficial?: Template;
 };
@@ -93,7 +93,7 @@ export function workbenchBanner(params: {
 			message: status.kind === 'published'
 				? '本题卡成绩已发布，版式已锁定（只读）；如需调整客观题答案及评分，请前往「答案设置」页面操作。'
 				: '本题卡成绩已发布，版式已锁定（只读）。如需调整客观题答案与评分，请前往「答案设置」页面；如需修改版式，请先在工作台发起成绩复核。',
-			canCopyDraft: false,
+			canBranchDraft: false,
 			switchOfficial: status.kind === 'published' ? undefined : officialTemplate,
 		};
 	}
@@ -102,7 +102,7 @@ export function workbenchBanner(params: {
 		return {
 			type: 'info',
 			message: '当前发布版已接收扫描数据并锁定版式（不可替换）；仍可导出空白打印稿，或前往「答案设置」录入客观题答案与调整评分。',
-			canCopyDraft: false,
+			canBranchDraft: false,
 		};
 	}
 
@@ -110,9 +110,9 @@ export function workbenchBanner(params: {
 		return {
 			type: 'info',
 			message: latestDraft
-				? '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，可切换到未发布草稿或复制为新草稿。'
-				: '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，请先「复制为新草稿」。',
-			canCopyDraft: true,
+				? '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，可切换到未发布草稿或新建分支修改。'
+				: '当前正在查看发布版（只读）。可直接导出或前往「答案设置」管理答案；如需修改版式，请新建分支修改。',
+			canBranchDraft: true,
 			switchDraft: latestDraft,
 		};
 	}
@@ -121,9 +121,9 @@ export function workbenchBanner(params: {
 		return {
 			type: 'info',
 			message: templateLocked
-				? '当前正在查看历史版本快照（只读）。正式版已锁定，不可发布新草稿。'
-				: '当前正在查看历史版本快照（只读）。如需基于此版继续修改，可「复制为新草稿」。',
-			canCopyDraft: !templateLocked,
+				? '当前正在查看历史版本（只读）。正式版已锁定，不可发布新版本。'
+				: '当前正在查看历史版本（只读）。如需基于此版继续修改，可新建分支修改。',
+			canBranchDraft: !templateLocked,
 			switchDraft: !templateLocked ? latestDraft : undefined,
 			switchOfficial: officialTemplate,
 		};
@@ -133,7 +133,7 @@ export function workbenchBanner(params: {
 		return {
 			type: 'warning',
 			message: '本题卡组已有扫描数据，当前发布版已锁定，此草稿无法发布替换；如需设置客观题答案或调整评分，请前往「答案设置」。',
-			canCopyDraft: false,
+			canBranchDraft: false,
 			switchOfficial: officialTemplate,
 		};
 	}

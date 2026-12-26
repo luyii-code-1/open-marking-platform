@@ -81,12 +81,14 @@ const DEFAULT_SETTINGS: VersionSettings = {
 const TRIGGER_META: Record<string, {label: string; color: string}> = {
 	export_pdf: {label: '导出 PDF', color: 'purple'},
 	publish: {label: '审查发布', color: 'green'},
-	manual: {label: '手动快照', color: 'blue'},
+	manual: {label: '手动 Commit', color: 'blue'},
+	branch: {label: '建分支', color: 'magenta'},
+	checkout: {label: '检出', color: 'geekblue'},
 	save: {label: '自动保存', color: 'default'},
 	submit: {label: '推送审核', color: 'cyan'},
 	approve: {label: '审核通过', color: 'green'},
 	adopt: {label: '采用到考试', color: 'geekblue'},
-	restore_backup: {label: '恢复前备份', color: 'orange'},
+	restore_backup: {label: '切换前保护', color: 'orange'},
 };
 
 const TARGET_STATUS_LABEL: Record<string, string> = {
@@ -276,11 +278,8 @@ export default function TemplateVersionSettings() {
 				{},
 			);
 			const code = displayCode(item);
-			if (res.mode === 'as_new_teacher_copy') {
-				message.success(`已将 #${code} 恢复为新的教师题卡草稿「${res.teacher_template?.name || item.name}」`);
-			} else {
-				message.success(`已将 #${code} 恢复为题卡组内的新增可编辑草稿，原精确坐标已保留`);
-			}
+			const targetName = res.teacher_template?.name || res.template?.name || item.name;
+			message.success(`已将 #${code} 检出恢复至原题卡「${targetName}」，精确坐标已保留`);
 
 			await Promise.all([loadSettings(), loadSnapshots()]);
 		} catch (e) {
@@ -488,12 +487,14 @@ export default function TemplateVersionSettings() {
 							{value: '', label: '全部记录类型'},
 							{value: 'export_pdf', label: '导出 PDF'},
 							{value: 'publish', label: '审查发布'},
-							{value: 'manual', label: '手动快照'},
+							{value: 'manual', label: '手动 Commit'},
+							{value: 'branch', label: '建分支'},
+							{value: 'checkout', label: '检出'},
 							{value: 'save', label: '自动保存'},
 							{value: 'submit', label: '推送审核'},
 							{value: 'approve', label: '审核通过'},
 							{value: 'adopt', label: '采用到考试'},
-							{value: 'restore_backup', label: '恢复前备份'},
+							{value: 'restore_backup', label: '切换前保护'},
 						]}
 					/>
 				</Space>
@@ -613,23 +614,20 @@ export default function TemplateVersionSettings() {
 										PDF
 									</Button>
 									<Popconfirm
-										title={
-											item.scope === 'teacher'
-												? '恢复为新的教师题卡草稿？'
-												: '在所属题卡组恢复为新草稿？'
-										}
-										description='将保留此快照的精确区域坐标（不启用自动重排），且不影响当前线上正式版。'
+										title='在原题卡上检出恢复此版本？'
+										description='原工作区会先留存一条保护 Commit，并保留此快照的精确区域坐标（不启用自动重排）。'
 										okText='确认恢复'
 										cancelText='取消'
+										disabled={!item.target_exists || (!!busyId && busyId !== item.id)}
 										onConfirm={() => void handleRestore(item)}
 									>
 										<Button
 											size='small'
 											icon={<RollbackOutlined />}
 											loading={busyId === item.id}
-											disabled={!!busyId && busyId !== item.id}
+											disabled={!item.target_exists || (!!busyId && busyId !== item.id)}
 										>
-											恢复草稿
+											检出恢复
 										</Button>
 									</Popconfirm>
 									<Popconfirm

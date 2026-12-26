@@ -18,7 +18,7 @@ def edit_template(identifier:str,body:dict,current=Depends(admin)):
         db.execute('BEGIN IMMEDIATE')
         old=require(db,identifier,'templates')
         if old.get('statistics_sheet') or body.get('statistics_sheet'):raise HTTPException(422,'请在统计项目中设计题卡')
-        if old['status'] in ('published','superseded'): raise HTTPException(409,'已发布版式不能直接编辑，请复制新题卡')
+        if old['status'] in ('published','superseded'): raise HTTPException(409,'已发布版式不能直接编辑，请先新建分支修改')
         if body.get('draft_version',0)!=old.get('draft_version',0):raise HTTPException(409,'草稿已更新，请重新载入后编辑')
         merged={**old,**body}
         body={**merged,'id':identifier,'group_id':old['group_id'],'status':'draft','revision':old['revision'],'layout_version':3 if 'external_sheet' in merged else 4,'draft_version':old.get('draft_version',0)+1}
