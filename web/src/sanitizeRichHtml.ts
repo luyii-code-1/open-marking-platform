@@ -213,6 +213,22 @@ function serializeNode(node: Node): string {
 	return `<${tag}${attrStr}>${inner}</${tag}>`;
 }
 
+function stripTagsLinear(raw: string): string {
+	let out = '';
+	let inTag = false;
+	for (const ch of raw) {
+		if (ch === '<') {
+			inTag = true;
+		} else if (ch === '>') {
+			inTag = false;
+		} else if (!inTag) {
+			out += ch;
+		}
+	}
+
+	return out;
+}
+
 export function sanitizeRichHtml(raw: string | undefined | null): string {
 	const input = String(raw || '');
 	if (!input.trim()) {
@@ -220,8 +236,8 @@ export function sanitizeRichHtml(raw: string | undefined | null): string {
 	}
 
 	if (typeof DOMParser === 'undefined') {
-		// Fallback for non-DOM environments: strip all tags defensively
-		return escapeText(input.replace(/<[^>]*>/g, ''));
+		// Fallback for non-DOM environments: strip all tags defensively in linear time
+		return escapeText(stripTagsLinear(input));
 	}
 
 	const doc = new DOMParser().parseFromString(`<body>${input}</body>`, 'text/html');

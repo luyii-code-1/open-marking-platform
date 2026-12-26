@@ -445,22 +445,86 @@ function wrapCrispText(
 	return lines;
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+	nbsp: ' ',
+	lt: '<',
+	gt: '>',
+	amp: '&',
+	quot: '"',
+	'#39': '\'',
+};
+
+function decodeBasicEntitiesOnce(text: string): string {
+	return text.replace(/&(nbsp|lt|gt|amp|quot|#39);/gi, (match, name: string) => HTML_ENTITY_MAP[name.toLowerCase()] ?? match);
+}
+
 function stripHtmlLines(html?: string): string[] {
 	if (!html) {
 		return [];
 	}
 
-	const withBreaks = html
-		.replace(/<br\s*\/?>/gi, '\n')
-		.replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-		.replace(/<span[^>]*data-answer-line[^>]*>.*?<\/span>/gi, '____________')
-		.replace(/<[^>]+>/g, '')
-		.replace(/&nbsp;/gi, ' ')
-		.replace(/&lt;/gi, '<')
-		.replace(/&gt;/gi, '>')
-		.replace(/&amp;/gi, '&')
-		.replace(/&quot;/gi, '"');
-	return withBreaks
+	let plain = '';
+	if (typeof DOMParser !== 'undefined') {
+		const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+		const blockTags = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+		const walk = (node: Node) => {
+			if (node.nodeType === 3) {
+				plain += node.nodeValue || '';
+				return;
+			}
+
+			if (node.nodeType !== 1) {
+				return;
+			}
+
+			const el = node as Element;
+			const tag = el.tagName.toLowerCase();
+			if (tag === 'br') {
+				plain += '\n';
+				return;
+			}
+
+			if (el.hasAttribute('data-answer-line')) {
+				plain += '____________';
+				return;
+			}
+
+			for (const child of Array.from(el.childNodes)) {
+				walk(child);
+			}
+
+			if (blockTags.has(tag)) {
+				plain += '\n';
+			}
+		};
+
+		walk(doc.body);
+	} else {
+		let inTag = false;
+		let tagBuf = '';
+		for (const ch of html) {
+			if (ch === '<') {
+				inTag = true;
+				tagBuf = '';
+			} else if (ch === '>') {
+				inTag = false;
+				const lower = tagBuf.trim().toLowerCase();
+				if (lower === 'br' || lower === 'br/' || lower.startsWith('br ') || /^\/(?:p|div|li|tr|h[1-6])\b/.test(lower)) {
+					plain += '\n';
+				} else if (lower.includes('data-answer-line')) {
+					plain += '____________';
+				}
+			} else if (inTag) {
+				tagBuf += ch;
+			} else {
+				plain += ch;
+			}
+		}
+
+		plain = decodeBasicEntitiesOnce(plain);
+	}
+
+	return plain
 		.split('\n')
 		.map(l => l.replace(/\s+$/g, ''))
 		.filter((l, idx, arr) => l.length > 0 || (idx > 0 && idx < arr.length - 1));

@@ -21,10 +21,37 @@ _TRAILING_EMPTY_BLOCK_RE = re.compile(
     r'(?:<(?:p|div)\b[^>]*>' + _EMPTY_INNER_RE + r'</(?:p|div)>|<br\s*/?>)[ \t\r\n\f\v\xa0]*$',
     re.I,
 )
-_TRAILING_BR_BEFORE_CLOSE_RE = re.compile(
-    r'(?:<br\s*/?>[ \t\r\n\f\v\xa0]*)+(?=</(?:p|div)>)',
-    re.I,
-)
+_CLOSE_BLOCK_RE = re.compile(r'</(?:p|div)>', re.I)
+_WS_CHARS = frozenset(' \t\r\n\f\v\xa0')
+
+
+def _strip_trailing_br_before_close(html: str) -> str:
+    """Linear-time removal of trailing <br> tags immediately before </p> or </div>."""
+    out: list[str] = []
+    pos = 0
+    for match in _CLOSE_BLOCK_RE.finditer(html):
+        chunk = html[pos:match.start()]
+        end = len(chunk)
+        while end > 0:
+            ws_end = end
+            while ws_end > 0 and chunk[ws_end - 1] in _WS_CHARS:
+                ws_end -= 1
+            if ws_end == 0 or chunk[ws_end - 1] != '>':
+                break
+            lt = chunk.rfind('<', 0, ws_end)
+            if lt < 0:
+                break
+            tag_inner = chunk[lt + 1:ws_end - 1].strip()
+            if tag_inner.endswith('/'):
+                tag_inner = tag_inner[:-1].strip()
+            if tag_inner.lower() != 'br':
+                break
+            end = lt
+        out.append(chunk[:end])
+        out.append(match.group(0))
+        pos = match.end()
+    out.append(html[pos:])
+    return ''.join(out)
 
 
 def is_overlay_note(note):
@@ -36,7 +63,7 @@ def trim_note_html(html):
     if not clean:
         return ''
     # Strip browser-inserted trailing <br> right before </p> or </div> so validation matches visual rendering.
-    clean = _TRAILING_BR_BEFORE_CLOSE_RE.sub('', clean)
+    clean = _strip_trailing_br_before_close(clean)
     while True:
         m = _LEADING_EMPTY_BLOCK_RE.match(clean)
         if not m or m.end() == 0:
