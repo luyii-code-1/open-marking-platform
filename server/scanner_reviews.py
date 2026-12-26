@@ -31,7 +31,7 @@ def page_preview(batch_id: UUID, page_id: UUID, corrected: bool = True, current=
             project_id = project_for(db, 'pages', page)
         candidates = [(normalized_relative(page), True)] if corrected else []
         candidates.append(('pages/' + str(page_id) + '.image', False))
-        if not corrected and page.get('upload_format') == 'jpeg-sheet-1':
+        if not corrected:
             candidates.append((normalized_relative(page), True))
     if page.get('ros_scan_only'):
         from .ros_review_images import read_page

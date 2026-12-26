@@ -21,9 +21,21 @@ def load(identifier,rotation):
     if type(rotation) is not int or not 0<=rotation<=3:raise HTTPException(422,'旋转方向无效')
     with connect() as db:
         page=require(db,identifier,'pages');batch=require(db,page['batch_id'],'scan-batches');template=require(db,batch['template_id'],'templates')
-    relative=normalized_relative(page) if page.get('upload_format')=='jpeg-sheet-1' else 'pages/'+page['id']+'.image'
-    try:image,value=paper.decode(materialize(relative).read_bytes(),template if profile(template) else None,keep_color=True)
-    except (ValueError,FileNotFoundError) as error:raise HTTPException(409,str(error))
+    raw_rel = 'pages/' + page['id'] + '.image'
+    norm_rel = normalized_relative(page)
+    candidates = [norm_rel] if page.get('upload_format') == 'jpeg-sheet-1' else [raw_rel, norm_rel]
+    raw_bytes = None
+    last_error = None
+    for rel in candidates:
+        try:
+            raw_bytes = materialize(rel).read_bytes()
+            break
+        except FileNotFoundError as error:
+            last_error = error
+    if raw_bytes is None:
+        raise HTTPException(409, str(last_error or '扫描图像不存在'))
+    try:image,value=paper.decode(raw_bytes,template if profile(template) else None,keep_color=True)
+    except ValueError as error:raise HTTPException(409,str(error))
     if rotation:image=np.ascontiguousarray(np.rot90(image,-rotation))
     return page,batch,template,image,value
 
@@ -137,8 +149,9 @@ def align_page(identifier:str,body:dict,current=Depends(admin)):
             else:temporary.write_bytes(old_content);temporary.replace(path)
         raise
     finally:temporary.unlink(missing_ok=True)
-    from .jobs import queue
-    from .jobs import project_for_page
+    from .jobs import queue, project_for_page
+    from .scan_files import discard_original_image
+    discard_original_image(identifier)
     with connect() as db:project_id=project_for_page(db,result)
     queue('mirror',{'relative':normalized_relative(result),'project_id':project_id})
     if old_asset:queue('mirror',{'relative':'assets/'+old_asset['id']+'.png','project_id':project_id})

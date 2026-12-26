@@ -81,12 +81,18 @@ def process_page(identifier,ownership=None):
         if not page or page['status']=='quarantined':return
         batch=get(db,page['batch_id'],'scan-batches');template=get(db,batch['template_id'],'templates');project_id=project_for_page(db,page)
     if page['status']!='received':
+        from .scan_files import discard_original_image, normalized_relative
+        norm_rel = normalized_relative(page)
         if page.get('upload_format')=='jpeg-sheet-1':
-            from .scan_files import normalized_relative
-            mirror(normalized_relative(page),project_id)
+            mirror(norm_rel,project_id)
+            discard_original_image(identifier)
             return
-        mirror('pages/'+identifier+'.image',project_id)
-        if (database.ROOT/'pages'/(identifier+'.png')).exists():mirror('pages/'+identifier+'.png',project_id)
+        if (database.ROOT/norm_rel).exists():
+            mirror(norm_rel,project_id)
+            discard_original_image(identifier)
+            return
+        if (database.ROOT/'pages'/(identifier+'.image')).exists():
+            mirror('pages/'+identifier+'.image',project_id)
         return
     image,_=decode(materialize('pages/'+identifier+'.image').read_bytes(),template)
     uncertain = None
@@ -182,7 +188,9 @@ def process_page(identifier,ownership=None):
                     student = scanner_student_index(db, group).get(candidate)
                     if student:
                         enroll_students_in_group(db, group, [student], None)
-    mirror('pages/'+identifier+'.image',project_id);mirror('pages/'+identifier+'.png',project_id)
+    from .scan_files import discard_original_image
+    mirror('pages/'+identifier+'.png',project_id)
+    discard_original_image(identifier)
 
 
 class Execution:

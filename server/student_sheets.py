@@ -66,10 +66,13 @@ def _detect_safe_image_mime(path) -> str | None:
 def _expected_source_kind(page: dict) -> str | None:
     if page.get('upload_format') == 'jpeg-sheet-1':
         return 'normalized_jpeg'
+    local_norm = local_path(normalized_relative(page))
+    if local_norm.is_file():
+        return 'normalized_sheet'
     local_orig = local_path(f"pages/{page['id']}.image")
     if local_orig.is_file():
         return 'original_scan' if _detect_safe_image_mime(local_orig) else 'normalized_sheet'
-    return None
+    return 'normalized_sheet' if page.get('normalized_sha256') else None
 
 
 def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict], allowed_classes: set[str] | None, subject: str):
@@ -303,8 +306,8 @@ def student_answer_sheet_page(group_id: str, student_id: str, page_id: str, tick
         candidates = [('normalized_jpeg', normalized_relative(page))]
     else:
         candidates = [
-            ('original_scan', f"pages/{page['id']}.image"),
             ('normalized_sheet', normalized_relative(page)),
+            ('original_scan', f"pages/{page['id']}.image"),
         ]
 
     for source_kind, relative in candidates:

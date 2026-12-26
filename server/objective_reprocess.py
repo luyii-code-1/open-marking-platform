@@ -19,8 +19,9 @@ def reprocess_page_omr(page, template, alignment=None):
     from .storage import materialize
 
     alignment = alignment or {}
+    norm_rel = normalized_relative(page)
+    raw_rel = 'pages/' + page['id'] + '.image'
     sheet_only = page.get('upload_format') == 'jpeg-sheet-1'
-    relative = normalized_relative(page) if sheet_only else 'pages/' + page['id'] + '.image'
     if page.get('ros_scan_only'):
         from botocore.exceptions import BotoCoreError
         from .ros_review_images import read_scan
@@ -30,7 +31,7 @@ def reprocess_page_omr(page, template, alignment=None):
             group = require(db, batch['group_id'], 'groups')
             project = require(db, group['subject_id'], 'subjects')['project_id']
         try:
-            data = read_scan(relative, page['normalized_sha256'], project)
+            data = read_scan(norm_rel, page['normalized_sha256'], project)
         except HTTPException as error:
             if error.status_code != 409:
                 raise
@@ -41,13 +42,28 @@ def reprocess_page_omr(page, template, alignment=None):
         if compatible_omr.profile(template):
             return compatible_omr.read(image, template, page['side'])[1]
         return recognize_normalized(image, template, page['side'])[1]
-    image, _ = decode(materialize(relative).read_bytes(), template)
-    if not sheet_only and alignment.get('rotation'):
-        image = np.ascontiguousarray(np.rot90(image, -alignment['rotation']))
-    if sheet_only and compatible_omr.profile(template):
-        _, selections = compatible_omr.read(image, template, page['side'])
+    use_normalized = sheet_only
+    raw_bytes = None
+    if not sheet_only:
+        try:
+            raw_bytes = materialize(norm_rel).read_bytes()
+            use_normalized = True
+        except FileNotFoundError:
+            raw_bytes = materialize(raw_rel).read_bytes()
+            use_normalized = False
     else:
-        _, _, selections = recognize(image, template, page['side'], None if sheet_only else alignment.get('corners'))
+        raw_bytes = materialize(norm_rel).read_bytes()
+    image, _ = decode(raw_bytes, template)
+    if not use_normalized and alignment.get('rotation'):
+        image = np.ascontiguousarray(np.rot90(image, -alignment['rotation']))
+    if use_normalized:
+        from .omr import recognize_normalized
+        if compatible_omr.profile(template):
+            _, selections = compatible_omr.read(image, template, page['side'])
+        else:
+            _, selections = recognize_normalized(image, template, page['side'])
+    else:
+        _, _, selections = recognize(image, template, page['side'], alignment.get('corners'))
     return selections
 
 

@@ -14,3 +14,14 @@ def normalized_relative(page):
 
 def hash_field(suffix):
     return {'.png': 'normalized_sha256', '.jpg': 'normalized_sha256', '.cuts.zip': 'local_cuts_sha256'}.get(suffix, 'sha256')
+
+
+def discard_original_image(page_id):
+    """Remove temporary raw scan .image once a normalized sheet is stored."""
+    if not page_id:
+        return
+    from .storage import local_path
+    try:
+        local_path(f'pages/{page_id}.image').unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass

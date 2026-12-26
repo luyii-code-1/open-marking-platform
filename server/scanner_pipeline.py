@@ -692,7 +692,7 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         put(db, 'storage-assets', {**old_asset, **direct_asset, 'size': len(corrected), 'sha256': result['normalized_sha256'], 'status': 'stored'}, current['id'])
     else:
         from .scan_files import write_atomic
-        outputs = (('.jpg', corrected),) if sheet_only else (('.image', original), ('.png', corrected), ('.cuts.zip', packed))
+        outputs = (('.jpg', corrected),) if sheet_only else (('.png', corrected), ('.cuts.zip', packed))
         for suffix, content in outputs:
             relative = 'pages/' + capture_id + suffix; path = local_path(relative)
             write_atomic(path, content)
