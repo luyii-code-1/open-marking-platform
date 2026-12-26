@@ -43,7 +43,12 @@ import {
 } from 'antd';
 import {AlignmentEditor} from './AlignmentEditor';
 import {Button} from './Button';
-import {OsdOverlay, type OsdGeometry, type RecognitionOsd} from './OsdOverlay';
+import {
+	OsdOverlay,
+	useOsdEnabled,
+	type OsdGeometry,
+	type RecognitionOsd,
+} from './OsdOverlay';
 import {
 	announceChanges,
 	request,
@@ -331,21 +336,7 @@ export function PaperWorkbench({
 	const [alignMode, setAlignMode] = useState(false);
 	const [compareMode, setCompareMode] = useState<'current' | 'occupying' | 'split'>('current');
 	const [zoom, setZoomState] = useState<number>(readSavedWorkbenchZoom);
-	const [osdEnabled, setOsdEnabled] = useState<boolean>(() => {
-		try {
-			return localStorage.getItem('omp-osd-enabled') === '1';
-		} catch {
-			return false;
-		}
-	});
-	const toggleOsd = () => setOsdEnabled(prev => {
-		const next = !prev;
-		try {
-			localStorage.setItem('omp-osd-enabled', next ? '1' : '0');
-		} catch {}
-
-		return next;
-	});
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 
 	// Form states for current sheet
 	const [candidate, setCandidate] = useState('');

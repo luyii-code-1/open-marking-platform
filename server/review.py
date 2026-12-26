@@ -1573,6 +1573,7 @@ def exception_details(identifier:str,current=Depends(admin)):
                 'scanner_quality': entry.get('scanner_quality'),
                 'auto_diagnosis': entry.get('auto_diagnosis'),
                 'review_upload': bool(entry.get('review_upload')),
+                'recognition_osd': entry.get('recognition_osd'),
                 'raw_selections': selections,
                 'selections': {str(q['number']): selections[q['id']] for q in questions
                                if q['type'] != 'subjective' and q['id'] in selections},
@@ -1582,8 +1583,10 @@ def exception_details(identifier:str,current=Depends(admin)):
              'pages': sorted({int(r.get('page', 1)) for r in (q.get('regions') or [])})}
             for q in questions if q.get('type') != 'subjective'
         ]
+        from .osd import build_osd_geometry
         return {'exception': item, 'context': context, 'pages': page_views, 'objective_questions': objective_questions,
                 'candidate_length': (template or {}).get('candidate_length', 8),
+                'osd_geometry': build_osd_geometry(template),
                 'answer_image_url': f'/api/v1/exceptions/{identifier}/answer-image' if subjective and submission else None}
 
 

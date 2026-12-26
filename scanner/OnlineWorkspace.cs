@@ -553,7 +553,8 @@ internal static class OnlineWorkspace
         JsonElement? Selections,
         bool ReviewEditable,
         JsonElement? PendingMarks,
-        bool SingleOvermark
+        bool SingleOvermark,
+        JsonElement? RecognitionOsd = null
     );
 
     internal sealed record MergedPaperInternal(
@@ -893,6 +894,7 @@ internal static class OnlineWorkspace
         roster_mode = f.RosterMode,
         editable = f.Editable,
         selections = f.Selections,
+        recognition_osd = f.RecognitionOsd,
         review_editable = f.ReviewEditable,
         pending_marks = f.PendingMarks,
     };
@@ -1011,6 +1013,9 @@ internal static class OnlineWorkspace
 
             var recognizedData = hasRemote ? rp : localRec;
             JsonElement? answers = recognizedData.ValueKind == JsonValueKind.Object && recognizedData.TryGetProperty("selections",out var opts) && opts.ValueKind == JsonValueKind.Object ? opts : null;
+            JsonElement? recognitionOsd = recognizedData.ValueKind == JsonValueKind.Object && recognizedData.TryGetProperty("recognition_osd", out var osdEl) && osdEl.ValueKind == JsonValueKind.Object
+                ? osdEl.Clone()
+                : (localRec.ValueKind == JsonValueKind.Object && localRec.TryGetProperty("recognition_osd", out var localOsdEl) && localOsdEl.ValueKind == JsonValueKind.Object ? localOsdEl.Clone() : null);
             var overmarked = answers.HasValue && answers.Value.EnumerateObject().Any(a=>singles.Contains(a.Name) && a.Value.ValueKind == JsonValueKind.Array && a.Value.GetArrayLength()>1);
             mergedFaces[cid] = new MergedFace(
                 CaptureId: cid,
@@ -1042,6 +1047,7 @@ internal static class OnlineWorkspace
                 Editable: editable,
                 Selections: answers,
                 SingleOvermark: overmarked,
+                RecognitionOsd: recognitionOsd,
                 ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !excluded && !superseded
                     && (hasRemote ? serverStatus is not ("received" or "quarantined")
                         : !received && localRecognized && status is "pending" or "blocked"),

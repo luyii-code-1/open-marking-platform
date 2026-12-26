@@ -8,6 +8,7 @@ import {
 	CheckOutlined,
 	CompressOutlined,
 	DeleteOutlined,
+	RadarChartOutlined,
 	RotateRightOutlined,
 	SaveOutlined,
 	ScanOutlined,
@@ -33,6 +34,12 @@ import {
 import {AlignmentEditor} from './AlignmentEditor';
 import {Button} from './Button';
 import {
+	OsdOverlay,
+	useOsdEnabled,
+	type OsdGeometry,
+	type RecognitionOsd,
+} from './OsdOverlay';
+import {
 	announceChanges,
 	requestBlob,
 	send,
@@ -44,6 +51,7 @@ type Props = {
 	title?: string;
 	pages: Row[];
 	objectiveQuestions: Row[];
+	osdGeometry?: OsdGeometry | null;
 	initialPageId?: string;
 	initialReason?: string;
 	frozen?: boolean;
@@ -59,6 +67,7 @@ export function WebPaperCorrectionModal({
 	title = '网页端答题卡纠错工作台',
 	pages,
 	objectiveQuestions,
+	osdGeometry,
 	initialPageId,
 	initialReason = '',
 	frozen = false,
@@ -74,6 +83,7 @@ export function WebPaperCorrectionModal({
 	const [imgError, setImgError] = useState('');
 	const [blobUrl, setBlobUrl] = useState('');
 	const [alignMode, setAlignMode] = useState(false);
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 
 	const [candidate, setCandidate] = useState('');
 	const [absent, setAbsent] = useState(false);
@@ -381,6 +391,16 @@ export function WebPaperCorrectionModal({
 								</Space>
 								{!alignMode && (
 									<Space wrap size={6}>
+										{Boolean(osdGeometry || (page as {recognition_osd?: RecognitionOsd | null})?.recognition_osd) && (
+											<Button
+												size='small'
+												type={osdEnabled ? 'primary' : 'default'}
+												icon={<RadarChartOutlined />}
+												onClick={toggleOsd}
+											>
+												{osdEnabled ? '隐藏 OSD 识读层' : '显示 OSD 识读层'}
+											</Button>
+										)}
 										<Button size='small' icon={<ZoomOutOutlined />} disabled={zoom <= MIN_ZOOM}
 											onClick={() => setZoom(z => Math.max(MIN_ZOOM, Number((z - 0.25).toFixed(2))))}>缩小</Button>
 										<Button size='small' icon={<CompressOutlined />}
@@ -459,20 +479,39 @@ export function WebPaperCorrectionModal({
 												)
 												: blobUrl
 													? (
-														<img
-															src={blobUrl}
-															alt='答卷原图'
-															draggable={false}
+														<div
 															style={{
-																maxWidth: '100%',
-																maxHeight: '100%',
-																objectFit: 'contain',
-																background: '#ffffff',
-																boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+																position: 'relative',
+																display: 'inline-block',
+																lineHeight: 0,
 																transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg)`,
 																transformOrigin: 'center center',
 															}}
-														/>
+														>
+															<img
+																src={blobUrl}
+																alt='答卷原图'
+																draggable={false}
+																style={{
+																	display: 'block',
+																	maxWidth: '58vw',
+																	maxHeight: 'calc(100vh - 210px)',
+																	objectFit: 'contain',
+																	background: '#ffffff',
+																	boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+																}}
+															/>
+															{Boolean(osdGeometry || (page as {recognition_osd?: RecognitionOsd | null})?.recognition_osd) && (
+																<OsdOverlay
+																	enabled={osdEnabled}
+																	geometry={osdGeometry}
+																	osd={(page as {recognition_osd?: RecognitionOsd | null})?.recognition_osd}
+																	side={page.side}
+																	candidateNumber={candidate || page.candidate_number}
+																	selections={selections}
+																/>
+															)}
+														</div>
 													)
 													: (
 														<Empty description={<span style={{color: '#cbd5e1'}}>暂无原卷图像</span>} />

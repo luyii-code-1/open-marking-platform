@@ -583,9 +583,13 @@ def pages(identifier:str,response:Response,current=Depends(scan_admin)):
             pid=exc.get('page_id')
             if pid and exc.get('reason'):open_reasons.setdefault(pid,exc['reason'])
             if pid and exc.get('kind')=='scan_quality' and exc.get('source')=='scanner':pending_reviews.add(pid)
+        from .osd import build_osd_geometry
+        tpl=get(db,batch.get('template_id'),'templates') if batch.get('template_id') else None
+        osd_geometry=build_osd_geometry(tpl)
         rows=find(db,'pages',batch_id=identifier)
         rows.sort(key=lambda p:(p['side'],p['sequence']))
         return [{**p,'admitted':not p.get('excluded') and (p['id'] in admitted or bool(p.get('linked_submission_id'))),
+                 **({'osd_geometry':osd_geometry} if osd_geometry else {}),
                  **({'exception_reason':open_reasons[p['id']]} if p['id'] in open_reasons else {}),
                  **({'cloud_review_pending':True} if p['id'] in pending_reviews else {})} for p in rows]
 

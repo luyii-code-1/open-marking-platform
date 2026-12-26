@@ -254,7 +254,18 @@ export function ScanCapture({groupId, selectedGroup: externalGroup, onGroupChang
 		<FullscreenSheetModal
 			open={!!preview}
 			title={preview ? `扫描原图 · ${preview.side === 'back' ? '背面' : '正面'} · 序号 ${preview.sequence ?? ''}` : '扫描原图'}
-			pages={preview?.image_url ? [{key: preview.id, label: preview.side === 'back' ? '背面' : '正面', src: preview.image_url}] : []}
+			pages={preview?.image_url
+				? [{
+					key: preview.id,
+					label: preview.side === 'back' ? '背面' : '正面',
+					src: preview.image_url,
+					side: preview.side,
+					geometry: preview.osd_geometry,
+					osd: preview.recognition_osd,
+					candidateNumber: preview.candidate_number,
+					selections: preview.selections,
+				}]
+				: []}
 			onClose={() => setPreview(null)}
 		/>
 	</Space>;

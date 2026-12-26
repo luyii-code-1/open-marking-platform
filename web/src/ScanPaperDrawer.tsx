@@ -39,7 +39,12 @@ import {
 	Typography,
 } from 'antd';
 import {Button} from './Button';
-import {OsdOverlay, type OsdGeometry, type RecognitionOsd} from './OsdOverlay';
+import {
+	OsdOverlay,
+	useOsdEnabled,
+	type OsdGeometry,
+	type RecognitionOsd,
+} from './OsdOverlay';
 import {describeCandidateMatch, type SnapshotIndex} from './ScanDesk';
 import {scannerCall} from './scanner-bridge';
 import {
@@ -188,21 +193,7 @@ function PaperReview({paper, group, scopeKey, rosterByNumber, anonymous, attenda
 	const [side, setSide] = useState(paper.front ? 'front' : 'back');
 	const [view, setView] = useState<'original' | 'corrected'>('corrected');
 	const [zoom, setZoom] = useState(100);
-	const [osdEnabled, setOsdEnabled] = useState<boolean>(() => {
-		try {
-			return localStorage.getItem('omp-osd-enabled') === '1';
-		} catch {
-			return false;
-		}
-	});
-	const toggleOsd = () => setOsdEnabled(prev => {
-		const next = !prev;
-		try {
-			localStorage.setItem('omp-osd-enabled', next ? '1' : '0');
-		} catch {}
-
-		return next;
-	});
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 	const [preview, setPreview] = useState(false);
 	const [answer, setAnswer] = useState<Answer>();
 	const [reviewError, setReviewError] = useState('');

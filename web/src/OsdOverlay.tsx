@@ -1,4 +1,63 @@
-import {useMemo} from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+} from 'react';
+
+const OSD_PREF_KEY = 'omp-osd-enabled';
+const OSD_EVENT = 'omp-osd-pref-changed';
+
+export function readOsdEnabled(): boolean {
+	try {
+		return localStorage.getItem(OSD_PREF_KEY) !== '0';
+	} catch {
+		return true;
+	}
+}
+
+export function writeOsdEnabled(next: boolean): void {
+	try {
+		localStorage.setItem(OSD_PREF_KEY, next ? '1' : '0');
+	} catch {}
+
+	if (typeof window !== 'undefined') {
+		window.dispatchEvent(new CustomEvent(OSD_EVENT, {detail: next}));
+	}
+}
+
+export function useOsdEnabled(): [boolean, () => void, (next: boolean) => void] {
+	const [enabled, setEnabled] = useState<boolean>(readOsdEnabled);
+
+	useEffect(() => {
+		const onChange = (event: Event) => {
+			const detail = (event as CustomEvent<boolean>).detail;
+			if (typeof detail === 'boolean') {
+				setEnabled(detail);
+			} else {
+				setEnabled(readOsdEnabled());
+			}
+		};
+
+		window.addEventListener(OSD_EVENT, onChange);
+		return () => window.removeEventListener(OSD_EVENT, onChange);
+	}, []);
+
+	const setOsd = useCallback((next: boolean) => {
+		setEnabled(next);
+		writeOsdEnabled(next);
+	}, []);
+
+	const toggleOsd = useCallback(() => {
+		setEnabled(prev => {
+			const next = !prev;
+			writeOsdEnabled(next);
+			return next;
+		});
+	}, []);
+
+	return [enabled, toggleOsd, setOsd];
+}
 
 export type OsdFiducial = {
 	id: string;
@@ -21,7 +80,7 @@ export type RecognitionOsd = {
 	fiducials_total?: number;
 	fiducials?: OsdFiducial[];
 	code_bar?: {
-		source?: 'top' | 'bottom' | 'none';
+		source?: 'top' | 'bottom' | 'fused' | 'top_ecc' | 'bottom_ecc' | 'fused_ecc' | 'top_shift' | 'bottom_shift' | 'fused_shift' | 'none' | string;
 		crc_ok?: boolean;
 		decoded?: {
 			version?: number;
@@ -60,6 +119,7 @@ type Props = {
 	side?: 'front' | 'back' | string;
 	candidateNumber?: string | null;
 	selections?: Record<string, string[]> | null;
+	anonymous?: boolean;
 };
 
 function bubbleCenters(question: OsdQuestion, region: {x: number; y: number; width: number; height: number}) {
@@ -81,7 +141,55 @@ function bubbleCenters(question: OsdQuestion, region: {x: number; y: number; wid
 	return out;
 }
 
-export function OsdOverlay({enabled, geometry, osd, side = 'front', candidateNumber, selections}: Props) {
+function formatCodeBarSource(source?: string): string {
+	switch (source) {
+		case 'bottom': {
+			return '底部备份';
+		}
+
+		case 'fused': {
+			return '上下融合';
+		}
+
+		case 'top_ecc': {
+			return '顶部纠错';
+		}
+
+		case 'bottom_ecc': {
+			return '底部纠错';
+		}
+
+		case 'fused_ecc': {
+			return '融合纠错';
+		}
+
+		case 'top_shift': {
+			return '顶部偏移补偿';
+		}
+
+		case 'bottom_shift': {
+			return '底部偏移补偿';
+		}
+
+		case 'fused_shift': {
+			return '融合偏移补偿';
+		}
+
+		default: {
+			return '顶部';
+		}
+	}
+}
+
+export function OsdOverlay({
+	enabled,
+	geometry,
+	osd,
+	side = 'front',
+	candidateNumber,
+	selections,
+	anonymous = false,
+}: Props) {
 	const pageNum = side === 'back' ? 2 : 1;
 	const paper = osd?.paper || geometry?.paper || 'A4';
 	const w = paper === 'A3' ? 420 : 210;
@@ -178,7 +286,7 @@ export function OsdOverlay({enabled, geometry, osd, side = 'front', candidateNum
 				<g>
 					<rect
 						x={16}
-						y={osd.code_bar.source === 'bottom' ? h - 8.2 : 4.4}
+						y={String(osd.code_bar.source || '').startsWith('bottom') ? h - 8.2 : 4.4}
 						width={128}
 						height={5.2}
 						fill={osd.code_bar.crc_ok ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.16)'}
@@ -187,20 +295,20 @@ export function OsdOverlay({enabled, geometry, osd, side = 'front', candidateNum
 					/>
 					<text
 						x={18}
-						y={osd.code_bar.source === 'bottom' ? h - 9.4 : 12.2}
+						y={String(osd.code_bar.source || '').startsWith('bottom') ? h - 9.4 : 12.2}
 						fill={osd.code_bar.crc_ok ? '#047857' : '#b45309'}
 						fontSize={2.8}
 						fontWeight={700}
 					>
 						{osd.code_bar.crc_ok
-							? `20-bit 光学码 [OK/${osd.code_bar.source === 'bottom' ? '底部备份' : '顶部'}] · ${osd.code_bar.decoded?.paper || paper} · 第${osd.code_bar.decoded?.page || pageNum}面(${osd.code_bar.decoded?.side === 'back' ? '背面' : '正面'})`
+							? `20-bit 光学码 [OK/${formatCodeBarSource(osd.code_bar.source)}] · ${osd.code_bar.decoded?.paper || paper} · 第${osd.code_bar.decoded?.page || pageNum}面(${osd.code_bar.decoded?.side === 'back' ? '背面' : '正面'})`
 							: '光学码未通过 CRC-4 校验'}
 					</text>
 				</g>
 			)}
 
-			{/* 3. Candidate Number sampled cells (front page) */}
-			{pageNum === 1 && candLen > 0 && candStr && (
+			{/* 3. Candidate Number sampled cells (front page, hidden in anonymous mode) */}
+			{!anonymous && pageNum === 1 && candLen > 0 && candStr && (
 				<g>
 					{Array.from({length: candLen}).map((_, col) => {
 						const ch = candStr[col];
@@ -306,7 +414,7 @@ export function OsdOverlay({enabled, geometry, osd, side = 'front', candidateNum
 						: `历史卷几何叠层 · 第${pageNum}面(${side === 'back' ? '背面' : '正面'})`}
 				</text>
 				<text x={3} y={14.0} fill='#f1f5f9' fontSize={2.6}>
-					{`考号: ${candStr || '未识别'}`}
+					{anonymous ? '匿名脱敏模式（已隐藏考号）' : `考号: ${candStr || '未识别'}`}
 				</text>
 				<text x={3} y={18.5} fill='#f1f5f9' fontSize={2.6}>
 					{stats.objTotal > 0

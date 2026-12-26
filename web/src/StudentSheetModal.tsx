@@ -6,6 +6,7 @@ import {
 } from 'react';
 import {
 	CompressOutlined,
+	RadarChartOutlined,
 	RotateRightOutlined,
 	ZoomInOutlined,
 	ZoomOutOutlined,
@@ -22,6 +23,7 @@ import {
 } from 'antd';
 import {Button} from './Button';
 import type {Row} from './api';
+import {OsdOverlay, useOsdEnabled} from './OsdOverlay';
 import {
 	SHEET_SOURCE_LABELS,
 	useProtectedSheetImage,
@@ -55,6 +57,7 @@ export function StudentSheetModal({
 	const [zoom, setZoom] = useState(1);
 	const [rotate, setRotate] = useState(0);
 	const [pan, setPan] = useState({x: 0, y: 0});
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 	const drag = useRef<{x: number; y: number; px: number; py: number} | null>(null);
 
 	useEffect(() => {
@@ -181,6 +184,16 @@ export function StudentSheetModal({
 												</Space>
 												{activePage && (
 													<Space wrap size={6}>
+														{Boolean(meta.data?.osd_geometry || activePage.recognition_osd) && (
+															<Button
+																size='small'
+																type={osdEnabled ? 'primary' : 'default'}
+																icon={<RadarChartOutlined />}
+																onClick={toggleOsd}
+															>
+																{osdEnabled ? '隐藏 OSD 识读层' : '显示 OSD 识读层'}
+															</Button>
+														)}
 														<Button size='small' icon={<ZoomOutOutlined />} disabled={zoom <= ZOOM_MIN} onClick={() => setZoom(z => Math.max(ZOOM_MIN, Number((z - ZOOM_STEP).toFixed(2))))}>缩小</Button>
 														<Button size='small' icon={<CompressOutlined />} onClick={resetView}>{Math.round(zoom * 100)}% 复位</Button>
 														<Button size='small' icon={<ZoomInOutlined />} disabled={zoom >= ZOOM_MAX} onClick={() => setZoom(z => Math.min(ZOOM_MAX, Number((z + ZOOM_STEP).toFixed(2))))}>放大</Button>
@@ -253,20 +266,39 @@ export function StudentSheetModal({
 																		drag.current = null;
 																	}}
 																>
-																	<img
-																		src={image.blobUrl}
-																		alt={`${meta.data.student_name || '学生'}的${side === 'front' ? '正面' : '背面'}答题卡`}
-																		draggable={false}
+																	<div
 																		style={{
-																			maxWidth: '100%',
-																			maxHeight: '100%',
-																			objectFit: 'contain',
-																			background: '#ffffff',
-																			boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+																			position: 'relative',
+																			display: 'inline-block',
+																			lineHeight: 0,
 																			transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg)`,
 																			transformOrigin: 'center center',
 																		}}
-																	/>
+																	>
+																		<img
+																			src={image.blobUrl}
+																			alt={`${meta.data.student_name || '学生'}的${side === 'front' ? '正面' : '背面'}答题卡`}
+																			draggable={false}
+																			style={{
+																				display: 'block',
+																				maxWidth: 'calc(100vw - 48px)',
+																				maxHeight: 'calc(100vh - 160px)',
+																				objectFit: 'contain',
+																				background: '#ffffff',
+																				boxShadow: '0 8px 32px rgba(0,0,0,0.45)',
+																			}}
+																		/>
+																		{Boolean(meta.data?.osd_geometry || activePage.recognition_osd) && (
+																			<OsdOverlay
+																				enabled={osdEnabled}
+																				geometry={meta.data?.osd_geometry}
+																				osd={activePage.recognition_osd}
+																				side={activePage.side}
+																				candidateNumber={meta.data?.candidate_number}
+																				selections={activePage.selections}
+																			/>
+																		)}
+																	</div>
 																</div>
 															)
 															: null}

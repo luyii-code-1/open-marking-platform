@@ -227,24 +227,30 @@ def _full_sheet_sources(identifier, current):
                 'redact_boxes': full_sheet_redact_boxes(template, page_num),
                 'ros_scan_only': page.get('ros_scan_only'),
                 'project_id': project['id'],
+                'recognition_osd': page.get('recognition_osd'),
+                'selections': page.get('selections') or {},
             })
         if not rows:
             raise HTTPException(409, '该答卷暂无扫描页')
-        return mode, rows
+        from .osd import build_osd_geometry
+        return mode, rows, build_osd_geometry(template)
 
 
 def full_sheet_manifest(identifier, current):
-    mode, rows = _full_sheet_sources(identifier, current)
+    mode, rows, osd_geometry = _full_sheet_sources(identifier, current)
     data = manifest_for(mode, rows, f'/tasks/{identifier}/full-sheet-source', source_suffix='')
     for page_item, row in zip(data['pages'], rows):
         page_item['side'] = row['side']
         page_item['page_num'] = row['page_num']
         page_item['redact_boxes'] = row['redact_boxes']
+        page_item['recognition_osd'] = row.get('recognition_osd')
+        page_item['selections'] = row.get('selections') or {}
+    data['osd_geometry'] = osd_geometry
     return data
 
 
 def full_sheet_proxy(identifier, index, version, current):
-    _, rows = _full_sheet_sources(identifier, current)
+    _, rows, _ = _full_sheet_sources(identifier, current)
     if any(row.get('ros_scan_only') for row in rows):
         return proxy_for(rows,index,version)
     unique = list({(r['relative'], r['sha256']): r for r in rows}.values())

@@ -238,6 +238,8 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
                     'source_kind': kind,
                     'source_label': SOURCE_LABELS[kind] if kind else None,
                     'image_url': f"/api/v1/analysis/groups/{group_id}/students/{student_id}/answer-sheet/pages/{page['id']}",
+                    'recognition_osd': page.get('recognition_osd'),
+                    'selections': page.get('selections') or {},
                 })
         sides = max(
             int((template or {}).get('sides') or 1),
@@ -251,6 +253,7 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
             'missing': '该学生答卷暂无可查看的扫描页面。',
             'duplicate_submissions': '该学生在本题卡存在多份异常答卷，不自动展示原卡，请联系管理员核查。',
         }
+        from .osd import build_osd_geometry
         payload = {
             'status': status,
             'message': messages[status],
@@ -269,6 +272,7 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
             'grade': student.get('grade', ''),
             'sides': sides,
             'pages': page_items,
+            'osd_geometry': build_osd_geometry(template),
         }
         return JSONResponse(payload, headers=NO_STORE_HEADERS)
 

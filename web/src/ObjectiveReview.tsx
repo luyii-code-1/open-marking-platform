@@ -28,6 +28,7 @@ import {
 	ArrowRightOutlined,
 	ExpandOutlined,
 	EyeOutlined,
+	RadarChartOutlined,
 	ReloadOutlined,
 	ZoomInOutlined,
 	ZoomOutOutlined,
@@ -46,6 +47,12 @@ import {
 } from './api';
 import {formatObjectiveAnswer, isObjectiveCorrect, isSingleAnomalyRule} from './objectiveScoring';
 import {validatePage} from './reviewImages';
+import {
+	OsdOverlay,
+	useOsdEnabled,
+	type OsdGeometry,
+	type RecognitionOsd,
+} from './OsdOverlay';
 
 type SheetPageItem = {
 	key: string;
@@ -56,11 +63,15 @@ type SheetPageItem = {
 	height: number;
 	side: string;
 	page_num: number;
+	recognition_osd?: RecognitionOsd | null;
+	selections?: Record<string, string[]>;
+	candidate_number?: string;
 };
 
 type SheetImagesManifest = {
 	pages: SheetPageItem[];
 	objective_boxes: Record<string, {page_index: number; rect: [number, number, number, number]}>;
+	osd_geometry?: OsdGeometry | null;
 };
 
 type LoadedSheetPage = SheetPageItem & {url: string};
@@ -117,6 +128,8 @@ function StudentObjectiveDrawer({
 	const {message} = App.useApp();
 	const [pages, setPages] = useState<LoadedSheetPage[]>([]);
 	const [boxes, setBoxes] = useState<Record<string, {page_index: number; rect: [number, number, number, number]}>>({});
+	const [osdGeometry, setOsdGeometry] = useState<OsdGeometry | null>(null);
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 	const [loadedSubmissionId, setLoadedSubmissionId] = useState('');
 	const [pageIdx, setPageIdx] = useState(0);
 	const [activeQid, setActiveQid] = useState('');
@@ -201,6 +214,7 @@ function StudentObjectiveDrawer({
 				urlsRef.current = loaded.map(p => p.url);
 				setPages(loaded);
 				setBoxes(manifest.objective_boxes || {});
+				setOsdGeometry(manifest.osd_geometry || null);
 				setLoadedSubmissionId(targetSubmissionId);
 			} catch (e) {
 				if (active) {
@@ -399,6 +413,16 @@ function StudentObjectiveDrawer({
 									<Typography.Text strong>原卷扫描图像</Typography.Text>
 								)}
 							<Space size={4}>
+								{currentPage && Boolean(osdGeometry || currentPage.recognition_osd) && (
+									<Button
+										size='small'
+										type={osdEnabled ? 'primary' : 'default'}
+										icon={<RadarChartOutlined />}
+										onClick={toggleOsd}
+									>
+										{osdEnabled ? '隐藏 OSD' : '显示 OSD'}
+									</Button>
+								)}
 								{currentPage && (
 									<Button size='small' icon={<ExpandOutlined />} onClick={() => setFullscreenOpen(true)}>全屏</Button>
 								)}
@@ -460,29 +484,61 @@ function StudentObjectiveDrawer({
 									)
 									: currentPage
 										? (
-											<svg
-												viewBox={`0 0 ${currentPage.width} ${currentPage.height}`}
+											<div
 												style={{
+													position: 'relative',
 													width: '100%',
 													height: '100%',
+													display: 'flex',
+													alignItems: 'center',
+													justifyContent: 'center',
 													transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
 													transformOrigin: 'center center',
 												}}
 											>
-												<image href={currentPage.url} width={currentPage.width} height={currentPage.height} />
-												{highlightBox && (
-													<rect
-														x={Math.max(0, highlightBox[0] - 8)}
-														y={Math.max(0, highlightBox[1] - 6)}
-														width={highlightBox[2] + 16}
-														height={highlightBox[3] + 12}
-														fill='rgba(22, 119, 255, 0.14)'
-														stroke='#1677ff'
-														strokeWidth={6}
-														rx={8}
-													/>
-												)}
-											</svg>
+												<div
+													style={{
+														position: 'relative',
+														maxWidth: '100%',
+														maxHeight: '100%',
+														aspectRatio: `${currentPage.width} / ${currentPage.height}`,
+														height: '100%',
+													}}
+												>
+													<svg
+														viewBox={`0 0 ${currentPage.width} ${currentPage.height}`}
+														style={{
+															display: 'block',
+															width: '100%',
+															height: '100%',
+														}}
+													>
+														<image href={currentPage.url} width={currentPage.width} height={currentPage.height} />
+														{highlightBox && (
+															<rect
+																x={Math.max(0, highlightBox[0] - 8)}
+																y={Math.max(0, highlightBox[1] - 6)}
+																width={highlightBox[2] + 16}
+																height={highlightBox[3] + 12}
+																fill='rgba(22, 119, 255, 0.14)'
+																stroke='#1677ff'
+																strokeWidth={6}
+																rx={8}
+															/>
+														)}
+													</svg>
+													{Boolean(osdGeometry || currentPage.recognition_osd) && (
+														<OsdOverlay
+															enabled={osdEnabled}
+															geometry={osdGeometry}
+															osd={currentPage.recognition_osd}
+															side={currentPage.side}
+															candidateNumber={currentPage.candidate_number || student.candidate_number}
+															selections={draft}
+														/>
+													)}
+												</div>
+											</div>
 										)
 										: (
 											!imgError && <Empty description='暂无原卷扫描页' />
@@ -499,6 +555,11 @@ function StudentObjectiveDrawer({
 								key: p.key || String(idx),
 								label: p.side === 'back' ? `第 ${idx + 1} 面（背面）` : `第 ${idx + 1} 面（正面）`,
 								src: p.url,
+								side: p.side,
+								geometry: osdGeometry,
+								osd: p.recognition_osd,
+								candidateNumber: p.candidate_number || student.candidate_number,
+								selections: draft,
 							}))}
 							onClose={() => setFullscreenOpen(false)}
 						/>

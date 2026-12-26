@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {request, requestBlobWithHeaders, watchChanges} from './api';
+import type {OsdGeometry, RecognitionOsd} from './OsdOverlay';
 
 export type SheetSourceKind = 'original_scan' | 'normalized_sheet' | 'normalized_jpeg';
 
@@ -18,6 +19,8 @@ export type StudentSheetPage = {
 	source_kind?: SheetSourceKind | null;
 	source_label?: string | null;
 	image_url: string;
+	recognition_osd?: RecognitionOsd | null;
+	selections?: Record<string, string[]>;
 };
 
 export type StudentSheetMetadata = {
@@ -38,6 +41,7 @@ export type StudentSheetMetadata = {
 	grade: string;
 	sides: number;
 	pages: StudentSheetPage[];
+	osd_geometry?: OsdGeometry | null;
 };
 
 export const SHEET_SOURCE_LABELS: Record<SheetSourceKind, string> = {

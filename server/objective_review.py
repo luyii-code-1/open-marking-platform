@@ -549,6 +549,9 @@ def _submission_sheet_rows(db, submission_id):
             'project_id': project['id'],
             'side': page.get('side') or ('front' if page_num == 1 else 'back'),
             'page_num': page_num,
+            'recognition_osd': page.get('recognition_osd'),
+            'selections': page.get('selections') or {},
+            'candidate_number': submission.get('candidate_number') or page.get('candidate_number') or '',
         })
     if not rows:
         raise HTTPException(409, '该答卷暂无扫描图像')
@@ -569,23 +572,28 @@ def _submission_sheet_rows(db, submission_id):
         h = max(4, int(region['height'] * 4))
         objective_boxes[q['id']] = {'page_index': p_idx, 'rect': [x, y, w, h]}
 
-    return mode, rows, objective_boxes
+    from .osd import build_osd_geometry
+    return mode, rows, objective_boxes, build_osd_geometry(template)
 
 
 @router.get('/submissions/{submission_id}/sheet-images')
 def submission_sheet_images(submission_id: str, current=Depends(grade_admin)):
     with connect() as db:
-        mode, rows, objective_boxes = _submission_sheet_rows(db, submission_id)
+        mode, rows, objective_boxes, osd_geometry = _submission_sheet_rows(db, submission_id)
     data = manifest_for(mode, rows, f'/submissions/{submission_id}/sheet-source', source_suffix='')
     for page_item, row in zip(data['pages'], rows):
         page_item['side'] = row['side']
         page_item['page_num'] = row['page_num']
+        page_item['recognition_osd'] = row.get('recognition_osd')
+        page_item['selections'] = row.get('selections') or {}
+        page_item['candidate_number'] = row.get('candidate_number') or ''
     data['objective_boxes'] = objective_boxes
+    data['osd_geometry'] = osd_geometry
     return JSONResponse(data, headers={'Cache-Control': 'private, no-store'})
 
 
 @router.get('/submissions/{submission_id}/sheet-source/{index}')
 def submission_sheet_source(submission_id: str, index: int, version: str = '', current=Depends(grade_admin)):
     with connect() as db:
-        _, rows, _ = _submission_sheet_rows(db, submission_id)
+        _, rows, _, _ = _submission_sheet_rows(db, submission_id)
     return proxy_for(rows, index, version)

@@ -17,6 +17,7 @@ import {
 	Tag,
 } from 'antd-mobile';
 import type {Row} from './api';
+import {OsdOverlay, useOsdEnabled} from './OsdOverlay';
 import {
 	beginPinch,
 	canZoomIn,
@@ -57,6 +58,7 @@ export function MobileStudentSheet({
 	const [side, setSide] = useState<'front' | 'back'>('front');
 	const [pageIndex, setPageIndex] = useState(0);
 	const [zoom, setZoom] = useState(1);
+	const [osdEnabled, toggleOsd] = useOsdEnabled();
 	const [pinching, setPinching] = useState(false);
 	const [viewportWidth, setViewportWidth] = useState(0);
 
@@ -406,12 +408,23 @@ export function MobileStudentSheet({
 																		)
 																		: image.blobUrl
 																			? (
-																				<div className={`m-sheet-stage${pinching ? ' is-pinching' : ''}`} style={stageWidthStyle}>
+																				<div className={`m-sheet-stage${pinching ? ' is-pinching' : ''}`} style={{...stageWidthStyle, position: 'relative'}}>
 																					<img
 																						src={image.blobUrl}
 																						alt={`${meta.data.student_name || '学生'}的${side === 'front' ? '正面' : '背面'}答题卡`}
 																						draggable={false}
+																						style={{display: 'block', width: '100%'}}
 																					/>
+																					{Boolean(meta.data?.osd_geometry || activePage.recognition_osd) && (
+																						<OsdOverlay
+																							enabled={osdEnabled}
+																							geometry={meta.data?.osd_geometry}
+																							osd={activePage.recognition_osd}
+																							side={activePage.side}
+																							candidateNumber={meta.data?.candidate_number}
+																							selections={activePage.selections}
+																						/>
+																					)}
 																				</div>
 																			)
 																			: null}
@@ -441,6 +454,17 @@ export function MobileStudentSheet({
 																>
 																	+
 																</button>
+																{Boolean(meta.data?.osd_geometry || activePage.recognition_osd) && (
+																	<button
+																		type='button'
+																		aria-label='切换 OSD 识读层'
+																		aria-pressed={osdEnabled}
+																		onClick={toggleOsd}
+																		style={osdEnabled ? {background: '#1677ff', color: '#ffffff'} : undefined}
+																	>
+																		OSD
+																	</button>
+																)}
 															</div>
 														</div>
 													)}

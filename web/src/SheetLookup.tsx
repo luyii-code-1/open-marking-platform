@@ -64,6 +64,11 @@ function buildSheetPages(sheet: Row | null): LazySheetPage[] {
 		key: p.id || String(idx),
 		label: p.side === 'back' ? '背面' : p.side === 'front' ? '正面' : `第 ${idx + 1} 页`,
 		src: p.image_url,
+		side: p.side,
+		geometry: sheet.osd_geometry,
+		osd: p.recognition_osd,
+		candidateNumber: sheet.candidate_number,
+		selections: p.selections,
 	}));
 }
 

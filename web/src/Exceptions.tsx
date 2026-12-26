@@ -900,6 +900,11 @@ export function Exceptions({
 									label: page.side === 'front' ? '正面' : page.side === 'back' ? '背面' : `第 ${index + 1} 面`,
 									src: page.image_url,
 									badge: page.dual_recognition === 'mismatch' ? '本地/云端识读不一致' : undefined,
+									side: page.side,
+									geometry: details.data?.osd_geometry,
+									osd: page.recognition_osd,
+									candidateNumber: page.candidate_number || scope.candidate_number,
+									selections: page.raw_selections,
 								}))}
 							/>
 						)}
@@ -1187,6 +1192,7 @@ export function Exceptions({
 				title={`答题卡纠错工作台 · ${scope?.student_name || scope?.candidate_number || '未识别准考证'}`}
 				pages={Array.isArray(details.data?.pages) ? details.data.pages : []}
 				objectiveQuestions={Array.isArray(details.data?.objective_questions) ? details.data.objective_questions : []}
+				osdGeometry={details.data?.osd_geometry}
 				initialPageId={item?.page_id || undefined}
 				initialReason={resolution || item?.reason || ''}
 				frozen={isFrozen}
