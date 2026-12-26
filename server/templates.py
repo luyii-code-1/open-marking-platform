@@ -448,7 +448,7 @@ def preview_template(body:dict,page:int=1,current=Depends(user)):
         errors=issues(body)
         if errors:raise HTTPException(422,'；'.join(errors))
     check_assets(body,current)
-    template={**body,'id':body.get('id') or str(uuid4()),'revision':body.get('revision',0),'layout_version':body.get('layout_version',3 if 'external_sheet' in body else 4)}
+    template={**body,'id':body.get('id') or '00000000-0000-4000-8000-000000000000','revision':body.get('revision',0),'layout_version':body.get('layout_version',3 if 'external_sheet' in body else 4)}
     return render_preview(template,page,strict=bool(body.get('external_sheet')))
 
 

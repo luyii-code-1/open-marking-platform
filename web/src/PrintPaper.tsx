@@ -103,6 +103,8 @@ const roundBox = (b: ImageBox): ImageBox => ({
 
 function buildVisualPreviewPayload(t: Template): string {
 	return JSON.stringify({
+		id: t.id,
+		revision: t.revision,
 		name: t.name,
 		subtitle: t.subtitle,
 		font_size: t.font_size,
@@ -2365,7 +2367,6 @@ export function Paper({
 								top: `${(editorBox.y / height) * 100}%`,
 								width: `${(editorBox.w / width) * 100}%`,
 								height: `${(editorBox.h / height) * 100}%`,
-								background: editNote && isOverlayNote(editNote) ? '#ffffff' : 'transparent',
 								zIndex: 4,
 							}}
 							onPointerDown={e => e.stopPropagation()}
