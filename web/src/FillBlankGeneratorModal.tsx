@@ -5,7 +5,6 @@ import {
 	useRef,
 	useState,
 } from 'react';
-import {sanitizeRichHtml} from './sanitizeRichHtml';
 import {
 	ColumnWidthOutlined,
 	DeleteOutlined,
@@ -102,7 +101,20 @@ export function FillBlankGeneratorModal({
 	const [selectedCardId, setSelectedCardId] = useState<string>('');
 	const [dragCard, setDragCard] = useState<{groupId: string; rowId: string; cardId: string} | null>(null);
 	const [dropTarget, setDropTarget] = useState<string | null>(null);
+	const [resizeHud, setResizeHud] = useState<{x: number; y: number; text: string} | null>(null);
+	const [draggingRowId, setDraggingRowId] = useState<string>('');
 	const initialSnapshotRef = useRef<string>('');
+	const pxPerMm = useMemo(() => Math.min(4.2, Math.max(2.6, 780 / Math.max(60, availableWidthMm))), [availableWidthMm]);
+	const sheetWidthPx = Math.round(availableWidthMm * pxPerMm);
+	const rulerTicks = useMemo(() => {
+		const ticks: number[] = [];
+		const step = availableWidthMm > 240 ? 40 : 20;
+		for (let mm = 0; mm <= availableWidthMm; mm += step) {
+			ticks.push(mm);
+		}
+
+		return ticks;
+	}, [availableWidthMm]);
 
 	useEffect(() => {
 		if (open) {
@@ -408,21 +420,63 @@ export function FillBlankGeneratorModal({
 		e.preventDefault();
 		const isGap = card.kind === 'gap';
 		const startX = e.clientX;
-		const startLen = isGap ? (card.lengthMm || 8) : (card.fillEnd ? 36 : (card.lengthMm || 26));
+		const startLen = isGap ? (card.lengthMm || 8) : (card.fillEnd ? Math.min(60, Math.round(availableWidthMm * 0.35)) : (card.lengthMm || 26));
 		const minLen = isGap ? 2 : 8;
+		const maxLen = Math.max(20, Math.round(availableWidthMm - 8));
+		setSelectedCardId(card.id);
+		setResizeHud({x: e.clientX, y: e.clientY, text: `${isGap ? '空白' : '横线'} ${startLen} mm`});
 		const onMove = (ev: PointerEvent) => {
-			const dxMm = (ev.clientX - startX) / 2.2;
-			const nextLen = Math.max(minLen, Math.min(160, Math.round((startLen + dxMm) * 2) / 2));
+			const dxMm = (ev.clientX - startX) / pxPerMm;
+			const nextLen = Math.max(minLen, Math.min(maxLen, Math.round((startLen + dxMm) * 2) / 2));
 			updateCard(card.id, isGap ? {lengthMm: nextLen} : {lengthMm: nextLen, fillEnd: false});
+			setResizeHud({x: ev.clientX, y: ev.clientY, text: `${isGap ? '空白' : '横线'} ${nextLen} mm`});
 		};
 
 		const onUp = () => {
 			window.removeEventListener('pointermove', onMove);
 			window.removeEventListener('pointerup', onUp);
+			window.removeEventListener('pointercancel', onUp);
+			setResizeHud(null);
 		};
 
 		window.addEventListener('pointermove', onMove);
 		window.addEventListener('pointerup', onUp);
+		window.addEventListener('pointercancel', onUp);
+	}
+
+	function startResizeRowHeight(e: React.PointerEvent, groupId: string, row: BlankRow) {
+		e.stopPropagation();
+		e.preventDefault();
+		const startY = e.clientY;
+		const startPt = row.lineHeightPt ?? config.lineHeightPt;
+		const pxPerPt = (pxPerMm * 25.4) / 72;
+		setDraggingRowId(row.id);
+		setResizeHud({x: e.clientX, y: e.clientY, text: `行高 ${startPt} pt · ${((startPt * 25.4) / 72).toFixed(1)} mm`});
+		const onMove = (ev: PointerEvent) => {
+			const deltaPt = (ev.clientY - startY) / Math.max(0.5, pxPerPt);
+			const nextPt = Math.max(12, Math.min(72, Math.round(startPt + deltaPt)));
+			setConfig(prev => ({
+				...prev,
+				groups: prev.groups.map(g =>
+					g.id === groupId
+						? {...g, rows: g.rows.map(r => (r.id === row.id ? {...r, lineHeightPt: nextPt} : r))}
+						: g,
+				),
+			}));
+			setResizeHud({x: ev.clientX, y: ev.clientY, text: `行高 ${nextPt} pt · ${((nextPt * 25.4) / 72).toFixed(1)} mm`});
+		};
+
+		const onUp = () => {
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+			window.removeEventListener('pointercancel', onUp);
+			setDraggingRowId('');
+			setResizeHud(null);
+		};
+
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+		window.addEventListener('pointercancel', onUp);
 	}
 
 	const questionCardsCount = allCards.filter(x => (x.card.kind || 'question') === 'question').length;
@@ -674,10 +728,14 @@ export function FillBlankGeneratorModal({
 
 							{group.rows.map((row, rIdx) => {
 								const isOver = dropTarget === row.id;
+								const rowPt = row.lineHeightPt ?? config.lineHeightPt;
+								const rowHeightPx = Math.max(30, Math.round((rowPt * 25.4 / 72) * pxPerMm));
+								const isRowResizing = draggingRowId === row.id;
 								return (
 									<div
 										key={row.id}
-										className={`fill-tree-row${isOver ? ' is-drop-over' : ''}`}
+										className={`fill-visual-row${isOver ? ' is-drop-over' : ''}${isRowResizing ? ' is-resizing' : ''}`}
+										style={{minHeight: rowHeightPx}}
 										onDragOver={e => {
 											e.preventDefault();
 											if (dropTarget !== row.id) {
@@ -690,22 +748,26 @@ export function FillBlankGeneratorModal({
 											moveCard(group.id, row.id);
 										}}
 									>
-										<div className='fill-tree-row-flow'>
+										<div className='fill-visual-row-canvas' style={{width: sheetWidthPx, maxWidth: '100%'}}>
 											{config.mode === 'hierarchical' && (
 												rIdx === 0
-													? <span className='fill-tree-prefix'>{group.titlePrefix}</span>
+													? <span className='fill-visual-prefix' style={{fontSize: `${baseFontSize}pt`}}>{group.titlePrefix}</span>
 													: config.hangIndent && <span className='fill-tree-row-indent' title='自动悬挂缩进' />
 											)}
 											{row.cards.map(card => {
 												const kind = card.kind || 'question';
 												const cardLabel = labels.get(card.id) || '';
 												const isSel = selectedEntry?.card.id === card.id;
-												const barPx = Math.max(kind === 'gap' ? 14 : 24, Math.min(220, Math.round((card.lengthMm || (kind === 'gap' ? 8 : 26)) * 2.1)));
+												const visualPx = Math.max(
+													kind === 'gap' ? 12 : 24,
+													Math.round((card.lengthMm || (kind === 'gap' ? 8 : 26)) * pxPerMm),
+												);
 												return (
 													<Fragment key={card.id}>
 														<div
 															draggable
-															className={`fill-blank-card is-kind-${kind}${isSel ? ' is-selected' : ''}`}
+															className={`fill-visual-card is-kind-${kind}${isSel ? ' is-selected' : ''}${card.fillEnd ? ' is-fill-end' : ''}`}
+															style={{fontSize: `${baseFontSize}pt`}}
 															onClick={() => setSelectedCardId(card.id)}
 															onDragStart={e => {
 																e.stopPropagation();
@@ -722,16 +784,16 @@ export function FillBlankGeneratorModal({
 																moveCard(group.id, row.id, card.id);
 															}}
 														>
-															<HolderOutlined style={{fontSize: 11, color: '#94a3b8'}} />
+															<HolderOutlined className='fill-visual-drag-grip' />
 															{kind === 'gap'
 																? (
 																	<>
-																		<ColumnWidthOutlined style={{fontSize: 11, color: '#0891b2'}} />
-																		<span className='fill-blank-card-label' style={{color: '#0e7490'}}>空白 {card.lengthMm || 8}mm</span>
-																		<span className='fill-blank-card-gap-bar' style={{width: barPx}} />
-																		<Tooltip title={`左右拖动调节空白占位宽度（当前 ${card.lengthMm || 8} mm）`}>
+																		<span className='fill-visual-gap-bar' style={{width: visualPx}}>
+																			<span>{card.lengthMm || 8}mm</span>
+																		</span>
+																		<Tooltip title={`左右拖动调节空白宽度（${card.lengthMm || 8} mm）`}>
 																			<span
-																				className='fill-blank-card-handle'
+																				className='fill-visual-handle'
 																				onPointerDown={e => startResizeCardWidth(e, card)}
 																			/>
 																		</Tooltip>
@@ -739,34 +801,32 @@ export function FillBlankGeneratorModal({
 																)
 																: kind === 'text'
 																	? (
-																		<>
-																			<Tag color='geekblue' style={{
-																				marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px',
-																			}}>文字</Tag>
-																			<span className='fill-blank-card-label'>{card.text || '（空文字）'}</span>
-																		</>
+																		<span className='fill-visual-text'>{card.text || '（空文字）'}</span>
 																	)
 																	: (
 																		<>
-																			{kind === 'line' && (
-																				<Tag color='default' style={{
-																					marginInlineEnd: 0, fontSize: 10.5, paddingInline: 4, lineHeight: '16px',
-																				}}>纯横线</Tag>
+																			{(cardLabel || card.prefixText) && (
+																				<span className='fill-visual-label'>
+																					{cardLabel}{card.prefixText}
+																				</span>
 																			)}
-																			<span className='fill-blank-card-label'>
-																				{cardLabel}{card.prefixText}
+																			<span
+																				className={`fill-visual-underline${card.fillEnd ? ' is-end' : ''}`}
+																				style={card.fillEnd ? undefined : {width: visualPx}}
+																			>
+																				<span className='fill-visual-len-tag'>
+																					{card.fillEnd ? '铺满行末' : `${card.lengthMm}mm`}
+																				</span>
 																			</span>
-																			<Tooltip title={card.fillEnd ? '当前铺满行末；点击选中可在下方取消或设固定毫米长度' : `横线长 ${card.lengthMm} mm；左右拖动右侧手柄或点击选中修改长度`}>
+																			{card.suffixText && <span className='fill-visual-label'>{card.suffixText}</span>}
+																			<Tooltip title={`左右拖动调整横线长度，双击切换「铺满行末」（当前 ${card.fillEnd ? '铺满行末' : `${card.lengthMm} mm`}）`}>
 																				<span
-																					className={`fill-blank-card-line${card.fillEnd ? ' is-end' : ''}`}
-																					style={card.fillEnd ? undefined : {width: barPx}}
-																				/>
-																			</Tooltip>
-																			{card.suffixText && <span className='fill-blank-card-label'>{card.suffixText}</span>}
-																			<Tooltip title={`左右拖动调整横线长度（当前 ${card.fillEnd ? '铺满行末' : `${card.lengthMm} mm`}）`}>
-																				<span
-																					className='fill-blank-card-handle'
+																					className='fill-visual-handle'
 																					onPointerDown={e => startResizeCardWidth(e, card)}
+																					onDoubleClick={e => {
+																						e.stopPropagation();
+																						updateCard(card.id, {fillEnd: !card.fillEnd});
+																					}}
 																				/>
 																			</Tooltip>
 																		</>
@@ -775,7 +835,7 @@ export function FillBlankGeneratorModal({
 													</Fragment>
 												);
 											})}
-											<Tooltip title='在此行添加题目、纯文字、纯横线或空白占位'>
+											<div className='fill-visual-row-quick'>
 												<Dropdown
 													trigger={['click']}
 													menu={{
@@ -783,7 +843,7 @@ export function FillBlankGeneratorModal({
 															{key: 'question', icon: <LineOutlined />, label: '题目（题号 + 横线）'},
 															{key: 'text', icon: <FontSizeOutlined />, label: '纯文字'},
 															{key: 'line', icon: <MinusOutlined />, label: '纯横线（不占题号）'},
-															{key: 'gap', icon: <ColumnWidthOutlined />, label: '空白占位卡片（可拖动调节间距）'},
+															{key: 'gap', icon: <ColumnWidthOutlined />, label: '空白占位'},
 														],
 														onClick: ({key}) => addCardToRow(group.id, row.id, key as BlankCardKind),
 													}}
@@ -791,64 +851,40 @@ export function FillBlankGeneratorModal({
 													<button
 														type='button'
 														className='fill-tree-add-card'
-														aria-label='在此行添加题目、文字、纯横线或空白占位'
+														title='添加题目、文字、纯横线或空白'
+														aria-label='添加项'
 													>
 														<PlusOutlined />
 													</button>
 												</Dropdown>
-											</Tooltip>
-											<Tooltip title='快捷在行末添加一张可拖动、可调节宽度的空白占位卡片'>
 												<button
 													type='button'
 													className='fill-tree-add-card'
-													style={{borderColor: '#06b6d4', color: '#0e7490', background: '#ecfeff'}}
-													onClick={() => addCardToRow(group.id, row.id, 'gap')}
+													title='在此行正下方插入新行'
+													onClick={() => insertRowAfter(group.id, row.id)}
 												>
-													<ColumnWidthOutlined />
-													<span>空白</span>
+													+ 行
 												</button>
-											</Tooltip>
+												{group.rows.length > 1 && (
+													<button
+														type='button'
+														className='fill-tree-add-card is-danger'
+														title='删除本行'
+														onClick={() => removeRow(group.id, row.id)}
+													>
+														<DeleteOutlined />
+													</button>
+												)}
+											</div>
 										</div>
-										<div className='fill-gen-row-ctrl'>
-											<Tooltip title='单独调整这一行的行高（pt），默认跟随全局行距'>
-												<span className='fill-gen-row-leading'>
-													<span>行高</span>
-													<InputNumber
-														size='small'
-														min={12}
-														max={72}
-														style={{width: 78}}
-														addonAfter='pt'
-														aria-label='本行行高'
-														value={row.lineHeightPt ?? config.lineHeightPt}
-														onChange={v => {
-															if (v === null) {
-																return;
-															}
-
-															setConfig(prev => ({
-																...prev,
-																groups: prev.groups.map(g =>
-																	g.id === group.id
-																		? {...g, rows: g.rows.map(r => (r.id === row.id ? {...r, lineHeightPt: v} : r))}
-																		: g,
-																),
-															}));
-														}}
-													/>
-												</span>
-											</Tooltip>
-											<Tooltip title='在此行正下方插入新行'>
-												<Button size='small' onClick={() => insertRowAfter(group.id, row.id)}>
-													+ 插行
-												</Button>
-											</Tooltip>
-											{group.rows.length > 1 && (
-												<Tooltip title='删除本行'>
-													<Button size='small' type='text' danger icon={<DeleteOutlined />} onClick={() => removeRow(group.id, row.id)} />
-												</Tooltip>
-											)}
-										</div>
+										<Tooltip title={`上下拖动此高低线调节本行行高（当前 ${rowPt} pt · ${((rowPt * 25.4) / 72).toFixed(1)} mm）`}>
+											<div
+												className='fill-visual-leading-bar'
+												onPointerDown={e => startResizeRowHeight(e, group.id, row)}
+											>
+												<span className='fill-visual-leading-pill'>{rowPt}pt</span>
+											</div>
+										</Tooltip>
 									</div>
 								);
 							})}
@@ -1001,17 +1037,23 @@ export function FillBlankGeneratorModal({
 					);
 				})()}
 
-				<div className='fill-gen-preview-wrap'>
-					<div className='fill-gen-preview-head'>
-						<Text strong style={{fontSize: 12}}>纸面实时排版预览（约 {approxHeightMm} mm）</Text>
-						<Text type='secondary' style={{fontSize: 11.5}}>宽 {Math.round(availableWidthMm)} mm</Text>
+				<div className='fill-visual-sheet-meta'>
+					<div className='fill-visual-ruler' style={{width: sheetWidthPx, maxWidth: '100%'}}>
+						{rulerTicks.map(mm => (
+							<span key={mm} className='fill-visual-ruler-tick' style={{left: `${(mm / availableWidthMm) * 100}%`}}>
+								{mm}
+							</span>
+						))}
 					</div>
-					<div
-						className='fill-gen-preview-sheet rich-editor'
-						style={{width: Math.min(1040, Math.round((availableWidthMm * 96) / 25.4)), maxWidth: '100%', fontSize: `${baseFontSize}pt`}}
-						dangerouslySetInnerHTML={{__html: sanitizeRichHtml(html) || '<p style="color:#94a3b8">请添加填空卡片</p>'}}
-					/>
+					<Text type='secondary' style={{fontSize: 11.5}}>
+						纸面宽 {Math.round(availableWidthMm)} mm · 预计高约 {approxHeightMm} mm · 直接拖动卡片排序、拖右端柄调宽度、拖行底虚线调行高
+					</Text>
 				</div>
+				{resizeHud && (
+					<div className='rich-leading-drag-badge' style={{left: resizeHud.x + 14, top: resizeHud.y - 14}}>
+						{resizeHud.text}
+					</div>
+				)}
 			</div>
 		</Modal>
 	);

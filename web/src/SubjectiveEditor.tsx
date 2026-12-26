@@ -10,6 +10,7 @@ import {
 	RightOutlined,
 	SettingOutlined,
 	TableOutlined,
+	ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
 	App,
@@ -43,9 +44,12 @@ import {
 	createFreshSubjectiveRegion,
 	initialSubjectiveRegion,
 	resolveRegionConfig,
+	subjectiveInsetXMm,
 	syncSubjectiveQuestionHeights,
+	templateFontSizePt,
 } from './sheetRegions';
 import {SubjectiveGroupBar} from './SubjectiveGroupModal';
+import {FillBlankGeneratorModal} from './FillBlankGeneratorModal';
 
 const {Text} = Typography;
 
@@ -95,6 +99,7 @@ export function SubjectiveEditor({
 	const [batchPoints, setBatchPoints] = useState<number | null>(10);
 	const [searchText, setSearchText] = useState('');
 	const [expandedSpIds, setExpandedSpIds] = useState<Record<string, boolean>>({});
+	const [fillGenTarget, setFillGenTarget] = useState<{q: Question; rIdx: number} | null>(null);
 
 	const subjective = useMemo(
 		() => template.questions.filter(q => q.type === 'subjective').sort((a, b) => compareQuestionNumbers(a.number, b.number)),
@@ -623,6 +628,16 @@ export function SubjectiveEditor({
 																			<div className='subj-region-actions'>
 																				<Button
 																					size='small'
+																					type='primary'
+																					ghost
+																					icon={<ThunderboltOutlined />}
+																					disabled={readOnly}
+																					onClick={() => setFillGenTarget({q, rIdx})}
+																				>
+																					可视化填空排版
+																				</Button>
+																				<Button
+																					size='small'
 																					icon={<EditOutlined />}
 																					disabled={readOnly}
 																					onClick={() => onEditRegionText(q.id, rIdx)}
@@ -747,6 +762,36 @@ export function SubjectiveEditor({
 						})}
 					</div>
 				)}
+			{fillGenTarget && (() => {
+				const targetQ = template.questions.find(item => item.id === fillGenTarget.q.id) || fillGenTarget.q;
+				const targetReg = targetQ.regions[fillGenTarget.rIdx];
+				const inset = subjectiveInsetXMm(template);
+				const availW = targetReg ? Math.max(40, targetReg.width - (inset * 2)) : 180;
+				const targetFontPt = templateFontSizePt(template, 'subjective');
+				const currentRcfg = targetReg ? resolveRegionConfig(targetQ, targetReg, fillGenTarget.rIdx) : null;
+				return (
+					<FillBlankGeneratorModal
+						open
+						baseFontSize={targetFontPt}
+						availableWidthMm={availW}
+						question={targetQ}
+						onCancel={() => setFillGenTarget(null)}
+						onApply={(generatedHtml, mode) => {
+							const existing = currentRcfg?.content_html || '';
+							const nextHtml = mode === 'replace' || !existing.trim()
+								? generatedHtml
+								: `${existing}${generatedHtml}`;
+							patchRegion(targetQ, fillGenTarget.rIdx, {
+								style: 'rich',
+								line_fill: false,
+								content_html: nextHtml,
+							});
+							setFillGenTarget(null);
+							message.success(mode === 'replace' ? '已应用可视化填空排版' : '已插入可视化填空排版');
+						}}
+					/>
+				);
+			})()}
 		</div>
 	);
 }

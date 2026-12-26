@@ -486,6 +486,8 @@ export function RichEditor({
 	const [autoContinue, setAutoContinue] = useState(true);
 	const [autoCleanPaste, setAutoCleanPaste] = useState(true);
 	const [fillGenOpen, setFillGenOpen] = useState(false);
+	const [leadingDragBadge, setLeadingDragBadge] = useState<{x: number; y: number; pt: number} | null>(null);
+	const leadingDragActiveRef = useRef(false);
 	const [groupPrompt, setGroupPrompt] = useState<{
 		numbers: QuestionNumber[];
 		majorNumbers: QuestionNumber[];
@@ -2480,9 +2482,96 @@ export function RichEditor({
 						}
 					}
 				}}
+				onPointerMove={event => {
+					if (readOnly || leadingDragActiveRef.current || !editor.current) {
+						return;
+					}
+
+					const root = editor.current;
+					const blocks = root.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6');
+					let hit: HTMLElement | null = null;
+					let bestDist = 7;
+					for (const el of Array.from(blocks)) {
+						if (el === root || el.closest('table')) {
+							continue;
+						}
+
+						const dist = Math.abs(event.clientY - el.getBoundingClientRect().bottom);
+						if (dist <= bestDist) {
+							bestDist = dist;
+							hit = el;
+						}
+					}
+
+					root.style.cursor = hit ? 'ns-resize' : '';
+				}}
+				onPointerLeave={() => {
+					if (!leadingDragActiveRef.current && editor.current) {
+						editor.current.style.cursor = '';
+					}
+				}}
 				onPointerDown={event => {
 					if (readOnly) {
 						return;
+					}
+
+					if (editor.current) {
+						const root = editor.current;
+						const blocks = root.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6');
+						let hitBlock: HTMLElement | null = null;
+						let bestDist = 7;
+						for (const el of Array.from(blocks)) {
+							if (el === root || el.closest('table')) {
+								continue;
+							}
+
+							const dist = Math.abs(event.clientY - el.getBoundingClientRect().bottom);
+							if (dist <= bestDist) {
+								bestDist = dist;
+								hitBlock = el;
+							}
+						}
+
+						if (hitBlock) {
+							event.preventDefault();
+							event.stopPropagation();
+							const rootRect = root.getBoundingClientRect();
+							const scaleY = root.offsetHeight > 0 ? rootRect.height / root.offsetHeight : 1;
+							const rawAttr = Number.parseFloat(hitBlock.getAttribute('data-line-leading') || '');
+							const computedPx = Number.parseFloat(getComputedStyle(hitBlock).lineHeight);
+							const startPt = Number.isFinite(rawAttr) && rawAttr >= 10
+								? rawAttr
+								: (Number.isFinite(computedPx) && computedPx > 0 ? Math.round((computedPx * 72) / 96) : Math.max(18, baseFontSize + 6));
+							const startY = event.clientY;
+							let latestPt = Math.max(10, Math.min(72, Math.round(startPt)));
+							leadingDragActiveRef.current = true;
+							hitBlock.classList.add('is-leading-dragging');
+							setLeadingDragBadge({x: event.clientX, y: event.clientY, pt: latestPt});
+
+							const onMove = (ev: PointerEvent) => {
+								const deltaPt = ((ev.clientY - startY) / Math.max(0.1, scaleY)) * (72 / 96);
+								latestPt = Math.max(10, Math.min(72, Math.round(startPt + deltaPt)));
+								hitBlock.setAttribute('data-line-leading', String(latestPt));
+								hitBlock.style.lineHeight = `${latestPt}pt`;
+								setLeadingDragBadge({x: ev.clientX, y: ev.clientY, pt: latestPt});
+							};
+
+							const onUp = () => {
+								window.removeEventListener('pointermove', onMove);
+								window.removeEventListener('pointerup', onUp);
+								window.removeEventListener('pointercancel', onUp);
+								leadingDragActiveRef.current = false;
+								hitBlock.classList.remove('is-leading-dragging');
+								root.style.cursor = '';
+								setLeadingDragBadge(null);
+								changed('format', true);
+							};
+
+							window.addEventListener('pointermove', onMove);
+							window.addEventListener('pointerup', onUp);
+							window.addEventListener('pointercancel', onUp);
+							return;
+						}
 					}
 
 					const line = (event.target as Element).closest<HTMLElement>('[data-answer-line]');
@@ -2672,6 +2761,15 @@ export function RichEditor({
 					}
 				}}
 			/>
+			{leadingDragBadge && createPortal(
+				<div
+					className='rich-leading-drag-badge'
+					style={{left: leadingDragBadge.x + 14, top: leadingDragBadge.y - 14}}
+				>
+					行高 {leadingDragBadge.pt} pt · {((leadingDragBadge.pt * 25.4) / 72).toFixed(1)} mm
+				</div>,
+				document.body,
+			)}
 			{fillGenOpen && (
 				<FillBlankGeneratorModal
 					open={fillGenOpen}
