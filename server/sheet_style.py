@@ -112,7 +112,7 @@ def draw_shared_choice_frames(canvas, template, page, height, columns, width, fo
 
     canvas.saveState()
     canvas.setStrokeGray(0)
-    canvas.setLineWidth(.18 * mm)
+    canvas.setLineWidth(.20 * mm)
     for regions in groups.values():
         for left, top, right, bottom in _shared_choice_blocks(regions, obstacles):
             canvas.rect(left * mm, (height - bottom) * mm, (right - left) * mm, (bottom - top) * mm)
@@ -134,7 +134,7 @@ def draw_choice_frames(canvas,template,page,height,columns,width):
 
     canvas.saveState()
     canvas.setStrokeGray(.15)
-    canvas.setLineWidth(.18*mm)
+    canvas.setLineWidth(.20*mm)
     obstacles=[r for q in template.get('questions',[]) for r in q.get('regions',[]) if r['page']==page]
     obstacles.extend(r for r in template.get('print_notes',[]) if r['page']==page and r.get('overlay') is False)
     obstacles.extend(r for r in template.get('forbidden_regions',[]) if r['page']==page)

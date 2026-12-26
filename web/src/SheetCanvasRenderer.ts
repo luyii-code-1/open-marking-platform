@@ -837,14 +837,33 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
 	const usesCandidate = !(template.statistics_layout === 1 && template.candidate_enabled === false);
 	if (usesCandidate) {
 		const count = Math.max(1, Math.min(11, template.candidate_length || 9));
-		if (printStyleEnabled(template)) {
-			const hdr = headerGeometry(template);
-			ctx.lineWidth = 0.18;
-			ctx.strokeRect(hdr.left, hdr.top, hdr.right - hdr.left, hdr.bottom - hdr.top);
-			drawCrispText(ctx, '准考证号', (hdr.left + hdr.right) / 2, 41, 8 * PT_TO_MM, 400, sans, 'center');
-		} else {
-			drawCrispText(ctx, '准考证号：', 15, 46, 9 * PT_TO_MM, 400, sans);
+		const styled = printStyleEnabled(template);
+		const tableLeft = 15;
+		const tableRight = 15 + (count * 6);
+		const tableW = tableRight - tableLeft;
+		const hdr = styled ? headerGeometry(template) : null;
+		const top = hdr ? hdr.top : (stdNotices || template.statistics_layout === 1 ? 35 : 41);
+		const bottom = hdr ? hdr.bottom : 94;
+		const titleBottom = top === 35 ? 43 : 47;
+		const writeBottom = top === 35 ? 52 : 53;
+
+		ctx.lineWidth = 0.2;
+		ctx.strokeRect(tableLeft, top, tableW, bottom - top);
+		ctx.beginPath();
+		ctx.moveTo(tableLeft, titleBottom);
+		ctx.lineTo(tableRight, titleBottom);
+		ctx.moveTo(tableLeft, writeBottom);
+		ctx.lineTo(tableRight, writeBottom);
+		for (let col = 1; col < count; col++) {
+			const vx = tableLeft + (col * 6);
+			ctx.moveTo(vx, titleBottom);
+			ctx.lineTo(vx, bottom);
 		}
+
+		ctx.stroke();
+
+		const titlePt = (titleBottom - top) >= 7.5 ? 8.5 : 7.5;
+		drawCrispText(ctx, '考号', (tableLeft + tableRight) / 2, (top + titleBottom) / 2, titlePt * PT_TO_MM, 400, sans, 'center', 'middle', Math.max(4, tableW - 1.5));
 
 		if (!stdNotices && template.statistics_layout !== 1) {
 			const [ax, ay] = absentPosition(template);
@@ -854,15 +873,26 @@ function drawHeaderPanel(ctx: CanvasRenderingContext2D, template: Template, page
 			drawCrispText(ctx, '由监考教师填涂', ax - 24, 51, 7 * PT_TO_MM, 400, sans);
 		}
 
-		const writeH = printStyleEnabled(template) ? 4 : 5;
-		ctx.lineWidth = 0.2;
+		ctx.lineWidth = 0.18;
+		const halfW = 1.65;
+		const hook = 0.45;
+		const halfH = 1.15;
 		for (let col = 0; col < count; col++) {
 			const x = 18 + (col * 6);
-			ctx.strokeRect(x - 2, 54 - writeH, 4, writeH);
 			for (let digit = 0; digit < 10; digit++) {
 				const y = 57 + (digit * 3.5);
-				ctx.strokeRect(x - 1.6, y - 1.2, 3.2, 2.4);
-				drawCrispText(ctx, String(digit), x, y + 0.05, 5 * PT_TO_MM, 400, 'Helvetica, Arial, sans-serif', 'center', 'middle');
+				ctx.beginPath();
+				for (const dir of [-1, 1]) {
+					const edge = x + (dir * halfW);
+					const inner = edge - (dir * hook);
+					ctx.moveTo(inner, y - halfH);
+					ctx.lineTo(edge, y - halfH);
+					ctx.lineTo(edge, y + halfH);
+					ctx.lineTo(inner, y + halfH);
+				}
+
+				ctx.stroke();
+				drawCrispText(ctx, String(digit), x, y + 0.05, 5.8 * PT_TO_MM, 400, 'Helvetica, Arial, sans-serif', 'center', 'middle');
 			}
 		}
 	}

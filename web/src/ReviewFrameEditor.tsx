@@ -117,40 +117,58 @@ export function ReviewFrameEditor({template, question, onSave, onClose}: {
 				? <Alert type='error' message={error}/>
 				: !image
 					? <Spin/>
-					: <svg viewBox={`0 0 ${width} ${height}`} style={{
-						display: 'block', width: '100%', height: 'min(56vh, 540px)', touchAction: 'none', cursor: 'crosshair',
-					}}
-					aria-label={sideName(page) + '阅卷显示框'}
-					onPointerDown={e => {
-						if (!e.isPrimary || e.button !== 0) {
-							return;
-						}
+					: <div style={{
+						position: 'relative',
+						width: '100%',
+						maxWidth: `calc(min(56vh, 540px) * ${width} / ${height})`,
+						aspectRatio: `${width} / ${height}`,
+						margin: '0 auto',
+						background: '#ffffff',
+					}}>
+						<img
+							src={image}
+							alt=''
+							aria-hidden='true'
+							draggable={false}
+							decoding='sync'
+							style={{
+								display: 'block', width: '100%', height: '100%', pointerEvents: 'none', userSelect: 'none',
+							}}
+						/>
+						<svg viewBox={`0 0 ${width} ${height}`} style={{
+							position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%', touchAction: 'none', cursor: 'crosshair',
+						}}
+						aria-label={sideName(page) + '阅卷显示框'}
+						onPointerDown={e => {
+							if (!e.isPrimary || e.button !== 0) {
+								return;
+							}
 
-						start.current = point(e);
-						e.currentTarget.setPointerCapture(e.pointerId);
-					}}
-					onPointerMove={e => {
-						if (e.isPrimary && start.current) {
-							setDraft(rectangle(start.current, point(e)));
-						}
-					}}
-					onPointerUp={e => {
-						if (!e.isPrimary || !start.current) {
-							return;
-						}
+							start.current = point(e);
+							e.currentTarget.setPointerCapture(e.pointerId);
+						}}
+						onPointerMove={e => {
+							if (e.isPrimary && start.current) {
+								setDraft(rectangle(start.current, point(e)));
+							}
+						}}
+						onPointerUp={e => {
+							if (!e.isPrimary || !start.current) {
+								return;
+							}
 
-						const next = rectangle(start.current, point(e));
-						if (next.width >= 1 && next.height >= 1) {
-							replace(next);
-						}
+							const next = rectangle(start.current, point(e));
+							if (next.width >= 1 && next.height >= 1) {
+								replace(next);
+							}
 
-						end();
-					}} onPointerCancel={end}>
-						<image href={image} width={width} height={height}/>
-						{others.map((r, i) => <rect key={i} x={r.x} y={r.y} width={r.width} height={r.height} fill='white'/>)}
-						<path fill='#17212e' opacity='.18' fillRule='evenodd' d={`M0 0h${width}v${height}H0z M${box.x} ${box.y}h${box.width}v${box.height}h-${box.width}z`}/>
-						<rect x={box.x} y={box.y} width={box.width} height={box.height} fill='none' stroke='#0866ff' strokeWidth='.7'/>
-					</svg>}
+							end();
+						}} onPointerCancel={end}>
+
+							{others.map((r, i) => <rect key={i} x={r.x} y={r.y} width={r.width} height={r.height} fill='white'/>)}
+							<path fill='#17212e' opacity='.18' fillRule='evenodd' d={`M0 0h${width}v${height}H0z M${box.x} ${box.y}h${box.width}v${box.height}h-${box.width}z`}/>
+							<rect x={box.x} y={box.y} width={box.width} height={box.height} fill='none' stroke='#0866ff' strokeWidth='.7'/>
+						</svg></div>}
 		</Space>
 	</Modal>;
 }

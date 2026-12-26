@@ -278,7 +278,7 @@ def test_statistics_reuses_exam_roster_and_scanner(monkeypatch, tmp_path, mode, 
                 text = subprocess.check_output([text_reader, '-enc', 'UTF-8', str(filename), '-']).decode()
                 assert '姓名' in text and '班级' in text
                 assert '考场' not in text and '缺考' not in text
-                assert ('准考证号' in text) == candidate_enabled
+                assert ('考号' in text) == candidate_enabled
             subprocess.run([renderer, '-scale-to-x', '840', '-scale-to-y', '1188', '-gray', '-png',
                             str(filename), str(tmp_path / 'card')], check=True)
             image = cv2.imread(str(tmp_path / 'card-1.png'), cv2.IMREAD_GRAYSCALE)

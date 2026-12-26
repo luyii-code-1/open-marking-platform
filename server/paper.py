@@ -469,6 +469,97 @@ def _draw_header_note(
     return len(extra_lines) * HEADER_LINE_STEP
 
 
+def _draw_candidate_grid(c, template, h, *, standard_notices):
+    """Draw exam number ('考号') table with connected handwriting cells, column dividers, and [0]-[9] brackets."""
+    count = int(template.get('candidate_length', 8))
+    if count <= 0:
+        return
+    styled = sheet_style.enabled(template)
+    lv = template.get('layout_version', 1)
+    table_left = 15.0
+    table_right = 15.0 + count * 6.0
+    table_width = table_right - table_left
+    if styled:
+        header = sheet_style.header_geometry(template)
+        top = float(header['top'])
+        bottom = float(header['bottom'])
+        title_bottom = 43.0
+        write_bottom = 52.0
+    elif standard_notices or template.get('statistics_layout') == 1:
+        top = 35.0
+        bottom = 94.0
+        title_bottom = 43.0
+        write_bottom = 52.0
+    else:
+        top = 41.0
+        bottom = 94.0
+        title_bottom = 47.0
+        write_bottom = 53.0
+
+    c.saveState()
+    c.setStrokeGray(0)
+    c.setFillGray(0)
+    c.setLineWidth(.20 * mm)
+    # Draw outer frame, header/handwriting dividers, and vertical column lines exactly once.
+    c.rect(table_left * mm, (h - bottom) * mm, table_width * mm, (bottom - top) * mm)
+    c.line(table_left * mm, (h - title_bottom) * mm, table_right * mm, (h - title_bottom) * mm)
+    c.line(table_left * mm, (h - write_bottom) * mm, table_right * mm, (h - write_bottom) * mm)
+    for col in range(1, count):
+        vx = table_left + col * 6.0
+        c.line(vx * mm, (h - title_bottom) * mm, vx * mm, (h - bottom) * mm)
+
+    title_text = '考号'
+    base_title_pt = 8.5 if (title_bottom - top) >= 7.5 else 7.5
+    title_w_mm = max(1.0, pdfmetrics.stringWidth(title_text, FONT, base_title_pt) / mm)
+    title_pt = min(base_title_pt, base_title_pt * max(4.0, table_width - 1.5) / title_w_mm)
+    title_center_y = (top + title_bottom) / 2.0
+    title_baseline_y = title_center_y + (title_pt * 25.4 / 72.0) * 0.36
+    c.setFont(FONT, title_pt)
+    c.drawCentredString(((table_left + table_right) / 2.0) * mm, (h - title_baseline_y) * mm, title_text)
+
+    # Preserve exact OMR digit centers at (18 + col * 6, 57 + digit * 3.5) mm.
+    c.setLineWidth(.18 * mm)
+    half_w = 1.65
+    hook = 0.45
+    half_h = 1.15
+    for col in range(count):
+        x = 18.0 + col * 6.0
+        for digit in range(10):
+            y = 57.0 + digit * 3.5
+            for direction in (-1, 1):
+                edge = x + direction * half_w
+                inner = edge - direction * hook
+                path = c.beginPath()
+                path.moveTo(inner * mm, (h - y + half_h) * mm)
+                path.lineTo(edge * mm, (h - y + half_h) * mm)
+                path.lineTo(edge * mm, (h - y - half_h) * mm)
+                path.lineTo(inner * mm, (h - y - half_h) * mm)
+                c.drawPath(path)
+            c.setFont('Helvetica', 5.8)
+            c.drawCentredString(x * mm, (h - y - 0.73) * mm, str(digit))
+    c.restoreState()
+
+    if lv >= 2:
+        ax, ay = absent_position(template)
+        if not standard_notices and template.get('statistics_layout') != 1:
+            c.saveState()
+            c.setStrokeGray(0)
+            c.setFillGray(0)
+            c.setLineWidth(.20 * mm)
+            c.setFont(FONT, 8 if standard_notices else 9)
+            c.drawString((ax - 23) * mm, (h - 46) * mm, '缺考标记：')
+            c.rect((ax - 2) * mm, (h - ay - 1.5) * mm, 4 * mm, 3 * mm)
+            c.setFont(FONT, 7)
+            c.drawString((ax - 24) * mm, (h - 51) * mm, '由监考教师填涂')
+            c.restoreState()
+    else:
+        c.saveState()
+        c.setFillGray(0)
+        c.setFont(FONT, 9)
+        c.drawString(max(table_right + 4.0, 65.0) * mm, (h - 46) * mm, '缺考标记：□（由监考教师填写）')
+        c.restoreState()
+
+
 def _draw_export_stamp(c, page_w_mm, stamp_text, *, v4=False):
     """Draw a compact export version stamp inside the bottom margin outside all fiducials and code bars."""
     text = str(stamp_text or '').strip()
@@ -635,33 +726,8 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                     c.line(x+7*mm,baseline-1,x+field_width-2*mm,baseline-1)
             else:c.drawString(15*mm,baseline,'姓名：____________  班级：____________  考场：____________')
             candidate = statistics_sheet.uses_candidate_number(template)
-            if candidate and template.get('layout_version',1)>=2:
-                if sheet_style.enabled(template):
-                    header=sheet_style.header_geometry(template)
-                    c.saveState();c.setLineWidth(.20*mm)
-                    c.rect(header['left']*mm,(h-header['bottom'])*mm,(header['right']-header['left'])*mm,(header['bottom']-header['top'])*mm)
-                    c.setFont(FONT,8);c.drawCentredString((header['left']+header['right'])*mm/2,(h-41)*mm,'准考证号')
-                    c.restoreState()
-                else:c.drawString(15*mm,(h-46)*mm,'准考证号：')
-                ax,ay=absent_position(template)
-                if not standard_notices and template.get('statistics_layout') != 1:
-                    c.saveState();c.setLineWidth(.20*mm)
-                    c.drawString((ax-23)*mm,(h-46)*mm,'缺考标记：')
-                    c.rect((ax-2)*mm,(h-ay-1.5)*mm,4*mm,3*mm)
-                    c.setFont(FONT,7);c.drawString((ax-24)*mm,(h-51)*mm,'由监考教师填涂')
-                    c.restoreState()
-            elif candidate:
-                c.drawString(15*mm,(h-46)*mm,'准考证号：                       缺考标记：□（由监考教师填写）')
             if candidate:
-                c.saveState();c.setLineWidth(.20*mm)
-                for column in range(int(template.get('candidate_length',8))):
-                    x=18+column*6
-                    c.rect((x-2)*mm,(h-54)*mm,4*mm,(4 if sheet_style.enabled(template) else 5)*mm)
-                    for digit in range(10):
-                        y=57+digit*3.5
-                        c.rect((x-1.6)*mm,(h-y-1.2)*mm,3.2*mm,2.4*mm)
-                        c.setFont('Helvetica',5); c.drawCentredString(x*mm,(h-y-.6)*mm,str(digit))
-                c.restoreState()
+                _draw_candidate_grid(c, template, h, standard_notices=standard_notices)
             if standard_notices:sheet_notices.draw(c,template)
         from .objective_groups import format_number_ranges, subjective_note_extra_height
         objective_groups=[g for g in (template.get('objective_groups') or []) if isinstance(g,dict)]
@@ -711,18 +777,26 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                     c.setFillColorRGB(1,1,1);c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm,fill=1,stroke=0);c.setFillColorRGB(0,0,0)
                 tight=question.get('choice_style')=='compact'
                 bracket=question['type']!='subjective' and question.get('choice_style') in ('bracket','compact')
+                rcfg = None
+                if question['type'] == 'subjective':
+                    from .subjective_layout import resolve_region_config
+                    rcfg = resolve_region_config(question, region, region_index, background_id=background_id)
+                subj_style = (rcfg['style'] if rcfg is not None else question.get('style','none' if background_id else 'line')) if question['type']=='subjective' else None
+                defer_subj_frame = (
+                    question['type'] == 'subjective'
+                    and subj_style == 'line'
+                    and (rcfg['line_fill'] if rcfg is not None else question.get('line_fill') is True)
+                )
                 if shared_major:
                     key=(shared_major,round(x,1))
                     box=major_frames.get(key)
                     major_frames[key]=(
                         min(box[0],x),min(box[1],y),max(box[2],x+rw),max(box[3],y+rh)
                     ) if box else (x,y,x+rw,y+rh)
-                elif not bracket and not in_managed_group:c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
+                elif not bracket and not in_managed_group and not defer_subj_frame:
+                    c.setLineWidth(1)
+                    c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
                 if bracket:c.setFont('Helvetica',2.8*mm)
-                rcfg = None
-                if question['type'] == 'subjective':
-                    from .subjective_layout import resolve_region_config
-                    rcfg = resolve_region_config(question, region, region_index, background_id=background_id)
                 is_auto_cont = bool(rcfg['is_auto_cont']) if rcfg is not None else False
                 show_num = bool(rcfg['show_number']) if rcfg is not None else True
                 if question['type'] == 'subjective' and show_num:
@@ -855,8 +929,19 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         cell=max(4.0,min(20.0,cell))
                         grid_top=y+header_top+0.5+note_extra+rich_top_pad+text_height
                         cols=max(0,int((rw-2*inset_x)/cell));rows=max(0,int((body_bottom-grid_top+0.8)/cell) if template.get('column_frame') or text_height or note_extra or has_first_image else int((rh-header_top-2.0)/cell))
-                        for row in range(rows):
-                            for col in range(cols):c.rect((x+inset_x+col*cell)*mm,(h-grid_top-(row+1)*cell)*mm,cell*mm,cell*mm)
+                        if rows > 0 and cols > 0:
+                            c.setLineWidth(0.5)
+                            gx0 = x + inset_x
+                            gx1 = gx0 + cols * cell
+                            gy0 = grid_top
+                            gy1 = grid_top + rows * cell
+                            for row in range(rows + 1):
+                                ly = gy0 + row * cell
+                                c.line(gx0 * mm, (h - ly) * mm, gx1 * mm, (h - ly) * mm)
+                            for col in range(cols + 1):
+                                lx = gx0 + col * cell
+                                c.line(lx * mm, (h - gy0) * mm, lx * mm, (h - gy1) * mm)
+                            c.setLineWidth(1)
                     c.setStrokeColorRGB(0,0,0)
                     if trimmed_html:
                         if use_line_fill and not rich_failed and text_height > 0:
@@ -916,8 +1001,13 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         c.setStrokeColorRGB(0, 0, 0)
                         c.setLineWidth(1)
                         c.rect(x*mm,(h-y-rh)*mm,rw*mm,rh*mm)
-        for left,top,right,bottom in major_frames.values():
-            c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
+        if major_frames:
+            c.saveState()
+            c.setStrokeGray(0)
+            c.setLineWidth(1)
+            for left,top,right,bottom in major_frames.values():
+                c.rect(left*mm,(h-bottom)*mm,(right-left)*mm,(bottom-top)*mm)
+            c.restoreState()
         if template.get('column_frame'):
             sheet_style.draw_choice_frames(c,template,page,h,panels(template),w)
         printed_forbidden = forbidden_regions(template, page)

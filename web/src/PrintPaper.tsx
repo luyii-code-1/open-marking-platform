@@ -1553,32 +1553,65 @@ export function Paper({
 						marginInline: 'auto',
 					}}
 				>
-					{supportsRealtimeCanvas && (
-						<canvas
-							ref={canvasRef}
-							aria-hidden='true'
-							style={{
-								width: '100%',
-								height: 'auto',
-								display: 'block',
-								background: '#ffffff',
-								borderRadius: 2,
-								boxShadow: '0 2px 12px rgba(15, 23, 42, 0.08)',
-							}}
-						/>
-					)}
+					{supportsRealtimeCanvas
+						? (
+							<canvas
+								ref={canvasRef}
+								aria-hidden='true'
+								style={{
+									width: '100%',
+									height: 'auto',
+									display: 'block',
+									background: '#ffffff',
+									borderRadius: 2,
+									boxShadow: '0 2px 12px rgba(15, 23, 42, 0.08)',
+								}}
+							/>
+						)
+						: visible
+							? (
+								<img
+									src={visible.url}
+									alt=''
+									aria-hidden='true'
+									draggable={false}
+									decoding='sync'
+									style={{
+										width: '100%',
+										aspectRatio: `${width} / ${height}`,
+										height: 'auto',
+										display: 'block',
+										background: '#ffffff',
+										pointerEvents: 'none',
+										userSelect: 'none',
+										boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
+									}}
+								/>
+							)
+							: (
+								<div
+									aria-hidden='true'
+									style={{
+										width: '100%',
+										aspectRatio: `${width} / ${height}`,
+										background: '#ffffff',
+										boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
+									}}
+								/>
+							)}
 					<svg
 						ref={svg}
 						tabIndex={0}
 						onDoubleClick={editAt}
 						onKeyDown={handleCanvasKeyDown}
-						style={supportsRealtimeCanvas
-							? {
-								position: 'absolute', inset: 0, width: '100%', height: '100%', minWidth: 0,
-							}
-							: {
-								width: '100%', minWidth: 0, marginInline: 'auto', display: 'block',
-							}}
+						style={{
+							position: 'absolute',
+							inset: 0,
+							width: '100%',
+							height: '100%',
+							minWidth: 0,
+							boxShadow: 'none',
+						}}
 						className={`paper-svg ${draw || forbiddenMode || noteMode ? 'drawing' : ''}`}
 						viewBox={`0 0 ${width} ${height}`}
 						aria-label={answerMode ? '点击选项或使用数字键设置标准答案' : '题卡打印预览与答题区域编辑'}
@@ -1678,10 +1711,7 @@ export function Paper({
 							setDragOrigin(null);
 						}}
 					>
-						<rect width={width} height={height} fill={supportsRealtimeCanvas ? 'transparent' : 'white'} />
-						{!supportsRealtimeCanvas && visible && (
-							<image href={visible.url} x={0} y={0} width={width} height={height} preserveAspectRatio='none' pointerEvents='none' />
-						)}
+						<rect width={width} height={height} fill='transparent' />
 						{showOsd && !value.external_sheet && (() => {
 							const fids = v4FiducialsMm(width, height);
 							const bits = encodePageBits(value, page);

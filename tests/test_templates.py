@@ -86,7 +86,15 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
         pdf=client.get(f"/api/v1/templates/{template['id']}/pdf",headers=headers)
         source=tmp_path/'print.pdf';source.write_bytes(pdf.content)
         for page in range(1,sides+1):
-            preview=client.post(f'/api/v1/templates/preview?page={page}',json=template,headers=headers)
+            vector_preview=client.post(f'/api/v1/templates/preview?page={page}',json=template,headers=headers)
+            assert vector_preview.status_code==200,vector_preview.text
+            assert vector_preview.headers['cache-control']=='private, no-store'
+            if shutil.which('pdftocairo'):
+                assert vector_preview.headers['content-type']=='image/svg+xml'
+                assert b'<svg' in vector_preview.content[:512]
+            else:
+                assert vector_preview.headers['content-type'] in ('image/jpeg','image/png')
+            preview=client.post(f'/api/v1/templates/preview?page={page}&format=png',json=template,headers=headers)
             assert preview.status_code==200,preview.text
             assert preview.headers['content-type'] in ('image/jpeg','image/png') and preview.headers['cache-control']=='private, no-store'
             prefix=tmp_path/f'print-{page}'

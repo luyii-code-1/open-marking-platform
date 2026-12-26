@@ -347,7 +347,7 @@ function StatisticsPaperPreview({endpoint, questions, published}: {endpoint: str
 			: result
 				? <img src={result.image} alt={result.page === 2 ? '统计题卡背面预览' : '统计题卡正面预览'}
 					style={{
-						display: 'block', width: '100%', maxWidth: 620, margin: '0 auto', border: '1px solid var(--border-color, #ddd)',
+						display: 'block', width: '100%', maxWidth: 620, margin: '0 auto', background: '#ffffff', border: '1px solid var(--border-color, #ddd)',
 					}} />
 				: questions.length ? <Spin /> : <Empty description='添加题目后预览题卡' />}
 	</Card>;

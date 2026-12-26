@@ -28,10 +28,10 @@ router=APIRouter()
 _LOGGER = logging.getLogger(__name__)
 _render_slots=threading.BoundedSemaphore(4)
 _preview_cache_lock=threading.Lock()
-_preview_cache:OrderedDict[tuple[str,int],tuple[bytes,str,tuple[str,...]]]=OrderedDict()
+_preview_cache:OrderedDict[tuple[str,int,str],tuple[bytes,str,tuple[str,...]]]=OrderedDict()
 _PREVIEW_CACHE_MAX=128
 _inflight_lock=threading.Lock()
-_inflight_events:dict[tuple[str,int],threading.Event]={}
+_inflight_events:dict[tuple[str,int,str],threading.Event]={}
 DEFINITION_FIELDS=('name','subtitle','font_size','leading','typography','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','auto_split_across_pages','auto_forbidden_regions','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','subjective_number_migrated','subject_sections','questions')
 
 
@@ -475,9 +475,11 @@ def objective_preview(body:dict,current=Depends(user)):
 
 
 @router.post('/templates/preview')
-def preview_template(body:dict,page:int=1,current=Depends(user)):
+def preview_template(body:dict,page:int=1,format:str='svg',current=Depends(user)):
     if body.get('paper') not in ('A3','A4') or type(body.get('sides')) is not int or body['sides'] not in (1,2):
         raise HTTPException(422,'纸型或面数无效')
+    if format not in ('svg','png'):
+        raise HTTPException(422,'预览格式无效')
     if not isinstance(body.get('name'),str):
         body={**body,'name':'未命名题卡'}
     if not 1<=page<=body['sides']:raise HTTPException(422,'预览页码超出题卡范围')
@@ -486,7 +488,7 @@ def preview_template(body:dict,page:int=1,current=Depends(user)):
         if errors:raise HTTPException(422,'；'.join(errors))
     check_assets(body,current)
     template={**body,'id':body.get('id') or '00000000-0000-4000-8000-000000000000','revision':body.get('revision',0),'layout_version':body.get('layout_version',3 if 'external_sheet' in body else 4)}
-    return render_preview(template,page,strict=bool(body.get('external_sheet')))
+    return render_preview(template,page,strict=bool(body.get('external_sheet')),output_format=format)
 
 
 def _preview_response(content: bytes, media_type: str, warnings: tuple[str, ...] | list[str]) -> Response:
@@ -496,11 +498,17 @@ def _preview_response(content: bytes, media_type: str, warnings: tuple[str, ...]
     return Response(content, media_type=media_type, headers=headers)
 
 
-def render_preview(template, page, *, strict=False):
+def render_preview(template, page, *, strict=False, output_format='svg'):
+    prefer_svg = (output_format != 'png') and not bool(template.get('external_sheet'))
+    cairo = shutil.which('pdftocairo') if prefer_svg else None
+    ppm = shutil.which('pdftoppm')
+    if not cairo and not ppm:
+        raise HTTPException(503,'PDF预览需要服务器安装Poppler的pdftocairo或pdftoppm')
+    target_format = 'svg' if cairo else 'png'
     cache_payload={k:template.get(k) for k in DEFINITION_FIELDS}
     cache_payload.update({k:template.get(k) for k in ('id','revision','status','statistics_sheet','statistics_mode')})
     cache_payload['__strict'] = strict
-    cache_key=(hashlib.sha256(json.dumps(cache_payload,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest(),page)
+    cache_key=(hashlib.sha256(json.dumps(cache_payload,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest(),page,target_format)
     with _preview_cache_lock:
         cached=_preview_cache.get(cache_key)
         if cached is not None:
@@ -526,13 +534,6 @@ def render_preview(template, page, *, strict=False):
             if cache_key not in _inflight_events:
                 own_event = threading.Event()
                 _inflight_events[cache_key] = own_event
-    renderer=shutil.which('pdftoppm')
-    if not renderer:
-        if own_event is not None:
-            with _inflight_lock:
-                _inflight_events.pop(cache_key, None)
-            own_event.set()
-        raise HTTPException(503,'PDF预览需要服务器安装Poppler的pdftoppm')
     slot_acquired = False
     try:
         slot_acquired = _render_slots.acquire(timeout=4.0)
@@ -551,19 +552,32 @@ def render_preview(template, page, *, strict=False):
                 _LOGGER.exception('Unexpected PDF preview error on page %s', page)
                 raise HTTPException(503,'预览渲染暂时异常，请重试',headers={'Retry-After':'1'}) from error
             flags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess,'CREATE_NO_WINDOW') else 0
-            try:
-                rendered=subprocess.run([renderer,'-r','220','-f','1','-l','1','-singlefile','-png',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
-            except subprocess.TimeoutExpired:raise HTTPException(503,'PDF预览生成超时，请稍后更新')
-            png_file=root/'preview.png'
-            if rendered.returncode==0 and png_file.exists():
-                content,media_type=png_file.read_bytes(),'image/png'
-            else:
+            content: bytes | None = None
+            media_type = ''
+            if cairo:
+                svg_file = root / 'preview.svg'
                 try:
-                    rendered=subprocess.run([renderer,'-r','220','-f','1','-l','1','-singlefile','-jpeg','-jpegopt','quality=92',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
+                    rendered = subprocess.run([cairo,'-svg','-f','1','-l','1',str(source),str(svg_file)],capture_output=True,timeout=15,creationflags=flags)
+                except subprocess.TimeoutExpired:
+                    raise HTTPException(503,'PDF预览生成超时，请稍后更新')
+                if rendered.returncode == 0 and svg_file.exists():
+                    content, media_type = svg_file.read_bytes(), 'image/svg+xml'
+            if content is None:
+                if not ppm:
+                    raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
+                try:
+                    rendered=subprocess.run([ppm,'-r','220','-f','1','-l','1','-singlefile','-png',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
                 except subprocess.TimeoutExpired:raise HTTPException(503,'PDF预览生成超时，请稍后更新')
-                jpg_file=root/'preview.jpg'
-                if rendered.returncode or not jpg_file.exists():raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
-                content,media_type=jpg_file.read_bytes(),'image/jpeg'
+                png_file=root/'preview.png'
+                if rendered.returncode==0 and png_file.exists():
+                    content,media_type=png_file.read_bytes(),'image/png'
+                else:
+                    try:
+                        rendered=subprocess.run([ppm,'-r','220','-f','1','-l','1','-singlefile','-jpeg','-jpegopt','quality=92',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
+                    except subprocess.TimeoutExpired:raise HTTPException(503,'PDF预览生成超时，请稍后更新')
+                    jpg_file=root/'preview.jpg'
+                    if rendered.returncode or not jpg_file.exists():raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
+                    content,media_type=jpg_file.read_bytes(),'image/jpeg'
             warnings_tuple = tuple(preview_warnings)
             with _preview_cache_lock:
                 _preview_cache[cache_key]=(content,media_type,warnings_tuple)

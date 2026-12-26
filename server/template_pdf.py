@@ -5,7 +5,7 @@ from .storage import local_path
 from .scan_files import write_atomic
 
 
-PDF_RENDERER_VERSION = 6
+PDF_RENDERER_VERSION = 7
 
 
 def _cache_key(template, *, strict, export_stamp, renderer_version=None):
