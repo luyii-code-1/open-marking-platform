@@ -627,14 +627,14 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
             if candidate and template.get('layout_version',1)>=2:
                 if sheet_style.enabled(template):
                     header=sheet_style.header_geometry(template)
-                    c.saveState();c.setLineWidth(.18*mm)
+                    c.saveState();c.setLineWidth(.20*mm)
                     c.rect(header['left']*mm,(h-header['bottom'])*mm,(header['right']-header['left'])*mm,(header['bottom']-header['top'])*mm)
                     c.setFont(FONT,8);c.drawCentredString((header['left']+header['right'])*mm/2,(h-41)*mm,'准考证号')
                     c.restoreState()
                 else:c.drawString(15*mm,(h-46)*mm,'准考证号：')
                 ax,ay=absent_position(template)
                 if not standard_notices and template.get('statistics_layout') != 1:
-                    c.saveState();c.setLineWidth(.18*mm)
+                    c.saveState();c.setLineWidth(.20*mm)
                     c.drawString((ax-23)*mm,(h-46)*mm,'缺考标记：')
                     c.rect((ax-2)*mm,(h-ay-1.5)*mm,4*mm,3*mm)
                     c.setFont(FONT,7);c.drawString((ax-24)*mm,(h-51)*mm,'由监考教师填涂')
@@ -642,7 +642,7 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
             elif candidate:
                 c.drawString(15*mm,(h-46)*mm,'准考证号：                       缺考标记：□（由监考教师填写）')
             if candidate:
-                c.saveState();c.setLineWidth(.18*mm)
+                c.saveState();c.setLineWidth(.20*mm)
                 for column in range(int(template.get('candidate_length',8))):
                     x=18+column*6
                     c.rect((x-2)*mm,(h-54)*mm,4*mm,(4 if sheet_style.enabled(template) else 5)*mm)

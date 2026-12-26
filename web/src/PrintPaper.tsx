@@ -314,8 +314,10 @@ function computeSubjectiveTextBox(
 	const desiredPad = trimmed ? subjectiveRichTopPadMm(trimmed, fontPt, leadingPt) : 0;
 	const richTopPad = trimmed ? Math.min(desiredPad, Math.max(0, availRichH - textH)) : 0;
 	const pdfTop = r.y + hm.headerTopMm + hm.extraHeightMm + richTopPad;
-	const halfLeadingMm = Math.max(0, (leadingPt - fontPt) * 0.5) * (25.4 / 72);
-	const boxY = Math.max(r.y + 0.4, pdfTop - halfLeadingMm);
+	const firstLeadMatch = /data-line-leading=["'](\d+(?:\.\d+)?)["']/i.exec(trimmed);
+	const effectiveFirstLeading = firstLeadMatch ? Math.max(fontPt, Number(firstLeadMatch[1])) : leadingPt;
+	const halfLeadingMm = Math.max(0, (effectiveFirstLeading - fontPt) * 0.5) * (25.4 / 72);
+	const boxY = Math.max(r.y + hm.headerTopMm - 1.2, pdfTop - halfLeadingMm);
 	const hasAutoImg = !rcfg.is_auto_cont && !!pmt?.image_asset_id && !rcfg.image_box;
 	const imgReserve = hasAutoImg
 		? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt?.image_height ?? 25)

@@ -515,18 +515,18 @@ def render_preview(template, page, *, strict=False):
                 raise HTTPException(503,'预览渲染暂时异常，请重试',headers={'Retry-After':'1'}) from error
             flags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess,'CREATE_NO_WINDOW') else 0
             try:
-                rendered=subprocess.run([renderer,'-r','180','-f','1','-l','1','-singlefile','-jpeg','-jpegopt','quality=90',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
+                rendered=subprocess.run([renderer,'-r','220','-f','1','-l','1','-singlefile','-png',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
             except subprocess.TimeoutExpired:raise HTTPException(503,'PDF预览生成超时，请稍后更新')
-            jpg_file=root/'preview.jpg'
-            if rendered.returncode==0 and jpg_file.exists():
-                content,media_type=jpg_file.read_bytes(),'image/jpeg'
+            png_file=root/'preview.png'
+            if rendered.returncode==0 and png_file.exists():
+                content,media_type=png_file.read_bytes(),'image/png'
             else:
                 try:
-                    rendered=subprocess.run([renderer,'-r','180','-f','1','-l','1','-singlefile','-png',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
+                    rendered=subprocess.run([renderer,'-r','220','-f','1','-l','1','-singlefile','-jpeg','-jpegopt','quality=92',str(source),str(root/'preview')],capture_output=True,timeout=15,creationflags=flags)
                 except subprocess.TimeoutExpired:raise HTTPException(503,'PDF预览生成超时，请稍后更新')
-                png_file=root/'preview.png'
-                if rendered.returncode or not png_file.exists():raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
-                content,media_type=png_file.read_bytes(),'image/png'
+                jpg_file=root/'preview.jpg'
+                if rendered.returncode or not jpg_file.exists():raise HTTPException(503,'PDF预览生成失败，请检查服务器的PDF渲染工具')
+                content,media_type=jpg_file.read_bytes(),'image/jpeg'
             warnings_tuple = tuple(preview_warnings)
             with _preview_cache_lock:
                 _preview_cache[cache_key]=(content,media_type,warnings_tuple)

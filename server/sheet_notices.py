@@ -48,7 +48,7 @@ def draw(c,template):
     def text(x,y,value,font_size):
         c.setFont(FONT,font_size);c.drawString(x*mm,(height-y)*mm,value)
     def box(x,y,w,h,fill=0):c.rect(x*mm,(height-y-h)*mm,w*mm,h*mm,fill=fill,stroke=1)
-    c.saveState();c.setFillGray(0);c.setStrokeGray(0);c.setLineWidth(.18*mm)
+    c.saveState();c.setFillGray(0);c.setStrokeGray(0);c.setLineWidth(.20*mm)
     box(absence_left,35,right-absence_left,19 if current else 14.5)
     text(absence_left+2,38.5,'考生禁填',7.5)
     for index,line in enumerate(wrap(ABSENCE,ax-absence_left-8,6)):
@@ -85,7 +85,7 @@ def draw_stacked(c,template,left,width,height):
         c.setFont(FONT,font_size);c.drawString(x*mm,(height-y)*mm,value)
     def box(x,y,w,h,fill=0):c.rect(x*mm,(height-y-h)*mm,w*mm,h*mm,fill=fill,stroke=1)
     def line(x1,y1,x2,y2):c.line(x1*mm,(height-y1)*mm,x2*mm,(height-y2)*mm)
-    c.saveState();c.setFillGray(0);c.setStrokeGray(0);c.setLineWidth(.18*mm)
+    c.saveState();c.setFillGray(0);c.setStrokeGray(0);c.setLineWidth(.20*mm)
     box(left,35,width,59);line(left,72,right,72);line(split,72,split,94)
     text(left+2,39,'注意事项',7.5)
     for index,value in enumerate(lines):text(left+2,43+index*leading,value,size)

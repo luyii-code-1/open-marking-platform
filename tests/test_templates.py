@@ -102,8 +102,8 @@ def test_pdf_preview_matches_published_print_pixels_without_persisting_draft(tmp
                 assert ImageChops.difference(early_page.convert('RGB').crop(box),final_page.convert('RGB').crop(box)).getbbox() is None
             preview_prefix=tmp_path/f'expected-preview-{page}'
             jpeg=preview.headers['content-type']=='image/jpeg'
-            encoding=['-jpeg','-jpegopt','quality=90'] if jpeg else ['-png']
-            subprocess.run([renderer,'-r','180','-f',str(page),'-l',str(page),'-singlefile',*encoding,str(source),str(preview_prefix)],capture_output=True,check=True)
+            encoding=['-jpeg','-jpegopt','quality=92'] if jpeg else ['-png']
+            subprocess.run([renderer,'-r','220','-f',str(page),'-l',str(page),'-singlefile',*encoding,str(source),str(preview_prefix)],capture_output=True,check=True)
             with Image.open(io.BytesIO(preview.content)) as actual,Image.open(preview_prefix.with_suffix('.jpg' if jpeg else '.png')) as expected:
                 assert actual.size==expected.size
                 keep_h=int(actual.height*290/297)
