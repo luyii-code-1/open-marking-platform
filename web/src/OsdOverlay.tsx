@@ -220,6 +220,7 @@ export type RecognitionOsd = {
 	expected_side?: string | null;
 	detected_side?: string | null;
 	detected_page?: number | null;
+	side_verified?: boolean | null;
 	rotated_180?: boolean;
 	skew_deg?: number;
 	fiducials_detected?: number;
@@ -1658,6 +1659,10 @@ export function OsdSvgContent({
 
 							if (osd.code_bar) {
 								parts.push(osd.code_bar.crc_ok ? '码OK' : '码异常');
+							} else if (osd.side_verified === false || (positioningMode === 'simple_5pt' && !osd.detected_side)) {
+								parts.push('未校验正反面');
+							} else if (osd.detected_side) {
+								parts.push(osd.detected_side === 'back' ? '实测背面' : '实测正面');
 							}
 
 							return parts.join(' · ');

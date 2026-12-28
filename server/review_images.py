@@ -235,6 +235,7 @@ def _full_sheet_sources(identifier, current):
         mode = project.get('review_image_delivery', 'direct')
         width, height = dimensions(template)
         rows = []
+        from .osd import build_osd_geometry, sanitize_anonymous_osd_geometry, sanitize_anonymous_recognition_osd
         for idx, page_id in enumerate(submission.get('pages', []), 1):
             page = require(db, page_id, 'pages')
             relative = normalized_relative(page)
@@ -249,13 +250,12 @@ def _full_sheet_sources(identifier, current):
                 'redact_boxes': full_sheet_redact_boxes(template, page_num),
                 'ros_scan_only': page.get('ros_scan_only'),
                 'project_id': project['id'],
-                'recognition_osd': page.get('recognition_osd'),
+                'recognition_osd': sanitize_anonymous_recognition_osd(page.get('recognition_osd')),
                 'selections': page.get('selections') or {},
             })
         if not rows:
             raise HTTPException(409, '该答卷暂无扫描页')
-        from .osd import build_osd_geometry
-        return mode, rows, build_osd_geometry(template)
+        return mode, rows, sanitize_anonymous_osd_geometry(build_osd_geometry(template))
 
 
 def full_sheet_manifest(identifier, current):

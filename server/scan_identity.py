@@ -77,17 +77,22 @@ def _write_finding(db, page, group, issues, conflicts, actor):
     submission = _submission_for_page(db, page)
     hold = {'reasons': issues, 'conflicting_page_ids': sorted(conflicts)}
     old_hold = page.get('identity_review')
+    is_frozen_group = bool(group.get('frozen'))
     if issues:
-        page['identity_review'] = hold
-        if not submission and page.get('status') == 'recognized':
-            page['status'] = 'needs_review'
-            page['identity_previous_status'] = 'recognized'
         finding = {'id': eid, 'kind': 'identity', 'source': SOURCE, 'status': 'open',
                    'page_id': page['id'], 'batch_id': page['batch_id'], 'group_id': group['id'],
                    **({'submission_id': submission['id']} if submission else {}),
                    'reason': '；'.join(issues), 'evidence': hold}
         if not previous or any(previous.get(k) != v for k, v in finding.items()):
             put(db, 'exceptions', {**finding, 'detected_at': time.time()}, actor)
+        # Never mutate submissions or page states inside a frozen/published card group;
+        # the open exception directs administrators through the official score-review workflow.
+        if is_frozen_group:
+            return
+        page['identity_review'] = hold
+        if not submission and page.get('status') == 'recognized':
+            page['status'] = 'needs_review'
+            page['identity_previous_status'] = 'recognized'
         if submission:
             unmatched = not bool(submission.get('student_id'))
             changed = (
@@ -109,6 +114,11 @@ def _write_finding(db, page, group, issues, conflicts, actor):
                     put(db, 'tasks', {**task, 'status': 'expired', 'expires_at': 0,
                                       'identity_paused_at': time.time()}, actor)
     else:
+        if is_frozen_group:
+            if previous and previous.get('status') == 'open':
+                put(db, 'exceptions', {**previous, 'status': 'resolved', 'resolved_at': time.time(),
+                                      'resolution': '考生身份及异常核查项重新核对后冲突已解除'}, actor)
+            return
         page.pop('identity_review', None)
         previous_status = page.pop('identity_previous_status', None)
         if previous_status and page.get('status') == 'needs_review' and not page.get('external_mark_review') and page.get('dual_recognition') != 'mismatch':

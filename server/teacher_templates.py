@@ -248,6 +248,162 @@ def _can_self_publish(row, current):
     return _can_edit(row, current)
 
 
+def _build_publish_target_scope(db, current: dict, *, entry: dict | None = None) -> dict:
+    """Resolve unified target-group/subject/grade publish authorization shared by options and publish-to-card."""
+    if current.get('role') == 'admin':
+        return {
+            'is_admin': True,
+            'can_create_project': True,
+            'can_create_grade': True,
+            'all_grades_all_subjects': True,
+            'grade_all_subjects': set(),
+            'grade_subjects': {},
+            'assigned_group_ids': set(),
+            'assigned_pairs': set(),
+        }
+
+    from .visibility import resolve_teacher_permissions
+
+    perm = resolve_teacher_permissions(db, current['id'])
+    classes_by_id = perm.classes_by_id
+    grade_all_subjects: set[str] = set()
+    grade_subjects: dict[str, set[str]] = {}
+    for rule in perm.rules:
+        rule_grades = {
+            str(classes_by_id[cid].get('grade_id') or '').strip()
+            for cid in rule.class_ids
+            if cid in classes_by_id and classes_by_id[cid].get('grade_id')
+        }
+        for gid in rule_grades:
+            # Homeroom teachers have all_subjects=True on is_teaching rules only for viewing class scores;
+            # card publishing under teaching rules stays strictly scoped to the subjects they actually teach.
+            if rule.all_subjects and not rule.is_teaching:
+                grade_all_subjects.add(gid)
+            elif rule.subjects:
+                grade_subjects.setdefault(gid, set()).update(rule.subjects)
+
+    # Also honor explicit teacher-profile grade_ids + subjects for teachers without class rows yet.
+    profile = get(db, current['id'], 'teacher-profiles') or {}
+    prof_grades = [str(gid).strip() for gid in (profile.get('grade_ids') or []) if str(gid).strip()]
+    prof_subjects = {str(s).strip() for s in (profile.get('subjects') or []) if str(s).strip()}
+    for gid in prof_grades:
+        if prof_subjects:
+            grade_subjects.setdefault(gid, set()).update(prof_subjects)
+
+    # Also honor explicit admin-assigned teacher-template targets for this user.
+    assigned_group_ids: set[str] = set()
+    assigned_pairs: set[tuple[str | None, str, str]] = set()
+    grades_by_name = {
+        str(g.get('name') or '').strip(): g['id']
+        for g in objects(db, 'grades')
+        if not g.get('archived') and str(g.get('name') or '').strip()
+    }
+    candidate_entries = [entry] if entry is not None else [
+        r for r in objects(db, 'teacher-templates')
+        if _can_edit(r, current)
+    ]
+    for item in candidate_entries:
+        if not item or not item.get('assigned_by'):
+            continue
+        if item.get('target_group_id'):
+            assigned_group_ids.add(str(item['target_group_id']))
+        proj_id = str(item.get('target_project_id') or '').strip() or None
+        subj_name = str(item.get('subject_name') or '').strip()
+        grade_name = str(item.get('grade_name') or '').strip()
+        gid = grades_by_name.get(grade_name, '')
+        if subj_name and gid:
+            assigned_pairs.add((proj_id, gid, subj_name))
+
+    return {
+        'is_admin': False,
+        'can_create_project': False,
+        'can_create_grade': False,
+        'all_grades_all_subjects': False,
+        'grade_all_subjects': grade_all_subjects,
+        'grade_subjects': grade_subjects,
+        'assigned_group_ids': assigned_group_ids,
+        'assigned_pairs': assigned_pairs,
+    }
+
+
+def _scope_allows_subject_grade(scope: dict, project_id: str | None, grade_id: str | None, subject_name: str | None) -> bool:
+    if scope.get('is_admin') or scope.get('all_grades_all_subjects'):
+        return True
+    gid = str(grade_id or '').strip()
+    subj = str(subject_name or '').strip()
+    if not gid or not subj:
+        return False
+    from .subject_scope import covers_subject
+    if gid in scope['grade_all_subjects']:
+        return True
+    if covers_subject(scope['grade_subjects'].get(gid, set()), subj):
+        return True
+    for apid, agid, asubj in scope['assigned_pairs']:
+        if agid != gid:
+            continue
+        if apid and project_id and apid != project_id:
+            continue
+        if covers_subject({asubj}, subj):
+            return True
+    return False
+
+
+def _can_replace_published_template(db, pub_tpl: dict | None, current: dict, *, entry: dict | None = None) -> bool:
+    if not pub_tpl or pub_tpl.get('status') != 'published':
+        return True
+    if current.get('role') == 'admin':
+        return True
+    uid = current.get('id')
+    if not uid:
+        return False
+    if pub_tpl.get('published_by') == uid:
+        return True
+    src_id = pub_tpl.get('source_teacher_template_id')
+    if src_id:
+        if entry is not None and entry.get('id') == src_id and _can_edit(entry, current):
+            return True
+        src_row = get(db, src_id, 'teacher-templates')
+        if src_row and uid in _members(src_row):
+            return True
+    return False
+
+
+def _authorize_group_publish(
+    db,
+    current: dict,
+    group: dict,
+    subject: dict | None,
+    project: dict | None,
+    pub_tpl: dict | None,
+    *,
+    scope: dict,
+    entry: dict | None = None,
+) -> tuple[bool, bool, str]:
+    """Return (visible_to_user, can_publish_now, deny_reason) for a target card group."""
+    if group.get('statistics_group'):
+        return False, False, '不能发布到统计项目题卡组'
+    if scope.get('is_admin'):
+        return True, True, ''
+    pid = project.get('id') if project else (subject.get('project_id') if subject else None)
+    gid = group.get('grade_id')
+    subj_name = (subject or {}).get('name') or ''
+    is_own_published = bool(
+        pub_tpl
+        and pub_tpl.get('status') == 'published'
+        and _can_replace_published_template(db, pub_tpl, current, entry=entry)
+    )
+    in_scope = (
+        str(group.get('id') or '') in scope['assigned_group_ids']
+        or _scope_allows_subject_grade(scope, pid, gid, subj_name)
+        or is_own_published
+    )
+    if not in_scope:
+        return False, False, '您没有该考试对应年级或学科的题卡发布权限'
+    if pub_tpl and pub_tpl.get('status') == 'published' and not is_own_published:
+        return True, False, '无权替换他人已发布的正式题卡'
+    return True, True, ''
+
+
 def _actor_name(current: dict) -> str:
     return str(current.get('name') or current.get('username') or '系统')
 
@@ -470,11 +626,24 @@ def list_teacher_templates(status: str = '', include_archived: bool = False, cur
 
 
 @router.get('/teacher-templates/options')
-def template_options(include_archived: bool = False, current=Depends(user)):
+def template_options(
+    include_archived: bool = False,
+    template_id: str | None = None,
+    for_publish: bool = False,
+    current=Depends(user),
+):
     with connect() as db:
         from .exam_status import project_views
 
         meta = _tag_meta_map(db)
+        scoped_entry = None
+        if template_id:
+            candidate_entry = get(db, template_id, 'teacher-templates')
+            if candidate_entry is not None:
+                _check_read_access(candidate_entry, current)
+                scoped_entry = candidate_entry
+        publish_scope = _build_publish_target_scope(db, current, entry=scoped_entry)
+
         all_subjects = objects(db, 'subjects')
         all_groups = objects(db, 'groups')
         all_templates = {t['id']: t for t in objects(db, 'templates')}
@@ -489,6 +658,7 @@ def template_options(include_archived: bool = False, current=Depends(user)):
         ))
         project_map = {p['id']: p for p in viewed_projects}
         used_group_ids, used_template_ids = _group_used_ids(db)
+        subject_by_id = {s['id']: s for s in all_subjects}
 
         exam_subjects = []
         subject_project_map = {}
@@ -497,6 +667,13 @@ def template_options(include_archived: bool = False, current=Depends(user)):
             if pid not in project_map:
                 continue
             subject_project_map[s['id']] = pid
+            if for_publish and not publish_scope['is_admin']:
+                s_grades = list(s.get('grade_ids') or [])
+                if s_grades and not any(
+                    _scope_allows_subject_grade(publish_scope, pid, gid, s.get('name'))
+                    for gid in s_grades
+                ):
+                    continue
             exam_subjects.append({
                 'id': s['id'],
                 'project_id': pid,
@@ -514,8 +691,21 @@ def template_options(include_archived: bool = False, current=Depends(user)):
             if not pid:
                 continue
             proj = project_map[pid]
+            subj = subject_by_id.get(sid)
             pub_tpl_id = g.get('template_id') or None
             pub_tpl = all_templates.get(pub_tpl_id) if pub_tpl_id else None
+            visible, auth_ok, auth_reason = _authorize_group_publish(
+                db,
+                current,
+                g,
+                subj,
+                proj,
+                pub_tpl,
+                scope=publish_scope,
+                entry=scoped_entry,
+            )
+            if not visible:
+                continue
             has_published = bool(pub_tpl and pub_tpl.get('status') == 'published')
             published_revision = int(pub_tpl.get('revision') or 0) if has_published else None
             frozen = bool(g.get('frozen'))
@@ -527,6 +717,8 @@ def template_options(include_archived: bool = False, current=Depends(user)):
                 block_reason = '成绩已发布或已冻结'
             elif has_scans:
                 block_reason = '已有扫描或阅卷数据'
+            elif not auth_ok:
+                block_reason = auth_reason
             else:
                 block_reason = ''
             group_items.append({
@@ -548,11 +740,21 @@ def template_options(include_archived: bool = False, current=Depends(user)):
         grades = [g for g in objects(db, 'grades') if not g.get('archived')]
         subject_tags = sorted(objects(db, 'subject-tags'), key=lambda t: t.get('name', ''))
 
+        allowed_grade_ids: set[str] | None = None
+        if not publish_scope['is_admin']:
+            allowed_grade_ids = (
+                set(publish_scope['grade_all_subjects'])
+                | set(publish_scope['grade_subjects'].keys())
+                | {agid for _apid, agid, _asubj in publish_scope['assigned_pairs'] if agid}
+            )
+
         tag_colors = {}
         grade_items = []
         for g in grades:
             name = str(g.get('name') or '').strip()
             if not name:
+                continue
+            if for_publish and allowed_grade_ids is not None and g['id'] not in allowed_grade_ids:
                 continue
             color = meta.get(f"grade:{g['id']}", {}).get('color') or GRADE_DEFAULT_COLORS.get(name, 'blue')
             tag_colors[name] = color
@@ -564,6 +766,9 @@ def template_options(include_archived: bool = False, current=Depends(user)):
             name = str(st.get('name') or '').strip()
             if not name or name in seen_subjects:
                 continue
+            if for_publish and not publish_scope['is_admin']:
+                if not any(_scope_allows_subject_grade(publish_scope, None, gid, name) for gid in (allowed_grade_ids or set())):
+                    continue
             seen_subjects.add(name)
             color = meta.get(f"elective:{st['id']}", {}).get('color') or 'geekblue'
             tag_colors[name] = color
@@ -602,6 +807,12 @@ def template_options(include_archived: bool = False, current=Depends(user)):
             'subjects': subject_items,
             'custom_tags': sorted(custom_tag_names),
             'tag_colors': tag_colors,
+            'publish_permissions': {
+                'is_admin': bool(publish_scope['is_admin']),
+                'can_create_project': bool(publish_scope['can_create_project']),
+                'can_create_grade': bool(publish_scope['can_create_grade']),
+                'can_create_group': bool(publish_scope['is_admin'] or allowed_grade_ids),
+            },
         }
 
 
@@ -1394,6 +1605,73 @@ def _resolve_adopt_group(db, body: dict, entry: dict, card_name: str, actor: str
     return group, subject, project
 
 
+def _authorize_publish_payload(db, current: dict, payload: dict, entry: dict) -> None:
+    """Enforce target exam/subject/grade/group authorization before creating or modifying any target objects."""
+    scope = _build_publish_target_scope(db, current, entry=entry)
+    if scope['is_admin']:
+        return
+
+    group_id = payload.get('group_id')
+    if group_id:
+        group = require(db, group_id, 'groups')
+        subject = get(db, group.get('subject_id'), 'subjects')
+        project = get(db, subject.get('project_id'), 'projects') if subject else None
+        pub_tpl = get(db, group.get('template_id'), 'templates') if group.get('template_id') else None
+        visible, auth_ok, deny_reason = _authorize_group_publish(
+            db, current, group, subject, project, pub_tpl, scope=scope, entry=entry
+        )
+        if not visible or not auth_ok:
+            raise HTTPException(403, deny_reason or '您没有该目标题卡组的发布权限')
+        return
+
+    project_id = payload.get('project_id')
+    project_name = str(payload.get('project_name') or '').strip()
+    subject_id = payload.get('subject_id')
+    grade_id = payload.get('grade_id')
+    grade_name = str(payload.get('grade_name') or '').strip()
+
+    if project_name and not project_id:
+        raise HTTPException(403, '仅管理员可新建考试项目，请选择已有考试')
+
+    if project_id:
+        project = require(db, project_id, 'projects')
+    elif subject_id:
+        subj_row = require(db, subject_id, 'subjects')
+        project = require(db, subj_row['project_id'], 'projects')
+    else:
+        raise HTTPException(422, '请选择目标考试项目或已有题卡')
+
+    if project.get('exam_status_mode') == 'archived':
+        raise HTTPException(409, '目标考试项目已归档，无法发布题卡')
+
+    if grade_id:
+        grade = require(db, grade_id, 'grades')
+        if grade.get('archived'):
+            raise HTTPException(422, '年级已停用')
+    elif grade_name:
+        grade = next(
+            (g for g in objects(db, 'grades') if not g.get('archived') and str(g.get('name') or '').strip() == grade_name),
+            None,
+        )
+        if not grade:
+            raise HTTPException(403, '仅管理员可新建年级，请选择已有在用年级')
+    else:
+        raise HTTPException(422, '请选择适用年级')
+
+    if subject_id:
+        subj_row = require(db, subject_id, 'subjects')
+        if subj_row.get('project_id') != project['id']:
+            raise HTTPException(422, '所选科目不属于目标考试项目')
+        target_subject_name = str(subj_row.get('name') or '').strip()
+    else:
+        target_subject_name = str(payload.get('subject_name') or entry.get('subject_name') or '').strip()
+        if not target_subject_name:
+            raise HTTPException(422, '请选择学科名称')
+
+    if not _scope_allows_subject_grade(scope, project['id'], grade['id'], target_subject_name):
+        raise HTTPException(403, '您没有该考试对应年级或学科的发布权限')
+
+
 def _publish_teacher_card_into_group(
     db,
     *,
@@ -1402,6 +1680,7 @@ def _publish_teacher_card_into_group(
     current: dict,
     publish_now: bool,
     check_archived: bool = False,
+    enforce_target_auth: bool = False,
     release_label_suffix: str = '源自教师题卡',
 ) -> tuple[dict, dict, dict, dict | None, dict | None, dict | None]:
     identifier = entry['id']
@@ -1411,12 +1690,18 @@ def _publish_teacher_card_into_group(
         authorized_assets(db, asset_ids(definition), current, for_template=True)
     except (ValueError, KeyError, TypeError) as err:
         raise HTTPException(422, str(err))
+
+    is_external = 'external_sheet' in definition
+    source_trials_valid = False
+    if is_external:
+        from .compatible_templates import geometry_fingerprint, trials_current
+        source_trials_valid = trials_current(raw_entry_def)
+
     for q in definition.get('questions', []):
         q.pop('id', None)
     name = str(payload.get('name') or entry.get('name') or definition.get('name') or '未命名题卡').strip()
     if not 1 <= len(name) <= 100:
         raise HTTPException(422, '请填写100字以内题卡标题')
-    is_external = 'external_sheet' in definition
     definition.update(
         id=str(uuid4()),
         name=name,
@@ -1439,6 +1724,11 @@ def _publish_teacher_card_into_group(
     prepare_questions(definition)
     sanitize_template_html(definition)
     ensure_objective_groups(definition, repack=False)
+    if is_external and source_trials_valid:
+        sig = geometry_fingerprint(definition)
+        definition['external_trials'] = {
+            side: sig for side in ('front', 'back')[:definition.get('sides', 1)]
+        }
 
     if publish_now:
         errors = issues(definition, complete=True, require_answers=False)
@@ -1450,6 +1740,9 @@ def _publish_teacher_card_into_group(
             from .compatible_templates import trials_current
             if not trials_current(definition):
                 raise HTTPException(422, '兼容题卡需先完成逐面试扫并核对结果后才能直接发布')
+
+    if enforce_target_auth:
+        _authorize_publish_payload(db, current, payload, entry)
 
     group, subject, project = _resolve_adopt_group(db, payload, entry, name, current['id'])
     if group.get('statistics_group'):
@@ -1691,6 +1984,7 @@ def publish_teacher_template_to_card(identifier: str, body: dict, current=Depend
                 current=current,
                 publish_now=True,
                 check_archived=True,
+                enforce_target_auth=True,
                 release_label_suffix='教师自主发布',
             )
 
@@ -1842,8 +2136,8 @@ def teacher_compatible_trial(
     import subprocess
     import cv2
     from . import omr, statistics_sheet
-    from .compatible_templates import fingerprint, input_pages, picture, prep_dimensions, read_file
-    from .omr import absent_mark, recognize
+    from .compatible_templates import geometry_fingerprint, input_pages, picture, prep_dimensions, read_file
+    from .omr import absent_mark, recognize_with_osd, resolve_fiducial_mode
     with connect() as db:
         row = _check_teacher_draft(db, identifier, current, write=True)
     definition = deepcopy(row.get('definition') or {})
@@ -1856,18 +2150,18 @@ def teacher_compatible_trial(
         images = input_pages(read_file(file), *prep_dimensions(definition['paper']))
         if len(images) != 1:
             raise ValueError('试扫时请逐面上传样张')
-        normalized, candidate, selections = recognize(images[0], definition, side)
+        normalized, candidate, selections, osd = recognize_with_osd(images[0], definition, side)
         missing = absent_mark(normalized, side, definition)
         if side == 'front' and statistics_sheet.uses_candidate_number(definition) and omr.profile(definition)['mode'] == 'completed' and (not candidate or '?' in candidate):
             raise ValueError('试扫件存在无法识读的考号，请核对考号格或使用填涂清晰的试扫件')
     except (ValueError, OSError, cv2.error, subprocess.SubprocessError) as error:
         raise HTTPException(422, str(error)) from error
-    signature = fingerprint(definition)
+    signature = geometry_fingerprint(definition)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         latest = _check_teacher_draft(db, identifier, current, write=True)
         latest_def = deepcopy(latest.get('definition') or {})
-        if fingerprint(latest_def) != signature:
+        if geometry_fingerprint(latest_def) != signature:
             raise HTTPException(409, '试扫期间题卡已修改，请按最新配置重试')
         latest_def['external_trials'] = {**(latest_def.get('external_trials') or {}), side: signature}
         saved = _save(db, latest, current, definition=latest_def)
@@ -1876,6 +2170,8 @@ def teacher_compatible_trial(
         'candidate': candidate,
         'selections': selections,
         'absent': missing,
+        'fiducial_mode': resolve_fiducial_mode(definition),
+        'recognition_osd': osd,
         'teacher_template': _serialize(saved, current, db=db),
     }, headers={'Cache-Control': 'private, no-store'})
 

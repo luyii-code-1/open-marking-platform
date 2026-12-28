@@ -193,7 +193,10 @@ export function TeacherPublishExportModal({
 		let active = true;
 		setOptionsLoading(true);
 		setOptionsError('');
-		void request<TemplateOptionsData>(`/teacher-templates/options?include_archived=${showArchived ? 'true' : 'false'}`, {cache: 'no-store'})
+		void request<TemplateOptionsData>(
+			`/teacher-templates/options?include_archived=${showArchived ? 'true' : 'false'}&template_id=${encodeURIComponent(row.id)}&for_publish=true`,
+			{cache: 'no-store'},
+		)
 			.then(data => {
 				if (!active) {
 					return;
@@ -210,6 +213,7 @@ export function TeacherPublishExportModal({
 						gradeName: row.grade_name || '',
 						groupName: row.target_group_name || '',
 						optionGroups: data.groups || [],
+						canCreateProject: data.publish_permissions?.can_create_project !== false,
 					}));
 				}
 			})
@@ -476,6 +480,8 @@ export function TeacherPublishExportModal({
 							allowArchivedSelect={false}
 							allowGroupName
 							showCreateHint
+							canCreateProject={optionsData.publish_permissions?.can_create_project !== false}
+							canCreateGrade={optionsData.publish_permissions?.can_create_grade !== false}
 						/>
 						<div>
 							<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>正式题卡名称（选填）</div>

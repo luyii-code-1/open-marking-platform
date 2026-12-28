@@ -2216,11 +2216,12 @@ def card_result_rows(db,group,convert_scores=True):
     if group.get('frozen'):
         snapshot = get(db, group.get('result_snapshot_id'), 'result-snapshots')
         if snapshot is not None:
-            from .scan_identity import mask_result_rows
-            held_rows = mask_result_rows(db, group, snapshot['rows'])
+            # Published snapshots already capture the frozen release state (including any pre-publish identity holds);
+            # unpaired uploads or cross-group conflicts arriving afterward must go through score review instead of mutating published results.
+            rows = snapshot['rows']
             if convert_scores:
-                return held_rows
-            return [{k: v for k, v in row.items() if k != 'converted_score'} for row in held_rows]
+                return rows
+            return [{k: v for k, v in row.items() if k != 'converted_score'} for row in rows]
     from .conversion_bindings import resolve
     group=resolve(db,group)
     group_id=group['id']

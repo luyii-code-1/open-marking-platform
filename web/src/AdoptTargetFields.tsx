@@ -36,6 +36,7 @@ export function createInitialAdoptTarget(
 		gradeName?: string;
 		groupName?: string;
 		optionGroups?: TemplateOptionGroup[];
+		canCreateProject?: boolean;
 	},
 ): AdoptTargetValue {
 	const examProjects = projects.filter(p => (p.category || 'exam') === 'exam' && !isProjectArchived(p));
@@ -45,9 +46,10 @@ export function createInitialAdoptTarget(
 		? options.optionGroups.find(g => g.id === options.targetGroupId)
 		: undefined;
 	const usableTargetGroup = options?.targetGroupId && (!options.optionGroups || (targetOptGroup && targetOptGroup.can_replace !== false));
+	const allowNewProject = options?.canCreateProject !== false;
 	return {
 		mode: usableTargetGroup ? 'group' : 'project',
-		projectSource: examProjects.length ? 'existing' : 'new',
+		projectSource: examProjects.length || !allowNewProject ? 'existing' : 'new',
 		projectId: defaultProject?.id || '',
 		projectName: '',
 		subjectName: options?.subjectName || '',
@@ -110,6 +112,8 @@ export function AdoptTargetFields({
 	allowArchivedSelect = true,
 	allowGroupName = false,
 	showCreateHint = true,
+	canCreateProject = true,
+	canCreateGrade = true,
 }: {
 	value: AdoptTargetValue;
 	onChange: (next: AdoptTargetValue) => void;
@@ -126,6 +130,8 @@ export function AdoptTargetFields({
 	allowArchivedSelect?: boolean;
 	allowGroupName?: boolean;
 	showCreateHint?: boolean;
+	canCreateProject?: boolean;
+	canCreateGrade?: boolean;
 }) {
 	const [internalShowArchived, setInternalShowArchived] = useState(false);
 	const showArchived = controlledShowArchived ?? internalShowArchived;
@@ -153,12 +159,12 @@ export function AdoptTargetFields({
 		...new Set([
 			...projectSubjectNames,
 			...subjectTags.map(t => String(t.name || '').trim()),
-			...SUBJECT_PRESETS,
+			...(canCreateProject ? SUBJECT_PRESETS : []),
 		].filter(Boolean)),
 	].map(name => ({label: name, value: name}));
 
 	const activeGrades = grades.filter(g => !g.archived).map(g => String(g.name || '').trim()).filter(Boolean);
-	const gradeOptions = [...new Set(activeGrades.length ? activeGrades : GRADE_PRESETS)].map(name => ({
+	const gradeOptions = [...new Set(activeGrades.length || !canCreateGrade ? activeGrades : GRADE_PRESETS)].map(name => ({
 		label: name,
 		value: name,
 		color: gradeColor(name),
@@ -242,18 +248,20 @@ export function AdoptTargetFields({
 								display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8, flexWrap: 'wrap',
 							}}>
 								<span style={{fontSize: 13, fontWeight: 500}}>所属考试项目</span>
-								<Radio.Group
-									size='small'
-									disabled={disabled}
-									value={value.projectSource}
-									onChange={e => onChange({...value, projectSource: e.target.value})}
-									options={[
-										{label: '选择已有考试', value: 'existing', disabled: !selectableProjects.length && !examProjects.length},
-										{label: '新建考试项目', value: 'new'},
-									]}
-								/>
+								{canCreateProject && (
+									<Radio.Group
+										size='small'
+										disabled={disabled}
+										value={value.projectSource}
+										onChange={e => onChange({...value, projectSource: e.target.value})}
+										options={[
+											{label: '选择已有考试', value: 'existing', disabled: !selectableProjects.length && !examProjects.length},
+											{label: '新建考试项目', value: 'new'},
+										]}
+									/>
+								)}
 							</div>
-							{value.projectSource === 'existing'
+							{(!canCreateProject || value.projectSource === 'existing')
 								? (
 									<Select
 										showSearch
@@ -291,7 +299,7 @@ export function AdoptTargetFields({
 						<div>
 							<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>学科</div>
 							<TagPicker
-								allowCustom
+								allowCustom={canCreateProject}
 								maxLength={100}
 								disabled={disabled}
 								value={value.subjectName || undefined}
@@ -304,7 +312,7 @@ export function AdoptTargetFields({
 						<div>
 							<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>年级</div>
 							<TagPicker
-								allowCustom
+								allowCustom={canCreateGrade}
 								maxLength={60}
 								disabled={disabled}
 								value={value.gradeName || undefined}

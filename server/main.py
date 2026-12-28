@@ -892,6 +892,24 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 if sel_issue := subject_selection_issue(db, group, student):
                     add_issue('missing_subject_tag', sel_issue)
 
+            def _page_clean_for_overwrite(p):
+                if p.get('external_mark_review') or p.get('dual_recognition') == 'mismatch':
+                    return False
+                if not p.get('scanner_anomalies_resolved'):
+                    for raw_msg in (p.get('scanner_anomalies') or []):
+                        msg = str(raw_msg or '').strip()
+                        if msg and not any(k in msg for k in ('准考证号', '全校学生库', '科目标签', '多份题卡', '重复扫描')):
+                            return False
+                if p.get('status') == 'recognized':
+                    return True
+                # Allow pages temporarily downgraded to needs_review solely due to duplicate-card detection
+                # prior to explicit rescan overwrite confirmation; keep blocking all other recognition errors.
+                if p.get('status') == 'needs_review' and p.get('identity_previous_status') == 'recognized':
+                    reasons = list((p.get('identity_review') or {}).get('reasons') or [])
+                    if reasons and all(('多份题卡' in r or '重复' in r) for r in reasons):
+                        return True
+                return False
+
             can_overwrite_this = bool(
                 overwrite_existing
                 and student is not None
@@ -900,7 +918,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 and student['id'] not in other_group_dups
                 and (overwrite_candidates is None or raw_cand in overwrite_candidates)
                 and not issues
-                and all(p.get('status') == 'recognized' for p in sheet_pages)
+                and all(_page_clean_for_overwrite(p) for p in sheet_pages)
             )
 
             is_dup_conflict = False
@@ -981,6 +999,22 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 old_sub.pop('identity_issues', None)
                 old_sub.pop('unmatched_student', None)
                 submission = put(db, 'submissions', old_sub, current['id'])
+                for new_p in sheet_pages:
+                    changed_p = False
+                    if new_p.get('status') == 'needs_review' and new_p.get('identity_previous_status') == 'recognized':
+                        new_p['status'] = 'recognized'
+                        changed_p = True
+                    if new_p.pop('identity_previous_status', None) is not None:
+                        changed_p = True
+                    if new_p.pop('identity_review', None) is not None:
+                        changed_p = True
+                    if changed_p:
+                        put(db, 'pages', new_p, current['id'])
+                    eid = str(uuid5(NAMESPACE_URL, 'omp/scan-identity/' + new_p['id']))
+                    old_exc = get(db, eid, 'exceptions')
+                    if old_exc and old_exc.get('status') == 'open':
+                        put(db, 'exceptions', {**old_exc, 'status': 'resolved', 'resolved_at': now_ts,
+                                               'resolution': '重扫覆盖旧答卷后冲突已自动解除'}, current['id'])
                 overwritten_candidates.append(raw_cand)
             else:
                 if student is not None:

@@ -271,3 +271,54 @@ def build_osd_geometry(template: dict | None) -> dict | None:
     if ext_clean is not None:
         result['external_sheet'] = ext_clean
     return result
+
+
+_ANON_RECOGNITION_OSD_ALLOWLIST = frozenset((
+    'version',
+    'positioning_mode',
+    'paper',
+    'sides',
+    'expected_side',
+    'detected_side',
+    'detected_page',
+    'side_verified',
+    'rotated_180',
+    'skew_deg',
+    'fiducials_detected',
+    'fiducials_total',
+    'fiducials',
+    'code_bar',
+    'gray_strip_osd',
+    'objective_osd',
+    'anchors_osd',
+))
+
+
+def sanitize_anonymous_recognition_osd(osd: dict | None) -> dict | None:
+    """Return a strict allowlisted copy of recognition_osd safe for anonymous marking."""
+    if not isinstance(osd, dict):
+        return None
+    cleaned: dict = {}
+    for key in _ANON_RECOGNITION_OSD_ALLOWLIST:
+        if key in osd:
+            cleaned[key] = osd[key]
+    return cleaned
+
+
+def sanitize_anonymous_osd_geometry(geometry: dict | None) -> dict | None:
+    """Strip candidate/absent header geometry from osd_geometry for anonymous marking."""
+    if not isinstance(geometry, dict):
+        return None
+    cleaned = {k: v for k, v in geometry.items() if k not in ('candidate_grid', 'absent_box')}
+    cleaned['candidate_enabled'] = False
+    ext = cleaned.get('external_sheet')
+    if isinstance(ext, dict):
+        safe_pages = {}
+        for pkey, pval in (ext.get('pages') or {}).items():
+            if not isinstance(pval, dict):
+                continue
+            safe_pages[pkey] = {
+                pk: pv for pk, pv in pval.items() if pk not in ('candidate', 'absent')
+            }
+        cleaned['external_sheet'] = {**ext, 'pages': safe_pages}
+    return cleaned

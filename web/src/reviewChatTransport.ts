@@ -199,6 +199,8 @@ type PeerVoiceStream = {
 	nextPlayTime: number;
 	pending: Map<number, AudioBuffer>;
 	gapTimer: ReturnType<typeof setTimeout> | null;
+	startupTimer: ReturnType<typeof setTimeout> | null;
+	started: boolean;
 	fallbackSeq: number;
 	lastReceivedAt: number;
 };
@@ -723,9 +725,15 @@ export class ReviewChatMesh {
 			stream.gapTimer = null;
 		}
 
+		if (stream.startupTimer !== null) {
+			clearTimeout(stream.startupTimer);
+			stream.startupTimer = null;
+		}
+
 		stream.pending.clear();
 		stream.nextExpectedSeq = null;
 		stream.nextPlayTime = 0;
+		stream.started = false;
 	}
 
 	private getVoiceStream(peerKey: string): PeerVoiceStream {
@@ -736,6 +744,8 @@ export class ReviewChatMesh {
 				nextPlayTime: 0,
 				pending: new Map(),
 				gapTimer: null,
+				startupTimer: null,
+				started: false,
 				fallbackSeq: 0,
 				lastReceivedAt: 0,
 			};
@@ -743,6 +753,26 @@ export class ReviewChatMesh {
 		}
 
 		return stream;
+	}
+
+	private startBufferedVoiceStream(peerKey: string, ctx: AudioContext) {
+		if (this.destroyed || this.forceWebRtc || !this.voiceEnabled || !this.voiceJoined || this.speakerMuted || this.playbackCtx !== ctx) {
+			return;
+		}
+
+		const stream = this.voiceStreams.get(peerKey);
+		if (!stream || stream.started || stream.pending.size === 0) {
+			return;
+		}
+
+		if (stream.startupTimer !== null) {
+			clearTimeout(stream.startupTimer);
+			stream.startupTimer = null;
+		}
+
+		stream.started = true;
+		stream.nextExpectedSeq = Math.min(...stream.pending.keys());
+		this.flushVoiceStream(peerKey, ctx);
 	}
 
 	private flushVoiceStream(peerKey: string, ctx: AudioContext) {
@@ -832,11 +862,7 @@ export class ReviewChatMesh {
 				}
 
 				stream.lastReceivedAt = nowMs;
-				if (stream.nextExpectedSeq === null) {
-					stream.nextExpectedSeq = chunkSeq;
-				}
-
-				if (chunkSeq < stream.nextExpectedSeq) {
+				if (stream.started && stream.nextExpectedSeq !== null && chunkSeq < stream.nextExpectedSeq) {
 					return;
 				}
 
@@ -852,7 +878,7 @@ export class ReviewChatMesh {
 						return;
 					}
 
-					if (stream.nextExpectedSeq !== null && chunkSeq < stream.nextExpectedSeq) {
+					if (stream.started && stream.nextExpectedSeq !== null && chunkSeq < stream.nextExpectedSeq) {
 						return;
 					}
 
@@ -862,9 +888,22 @@ export class ReviewChatMesh {
 					}
 
 					stream.pending.set(chunkSeq, audioBuffer);
-					this.flushVoiceStream(peerKey, ctx);
+					if (!stream.started) {
+						// Start immediately when the initial chunk (0 or 1) or an unsequenced chunk arrives;
+						// otherwise hold a short reorder window (120ms) so an out-of-order first chunk (e.g. 2,1,3) is not dropped.
+						if (!hasExplicitSeq || chunkSeq <= 1) {
+							this.startBufferedVoiceStream(peerKey, ctx);
+						} else if (stream.startupTimer === null) {
+							stream.startupTimer = setTimeout(() => {
+								stream.startupTimer = null;
+								this.startBufferedVoiceStream(peerKey, ctx);
+							}, 120);
+						}
+					} else {
+						this.flushVoiceStream(peerKey, ctx);
+					}
 				}).catch(() => {
-					if (stream.nextExpectedSeq === chunkSeq) {
+					if (stream.started && stream.nextExpectedSeq === chunkSeq) {
 						stream.nextExpectedSeq = chunkSeq + 1;
 						this.flushVoiceStream(peerKey, ctx);
 					}

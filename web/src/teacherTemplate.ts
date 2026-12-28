@@ -103,6 +103,13 @@ export type TemplateOptionTag = {
 	color?: string;
 };
 
+export type TemplatePublishPermissions = {
+	is_admin?: boolean;
+	can_create_project?: boolean;
+	can_create_grade?: boolean;
+	can_create_group?: boolean;
+};
+
 export type TemplateOptionsData = {
 	projects: TemplateOptionProject[];
 	exam_subjects?: TemplateOptionSubject[];
@@ -111,6 +118,7 @@ export type TemplateOptionsData = {
 	subjects: TemplateOptionTag[];
 	custom_tags?: string[];
 	tag_colors: Record<string, string>;
+	publish_permissions?: TemplatePublishPermissions;
 };
 
 export const statusMeta: Record<string, {label: string; color: string}> = {

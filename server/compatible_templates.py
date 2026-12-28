@@ -575,7 +575,7 @@ def rectify(group_id: str, file: UploadFile = File(), paper: str = Form(),
     )
 
 
-def fingerprint(template):
+def _fingerprint_base(template):
     geometry = {k: template.get(k) for k in ('paper', 'sides', 'candidate_length', 'external_sheet', 'background_assets')}
     if template.get('candidate_enabled') is False:
         geometry['candidate_enabled'] = False
@@ -583,12 +583,32 @@ def fingerprint(template):
         geometry['fiducial_mode'] = template.get('fiducial_mode')
     if template.get('positioning_markers') is not None:
         geometry['positioning_markers'] = template.get('positioning_markers')
-    geometry['questions'] = [{k: q.get(k) for k in ('id', 'number', 'type', 'options', 'regions', 'external_options')} for q in template['questions']]
+    return geometry
+
+
+def geometry_fingerprint(template):
+    """Geometry-only trial signature independent of internal question UUIDs."""
+    geometry = _fingerprint_base(template)
+    geometry['questions'] = [
+        {k: q.get(k) for k in ('number', 'type', 'options', 'regions', 'external_options')}
+        for q in template['questions']
+    ]
+    return hashlib.sha256(json.dumps(geometry, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def fingerprint(template):
+    """Legacy trial signature including question IDs (kept for backward compatibility with existing drafts)."""
+    geometry = _fingerprint_base(template)
+    geometry['questions'] = [
+        {k: q.get(k) for k in ('id', 'number', 'type', 'options', 'regions', 'external_options')}
+        for q in template['questions']
+    ]
     return hashlib.sha256(json.dumps(geometry, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def trials_current(template):
-    return all(template.get('external_trials', {}).get(side) == fingerprint(template) for side in ('front', 'back')[:template['sides']])
+    valid = {geometry_fingerprint(template), fingerprint(template)}
+    return all(template.get('external_trials', {}).get(side) in valid for side in ('front', 'back')[:template['sides']])
 
 
 @router.post('/templates/{identifier}/compatible/trial')
@@ -613,11 +633,11 @@ def trial(identifier: str, file: UploadFile = File(), side: str = Form(), curren
             raise ValueError('试扫件存在无法识读的考号，请核对考号格或使用填涂清晰的试扫件')
     except (ValueError, OSError, cv2.error, subprocess.SubprocessError) as error:
         raise HTTPException(422, str(error)) from error
-    signature = fingerprint(template)
+    signature = geometry_fingerprint(template)
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         latest = require(db, identifier, 'templates')
-        if latest['status'] != 'draft' or fingerprint(latest) != signature:
+        if latest['status'] != 'draft' or geometry_fingerprint(latest) != signature:
             raise HTTPException(409, '试扫期间题卡已修改，请按最新配置重试')
         draft_in_group(db, latest['group_id'], current)
         put(db, 'templates', {**latest, 'external_trials': {**latest.get('external_trials', {}), side: signature}}, current['id'])

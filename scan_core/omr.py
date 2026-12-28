@@ -732,14 +732,45 @@ def normalize_5pt_scan(image, template, expected_side='front'):
         'error_mm': or_err,
     })
 
+    # Verify front/back side only when duplex pages define distinct orientation marker coordinates.
+    side_verified = False
+    detected_side = None
+    detected_page = None
+    if sides >= 2:
+        other_page = 2 if page_num == 1 else 1
+        other_markers = simple_5pt_markers_mm(template, page=other_page)
+        other_or = next((m for m in other_markers if m['id'] == 'OR'), None)
+        if other_or is not None:
+            dist_same = math.hypot(other_or['x_mm'] - or_x, other_or['y_mm'] - or_y)
+            dist_mir = math.hypot(other_or['x_mm'] - mir_x, other_or['y_mm'] - mir_y)
+            if dist_same >= 6.0 and dist_mir >= 6.0:
+                norm_final_gray = _ensure_gray(normalized)
+                exp_hit, exp_score, _ = _sample_5pt_marker(norm_final_gray, or_x, or_y, size_mm=or_size)
+                oth_size = float(other_or.get('size_mm', 4.5))
+                oth_hit, oth_score, _ = _sample_5pt_marker(norm_final_gray, other_or['x_mm'], other_or['y_mm'], size_mm=oth_size)
+                oth_mir_hit, oth_mir_score, _ = _sample_5pt_marker(
+                    norm_final_gray, width_mm - other_or['x_mm'], height_mm - other_or['y_mm'], size_mm=oth_size
+                )
+                best_other_hit = oth_hit or oth_mir_hit
+                best_other_score = max(oth_score, oth_mir_score)
+                if best_other_hit and (not exp_hit or best_other_score > exp_score + 0.12):
+                    other_label = '背面' if other_page == 2 else '正面'
+                    exp_label = '正面' if page_num == 1 else '背面'
+                    raise ValueError(f'检测到当前扫描件为第{other_page}面（{other_label}），与预期第{page_num}面（{exp_label}）不符，请检查正反面顺序')
+                if exp_hit:
+                    side_verified = True
+                    detected_side = expected_side
+                    detected_page = page_num
+
     osd = {
         'version': int(template.get('layout_version', 4) or 4),
         'positioning_mode': 'simple_5pt',
         'paper': paper,
         'sides': sides,
         'expected_side': expected_side,
-        'detected_side': expected_side,
-        'detected_page': page_num,
+        'detected_side': detected_side,
+        'detected_page': detected_page,
+        'side_verified': side_verified,
         'rotated_180': rotated_180,
         'skew_deg': skew_deg,
         'fiducials_detected': sum(1 for f in fids_osd if f['status'] == 'detected'),
