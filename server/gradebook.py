@@ -2,11 +2,11 @@
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .analysis import _mark_other_card_duplicates, project_result_groups
+from .analysis import _mark_other_card_duplicates, _snapshot_actual_counts, project_result_groups
 from .review import objective_selections, results_for
 from .result_filters import selected, STATUS_NAMES, summary_school, unique_answer_rows, has_answer
 from .class_memberships import class_rows
@@ -352,9 +352,13 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     school_names = school_tag_names(db)
     project_schools = project.get('school_tags') or []
     selected_teaching = any(class_objects.get(cid, {}).get('class_type') == 'teaching' for cid in filters['classes'])
+    subject_snap_counts = Counter()
     for g in groups:
         is_pub = bool(g.get('frozen'))
         rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
+        snap_counts = _snapshot_actual_counts(db, g, rows)
+        for sid_student, cnt in snap_counts.items():
+            subject_snap_counts[(g['subject_id'], sid_student)] += cnt
         # A restricted view may omit the other half of a historical conflict.
         if is_pub and (group_id or grade_id or filters['groups'] or filters['grades']):
             rows = _mark_other_card_duplicates(db, g, current, rows)
@@ -419,7 +423,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     student['_priority'] = priority
                 student['school_tags'] = list(dict.fromkeys([*(student.get('school_tags') or []), *row_schools]))
                 student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
-            row = {**row, '_is_published': is_pub}
+            row = {**row, '_is_published': is_pub, '_in_published_snapshot': bool(snap_counts[row['student_id']])}
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
             row['_sec_proj'] = {}
@@ -469,12 +473,13 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         effective_rows = {}
         for sid, rows in scores.items():
             actual_rows = [r for r in rows if r.get('submission_id') or r.get('status') != 'unscanned']
-            frozen_actual = [r for r in actual_rows if r.get('_is_published') or r.get('published')]
-            if len(frozen_actual) == 1 and frozen_actual[0].get('status') != 'duplicate_subject':
-                # Published frozen group scores remain authoritative until score review & republish;
-                # post-publish anomaly holds in unfrozen sibling groups must not blank them out.
-                effective_rows[sid] = frozen_actual[0]
-            elif len(frozen_actual) > 1 or len(actual_rows) > 1 or any(r.get('status') == 'duplicate_subject' for r in actual_rows):
+            snap_actual = [r for r in actual_rows if r.get('_in_published_snapshot')]
+            snap_total = subject_snap_counts[(sid, student['student_id'])]
+            if len(snap_actual) == 1 and snap_total <= 1 and snap_actual[0].get('status') != 'duplicate_subject':
+                # Published snapshot scores remain authoritative until score review & republish;
+                # unpublished live scans in sibling groups must not blank them out.
+                effective_rows[sid] = snap_actual[0]
+            elif snap_total > 1 or len(snap_actual) > 1 or len(actual_rows) > 1 or any(r.get('status') == 'duplicate_subject' for r in actual_rows):
                 duplicate.append(sid)
                 for ik in item_keys_by_subj.get(sid, ()):
                     student[ik] = None

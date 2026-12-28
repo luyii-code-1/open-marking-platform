@@ -21,13 +21,13 @@ def class_totals(data,include_absent=False):
         duplicate=[]
         effective_entries=[]
         for sid,entries in subject_entries.items():
-            frozen_actual=[(gid,sc) for gid,sc,cnt in entries if sc.get('published') and cnt>0]
-            if len(frozen_actual)==1 and frozen_actual[0][1].get('status')!='duplicate_subject':
-                # Published frozen group scores stay authoritative until score review & republish.
-                effective_entries.append(frozen_actual[0])
+            snap_actual=[(gid,sc) for gid,sc,cnt in entries if (sc.get('in_published_snapshot') or sc.get('published')) and cnt>0]
+            if len(snap_actual)==1 and snap_actual[0][1].get('status')!='duplicate_subject':
+                # Published snapshot scores stay authoritative until score review & republish.
+                effective_entries.append(snap_actual[0])
                 continue
             count=subject_actual[sid]
-            if count>1 or any(score['status']=='duplicate_subject' for _,score,_ in entries):
+            if len(snap_actual)>1 or count>1 or any(score['status']=='duplicate_subject' for _,score,_ in entries):
                 duplicate.append(sid)
                 continue
             actual_entries=[(gid,sc) for gid,sc,cnt in entries if cnt>0]

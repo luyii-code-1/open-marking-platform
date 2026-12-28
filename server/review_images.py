@@ -89,7 +89,8 @@ def manifest_for(mode,rows,base,source_suffix='/image-source'):
             item={k:row[k] for k in ('width','height','sha256') if k in row}
             item['proxy_url']=f'{base}{source_suffix}/{index}?'+urlencode({'version':row['sha256'] or ''})
             item['key']=row['relative']+':'+(row['sha256'] or '')
-            if mode=='direct' and row['sha256']:
+            # Never issue direct unredacted remote URLs when the page requires identity redaction.
+            if mode=='direct' and row['sha256'] and not row.get('redact_boxes'):
                 with connect() as db:references=[r for r in find(db,'storage-assets',relative=row['relative']) if r.get('status')=='stored' and r.get('sha256')==row['sha256']]
                 for reference in references:
                     try:
@@ -271,14 +272,45 @@ def full_sheet_manifest(identifier, current):
     return data
 
 
+def _apply_redact_boxes_bytes(raw_bytes: bytes, redact_boxes: list, suffix: str) -> bytes:
+    """Paint [x, y, width, height] identity regions solid white in memory without altering dimensions."""
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        work = img.copy()
+        if work.mode == 'P':
+            work = work.convert('RGB')
+        draw = ImageDraw.Draw(work)
+        fill = (255, 255, 255) if work.mode in ('RGB', 'RGBA') else 255
+        w_img, h_img = work.size
+        for box in redact_boxes:
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                continue
+            bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+            if bw <= 0 or bh <= 0 or bx >= w_img or by >= h_img or bx + bw <= 0 or by + bh <= 0:
+                continue
+            x1 = max(0, bx)
+            y1 = max(0, by)
+            x2 = min(w_img - 1, bx + bw - 1)
+            y2 = min(h_img - 1, by + bh - 1)
+            if x2 >= x1 and y2 >= y1:
+                draw.rectangle([x1, y1, x2, y2], fill=fill)
+        buf = io.BytesIO()
+        if suffix == '.jpg':
+            if work.mode == 'RGBA':
+                work = work.convert('RGB')
+            work.save(buf, format='JPEG', quality=90)
+        else:
+            work.save(buf, format='PNG')
+        return buf.getvalue()
+
+
 def full_sheet_proxy(identifier, index, version, current):
     _, rows, _ = _full_sheet_sources(identifier, current)
-    if any(row.get('ros_scan_only') for row in rows):
-        return proxy_for(rows,index,version)
-    unique = list({(r['relative'], r['sha256']): r for r in rows}.values())
+    unique = list({(ros_review_images.crop_id(r) if r.get('ros_scan_only') else r['relative'], r['sha256']): r for r in rows}.values())
     if index < 0 or index >= len(unique):
         raise HTTPException(404, '题图不存在')
     row = unique[index]
+    if row.get('ros_scan_only'):
+        return proxy_for(rows, index, version)
     if version != (row['sha256'] or ''):
         raise HTTPException(409, '答卷图片已更新，请重新加载')
     try:
@@ -288,28 +320,6 @@ def full_sheet_proxy(identifier, index, version, current):
     redact_boxes = row.get('redact_boxes') or []
     media_type = 'image/jpeg' if path.suffix == '.jpg' else 'image/png'
     if redact_boxes:
-        with Image.open(path) as img:
-            work = img.copy()
-            if work.mode == 'P':
-                work = work.convert('RGB')
-            draw = ImageDraw.Draw(work)
-            fill = (255, 255, 255) if work.mode in ('RGB', 'RGBA') else 255
-            w_img, h_img = work.size
-            for box in redact_boxes:
-                if not isinstance(box, (list, tuple)) or len(box) != 4:
-                    continue
-                x1 = max(0, min(w_img, int(box[0])))
-                y1 = max(0, min(h_img, int(box[1])))
-                x2 = max(0, min(w_img, int(box[2])))
-                y2 = max(0, min(h_img, int(box[3])))
-                if x2 > x1 and y2 > y1:
-                    draw.rectangle([x1, y1, x2, y2], fill=fill)
-            buf = io.BytesIO()
-            if path.suffix == '.jpg':
-                if work.mode == 'RGBA':
-                    work = work.convert('RGB')
-                work.save(buf, format='JPEG', quality=90)
-            else:
-                work.save(buf, format='PNG')
-            return Response(buf.getvalue(), media_type=media_type, headers={'Cache-Control': 'private, no-store'})
+        redacted = _apply_redact_boxes_bytes(path.read_bytes(), redact_boxes, path.suffix)
+        return Response(redacted, media_type=media_type, headers={'Cache-Control': 'private, no-store'})
     return FileResponse(path, media_type=media_type, headers={'Cache-Control': 'private, no-store'})

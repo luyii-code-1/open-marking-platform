@@ -412,12 +412,16 @@ def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace)
         'project_name': '普通教师不可建考试', 'subject_name': '化学', 'grade_name': '高一', 'confirmed': True,
     }).status_code == 403
 
-    # Admin-assigned card: editing teacher display metadata must NOT expand publish scope to unauthorized groups
+    # Admin-assigned card: populate valid questions first so authorization (403) is exercised rather than empty-card 422,
+    # and verify editing teacher display metadata never expands publish scope.
     assigned_card = client.post(CARDS + '/assign', headers=admin, json={
         'teacher_id': outsider_id,
         'group_id': empty_group,
     }).raise_for_status().json()
-    edited_assigned = change(client, outsider, assigned_card, subject_name='生物', grade_name='高二', target_project_id=active_proj['id'])
+    edited_assigned = change(
+        client, outsider, assigned_card,
+        definition=DEFINITION, subject_name='生物', grade_name='高二', target_project_id=active_proj['id'],
+    )
     # Editing subject_name/grade_name must NOT grant publish access to unauthorized_grp or creating a new group
     assert client.post(f"{CARDS}/{edited_assigned['id']}/publish-to-card", headers=outsider, json={
         'group_id': unauthorized_grp['id'], 'confirmed': True,
@@ -468,9 +472,19 @@ def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace)
     with db.connect() as connection:
         assert db.get(connection, pub1['template_id'], 'templates')['status'] == 'superseded'
 
-    # Publish to brand-new project/subject/grade/group
+    # Authorized teacher can create a new group inside an existing exam for their taught subject+grade
     rev2 = change(client, alice, pub2['teacher_template'], 'revise')
-    pub3 = client.post(f"{CARDS}/{rev2['id']}/publish-to-card", headers=alice, json={
+    pub_teacher_new_grp = client.post(f"{CARDS}/{rev2['id']}/publish-to-card", headers=alice, json={
+        'project_id': active_proj['id'], 'subject_name': '化学', 'grade_name': '高一', 'group_name': '化学B卷', 'confirmed': True,
+    }).raise_for_status().json()
+    assert pub_teacher_new_grp['project_id'] == active_proj['id'] and pub_teacher_new_grp['revision'] == 1
+
+    # Creating a brand-new exam project is restricted to admin (teachers receive 403)
+    rev3 = change(client, alice, pub_teacher_new_grp['teacher_template'], 'revise')
+    assert client.post(f"{CARDS}/{rev3['id']}/publish-to-card", headers=alice, json={
+        'project_name': '月考新建', 'subject_name': '化学', 'grade_name': '高一', 'group_name': 'A卷', 'confirmed': True,
+    }).status_code == 403
+    pub3 = client.post(f"{CARDS}/{rev3['id']}/publish-to-card", headers=admin, json={
         'project_name': '月考新建', 'subject_name': '信息', 'grade_name': '高三', 'group_name': 'A卷', 'confirmed': True,
     }).raise_for_status().json()
     assert pub3['project_id'] and pub3['group_id'] and pub3['revision'] == 1

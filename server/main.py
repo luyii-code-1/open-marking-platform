@@ -856,6 +856,23 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
         if matched_students:
             enroll_students_in_group(db, group, matched_students.values(), current['id'])
 
+        # Pre-fetch open identity exceptions for all candidate old pages in one batched query
+        # so bulk overwrite does not rescan the entire exceptions table per submission.
+        open_identity_exc_by_page = {}
+        if overwrite_existing and existing_in_group:
+            cand_old_pids = list({
+                pid for sub in existing_in_group.values() for pid in (sub.get('pages') or []) if pid
+            })
+            if cand_old_pids:
+                for (raw_exc,) in db.execute(
+                    "SELECT body FROM objects WHERE kind='exceptions' AND deleted=0 "
+                    "AND body::jsonb->>'status'='open' AND body::jsonb->>'kind'='identity' "
+                    "AND body::jsonb->>'page_id'=ANY(?)",
+                    (cand_old_pids,),
+                ).fetchall():
+                    exc_obj = json.loads(raw_exc)
+                    open_identity_exc_by_page.setdefault(exc_obj['page_id'], []).append(exc_obj)
+
         overwritten_candidates = []
         anomaly_count = 0
         now_ts = time.time()
@@ -941,7 +958,7 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                         if not msg or any(k in msg for k in ('准考证号', '全校学生库', '科目标签', '多份题卡', '重复扫描')):
                             continue
                         add_issue('scanner_anomaly', msg)
-                if p.get('status') == 'needs_review' and not issues:
+                if not can_overwrite_this and p.get('status') == 'needs_review' and not issues:
                     add_issue('recognition_review', p.get('exception_reason') or '扫描识读存在待核查异常，请核对原图')
 
             if can_overwrite_this:
@@ -967,10 +984,14 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                         old_page.update(superseded=True, superseded_at=now_ts, superseded_by_batch_id=batch['id'])
                         put(db, 'pages', old_page, current['id'])
                 if superseded_old_pids:
-                    # Resolve open identity exceptions tied to the superseded old pages so they no longer block publication,
+                    # Resolve open identity exceptions tied to the superseded old pages in O(1) from the pre-fetched map,
                     # while preserving any non-identity exceptions (e.g. teacher-reported review anomalies).
-                    for exc in objects(db, 'exceptions'):
-                        if exc.get('status') == 'open' and exc.get('kind') == 'identity' and exc.get('page_id') in superseded_old_pids:
+                    seen_exc_ids = set()
+                    for old_pid in superseded_old_pids:
+                        for exc in open_identity_exc_by_page.get(old_pid, ()):
+                            if exc['id'] in seen_exc_ids:
+                                continue
+                            seen_exc_ids.add(exc['id'])
                             put(db, 'exceptions', {
                                 **exc,
                                 'status': 'resolved',
