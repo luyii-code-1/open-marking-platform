@@ -45,11 +45,19 @@ def _project_schools(db, group):
 
 
 def _mark_other_card_duplicates(db, group, current, rows):
-    """A single-card drill-down must exclude the same anomalies as the project."""
+    """A single-card drill-down must exclude the same anomalies as the project.
+
+    For a frozen (published) card group, only sibling groups that are also frozen participate
+    in cross-card duplicate detection; post-publish uploads or anomaly holds in unfrozen sibling
+    groups must not retroactively clear frozen published scores until score review & republish.
+    """
     if not rows:
         return rows
-    siblings = [g for g in find(db, 'groups', subject_id=group['subject_id'])
-                if g['id'] != group['id'] and g.get('template_id')] if group.get('subject_id') else []
+    is_frozen = bool(group.get('frozen'))
+    siblings = [
+        g for g in find(db, 'groups', subject_id=group['subject_id'])
+        if g['id'] != group['id'] and g.get('template_id') and (not is_frozen or bool(g.get('frozen')))
+    ] if group.get('subject_id') else []
     if siblings and current is not None and current['role'] not in ('admin', 'manager'):
         from .visibility import result_groups
         visible = result_groups(db, current['id'])
@@ -425,11 +433,16 @@ def project_rows(db,identifier,current,group_ids=None,class_ids=None):
         for gid,sc in student.get('scores',{}).items():
             by_subj.setdefault(col_subject.get(gid),[]).append((gid,sc))
         for subj_id,items in by_subj.items():
-            total_actual=sum(sc.get('actual_count',0) for _,sc in items)
-            if total_actual>1 or any(sc.get('status')=='duplicate_subject' for _,sc in items):
-                for gid,sc in items:
-                    if sc.get('actual_count',0)>0 or sc.get('status')=='duplicate_subject':
-                        sc['raw']=None;sc['scored_total']=None;sc['converted']=None;sc['partial']=False;sc['status']='duplicate_subject'
+            frozen_actual=sum(sc.get('actual_count',0) for _,sc in items if sc.get('published'))
+            unfrozen_actual=sum(sc.get('actual_count',0) for _,sc in items if not sc.get('published'))
+            # Frozen published cards keep their authoritative scores unless duplicated among frozen cards;
+            # unfrozen sibling cards still reflect cross-card duplicates as anomalies.
+            frozen_dup=frozen_actual>1 or any(sc.get('published') and sc.get('status')=='duplicate_subject' for _,sc in items)
+            unfrozen_dup=(frozen_actual+unfrozen_actual)>1 or any(sc.get('status')=='duplicate_subject' for _,sc in items)
+            for gid,sc in items:
+                is_dup=frozen_dup if sc.get('published') else unfrozen_dup
+                if is_dup and (sc.get('actual_count',0)>0 or sc.get('status')=='duplicate_subject'):
+                    sc['raw']=None;sc['scored_total']=None;sc['converted']=None;sc['partial']=False;sc['status']='duplicate_subject'
         scores=student['scores'].values()
         known=[s for s in scores if s['status']!='duplicate_subject' and s['scored_total'] is not None]
         student.update(completed_records=sum(s['status']=='completed' for s in scores),absent_records=sum(s['status']=='absent' for s in scores),pending_records=sum(s['status']=='pending' for s in scores),unscanned_records=sum(s['status']=='unscanned' for s in scores),recorded_raw_sum=rounded(sum(s['scored_total'] for s in known)) if known else None,recorded_effective_sum=rounded(sum((s['converted'] if s['converted'] is not None else s['scored_total']) for s in known)) if known else None)
@@ -582,6 +595,7 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
     from .gradebook import published_rows
     preloaded=[]
     subject_actual_counts={}
+    subject_frozen_counts={}
     for group in groups:
         if group['subject_id'] not in target_subject_ids:
             continue
@@ -593,15 +607,19 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
             if r.get('submission_id') or r.get('status')!='unscanned':
                 skey=(subject['id'],r['student_id'])
                 subject_actual_counts[skey]=subject_actual_counts.get(skey,0)+1
+                if is_pub:
+                    subject_frozen_counts[skey]=subject_frozen_counts.get(skey,0)+1
         if group['id'] in target_group_ids:
             template=require(db,group['template_id'],'templates')
             maximum=sum(q['points'] for q in template.get('questions',[]))
             preloaded.append((group,subject,project,maximum,is_pub,rows))
     dup_by_subject={skey for skey,cnt in subject_actual_counts.items() if cnt>1}
+    frozen_dup_by_subject={skey for skey,cnt in subject_frozen_counts.items() if cnt>1}
     for group,subject,project,maximum,is_pub,raw_rows in preloaded:
         proj_view=project_status_map.get(project['id'],{})
         base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or []),'exam_status':proj_view.get('exam_status','in_progress'),'exam_status_mode':proj_view.get('exam_status_mode','auto')}
-        rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if ((subject['id'],r['student_id']) in dup_by_subject and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
+        dup_set=frozen_dup_by_subject if is_pub else dup_by_subject
+        rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if ((subject['id'],r['student_id']) in dup_set and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
         if school_tag:
             rows=[r for r in rows if summary_school(r, base['project_schools']) == target_school]
         school_buckets={}
@@ -633,7 +651,10 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         deduped=[]
         for srows in by_student.values():
             actual=[r for r in srows if r.get('submission_id') or r.get('status')!='unscanned']
-            if len(actual)>1:
+            frozen_actual=[r for r in actual if r.get('published')]
+            if len(frozen_actual)==1:
+                deduped.append(frozen_actual[0])
+            elif len(frozen_actual)>1 or len(actual)>1:
                 deduped.append({**actual[0],'status':'duplicate_subject','total':None,'scored_total':None})
             elif len(actual)==1:
                 deduped.append(actual[0])
@@ -784,12 +805,15 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
             class_options = {}
             cards = []
             actual = Counter()
+            frozen_actual = Counter()
             for group in groups:
                 subject = subjects[group['subject_id']]
                 published = bool(group.get('frozen'))
                 rows = published_rows(db, group, current) if published else results_for(db, group['id'], current)
                 # Detect duplicate answers in the full authorized scope before narrowing the view.
                 actual.update((subject['id'], r['student_id']) for r in rows if _actual_answer(r))
+                if published:
+                    frozen_actual.update((subject['id'], r['student_id']) for r in rows if _actual_answer(r))
                 for row in rows:
                     school_options.update(row.get('school_tags') or [])
                 if grade_id and group.get('grade_id') != grade_id:
@@ -829,9 +853,10 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
             schools_summary = []
             for meta, card_template, rows in cards:
                 schools = {}
+                dup_counter = frozen_actual if meta['published'] else actual
                 for row in rows:
                     student_ids.add(row['student_id'])
-                    if _actual_answer(row) and actual[(meta['subject_id'], row['student_id'])] > 1:
+                    if _actual_answer(row) and dup_counter[(meta['subject_id'], row['student_id'])] > 1:
                         row['status'] = 'duplicate_subject'
                     if school := summary_school(row, project_schools):
                         schools.setdefault(school, []).append(row)

@@ -954,14 +954,29 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 if old_sub.get('template_id') != template['id']:
                     db.execute('DELETE FROM review_allocations WHERE submission_id=?', (old_sub['id'],))
                 old_pages = list(old_sub.get('pages') or [])
+                superseded_old_pids = set()
                 for old_pid in old_pages:
                     if old_pid in new_pages:
                         continue
+                    superseded_old_pids.add(old_pid)
                     old_page = get(db, old_pid, 'pages')
                     if old_page:
                         old_page.pop('linked_submission_id', None)
+                        old_page.pop('identity_review', None)
+                        old_page.pop('identity_previous_status', None)
                         old_page.update(superseded=True, superseded_at=now_ts, superseded_by_batch_id=batch['id'])
                         put(db, 'pages', old_page, current['id'])
+                if superseded_old_pids:
+                    # Resolve open identity exceptions tied to the superseded old pages so they no longer block publication,
+                    # while preserving any non-identity exceptions (e.g. teacher-reported review anomalies).
+                    for exc in objects(db, 'exceptions'):
+                        if exc.get('status') == 'open' and exc.get('kind') == 'identity' and exc.get('page_id') in superseded_old_pids:
+                            put(db, 'exceptions', {
+                                **exc,
+                                'status': 'resolved',
+                                'resolved_at': now_ts,
+                                'resolution': '重扫覆盖旧答卷后，原扫描页对应的身份异常已自动解除',
+                            }, current['id'])
                 cleared_overrides = dict(old_sub.pop('objective_overrides', None) or {})
                 cleared_region_overrides = dict(old_sub.pop('region_overrides', None) or {})
                 old_sub.pop('attendance_reason', None)

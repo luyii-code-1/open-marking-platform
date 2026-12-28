@@ -419,6 +419,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     student['_priority'] = priority
                 student['school_tags'] = list(dict.fromkeys([*(student.get('school_tags') or []), *row_schools]))
                 student['class_tags'] = list(dict.fromkeys([*(student.get('class_tags') or []), *(row.get('class_tags') or [])]))
+            row = {**row, '_is_published': is_pub}
             student['_records'].append((subject['id'], row))
             student['_scores'].setdefault(subject['id'], []).append(row)
             row['_sec_proj'] = {}
@@ -468,7 +469,12 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         effective_rows = {}
         for sid, rows in scores.items():
             actual_rows = [r for r in rows if r.get('submission_id') or r.get('status') != 'unscanned']
-            if len(actual_rows) > 1 or any(r.get('status') == 'duplicate_subject' for r in actual_rows):
+            frozen_actual = [r for r in actual_rows if r.get('_is_published') or r.get('published')]
+            if len(frozen_actual) == 1 and frozen_actual[0].get('status') != 'duplicate_subject':
+                # Published frozen group scores remain authoritative until score review & republish;
+                # post-publish anomaly holds in unfrozen sibling groups must not blank them out.
+                effective_rows[sid] = frozen_actual[0]
+            elif len(frozen_actual) > 1 or len(actual_rows) > 1 or any(r.get('status') == 'duplicate_subject' for r in actual_rows):
                 duplicate.append(sid)
                 for ik in item_keys_by_subj.get(sid, ()):
                     student[ik] = None

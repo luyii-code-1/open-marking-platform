@@ -81,6 +81,13 @@ def edit_template(identifier: str, body: dict, current=Depends(admin)):
         defaults(body)
         prepare_questions(body)
         sanitize_template_html(body)
+        if 'external_sheet' in body:
+            from ..compatible_templates import fingerprint, geometry_fingerprint
+            valid_sigs = {geometry_fingerprint(body), fingerprint(body)}
+            body['external_trials'] = {
+                side: sig for side, sig in (body.get('external_trials') or {}).items()
+                if side in ('front', 'back')[:body.get('sides', 1)] and sig in valid_sigs
+            }
         from ..statistics_projects import set_template_mode
         group = require(db, old['group_id'], 'groups')
         set_template_mode(db, group, body, previous=old)

@@ -18,12 +18,18 @@ def class_totals(data,include_absent=False):
                 cnt=2 if score.get('status')=='duplicate_subject' else (1 if (score.get('submission_id') or score.get('status')!='unscanned') else 0)
             subject_actual[sid]+=cnt
             subject_entries.setdefault(sid,[]).append((gid,score,cnt))
-        # A single displayed card may already have a conflict in a sibling card.
-        duplicate=[sid for sid,count in subject_actual.items()
-                   if count>1 or any(score['status']=='duplicate_subject' for _,score,_ in subject_entries[sid])]
+        duplicate=[]
         effective_entries=[]
         for sid,entries in subject_entries.items():
-            if sid in duplicate:continue
+            frozen_actual=[(gid,sc) for gid,sc,cnt in entries if sc.get('published') and cnt>0]
+            if len(frozen_actual)==1 and frozen_actual[0][1].get('status')!='duplicate_subject':
+                # Published frozen group scores stay authoritative until score review & republish.
+                effective_entries.append(frozen_actual[0])
+                continue
+            count=subject_actual[sid]
+            if count>1 or any(score['status']=='duplicate_subject' for _,score,_ in entries):
+                duplicate.append(sid)
+                continue
             actual_entries=[(gid,sc) for gid,sc,cnt in entries if cnt>0]
             if len(actual_entries)==1:
                 effective_entries.append(actual_entries[0])

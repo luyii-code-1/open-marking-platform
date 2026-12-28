@@ -111,6 +111,13 @@ def save_draft_in_db(db,group_id,identifier,body,current):
     from .sheet_style import defaults
     from .richtext import sanitize_template_html
     defaults(value);normalize_definition_numbers(value);prepare_questions(value);sanitize_template_html(value)
+    if 'external_sheet' in value:
+        from .compatible_templates import fingerprint, geometry_fingerprint
+        valid_sigs = {geometry_fingerprint(value), fingerprint(value)}
+        value['external_trials'] = {
+            side: sig for side, sig in (value.get('external_trials') or {}).items()
+            if side in ('front', 'back')[:value.get('sides', 1)] and sig in valid_sigs
+        }
     if 'subject_sections' in value:
         normalized_sections = normalize_subject_sections(value.get('subject_sections'))
         if normalized_sections:

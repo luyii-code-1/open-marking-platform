@@ -356,19 +356,39 @@ def test_dual_line_version_model_and_inplace_transitions(workspace):
 
 def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace):
     client, admin, teacher, empty_group = workspace
-    _, alice = teacher('alice')
-    _, outsider = teacher('outsider')
+    alice_id, alice = teacher('alice')
+    outsider_id, outsider = teacher('outsider')
 
     with db.connect() as connection:
+        grade1 = db.put(connection, 'grades', {'name': '高一'})
+        grade2 = db.put(connection, 'grades', {'name': '高二'})
+        empty_grp_obj = db.get(connection, empty_group, 'groups')
+        empty_subj = db.get(connection, empty_grp_obj['subject_id'], 'subjects')
+        db.put(connection, 'groups', {**empty_grp_obj, 'grade_id': grade1['id']})
+        # Grant alice teaching scope for empty_group's subject + grade1, and also chemical/physics in grade1 for 409 tests
+        db.put(connection, 'classes', {
+            'name': '高一1班',
+            'grade_id': grade1['id'],
+            'teaching': {alice_id: {'subjects': [empty_subj['name'], '物理', '化学']}},
+        })
+
         archived_proj = db.put(connection, 'projects', {'name': '已归档考试', 'category': 'exam', 'exam_status_mode': 'archived'})
-        archived_sub = db.put(connection, 'subjects', {'name': '物理', 'project_id': archived_proj['id']})
-        archived_grp = db.put(connection, 'groups', {'name': '归档卷', 'subject_id': archived_sub['id']})
+        archived_sub = db.put(connection, 'subjects', {'name': '物理', 'project_id': archived_proj['id'], 'grade_ids': [grade1['id']]})
+        archived_grp = db.put(connection, 'groups', {'name': '归档卷', 'subject_id': archived_sub['id'], 'grade_id': grade1['id']})
 
         active_proj = db.put(connection, 'projects', {'name': '期末考试', 'category': 'exam'})
-        active_sub = db.put(connection, 'subjects', {'name': '化学', 'project_id': active_proj['id']})
-        frozen_grp = db.put(connection, 'groups', {'name': '冻结卷', 'subject_id': active_sub['id'], 'frozen': True})
-        scanned_grp = db.put(connection, 'groups', {'name': '已扫卷', 'subject_id': active_sub['id']})
+        active_sub = db.put(connection, 'subjects', {'name': '化学', 'project_id': active_proj['id'], 'grade_ids': [grade1['id']]})
+        frozen_grp = db.put(connection, 'groups', {'name': '冻结卷', 'subject_id': active_sub['id'], 'grade_id': grade1['id'], 'frozen': True})
+        scanned_grp = db.put(connection, 'groups', {'name': '已扫卷', 'subject_id': active_sub['id'], 'grade_id': grade1['id']})
         connection.execute('INSERT INTO scanned_groups(group_id) VALUES(?)', (scanned_grp['id'],))
+
+        other_sub = db.put(connection, 'subjects', {'name': '生物', 'project_id': active_proj['id'], 'grade_ids': [grade2['id']]})
+        unauthorized_grp = db.put(connection, 'groups', {'name': '生物卷', 'subject_id': other_sub['id'], 'grade_id': grade2['id']})
+
+    # Outsider has no teaching scope -> sees no publishable groups and gets 403 on publish
+    outsider_opts = client.get(CARDS + '/options', params={'for_publish': True}, headers=outsider).raise_for_status().json()
+    assert empty_group not in {g['id'] for g in outsider_opts['groups']}
+    assert outsider_opts['publish_permissions']['can_create_project'] is False
 
     opts_default = client.get(CARDS + '/options', headers=alice).raise_for_status().json()
     assert all(p['exam_status'] in ('in_progress', 'completed') for p in opts_default['projects'])
@@ -377,17 +397,43 @@ def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace)
     assert grp_map[empty_group]['can_replace'] is True
     assert grp_map[frozen_grp['id']]['frozen'] is True and grp_map[frozen_grp['id']]['can_replace'] is False
     assert grp_map[scanned_grp['id']]['has_scans'] is True and grp_map[scanned_grp['id']]['can_replace'] is False
+    assert unauthorized_grp['id'] not in grp_map
 
     opts_all = client.get(CARDS + '/options', params={'include_archived': True}, headers=alice).raise_for_status().json()
     assert any(p['id'] == archived_proj['id'] and p['exam_status'] == 'archived' for p in opts_all['projects'])
     assert any(g['id'] == archived_grp['id'] and g['can_replace'] is False for g in opts_all['groups'])
 
-    # Confirmation and ownership checks
+    # Confirmation, ownership, and unauthorized target checks
     card = client.post(CARDS, headers=alice, json={'definition': DEFINITION, 'subject_name': '技术'}).raise_for_status().json()
     assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={'group_id': empty_group}).status_code == 400
     assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=outsider, json={'group_id': empty_group, 'confirmed': True}).status_code == 403
+    assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={'group_id': unauthorized_grp['id'], 'confirmed': True}).status_code == 403
+    assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={
+        'project_name': '普通教师不可建考试', 'subject_name': '化学', 'grade_name': '高一', 'confirmed': True,
+    }).status_code == 403
 
-    # Block archived, frozen, and scanned targets with 409
+    # Admin-assigned card: editing teacher display metadata must NOT expand publish scope to unauthorized groups
+    assigned_card = client.post(CARDS + '/assign', headers=admin, json={
+        'teacher_id': outsider_id,
+        'group_id': empty_group,
+    }).raise_for_status().json()
+    edited_assigned = change(client, outsider, assigned_card, subject_name='生物', grade_name='高二', target_project_id=active_proj['id'])
+    # Editing subject_name/grade_name must NOT grant publish access to unauthorized_grp or creating a new group
+    assert client.post(f"{CARDS}/{edited_assigned['id']}/publish-to-card", headers=outsider, json={
+        'group_id': unauthorized_grp['id'], 'confirmed': True,
+    }).status_code == 403
+    assert client.post(f"{CARDS}/{edited_assigned['id']}/publish-to-card", headers=outsider, json={
+        'project_id': active_proj['id'], 'subject_name': '生物', 'grade_name': '高二', 'confirmed': True,
+    }).status_code == 403
+    outsider_assigned_opts = client.get(
+        CARDS + '/options',
+        params={'template_id': edited_assigned['id'], 'for_publish': True},
+        headers=outsider,
+    ).raise_for_status().json()
+    outsider_gids = {g['id'] for g in outsider_assigned_opts['groups']}
+    assert empty_group in outsider_gids and unauthorized_grp['id'] not in outsider_gids
+
+    # Block archived, frozen, and scanned targets with 409 (for authorized teacher)
     for blocked_gid in (archived_grp['id'], frozen_grp['id'], scanned_grp['id']):
         res = client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={'group_id': blocked_gid, 'confirmed': True})
         assert res.status_code == 409, res.text
@@ -395,12 +441,10 @@ def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace)
     # Invalid card returns 422 with structured issues list and leaves no orphan project
     invalid_card = client.post(CARDS, headers=alice, json={'name': '空卡'}).raise_for_status().json()
     bad_res = client.post(f"{CARDS}/{invalid_card['id']}/publish-to-card", headers=alice, json={
-        'project_name': '不应该创建的考试', 'subject_name': '数学', 'grade_name': '高一', 'group_name': '一卷', 'confirmed': True,
+        'project_id': active_proj['id'], 'subject_name': '化学', 'grade_name': '高一', 'group_name': '一卷', 'confirmed': True,
     })
     assert bad_res.status_code == 422
     assert isinstance(bad_res.json().get('issues'), list) and bad_res.json()['issues']
-    with db.connect() as connection:
-        assert not any(p.get('name') == '不应该创建的考试' for p in db.objects(connection, 'projects'))
 
     # Publish to existing empty group -> revision 1
     pub1 = client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={

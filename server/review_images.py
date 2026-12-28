@@ -285,4 +285,31 @@ def full_sheet_proxy(identifier, index, version, current):
         path = materialize(row['relative'])
     except FileNotFoundError:
         raise HTTPException(409, '校正图尚未就绪')
-    return FileResponse(path, media_type='image/jpeg' if path.suffix == '.jpg' else 'image/png', headers={'Cache-Control': 'private, no-store'})
+    redact_boxes = row.get('redact_boxes') or []
+    media_type = 'image/jpeg' if path.suffix == '.jpg' else 'image/png'
+    if redact_boxes:
+        with Image.open(path) as img:
+            work = img.copy()
+            if work.mode == 'P':
+                work = work.convert('RGB')
+            draw = ImageDraw.Draw(work)
+            fill = (255, 255, 255) if work.mode in ('RGB', 'RGBA') else 255
+            w_img, h_img = work.size
+            for box in redact_boxes:
+                if not isinstance(box, (list, tuple)) or len(box) != 4:
+                    continue
+                x1 = max(0, min(w_img, int(box[0])))
+                y1 = max(0, min(h_img, int(box[1])))
+                x2 = max(0, min(w_img, int(box[2])))
+                y2 = max(0, min(h_img, int(box[3])))
+                if x2 > x1 and y2 > y1:
+                    draw.rectangle([x1, y1, x2, y2], fill=fill)
+            buf = io.BytesIO()
+            if path.suffix == '.jpg':
+                if work.mode == 'RGBA':
+                    work = work.convert('RGB')
+                work.save(buf, format='JPEG', quality=90)
+            else:
+                work.save(buf, format='PNG')
+            return Response(buf.getvalue(), media_type=media_type, headers={'Cache-Control': 'private, no-store'})
+    return FileResponse(path, media_type=media_type, headers={'Cache-Control': 'private, no-store'})
