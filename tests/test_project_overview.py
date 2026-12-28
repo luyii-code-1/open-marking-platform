@@ -185,13 +185,13 @@ def test_joint_exam_without_unique_school_stays_in_card_only(overview):
 
 
 def test_reopened_snapshot_respects_teacher_class_scope_and_class_transfer(monkeypatch):
-    from server import class_memberships, review, visibility
+    from server import class_memberships, visibility
 
     classes = [
         {'id': 'c1', 'name': '一班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
         {'id': 'c2', 'name': '二班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
     ]
-    # Student 'a' currently belongs to visible class c1, while historical m2 snapshot recorded 'a' in invisible class c2.
+    # Case 1: Student 'a' currently belongs to visible c1, while historical m2 snapshot recorded 'a' in invisible c2.
     students = [
         {'id': 'a', 'name': '学生a', 'class_id': 'c1', 'teaching_class_ids': []},
         {'id': 'b', 'name': '学生b', 'class_id': 'c1', 'teaching_class_ids': []},
@@ -200,35 +200,38 @@ def test_reopened_snapshot_respects_teacher_class_scope_and_class_transfer(monke
     m2 = {'id': 'm2', 'name': '乙卷', 'subject_id': 'math', 'template_id': 'math', 'frozen': True, 'result_snapshot_id': 'snap-2'}
     snap1_row_a = dict(paper('a', '甲校', 80), class_id='c1', class_name='一班', grade='高一', grade_id='g1')
     snap2_row_a_in_c2 = dict(paper('a', '甲校', 70), submission_id='second-a', class_id='c2', class_name='二班', grade='高一', grade_id='g1')
+    snap2_row_a_in_c1 = dict(paper('a', '甲校', 70), submission_id='second-a', class_id='c1', class_name='一班', grade='高一', grade_id='g1')
     snap2_row_b_in_c1 = dict(paper('b', '甲校', 90), submission_id='sub-b', class_id='c1', class_name='一班', grade='高一', grade_id='g1')
     snapshots = {
         'snap-1': {'id': 'snap-1', 'rows': [snap1_row_a]},
         'snap-2': {'id': 'snap-2', 'rows': [snap2_row_a_in_c2, snap2_row_b_in_c1]},
     }
     teacher = {'id': 't1', 'role': 'teacher'}
+    live_visible_groups = {'m1', 'm2'}
 
     monkeypatch.setattr(analysis, 'get', lambda db, key, kind=None: snapshots.get(key) if kind == 'result-snapshots' else None)
     monkeypatch.setattr(analysis, 'find', lambda db, kind, **kw: [m1, m2] if kind == 'groups' else [])
-    monkeypatch.setattr(visibility, 'result_groups', lambda db, uid: {'m1', 'm2'})
-    monkeypatch.setattr(review, 'result_class_scope', lambda db, group, current: {'c1'})
+    monkeypatch.setattr(visibility, 'result_groups', lambda db, uid: set(live_visible_groups))
+    monkeypatch.setattr(visibility, 'class_scope', lambda db, uid, sid=None: {'c1'})
     monkeypatch.setattr(class_memberships, 'get', lambda db, key, kind=None: {'id': 'math', 'name': '数学'} if kind == 'subjects' else None)
     monkeypatch.setattr(class_memberships, 'objects', lambda db, kind: classes if kind == 'classes' else students)
-    monkeypatch.setattr(
-        analysis,
-        'results_for',
-        lambda db, gid, user, convert_scores=True: class_memberships.score_rows(
-            db, m1 if gid == 'm1' else m2, snapshots['snap-1' if gid == 'm1' else 'snap-2']['rows'], {'c1'}
-        ),
-    )
 
-    # While m2 is frozen, invisible-class c2 row is filtered out by score_rows -> m1 preserves 80.
+    # Invisible-class c2 row in snap-2 is excluded identically before and after m2 reopens -> m1 keeps 80.
     assert analysis._snapshot_actual_counts(None, m2, current=teacher) == {'b': 1}
     assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['total'] == 80
-
-    # After m2 reopens (frozen=False), _snapshot_actual_counts applies the exact same class scope projection -> still excludes c2 row!
     m2['frozen'] = False
     assert analysis._snapshot_actual_counts(None, m2, current=teacher) == {'b': 1}
     assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['total'] == 80
+
+    # Case 2: Student 'a' was in visible c1 in BOTH snap-1 and snap-2, then transferred to invisible c2;
+    # when m2 reopens and drops out of live result_groups, m1 MUST remain duplicate_subject (not flip back to 80).
+    students[0]['class_id'] = 'c2'
+    snapshots['snap-2'] = {'id': 'snap-2', 'rows': [snap2_row_a_in_c1]}
+    m2['frozen'] = True
+    assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['status'] == 'duplicate_subject'
+    m2['frozen'] = False
+    live_visible_groups.discard('m2')
+    assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['status'] == 'duplicate_subject'
 
 
 def test_single_card_checks_only_visible_siblings(overview, monkeypatch):

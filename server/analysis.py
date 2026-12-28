@@ -44,46 +44,87 @@ def _project_schools(db, group):
     return project.get('school_tags') or []
 
 
+def _subject_groups(db, subject_id, fallback_groups=()):
+    """Return all template-bearing groups in `subject_id`, falling back to preloaded groups in DB-less mocks."""
+    if not subject_id:
+        return []
+    if db is not None and hasattr(db, 'execute'):
+        try:
+            return [g for g in find(db, 'groups', subject_id=subject_id) if g.get('template_id')]
+        except TypeError:
+            pass
+    return [g for g in fallback_groups if g.get('subject_id') == subject_id and g.get('template_id')]
+
+
 def _snapshot_actual_counts(db, group, current=None, rows=None):
     """Count actual answers per student_id recorded in a group's latest published snapshot.
 
-    Uses the immutable `result-snapshots` record (or the group's frozen published rows when frozen)
-    and applies the caller's authorized class projection (`score_rows`) identically across frozen
-    and reopened states so reopening a sibling card never changes published-snapshot conflict
-    detection or leaks invisible-class records into a teacher's view.
+    When `group` has a stored `result-snapshots` record, frozen and reopened states take the
+    exact same path: read the immutable snapshot rows and, for non-admin/manager callers,
+    project through `class_scope` + `score_rows` directly without depending on live
+    `result_groups` membership (which may change if a student transfers classes before reopen).
     """
-    if group.get('frozen'):
-        if rows is not None:
-            src = rows
-        elif current is None:
-            src = card_result_rows(db, group, convert_scores=False)
-        else:
-            src = results_for(db, group['id'], current, convert_scores=False)
-        return Counter(r['student_id'] for r in src if _actual_answer(r))
     snap_id = group.get('result_snapshot_id')
-    if not snap_id:
+    snapshot = get(db, snap_id, 'result-snapshots') if snap_id else None
+    if snapshot is not None:
+        snap_rows = snapshot.get('rows') or ()
+        if current is not None and current.get('role') not in ('admin', 'manager'):
+            from .class_memberships import score_rows
+            from .visibility import class_scope
+            allowed_classes = class_scope(db, current['id'], group.get('subject_id'))
+            if not allowed_classes:
+                return Counter()
+            snap_rows = score_rows(db, group, snap_rows, allowed_classes)
+        return Counter(r['student_id'] for r in snap_rows if _actual_answer(r))
+    if not group.get('frozen'):
         return Counter()
-    snapshot = get(db, snap_id, 'result-snapshots')
-    if not snapshot:
-        return Counter()
-    snap_rows = snapshot.get('rows') or ()
-    if current is not None and current.get('role') not in ('admin', 'manager'):
-        from .class_memberships import score_rows
-        from .review import result_class_scope
+    if rows is not None:
+        src = rows
+    elif current is None:
+        src = card_result_rows(db, group, convert_scores=False)
+    else:
         try:
-            allowed_classes = result_class_scope(db, group, current)
+            src = results_for(db, group['id'], current, convert_scores=False)
         except HTTPException:
             return Counter()
-        snap_rows = score_rows(db, group, snap_rows, allowed_classes)
-    return Counter(r['student_id'] for r in snap_rows if _actual_answer(r))
+    return Counter(r['student_id'] for r in src if _actual_answer(r))
+
+
+def _subject_snapshot_counts(db, subject_ids, current=None, loaded_groups=None, preloaded_rows=None):
+    """Count actual answers per (subject_id, student_id) across all published snapshots
+    in `subject_ids`, evaluated before group/grade/class/section filters or live visibility
+    changes caused by reopening a sibling card after student class transfers.
+    """
+    preloaded_rows = preloaded_rows or {}
+    loaded_groups = list(loaded_groups or ())
+    by_subject = {}
+    for g in loaded_groups:
+        sid = g.get('subject_id')
+        if sid in subject_ids and g.get('template_id'):
+            by_subject.setdefault(sid, {})[g['id']] = g
+    for sid in subject_ids:
+        if not sid:
+            continue
+        for g in _subject_groups(db, sid, loaded_groups):
+            by_subject.setdefault(sid, {}).setdefault(g['id'], g)
+    totals = Counter()
+    per_group = {}
+    for sid, group_map in by_subject.items():
+        for gid, g in group_map.items():
+            counts = _snapshot_actual_counts(db, g, current=current, rows=preloaded_rows.get(gid))
+            per_group[gid] = counts
+            for student_id, cnt in counts.items():
+                totals[(sid, student_id)] += cnt
+    return totals, per_group
 
 
 def _mark_other_card_duplicates(db, group, current, rows):
     """A single-card drill-down must exclude the same anomalies as the project.
 
-    For a frozen (published) card, cross-card duplicate detection checks only the published
-    snapshots of visible sibling cards (`_snapshot_actual_counts`), matching project-level
-    views identically while staying immune to sibling reopen or unpublished live scans.
+    For a frozen (published) card, cross-card duplicate detection checks the published
+    snapshots of all sibling groups in the same subject via `_snapshot_actual_counts`
+    (which projects each snapshot through the caller's authorized `class_scope` + `score_rows`
+    identically across frozen and reopened states).
     Unfrozen cards check all visible sibling cards so duplicate anomalies appear before publishing.
     """
     if not rows:
@@ -93,7 +134,7 @@ def _mark_other_card_duplicates(db, group, current, rows):
         g for g in find(db, 'groups', subject_id=group['subject_id'])
         if g['id'] != group['id'] and g.get('template_id')
     ] if group.get('subject_id') else []
-    if siblings and current is not None and current['role'] not in ('admin', 'manager'):
+    if not is_frozen and siblings and current is not None and current['role'] not in ('admin', 'manager'):
         from .visibility import result_groups
         visible = result_groups(db, current['id'])
         siblings = [g for g in siblings if g['id'] in visible]
@@ -115,7 +156,7 @@ def _mark_other_card_duplicates(db, group, current, rows):
     ]
 
 
-def _grade_class_averages(db, group, scope_rows):
+def _grade_class_averages(db, group, scope_rows, current=None):
     """Publish a fixed aggregate for grades already visible to this teacher."""
     from .class_memberships import class_rows, score_rows
     from .paper_lesson import grade_key
@@ -130,7 +171,7 @@ def _grade_class_averages(db, group, scope_rows):
         return []
 
     base = card_result_rows(db, group, convert_scores=False)
-    base = _mark_other_card_duplicates(db, group, None, base)
+    base = _mark_other_card_duplicates(db, group, current, base)
     cohorts = defaultdict(list)
     for row in class_rows(score_rows(db, group, base), expand=True):
         grade = grade_of(row)
@@ -179,7 +220,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
     grade_averages = []
     if include_grade_averages and current['role'] == 'teacher' and metric == 'raw' and not section_key:
-        grade_averages = _grade_class_averages(db, group, scope_rows)
+        grade_averages = _grade_class_averages(db, group, scope_rows, current=current)
     scope_rows = _mark_other_card_duplicates(db, group, current, scope_rows)
     if section_key:
         scope_rows = [project_row_to_section(r, active_questions, section_key) for r in scope_rows]
@@ -419,15 +460,17 @@ def project_rows(db,identifier,current,group_ids=None,class_ids=None):
     if group_ids:groups=[g for g in groups if g['id'] in group_ids]
     columns=[];students={}
     teaching_selected = bool(class_ids and any(c['id'] in class_ids and c.get('class_type')=='teaching' for c in objects(db,'classes')))
-    subject_snap_counts=Counter()
+    loaded_rows = {}
+    for group in groups:
+        is_pub = bool(group.get('frozen'))
+        loaded_rows[group['id']] = published_rows(db, group, current) if is_pub else results_for(db, group['id'], current)
+    subject_snap_counts, group_snap_counts = _subject_snapshot_counts(
+        db, {g['subject_id'] for g in groups}, current=current, loaded_groups=groups, preloaded_rows=loaded_rows,
+    )
     for group in groups:
         is_pub=bool(group.get('frozen'))
-        rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
-        snap_counts=_snapshot_actual_counts(db,group,current=current,rows=rows)
-        for sid_student,cnt in snap_counts.items():
-            subject_snap_counts[(group['subject_id'],sid_student)]+=cnt
-        if is_pub and group_ids:
-            rows=_mark_other_card_duplicates(db,group,current,rows)
+        rows=loaded_rows[group['id']]
+        snap_counts=group_snap_counts.get(group['id'], Counter())
         from .class_memberships import class_rows
         rows=class_rows(rows,class_ids,expand=bool(current['role'] not in ('admin','manager')))
         if not rows and (teaching_selected or current['role'] not in ('admin','manager')):continue
@@ -638,7 +681,8 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
     from .gradebook import published_rows
     preloaded=[]
     subject_actual_counts={}
-    subject_frozen_counts={}
+    preloaded_rows={}
+    in_scope_groups=[]
     for group in groups:
         if group['subject_id'] not in target_subject_ids:
             continue
@@ -646,21 +690,23 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
         if not project:continue
         is_pub=bool(group.get('frozen'))
         rows=published_rows(db,group,current) if is_pub else results_for(db,group['id'],current)
-        snap_counts=_snapshot_actual_counts(db,group,current=current,rows=rows)
+        preloaded_rows[group['id']]=rows
+        in_scope_groups.append(group)
         for r in rows:
             if r.get('submission_id') or r.get('status')!='unscanned':
                 skey=(subject['id'],r['student_id'])
                 subject_actual_counts[skey]=subject_actual_counts.get(skey,0)+1
-        for sid_student,cnt in snap_counts.items():
-            skey=(subject['id'],sid_student)
-            subject_frozen_counts[skey]=subject_frozen_counts.get(skey,0)+cnt
         if group['id'] in target_group_ids:
             template=require(db,group['template_id'],'templates')
             maximum=sum(q['points'] for q in template.get('questions',[]))
-            preloaded.append((group,subject,project,maximum,is_pub,snap_counts,rows))
+            preloaded.append((group,subject,project,maximum,is_pub,rows))
+    subject_frozen_counts, group_snap_counts = _subject_snapshot_counts(
+        db, target_subject_ids, current=current, loaded_groups=in_scope_groups, preloaded_rows=preloaded_rows,
+    )
     dup_by_subject={skey for skey,cnt in subject_actual_counts.items() if cnt>1}
     frozen_dup_by_subject={skey for skey,cnt in subject_frozen_counts.items() if cnt>1}
-    for group,subject,project,maximum,is_pub,snap_counts,raw_rows in preloaded:
+    for group,subject,project,maximum,is_pub,raw_rows in preloaded:
+        snap_counts=group_snap_counts.get(group['id'], Counter())
         proj_view=project_status_map.get(project['id'],{})
         base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or []),'exam_status':proj_view.get('exam_status','in_progress'),'exam_status_mode':proj_view.get('exam_status_mode','auto')}
         rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if (((subject['id'],r['student_id']) in (frozen_dup_by_subject if snap_counts[r['student_id']]>0 else dup_by_subject)) and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
@@ -849,16 +895,20 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
             class_options = {}
             cards = []
             actual = Counter()
-            frozen_actual = Counter()
+            preloaded_rows = {}
+            for group in groups:
+                published = bool(group.get('frozen'))
+                preloaded_rows[group['id']] = published_rows(db, group, current) if published else results_for(db, group['id'], current)
+            frozen_actual, group_snap_counts = _subject_snapshot_counts(
+                db, {g['subject_id'] for g in groups}, current=current, loaded_groups=groups, preloaded_rows=preloaded_rows,
+            )
             for group in groups:
                 subject = subjects[group['subject_id']]
                 published = bool(group.get('frozen'))
-                rows = published_rows(db, group, current) if published else results_for(db, group['id'], current)
-                snap_counts = _snapshot_actual_counts(db, group, current=current, rows=rows)
+                rows = preloaded_rows[group['id']]
+                snap_counts = group_snap_counts.get(group['id'], Counter())
                 # Detect duplicate answers in the full authorized scope before narrowing the view.
                 actual.update((subject['id'], r['student_id']) for r in rows if _actual_answer(r))
-                for sid_student, cnt in snap_counts.items():
-                    frozen_actual[(subject['id'], sid_student)] += cnt
                 for row in rows:
                     school_options.update(row.get('school_tags') or [])
                 if grade_id and group.get('grade_id') != grade_id:

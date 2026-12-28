@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, get, objects
 from .dependencies import user, require
-from .analysis import _mark_other_card_duplicates, _snapshot_actual_counts, project_result_groups
+from .analysis import _mark_other_card_duplicates, _subject_snapshot_counts, project_result_groups
 from .review import objective_selections, results_for
 from .result_filters import selected, STATUS_NAMES, summary_school, unique_answer_rows, has_answer
 from .class_memberships import class_rows
@@ -352,16 +352,30 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     school_names = school_tag_names(db)
     project_schools = project.get('school_tags') or []
     selected_teaching = any(class_objects.get(cid, {}).get('class_type') == 'teaching' for cid in filters['classes'])
-    subject_snap_counts = Counter()
+    loaded_rows = {}
     for g in groups:
         is_pub = bool(g.get('frozen'))
-        rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
-        snap_counts = _snapshot_actual_counts(db, g, current=current, rows=rows)
-        for sid_student, cnt in snap_counts.items():
-            subject_snap_counts[(g['subject_id'], sid_student)] += cnt
-        # A restricted view may omit the other half of a historical conflict.
-        if is_pub and (group_id or grade_id or filters['groups'] or filters['grades']):
-            rows = _mark_other_card_duplicates(db, g, current, rows)
+        loaded_rows[g['id']] = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
+    # Fix cross-card published snapshot conflicts across each displayed subject BEFORE applying
+    # group, grade, class, or technology-section display filters so filtered views and exports agree.
+    subject_snap_counts, group_snap_counts = _subject_snapshot_counts(
+        db, {g['subject_id'] for g in groups}, current=current, loaded_groups=scope, preloaded_rows=loaded_rows,
+    )
+    for g in groups:
+        is_pub = bool(g.get('frozen'))
+        rows = loaded_rows[g['id']]
+        snap_counts = group_snap_counts.get(g['id'], Counter())
+        if is_pub:
+            rows = [
+                {**r, 'status': 'duplicate_subject', 'total': None, 'converted_score': None,
+                 'scored_total': None, 'scored_questions': 0, 'partial': False,
+                 'scores': dict.fromkeys(r.get('scores') or {})}
+                if (r.get('submission_id') or r.get('status') != 'unscanned')
+                and (subject_snap_counts[(g['subject_id'], r['student_id'])] > 1
+                     or snap_counts[r['student_id']] > 1
+                     or r.get('status') == 'duplicate_subject') else r
+                for r in rows
+            ]
         if filters['classes'] and not class_rows(rows, filters['classes']):
             continue
         tpl = group_templates.get(g['id'])

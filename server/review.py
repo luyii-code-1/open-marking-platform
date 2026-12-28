@@ -2126,8 +2126,13 @@ def close_exception(db,item,resolution,actor):
 @router.get('/results')
 def results(group_id:str,room_tag_id:str|None=None,current=Depends(user)):
     with connect() as db:
+        from .analysis import _mark_other_card_duplicates
         from .room_tags import includes
-        return [row for row in results_for(db,group_id,current) if includes(row,room_tag_id)]
+        group = require(db, group_id, 'groups')
+        rows = results_for(db, group_id, current)
+        if group.get('frozen'):
+            rows = _mark_other_card_duplicates(db, group, current, rows)
+        return [row for row in rows if includes(row, room_tag_id)]
 
 
 _CARD_ROWS_PUBLISHED_DOMAINS = (
